@@ -1,0 +1,252 @@
+# test-msxp.ps1 - the host tests of the UAS units on Windows 98 and ME
+# (design record 0047, section 8; question 1054): tests\host\rdcumsxt.c, the
+# storage unit core (src\basic\storage\rdcumsco.c) attached over a fake
+# transport of the test's own on the fake host (tests\host\rdcuclfh.c, with
+# rdcuclfw.c, and the fake lower edge rdcuclfl.c and rdcuclfb.c linked and
+# never reached), with src\common's rdcuclut.c, rdcuclsx.c and rdcuscmd.c
+# and the medium watch rdcumscw.c; tests\host\rdcuasmt.c, the UAS engine as
+# the unit core's transport (src\class\uas\rdcuasmu.c) over a fake engine of
+# the test's own on the same fake host; and tests\host\rdcumsin.c, the
+# names of the I/O Supervisor side (rdcumsib.h, rdcumsib.c, rdcumsip.c),
+# built twice, without RDCUMS_IB_UAS and with it. Built with MSVC 6.0 (/W3
+# /WX) and Open Watcom 2's wcl386 (-w3 -we), run on the build host; then the
+# altered copies of rdcumsco.c's new lines and of rdcuasmu.c, each built
+# into its test with MSVC 6.0, each of which must fail.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msxp.ps1
+#       [-NoMutants] [-MutantSeconds <n>] [-Out <dir>]
+#
+# Every test is built at every run. Without WATCOM the Open Watcom leg is not run
+# and the run says so. Each altered copy's test runs for at most
+# -MutantSeconds (default 60); one still running then is stopped and counted
+# TIMED OUT, not caught, and the run ends with 1. Exit 0 when every test
+# built and passed and every altered copy was caught; 1 otherwise.
+#
+# Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[CmdletBinding()]
+param(
+    [switch]$NoMutants,
+    [ValidateRange(1, 2147483)][int]$MutantSeconds = 60,
+    [string]$Out = ""
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot "altpar.ps1")
+$Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
+if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
+if ($Out -eq "") { $Out = Join-Path $Root "out\msxp-test" }
+$Storage = Join-Path $Root "src\basic\storage"
+$Uas = Join-Path $Root "src\class\uas"
+$Common = Join-Path $Root "src\common"
+$Inc = Join-Path $Root "src\include"
+$Host_ = Join-Path $Root "tests\host"
+$Fake = @("$Host_\rdcuclfh.c", "$Host_\rdcuclfw.c")
+# Each test: its name, its own file, the units it links (file -> folder), its include folders and defines.
+$Tests = @(
+    @{ Name = "rdcumsxt"; Main = "$Host_\rdcumsxt.c"; Defs = @();
+       Units = [ordered]@{ "rdcumsco.c" = $Storage; "rdcumscw.c" = $Storage; "rdcuclut.c" = $Common; "rdcuclsx.c" = $Common;
+                           "rdcuscmd.c" = $Common; "rdcuclfh.c" = $Host_; "rdcuclfw.c" = $Host_; "rdcuclfb.c" = $Host_;
+                           "rdcuclfl.c" = $Host_ };
+       Incs = @($Storage, $Inc, $Common, $Host_, $Inc) },
+    @{ Name = "rdcuasmt"; Main = "$Host_\rdcuasmt.c"; Defs = @();
+       Units = [ordered]@{ "rdcuasmu.c" = $Uas; "rdcuclut.c" = $Common; "rdcuclfh.c" = $Host_; "rdcuclfw.c" = $Host_ };
+       Incs = @($Uas, $Storage, $Inc, $Common, $Host_, $Inc) },
+    @{ Name = "rdcumsin"; Main = "$Host_\rdcumsin.c"; Defs = @();
+       Units = [ordered]@{ "rdcumsib.c" = $Storage; "rdcumsip.c" = $Storage; "rdcuscmd.c" = $Common };
+       Incs = @($Storage, $Inc, $Common, $Host_, $Inc) },
+    @{ Name = "rdcumsiu"; Main = "$Host_\rdcumsin.c"; Defs = @("RDCUMS_IB_UAS");
+       Units = [ordered]@{ "rdcumsib.c" = $Storage; "rdcumsip.c" = $Storage; "rdcuscmd.c" = $Common };
+       Incs = @($Storage, $Inc, $Common, $Host_, $Inc) }
+)
+
+$ProbeTest = $Tests[0].Clone()
+$ProbeTest.Name = "rdcumsro"
+$ProbeTest.Defs = @("RDCUMS_READ_ONLY_PROBE")
+$Tests += $ProbeTest
+
+# The altered copies: a name, the test that must catch it, its file, the fragment and its replacement.
+$Mutants = @(
+    @{ Name = "flush-gone-logged-as-error"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "RdcuClUtLog(st == MSC_NODEV ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,"; New = "RdcuClUtLog(RDCUCL_UT_ERR," },
+    @{ Name = "flush-sets-immed"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "RdcuScmdSyncCache10(cdb, 0, 0, 0)"; New = "RdcuScmdSyncCache10(cdb, 1, 0, 0)" },
+    @{ Name = "flush-unsupported-rejected"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "SyncNotKnown(sense, s->Msc->SenseLen, cdb, 10) ||"; New = "(SyncNotKnown(sense, s->Msc->SenseLen, cdb, 10) && key == 0) ||" },
+    @{ Name = "flush-timeout-ignored"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        if (st != MSC_FAILED) {`r`n            break;`r`n        }`r`n        /* the sense data says why"; New = "        if (st != MSC_FAILED) {`r`n            st = MSC_OK;`r`n            break;`r`n        }`r`n        /* the sense data says why" },
+    @{ Name = "xp-legacy-cap"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "m->Proto != MSC_PROTO_UAS && limit > MSC_CMD_MAX"; New = "limit > MSC_CMD_MAX" },
+    @{ Name = "xp-mask"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    switch (x.Status & 0x3F) {"; New = "    switch (x.Status) {" },
+    @{ Name = "xp-overrun"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    case RDCUMS_XS_OVERRUN:`r`n        *Done"; New = "        *Done" },
+    @{ Name = "xp-done-len"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        *Done = (x.Transferred < Len) ? x.Transferred : Len;"; New = "        *Done = Len;" },
+    @{ Name = "xp-done-more"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        *Done = (x.Transferred < Len) ? x.Transferred : Len;"; New = "        *Done = x.Transferred;" },
+    @{ Name = "xp-check-any"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        if (x.ScsiStatus != SCSIST_CHECK_CONDITION) {"; New = "        if (0) {" },
+    @{ Name = "xp-sense-unkept"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "            m->SenseValid = 1;`r`n        }`r`n        return MSC_FAILED;"; New = "        }`r`n        return MSC_FAILED;" },
+    @{ Name = "xp-sense-lun"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "            m->SenseLun = Lun;"; New = "            m->SenseLun = 0;" },
+    @{ Name = "xp-sense-cap"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        n = (x.SenseLength < 18) ? x.SenseLength : 18;"; New = "        n = (x.SenseLength < 12) ? x.SenseLength : 12;" },
+    @{ Name = "xp-gone-unmarked"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        (void)MscSeen(m, RDCUCL_E_GONE, FALSE);`r`n        return MSC_NODEV;"; New = "        return MSC_NODEV;" },
+    @{ Name = "xp-gone-error"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        (void)MscSeen(m, RDCUCL_E_GONE, FALSE);`r`n        return MSC_NODEV;"; New = "        return MSC_ERROR;" },
+    @{ Name = "xp-kept-unmarked"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        (void)MscSeen(m, RDCUCL_E_KEPT, FALSE);`r`n        return MSC_KEPT;"; New = "        return MSC_KEPT;" },
+    @{ Name = "xp-default-ok"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        return MSC_KEPT;`r`n    default:`r`n        return MSC_ERROR;`r`n    }`r`n}"; New = "        return MSC_KEPT;`r`n    default:`r`n        return MSC_OK;`r`n    }`r`n}" },
+    @{ Name = "xp-unit"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    x.Unit = Lun;"; New = "    x.Unit = 0;" },
+    @{ Name = "xp-timeout"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    x.TimeoutMs = m->StageMs;"; New = "    x.TimeoutMs = 0;" },
+    @{ Name = "xp-data-always"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    x.Data = (Len != 0) ? Data : NULL;"; New = "    x.Data = Data;" },
+    @{ Name = "xp-dir-always"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    x.Direction = (UCHAR)(Len != 0 ? Dir : SCSI_DIR_NONE);"; New = "    x.Direction = (UCHAR)(Dir != 0 ? SCSI_DIR_IN : Dir);" },
+    @{ Name = "xp-case-missing"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    case MSC_PROTO_UAS:`r`n        st = XpCommand(m, Lun, cdb, CdbLen, Dir, Len, Data, Done);`r`n        break;`r`n"; New = "" },
+    @{ Name = "ov-units"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "Xport->Units > RDCUMS_XPORT_UNITS ||"; New = "Xport->Units > RDCUMS_XPORT_UNITS + 1 ||" },
+    @{ Name = "ov-maxxfer"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        Xport->MaxXfer == 0) {"; New = "        0) {" },
+    @{ Name = "ov-maxlun"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    m->MaxLun = (UCHAR)(Xport->Units != 0 ? Xport->Units - 1 : 0);"; New = "    m->MaxLun = 0;" },
+    @{ Name = "ov-maxxfer-own"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    m->MaxXfer = Xport->MaxXfer;"; New = "    m->MaxXfer = 0x10000;" },
+    @{ Name = "ov-gone-ok"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        MscAttachLun(m, lun);`r`n    }`r`n    tok = RdcuClLock(Host);`r`n    r = m->Kept ? RDCUCL_E_FAILED : m->Gone ? RDCUCL_E_GONE : RDCUCL_OK;"; New = "        MscAttachLun(m, lun);`r`n    }`r`n    tok = RdcuClLock(Host);`r`n    r = RDCUCL_OK;" },
+    @{ Name = "ov-probe-one"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    for (lun = 0; lun < Xport->Units && !MscOff(m); lun++) {"; New = "    for (lun = 0; lun < Xport->Units && lun < 1; lun++) {" },
+    @{ Name = "mu-mask"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    ULONG st = RDCUUAS_SRB_STATUS(b->Req.SrbStatus);"; New = "    ULONG st = b->Req.SrbStatus;" },
+    @{ Name = "mu-kept"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(st == RDCUUAS_SRB_KEPT) ? RDCUMS_S_KEPT : st"; New = "st" },
+    @{ Name = "mu-sense-cap"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(b->Req.SenseLength < MU_SENSE) ? b->Req.SenseLength : MU_SENSE"; New = "(b->Req.SenseLength < 16UL) ? b->Req.SenseLength : 16UL" },
+    @{ Name = "mu-lun"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.Lun = mu->Lun[Cmd->Unit];"; New = "    b->Req.Lun = Cmd->Unit;" },
+    @{ Name = "mu-out"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(Cmd->Direction == RDCUMS_DIR_OUT) ? UAS_DIR_OUT : UAS_DIR_IN"; New = "UAS_DIR_IN" },
+    @{ Name = "mu-none"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        b->Req.Direction = UAS_DIR_NONE;"; New = "        b->Req.Direction = UAS_DIR_IN;" },
+    @{ Name = "mu-round"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.TimeoutS = Cmd->TimeoutMs / 1000UL + ((Cmd->TimeoutMs % 1000UL) != 0 ? 1UL : 0UL);"; New = "    b->Req.TimeoutS = Cmd->TimeoutMs / 1000UL;" },
+    @{ Name = "mu-past-hold"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.Flags = 0;"; New = "    b->Req.Flags = RDCUUAS_RF_PAST_HOLD;" },
+    @{ Name = "mu-room"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.SenseRoom = MU_SENSE;"; New = "    b->Req.SenseRoom = 16;" },
+    @{ Name = "mu-attribute"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.Attribute = UAS_TASK_SIMPLE;"; New = "    b->Req.Attribute = UAS_TASK_ORDERED;" },
+    @{ Name = "mu-leave-late"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    s = RdcuUasSubmit(inst, &b->Req);`r`n    mu->Leave(mu->Fe);"; New = "    s = RdcuUasSubmit(inst, &b->Req);`r`n    if (s != RDCUCL_OK) {`r`n        mu->Leave(mu->Fe);`r`n    }" },
+    @{ Name = "mu-no-abandon"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "            b->State = MU_ABANDONED;`r`n"; New = "" },
+    @{ Name = "mu-abandon-leak"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        RdcuClUnlock(host, tok);`r`n        RdcuClMemFree(b);`r`n        return;"; New = "        RdcuClUnlock(host, tok);`r`n        return;" },
+    @{ Name = "mu-done-by-wait"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        if (b->State == MU_DONE) {"; New = "        if (w == RDCUCL_WAIT_SIGNALLED) {" },
+    @{ Name = "mu-no-engine"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (inst == NULL) {"; New = "    if (0) {" },
+    @{ Name = "mu-gone-map"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(s == RDCUCL_E_GONE) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_INVALID_REQUEST"; New = "RDCUMS_S_INVALID_REQUEST" },
+    @{ Name = "mu-unit-bound"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (Cmd->Unit >= mu->Count ||"; New = "    if (Cmd->Unit > mu->Count ||" },
+    @{ Name = "mu-cdb-zero"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "Cmd->CdbLength == 0 || Cmd->CdbLength > RDCUUAS_CDB_MAX"; New = "Cmd->CdbLength > RDCUUAS_CDB_MAX" },
+    @{ Name = "mu-maxxfer"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    Xport->MaxXfer = Info->MaxTransfer;"; New = "    Xport->MaxXfer = 0x10000;" },
+    @{ Name = "mu-timeout-gives-up"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        if (w == RDCUCL_WAIT_CANCELLED) {"; New = "        if (w != RDCUCL_WAIT_SIGNALLED) {" },
+    @{ Name = "mu-answer-moved"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    Cmd->Transferred = b->Req.Transferred;"; New = "    Cmd->Transferred = b->Req.Length;" },
+    @{ Name = "mu-scsi"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    Cmd->ScsiStatus = (UCHAR)b->Req.ScsiStatus;"; New = "    Cmd->ScsiStatus = 0;" }
+)
+
+$m = $env:RDCU_MSVC6
+if (-not $m) { Write-Host "test-msxp.ps1: RDCU_MSVC6 not set"; exit 1 }
+if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msxp.ps1: no MSVC 6.0 at $m"; exit 1 }
+
+function Invoke-Quiet {
+    param([scriptblock]$Block)
+    $old = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & $Block } finally { $ErrorActionPreference = $old }
+}
+function Build-One {
+    # One test with the units of the tree, or, where $From holds a copy of
+    # one, that copy in its place; the image or "".
+    param($T, [string]$Dir, [string]$Tool, [string]$From = "")
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $exe = Join-Path $Dir "$($T.Name).exe"
+    $log = Join-Path $Dir "$($T.Name).build.log"
+    $obj = Join-Path $Dir $T.Name
+    New-Item -ItemType Directory -Force -Path $obj | Out-Null
+    if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
+    $srcs = @($T.Main)
+    foreach ($u in $T.Units.Keys) {
+        if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $u))) { $srcs += (Join-Path $From $u) } else { $srcs += (Join-Path $T.Units[$u] $u) }
+    }
+    if ($Tool -eq "ow") {
+        $d = @($T.Defs | ForEach-Object { "-d$_" })
+        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @d @($T.Incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$obj\" @srcs *> $log; $LASTEXITCODE }
+    } else {
+        $d = @($T.Defs | ForEach-Object { "/D$_" })
+        $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX @d @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W3 /WX @d @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log }; $LASTEXITCODE }
+    }
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+        Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
+        return ""
+    }
+    return $exe
+}
+function Run-One {
+    # The test's exit code and output lines, stopped after $Seconds (TimedOut).
+    param([string]$Exe, [int]$Seconds)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $so = $p.StandardOutput.ReadToEndAsync()
+        $se = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($Seconds * 1000)) {
+            try { $p.Kill() } catch { }
+            if (-not $p.WaitForExit(30000)) { throw "$Exe did not end within 30 s of its kill" }
+            return @{ Code = -1; Text = @(); TimedOut = $true }
+        }
+        $p.WaitForExit()
+        $text = @(($so.Result + $se.Result) -split "`r?`n" | Where-Object { $_ -ne "" })
+        return @{ Code = $p.ExitCode; Text = $text; TimedOut = $false }
+    } finally {
+        $p.Dispose()
+    }
+}
+function Run-Leg {
+    param([string]$Name, [string]$Tool)
+    $ok = $true
+    foreach ($t in $Tests) {
+        $exe = Build-One $t (Join-Path $Out $Name) $Tool
+        if ($exe -eq "") { Write-Host "$Name $($t.Name): BUILD FAILED"; $ok = $false; continue }
+        $r = Run-One $exe 300
+        if ($r.TimedOut) { Write-Host "$Name $($t.Name): TIMED OUT"; $ok = $false; continue }
+        $fails = @($r.Text | Where-Object { $_ -match "^FAIL" })
+        $last = if ($r.Text.Count -gt 0) { $r.Text[$r.Text.Count - 1] } else { "" }
+        foreach ($f in $fails) { Write-Host "   $f" }
+        Write-Host "$Name $($t.Name): exit $($r.Code), $last"
+        if ($r.Code -ne 0 -or $last -notmatch "(^| )\d+ checks, 0 failures$") { $ok = $false }
+    }
+    return $ok
+}
+
+$oldPath = $env:PATH
+$oldInc = $env:INCLUDE
+$oldLib = $env:LIB
+$bad = $false
+try {
+    $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$oldPath"
+    $env:INCLUDE = "$m\VC98\INCLUDE"
+    $env:LIB = "$m\VC98\LIB"
+    if (-not (Run-Leg "msvc6" "msvc6")) { $bad = $true }
+    if ($env:WATCOM) {
+        $bin = Join-Path $env:WATCOM "binnt64"
+        if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
+        $env:PATH = "$bin;$oldPath"
+        $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+        $env:LIB = ""
+        if (-not (Run-Leg "ow" "ow")) { $bad = $true }
+    } else {
+        Write-Host "ow: WATCOM not set, the Open Watcom leg not run"
+    }
+    if (-not $NoMutants) {
+        $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$oldPath"
+        $env:INCLUDE = "$m\VC98\INCLUDE"
+        $env:LIB = "$m\VC98\LIB"
+        $caught = 0
+        $timedOut = @()
+        foreach ($x in $Mutants) {
+            $src = Join-Path $(if ($x.File -eq "rdcuasmu.c") { $Uas } else { $Storage }) $x.File
+            $text = [System.IO.File]::ReadAllText($src)
+            $at = $text.IndexOf($x.Old)
+            if ($at -lt 0 -or $text.IndexOf($x.Old, $at + 1) -ge 0) { Write-Host "mutant $($x.Name): its fragment is not found once"; $bad = $true; continue }
+            $dir = Join-Path $Out "mutant\$($x.Name)"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $dir $x.File), $text.Substring(0, $at) + $x.New + $text.Substring($at + $x.Old.Length))
+            $t = @($Tests | Where-Object { $_.Name -eq $x.Test })[0]
+            $exe = Build-One $t $dir "msvc6" $dir
+            if ($exe -eq "") { Write-Host "mutant $($x.Name): caught (does not build)"; $caught++; continue }
+            $r = Run-One $exe $MutantSeconds
+            if ($r.TimedOut) { Write-Host "mutant $($x.Name): TIMED OUT"; $timedOut += $x.Name; continue }
+            if ($r.Code -ne 0) { $caught++; Write-Host "mutant $($x.Name): caught" } else { Write-Host "mutant $($x.Name): NOT CAUGHT"; $bad = $true }
+        }
+        Write-Host ("altered copies: {0} of {1} caught, {2} timed out" -f $caught, $Mutants.Count, $timedOut.Count)
+        if ($timedOut.Count -ne 0) { Write-Host "  timed out: $($timedOut -join ', ')"; $bad = $true }
+    }
+} finally {
+    $env:PATH = $oldPath
+    $env:INCLUDE = $oldInc
+    $env:LIB = $oldLib
+}
+if ($bad) { exit 1 }
+exit 0

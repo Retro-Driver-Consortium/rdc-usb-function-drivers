@@ -1,0 +1,1706 @@
+{
+  "about": "The source-range map of design record 0013, section 2: usb-wdm-free's src/serial/usbcom acmcore.c, acmcore.h, chipcore.c, chipcore.h, ftdibaud.c and ucif.h, every line placed once, in a file under src/class/serial or src/manufacturer/serial or left out with its class and place; each range pinned by the SHA-1 of its lines' LF text at the commit, in the form of rdc-usb-core's scripts/arrival-usbnt/ranges.json and checked by its ranges.py's Plan, loaded by serial_arrival.py from the sibling checkout. Classes: core the serial core's pure part and the step generator's frame; ftdi, pl2303 and cp210x the bridges' modules; trace the trace formatter and table the VxD's direct-call table, both left out. A destination's ranges are in the order of this file. The destinations differ from their ranges by comments and by the edits listed below, each pinned and with its reason; the rename map is empty.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_repo": "../usb-wdm-free",
+  "rename_map": "renames-serial.json",
+  "sources": [
+    "src/serial/usbcom/acmcore.c",
+    "src/serial/usbcom/acmcore.h",
+    "src/serial/usbcom/chipcore.c",
+    "src/serial/usbcom/chipcore.h",
+    "src/serial/usbcom/ftdibaud.c",
+    "src/serial/usbcom/ucif.h"
+  ],
+  "ranges": [
+    {
+      "source": "src/serial/usbcom/acmcore.c",
+      "lines": [
+        1,
+        668
+      ],
+      "sha1": "1ca767f31dc36cdbf64896f13041f13f5d9a527a",
+      "what": "the descriptor walk, line coding, the DCB, SERIAL_STATE and the modem status, the queues and flow, the COM number",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrac.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/acmcore.c",
+      "lines": [
+        669,
+        739
+      ],
+      "sha1": "c5ae0bdd1c33b5509360c4ae3aa5c2fa60d1a9b5",
+      "what": "AcFormat, the trace formatter",
+      "class": "trace",
+      "dest": null,
+      "place": "candidate/usb-wdm-free/usbcom: replaced by the host's log (record 0013, sections 2 and 3)"
+    },
+    {
+      "source": "src/serial/usbcom/acmcore.h",
+      "lines": [
+        1,
+        359
+      ],
+      "sha1": "a078c294c5ad0bb34224b20827b3a5e6419f8394",
+      "what": "the declarations of the pure part",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrac.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/acmcore.h",
+      "lines": [
+        360,
+        371
+      ],
+      "sha1": "e01de0d32e7297735f02a45fd34af7cda55e5e0c",
+      "what": "AcFormat's declaration",
+      "class": "trace",
+      "dest": null,
+      "place": "candidate/usb-wdm-free/usbcom: replaced by the host's log (record 0013, sections 2 and 3)"
+    },
+    {
+      "source": "src/serial/usbcom/acmcore.h",
+      "lines": [
+        372,
+        372
+      ],
+      "sha1": "0e6061efa179544e024adc775f5c35025d977553",
+      "what": "the guard's end",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrac.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/ucif.h",
+      "lines": [
+        1,
+        28
+      ],
+      "sha1": "0e619e5aeb7b93eba4a6636b524ccc299de985f5",
+      "what": "the head, the guard",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrif.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/ucif.h",
+      "lines": [
+        29,
+        40
+      ],
+      "sha1": "b5b8ea5005be7e994a26ddb986d7c00b2cde69a1",
+      "what": "the version, the request and its input buffer",
+      "class": "table",
+      "dest": null,
+      "place": "candidate/usb-wdm-free/usbcom: the direct-call table between USBCOMV.VXD and USBCOM.SYS, which the one binary does not have (record 0013, sections 2 and 7; question 176)"
+    },
+    {
+      "source": "src/serial/usbcom/ucif.h",
+      "lines": [
+        41,
+        113
+      ],
+      "sha1": "baaacbd36d01ed889843f9f9dcd4fe38be843f27",
+      "what": "the kicks, the operations, the close's flag, the callbacks, the capabilities, the flow bits, the limits",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrif.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/ucif.h",
+      "lines": [
+        114,
+        138
+      ],
+      "sha1": "0d97943662d3e6e4c3ab354a7a87f4d26f9f099c",
+      "what": "the table, the reply, the device prefix",
+      "class": "table",
+      "dest": null,
+      "place": "candidate/usb-wdm-free/usbcom: the direct-call table between USBCOMV.VXD and USBCOM.SYS, which the one binary does not have (record 0013, sections 2 and 7; question 176)"
+    },
+    {
+      "source": "src/serial/usbcom/ucif.h",
+      "lines": [
+        139,
+        139
+      ],
+      "sha1": "10fe4d8635ea3fb8c269881a984fd638fc71dec6",
+      "what": "the guard's end",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrif.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/ftdibaud.c",
+      "lines": [
+        1,
+        90
+      ],
+      "sha1": "ab9d5cd2fc8fdfdfe0ef0ecc4ed881b3fe479460",
+      "what": "the FTDI divisors, whole",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrfb.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.h",
+      "lines": [
+        1,
+        188
+      ],
+      "sha1": "dd2637ae8b0beb4312d4175b6af591aa4fed3c63",
+      "what": "the families, the parts, the chip state, the step generator's interface",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        1,
+        28
+      ],
+      "sha1": "dd91eae896ceed59041e146a390151fd5946dcf8",
+      "what": "the head, Le16, Le32, Put32",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        52,
+        62
+      ],
+      "sha1": "e1698a77bfff86cbea474eb71a726327af13f8c5",
+      "what": "AcChipFamily; the limits' heading",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        70,
+        79
+      ],
+      "sha1": "c287f9f81ea21a2fa0f8dfbc7fa6d1b437135c40",
+      "what": "Limits",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        165,
+        181
+      ],
+      "sha1": "6b4e50950bdd4de1a97a44a2d866488b282dfc4a",
+      "what": "AcChipSetup's common part",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        197,
+        212
+      ],
+      "sha1": "45d7f8775720dd9c2e23bcea34e151ec732170e2",
+      "what": "AcChipSetup's CDC arm; AcChipFindPorts; AcChipPolls",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        220,
+        222
+      ],
+      "sha1": "72d44464334b06f930cfafe92791178f120ffe2f",
+      "what": "AcChipFlowCaps's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        226,
+        231
+      ],
+      "sha1": "567892eeae4aaac5385cb1d517d9a70388c061e0",
+      "what": "AcChipFlowCaps's CDC arm; AcChipResetsPipes's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        233,
+        236
+      ],
+      "sha1": "00570b6bbf2fa62b961728e2d97b1b79c0be89d6",
+      "what": "AcChipResetsPipes's end; AcChipBreak's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        239,
+        242
+      ],
+      "sha1": "fc5385b65aa92628ffcf075373aef589b4950e2b",
+      "what": "AcChipBreak's end; the rates' heading",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        256,
+        259
+      ],
+      "sha1": "d9dd8d39e69cb8c09ecbd6e770974597325755c4",
+      "what": "AcChipRate's clamp",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        274,
+        276
+      ],
+      "sha1": "d4805631bbe6bd1e892ab9604b4754388c750a28",
+      "what": "AcChipRate's end",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        332,
+        346
+      ],
+      "sha1": "07027f022fd8d4f24658020c9f28ba42cdf30a84",
+      "what": "Send",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        356,
+        410
+      ],
+      "sha1": "50e366a935831615a0a500d5234a36dd557cc4ac",
+      "what": "Lc, SetLines, LineBits, StepCdc, SetFlow, BothFlow",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        716,
+        734
+      ],
+      "sha1": "41ae1d1d44b5d7df345359ef37927dc17401d591",
+      "what": "AcChipStep's frame; AcChipRx's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        737,
+        740
+      ],
+      "sha1": "ef998ce2937bdbb5e076c546bcf82c85c909f52f",
+      "what": "AcChipRx's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        774,
+        775
+      ],
+      "sha1": "66db8a0c0c901eb58bae9899c12805acc478448c",
+      "what": "AcChipStrip's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        777,
+        778
+      ],
+      "sha1": "083f440c2eddb73b89014e70bfb85e80cbc50e1c",
+      "what": "AcChipStrip's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        790,
+        791
+      ],
+      "sha1": "c10dfcc192fed31644ce64beb3a07fe9c5b76eb9",
+      "what": "AcChipNotify's frame",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        801,
+        807
+      ],
+      "sha1": "05b356dd49e871642f7fb26a51a6ee01c1f52e37",
+      "what": "AcChipNotify's CDC arm",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrch.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        29,
+        30
+      ],
+      "sha1": "ce769e7b6f11e26359b4cc3a1c3e7bf5820874c1",
+      "what": "the id row",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrmd.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        63,
+        69
+      ],
+      "sha1": "41752e6dfe38904593a4d285abe181b7672269e1",
+      "what": "the limits' bits",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrmd.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        347,
+        355
+      ],
+      "sha1": "46aff3857562788be3c2cd1d0f7d336160875cd0",
+      "what": "the request types; the line in a payload",
+      "class": "core",
+      "dest": "src/class/serial/rdcusrmd.h",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        31,
+        37
+      ],
+      "sha1": "f6c08082e7a73228b8288a5535f0b60094903205",
+      "what": "the FTDI rows of the family table",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        80,
+        84
+      ],
+      "sha1": "542223ff9a2214a7165542bd2b854a6e51db5fc2",
+      "what": "FtHigh",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        150,
+        164
+      ],
+      "sha1": "c225dd85ee4a12143f2e4f6d5ac77b4335b25df3",
+      "what": "FtPart",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        182,
+        189
+      ],
+      "sha1": "eddcac3ac7da53b0667db37feba2d0e9a49d034e",
+      "what": "AcChipSetup's FTDI arm",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        223,
+        223
+      ],
+      "sha1": "3c0492b9f4d9c5f455d7e9a45e68f2e2aeefb988",
+      "what": "AcChipFlowCaps's FTDI arm",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        277,
+        286
+      ],
+      "sha1": "d70f1af82a6936be634bf4de20cbba2fbaf4956e",
+      "what": "AcFtdiDivisor",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        411,
+        487
+      ],
+      "sha1": "40eb43802f5293c2a692b0d224f0df5b5dd42849",
+      "what": "StepFtdi",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        735,
+        736
+      ],
+      "sha1": "0150414ab9ce74f6598ac89640ace3a2749673e6",
+      "what": "AcChipRx's variables",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        741,
+        773
+      ],
+      "sha1": "b05548fb761dcc499f57d5dc02e325a6359c6c49",
+      "what": "AcChipRx's FTDI framing",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        776,
+        776
+      ],
+      "sha1": "fe007fbabf903540173a9baa77f1e0e70d901bce",
+      "what": "AcChipStrip's variables",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        779,
+        789
+      ],
+      "sha1": "3ff99553127d3772f61daf5f7f8757379dd922bb",
+      "what": "AcChipStrip's FTDI framing",
+      "class": "ftdi",
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        38,
+        45
+      ],
+      "sha1": "5a354c04f7245f8f2c6c03b41aed557bec0fa9fe",
+      "what": "the PL2303 rows of the family table",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        121,
+        149
+      ],
+      "sha1": "fd3569263c9bb8eccc8c9dcf7102c81fd86debfa",
+      "what": "PlLimits, PlPart",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        190,
+        193
+      ],
+      "sha1": "a58c6e9b47b0ba6c292606618a492a0ff69b4587",
+      "what": "AcChipSetup's PL2303 arm",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        224,
+        224
+      ],
+      "sha1": "034a9608d0500f6728ae1320a14365fe66c4b72d",
+      "what": "AcChipFlowCaps's PL2303 arm",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        232,
+        232
+      ],
+      "sha1": "a425ed3438be03a823d3864e8b775e4625b693b3",
+      "what": "AcChipResetsPipes's PL2303 test",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        287,
+        331
+      ],
+      "sha1": "fb9475c1b788e28462ffeb875c1826ba5568ab47",
+      "what": "the direct rates, AcPl2303Rate",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        488,
+        595
+      ],
+      "sha1": "b471e4d40e699f34af48a0fc3a04771bcfbd76dd",
+      "what": "the start sequence, PlRead, PlWrite, StepPl",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        792,
+        800
+      ],
+      "sha1": "94b76ca2b95166f906bda55822d49d4d245143fe",
+      "what": "AcChipNotify's PL2303 arm",
+      "class": "pl2303",
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        46,
+        51
+      ],
+      "sha1": "22c5e17fbfd43eecc6c2b6aab9a5ccc0437ec844",
+      "what": "the CP210x rows of the family table",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        85,
+        120
+      ],
+      "sha1": "99dd3fc7ff55db91f4f7f05292a93d9eaaa72b15",
+      "what": "CpLimits",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        194,
+        196
+      ],
+      "sha1": "675e4d85014dcc8c7878a75b6b7e06e16b473ed8",
+      "what": "AcChipSetup's CP210x arm",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        213,
+        219
+      ],
+      "sha1": "02b03dd20200cf4e4e96af7ce304b504872b78e9",
+      "what": "CpNoFlow",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        225,
+        225
+      ],
+      "sha1": "90602862dab2a29a1716b08c811e7c3809d8368b",
+      "what": "AcChipFlowCaps's CP210x arm",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        237,
+        238
+      ],
+      "sha1": "95774adb1329256691f9b52fe0de9e11d5360d98",
+      "what": "AcChipBreak's CP210x test",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        243,
+        255
+      ],
+      "sha1": "56d7125eaec02567a79127605c1fb269fadab72e",
+      "what": "the AN205 rates",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        260,
+        273
+      ],
+      "sha1": "170e08b5cc43d9f5fab698733ec01220ad54f530",
+      "what": "AcChipRate's CP210x arm",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/chipcore.c",
+      "lines": [
+        596,
+        715
+      ],
+      "sha1": "a23ed33683a5878e2f9e3d519205bde334b7caa6",
+      "what": "CpSetFlow, StepCp",
+      "class": "cp210x",
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "place": null
+    }
+  ],
+  "edits": [
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        13,
+        13
+      ],
+      "sha1": "87af19b9a063ba508573b2c4b0da9a8fda665663",
+      "text": "#include \"rdcusrac.h\"",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        14,
+        15
+      ],
+      "sha1": "c7bd9eb7488dd3484120a08f7cc4d82361f2031b",
+      "text": "#ifndef RDCUSRAC_H\n#define RDCUSRAC_H",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        17,
+        17
+      ],
+      "sha1": "c910ebf7539e9bffdc6067b232dd4280b1862307",
+      "text": "#include \"rdcusrif.h\"",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        21
+      ],
+      "sha1": "d7acaea497532120874a0aa12d8aad3f49366c69",
+      "text": "#if defined(_WIN64)\ntypedef unsigned __int64 AC_UPTR;\n#else\ntypedef unsigned long  AC_UPTR;\n#endif",
+      "reason": "Record 0013, section 15.3 (question 372): a queue's memory address is held at pointer width, so that the queues work on amd64; on x86 the width is the one that was there."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        288,
+        288
+      ],
+      "sha1": "9b2cb93525903f7bae6d3a661acb87426d54f747",
+      "text": "    AC_UPTR *Addr;\n    AC_U32 *Size, *Count, *Get, *Put;",
+      "reason": "Record 0013, section 15.3 (question 372): a queue's memory address is held at pointer width, so that the queues work on amd64; on x86 the width is the one that was there."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "replace",
+      "lines": [
+        26,
+        27
+      ],
+      "sha1": "2220075f66a959aea1c9ebb86b2f4f1e32d57519",
+      "text": "#ifndef RDCUSRIF_H\n#define RDCUSRIF_H",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrfb.c",
+      "source": "src/serial/usbcom/ftdibaud.c",
+      "kind": "replace",
+      "lines": [
+        23,
+        23
+      ],
+      "sha1": "4040b73657ee3c13d5ebfec8985ebba403e1e791",
+      "text": "#include \"rdcusrch.h\"",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "replace",
+      "lines": [
+        16,
+        17
+      ],
+      "sha1": "65d1fc88312c6854899f595a5b4b0e6d7b493b91",
+      "text": "#ifndef RDCUSRCH_H\n#define RDCUSRCH_H",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "replace",
+      "lines": [
+        19,
+        20
+      ],
+      "sha1": "5070e1cadc9273b62d3e2325794c976059701028",
+      "text": "#include \"rdcusrac.h\"\n#include \"rdcusrif.h\"",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        15,
+        15
+      ],
+      "sha1": "4040b73657ee3c13d5ebfec8985ebba403e1e791",
+      "text": "#include \"rdcusrch.h\"\n#include \"rdcusrmd.h\"",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        18,
+        18
+      ],
+      "sha1": "5b5984970e7c5aeb5a4ccfcb020c0d829521ec88",
+      "text": "AC_U32 Le32(const AC_U8 *p)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        22,
+        22
+      ],
+      "sha1": "4c6175e81fcbc714cb069d80cbf537740ccd4fe2",
+      "text": "void Put32(AC_U8 *p, AC_U32 v)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        52
+      ],
+      "sha1": "d15a51cda5ad95e2674df0ef431d866a10a1e37f",
+      "text": "const RDCUSR_MODULE *RdcuSrModule(int family)\n{\n    int i;\n    for (i = 0; RdcuSrModules[i] != 0; i++)\n        if (RdcuSrModules[i]->Family == family)\n            return RdcuSrModules[i];\n    return 0;\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        54,
+        57
+      ],
+      "sha1": "ce70f9aa390c0fc68b8639ff0bc03b0c6e317285",
+      "text": "    int i, n;\n    for (n = 0; RdcuSrModules[n] != 0; n++) {\n        const AC_ID *g_Ids = RdcuSrModules[n]->Ids;\n        for (i = 0; g_Ids[i].Vid; i++)\n            if (g_Ids[i].Vid == vid && g_Ids[i].Pid == pid)\n                return g_Ids[i].Family;\n    }",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        70,
+        70
+      ],
+      "sha1": "7241b8df4aa563122f16b98d5e0926cd226ee399",
+      "text": "void Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        167
+      ],
+      "sha1": "9c1161aa43d8d6651f0efe3afb81d201a384e477",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(family);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        181,
+        181
+      ],
+      "sha1": "7a66731d1731cbd10bbebe1f1c7e912ccb045d99",
+      "text": "    if (m != 0) {\n        m->Setup(c);\n        return;\n    }",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        197,
+        200
+      ],
+      "sha1": "3c800f82f21395f48560e6e074bd29cda7140582",
+      "text": "    Limits(&c->Limits, 1, 0xFFFFFFFFUL, DB_5_TO_8 | DB(16), SB_1 | SB_15 | SB_2, PAR_ALL);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        205,
+        205
+      ],
+      "sha1": "bafb17c3b080c415b19be77b09c3a7921e8d5d4f",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(family);\n    return AcFindVendorPorts(cfg, len, m != 0 && m->NotifyFromFirst, out, max);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        210,
+        210
+      ],
+      "sha1": "2ab77462d985aef6a9dff86418a8b1d4c4026175",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);\n    return m != 0 && m->Polls;",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        222,
+        222
+      ],
+      "sha1": "395f866cf985dd6d168277b8cfda9717ee381344",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);\n    return m != 0 && m->FlowCaps != 0 ? m->FlowCaps(c) : 0;",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "delete",
+      "lines": [
+        226,
+        227
+      ],
+      "sha1": "d3f516b9913d62fbc300e5aae172ae232cb03fd0",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        233
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);\n    return m != 0 && m->ResetsPipes != 0 ? m->ResetsPipes(c) : 0;",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        236
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);\n    return m != 0 && m->Break != 0 ? m->Break(c) : 1;",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        257
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        274
+      ],
+      "sha1": "df7de9fbf7518ba6d00a398627339462794674ef",
+      "text": "    if (m != 0 && m->Rate != 0)\n        rate = m->Rate(c, rate);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        334,
+        334
+      ],
+      "sha1": "dc1dcf68ced13656ad102323f2105906ecc73ac0",
+      "text": "int Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        356,
+        356
+      ],
+      "sha1": "e6ed7fa392e347cab793414df85a4aed4960d622",
+      "text": "void Lc(const AC_U8 *d, AC_LC *lc)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        364,
+        364
+      ],
+      "sha1": "e53d58ca0ce26b62a09eed3ced8a872fda62f0b2",
+      "text": "void SetLines(AC_CHIP *c, AC_U32 value)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        371,
+        371
+      ],
+      "sha1": "aedb677d20d299f9d1681cae6aaf06646a57c9d1",
+      "text": "AC_U16 LineBits(const AC_CHIP *c)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        399,
+        399
+      ],
+      "sha1": "75da84c972155f9c0fa1d00be95695176e43f622",
+      "text": "void SetFlow(AC_CHIP *c, AC_U32 value)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        406,
+        406
+      ],
+      "sha1": "6b4722d16ed1690d1f41a3eb3283517afa93c0f9",
+      "text": "int BothFlow(const AC_CHIP *c)",
+      "reason": "Record 0013, sections 2 and 3: the modules reach the core's helpers; external, its outside name given by rdcusrmd.h (question 371).",
+      "linkage": true
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        720
+      ],
+      "sha1": "3dd899697aa206d0b12dec3a236ee56682c46321",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        723,
+        728
+      ],
+      "sha1": "22fe98ff6be456550380e075607bd54ce8d39147",
+      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, *step, s);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        737
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        739,
+        740
+      ],
+      "sha1": "083f440c2eddb73b89014e70bfb85e80cbc50e1c",
+      "text": "    if (m != 0 && m->Rx != 0)\n        return m->Rx(c, buf, len, states, nstates, max);\n    return len;\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        777,
+        778
+      ],
+      "sha1": "083f440c2eddb73b89014e70bfb85e80cbc50e1c",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);\n    if (m != 0 && m->Strip != 0)\n        return m->Strip(c, buf, len);\n    return len;\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        791
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(c->Family);\n    if (m != 0)\n        return m->Notify != 0 ? m->Notify(c, buf, len, off, state) : 0;",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+    },
+    {
+      "dest": "src/class/serial/rdcusrmd.h",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        29
+      ],
+      "sha1": "f9330c234d2f985c46fd060eaa5467dbe6e84b0e",
+      "text": "#ifndef RDCUSRMD_H\n#define RDCUSRMD_H\n\n#include \"rdcusrch.h\"\n",
+      "reason": "Record 0013, sections 2 and 3: the hook's header, its guard and what it includes."
+    },
+    {
+      "dest": "src/class/serial/rdcusrmd.h",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        355
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        Pad;\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
+      "reason": "Record 0013, section 3 (questions 174 and 371): the module's table, the list of a binary's modules, and the helpers the modules reach."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        31
+      ],
+      "sha1": "f64414b708b3c2132800f03420b83844de95a488",
+      "text": "#include \"rdcusrmd.h\"\n\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        37
+      ],
+      "sha1": "e163cc654ce89b9bc45e94b11e2ef591978c3823",
+      "text": "    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        182,
+        182
+      ],
+      "sha1": "433ddf2a7a3a5ca3e1b5175e9d5830bfff5cecdd",
+      "text": "static void FtSetup(AC_CHIP *c)\n{",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        187,
+        187
+      ],
+      "sha1": "04007dd27f2fed730c313732518bfd1a471708bc",
+      "text": "                     ? 0 : 1 + c->Iface);",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        189,
+        189
+      ],
+      "sha1": "7acd4283e31e42af47c8e0a26921ac19fc9efc20",
+      "text": "}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        223,
+        223
+      ],
+      "sha1": "3c0492b9f4d9c5f455d7e9a45e68f2e2aeefb988",
+      "text": "static AC_U32 FtFlowCaps(const AC_CHIP *c)\n{\n    (void)c;\n    return UCIF_CAP_FLOW | UCIF_CAP_CTSNOW | UCIF_CAP_PAIRFLOW;\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        487
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "static int FtStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                  const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state)\n{\n    (void)in;\n    (void)state;\n    return StepFtdi(c, op, value, data, *step, ok, inLen, s);\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        735
+      ],
+      "sha1": "fe007fbabf903540173a9baa77f1e0e70d901bce",
+      "text": "static AC_U32 FtRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max)\n{",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        776
+      ],
+      "sha1": "fe007fbabf903540173a9baa77f1e0e70d901bce",
+      "text": "static AC_U32 FtStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len)\n{",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        789
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "const RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0\n};",
+      "reason": "Record 0013, section 3 (question 174): the module's table."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        38
+      ],
+      "sha1": "6b4e74c6c6e0dc65ec138062e7a8a4d7756b325f",
+      "text": "#include \"rdcusrmd.h\"\n\nstatic const AC_ID g_Ids[] = {",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        45
+      ],
+      "sha1": "f1d68fcfddbb149c856050a5edd302a0aca732cb",
+      "text": "    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        190,
+        190
+      ],
+      "sha1": "b58ccff9f09b256cdef349c0d6c4f5bc9e552b3c",
+      "text": "static void PlSetup(AC_CHIP *c)\n{",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        193,
+        193
+      ],
+      "sha1": "7acd4283e31e42af47c8e0a26921ac19fc9efc20",
+      "text": "}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        224,
+        224
+      ],
+      "sha1": "034a9608d0500f6728ae1320a14365fe66c4b72d",
+      "text": "static AC_U32 PlFlowCaps(const AC_CHIP *c)\n{\n    (void)c;\n    return UCIF_CAP_FLOW | UCIF_CAP_PAIRFLOW;\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        232,
+        232
+      ],
+      "sha1": "a425ed3438be03a823d3864e8b775e4625b693b3",
+      "text": "static int PlResetsPipes(const AC_CHIP *c)\n{\n    return c->Part == AC_PL_H;    /* Linux pl2303_open */\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        595
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "static int PlStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                  const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state)\n{\n    (void)state;\n    return StepPl(c, op, value, data, step, ok, in, inLen, s);\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        792,
+        792
+      ],
+      "sha1": "a2e7902b95af76975040a239a56920fd6ab7ff01",
+      "text": "static int PlNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state)\n{",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        793
+      ],
+      "sha1": "4cf880fe356204179ea3007e6c4920610a38df43",
+      "text": "        (void)c;",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        800,
+        800
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        800
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0\n};",
+      "reason": "Record 0013, section 3 (question 174): the module's table."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        46
+      ],
+      "sha1": "56fa3a6834b0d0888d6bd1c9327cabebfb3134ee",
+      "text": "#include \"rdcusrmd.h\"\n\nstatic const AC_ID g_Ids[] = {",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        194,
+        196
+      ],
+      "sha1": "675e4d85014dcc8c7878a75b6b7e06e16b473ed8",
+      "text": "static void CpSetup(AC_CHIP *c)\n{\n    CpLimits(c);\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        225,
+        225
+      ],
+      "sha1": "90602862dab2a29a1716b08c811e7c3809d8368b",
+      "text": "static AC_U32 CpFlowCaps(const AC_CHIP *c)\n{\n    return UCIF_CAP_FLOW | UCIF_CAP_CTSNOW | (CpNoFlow(c) ? 0 : UCIF_CAP_CTSFLOW);\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        237,
+        238
+      ],
+      "sha1": "95774adb1329256691f9b52fe0de9e11d5360d98",
+      "text": "static int CpBreak(const AC_CHIP *c)\n{\n    /* The CP2105's second interface has no break (Linux cp210x_break_ctl). */\n    return !(c->Part == AC_CP_2105 && c->Iface == 1);\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        260,
+        260
+      ],
+      "sha1": "726764d8c852188c403380e687b2396a6bccdcab",
+      "text": "static AC_U32 CpRate(const AC_CHIP *c, AC_U32 rate)\n{",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        273,
+        273
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "    return rate;\n}\n",
+      "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        715
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate\n};",
+      "reason": "Record 0013, section 3 (question 174): the module's table."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        765,
+        765
+      ],
+      "sha1": "712ec44a8d6d1e8f160881244f103bfa01ccf415",
+      "text": "                else if (max > 0)              /* full: the last one carries the newest */",
+      "reason": "Record 0013, section 15.4, S9: with no room for a state the one before the first was read and written."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        39,
+        105
+      ],
+      "sha1": "36865e88c8f8f0114ce57adb05985359fa89b58b",
+      "text": "static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in);\nstatic int AcHasBulkPair(const AC_ALT *a);\n\n/* Whether the whole configuration walks: its length in *total, or -1. */\nstatic int AcCheck(const AC_U8 *cfg, AC_U32 len, AC_U32 *total)\n{\n    AC_U32 off;\n    int seen = 0;\n\n    if (cfg == 0 || len < 9 || cfg[0] < 9 || cfg[1] != AC_DT_CONFIG)\n        return -1;\n    *total = AcLe16(cfg + 2);\n    if (*total < 9 || *total > len)\n        return -1;\n    off = cfg[0];\n    while (off < *total) {\n        AC_U32 dlen;\n        if (*total - off < 2)\n            return -1;\n        dlen = cfg[off];\n        if (dlen < 2 || dlen > *total - off)\n            return -1;\n        if (cfg[off + 1] == AC_DT_INTERFACE) {\n            if (dlen < 9)\n                return -1;\n            seen = 1;\n        } else if (cfg[off + 1] == AC_DT_ENDPOINT && seen && dlen < 7) {\n            return -1;\n        }\n        off += dlen;\n    }\n    return 0;\n}\n\n/* Whether a port can be found in this alternate, or its notification. */\nstatic int AcUseful(const AC_ALT *a)\n{\n    return (a->If.Class == 0x02 && a->If.SubClass == 0x02) || AcHasBulkPair(a) ||\n           (a->If.Number == 0 && a->If.Alt == 0 && AcFindEp(a, 3, 1) >= 0);\n}\n\n/* Fills alts[]; returns the count, or -1 if malformed. A configuration of more\n   alternates than the table holds is not refused: those no port can be found\n   in give up their places, and past a table of useful ones the rest is left\n   out. Of an alternate's endpoints the first usable one of each type and\n   direction that a port uses is kept. */\nstatic int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)\n{\n    AC_U32 total, off;\n    AC_ALT *a = 0;\n    int n = 0, i, k;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        if (cfg[off + 1] == AC_DT_INTERFACE) {\n            if (a != 0)\n                a->End = off;\n            a = 0;\n            if (n >= max) {\n                for (i = 0, k = 0; i < n; i++)\n                    if (AcUseful(&alts[i])) {\n                        if (k != i)\n                            alts[k] = alts[i];\n                        k++;\n                    }\n                n = k;\n            }\n            if (n >= max)\n                continue;\n            a = &alts[n++];\n            a->If.Number = cfg[off + 2];\n            a->If.Alt = cfg[off + 3];\n            a->If.NumEp = cfg[off + 4];\n            a->If.Class = cfg[off + 5];\n            a->If.SubClass = cfg[off + 6];\n            a->If.Protocol = cfg[off + 7];\n            a->Start = off;\n            a->End = total;\n            a->NumEps = 0;\n        } else if (cfg[off + 1] == AC_DT_ENDPOINT && a != 0) {\n            AC_U8 type = (AC_U8)(cfg[off + 3] & 3);\n            AC_U16 mp = (AC_U16)(AcLe16(cfg + off + 4) & 0x07FF);\n            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&\n                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {\n                a->EpAddr[a->NumEps] = cfg[off + 2];\n                a->EpAttr[a->NumEps] = cfg[off + 3];\n                a->EpMax[a->NumEps] = mp;\n                a->EpInterval[a->NumEps] = cfg[off + 6];\n                a->NumEps++;\n            }\n        }\n    }\n    return n;\n}\n\nint AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max)\n{\n    AC_U32 total, off;\n    int n = 0;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        if (cfg[off + 1] != AC_DT_INTERFACE)\n            continue;\n        if (n >= max)\n            return -1;\n        out[n].Number = cfg[off + 2];\n        out[n].Alt = cfg[off + 3];\n        out[n].NumEp = cfg[off + 4];\n        out[n].Class = cfg[off + 5];\n        out[n].SubClass = cfg[off + 6];\n        out[n].Protocol = cfg[off + 7];\n        n++;\n    }\n    return n;\n}",
+      "reason": "Record 0013, section 16.3 (S4; question 376): a configuration of more alternates than the table, or an alternate of more endpoints, is not refused or lost; the walk stays bounded."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        556,
+        556
+      ],
+      "sha1": "b8bb3ce05dfb6b1b6e359db2e17da83caac44aa5",
+      "text": "    if ((flow->Status & AC_fXoffSent) && (*q->Count < dcb->XonLim || *q->Count == 0)) {",
+      "reason": "Record 0013, section 16.3 (S2; question 376): with XonLim 0 the XON was never owed; an empty queue owes it."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "replace",
+      "lines": [
+        68,
+        85
+      ],
+      "sha1": "3741ae9738d69070c1132569bc1759af9455de51",
+      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;",
+      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176)."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        139
+      ],
+      "sha1": "10fe4d8635ea3fb8c269881a984fd638fc71dec6",
+      "text": "/* A port's block, the core's: valid from RdcuSrPortInfo until Detach, and with\n   a session open until that session's close. */\ntypedef struct RdcuSrPort RDCUSR_PORT;\nstruct RdcuClInst;\nstruct AC_DCB;\n\n/* Statuses beside the contract's. */\n#define RDCUSR_E_BUSY   (-100L)     /* a session is open, or the last one's close still runs */\n#define RDCUSR_E_FULL   (-101L)     /* the queue is full: the caller keeps the operation */\n\ntypedef struct RDCUSR_PORT_INFO {\n    RDCUSR_PORT  *Port;\n    unsigned long Caps;             /* UCIF_CAP_* */\n    UCIF_LIMITS   Limits;\n    unsigned long Interface;        /* bInterfaceNumber */\n    unsigned long Family;           /* AC_FAM_* */\n    unsigned long Vendor, Product;\n    unsigned long SerialIndex;      /* iSerialNumber, 0 none */\n} RDCUSR_PORT_INFO;\n\n/*\n * The entries (record 0013, sections 5 and 5.1). Context work or deferred, the\n * core's lock not held; a callback may call them. None calls a callback, and\n * none waits but RdcuSrClose given RDCUSR_RUN_NONE (work). An entry begun is\n * waited for by Detach. A host calls Detach only once every entry it let\n * begin has returned, and lets none begin from then until Detach has\n * returned but from inside one of the core's callbacks (section 16.2).\n */\nunsigned long RdcuSrPortCount(struct RdcuClInst *inst);\nlong RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *info);\nlong RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb);\nlong RdcuSrClose(RDCUSR_PORT *port, unsigned long run);\nlong RdcuSrKick(RDCUSR_PORT *port, unsigned long flags);\nlong RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op);\n/* The settings the mask names; 0, a status, or AcApplyDcb's and AcCheckLine's\n   error (AC_IE_*), nothing changed. */\nlong RdcuSrSetState(RDCUSR_PORT *port, const struct AC_DCB *dcb, unsigned long mask);\n",
+      "reason": "Record 0013, section 5 (questions 173 and 375): the upper edge's entries."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        26
+      ],
+      "sha1": "feb5cd1ae93cd284a330127e0b52b09019497a16",
+      "text": "#define AC_FAM_CH341   4     /* the CH340 and CH341, written here (question 211) */",
+      "reason": "Question 211: the CH340 and CH341 family, written here: its number among the chip families."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        71
+      ],
+      "sha1": "bd45c7b572b1059818f851273933114fb9f31b15",
+      "text": "#define AC_CF_CHLIMIT 0x80   /* CH341: a restricted part, its BREAK register not readable (the same bit, another family) */",
+      "reason": "Question 211: a CH341 part found restricted at the attach (its BREAK register not readable) is flagged in the port's flags, the bit PL2303 uses for its line, another family."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        81
+      ],
+      "sha1": "7311bc7711ed45c3415fed30b712500d027b91d7",
+      "text": "    AC_U8  Stalled;      /* the previous step's transfer ended in a STALL (set by the core) */\n    AC_U8  Tries;        /* a module's retries of its current transfer */",
+      "reason": "Question 211: the transfer step a module retries: whether the previous step ended in a STALL, set by the core, and a module's count of tries of its current transfer."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        128
+      ],
+      "sha1": "ff16846b6fec16e7ae2c7dd58f68519b1b236957",
+      "text": "#define AC_STEP_FAIL   4     /* ORed in with DONE, at AC_OP_INIT alone: the part could not be set up, the port is not started */",
+      "reason": "Question 211: the step generator's answer that a part could not be set up at its initialization, so the port is not started."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        187
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "/* CH341: the divisor and prescaler value for `rate` (0: none); and for a\n   restricted part (AC_CF_CHLIMIT), whose prescalers below 3 take no factor. */\nAC_U32 AcCh341Divisor(AC_U32 rate);\nAC_U32 AcCh341DivisorLimited(AC_U32 rate);\n",
+      "reason": "Question 211: the CH341's divisor and prescaler for a rate, and the divisor for a restricted part."
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "about": "The lines the candidate candidate/usb-wdm-free/midi rewrites on arrival (design record 0020, section 2): comments of usb-wdm-free that carry a date or name a review, which no tracked file here may (AGENTS.md, Commits and tracked text). Each entry names the file here, the line (usb-wdm-free's numbering, no line being added or removed), the SHA-1 of the source line's text (the line itself is not repeated, since it carries what the rewrite removes), the line as it arrives and the reason. Only comment text changes.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "entries": [
+    {
+      "file": "candidate/usb-wdm-free/midi/umcore.h",
+      "line": 91,
+      "source_sha1": "cdcbb510258bed02745fe4fe164730acd7437b84",
+      "arrived": "#define UM_NAME_MARK \" (wdm-free)\"   /* the project's mark (owner) */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/msdesc.c",
+      "line": 238,
+      "source_sha1": "aee0c3262f9126466b025be19f1386b7eff7718e",
+      "arrived": "     * (owner), then the product is cut from its end; the part",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umtest.c",
+      "line": 356,
+      "source_sha1": "f19b68b2c8f98972da60d394225a9bcee351d25e",
+      "arrived": "     * (owner), before the cut; the jack and \" MIDI n\" stay. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 305,
+      "source_sha1": "c6f46d4b22f73ea2239754db60c8cc22366684e5",
+      "arrived": "         * with a configuration handle but left every pipe entry empty (the",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 417,
+      "source_sha1": "20a448ebdcf6c6c1fe0c0be3c3cc51b41da3e4dd",
+      "arrived": "             * and a tail is ignored. Larger endpoints are refused.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 418,
+      "source_sha1": "05911ca1910aa76d83b6ad1bec5e87d4536c24ff",
+      "arrived": "             * */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 547,
+      "source_sha1": "15d2e1aaff620eac7d8aa1b7efa3455d3fa451df",
+      "arrived": "     * chain cannot hold the processor at DISPATCH.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 553,
+      "source_sha1": "780c2ccda9332a8393a77262656072e3b575bb3e",
+      "arrived": "     * before the slot is idle. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 559,
+      "source_sha1": "429255ed0c1155084335c7e9752730a01ebdbb6e",
+      "arrived": "        pipe->RetryAt.QuadPart = (LONGLONG)KeQueryInterruptTime() + 1000000;   /* not wall time */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 584,
+      "source_sha1": "0f31c7607264f7f4fb14b7d30cddee3a63e60386",
+      "arrived": "     * the delay has passed, not by a sibling's refill. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 698,
+      "source_sha1": "07df2188d5e2422103a22e0cb134c1b7d8af61be",
+      "arrived": "     * (fatal exception 0E on REMOVE, the test log), so there the",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/umusb.c",
+      "line": 729,
+      "source_sha1": "ef4440fc58b1a0beda084b3aabbf430a46b20fa8",
+      "arrived": "                 * pending beside a stall: keep it. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review tool or a review round; the name is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/usbmidi.inf",
+      "line": 22,
+      "source_sha1": "c622d2b05d6cb6312717d921ac85f24039372395",
+      "arrived": "DriverVer=01/01/2026,0.1.3.0",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out (to the first of the year, the form this repository's INFs carry), the version kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/midi/usbmidi.inf",
+      "line": 96,
+      "source_sha1": "2273ce4ce4071a2e775ab77eb359f47d14c0b808",
+      "arrived": "; not in use (a test log).",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    }
+  ]
+}

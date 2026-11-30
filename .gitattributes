@@ -1,0 +1,4 @@
+* text=auto eol=crlf
+
+# Release files are kept byte for byte as published
+releases/** -text

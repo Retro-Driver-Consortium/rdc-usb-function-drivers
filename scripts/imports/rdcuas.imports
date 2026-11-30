@@ -1,0 +1,64 @@
+# rdcuas.imports - what rdcuas.sys (the UAS driver: the WDM front end src/class/uas/rdcuasfd.c and
+# rdcuaspd.c with the UAS engine, the SRB part, the helpers of src/common and the URB adapter and WDM
+# host of src/adapt; design record 0037; in the x86 image also the storage unit core and the I/O
+# Supervisor side, design record 0047) may import on x86, for scripts/check-imports.ps1.
+# Drafted from the image scripts/build-uasfe.ps1 builds, which imports exactly these rows.
+# Every row is in win98-first.exports and win98-second.exports beside this file.
+hal.dll!KeGetCurrentIrql
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExfInterlockedInsertTailList
+ntoskrnl.exe!ExfInterlockedRemoveHeadList
+ntoskrnl.exe!InterlockedCompareExchange
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAllocateMdl
+ntoskrnl.exe!IoAttachDeviceToDeviceStack
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoDeleteDevice
+ntoskrnl.exe!IoDetachDevice
+ntoskrnl.exe!IoFreeMdl
+ntoskrnl.exe!IoGetConfigurationInformation
+ntoskrnl.exe!IoGetDeviceProperty
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoInvalidateDeviceRelations
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeGetCurrentThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!MmMapLockedPages
+ntoskrnl.exe!MmProbeAndLockPages
+ntoskrnl.exe!MmUnlockPages
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!ObfReferenceObject
+ntoskrnl.exe!PoCallDriver
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!RtlUnwind
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwSetValueKey
+ntoskrnl.exe!ZwWaitForSingleObject
+ntoskrnl.exe!RtlQueryRegistryValues
+ntoskrnl.exe!RtlInitUnicodeString

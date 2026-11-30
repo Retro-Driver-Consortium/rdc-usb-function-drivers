@@ -1,0 +1,54 @@
+{
+  "about": "The plan of the candidate candidate/usb-wdm-free/audio-tests (design record 0017, sections 4.3 and 5; roadmap tasks 7.6 and 7.8): the host tests of usb-wdm-free's uac2 that the merged core's modules are held to, at the commit, each with its line count and the SHA-256 of its blob.",
+  "source_project": "usb-wdm-free",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_prefix": "src/audio/",
+  "dest": "candidate/usb-wdm-free/audio-tests",
+  "manifest": "candidate/usb-wdm-free/audio-tests/ARRIVAL.tsv",
+  "count": 7,
+  "design_record": "record 0017, sections 4.3 and 5; roadmap tasks 7.6 and 7.8",
+  "files": [
+    {
+      "source": "uac2/desctest.c",
+      "lines": 938,
+      "sha256": "31e49456f2aa857eb5d860c12d609534629c1b218090b712135a9ae73447ee2c",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac2/captest.c",
+      "lines": 975,
+      "sha256": "93b1104da83cccbd60c0ee05ab049fc1c27ced7ff81617462f32763b7cfb27ef",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac2/voltest.c",
+      "lines": 570,
+      "sha256": "ca4e4e851face59244f684773723da94c06b168704c1b6bd6925197d9ca61729",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac2/ratetest.c",
+      "lines": 306,
+      "sha256": "e95b2b3be57da84570b6ef2df3a62e25e2f31661006d8ce158c81c7f789840ad",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac2/leveltest.c",
+      "lines": 588,
+      "sha256": "c4721f32f14533ad22fb442f8e85debfdf100b5a93860e8fd3c175f71387fb22",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac2/watchtest.c",
+      "lines": 145,
+      "sha256": "68f600c2306812450aefa91c3b39b23a43f1821bcd61788c12e3076de7b1c70b",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac2/ctltest.c",
+      "lines": 139,
+      "sha256": "994fd88683c6ef6131c7a54b0967fdc305f92e387b3a4baaf5a49ddf90e94c3d",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    }
+  ]
+}

@@ -1,0 +1,1058 @@
+{
+ "about": "The second range map of the audio core (design record 0017, section 10; roadmap tasks 7.1, 7.3 and 7.4; questions 12, 216, 218, 473 and 474): the engine and the synthesizer of the candidate candidate/winusb-1.4-pre/audio into src/class/audio, every line of its files placed once or left out with its class and its place, the renames applied by word to every placed line no edit covers, the edits each pinned by the SHA-1 of the candidate lines it replaces and with its reason. Line numbers are the candidate's, which lacks the held ranges of HELD.tsv. audio_arrival.py checks it with the first map's code.",
+ "files": [
+  "candidate/winusb-1.4-pre/audio/aeng.c",
+  "candidate/winusb-1.4-pre/audio/audio.h",
+  "candidate/winusb-1.4-pre/audio/srctab.h",
+  "candidate/winusb-1.4-pre/audio/synth.c",
+  "candidate/winusb-1.4-pre/audio/synthtab.h"
+ ],
+ "renames": [
+  {
+   "pattern": "\\bplat_ms\\b",
+   "new": "aeng_ms",
+   "reason": "The host's clock through the engine's table (question 474)."
+  },
+  {
+   "pattern": "\\bmemset\\b",
+   "new": "aeng_set",
+   "reason": "No C library in a core (AGENTS.md, Coding style): the engine's own (question 474)."
+  },
+  {
+   "pattern": "\\bmemcpy\\b",
+   "new": "aeng_copy",
+   "reason": "As above."
+  }
+ ],
+ "ranges": [
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1,
+    44
+   ],
+   "sha1": "95eeaea20185f04a493f84243918a3acda586821",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.c"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    45,
+    45
+   ],
+   "sha1": "6e8c4ca730322a46f1d2282796038b8a6d7d6f2b",
+   "class": "host",
+   "place": "the host's cache flush (struct aehost, flush): WINUSB 1.4-pre's choice between CLFLUSH and WBINVD is the host's (question 474)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    46,
+    217
+   ],
+   "sha1": "c5083e2dcecd538d22296bc5b6e75ce050157585",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.c"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    218,
+    298
+   ],
+   "sha1": "7d24d884d9ba4d14a898fd0484cadac74efd5370",
+   "class": "host",
+   "place": "rdc-usb-dos: the saved mixer settings (WINF_AUD_VOLS: on DOS a file, on Windows 95/98/ME the registry), the host's: it applies them through aeng_mix after a device registers and stores them after a set (record 0017, section 10.1; question 473)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    299,
+    1120
+   ],
+   "sha1": "a809ef2cc654c30bc3e4cb6cdf531e6a16cf9268",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.c"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1121,
+    1132
+   ],
+   "sha1": "4c809fb6b681c70b9373696c727743a64d1434fb",
+   "class": "host",
+   "place": "Windows 95/98/ME: where a device is for its devnodes (WINF_AUD_DSNODE), the host's (question 473)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1133,
+    1271
+   ],
+   "sha1": "58cd4f0dd369a61b7384689fbb28634e648eb279",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.c"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1272,
+    1334
+   ],
+   "sha1": "ccf2da640fa29eb7c17c568796f4ceace468204c",
+   "class": "host",
+   "place": "rdc-usb-dos: the programming interface's requests (WINF_AUD_*), decoded by the host, which calls aeng_open, aeng_ctl, aeng_mix and aeng_dev_midi (record 0017, section 10.1; question 473)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1335,
+    1354
+   ],
+   "sha1": "462c137ee159102b5bd60336d755a882577ca4d1",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.c"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1355,
+    1357
+   ],
+   "sha1": "7ff7993fe97022bc1d57250e8bf54a3a0949bf4d",
+   "class": "host",
+   "place": "rdc-usb-dos: the programming interface's requests (WINF_AUD_*), decoded by the host, which calls aeng_open, aeng_ctl, aeng_mix and aeng_dev_midi (record 0017, section 10.1; question 473)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    1,
+    80
+   ],
+   "sha1": "90b7c13d36d072fe5928561617371783d45c9ddc",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.h"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    81,
+    104
+   ],
+   "sha1": "1ecca1ee2a2fd6184d2d2e0052d1f2c35a3ae3dc",
+   "class": "not USB",
+   "place": "WINAUDIO's PCI sound devices: parts that are not USB are left out of the RDC USB repositories (AGENTS.md, The parent projects)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    105,
+    133
+   ],
+   "sha1": "7bdd1c795445025cda1cb942436fe69ca2d1643d",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.h"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    134,
+    135
+   ],
+   "sha1": "c4b985fd0efa5d9b46808be675654a8f3a750fd6",
+   "class": "host",
+   "place": "Windows 95/98/ME: where a device is for its devnodes, with aeng_ds_loc (question 473)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    136,
+    139
+   ],
+   "sha1": "8f5bc7dd066a350bc9d6efd19a595e4828de20dc",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.h"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    140,
+    142
+   ],
+   "sha1": "68ca466c4ef3bf148487bdd6e710bb759b71f93a",
+   "class": "held",
+   "place": "the sound bridge between WINAUDIO and WINUSB: question 213 holds its code, which never entered the candidate; its prototypes go with it"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    143,
+    150
+   ],
+   "sha1": "0f74f85e528d626ac15dcca7ec6b7c2d9333ed7b",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.h"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    151,
+    164
+   ],
+   "sha1": "456734e6de528bf57565797e5b5c648b1abc3e12",
+   "class": "not USB",
+   "place": "WINAUDIO's PCI sound drivers (HD Audio, AC'97, Ensoniq, EMU10K): parts that are not USB are left out (AGENTS.md, The parent projects)"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    165,
+    168
+   ],
+   "sha1": "4634ac441d920ec238a434dc2d0a5613262cacdb",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuauen.h"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "lines": [
+    1,
+    715
+   ],
+   "sha1": "7c869d70128904a667d0c33ca9848f076cfa1f52",
+   "class": "synthesizer",
+   "dest": "src/class/audio/rdcuausy.c"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/synthtab.h",
+   "lines": [
+    1,
+    172
+   ],
+   "sha1": "1dfc4914ffca2597dd034e055fb87444819df616",
+   "class": "synthesizer",
+   "dest": "src/class/audio/rdcuaust.h"
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/srctab.h",
+   "lines": [
+    1,
+    270
+   ],
+   "sha1": "ec33416c54fe47ff6527317edea28b78629854dd",
+   "class": "engine",
+   "dest": "src/class/audio/rdcuausr.h"
+  }
+ ],
+ "edits": [
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "cff4d0f3bb76bae1e518c76e914e3fa0c8200e03",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "/* rdcuauen.c (WINUSB 1.4-pre's aeng.c) - sound engine: streams in shared rings, mixing, sample rate conversion, capture."
+   ],
+   "reason": "The file's name here and its origin, as the storage core's files carry theirs (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    4,
+    5
+   ],
+   "sha1": "d46df3f8e2cce32de31da0db2b1e317e6ac9a145",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "#include \"rdcuauen.h\"",
+    "#include \"rdcuausr.h\"",
+    "#ifdef _MSC_VER",
+    "/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of a constant",
+    "   condition (SB_ON), of int narrowed by assignment and of assignment in a condition */",
+    "#pragma warning(disable: 4127 4244 4706)",
+    "#endif"
+   ],
+   "reason": "The headers by their names here (record 0017, section 10.1); three of MSVC 6.0's level-4 warnings off for this file, which WINUSB 1.4-pre builds with Open Watcom alone and which Open Watcom 2 builds with no warning at -w3, so that its lines stay as they arrived (record 0017, section 10.4)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    49,
+    49
+   ],
+   "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "",
+    "static struct aehost host;          /* the host's table (aeng_init; question 474) */",
+    "",
+    "/* a direction its device has, with a rate and a ring: the divisors of the conversion and",
+    "   the service (record 0017, section 10.1) */",
+    "#define AE_HAS(a, dir) ((dir) ? ((a)->caps & WINAC_IN) && (a)->in.rate && (a)->in.size : \\",
+    "                     ((a)->caps & WINAC_OUT) && (a)->out.rate && (a)->out.size)",
+    "",
+    "/* no C library in a core (AGENTS.md, Coding style): memset and memcpy written here, and the",
+    "   host's clock */",
+    "void aeng_set(void *p, int c, u32 n)",
+    "{",
+    "    u8 *d = (u8 *)p;",
+    "    while (n--) *d++ = (u8)c;",
+    "}",
+    "",
+    "void aeng_copy(void *p, const void *q, u32 n)",
+    "{",
+    "    u8 *d = (u8 *)p;",
+    "    const u8 *s = (const u8 *)q;",
+    "    while (n--) *d++ = *s++;",
+    "}",
+    "",
+    "u32 aeng_ms(void)",
+    "{",
+    "    return host.ms ? host.ms() : 0;",
+    "}",
+    ""
+   ],
+   "reason": "The host's table, and the two C library functions the engine and the synthesizer call, written here; the clock through the table, in place of plat_ms (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    128,
+    128
+   ],
+   "sha1": "1f30910868bafda6268a9f9f4d12ae279df43644",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    struct winring *r = s->direct ? s->direct : host.ring ? host.ring(s->ring) : NULL;"
+   ],
+   "reason": "The ring at a stream's address through the host's table, in place of plat_sysrm, which turned a real-mode address of the system VM into a pointer (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    310,
+    310
+   ],
+   "sha1": "5146a778a02eb15402ac62854f8c6c6bd6eed327",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    322,
+    322
+   ],
+   "sha1": "4e98899e20562508b02d27a60ef352569547def2",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "The saved settings are the host's (record 0017, section 10.1; question 473); the log line goes with them."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    328,
+    329
+   ],
+   "sha1": "0e3736173de518319fc27e89b1a3cf6706bff3cd",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    362,
+    371
+   ],
+   "sha1": "ebe0ccb9339ebc84eaa77d9831fe632663c18640",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "void aeng_flush_dma(void *p, u32 n)",
+    "{",
+    "    if (host.flush) host.flush(p, n);",
+    "}"
+   ],
+   "reason": "The cache flush through the host's table: CPUID, CLFLUSH and WBINVD are the host's (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    490,
+    490
+   ],
+   "sha1": "720b2a1d4fde5e4b153ca81713a7b0f8d4df0011",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    u32 ms = h->latms ? h->latms : (lowlat ? host.latlow : host.lat) + h->adapt;"
+   ],
+   "reason": "The default latency from the host's table, in place of plat_mode: WINUSB 1.4-pre's 70 ms in its VxD, 40 and 400 ms on DOS are the table's values for those hosts (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    572,
+    573
+   ],
+   "sha1": "e06b1bbcd9807f0ede205b983241f7b9e89faffa",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        h->late++;"
+   ],
+   "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474). The count of late services is kept."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    579,
+    579
+   ],
+   "sha1": "967bd8f79a5bc545353d8f35d66dee9296e50a7a",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    680,
+    680
+   ],
+   "sha1": "d80ee4ac4b09d63ff47cb9f3d5f5d7b45424ca86",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    /* a direction with no ring or no rate is not started: the service divides by its size",
+    "       and the synthesizer by its rate (record 0017, section 10.1) */",
+    "    if (h->running || a->gone || !h->size || !h->rate) return;"
+   ],
+   "reason": "The one place every start of a direction passes: a direction its device does not have (a function attached again with one side only, or a device given with one ring) is not started, so neither the service's modulo by the ring's size nor the synthesizer's rate set from it is ever reached with 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    743,
+    746
+   ],
+   "sha1": "3496e628142e627c822a53f24511d02ffee5d0c0",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "void aeng_init(const struct aehost *h)",
+    "{",
+    "    host = *h;",
+    "    aeng_set(streams, 0, sizeof(streams));",
+    "    synth_dev = rt_dev = -1;            /* none chosen yet, after a shutdown too */",
+    "    synth_init(host.nosynth);"
+   ],
+   "reason": "The host's table given at the start; the synthesizer told whether it is off, in place of the control block's /NOSYNTH (record 0017, section 10.2; question 474); and no device chosen for the synthesizer or the real-time streams, which WINUSB 1.4-pre has only from its static initial values, so that an engine started again after aeng_shutdown chooses afresh (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    772,
+    772
+   ],
+   "sha1": "16c75e287eb8227dc326bdc009c0f2d0dc6c5363",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    784,
+    785
+   ],
+   "sha1": "fbe255e28a4b14c3df6fc17b2887f41aafbbc471",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    /* a device that is not hidden first, then any (WINUSB 1.4-pre: with /USBSB the bridge to",
+    "       WINUSB first, a part of WINAUDIO's that never arrives, question 213) */"
+   ],
+   "reason": "WINUSB 1.4-pre's /USBSB chooses WINAUDIO's bridge, held by question 213; with it never set a device that is not hidden is taken first, as WINUSB 1.4-pre does then (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    789,
+    789
+   ],
+   "sha1": "4a1ccd84ccb2d6f965dbf747910438b187f29d4d",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "                (pass || !adevs[d]->hidden))"
+   ],
+   "reason": "As the comment above: the option of the bridge left out (question 213)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    879,
+    879
+   ],
+   "sha1": "3643b575ccf09a927f39b387f587addd71bdb400",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    cushion = lowlat ? host.cushlow : host.cush;"
+   ],
+   "reason": "The cushion from the host's table, in place of plat_mode (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    967,
+    967
+   ],
+   "sha1": "67dc4224ad8fdf74f494eb21fce5782ab559471a",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    836,
+    836
+   ],
+   "sha1": "a6c1a0b42891d62312d150506e9996626ef93699",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (d < 0 || !AE_HAS(adevs[d], 0)) return -1;"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1162,
+    1162
+   ],
+   "sha1": "907f911ef9497395ef35bf0ac0d6e4af701ba0d0",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!AE_HAS(a, dir)) return WINE_NODEV;"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    874,
+    874
+   ],
+   "sha1": "f49c0729d185d175ba4068d559a393a5801bcbed",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!run || !a || a->gone) return;",
+    "    if (!AE_HAS(a, 0)) {",
+    "        s->running = 0;",
+    "        return;",
+    "    }"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    896,
+    896
+   ],
+   "sha1": "9bbc11cc1374bef5e2e1fac265f7958be30707d8",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (a && AE_HAS(a, 0)) rs_init(&s->rs, rate, a->out.rate);"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    932,
+    932
+   ],
+   "sha1": "606f047f17bceb119c13d9a89947a285f00e88e8",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!s || !(a = adev_get(s->dev)) || a->gone || !AE_HAS(a, 0)) return -1;"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    981,
+    981
+   ],
+   "sha1": "6d858a032e65fda0532e64a22b836627ae18223f",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!AE_HAS(a, 0)) return;",
+    "    s->lastfill = 0;"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1067,
+    1067
+   ],
+   "sha1": "59cf6290ced23527d43568094b1dfbbd127ddddf",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (AE_HAS(a, 0)) rs_rate(&s->rs, rate, a->out.rate);"
+   ],
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1151,
+    1157
+   ],
+   "sha1": "44ed59e57f3c72a45a0c06e2e7f9fb2d0c1ff11b",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "/* ---------------------------------------------------------------- the host's interface",
+    "",
+    "   The stream and mixer requests of the host's programming interface (on rdc-usb-dos,",
+    "   WINF_AUD_OPEN, WINF_AUD_CTL, WINF_AUD_MIX and WINF_AUD_MIDI), each as WINUSB 1.4-pre's",
+    "   API takes it once the host has decoded the request; the answers are WINE_*. */",
+    "",
+    "/* a wave stream: dir 0 playback, 1 recording; ring the address the host's table turns into",
+    "   the stream's ring; *id the stream's number, from 1 */",
+    "int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u32 *id)",
+    "{",
+    "    struct adev *a = adev_get(dev);"
+   ],
+   "reason": "The stream's open drawn from the API's (question 473): the decoding of the request block is the host's; what opens a stream in the engine's table is the engine's (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1172,
+    1172
+   ],
+   "sha1": "0b819a910bb50f2aec5aa35c6d36054ac61d52e8",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    s->ring = ring;"
+   ],
+   "reason": "As above: the ring's address as the host gives it (question 473)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1188,
+    1190
+   ],
+   "sha1": "5d242666b00d5be3341e5aa6575bf9db5022f82f",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    *id = (u32)(s - streams) + 1;"
+   ],
+   "reason": "As above: the stream's number returned to the host; the log line left out (questions 473 and 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1194,
+    1194
+   ],
+   "sha1": "d438b6bc4d170e4b42c9e95f289b858c203a3860",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "/* a stream's control: n its number, op AC_*, arg the value of AC_VOLUME */",
+    "int aeng_ctl(u32 n, u32 op, u32 arg)"
+   ],
+   "reason": "The stream's control drawn from the API's (question 473; record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1199,
+    1199
+   ],
+   "sha1": "9525828342df43652a17be276e57a5ecd5d03df6",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [],
+   "reason": "As above: the stream's number is a parameter (question 473)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1204,
+    1204
+   ],
+   "sha1": "0c3a909adf2ae700ec26dbde01d32a2f67e16287",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    switch (op) {"
+   ],
+   "reason": "As above (question 473)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1206,
+    1206
+   ],
+   "sha1": "d0bf9a5fbac9ea851b88c124e30ddadf53325097",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        if (a && !AE_HAS(a, s->dir)) return WINE_NODEV;",
+    "        if (a && !a->gone) hw_start(a, s->dir);"
+   ],
+   "reason": "A stream is not started on a direction its device no longer has: a function attached again can come back with one side only, and its stream of the other side stays open (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1220,
+    1220
+   ],
+   "sha1": "90a3dfad672b1344c02b79ab1072803b5eaf1e2c",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        if (a && AE_HAS(a, s->dir)) {"
+   ],
+   "reason": "As above: the resampler is not set again for a direction the device no longer has, whose rate is 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1230,
+    1231
+   ],
+   "sha1": "ffa75ebb34ae3a728e1ac1d23ac7cbb0e5b4731d",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        s->vl = (arg & 0xFFFF) + 1;",
+    "        s->vr = (arg >> 16) + 1;"
+   ],
+   "reason": "As above (question 473)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1239,
+    1242
+   ],
+   "sha1": "80f91b9b903f4c4ac97a62fa5c36429609a646dd",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "/* a mixer control of device dev: ctl MX_*, MX_SRC or MX_MUTE, set to val when set is not 0; *ret",
+    "   its value. The saved settings are the host's (question 473): it stores them after a set. */",
+    "int aeng_mix(int dev, u32 ctl, int set, u32 val, u32 *ret)",
+    "{",
+    "    struct adev *a = adev_get(dev);"
+   ],
+   "reason": "The mixer's control drawn from the API's (question 473; record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1245,
+    1250
+   ],
+   "sha1": "767942559f594b753a006b3c4252bbd3d560278e",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        if (set && (val & a->insrcs)) {",
+    "            a->insrc = (u8)val;",
+    "            if (a->ops->set_src && !a->gone) a->ops->set_src(a, (int)val);",
+    "        }",
+    "        *ret = a->insrc;"
+   ],
+   "reason": "As above: the value a parameter, the saved settings the host's (question 473); and the source no longer given to a device that is gone, as the volumes and the mute are not, so that a function detached is not called; the source is kept and given to it when it is registered again (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1255,
+    1259
+   ],
+   "sha1": "c9f64bd03401faacf4e87dcc9ad18b1656a4c1e3",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "            a->mute = val != 0;",
+    "            if (a->ops->set_vol && !a->gone) a->ops->set_vol(a, MX_MASTER, hwval(a, MX_MASTER));",
+    "        }",
+    "        *ret = a->mute;"
+   ],
+   "reason": "As above (question 473)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1264,
+    1268
+   ],
+   "sha1": "962e4c731bdc4666bbb5895928ffcbfa6b9827f2",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        a->vol[ctl] = val;",
+    "        if (a->ops->set_vol && !a->gone) a->ops->set_vol(a, (int)ctl, hwval(a, (int)ctl));",
+    "    }",
+    "    *ret = a->vol[ctl];"
+   ],
+   "reason": "As above (question 473)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1335,
+    1335
+   ],
+   "sha1": "7143e29c55f5985fc48c640e80f739f87c5dc4ea",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "/* a MIDI message of len bytes to device d, 0xFF the synthesizer on the first device that has",
+    "   one: the device's USB MIDI output, else the synthesizer playing on it */",
+    "int aeng_dev_midi(int d, const u8 *p, int len)",
+    "{",
+    "    struct adev *a;",
+    "        if (d == 0xFF) {                        /* the synthesizer on the default device */"
+   ],
+   "reason": "The MIDI request drawn from the API's (question 473): the short message's decoding is the host's; which device plays it, and the synthesizer's device, are the engine's (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1354,
+    1354
+   ],
+   "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "}"
+   ],
+   "reason": "As above: the end of the function in place of the end of the request's case."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "4a089ef85a67e45b6e4297a44d3c4d09a5c38d33",
+   "dest": "src/class/audio/rdcuauen.h",
+   "kind": "replace",
+   "text": [
+    "/* rdcuauen.h (WINUSB 1.4-pre's audio.h) - WIN sound engine: devices (HDA, AC'97, USB Audio) and streams."
+   ],
+   "reason": "The file's name here and its origin (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    6,
+    8
+   ],
+   "sha1": "53dd11e8215d99298c76eb36b84a95c0929b327d",
+   "dest": "src/class/audio/rdcuauen.h",
+   "kind": "replace",
+   "text": [
+    "#ifndef RDCUAUEN_H",
+    "#define RDCUAUEN_H",
+    "#include \"rdcuauet.h\""
+   ],
+   "reason": "The guard by the file's name here; the base types, the facts of the ring and the host's table from rdcuauet.h in place of core.h (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    105,
+    105
+   ],
+   "sha1": "af5c8cd81d0ffc41bc16b746fc90c47248ec7a83",
+   "dest": "src/class/audio/rdcuauen.h",
+   "kind": "replace",
+   "text": [
+    "/* Contexts, in the words of the contract (src/include/rdcuclsv.h; record 0017, section 10.2):",
+    "   every function below, the synthesizer's too, is called in the host's work or deferred",
+    "   context, never in an interrupt, and one at a time: they share the engine's tables and its",
+    "   mixing buffers, so the host serializes every call (aeng_poll and aeng_tick among them, and",
+    "   aeng_ds_pos, which WINUSB 1.4-pre's comment reads without its lock) as one. None waits.",
+    "   The device's operations (struct adevops) and the host's table (struct aehost) are called",
+    "   from inside these calls, with that serialization held, and call none of them. A device",
+    "   given to adev_register stays where it is until aeng_shutdown has returned: the engine",
+    "   keeps it after adev_unregister and aeng_remove, to give it its number and settings again",
+    "   when it is registered again. */",
+    "int adev_register(struct adev *a);"
+   ],
+   "reason": "The contexts of the engine's calls and the life of a registered device, as AGENTS.md asks of a core's functions (record 0017, section 10.2; question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    109,
+    109
+   ],
+   "sha1": "141649e34b83a8fc39b3c351ffbcc01a211956b0",
+   "dest": "src/class/audio/rdcuauen.h",
+   "kind": "replace",
+   "text": [
+    "void aeng_init(const struct aehost *h);  /* h: the host's table (rdcuauet.h), copied */"
+   ],
+   "reason": "The host's table given at the start (question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    112,
+    112
+   ],
+   "sha1": "4d9112d33f74bd6f23a20eb282b27ea28b927c97",
+   "dest": "src/class/audio/rdcuauen.h",
+   "kind": "replace",
+   "text": [
+    "int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u32 *id);",
+    "int aeng_ctl(u32 n, u32 op, u32 arg);",
+    "int aeng_mix(int dev, u32 ctl, int set, u32 val, u32 *ret);",
+    "int aeng_dev_midi(int d, const u8 *p, int len);",
+    "void aeng_set(void *p, int c, u32 n);",
+    "void aeng_copy(void *p, const void *q, u32 n);",
+    "u32 aeng_ms(void);"
+   ],
+   "reason": "The host's interface drawn from aeng_api (question 473), and the helpers the synthesizer shares (question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/audio.h",
+   "lines": [
+    145,
+    145
+   ],
+   "sha1": "cfe710c3ec803aa6593016f05657a0daee02ff90",
+   "dest": "src/class/audio/rdcuauen.h",
+   "kind": "replace",
+   "text": [
+    "void synth_init(int off);        /* off: no synthesizer */"
+   ],
+   "reason": "The control block's /NOSYNTH as a parameter (question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "d6f442f3eff260198f1dcf2919a039a743ed67d6",
+   "dest": "src/class/audio/rdcuausy.c",
+   "kind": "replace",
+   "text": [
+    "/* rdcuausy.c (WINUSB 1.4-pre's synth.c) - General MIDI synthesizer: 32 voices of two-operator FM, 128 instruments and a"
+   ],
+   "reason": "The file's name here and its origin (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "lines": [
+    4,
+    5
+   ],
+   "sha1": "9f3e959522159a910563a79a6571bb8869d25416",
+   "dest": "src/class/audio/rdcuausy.c",
+   "kind": "replace",
+   "text": [
+    "#include \"rdcuauen.h\"",
+    "#include \"rdcuaust.h\"",
+    "#ifdef _MSC_VER",
+    "/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of int narrowed",
+    "   by assignment */",
+    "#pragma warning(disable: 4244)",
+    "#endif"
+   ],
+   "reason": "The headers by their names here; one of MSVC 6.0's level-4 warnings off for this file, as rdcuauen.c (record 0017, section 10.4)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "lines": [
+    709,
+    711
+   ],
+   "sha1": "f2c85730b8218434f6816f8062e9074a6eccd5bb",
+   "dest": "src/class/audio/rdcuausy.c",
+   "kind": "replace",
+   "text": [
+    "void synth_init(int off)",
+    "{",
+    "    disabled = off != 0;"
+   ],
+   "reason": "The control block's /NOSYNTH as a parameter (question 474)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/synthtab.h",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "1c2afea039fad897e9b3fb0e5d851c05702afa33",
+   "dest": "src/class/audio/rdcuaust.h",
+   "kind": "replace",
+   "text": [
+    "/* rdcuaust.h (WINUSB 1.4-pre's synthtab.h) - generated by tools/gensynth.py */"
+   ],
+   "reason": "The file's name here and its origin; the generator named is WINUSB 1.4-pre's."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/srctab.h",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "5063b3176b45eb4304ff2c4ce1619bc42d12ac7f",
+   "dest": "src/class/audio/rdcuausr.h",
+   "kind": "replace",
+   "text": [
+    "/* rdcuausr.h (WINUSB 1.4-pre's srctab.h) - generated by tools/gensrc.py: polyphase windowed-sinc filters */"
+   ],
+   "reason": "The file's name here and its origin; the generator named is WINUSB 1.4-pre's."
+  }
+ ]
+}

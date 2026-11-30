@@ -1,0 +1,267 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+;
+; rdcuser9.inf - Windows 98 first edition, Second Edition and ME: rdcuser.sys,
+; USB serial adapters as COM ports of VCOMM (design record 0013, sections 7
+; and 7.1; record 0038, section 10). RdcUsbSerialVcomm 1 is the VCOMM side's
+; switch there; the three settings are at their defaults, never over a value
+; already there (question 177; docs/using/serial-ports.md).
+;
+; The CDC-ACM ids are the boards of usb-wdm-free's boardids.txt with the Uno
+; and the Pico, as src/class/inf/rdcucdc.inf lists them; the CDC class match
+; and the manual model are that file's form. The bridges' ids are the rows of
+; src/manufacturer/serial marked INF in the module tables; the rows marked
+; manual only (FTDI 6001 and 6010, CP210x EA60) are reached through the
+; manual model alone, as usbcom's INF did. scripts/check-serinf.ps1 holds
+; the lists of this file and rdcuser2.inf to those files.
+;
+; Windows 2000 and XP use rdcuser2.inf; Windows 95 and NT 3.1 to 4.0 are
+; installed by rdc-winwdm and its installer, with no INF of this repository.
+;
+; A port's child device of class Ports is made by the driver itself
+; (record 0013, section 7.1), so no section here installs one.
+[Version]
+Signature="$CHICAGO$"
+Class=Ports
+ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Uno%=RDCUSER,USB\VID_2341&PID_0043
+%Uno%=RDCUSER,USB\VID_2A03&PID_0043
+%Pico%=RDCUSER,USB\VID_2E8A&PID_000A
+%Stm32%=RDCUSER,USB\VID_0483&PID_5740
+%Ch9102%=RDCUSER,USB\VID_1A86&PID_55D4
+%SparkFun%=RDCUSER,USB\VID_1B4F&PID_0110
+%SparkFunBoot%=RDCUSER,USB\VID_1B4F&PID_2B74
+%SparkFun%=RDCUSER,USB\VID_1B4F&PID_2B75
+%SparkFunBoot%=RDCUSER,USB\VID_1B4F&PID_514D
+%SparkFun%=RDCUSER,USB\VID_1B4F&PID_516D
+%SparkFunBoot%=RDCUSER,USB\VID_1B4F&PID_9203
+%SparkFun%=RDCUSER,USB\VID_1B4F&PID_9204
+%SparkFunBoot%=RDCUSER,USB\VID_1B4F&PID_9205
+%SparkFun%=RDCUSER,USB\VID_1B4F&PID_9206
+%SparkFunBoot%=RDCUSER,USB\VID_1B4F&PID_F100
+%SparkFun%=RDCUSER,USB\VID_1B4F&PID_F101
+%ArduinoBoot%=RDCUSER,USB\VID_2341&PID_0036
+%ArduinoBoot%=RDCUSER,USB\VID_2341&PID_0037
+%ArduinoBoot%=RDCUSER,USB\VID_2341&PID_0237
+%Arduino%=RDCUSER,USB\VID_2341&PID_8036
+%Arduino%=RDCUSER,USB\VID_2341&PID_8037
+%Arduino%=RDCUSER,USB\VID_2341&PID_8237
+%Adafruit%=RDCUSER,USB\VID_239A&PID_0117
+%Adafruit%=RDCUSER,USB\VID_239A&PID_800A
+%Adafruit%=RDCUSER,USB\VID_239A&PID_800B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_800F
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8013
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8018
+%Adafruit%=RDCUSER,USB\VID_239A&PID_801B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_801C
+%Adafruit%=RDCUSER,USB\VID_239A&PID_801E
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8020
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8022
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8027
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8029
+%Adafruit%=RDCUSER,USB\VID_239A&PID_802B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_802D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_802F
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8031
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8033
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8035
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8037
+%Adafruit%=RDCUSER,USB\VID_239A&PID_803D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_803F
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8043
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8045
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8047
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8049
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8051
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8053
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8071
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8087
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80AB
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80BF
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80C5
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80C9
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80CB
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80CD
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80D8
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80DA
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80DF
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80E3
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80E5
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80EB
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80ED
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80EF
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80F1
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80F7
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80F9
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80FB
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80FD
+%Adafruit%=RDCUSER,USB\VID_239A&PID_80FF
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8101
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8103
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8105
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8107
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8109
+%Adafruit%=RDCUSER,USB\VID_239A&PID_810B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_810D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_810F
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8111
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8113
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8119
+%Adafruit%=RDCUSER,USB\VID_239A&PID_811B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_811D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8121
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8123
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8125
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8127
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8129
+%Adafruit%=RDCUSER,USB\VID_239A&PID_812B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_812D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_812F
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8131
+%Adafruit%=RDCUSER,USB\VID_239A&PID_813D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8143
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8145
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8147
+%Adafruit%=RDCUSER,USB\VID_239A&PID_814D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_814F
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8151
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8153
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8155
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8157
+%Adafruit%=RDCUSER,USB\VID_239A&PID_8159
+%Adafruit%=RDCUSER,USB\VID_239A&PID_815D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_816B
+%Adafruit%=RDCUSER,USB\VID_239A&PID_816D
+%Adafruit%=RDCUSER,USB\VID_239A&PID_DEAD
+%ArduinoBoot%=RDCUSER,USB\VID_2A03&PID_0036
+%ArduinoBoot%=RDCUSER,USB\VID_2A03&PID_0037
+%Arduino%=RDCUSER,USB\VID_2A03&PID_8036
+%Arduino%=RDCUSER,USB\VID_2A03&PID_8037
+%Espressif%=RDCUSER,USB\VID_303A&PID_0002
+%Espressif%=RDCUSER,USB\VID_303A&PID_0003
+%Espressif%=RDCUSER,USB\VID_303A&PID_1001
+%Espressif%=RDCUSER,USB\VID_303A&PID_8001
+%Espressif%=RDCUSER,USB\VID_303A&PID_80A9
+%Espressif%=RDCUSER,USB\VID_303A&PID_80B4
+%Espressif%=RDCUSER,USB\VID_303A&PID_80C2
+%Espressif%=RDCUSER,USB\VID_303A&PID_80C5
+%Espressif%=RDCUSER,USB\VID_303A&PID_80D0
+%Espressif%=RDCUSER,USB\VID_303A&PID_80D3
+%Espressif%=RDCUSER,USB\VID_303A&PID_80D6
+%Espressif%=RDCUSER,USB\VID_303A&PID_80DB
+%Espressif%=RDCUSER,USB\VID_303A&PID_80DF
+%Espressif%=RDCUSER,USB\VID_303A&PID_80F8
+%Espressif%=RDCUSER,USB\VID_303A&PID_80FF
+%Espressif%=RDCUSER,USB\VID_303A&PID_810D
+%Espressif%=RDCUSER,USB\VID_303A&PID_8110
+%Espressif%=RDCUSER,USB\VID_303A&PID_8113
+%Espressif%=RDCUSER,USB\VID_303A&PID_8141
+%Espressif%=RDCUSER,USB\VID_303A&PID_8144
+%Espressif%=RDCUSER,USB\VID_303A&PID_8147
+%Espressif%=RDCUSER,USB\VID_303A&PID_814A
+%Espressif%=RDCUSER,USB\VID_303A&PID_815C
+%Espressif%=RDCUSER,USB\VID_303A&PID_8161
+%Espressif%=RDCUSER,USB\VID_303A&PID_8167
+%Espressif%=RDCUSER,USB\VID_303A&PID_8179
+%Espressif%=RDCUSER,USB\VID_303A&PID_817F
+%Espressif%=RDCUSER,USB\VID_303A&PID_8192
+%Espressif%=RDCUSER,USB\VID_303A&PID_8195
+%Espressif%=RDCUSER,USB\VID_303A&PID_819B
+%Espressif%=RDCUSER,USB\VID_303A&PID_81B8
+%Espressif%=RDCUSER,USB\VID_303A&PID_81BB
+%Espressif%=RDCUSER,USB\VID_303A&PID_81FB
+%Espressif%=RDCUSER,USB\VID_303A&PID_8216
+%Espressif%=RDCUSER,USB\VID_303A&PID_821E
+%Espressif%=RDCUSER,USB\VID_303A&PID_8221
+%Espressif%=RDCUSER,USB\VID_303A&PID_8224
+%Espressif%=RDCUSER,USB\VID_303A&PID_822B
+%Espressif%=RDCUSER,USB\VID_303A&PID_822E
+%Espressif%=RDCUSER,USB\VID_303A&PID_8231
+%Espressif%=RDCUSER,USB\VID_303A&PID_8234
+%Espressif%=RDCUSER,USB\VID_303A&PID_8237
+%Espressif%=RDCUSER,USB\VID_303A&PID_823A
+%Espressif%=RDCUSER,USB\VID_303A&PID_823D
+%Espressif%=RDCUSER,USB\VID_303A&PID_8242
+%Espressif%=RDCUSER,USB\VID_303A&PID_8249
+%Espressif%=RDCUSER,USB\VID_303A&PID_824A
+%Espressif%=RDCUSER,USB\VID_303A&PID_824B
+%Espressif%=RDCUSER,USB\VID_303A&PID_8255
+%Espressif%=RDCUSER,USB\VID_303A&PID_8290
+%Espressif%=RDCUSER,USB\VID_303A&PID_82C5
+%Espressif%=RDCUSER,USB\VID_303A&PID_82D1
+%Espressif%=RDCUSER,USB\VID_303A&PID_82DC
+%Espressif%=RDCUSER,USB\VID_303A&PID_82DF
+%Espressif%=RDCUSER,USB\VID_303A&PID_82E5
+%Espressif%=RDCUSER,USB\VID_303A&PID_82EB
+%Espressif%=RDCUSER,USB\VID_303A&PID_82F4
+%Espressif%=RDCUSER,USB\VID_303A&PID_8372
+%Espressif%=RDCUSER,USB\VID_303A&PID_8375
+%Espressif%=RDCUSER,USB\VID_303A&PID_8388
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6011
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6014
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6015
+%Pl2303%=RDCUSER,USB\VID_067B&PID_2303
+%Pl2303%=RDCUSER,USB\VID_067B&PID_2304
+%Pl2303%=RDCUSER,USB\VID_067B&PID_23A3
+%Pl2303%=RDCUSER,USB\VID_067B&PID_23B3
+%Pl2303%=RDCUSER,USB\VID_067B&PID_23C3
+%Pl2303%=RDCUSER,USB\VID_067B&PID_23D3
+%Pl2303%=RDCUSER,USB\VID_067B&PID_23E3
+%Pl2303%=RDCUSER,USB\VID_067B&PID_23F3
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA70
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA71
+%Generic%=RDCUSER,USB\Class_02&SubClass_02
+%Manual%=RDCUSER,RDCUSER\MANUAL_SERIAL
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuser.sys=1
+
+[DestinationDirs]
+RDCUSER.Copy=10,system32\drivers
+
+[RDCUSER]
+CopyFiles=RDCUSER.Copy
+AddReg=RDCUSER.AddReg
+
+[RDCUSER.Copy]
+rdcuser.sys
+
+; The driver's settings, at their defaults, never over a value already there;
+; 9x takes a DWORD as its four bytes. RdcUsbSerialVcomm 1 gives the ports to
+; VCOMM (record 0013, section 7.1).
+[RDCUSER.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,rdcuser.sys
+HKR,,RdcUsbSerialMinPort,0x00000003,03,00,00,00
+HKR,,RdcUsbSerialRxTransfers,0x00000003,08,00,00,00
+HKR,,RdcUsbSerialRxSize,0x00000003,00,10,00,00
+HKR,,RdcUsbSerialVcomm,0x00000003,01,00,00,00
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium drivers"
+Uno="Arduino Uno R3 (USB serial) (RDC)"
+Pico="Raspberry Pi Pico SDK serial (RDC)"
+Generic="USB serial port (CDC-ACM) (RDC)"
+ArduinoBoot="Arduino Leonardo/Micro bootloader (USB serial) (RDC)"
+Arduino="Arduino Leonardo/Micro (USB serial) (RDC)"
+SparkFunBoot="SparkFun 32U4 bootloader (USB serial) (RDC)"
+SparkFun="SparkFun board (USB serial) (RDC)"
+Adafruit="Adafruit board (USB serial) (RDC)"
+Espressif="Espressif-VID board (USB serial) (RDC)"
+Stm32="STM32 Virtual COM Port (RDC)"
+Ch9102="WCH CH9102 USB serial (RDC)"
+Ftdi="FTDI USB serial (RDC)"
+Pl2303="Prolific PL2303 USB serial (RDC)"
+Cp210x="Silicon Labs CP210x USB serial (RDC)"
+Manual="USB serial bridge (manual selection) (RDC)"

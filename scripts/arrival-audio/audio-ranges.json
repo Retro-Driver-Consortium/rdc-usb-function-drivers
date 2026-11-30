@@ -1,0 +1,5590 @@
+{
+ "about": "The range map of the merged audio core (design record 0017, section 4; roadmap task 7.8): every line of every file named once, in a file under src/class/audio or tests/host or left out with its class and its place; the renames, applied by word to every placed line no edit covers; and the edits, each a replacement pinned by the SHA-1 of the candidate lines it replaces, with its reason. audio_arrival.py checks it. The candidate's other files are placed by scripts/arrival-test-uac1 alone.",
+ "files": [
+  "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+  "candidate/usb-wdm-free/audio-tests/uac2/ctltest.c",
+  "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+  "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+  "candidate/usb-wdm-free/audio-tests/uac2/ratetest.c",
+  "candidate/usb-wdm-free/audio-tests/uac2/voltest.c",
+  "candidate/usb-wdm-free/audio-tests/uac2/watchtest.c",
+  "candidate/usb-wdm-free/audio/common/uaccap.c",
+  "candidate/usb-wdm-free/audio/common/uaccap.h",
+  "candidate/usb-wdm-free/audio/common/uacconv.c",
+  "candidate/usb-wdm-free/audio/common/uacconv.h",
+  "candidate/usb-wdm-free/audio/common/uacctl.c",
+  "candidate/usb-wdm-free/audio/common/uacctl.h",
+  "candidate/usb-wdm-free/audio/common/uacdesc.c",
+  "candidate/usb-wdm-free/audio/common/uacdesc.h",
+  "candidate/usb-wdm-free/audio/common/uaclevel.c",
+  "candidate/usb-wdm-free/audio/common/uaclevel.h",
+  "candidate/usb-wdm-free/audio/common/uacplan.c",
+  "candidate/usb-wdm-free/audio/common/uacplan.h",
+  "candidate/usb-wdm-free/audio/common/uacrate.c",
+  "candidate/usb-wdm-free/audio/common/uacrate.h",
+  "candidate/usb-wdm-free/audio/common/uacusb.c",
+  "candidate/usb-wdm-free/audio/common/uacvol.c",
+  "candidate/usb-wdm-free/audio/common/uacvol.h",
+  "candidate/usb-wdm-free/audio/common/uacwatch.h",
+  "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+  "candidate/usb-wdm-free/audio/uac1/uac1desc.h",
+  "candidate/usb-wdm-free/audio/uac1/uac1model.c",
+  "candidate/usb-wdm-free/audio/uac1/uac1test.c",
+  "candidate/usb-wdm-free/audio/uac1/uacfmt.c",
+  "candidate/usb-wdm-free/audio/uac1/uacfmt.h"
+ ],
+ "renames": [
+  {
+   "pattern": "\\bUac2(?=[A-Z])",
+   "new": "RdcUsbAudio",
+   "reason": "The settings' and diagnostics' names, RdcUsb and the kind (AGENTS.md, Names; as record 0015's questions 233 and 252)."
+  },
+  {
+   "pattern": "\\bUac(?=[A-Z0-9])",
+   "new": "RdcuUac",
+   "reason": "The functions' names: the prefix of this repository's files before the name they came with (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\bsrc/audio/common/(?=uac)",
+   "new": "src/class/audio/",
+   "reason": "The folder's name here."
+  },
+  {
+   "pattern": "docs/design/uac2\\.md",
+   "new": "usb-wdm-free's audio design",
+   "reason": "The name of a usb-wdm-free document, written as that project's."
+  },
+  {
+   "pattern": "\\buacdesc\\.h\\b",
+   "new": "rdcuaudd.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buac1desc\\.h\\b",
+   "new": "rdcuaud1.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacfmt\\.h\\b",
+   "new": "rdcuaufm.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacplan\\.h\\b",
+   "new": "rdcuaupl.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacrate\\.h\\b",
+   "new": "rdcuaura.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacconv\\.h\\b",
+   "new": "rdcuaucv.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacctl\\.h\\b",
+   "new": "rdcuauct.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacvol\\.h\\b",
+   "new": "rdcuauvo.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buaclevel\\.h\\b",
+   "new": "rdcuaulv.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buaccap\\.h\\b",
+   "new": "rdcuaucp.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacwatch\\.h\\b",
+   "new": "rdcuauwa.h",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacdesc\\.c\\b",
+   "new": "rdcuaudd.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buac1desc\\.c\\b",
+   "new": "rdcuaud1.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buac1model\\.c\\b",
+   "new": "rdcuaum1.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacfmt\\.c\\b",
+   "new": "rdcuaufm.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacplan\\.c\\b",
+   "new": "rdcuaupl.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacrate\\.c\\b",
+   "new": "rdcuaura.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacconv\\.c\\b",
+   "new": "rdcuaucv.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacctl\\.c\\b",
+   "new": "rdcuauct.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacvol\\.c\\b",
+   "new": "rdcuauvo.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buaclevel\\.c\\b",
+   "new": "rdcuaulv.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buaccap\\.c\\b",
+   "new": "rdcuaucp.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\buacusb\\.c\\b",
+   "new": "rdcuauck.c",
+   "reason": "The file's name here, by its module (record 0017, section 4.2; roadmap question 381)."
+  },
+  {
+   "pattern": "\\bUACDESC_H\\b",
+   "new": "RDCUAUDD_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUAC1DESC_H\\b",
+   "new": "RDCUAUD1_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACFMT_H\\b",
+   "new": "RDCUAUFM_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACPLAN_H\\b",
+   "new": "RDCUAUPL_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACRATE_H\\b",
+   "new": "RDCUAURA_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACCONV_H\\b",
+   "new": "RDCUAUCV_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACCTL_H\\b",
+   "new": "RDCUAUCT_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACVOL_H\\b",
+   "new": "RDCUAUVO_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACLEVEL_H\\b",
+   "new": "RDCUAULV_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACCAP_H\\b",
+   "new": "RDCUAUCP_H",
+   "reason": "The header's guard, by its name here."
+  },
+  {
+   "pattern": "\\bUACWATCH_H\\b",
+   "new": "RDCUAUWA_H",
+   "reason": "The header's guard, by its name here."
+  }
+ ],
+ "ranges": [
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "lines": [
+    1,
+    105
+   ],
+   "sha1": "5a2101f51939ed9a06f9489e12d7d5c8750abd50",
+   "dest": "src/class/audio/rdcuaudd.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "lines": [
+    106,
+    142
+   ],
+   "sha1": "538c444e6e76588c2eb55218f96d5472d7bf25a1",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), the names"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "lines": [
+    143,
+    143
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "dest": "src/class/audio/rdcuaudd.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "lines": [
+    1,
+    348
+   ],
+   "sha1": "c9daac85e7ec44a90d46f5bca2df70d4d9a45847",
+   "dest": "src/class/audio/rdcuaudd.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "lines": [
+    349,
+    448
+   ],
+   "sha1": "e70dd426db2a6028bbf402e3c67a29289d1c6d40",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), the names"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.h",
+   "lines": [
+    1,
+    119
+   ],
+   "sha1": "b247991a6d8fbbe2d8d3df52eacdc11d48a5895a",
+   "dest": "src/class/audio/rdcuaud1.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "lines": [
+    1,
+    614
+   ],
+   "sha1": "d8d77cbf293cc29e22943e45b1947e5643da14cd",
+   "dest": "src/class/audio/rdcuaud1.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1model.c",
+   "lines": [
+    1,
+    113
+   ],
+   "sha1": "6e5fd5829120de8f9f61d3e9ac13b701851277a1",
+   "dest": "src/class/audio/rdcuaum1.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/uac1/uacfmt.h",
+   "lines": [
+    1,
+    69
+   ],
+   "sha1": "7e232622febb22fecddc053d6b6f81c80128a5b6",
+   "dest": "src/class/audio/rdcuaufm.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/uac1/uacfmt.c",
+   "lines": [
+    1,
+    75
+   ],
+   "sha1": "c6e7f4c8e32aeccf3b90bd80db5ddfe29b09debd",
+   "dest": "src/class/audio/rdcuaufm.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "lines": [
+    1,
+    133
+   ],
+   "sha1": "f0906966e58ec312a2170b5f0a5b0b6533a5ea58",
+   "dest": "src/class/audio/rdcuaupl.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "lines": [
+    134,
+    170
+   ],
+   "sha1": "8e2cfa61300e427a0b2993c96e63c83857593c8b",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), its worker's priority"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "lines": [
+    171,
+    312
+   ],
+   "sha1": "2b9fef446950b29236dc616782fc0f14bf9d0994",
+   "dest": "src/class/audio/rdcuaupl.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "lines": [
+    313,
+    341
+   ],
+   "sha1": "ab461f7882321ee5f138809bee87a4e4a9e73a91",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), the remove and the hub driver"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "lines": [
+    342,
+    349
+   ],
+   "sha1": "3d1af1d331fa60f2065a4de3cdcbda0a66e3d864",
+   "dest": "src/class/audio/rdcuaupl.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    1,
+    29
+   ],
+   "sha1": "45344dac02a371a39321d99cef14dc0bec6c6f22",
+   "dest": "src/class/audio/rdcuaupl.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    30,
+    60
+   ],
+   "sha1": "51b89c5a4578c4d5a4ff9b356be5aa37ecdb192e",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), its worker's priority"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    61,
+    171
+   ],
+   "sha1": "36f6a41539f3f803e52cf7f814be7e13e8121913",
+   "dest": "src/class/audio/rdcuaupl.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    172,
+    189
+   ],
+   "sha1": "f091e203c95a55553d59f9c2a6bcc34d807a58cb",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), the remove"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    190,
+    197
+   ],
+   "sha1": "1a88e66e18f47ca0ad658fee8e00e30e371b4a4c",
+   "dest": "src/class/audio/rdcuaupl.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    198,
+    210
+   ],
+   "sha1": "b918204bf8df44e938aedcb2a4aa307221f26c23",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10), the hub driver"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "lines": [
+    211,
+    491
+   ],
+   "sha1": "e825192732bc9fbf5164852a710b0ce458dbacc0",
+   "dest": "src/class/audio/rdcuaupl.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacrate.h",
+   "lines": [
+    1,
+    71
+   ],
+   "sha1": "e42ebcfd2c6a8d8c89817b884bfa55bb425a3ee6",
+   "dest": "src/class/audio/rdcuaura.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacrate.c",
+   "lines": [
+    1,
+    93
+   ],
+   "sha1": "fd70c54d099a77fe3874d6867ebd49dbc9deed26",
+   "dest": "src/class/audio/rdcuaura.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacconv.h",
+   "lines": [
+    1,
+    93
+   ],
+   "sha1": "e61469b0e9e5f160bf01f89ea98e4a84512c3d79",
+   "dest": "src/class/audio/rdcuaucv.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacconv.c",
+   "lines": [
+    1,
+    266
+   ],
+   "sha1": "671c6c79d41debeb982a0517a03455eff5f2fb62",
+   "dest": "src/class/audio/rdcuaucv.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacctl.h",
+   "lines": [
+    1,
+    76
+   ],
+   "sha1": "1040cffbe8ded24e888009e6d8668f81af9aff83",
+   "dest": "src/class/audio/rdcuauct.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacctl.c",
+   "lines": [
+    1,
+    172
+   ],
+   "sha1": "db7de31755e1b3e889079e4e2dd4fe66a373c19f",
+   "dest": "src/class/audio/rdcuauct.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.h",
+   "lines": [
+    1,
+    139
+   ],
+   "sha1": "6212427c910c9579dcb8fe41e26b3b56c7d695ea",
+   "dest": "src/class/audio/rdcuauvo.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "lines": [
+    1,
+    400
+   ],
+   "sha1": "015b3d0c8865e27140c66c4295df927749a0c23d",
+   "dest": "src/class/audio/rdcuauvo.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.h",
+   "lines": [
+    1,
+    128
+   ],
+   "sha1": "70da5435d3dae94a8d9fc612a23a94b150fa518d",
+   "dest": "src/class/audio/rdcuaulv.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "lines": [
+    1,
+    515
+   ],
+   "sha1": "272e9a5dc4e7c77b18096b39a3ff257c3ff2a299",
+   "dest": "src/class/audio/rdcuaulv.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.h",
+   "lines": [
+    1,
+    208
+   ],
+   "sha1": "9fa45f3809e483bcc3a5624bbdae57f20bc6784e",
+   "dest": "src/class/audio/rdcuaucp.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "lines": [
+    1,
+    665
+   ],
+   "sha1": "2c0f06cbb8184d4aabc55c2db2c05cf11581e6e8",
+   "dest": "src/class/audio/rdcuaucp.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "lines": [
+    1,
+    93
+   ],
+   "sha1": "c4fb34c07161437ab51d1107e534ed61b8faec14",
+   "dest": "src/class/audio/rdcuauwa.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "lines": [
+    1,
+    7
+   ],
+   "sha1": "d5e5318fa8f08d81904a11911437f326873f5065",
+   "dest": "src/class/audio/rdcuauck.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "lines": [
+    8,
+    576
+   ],
+   "sha1": "04c6b5492d7299718697a175408d583885a89ebe",
+   "dest": null,
+   "class": "transport and gate",
+   "place": "the stream engine and the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "lines": [
+    577,
+    843
+   ],
+   "sha1": "be21a390e470c90f50a18b9256742802ad2ce823",
+   "dest": "src/class/audio/rdcuauck.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "lines": [
+    844,
+    935
+   ],
+   "sha1": "f02450c48479d615093530f50a7ece48ecf09b4f",
+   "dest": null,
+   "class": "front end",
+   "place": "the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "lines": [
+    936,
+    1162
+   ],
+   "sha1": "f67b6364f6030db9a23d7661a4a67685dd9cd6ae",
+   "dest": "src/class/audio/rdcuauck.c",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "lines": [
+    1163,
+    2539
+   ],
+   "sha1": "4cf9c51a6242ddd46ba4e1e80b5c92be34824b29",
+   "dest": null,
+   "class": "stream",
+   "place": "the stream engine and the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    1,
+    101
+   ],
+   "sha1": "99475166c04579935594e9360daf669942d5e2cb",
+   "dest": "tests/host/rdcuautd.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    102,
+    130
+   ],
+   "sha1": "17b084091eff6d53b27248d4440efb075ea82531",
+   "dest": null,
+   "class": "front end test",
+   "place": "the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    131,
+    357
+   ],
+   "sha1": "8402b74f0b8a75a30d58c7725afcf9e11a50db86",
+   "dest": "tests/host/rdcuautd.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    358,
+    427
+   ],
+   "sha1": "91aeb39ebf1f2a65e935d43305aeeaff11f63c63",
+   "dest": null,
+   "class": "front end test",
+   "place": "the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    428,
+    546
+   ],
+   "sha1": "4e831f14d4fc3ae901c2f52b2e3fa64f2ef14a50",
+   "dest": "tests/host/rdcuautd.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    547,
+    561
+   ],
+   "sha1": "bb96c6db1499d8c9acc8032b9d9371ccd655c0d8",
+   "dest": null,
+   "class": "front end test",
+   "place": "the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    562,
+    563
+   ],
+   "sha1": "b3127725f678ca5b1038b1df45a06f2ff4e1f544",
+   "dest": "tests/host/rdcuautd.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    564,
+    703
+   ],
+   "sha1": "45fb66b74ba9621b7087b0925877560642fd1db4",
+   "dest": null,
+   "class": "front end test",
+   "place": "the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    704,
+    934
+   ],
+   "sha1": "ad9f1dde9d6f09f22286d22d004eba86c9341526",
+   "dest": "tests/host/rdcuautd.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    935,
+    935
+   ],
+   "sha1": "9a9cd37b1e841f8e2b4506df139f0ac55f25dcbd",
+   "dest": null,
+   "class": "front end test",
+   "place": "the WDM front end (roadmap task 7.10)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "lines": [
+    936,
+    938
+   ],
+   "sha1": "80c73c6147b5132696af99e083ddb73f52f33643",
+   "dest": "tests/host/rdcuautd.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "lines": [
+    1,
+    975
+   ],
+   "sha1": "1f70940c58a5984d8189deaf8883441cb1d48bd5",
+   "dest": "tests/host/rdcuautc.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/voltest.c",
+   "lines": [
+    1,
+    570
+   ],
+   "sha1": "b74620c1e049e03c7c3b529274c2c6b248741aa8",
+   "dest": "tests/host/rdcuautv.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/ratetest.c",
+   "lines": [
+    1,
+    306
+   ],
+   "sha1": "9304551e3cb5f1c37602e9428cfb91e275b3b1c1",
+   "dest": "tests/host/rdcuautr.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+   "lines": [
+    1,
+    588
+   ],
+   "sha1": "b26291aeb58a7dae57d7d8cf085770c5b1d06676",
+   "dest": "tests/host/rdcuautl.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/watchtest.c",
+   "lines": [
+    1,
+    145
+   ],
+   "sha1": "77897dc8be597c8f8243625992b09afc686ceed0",
+   "dest": "tests/host/rdcuautw.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/ctltest.c",
+   "lines": [
+    1,
+    139
+   ],
+   "sha1": "c4b3298222d0562909f6271c79cad8932ef71060",
+   "dest": "tests/host/rdcuautk.c",
+   "class": "test",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1test.c",
+   "lines": [
+    1,
+    777
+   ],
+   "sha1": "e2b922a2927df4d3d512d37e0cd53e849ac078ad",
+   "dest": "tests/host/rdcuaut1.c",
+   "class": "test",
+   "place": null
+  }
+ ],
+ "edits": [
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    13,
+    13
+   ],
+   "sha1": "8f9339f902e89c58490a5fc6854aa1a2e8ca1581",
+   "text": [
+    "#define UAC_NO_AUDIO 3",
+    "/* Faults that do not refuse a function (roadmap question 355). */",
+    "#define UAC_FAULT_TOTAL 1      /* the AC header's total is not the descriptors' */",
+    "#define UAC_FAULT_ALT 2        /* an alternate is malformed: that alternate left out */",
+    "#define UAC_FAULT_INTERFACE 4  /* an interface of the function is not audio streaming */",
+    "#define UAC_FAULT_MANY 8       /* more alternates than are kept */"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    27,
+    28
+   ],
+   "sha1": "d9a23ac0bc8061d1e9c81cea7e3d0fd25036f11d",
+   "text": [
+    "    /* USB Audio 1.0 (usb-wdm-free's audio design section 26): the"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    35,
+    35
+   ],
+   "sha1": "312c26e68a637dba260098a2c51561a9b1df3144",
+   "text": [
+    "     * ALAW, MULAW; section 26.12); Subslot and Bits are the wire's. For",
+    "     * USB Audio 2.0 FormatTag alone is set, by bmFormats: UAC_TAG_NONE for",
+    "     * a capture alternate that names several formats, whose encoding is not",
+    "     * known. */"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    39,
+    39
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [
+    "    /* USB Audio 2.0: bmFormats as the alternate gives it (2.0 4.9.2); 0 for",
+    "     * 1.0. */",
+    "    unsigned int Formats;",
+    "    /* The capture endpoint that paces an OUT alternate, and the bytes of its",
+    "     * frame: 0 until the host turns implicit feedback on (rdcuauim.h). */",
+    "    UAC_BYTE SyncInterface, SyncAlternate, SyncEndpoint;",
+    "    UAC_WORD SyncFrame;"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387); and implicit feedback, off until the host pairs an alternate (section 9.6; questions 352 and 441)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    47,
+    47
+   ],
+   "sha1": "62b0d79d207453009fb163140e0368fd32c8d667",
+   "text": [
+    "    unsigned int AltCount, Skipped;",
+    "    unsigned int Faults;   /* UAC_FAULT_*: what was passed over, for a log */"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    49,
+    50
+   ],
+   "sha1": "ac710a7bdd705f78dc480ad08b9109185ad754a7",
+   "text": [
+    "    /* The release of the specification the function is of, 1, 2 or 3: what the",
+    "     * entities' layouts and the controls' forms are read by. 3 reads as 2: a",
+    "     * 3.0 function is written out in 2.0's layouts (rdcuaud3.h). */",
+    "    unsigned int Version;",
+    "    /* Each alternate lists its own rates and no clock is asked, though the",
+    "     * Version is not 1 (a BADD profile of 3.0). */",
+    "    unsigned int Listed;",
+    "    /* The bus speed a USB Audio 1.0 function was parsed for: 1 Full, 2 High. */"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3); and USB Audio 3.0 and the BADD profiles, untested (record 0017, section 9.10; questions 445 to 447)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    52,
+    52
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    55,
+    55
+   ],
+   "sha1": "1d64d5fb78a0435906932bfb043e00bb094569aa",
+   "text": [
+    "/* Only the caller's function is parsed. Count must include Control.",
+    " * A fault of one alternate leaves that alternate out; the function is",
+    " * refused only when its framing cannot be followed or an entity cannot be",
+    " * read (roadmap question 355)."
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+   "kind": "replace",
+   "lines": [
+    61,
+    61
+   ],
+   "sha1": "f7350094c56db7cac8fca1689dba22a2227c08b3",
+   "text": [
+    "             UAC_DESC *result);",
+    "",
+    "/* No encoding is known for the alternate: it is in no list and no pick. */",
+    "#define UAC_TAG_NONE 0",
+    "",
+    "/* The encoding a capture alternate sends that names several formats (USB",
+    " * Audio 2.0, 5.2.6.1.3): the host selects the alternate, sends GET CUR of the",
+    " * read-only Audio Data Format control of its streaming interface",
+    " * (RdcuUacCtlSetup, UAC_CTL_AS_INTERFACE, selector 3; 4 bytes) and gives what",
+    " * came back here: length 0 for a refusal. The tag, set in *alt too, when the",
+    " * answer is exactly one format that the alternate names and this core runs in",
+    " * its layout; else UAC_TAG_NONE. The descriptors do not say whether the",
+    " * control is there; the device may change what it sends, so the host asks",
+    " * again each time it selects the alternate. Any other alternate is left as it",
+    " * is.",
+    " */",
+    "unsigned int RdcuUacEncoding(UAC_ALT *alt, const UAC_BYTE *answer, unsigned int length);"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    3,
+    4
+   ],
+   "sha1": "526a2a421680f79ec3de43e5caf973013c0ccf01",
+   "text": [
+    " * Original implementation. No DDK samples or third-party code used."
+   ],
+   "reason": "Head comment: the name of a usb-wdm-free document left out; the facts kept."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    6,
+    6
+   ],
+   "sha1": "1abb9854bef8d6e18c22ea05e223d124fd48ada1",
+   "text": [
+    "#include \"rdcuaudd.h\"",
+    "#include \"rdcuaucv.h\""
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    53,
+    53
+   ],
+   "sha1": "ca8753dcccea4da573c94346815400341c56fe56",
+   "text": [
+    "            *control = first; *count = 1; found = 1;",
+    "            /* An IAD says which interfaces are the function's: one that is",
+    "             * not audio streaming, or is not there, is left out by the",
+    "             * parser, and not the function with it. */",
+    "            if (iad) { *count = iad; break; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    59,
+    59
+   ],
+   "sha1": "68a881d0af86beda98f537dbb2fb97de93aba0f5",
+   "text": [],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    61,
+    61
+   ],
+   "sha1": "ec455d1f7faccd40f03c760edc861a0e06888962",
+   "text": [
+    "    if (!found) return UAC_NO_AUDIO;"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    68,
+    68
+   ],
+   "sha1": "ab73911d692214e3ebf772e3cb1c6434cbe0cefb",
+   "text": [
+    "    unsigned int Active, General, Format, Type;"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    69,
+    69
+   ],
+   "sha1": "ce6d61be3fdba6bbca9100d679cecd6eb659c2d9",
+   "text": [
+    "    unsigned int Expected, Endpoints, Data, Feedback, Bad;",
+    "    unsigned int Fault;    /* Bad for a malformed descriptor, not an unsupported format */"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    72,
+    72
+   ],
+   "sha1": "613c5d8146b10246d63b288642dbc488b0c1917b",
+   "text": [
+    "/* The tag of one bmFormats bit this core runs in the alternate's layout, or",
+    " * 0. Type I (Audio Data Formats 2.0, A.2.1): D0 PCM, D1 PCM8, D2 IEEE_FLOAT,",
+    " * D3 ALAW, D4 MULAW, as the tags 1 to 5. */",
+    "static unsigned int TagOf(const UAC_ALT *a, unsigned int bit)",
+    "{",
+    "    if (bit > 4) return 0;",
+    "    if (!bit) return UAC_TAG_PCM;   /* the layout is the caller's to check */",
+    "    return RdcuUacConvKnown(UAC_TAG_PCM + bit, a->Subslot, a->Bits) ? UAC_TAG_PCM + bit : 0;",
+    "}",
+    "",
+    "/* Sets an alternate's FormatTag from its bmFormats: the first of the formats",
+    " * it names that this core runs in its layout, PCM before all. A capture",
+    " * alternate that names more than one format may send any of them: its tag is",
+    " * UAC_TAG_NONE until the device says which (RdcuUacEncoding). 0 when no",
+    " * format it names is run. */",
+    "static int Formatted(UAC_ALT *a)",
+    "{",
+    "    unsigned int bit, tag = 0;",
+    "    for (bit = 0; bit < 5 && !tag; bit++)",
+    "        if (a->Formats >> bit & 1) tag = TagOf(a, bit);",
+    "    if (!tag) return 0;",
+    "    if ((a->DataEndpoint & 0x80) && (a->Formats & (a->Formats - 1))) tag = UAC_TAG_NONE;",
+    "    a->FormatTag = (UAC_BYTE)tag;",
+    "    return 1;",
+    "}",
+    "",
+    "unsigned int RdcuUacEncoding(UAC_ALT *a, const UAC_BYTE *answer, unsigned int length)",
+    "{",
+    "    unsigned int v, bit, tag;",
+    "    if (!a || !(a->DataEndpoint & 0x80) || !(a->Formats & (a->Formats - 1))) return a ? a->FormatTag : 0;",
+    "    a->FormatTag = UAC_TAG_NONE;",
+    "    if (!answer || length != 4) return UAC_TAG_NONE;",
+    "    v = answer[0] | ((unsigned int)answer[1] << 8) | ((unsigned int)answer[2] << 16) | ((unsigned int)answer[3] << 24);",
+    "    /* Exactly one format, and one the alternate names. */",
+    "    if (!v || (v & (v - 1)) || !(v & a->Formats)) return UAC_TAG_NONE;",
+    "    for (bit = 0; !(v >> bit & 1); bit++) ;",
+    "    tag = TagOf(a, bit);",
+    "    a->FormatTag = (UAC_BYTE)tag;",
+    "    return tag;",
+    "}",
+    "",
+    "static int Finish(UAC_DESC *d, CANDIDATE *c)"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    77,
+    77
+   ],
+   "sha1": "ed02a3b51c3a0b06d59c7fd5c8df49adffd5f8bb",
+   "text": [
+    "    if (!c->General || !c->Format || c->Type != 1 ||"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    81,
+    81
+   ],
+   "sha1": "154693ed8a21fa631cd41ce8affc5d8531f61984",
+   "text": [
+    "        !Formatted(&c->Alt) || c->Feedback > 1 ||"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    82,
+    82
+   ],
+   "sha1": "36f580371683a28da6214ce16ec45530028140e6",
+   "text": [
+    "        ((c->Alt.DataEndpoint & 0x80) && c->Feedback)) {",
+    "        if (c->Fault) d->Faults |= UAC_FAULT_ALT;"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    86,
+    86
+   ],
+   "sha1": "b6acf19faab03b5cd25026c29d981c8de6978378",
+   "text": [
+    "    if (d->AltCount == UAC_MAX_ALTS) {",
+    "        d->Faults |= UAC_FAULT_MANY;",
+    "        d->Skipped++;",
+    "        return UAC_OK;",
+    "    }",
+    "    /* The second of two alternates of one number is left out. */"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    89,
+    90
+   ],
+   "sha1": "8fbe6407c460450f7a2477741cfccc0817d0c7c5",
+   "text": [
+    "            d->Alt[i].Alternate == c->Alt.Alternate) {",
+    "            d->Faults |= UAC_FAULT_ALT;",
+    "            d->Skipped++;",
+    "            return UAC_OK;",
+    "        }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    115,
+    115
+   ],
+   "sha1": "2c3ef52019060b76ca82d8762cf6e9d8eb055a7c",
+   "text": [
+    "    d->Length = end;",
+    "    d->Version = 2;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    143,
+    143
+   ],
+   "sha1": "399b9c46c709d5264ed0cf31e06926220d2d851e",
+   "text": [
+    "            if (iface == control && alt == 0 &&",
+    "                (b[off + 5] != 1 || b[off + 7] != 0x20 || subclass != 1))"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    145,
+    146
+   ],
+   "sha1": "d15602aabe58a55b3220f5ad7e52b52870b5abd5",
+   "text": [
+    "            if (b[off + 5] != 1 || b[off + 7] != 0x20 ||",
+    "                (alt != 0 && (iface == control || subclass == 1))) {",
+    "                /* Not this function's, or no alternate of it: passed over",
+    "                 * with its descriptors. */",
+    "                d->Faults |= UAC_FAULT_INTERFACE;",
+    "                inScope = 0;",
+    "                continue;",
+    "            }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    151,
+    151
+   ],
+   "sha1": "4b1bc9b58899ff6b9a2277ac49fe240e1933adf4",
+   "text": [
+    "                if (seen[iface]) {",
+    "                    /* A second alternate 0 is left out. */",
+    "                    if (iface == control) return UAC_BAD_DESCRIPTOR;",
+    "                    d->Faults |= UAC_FAULT_ALT;",
+    "                }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    153,
+    153
+   ],
+   "sha1": "edd59f458f3c689d679f9b2a6f7db674745a0c38",
+   "text": [
+    "            } else if (!seen[iface]) {",
+    "                /* No alternate 0 before it, so no way to stop it. */",
+    "                c.Bad = c.Fault = 1;",
+    "            }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    160,
+    160
+   ],
+   "sha1": "5641398f369b775a49d3cdb1ed1a277f7b72e0e7",
+   "text": [
+    "            if (n < 3) {",
+    "                /* No subtype: an entity that cannot be read in the control",
+    "                 * interface, a fault of its alternate in a streaming one. */",
+    "                if (subclass == 1) return UAC_BAD_DESCRIPTOR;",
+    "                c.Bad = c.Fault = 1;",
+    "                continue;",
+    "            }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    171,
+    172
+   ],
+   "sha1": "b604aaf38cc2661a4236cdddd168f1436d4ea54d",
+   "text": [],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    191,
+    191
+   ],
+   "sha1": "ff3b8bb50f360ec305d4d4a9642ba48bc6cacd93",
+   "text": [
+    "                if (n < 16 || c.General++) { c.Bad = c.Fault = 1; continue; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    194,
+    194
+   ],
+   "sha1": "3bb2335c041b53e8e505fc167b887b53480af5ba",
+   "text": [
+    "                c.Alt.Formats = b[off + 6] | ((unsigned int)b[off + 7] << 8) |",
+    "                    ((unsigned int)b[off + 8] << 16) | ((unsigned int)b[off + 9] << 24);"
+   ],
+   "reason": "USB Audio 2.0's Type I formats beside PCM, and a capture alternate whose encoding is not known (record 0017, section 9.4; question 387)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    199,
+    199
+   ],
+   "sha1": "4f4ee2c0f0fccc7c5df5d0de28438de536394372",
+   "text": [
+    "                if (n < 4 || c.Format++) { c.Bad = c.Fault = 1; continue; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    201,
+    201
+   ],
+   "sha1": "b5b8266db90cb2622cc58a2785a6565599e08515",
+   "text": [
+    "                    if (n < 6) { c.Bad = c.Fault = 1; continue; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    210,
+    210
+   ],
+   "sha1": "ea6b34dfa1141af5c58e5fb8512c9ac550cd4d23",
+   "text": [
+    "            if (n < 7) { c.Bad = c.Fault = 1; continue; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaudd.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+   "kind": "replace",
+   "lines": [
+    236,
+    236
+   ],
+   "sha1": "960076bf0f5421d754cf0aba1375882553267724",
+   "text": [
+    "    if (header && acBytes != acTotal) d->Faults |= UAC_FAULT_TOTAL;"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.h",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.h",
+   "kind": "replace",
+   "lines": [
+    50,
+    50
+   ],
+   "sha1": "62b0d79d207453009fb163140e0368fd32c8d667",
+   "text": [
+    "    unsigned int AltCount, Skipped;",
+    "    unsigned int Faults;            /* rdcuaudd.h UAC_FAULT_* */"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.h",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.h",
+   "kind": "replace",
+   "lines": [
+    65,
+    65
+   ],
+   "sha1": "fbf401ab85df7c75c31da2e32147b74cb23fa342",
+   "text": [
+    " * malformed AC descriptor fails the function, a wrong total in its header",
+    " * does not (roadmap question 355). highSpeed selects the"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.h",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.h",
+   "kind": "replace",
+   "lines": [
+    105,
+    105
+   ],
+   "sha1": "5a0f344bad33fe389d9a1de2dd2e64bdce8d4265",
+   "text": [
+    "/* rdcuaum1.c: the parsed function as the shared model"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    8,
+    8
+   ],
+   "sha1": "fae055791b3e608ddfca244de481380690356a1b",
+   "text": [
+    "#include \"rdcuaucv.h\"",
+    "#include \"rdcuaudd.h\""
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    39,
+    39
+   ],
+   "sha1": "5d3d951769930a83f4cedaf929ef2b504a1fdb0a",
+   "text": [],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    219,
+    219
+   ],
+   "sha1": "a798d63addf50908a1f7c679cb16da4339e514de",
+   "text": [
+    "    if (d->AltCount == UAC_FMT_MAX_ALTS) { d->Faults |= UAC_FAULT_MANY; goto skip; }",
+    "    /* The second of two alternates of one number is left out. */"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    221,
+    222
+   ],
+   "sha1": "07ca2c6fcd294fb8840a0b97944ea388f1365b0e",
+   "text": [
+    "        if (d->Alt[i].Interface == a->Interface && d->Alt[i].Alternate == a->Alternate) {",
+    "            d->Faults |= UAC_FAULT_ALT;",
+    "            goto skip;",
+    "        }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    380,
+    381
+   ],
+   "sha1": "47fbb493b45ebebfc72d6e644317f45c690c8f94",
+   "text": [
+    "            inAc = p[2] == control && !p[3]; /* AC has alternate 0 only */",
+    "            if (p[2] == control && p[3]) d->Faults |= UAC_FAULT_INTERFACE;"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    387,
+    387
+   ],
+   "sha1": "342064ef01b1186d43664580d01b6bcd8a19ab63",
+   "text": [
+    "            if (n >= 7 && (p[3] & 3) == 3 && (p[2] & 0x80) && !d->Interrupt) d->Interrupt = p[2];"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    397,
+    397
+   ],
+   "sha1": "02a065e19464a7ac3791f32edf264f58a5610d99",
+   "text": [
+    "            if (n < 8U + p[7] || p[7] > UAC1_MAX_COLLECTION)"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    411,
+    411
+   ],
+   "sha1": "6f1c66eafe831dc35ddc810f278eecbb4809eae5",
+   "text": [
+    "    if (!found || !header) return UAC1_BAD_DESCRIPTOR;",
+    "    if (acBytes != acTotal) d->Faults |= UAC_FAULT_TOTAL;"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    425,
+    425
+   ],
+   "sha1": "f11d1a4ff831ff1e3f1ad655efe31eb0744b6f78",
+   "text": [
+    "            if (p[5] != 1 || p[7] != 0 || (p[6] != 2 && p[6] != 3)) {",
+    "                /* Not this function's: passed over with its descriptors. */",
+    "                d->Faults |= UAC_FAULT_INTERFACE;",
+    "                inAs = 0;",
+    "                continue;",
+    "            }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    427,
+    427
+   ],
+   "sha1": "26bb80aaf1c618e9d0b4c653ce7ab92f410a218b",
+   "text": [
+    "                /* A second alternate 0 is left out. */",
+    "                if (seen[iface]) { d->Faults |= UAC_FAULT_ALT; continue; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    434,
+    434
+   ],
+   "sha1": "8099116065428eaeb5aba73cfaf58562fc643f7a",
+   "text": [
+    "            } else if (!seen[iface]) {",
+    "                /* No alternate 0 before it, so no way to stop it. */",
+    "                d->Faults |= UAC_FAULT_ALT;",
+    "                c.Bad = 1;",
+    "            }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    452,
+    452
+   ],
+   "sha1": "36806d24946cab4c24453555cc82789aa624f924",
+   "text": [
+    "            EP *e;",
+    "            if (n < 7) { c.Bad = 1; d->Faults |= UAC_FAULT_ALT; continue; }"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.c",
+   "kind": "replace",
+   "lines": [
+    473,
+    473
+   ],
+   "sha1": "544bc0442e2f6ac2ef86b29d31a74520d95a2ea6",
+   "text": [
+    "        if (!seen[d->Collection[i]]) d->Faults |= UAC_FAULT_INTERFACE;"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaum1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1model.c",
+   "kind": "replace",
+   "lines": [
+    4,
+    4
+   ],
+   "sha1": "96fa234741a454ef8929a1a39aef043f5cfc0334",
+   "text": [
+    " * runs on (src/class/audio/rdcuaudd.h, Version 1). Original code"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaum1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1model.c",
+   "kind": "replace",
+   "lines": [
+    85,
+    85
+   ],
+   "sha1": "88e813222182f7a8013257489c7cba9ca59ea9d5",
+   "text": [
+    "    d->Skipped = s->Skipped;",
+    "    d->Faults = s->Faults;",
+    "    d->Version = 1;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaufm.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uacfmt.c",
+   "kind": "replace",
+   "lines": [
+    6,
+    6
+   ],
+   "sha1": "f77786d19654e7b57151579f990d0f69a2c81f33",
+   "text": [
+    "#include \"rdcuaufm.h\"",
+    "#include \"rdcuauli.h\""
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaufm.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uacfmt.c",
+   "kind": "replace",
+   "lines": [
+    71,
+    71
+   ],
+   "sha1": "0871c24ce7962ae9f1815845a975e39b0d8358bf",
+   "text": [
+    "        if (rate < UAC_LIMIT_RATE_MIN || rate > UAC_LIMIT_RATE_MAX ||",
+    "            (unsigned int)a->Channels * a->Subframe > UAC_LIMIT_FRAME_BYTES || cap > UAC_LIMIT_PACKET_HIGH) continue;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    24,
+    25
+   ],
+   "sha1": "f0f1a7514f587e040db6060fa39cb419fb5c9008",
+   "text": [
+    "    /* (usb-wdm-free's audio design 26.12): Subslot and Bits are what the pin"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    29,
+    29
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    38,
+    41
+   ],
+   "sha1": "aedc3bef914611566507c9d4a231eea1c4590eaf",
+   "text": [
+    " * in descriptor order. Alternates left out are those RdcuUacPlanWhy gives a",
+    " * reason other than UAC_WHY_FRAME, UAC_WHY_FORMAT or UAC_WHY_ENCODING: a",
+    " * data bInterval outside 1..4 (High Speed) or other than 1 (Full Speed);",
+    " * an async OUT with neither FeedbackEndpoint nor SyncEndpoint (the host",
+    " * pairs the latter, rdcuauim.h), or with an explicit FeedbackEndpoint whose",
+    " * capacity is below 4 bytes (High Speed) or 3 bytes (Full Speed), or whose",
+    " * FeedbackInterval is outside 1..4; or data endpoint capacity above 3072",
+    " * bytes (High Speed) or 1023 bytes (Full Speed). Also left out is an",
+    " * alternate whose tag, subslot and bits RdcuUacConvKnown does not know,",
+    " * when desc->Version == 1 or its tag is not UAC_TAG_PCM.",
+    " * Returns the count (0..max). */"
+   ],
+   "reason": "Implicit feedback, off until the host pairs an alternate (record 0017, section 9.6; questions 352 and 441). The reasons an alternate is left out worded as RdcuUacPlanWhy and the format check give them."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    70,
+    71
+   ],
+   "sha1": "e600e8902a4933844de059672965b63b56744e2d",
+   "text": [
+    "/* USB Audio 1.0: whether the alternate's own rate list holds rate"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    73,
+    73
+   ],
+   "sha1": "22cc12283d86d3eb7194b5e9f34015e1d341938c",
+   "text": [
+    " * such an alternate of a USB Audio 1.0 function. */"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    87,
+    87
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.h",
+   "kind": "replace",
+   "lines": [
+    116,
+    116
+   ],
+   "sha1": "e9fd04cd0dac2c969d80ff8aa3998f58fef675ab",
+   "text": [
+    "unsigned int RdcuUacPlanQuirks(unsigned int vid, unsigned int pid);",
+    "",
+    "/* What the core runs (rdcuauli.h). */",
+    "struct UAC_LIMITS;",
+    "void RdcuUacPlanLimits(struct UAC_LIMITS *out);",
+    "/* Why an alternate is not run, or could not be at any rate: 0 when it can.",
+    " * The first four keep it out of every list here; FRAME, FORMAT and ENCODING are",
+    " * refused by the pick and the format list. */",
+    "#define UAC_WHY_INTERVAL 1U     /* a service interval the cadence does not cover */",
+    "#define UAC_WHY_NO_FEEDBACK 2U  /* an asynchronous OUT with no feedback endpoint */",
+    "#define UAC_WHY_FEEDBACK 4U     /* its feedback endpoint cannot carry a value, or is polled too seldom */",
+    "#define UAC_WHY_PACKET 8U       /* more payload than the speed allows */",
+    "#define UAC_WHY_FRAME 16U       /* a frame of more bytes than are handled */",
+    "#define UAC_WHY_FORMAT 32U      /* a Type I format that is not converted */",
+    "#define UAC_WHY_ENCODING 64U    /* several formats and the one sent not known (RdcuUacEncoding) */",
+    "unsigned int RdcuUacPlanWhy(const UAC_ALT *alt, int highSpeed);"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    7,
+    7
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    9,
+    9
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [
+    "#include \"rdcuauli.h\""
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    246,
+    246
+   ],
+   "sha1": "5909ad8590ba301487f3e24905d02cf02b78db43",
+   "text": [
+    "void RdcuUacPlanLimits(UAC_LIMITS *out)"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    248,
+    250
+   ],
+   "sha1": "c8c74007be3efa53895fefa99112a38bdadab864",
+   "text": [
+    "    out->RateMin = UAC_LIMIT_RATE_MIN; out->RateMax = UAC_LIMIT_RATE_MAX;",
+    "    out->IntervalHigh = UAC_LIMIT_INTERVAL_HIGH; out->IntervalFull = UAC_LIMIT_INTERVAL_FULL;",
+    "    out->FeedbackInterval = UAC_LIMIT_FEEDBACK_INTERVAL;",
+    "    out->FrameBytes = UAC_LIMIT_FRAME_BYTES;",
+    "    out->PacketHigh = UAC_LIMIT_PACKET_HIGH; out->PacketFull = UAC_LIMIT_PACKET_FULL;",
+    "}",
+    "",
+    "unsigned int RdcuUacPlanWhy(const UAC_ALT *a, int highSpeed)",
+    "{",
+    "    unsigned int sync = RdcuUacPlanSync(a), why = 0;",
+    "    if (a->Interval < 1 || a->Interval > (highSpeed ? UAC_LIMIT_INTERVAL_HIGH : UAC_LIMIT_INTERVAL_FULL))",
+    "        why |= UAC_WHY_INTERVAL;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    254,
+    257
+   ],
+   "sha1": "41047ed69981f234dd7c8f58adfa81fd85c1176f",
+   "text": [
+    "        if (!a->FeedbackEndpoint) {",
+    "            if (!a->SyncEndpoint) why |= UAC_WHY_NO_FEEDBACK;",
+    "        } else if (RdcuUacPlanCapacity(a->FeedbackMaxPacket) < (highSpeed ? 4U : 3U) ||",
+    "                 a->FeedbackInterval < 1 || a->FeedbackInterval > UAC_LIMIT_FEEDBACK_INTERVAL)",
+    "            why |= UAC_WHY_FEEDBACK;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4); and implicit feedback, off until the host pairs an alternate (section 9.6; questions 352 and 441)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    259,
+    260
+   ],
+   "sha1": "cee4bde3e3e67e03f0878f91077382282f294200",
+   "text": [
+    "    if (RdcuUacPlanCapacity(a->MaxPacket) > (highSpeed ? UAC_LIMIT_PACKET_HIGH : UAC_LIMIT_PACKET_FULL))",
+    "        why |= UAC_WHY_PACKET;",
+    "    if ((unsigned int)a->Channels * a->Subslot > UAC_LIMIT_FRAME_BYTES) why |= UAC_WHY_FRAME;",
+    "    if (a->FormatTag == UAC_TAG_NONE) why |= UAC_WHY_ENCODING;",
+    "    else if (a->FormatTag != UAC_TAG_PCM && !RdcuUacConvKnown(a->FormatTag, a->Subslot, a->Bits))",
+    "        why |= UAC_WHY_FORMAT;",
+    "    return why;",
+    "}",
+    "",
+    "static int Runnable(const UAC_ALT *a, int highSpeed)",
+    "{",
+    "    return (RdcuUacPlanWhy(a, highSpeed) & ~(UAC_WHY_FRAME | UAC_WHY_FORMAT | UAC_WHY_ENCODING)) == 0;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    279,
+    280
+   ],
+   "sha1": "7fbe61a86db89ff0e41bf991cfc878fd64d674df",
+   "text": [
+    "        /* The wire format with its tag (26.12); the pin view is the"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    282,
+    282
+   ],
+   "sha1": "bf28987cdafa9cb1c35f3113ced5061ebb86437d",
+   "text": [
+    "        if ((desc->Version == 1 || a->FormatTag != UAC_TAG_PCM) &&",
+    "            !RdcuUacConvKnown(a->FormatTag, a->Subslot, a->Bits)) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    295,
+    305
+   ],
+   "sha1": "4fb8ac969d35634086a47fd642b56385bcd4209b",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    315,
+    316
+   ],
+   "sha1": "dadc51d8dfadf8ff3f65a13d009edeec9cc15467",
+   "text": [
+    "    if (rate < UAC_LIMIT_RATE_MIN || rate > UAC_LIMIT_RATE_MAX || !frameBytes ||",
+    "        frameBytes > UAC_LIMIT_FRAME_BYTES || !interval ||",
+    "        interval > (highSpeed ? UAC_LIMIT_INTERVAL_HIGH : UAC_LIMIT_INTERVAL_FULL)) return 0;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    399,
+    399
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    455,
+    455
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    463,
+    463
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    466,
+    466
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    472,
+    472
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    474,
+    474
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaupl.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacplan.c",
+   "kind": "replace",
+   "lines": [
+    479,
+    481
+   ],
+   "sha1": "a089cc3efe7bd1cc2d2e33cbbee1006838d52679",
+   "text": [
+    "        if ((desc->Version == 1 || desc->Listed) && !RdcuUacPlanHasRate(a, rate)) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3); and USB Audio 3.0 and the BADD profiles, untested (record 0017, section 9.10; questions 445 to 447)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaura.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacrate.c",
+   "kind": "replace",
+   "lines": [
+    5,
+    5
+   ],
+   "sha1": "44722c4ef7d31978af84c12da1161674cd3381d6",
+   "text": [
+    "#include \"rdcuaura.h\"",
+    "#include \"rdcuauli.h\""
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaura.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacrate.c",
+   "kind": "replace",
+   "lines": [
+    14,
+    16
+   ],
+   "sha1": "dae7a3f617f8cd1d3eb247c5c9f37a4421f03d0b",
+   "text": [
+    "    if (rate < UAC_LIMIT_RATE_MIN || rate > UAC_LIMIT_RATE_MAX || (highSpeed != 0 && highSpeed != 1) ||",
+    "        !frameBytes || frameBytes > UAC_LIMIT_FRAME_BYTES || !maxPacket || maxPacket > UAC_LIMIT_PACKET_HIGH ||",
+    "        !interval || interval > (highSpeed ? UAC_LIMIT_INTERVAL_HIGH : UAC_LIMIT_INTERVAL_FULL)) return 0;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    48,
+    48
+   ],
+   "sha1": "55d94142edbc3b36139f41d573b0e8531bbfdd55",
+   "text": [
+    "static unsigned int Sources(const UAC_DESC *d, const UAC_BYTE *p, unsigned int *first)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    51,
+    51
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [
+    "    if (d->Version == 1)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    63,
+    65
+   ],
+   "sha1": "e421e8474032f5b0c52da681ffc4737730bdbdf1",
+   "text": [
+    "    else"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    78,
+    78
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    98,
+    98
+   ],
+   "sha1": "619b4824718a03ec14328c1cfe664200097287af",
+   "text": [
+    "    count = Sources(d, p, &first);"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    105,
+    105
+   ],
+   "sha1": "ec3d55096285065f55fbeaf011d7262bb48c1550",
+   "text": [
+    "static int UnitChannels(const UAC_DESC *d, const UAC_BYTE *p)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    107,
+    107
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [
+    "    if (d->Version == 1) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    113,
+    113
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    "    }"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    116,
+    116
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    120,
+    120
+   ],
+   "sha1": "4dded3ba7bbdc0e9a3a58c4509eaa52333ab9fc4",
+   "text": [
+    "static int Access(const UAC_DESC *d, const UAC_BYTE *fu, unsigned int channel, unsigned int selector)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    122,
+    122
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [
+    "    if (d->Version == 1) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    128,
+    128
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    "    }"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    130,
+    130
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    142,
+    142
+   ],
+   "sha1": "c7aaf3d085bc875fba45668afd1f92995846d3a3",
+   "text": [
+    "        if ((n = UnitChannels(d, p)) < 0 || Access(d, p, 0, selector) != 3) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    145,
+    145
+   ],
+   "sha1": "dfff82da3fbced9e018fe0fe0da1f75f957d4464",
+   "text": [
+    "            if (Access(d, p, c, selector) == 3) *extra |= 1u << (c - 1);"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    151,
+    151
+   ],
+   "sha1": "4ebffa7c7ddc9584165ab4b7a68cd1c104755332",
+   "text": [
+    "        if ((n = UnitChannels(d, p)) < 0) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    153,
+    153
+   ],
+   "sha1": "8d900989470ad799b00c0061a5c162c33cffb0ef",
+   "text": [
+    "        for (c = 1; c <= (unsigned int)n; c++) if (Access(d, p, c, selector) != 3) all = 0;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    166,
+    170
+   ],
+   "sha1": "5fde0610a2845fff61dd5a65e324333a34d38a7f",
+   "text": [
+    "        if (!p || p[2] != (capture ? 0x02 : 0x03) ||",
+    "            p[0] < (desc->Version == 1 ? (capture ? 12 : 9) : (capture ? 17 : 12))) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauvo.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacvol.c",
+   "kind": "replace",
+   "lines": [
+    200,
+    204
+   ],
+   "sha1": "1ca7aaf01ff990f91c8debf52422288f1fd584fe",
+   "text": [
+    "        if (!p || p[2] != 0x03 || p[0] < (desc->Version == 1 ? 9 : 12)) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.h",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.h",
+   "kind": "replace",
+   "lines": [
+    11,
+    12
+   ],
+   "sha1": "53712fa77b4c7154f7f3c1ec21545954412d0cc5",
+   "text": [
+    " * No Windows types, allocation or floating point. USB Audio 1.0's",
+    " * ranges are GET_MIN/MAX/RES; the version is the function's (UAC_DESC)."
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.h",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.h",
+   "kind": "replace",
+   "lines": [
+    83,
+    83
+   ],
+   "sha1": "941a3c03def7294d60c65f763d3693590746903e",
+   "text": [
+    "    int Present;                /* a render line */",
+    "    unsigned int Version;       /* the function's: UAC_DESC.Version */"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "kind": "replace",
+   "lines": [
+    29,
+    29
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "kind": "replace",
+   "lines": [
+    32,
+    32
+   ],
+   "sha1": "f943bc89969afb65f767113ea394c8313dc2675c",
+   "text": [
+    "static int ReadRange1(UAC_LEVEL *v, UAC_BYTE unit, unsigned long channel, UAC_VOL_RANGE *range)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "kind": "replace",
+   "lines": [
+    41,
+    41
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    ""
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "kind": "replace",
+   "lines": [
+    48,
+    48
+   ],
+   "sha1": "e4188b26df488d2c3fe4e685beb8f7e44eba842c",
+   "text": [
+    "    unsigned long got = 0, n;",
+    "    if (v->Version == 1) return ReadRange1(v, unit, channel, range);"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "kind": "replace",
+   "lines": [
+    59,
+    59
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaulv.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaclevel.c",
+   "kind": "replace",
+   "lines": [
+    211,
+    211
+   ],
+   "sha1": "ca5f80283b0b6c7077d1c805c3f22385db584556",
+   "text": [
+    "    v->Ops = ops; v->Pair = pair;",
+    "    v->Version = desc ? desc->Version : 2;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.h",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.h",
+   "kind": "replace",
+   "lines": [
+    14,
+    14
+   ],
+   "sha1": "354d11c98c12db844f1a2104efa01de905aabf4c",
+   "text": [
+    " * point; the layouts are those of the function's Version. For the driver"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.h",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.h",
+   "kind": "replace",
+   "lines": [
+    200,
+    200
+   ],
+   "sha1": "e2b722ac815eb2f10cca1e53d0a7147324a86ff4",
+   "text": [
+    " * for pair nn; UTF-16 code units, zero-terminated, at most 21 with the"
+   ],
+   "reason": "Room for the renamed value's name: 20 characters and the terminator at most (as record 0015's edits)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.h",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.h",
+   "kind": "replace",
+   "lines": [
+    202,
+    202
+   ],
+   "sha1": "04ad9bedd8efb445faf8731baefaf9cdafc87c95",
+   "text": [
+    "#define UAC_CAP_NAME_UNITS 21"
+   ],
+   "reason": "Room for the renamed value's name: 20 characters and the terminator at most (as record 0015's edits)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    29,
+    29
+   ],
+   "sha1": "11581dd7d2b4311a36e4611ed2f490eaf34cfa4a",
+   "text": [
+    "static int ProcessTail(const UAC_DESC *d, const UAC_BYTE *p, unsigned int tail)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    33,
+    33
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [
+    "    if (d->Version == 1) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    36,
+    36
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    "    }"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    39,
+    39
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    69,
+    69
+   ],
+   "sha1": "af4eb4d1354a687c8fce3ab0b98b10c64bbb1524",
+   "text": [
+    "    unsigned int n, k, i, c, sub, v = WIDTH_CUT;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    76,
+    82
+   ],
+   "sha1": "354e864890e963f0053ae9b0db5ebba9b5a4cdad",
+   "text": [
+    "    sub = p[2];",
+    "    /* USB Audio 1.0: Processing 7 and Extension 8 where 2.0 has Effect 7,",
+    "     * Processing 8 and Extension 9; no Sampling Rate Converter. */",
+    "    if (w->Desc->Version == 1) {",
+    "        if (sub == 0x07 || sub == 0x08) sub++;",
+    "        else if (sub > 0x08) sub = 0;",
+    "    }",
+    "    switch (sub) {",
+    "    case 0x02: k = w->Desc->Version == 1 ? 7 : 8; if (n > k) v = p[k]; break;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    86,
+    86
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    166,
+    166
+   ],
+   "sha1": "0cbd416b79f240dba8057e6edfb96350d049e3ce",
+   "text": [
+    "    *count = 0; *first = 0;",
+    "    if (w->Desc->Version == 1) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    168,
+    168
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    189,
+    189
+   ],
+   "sha1": "92fb70af08df423e5c72a8295be1e49c80b057e0",
+   "text": [
+    "        if (p[2] == 0x07 && !ProcessTail(w->Desc, p, 13 + k + p[11 + k])) return 0;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    191,
+    191
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    "    default:",
+    "        return 0xFF;",
+    "    }",
+    "    }",
+    "    switch (p[2]) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    219,
+    219
+   ],
+   "sha1": "68ce6987181de3b7586c2ae063aaa42a6edb4419",
+   "text": [
+    "        if (p[2] == 0x08 && !ProcessTail(w->Desc, p, 16 + k)) return 0;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    221,
+    221
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    305,
+    309
+   ],
+   "sha1": "3f4b9ba87549ca1d7535f4583fa2d6c71816cb39",
+   "text": [
+    "    if (!p || p[2] != 0x03 || p[0] < (desc->Version == 1 ? 9 : 12) || TerminalType(desc, output) != 0x0101) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    414,
+    414
+   ],
+   "sha1": "ec3d55096285065f55fbeaf011d7262bb48c1550",
+   "text": [
+    "static int UnitChannels(const UAC_DESC *d, const UAC_BYTE *p)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    416,
+    416
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [
+    "    if (d->Version == 1) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    420,
+    420
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    "    }"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    423,
+    423
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    426,
+    426
+   ],
+   "sha1": "4dded3ba7bbdc0e9a3a58c4509eaa52333ab9fc4",
+   "text": [
+    "static int Access(const UAC_DESC *d, const UAC_BYTE *fu, unsigned int channel, unsigned int selector)"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    428,
+    428
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [
+    "    if (d->Version == 1) {"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    432,
+    432
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    "    }"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    434,
+    434
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    487,
+    487
+   ],
+   "sha1": "639a35f29ad944fe8adaa620b809b1f966088eef",
+   "text": [
+    "            int n = UnitChannels(d, p);"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    490,
+    490
+   ],
+   "sha1": "99a9e1179bacf0b1d1cfe6ac7ae1c97ec53024c3",
+   "text": [
+    "                if (Access(d, p, 0, selector) != 3 || !Eligible(g, s, r0->Id[i], 0) ||"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    497,
+    497
+   ],
+   "sha1": "78c0cb5073d668c283d11f6acbf6e706ce33eef1",
+   "text": [
+    "                for (c = 1; c <= (unsigned int)n; c++) if (Access(d, p, c, selector) != 3) all = 0;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    568,
+    568
+   ],
+   "sha1": "206840e475e555e30f6c197f49c2ec37141b44cd",
+   "text": [
+    "                    int n = UnitChannels(desc, p);"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    573,
+    573
+   ],
+   "sha1": "8b2eacc986d9c2e9e58d9eb39dd077c58484d11c",
+   "text": [
+    "                            if (Access(desc, p, ch, sel) != 3) continue;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    585,
+    585
+   ],
+   "sha1": "7469e461c91a294475942f851196031f77732f1f",
+   "text": [
+    "    return desc ? UnitChannels(desc, Entity(desc, unit)) : -1;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuaucp.c",
+   "source": "candidate/usb-wdm-free/audio/common/uaccap.c",
+   "kind": "replace",
+   "lines": [
+    592,
+    592
+   ],
+   "sha1": "271f6ca3662b42bee343408d8ff8cad57d999b9f",
+   "text": [
+    "    return Access(desc, Entity(desc, unit), channel, selector);"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    3,
+    5
+   ],
+   "sha1": "f61ab1f12703fb91dce828e7045948af139deb85",
+   "text": [
+    " * The clock walk, claims and set sequence of the UAC 2.0 transport, from",
+    " * USB Audio 2.0 control facts (sections 4.7.2, 5.2), cut out of it to run",
+    " * on a request hook (rdcuauck.h). No kit sample, vendor implementation or"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    577,
+    577
+   ],
+   "sha1": "435b7f7faced7b9780fdea45cbcbe98beb35089c",
+   "text": [
+    "#include \"rdcuauck.h\"",
+    "#include \"rdcuauli.h\"",
+    "#include \"rdcuaupl.h\"",
+    "",
+    "typedef char RdcuUacClockRequires32BitUnsigned[(sizeof(unsigned int) == 4) ? 1 : -1];",
+    "",
+    "static unsigned int Word32(const UAC_BYTE *p)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1); and USB Audio 3.0 and the BADD profiles, untested (record 0017, section 9.10; questions 445 to 447)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    579,
+    579
+   ],
+   "sha1": "6fdcbc21f20698ca71a4ebf02a792aa0f319a084",
+   "text": [
+    "    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    582,
+    582
+   ],
+   "sha1": "42223e7ea1db30fbe105a58447b356069d353ce9",
+   "text": [
+    "static void Clear(void *p, unsigned int n)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    584,
+    585
+   ],
+   "sha1": "da025f26486f47b21a6b97bdc652bf422b1ccb8c",
+   "text": [
+    "    UAC_BYTE *b = (UAC_BYTE *)p;",
+    "    while (n--) *b++ = 0;",
+    "}",
+    "",
+    "static const UAC_BYTE *Entity(const UAC_CLOCKS *d, unsigned int id)",
+    "{",
+    "    unsigned int off = id < 256 ? d->Desc->Entity[id] : 0;",
+    "    return off ? d->Desc->Bytes + off : 0;",
+    "}",
+    "",
+    "void RdcuUacClockInit(UAC_CLOCKS *d, const UAC_DESC *desc, UAC_CLOCK_REQUEST request, void *context)",
+    "{",
+    "    Clear(d, sizeof(*d));",
+    "    d->Desc = desc; d->Request = request; d->Context = context;",
+    "}",
+    "",
+    "/* One request: 1 done, 0 not. Once the hook has said the device does not",
+    " * answer, nothing more is sent by this call. */",
+    "static int Ask(UAC_CLOCKS *d, UAC_CLOCK_WALK *w, UAC_BYTE entity, int input, UAC_BYTE request,",
+    "               UAC_BYTE selector, unsigned char *bytes, unsigned int *length)",
+    "{",
+    "    int r;",
+    "    if (w->Silent) return 0;",
+    "    r = d->Request(d->Context, entity, input, request, selector, bytes, length);",
+    "    if (r < 0) w->Silent = 1;",
+    "    return r > 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    589,
+    591
+   ],
+   "sha1": "1fac4fbc3697e54d9e685576b8e903279fb4c508",
+   "text": [
+    "#define RANGES UAC_CLOCK_RANGES",
+    "typedef UAC_CLOCK_RANGE3 RANGE3;",
+    "#define CLAIMS UAC_CLOCK_CLAIMS",
+    "/* A source that refuses a RANGE request (its count or the whole of it)",
+    " * runs at its current frequency, and that alone is offered. */",
+    "static int SourceCurrent(UAC_CLOCKS *d, UAC_CLOCK_WALK *w, UAC_BYTE id, RANGE3 *r, unsigned int *count)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    593,
+    595
+   ],
+   "sha1": "898ee706903cde4d13bce58fa1f485e33355a032",
+   "text": [
+    "    UAC_BYTE cur[4];",
+    "    unsigned int size = sizeof(cur);",
+    "    if (!Ask(d, w, id, 1, 1, 1, cur, &size) || size != sizeof(cur) || !Word32(cur)) return 0;",
+    "    r[0].Min = r[0].Max = Word32(cur); r[0].Res = 0;",
+    "    *count = 1;",
+    "    return 1;",
+    "}",
+    "",
+    "/* 1 with *count ranges; 0 when the source is not used. */",
+    "static int SourceRanges(UAC_CLOCKS *d, UAC_CLOCK_WALK *w, UAC_BYTE id, RANGE3 *r, unsigned int *count)",
+    "{",
+    "    UAC_BYTE countBytes[2], range[2 + RANGES * 12];",
+    "    unsigned int size, n, i, previousMaximum = 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    598,
+    601
+   ],
+   "sha1": "3e8734bdcef6bd0a569eeaf7e3798aa88ae5ff75",
+   "text": [
+    "    if (!Ask(d, w, id, 1, 2, 1, countBytes, &size)) /* RANGE frequency */",
+    "        return SourceCurrent(d, w, id, r, count);",
+    "    if (size != sizeof(countBytes)) return 0;",
+    "    n = countBytes[0] | ((unsigned int)countBytes[1] << 8);",
+    "    if (!n) return 0;",
+    "    if (n > RANGES) n = RANGES; /* the first of them */"
+   ],
+   "reason": "A source that refuses RANGE is taken at its current frequency alone (question 385); the first 32 of more subranges are used, not refused (question 386); the request through the hook (record 0017, section 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    603,
+    606
+   ],
+   "sha1": "857e4fc1b87c4d57a5199f93b9436865f7ce098b",
+   "text": [
+    "    if (!Ask(d, w, id, 1, 2, 1, range, &size)) return SourceCurrent(d, w, id, r, count);",
+    "    if (size != 2 + 12 * n || range[0] != countBytes[0] || range[1] != countBytes[1])",
+    "        return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    613,
+    613
+   ],
+   "sha1": "f06f1d2b8da01a21876da659bbdcd52cc6018c21",
+   "text": [
+    "            (i && r[i].Min <= previousMaximum)) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    617,
+    617
+   ],
+   "sha1": "51b7df6b22dd61c14af75d0e7a8d98403d80cf28",
+   "text": [
+    "    return 1;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    620,
+    620
+   ],
+   "sha1": "b2d2bd4df2d101b95b074b7f4ed6d393b8e0d0fa",
+   "text": [
+    "static int InRanges(const RANGE3 *r, unsigned int n, unsigned int rate)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    622,
+    622
+   ],
+   "sha1": "f6720d5f5d69212a9268e49859568653fae33a62",
+   "text": [
+    "    unsigned int i;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    625,
+    626
+   ],
+   "sha1": "94de7c37170fee7352858a6b94df1054d42ac322",
+   "text": [
+    "            (r[i].Min == r[i].Max || !((rate - r[i].Min) % r[i].Res))) return 1;",
+    "    return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    629,
+    629
+   ],
+   "sha1": "f35783caa635c53050f1fb49596b56d075eebe9a",
+   "text": [
+    "static const unsigned int CommonRates[] = { 8000, 11025, 16000, 22050, 32000, 44100, 48000,"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    632,
+    632
+   ],
+   "sha1": "7879b199b8c07a47a65417c8deb168881aab4560",
+   "text": [
+    "static void AddRate(unsigned int *rates, unsigned int max, unsigned int *count, unsigned int rate)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    634,
+    635
+   ],
+   "sha1": "eb46f8f23cac12decc5277c54b7ccfba7478f680",
+   "text": [
+    "    unsigned int i, j;",
+    "    if (rate < UAC_LIMIT_RATE_MIN || rate > UAC_LIMIT_RATE_MAX) return;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    644,
+    644
+   ],
+   "sha1": "34423c9895d5e12739e23366a7225bbe61b450f6",
+   "text": [
+    "static int UnityMultiplier(UAC_CLOCKS *d, UAC_CLOCK_WALK *w, UAC_BYTE id)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    646,
+    649
+   ],
+   "sha1": "b63104952ef1f490b863598777ee7ffd24dfc984",
+   "text": [
+    "    UAC_BYTE a[2], b[2];",
+    "    unsigned int size = 2, size2 = 2;",
+    "    if (!Ask(d, w, id, 1, 1, 1, a, &size) || size != 2) return 0;",
+    "    if (!Ask(d, w, id, 1, 1, 2, b, &size2) || size2 != 2) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    656,
+    671
+   ],
+   "sha1": "dd9ad6453fa76004b035bcc173f8e090a6b8b1d5",
+   "text": [
+    "static int WalkEntity(UAC_CLOCKS *d, unsigned int id, UAC_CLOCK_WALK *w, unsigned int depth);",
+    "static int PathFree(const UAC_CLOCKS *d, const UAC_CLOCK_PATH *path, unsigned int count, UAC_BYTE source,",
+    "                    unsigned int rate);"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    674,
+    674
+   ],
+   "sha1": "30e6621f2d2e095fc33719d3dc31492315e1dfb0",
+   "text": [
+    "static unsigned int SelectorControls(const UAC_BYTE *p)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    679,
+    679
+   ],
+   "sha1": "5c5b20438f21dc3a94e79be50c849f93fbb9885a",
+   "text": [
+    "static int Walk(UAC_CLOCKS *d, unsigned int id, UAC_CLOCK_WALK *w, unsigned int depth)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    681,
+    683
+   ],
+   "sha1": "2a4fb21d49aff4be371474a1eefa713adeece86a",
+   "text": [
+    "    int found;",
+    "    if (id >= 256 || depth >= UAC_CLOCK_HOPS || w->OnPath[id] || ++w->Visits > UAC_CLOCK_VISITS || w->Silent)",
+    "        return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    690,
+    690
+   ],
+   "sha1": "f014bb493ca621d39795c9153bae5c7c02681d40",
+   "text": [
+    "static int WalkEntity(UAC_CLOCKS *d, unsigned int id, UAC_CLOCK_WALK *w, unsigned int depth)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    692,
+    693
+   ],
+   "sha1": "d6c6dff9eab2fc5a1b704d87291e46c039dcf759",
+   "text": [
+    "    const UAC_BYTE *p = Entity(d, id);",
+    "    unsigned int i, n;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    695,
+    695
+   ],
+   "sha1": "55f99fd6fb02f422c13e1403835160d494f31ef5",
+   "text": [
+    "    if (!p) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    697,
+    697
+   ],
+   "sha1": "e0f304e6adfabcf38bad513539999a93b4164fea",
+   "text": [
+    "        if (!SourceRanges(d, w, (UAC_BYTE)id, r, &n)) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    700,
+    700
+   ],
+   "sha1": "d34d420ed02a8c6de16b4e650dfc3a2b881ed92a",
+   "text": [
+    "                unsigned int k, lo, hi, steps;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    713,
+    715
+   ],
+   "sha1": "1acbb9710340c2cedba459c65a0e0c99a017dfac",
+   "text": [
+    "                if (r[i].Min == r[i].Max || r[i].Max < UAC_LIMIT_RATE_MIN || r[i].Min > UAC_LIMIT_RATE_MAX) continue;",
+    "                /* From below 8 kHz: a step above the whole span reaches no",
+    "                 * rate in it (and would wrap the sum). */",
+    "                if (r[i].Min < UAC_LIMIT_RATE_MIN && r[i].Res > UAC_LIMIT_RATE_MAX) continue;",
+    "                lo = r[i].Min;",
+    "                if (lo < UAC_LIMIT_RATE_MIN) lo += (UAC_LIMIT_RATE_MIN - lo + r[i].Res - 1) / r[i].Res * r[i].Res;",
+    "                hi = r[i].Max > UAC_LIMIT_RATE_MAX ? UAC_LIMIT_RATE_MAX : r[i].Max;"
+   ],
+   "reason": "The limits in one place, and why an alternate is not run, as queries (record 0017, section 9.4)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    726,
+    726
+   ],
+   "sha1": "642a519a9abb22c3005e9dd505eba42746d22ef0",
+   "text": [
+    "            return 0; /* keep walking every input */"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    728,
+    728
+   ],
+   "sha1": "8c193e5b9a6b7aa529da163d1d99cd992d2357a9",
+   "text": [
+    "        if (!InRanges(r, n, w->Rate)) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    732,
+    735
+   ],
+   "sha1": "18ad085064171179c3b6574d76b8ae569acb68d8",
+   "text": [
+    "            UAC_BYTE cur[4];",
+    "            unsigned int size = sizeof(cur);",
+    "            if (!Ask(d, w, (UAC_BYTE)id, 1, 1, 1, cur, &size) || size != sizeof(cur) ||",
+    "                Word32(cur) != w->Rate) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    741,
+    744
+   ],
+   "sha1": "a9e51eb614a8aa97c0083508a044ab5a3f1ae2e6",
+   "text": [
+    "            UAC_BYTE valid = 0;",
+    "            unsigned int size = 1;",
+    "            if (!Ask(d, w, (UAC_BYTE)id, 1, 1, 2, &valid, &size) || size != 1 ||",
+    "                valid != 1) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    748,
+    748
+   ],
+   "sha1": "73abe1815ca9f412fcb742593ef7bc55a3ffa58a",
+   "text": [
+    "        if (!PathFree(d, &w->Path, depth, (UAC_BYTE)id, w->Rate)) { w->Held = 1; return 0; }"
+   ],
+   "reason": "A path that carries the rate but is another stream's is told from no path (record 0017, section 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    751,
+    751
+   ],
+   "sha1": "9eeb3a043963ea7cbe4a115ebb10429df85cd2f5",
+   "text": [
+    "        return 1;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    754,
+    754
+   ],
+   "sha1": "ba4f9a029006947c48363249c7fa907db1b84044",
+   "text": [
+    "        if (!UnityMultiplier(d, w, (UAC_BYTE)id)) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    762,
+    763
+   ],
+   "sha1": "14d7bd8296db66ab0fb02c257d909842cbe59770",
+   "text": [
+    "        UAC_BYTE current = 0, pin;",
+    "        unsigned int size = 1, controls = SelectorControls(p);"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    767,
+    767
+   ],
+   "sha1": "9f6800253f8ad18b533e08b3e101c2ad19e0b090",
+   "text": [
+    "        else if (!Ask(d, w, (UAC_BYTE)id, 1, 1, 1, &current, &size) || size != 1 ||"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    773,
+    773
+   ],
+   "sha1": "85c93fab21ad26a8d8c39027ecd6900b8dc4a102",
+   "text": [
+    "            else { if ((controls & 3) != 3 || i == current) continue; pin = (UAC_BYTE)i; }"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    775,
+    775
+   ],
+   "sha1": "597b4728cdce8c6cebe60c9cdb8cbcec957548f2",
+   "text": [
+    "            if (Walk(d, p[4 + pin], w, depth + 1)) return 1;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    778,
+    778
+   ],
+   "sha1": "eda57c0f90fb32497c8b27333ead4ffef9a13435",
+   "text": [
+    "    return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    781,
+    781
+   ],
+   "sha1": "b07b06cf914af50aa7e81cc64ecfa762a78e5631",
+   "text": [
+    "static unsigned int TerminalClock(const UAC_CLOCKS *d, UAC_BYTE terminal)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    783,
+    783
+   ],
+   "sha1": "bb3860d3e698b314a96e9af51a23aa86305b7ab9",
+   "text": [
+    "    const UAC_BYTE *p = Entity(d, terminal);"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    790,
+    790
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    793,
+    793
+   ],
+   "sha1": "62ac425e5dfeb8a837a02fcabcaa28217bacca0b",
+   "text": [
+    "int RdcuUacListRates(const UAC_DESC *d, UAC_BYTE terminal, unsigned int *rates, unsigned int max,",
+    "                     unsigned int *count)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    795,
+    796
+   ],
+   "sha1": "a2bb1480cab512ec3fdd1c28f4d11eab89b727f9",
+   "text": [
+    "    unsigned int i, k;",
+    "    if (!d || !rates || !count) return UAC_CLOCK_INVALID;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    798,
+    799
+   ],
+   "sha1": "81b1c853e7b950b88c807ad7b5e542586a1b3d4b",
+   "text": [
+    "    for (i = 0; i < d->AltCount; i++) {",
+    "        const UAC_ALT *a = &d->Alt[i];"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    808,
+    808
+   ],
+   "sha1": "fc5863bad8a9add8112c2fdc1a00946f9000d137",
+   "text": [
+    "    return *count ? UAC_OK : UAC_CLOCK_RATE;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    810,
+    811
+   ],
+   "sha1": "354a93ff7a747907a36818078e8d84714c188b0b",
+   "text": [
+    "",
+    "int RdcuUacClockRates(UAC_CLOCKS *d, UAC_CLOCK_WALK *w, UAC_BYTE terminal, unsigned int *rates,",
+    "                      unsigned int max, unsigned int *count)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    813,
+    815
+   ],
+   "sha1": "0f7cbf26201394c2f1bdafcdf6e5621be1123c00",
+   "text": [
+    "    unsigned int clock;",
+    "    if (!d || !w || !rates || !count) return UAC_CLOCK_INVALID;",
+    "    if (d->Desc->Listed) return RdcuUacListRates(d->Desc, terminal, rates, max, count);"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1); and USB Audio 3.0 and the BADD profiles, untested (record 0017, section 9.10; questions 445 to 447)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    818,
+    821
+   ],
+   "sha1": "4eee0ee9cba5260108401026f4f4160d54c2661b",
+   "text": [
+    "    if (!clock) return UAC_CLOCK_INVALID;",
+    "    Clear(w, sizeof(*w));"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    823,
+    827
+   ],
+   "sha1": "7f5772c358e7e3eeb2492416dc21678439bfef99",
+   "text": [],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    830,
+    832
+   ],
+   "sha1": "728071c070f1368b37d1297accd09483a6996c6f",
+   "text": [
+    "     * sees one walk's requests. */"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    837,
+    841
+   ],
+   "sha1": "0deb1284f46a7051b71757717b07c16cca6bf8a8",
+   "text": [
+    "    /* A device that stopped answering during the walk: no discovery. */",
+    "    if (w->Silent) { *count = 0; return UAC_CLOCK_SILENT; }",
+    "    return *count ? UAC_OK : UAC_CLOCK_RATE;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    843,
+    843
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    937,
+    937
+   ],
+   "sha1": "387a8e2b74604fa2f42170d924fa97bb1acce2a5",
+   "text": [
+    "/* The entities of a path with their values: each"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    939,
+    939
+   ],
+   "sha1": "7706f9f888b171fe6f65240772e57653d09039f7",
+   "text": [
+    "static unsigned int PathClaims(const UAC_CLOCK_PATH *path, unsigned int rate, UAC_BYTE *ids, unsigned int *values)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    941,
+    941
+   ],
+   "sha1": "8bb531a2cde06ae183df098282111e29a34bdec1",
+   "text": [
+    "    unsigned int i, n = 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    948,
+    948
+   ],
+   "sha1": "0eaffc01e2264f7a6e1e82f156ce327903fcb9df",
+   "text": [
+    "static const UAC_CLOCK_CLAIM *FindClaim(const UAC_CLOCKS *d, UAC_BYTE id)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    950,
+    950
+   ],
+   "sha1": "f6720d5f5d69212a9268e49859568653fae33a62",
+   "text": [
+    "    unsigned int i;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    952,
+    952
+   ],
+   "sha1": "899f03a112de242891fa3c9274a6229f3154a782",
+   "text": [
+    "    return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    955,
+    955
+   ],
+   "sha1": "b7aca0cac77d29b0e459807542f4894cff7663be",
+   "text": [
+    "/* The first count hops of path and the source at rate"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    957,
+    957
+   ],
+   "sha1": "870dfe11f29f163148bfae270bd4262c032ad70d",
+   "text": [
+    "static int PathFree(const UAC_CLOCKS *d, const UAC_CLOCK_PATH *path, unsigned int count, UAC_BYTE source,",
+    "                    unsigned int rate)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    959,
+    960
+   ],
+   "sha1": "f719e3bbe41e03577949b6a7cb70c149bb02f9bb",
+   "text": [
+    "    unsigned int i;",
+    "    const UAC_CLOCK_CLAIM *c;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    964,
+    964
+   ],
+   "sha1": "d6addcfd15a0679e2a50c5d68b2ddf1330a254d7",
+   "text": [
+    "        if (c && c->Value != path->Pin[i]) return 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    970,
+    995
+   ],
+   "sha1": "97d5f183b6572f9102fc2f0c1e04255550b8afd4",
+   "text": [
+    "/* Every entity is checked before any is taken: a stream"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    997,
+    997
+   ],
+   "sha1": "489e7f79f028ae564a80f0c2c99fe2add0beb7f0",
+   "text": [
+    "static int ClaimPath(UAC_CLOCKS *d, const UAC_CLOCK_PATH *path, unsigned int rate)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1000,
+    1000
+   ],
+   "sha1": "ec6d3f1d1819bf818b3951fa7191ed0546dd9cb5",
+   "text": [
+    "    unsigned int values[UAC_CLOCK_HOPS + 1], n = PathClaims(path, rate, ids, values), i, j, free = 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1002,
+    1003
+   ],
+   "sha1": "f340708a510472b0555826ba3835c2f5a7b8a0d3",
+   "text": [
+    "        const UAC_CLOCK_CLAIM *c = FindClaim(d, ids[i]);",
+    "        if (c && c->Value != values[i]) return UAC_CLOCK_BUSY;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1007,
+    1007
+   ],
+   "sha1": "00d6c59b3c9301b64f92ef4ffaeeb93f7ec00001",
+   "text": [
+    "    if (free) return UAC_CLOCK_FULL;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1009,
+    1010
+   ],
+   "sha1": "d0d96c6b9db0f9805123fbb013b68948cf02be81",
+   "text": [
+    "        for (j = 0; j < CLAIMS && !(d->Claim[j].Users && d->Claim[j].Id == ids[i]); j++) ;",
+    "        if (j == CLAIMS) {"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1012,
+    1013
+   ],
+   "sha1": "726441c5015aeb29af6622aa663617e7c3ce9027",
+   "text": [
+    "            d->Claim[j].Id = ids[i]; d->Claim[j].Value = values[i]; d->Claim[j].Users = 0;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1015,
+    1015
+   ],
+   "sha1": "90598934d5d24a5aa91ed4da2f9819306e9d436b",
+   "text": [
+    "        d->Claim[j].Users++;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1017,
+    1017
+   ],
+   "sha1": "51b7df6b22dd61c14af75d0e7a8d98403d80cf28",
+   "text": [
+    "    return UAC_OK;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1020,
+    1020
+   ],
+   "sha1": "7ab503a3781b7cfa5600a156f5f87b63cb3c0b51",
+   "text": [
+    "void RdcuUacClockRelease(UAC_CLOCKS *d, const UAC_CLOCK_PATH *path, unsigned int rate)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1023,
+    1029
+   ],
+   "sha1": "dc4136b7a5e814152de12894b5b930111e0bd526",
+   "text": [
+    "    unsigned int values[UAC_CLOCK_HOPS + 1], n, i, j;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1031,
+    1036
+   ],
+   "sha1": "45d34e5c1cb260e0221ab8d79217a74c85227fcf",
+   "text": [
+    "    for (i = 0; i < n; i++)",
+    "        for (j = 0; j < CLAIMS; j++)",
+    "            if (d->Claim[j].Users && d->Claim[j].Id == ids[i]) { d->Claim[j].Users--; break; }"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1039,
+    1039
+   ],
+   "sha1": "bb9a3cd2fedf13f816d53e0a55b3c7baf0b2528e",
+   "text": [],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1041,
+    1047
+   ],
+   "sha1": "b7cb7f5352652baac95e4d653b196f3036413165",
+   "text": [
+    " * Sampling Frequency control, set after the alternate is selected. */"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1052,
+    1053
+   ],
+   "sha1": "c69609ed01e47f66bd4d84d1cc7f6cae8a3b4af1",
+   "text": [
+    " * advisory: many devices stall it; a different answer is given in",
+    " * *actual and the stream runs at the asked rate, as the specification has"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1055,
+    1055
+   ],
+   "sha1": "06e1e4a99f449ca0b7ff27a062311d35fbc8d5c9",
+   "text": [
+    "int RdcuUacEndpointRate(UAC_CLOCK_REQUEST request, void *context, const UAC_ALT *alt, unsigned int rate,",
+    "                        unsigned int *actual)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1057,
+    1089
+   ],
+   "sha1": "276941f5b3a0c5344b5712ed482eb253bb226799",
+   "text": [
+    "    UAC_BYTE b[3];",
+    "    unsigned int size = 3;",
+    "    int r;",
+    "    *actual = rate;",
+    "    if (!(alt->EpControls & 1)) return UAC_OK;",
+    "    b[0] = (UAC_BYTE)rate; b[1] = (UAC_BYTE)(rate >> 8); b[2] = (UAC_BYTE)(rate >> 16);",
+    "    r = request(context, alt->DataEndpoint, 0, 0x01, 1, b, &size);",
+    "    if (r <= 0) return r < 0 ? UAC_CLOCK_SILENT : UAC_CLOCK_IO;",
+    "    b[0] = b[1] = b[2] = 0;",
+    "    size = 3;",
+    "    r = request(context, alt->DataEndpoint, 1, 0x81, 1, b, &size);",
+    "    if (r < 0) return UAC_CLOCK_SILENT;",
+    "    if (r > 0 && size == 3)",
+    "        *actual = (unsigned int)b[0] | ((unsigned int)b[1] << 8) | ((unsigned int)b[2] << 16);",
+    "    return UAC_OK;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1091,
+    1091
+   ],
+   "sha1": "22c780bd792c12c7cfd7f040a545d00a266b651b",
+   "text": [
+    ""
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1095,
+    1095
+   ],
+   "sha1": "825b1ca8f7150f5e1a5bed8858b9ea22bfdec80f",
+   "text": [
+    "int RdcuUacClockSet(UAC_CLOCKS *d, UAC_CLOCK_WALK *w, UAC_BYTE terminal, unsigned int rate,",
+    "                    UAC_CLOCK_PATH *path)"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1097,
+    1115
+   ],
+   "sha1": "b8f589e7eb5eff5e02afb6e58f7f863db276b7b3",
+   "text": [
+    "    UAC_BYTE current[4], valid, pin;",
+    "    const UAC_BYTE *src;",
+    "    unsigned int size, clock, i;",
+    "    int status;",
+    "    if (!d || !w || !path || !rate) return UAC_CLOCK_INVALID;",
+    "    if (d->Desc->Listed) {",
+    "        /* Nothing to set and nothing held: the rate is an alternate's or it is not. */",
+    "        Clear(path, sizeof(*path));",
+    "        for (i = 0; i < d->Desc->AltCount; i++)",
+    "            if (d->Desc->Alt[i].Terminal == terminal && RdcuUacPlanHasRate(&d->Desc->Alt[i], rate)) return UAC_OK;",
+    "        return UAC_CLOCK_RATE;",
+    "    }",
+    "    clock = TerminalClock(d, terminal);",
+    "    if (!clock) return UAC_CLOCK_INVALID;",
+    "    Clear(w, sizeof(*w));",
+    "    w->Rate = rate;",
+    "    if (!Walk(d, clock, w, 0)) return w->Silent ? UAC_CLOCK_SILENT : w->Held ? UAC_CLOCK_BUSY : UAC_CLOCK_RATE;",
+    "    status = ClaimPath(d, &w->Path, rate);",
+    "    if (status != UAC_OK) return status;",
+    "    status = UAC_CLOCK_IO;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1); and USB Audio 3.0 and the BADD profiles, untested (record 0017, section 9.10; questions 445 to 447)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1117,
+    1117
+   ],
+   "sha1": "e2b71bf305f0a35d03ce6fc196040fab6b211652",
+   "text": [
+    "        const UAC_BYTE *sel;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1124,
+    1125
+   ],
+   "sha1": "5502e7e7ce2a57b4b7e27d7c809756b3b20cec6e",
+   "text": [
+    "        if (!Ask(d, w, w->Path.Id[i], 1, 1, 1, &pin, &size) || size != 1) goto done;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1128,
+    1129
+   ],
+   "sha1": "a6e3dd5409f23df5c677c7f2f918891bcc884710",
+   "text": [
+    "            if (!Ask(d, w, w->Path.Id[i], 0, 1, 1, &pin, &size)) goto done;",
+    "            /* Read back: a selector that took the SET and stayed is refused. */",
+    "            size = 1; pin = 0;",
+    "            if (!Ask(d, w, w->Path.Id[i], 1, 1, 1, &pin, &size) || size != 1 ||",
+    "                pin != w->Path.Pin[i]) goto done;"
+   ],
+   "reason": "A selector is read back after it is set (record 0017, section 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1134,
+    1139
+   ],
+   "sha1": "6219f02649c8576e31c6cd57ab77c68259ea167d",
+   "text": [
+    "    if (!Ask(d, w, w->Path.Source, 1, 1, 1, current, &size) || size != sizeof(current)) goto done;",
+    "    if (Word32(current) != rate) {",
+    "        if ((src[5] & 3) != 3) { status = UAC_CLOCK_RATE; goto done; } /* frequency read only */",
+    "        current[0] = (UAC_BYTE)rate; current[1] = (UAC_BYTE)(rate >> 8);",
+    "        current[2] = (UAC_BYTE)(rate >> 16); current[3] = (UAC_BYTE)(rate >> 24);"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1141,
+    1142
+   ],
+   "sha1": "afb43c096451ea5b54b46fd7d2d3236fd98e68f9",
+   "text": [
+    "        if (!Ask(d, w, w->Path.Source, 0, 1, 1, current, &size)) goto done;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1144,
+    1147
+   ],
+   "sha1": "a92b344b3e50111582a7962eb9d19a0d74d5efb1",
+   "text": [
+    "        if (!Ask(d, w, w->Path.Source, 1, 1, 1, current, &size) || size != sizeof(current) ||",
+    "            Word32(current) != rate) goto done;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1151,
+    1152
+   ],
+   "sha1": "d0d9db86b83b9f3de1dec3afc20de4eea7e18273",
+   "text": [
+    "        if (!Ask(d, w, w->Path.Source, 1, 1, 2, &valid, &size) || size != 1 || valid != 1) goto done;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1154,
+    1155
+   ],
+   "sha1": "4c89769fed798f9e5d43d77f2c2e8e3c1eada684",
+   "text": [
+    "    *path = w->Path;",
+    "    return UAC_OK;"
+   ],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1157,
+    1160
+   ],
+   "sha1": "aecd355136598b96d1e8a2ddd94ad94e92bf9d8b",
+   "text": [
+    "    RdcuUacClockRelease(d, &w->Path, rate);",
+    "    return w->Silent ? UAC_CLOCK_SILENT : status;"
+   ],
+   "reason": "A path that carries the rate but is another stream's is told from no path (record 0017, section 9.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauck.c",
+   "source": "candidate/usb-wdm-free/audio/common/uacusb.c",
+   "kind": "replace",
+   "lines": [
+    1162,
+    1162
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [],
+   "reason": "The kernel file's types, pool, locks and requests made the caller's storage, its serialisation and the request hook; what is about the gate and the stream's statistics left out; the behaviour kept (record 0017, sections 4.2 and 9.1)."
+  },
+  {
+   "dest": "tests/host/rdcuautd.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "kind": "replace",
+   "lines": [
+    58,
+    58
+   ],
+   "sha1": "4df1cc64bebfe33e8b09957eb95e754b471893b3",
+   "text": [
+    "    CHECK(Parse(bytes, size) == UAC_OK);",
+    "    CHECK(parsed.Faults == 0);"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "tests/host/rdcuautd.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "kind": "replace",
+   "lines": [
+    76,
+    76
+   ],
+   "sha1": "6ae6782de3daaf706dd1efa14e30a239dfa1d47c",
+   "text": [
+    "        CHECK(Parse(mutated, size) == UAC_OK && parsed.Faults == UAC_FAULT_TOTAL && parsed.AltCount == 10);"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "tests/host/rdcuautd.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "kind": "replace",
+   "lines": [
+    936,
+    936
+   ],
+   "sha1": "60e1d11adb1786a9e40232a1162975fc43d1b1bc",
+   "text": [
+    "    printf(\"PASS %u assertions, %u byte mutations; X4 PCM/feedback/clocks\\n\", checks, n);"
+   ],
+   "reason": "The names' tests are left out with the names (the front end's)."
+  },
+  {
+   "dest": "tests/host/rdcuautc.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "kind": "replace",
+   "lines": [
+    4,
+    5
+   ],
+   "sha1": "03b4a6b6c52192f319345e9a8ba88c34557404cf",
+   "text": [
+    " * built twice: for USB Audio 2.0 layouts and, as usb-wdm-free builds it",
+    " * with UAC_V1, for USB Audio 1.0 layouts. The recorded X4's capture graph"
+   ],
+   "reason": "Head comment: usb-wdm-free's build scripts not named."
+  },
+  {
+   "dest": "tests/host/rdcuautc.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "kind": "replace",
+   "lines": [
+    49,
+    49
+   ],
+   "sha1": "1d52b979b3d90de7c0bbfb3844846ff95773587f",
+   "text": [
+    "    desc.Bytes = bytes;",
+    "#ifdef UAC_V1",
+    "    desc.Version = 1;",
+    "#else",
+    "    desc.Version = 2;",
+    "#endif"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "tests/host/rdcuautc.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "kind": "replace",
+   "lines": [
+    428,
+    428
+   ],
+   "sha1": "eb91eb7606925287f2627ed32b1ab5215925adb6",
+   "text": [
+    "    desc.Bytes = file; desc.Length = n; desc.Version = 1;"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "tests/host/rdcuautc.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "kind": "replace",
+   "lines": [
+    970,
+    970
+   ],
+   "sha1": "f68fc1bc3b3100ab9ebb4697b517482565308ab0",
+   "text": [
+    "    printf(\"PASS captest (UAC 1.0): %u checks\\n\", checks);"
+   ],
+   "reason": "The line the runner reads for a pass."
+  },
+  {
+   "dest": "tests/host/rdcuautc.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "kind": "replace",
+   "lines": [
+    972,
+    972
+   ],
+   "sha1": "db6ecf34d89d16043b1313b3149620a82d6420bc",
+   "text": [
+    "    printf(\"PASS captest: %u checks\\n\", checks);"
+   ],
+   "reason": "The line the runner reads for a pass."
+  },
+  {
+   "dest": "tests/host/rdcuautl.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+   "kind": "replace",
+   "lines": [
+    6,
+    6
+   ],
+   "sha1": "e1e788d70f991c18461d152cd9f134c3f061b4fa",
+   "text": [
+    " * levels, the .lvl files): every Feature Unit request the shipped driver sent in a"
+   ],
+   "reason": "A comment that opened a comment inside itself."
+  },
+  {
+   "dest": "tests/host/rdcuautl.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+   "kind": "replace",
+   "lines": [
+    191,
+    191
+   ],
+   "sha1": "1d52b979b3d90de7c0bbfb3844846ff95773587f",
+   "text": [
+    "    desc.Bytes = bytes;",
+    "#ifdef UAC_V1",
+    "    desc.Version = 1;",
+    "#else",
+    "    desc.Version = 2;",
+    "#endif"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "tests/host/rdcuautl.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+   "kind": "replace",
+   "lines": [
+    579,
+    579
+   ],
+   "sha1": "9a7c3cd07388a079cb3d19e0327281fed9f03da2",
+   "text": [
+    "    int i = 0;"
+   ],
+   "reason": "A variable unused with UAC_V1 is given a value (Open Watcom warns)."
+  },
+  {
+   "dest": "tests/host/rdcuautl.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+   "kind": "replace",
+   "lines": [
+    586,
+    586
+   ],
+   "sha1": "1634f7def9573698f484f574e5c304144d06e6bb",
+   "text": [
+    "    printf(\"PASS leveltest: %u checks\\n\", checks);"
+   ],
+   "reason": "The line the runner reads for a pass."
+  },
+  {
+   "dest": "tests/host/rdcuautk.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/ctltest.c",
+   "kind": "replace",
+   "lines": [
+    9,
+    9
+   ],
+   "sha1": "1b1113c15cdb4dd9b724a7cfabc111e633d2e236",
+   "text": [
+    "#include \"rdcuauct.h\"",
+    "#ifdef _MSC_VER",
+    "#pragma optimize(\"\", off)  /* a code generation fault of MSVC 6.0 here: rdcuauto.c reproduces it */",
+    "#endif"
+   ],
+   "reason": "The harness is kept unoptimized, as usb-wdm-free builds it."
+  },
+  {
+   "dest": "tests/host/rdcuaut1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1test.c",
+   "kind": "replace",
+   "lines": [
+    3,
+    3
+   ],
+   "sha1": "b4d2b5810f401adfecbf8151dac5d826f393e8c3",
+   "text": [
+    " * Host executable, of the function's own Version: the USB Audio 1.0"
+   ],
+   "reason": "The version at run time, the function's own Version, in place of UAC_V1 at compile time (record 0017, sections 4.2 and 9.3)."
+  },
+  {
+   "dest": "tests/host/rdcuaut1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1test.c",
+   "kind": "replace",
+   "lines": [
+    739,
+    739
+   ],
+   "sha1": "0f4d017a8eade82232adb0d4772005b518a48ff3",
+   "text": [
+    "    CHECK(RdcuUac1Parse(work, n, 0, 0, &d) == UAC1_OK && d.Faults == UAC_FAULT_TOTAL && d.AltCount == 2);"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "tests/host/rdcuaut1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1test.c",
+   "kind": "replace",
+   "lines": [
+    743,
+    743
+   ],
+   "sha1": "0f4d017a8eade82232adb0d4772005b518a48ff3",
+   "text": [
+    "    CHECK(RdcuUac1Parse(work, n, 0, 0, &d) == UAC1_OK && d.Faults == UAC_FAULT_INTERFACE && d.AltCount == 1);"
+   ],
+   "reason": "Question 355: a fault of one alternate leaves that alternate out, a wrong total in the header does not refuse; what was passed over is said in Faults."
+  },
+  {
+   "dest": "src/class/audio/rdcuaud1.h",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1desc.h",
+   "kind": "replace",
+   "lines": [
+    108,
+    110
+   ],
+   "sha1": "eeea230759c150411866f54b6654b336736c2d90",
+   "text": [
+    " * driver carries - the layouts accepted by RdcuUacConvKnown, including",
+    " * MaxPacketsOnly (D7) both ways. Unsupported layouts are counted in",
+    " * Skipped with the parser's own. Each alternate's ChannelConfig is its"
+   ],
+   "reason": "Record 0043, section 14: describe the supported layouts and MaxPacketsOnly in both directions."
+  },
+  {
+   "dest": "tests/host/rdcuautd.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+   "kind": "replace",
+   "lines": [
+    704,
+    704
+   ],
+   "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_ARGS(rdcuautdBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuautc.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/captest.c",
+   "kind": "replace",
+   "lines": [
+    954,
+    954
+   ],
+   "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_ARGS(rdcuautcBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuautv.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/voltest.c",
+   "kind": "replace",
+   "lines": [
+    559,
+    559
+   ],
+   "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_ARGS(rdcuautvBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuautr.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/ratetest.c",
+   "kind": "replace",
+   "lines": [
+    210,
+    210
+   ],
+   "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_VOID(rdcuautrBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuautl.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/leveltest.c",
+   "kind": "replace",
+   "lines": [
+    577,
+    577
+   ],
+   "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_ARGS(rdcuautlBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuautw.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/watchtest.c",
+   "kind": "replace",
+   "lines": [
+    11,
+    11
+   ],
+   "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_VOID(rdcuautwBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuautk.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/ctltest.c",
+   "kind": "replace",
+   "lines": [
+    16,
+    16
+   ],
+   "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_VOID(rdcuautkBody)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "tests/host/rdcuaut1.c",
+   "source": "candidate/usb-wdm-free/audio/uac1/uac1test.c",
+   "kind": "replace",
+   "lines": [
+    767,
+    767
+   ],
+   "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+   "text": [
+    "#include \"rdcunopt.h\"",
+    "RDCU_TEST_MAIN_ARGS(rdcuaut1Body)"
+   ],
+   "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  }
+ ],
+ "fact_comparison": {
+  "about": "WINUSB 1.4-pre facts only, no bodies copied. Raw source SHA-256, LF line-range SHA-1, and contiguous authored regions. Record 0050 section 17 names the corrections and remaining limits.",
+  "sources": [
+   {
+    "source": "src/nt/src/usbaudio.c",
+    "sha256": "8602cc4890096b1f8198ad589657dd03fa4b0c186adab2a9a615e0f440e1aab0",
+    "facts": [
+     {
+      "id": "entities",
+      "lines": [
+       482,
+       545
+      ],
+      "sha1": "c8a15c6245db7a3c2c58673474eeb9e2ebec92b8",
+      "comparison": "Entity layouts and cluster requests; fixed lengths checked against record 0017 section 9.10, opaque units retained."
+     },
+     {
+      "id": "mixer",
+      "lines": [
+       726,
+       730
+      ],
+      "sha1": "f180ff17eba9731d7881886312b5e962234ecfe7",
+      "comparison": "Master mute and per-channel volume preserved as facts; no Linux body copied."
+     },
+     {
+      "id": "clock-valid",
+      "lines": [
+       1001,
+       1008
+      ],
+      "sha1": "73a428de934a16679488ff8fc3d366d833780479",
+      "comparison": "BADD clock validity needs no request."
+     },
+     {
+      "id": "clock-set",
+      "lines": [
+       1188,
+       1193
+      ],
+      "sha1": "a6f725d54e6758f015191971f5b18861fd61f9f6",
+      "comparison": "BADD fixed 48000 Hz needs no rate request."
+     },
+     {
+      "id": "protocol",
+      "lines": [
+       1320,
+       1324
+      ],
+      "sha1": "29ff2f056732d49530b509e4faf2b806ae12693c",
+      "comparison": "Protocol 30h and BADD identify version 3."
+     },
+     {
+      "id": "formats",
+      "lines": [
+       1336,
+       1348
+      ],
+      "sha1": "8009c75a9d774cabc8bec0aed0a1c839f1805793",
+      "comparison": "Cluster channels and AS offsets preserved; all eight format bytes masked and raw D6 mapped to D31."
+     },
+     {
+      "id": "packet",
+      "lines": [
+       1398,
+       1415
+      ],
+      "sha1": "92126f8e62fd1d227a26a8084215630d530019c1",
+      "comparison": "Eight packet sizes preserved; profile directions and widest channel counts checked in addition."
+     },
+     {
+      "id": "features",
+      "lines": [
+       2254,
+       2278
+      ],
+      "sha1": "67046edbd9b479ded34b0c6ee5df23bba2e70e65",
+      "comparison": "Feature IDs 2 and 5 preserved; profile terminal types and associations added; side tone and insertion controls deferred."
+     },
+     {
+      "id": "badd-power",
+      "lines": [
+       2368,
+       2372
+      ],
+      "sha1": "261c857559d789ac7fe48f2f5bb00ca2e439fe9c",
+      "comparison": "IAD profiles preserved; input domain 11 added beside domain 10."
+     },
+     {
+      "id": "power",
+      "lines": [
+       2393,
+       2402
+      ],
+      "sha1": "6e491d3f995f46693b173054816520c3c10f26d2",
+      "comparison": "All listed domains sent D0 by the explicit power entry; membership and recovery delays remain unused."
+     }
+    ]
+   },
+   {
+    "source": "src/core/uaudio.c",
+    "sha256": "79c6d221237d84b8b2f648a1ea66a021fba8930ef60f23a54d70ad18a9ee8a9c",
+    "facts": [
+     {
+      "id": "probe",
+      "lines": [
+       3001,
+       3028
+      ],
+      "sha1": "2b9423aed934691bd6448db853cb1752e0148c3a",
+      "comparison": "9x probe confirms profile IDs and power requests; no configuration change or probe body copied."
+     }
+    ]
+   }
+  ],
+  "regions": [
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     1,
+     6
+    ],
+    "sha1": "77f350c0ca5fb9edfff753d9c016311a2be75904",
+    "name": "preamble",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: authored declarations and context; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     7,
+     11
+    ],
+    "sha1": "9edd5704ec95d7e4425e4b3e3bc25778cb17503b",
+    "name": "Word",
+    "facts": [
+     "entities"
+    ],
+    "reason": "Record 0050 section 17: Word; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     12,
+     17
+    ],
+    "sha1": "8f0b17c23b87ad271c21d4be0a05ae77606ad3c9",
+    "name": "Put",
+    "facts": [
+     "entities"
+    ],
+    "reason": "Record 0050 section 17: Put; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     18,
+     18
+    ],
+    "sha1": "c7e1e784216e0fcf9597f49263804aa06ffe72fb",
+    "name": "Put2",
+    "facts": [
+     "entities"
+    ],
+    "reason": "Record 0050 section 17: Put2; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     19,
+     20
+    ],
+    "sha1": "7e4429d55375fbbd34a48a4b446a034afcb32f59",
+    "name": "Put4",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Put4; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     21,
+     26
+    ],
+    "sha1": "b86eedc5bc541f7fb58616ea75d4ff4268bd7f61",
+    "name": "Copy",
+    "facts": [
+     "entities"
+    ],
+    "reason": "Record 0050 section 17: Copy; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     27,
+     43
+    ],
+    "sha1": "a370c66e5c4c54e241fab569c7967502577b560d",
+    "name": "Channels",
+    "facts": [
+     "entities",
+     "formats"
+    ],
+    "reason": "Record 0050 section 17: Channels; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     44,
+     53
+    ],
+    "sha1": "faba196e354e4fadcf822e8fdbfdd87a5cc5812f",
+    "name": "RdcuUac3ClusterSetup",
+    "facts": [
+     "formats"
+    ],
+    "reason": "Record 0050 section 17: RdcuUac3ClusterSetup; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     54,
+     64
+    ],
+    "sha1": "ff143ffb652e6b889afc9772f41b1b47327204d5",
+    "name": "Opaque",
+    "facts": [
+     "entities"
+    ],
+    "reason": "Record 0050 section 17: Opaque; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     65,
+     142
+    ],
+    "sha1": "ab019b7efe3bd715738964ce281ba4aa47421dc1",
+    "name": "EntityOf",
+    "facts": [
+     "entities",
+     "power"
+    ],
+    "reason": "Record 0050 section 17: EntityOf; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     143,
+     153
+    ],
+    "sha1": "249535901823fc23802b450b73ddf31a455e74c1",
+    "name": "Stream",
+    "facts": [
+     "formats"
+    ],
+    "reason": "Record 0050 section 17: Stream; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     154,
+     173
+    ],
+    "sha1": "4ace8cedf164cca80eae9281716d4d43fa7a0ceb",
+    "name": "BaddSize",
+    "facts": [
+     "packet"
+    ],
+    "reason": "Record 0050 section 17: BaddSize; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     174,
+     179
+    ],
+    "sha1": "bbf44ed10c3f7c62dba4df4ef17228c402ceb346",
+    "name": "Ours",
+    "facts": [
+     "protocol"
+    ],
+    "reason": "Record 0050 section 17: Ours; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     180,
+     196
+    ],
+    "sha1": "2551f83def04bfc82ebea992c8f8c8fc15858987",
+    "name": "BaddChannels",
+    "facts": [
+     "packet"
+    ],
+    "reason": "Record 0050 section 17: BaddChannels; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     197,
+     206
+    ],
+    "sha1": "ba95d8e4a20e6aaefd6c0ba41bd600a0db7578c3",
+    "name": "BaddIt",
+    "facts": [
+     "features"
+    ],
+    "reason": "Record 0050 section 17: BaddIt; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     207,
+     217
+    ],
+    "sha1": "7d440156fbb799567c796d2a200893c30be8c48d",
+    "name": "BaddOt",
+    "facts": [
+     "features"
+    ],
+    "reason": "Record 0050 section 17: BaddOt; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [218, 222],
+    "sha1": "f821402a6bfbe2e01a6105754dbc8b7f54b269de",
+    "name": "BaddAssoc",
+    "facts": [
+     "features"
+    ],
+    "reason": "Record 0050 section 17: BaddAssoc; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     223,
+     243
+    ],
+    "sha1": "ea58e6a15db9e40d6cdd836190badc6095c9d961",
+    "name": "BaddPath",
+    "facts": [
+     "features",
+     "mixer"
+    ],
+    "reason": "Record 0050 section 17: BaddPath; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     244,
+     269
+    ],
+    "sha1": "2717f031065da2a9d87fe0edff2c1b9ffd99bd2a",
+    "name": "BaddOk",
+    "facts": [
+     "packet"
+    ],
+    "reason": "Record 0050 section 17: BaddOk; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     270,
+     290
+    ],
+    "sha1": "b2b99c4e9fe0d66a630f7f1d46ecdb178ffa8369",
+    "name": "Badd",
+    "facts": [
+     "features",
+     "clock-set",
+     "badd-power"
+    ],
+    "reason": "Record 0050 section 17: Badd; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     291,
+     321
+    ],
+    "sha1": "0b6161399f76d5708db8505663608f137b90ca8e",
+    "name": "Scope",
+    "facts": [
+     "protocol",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Scope; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [
+     322,
+     335
+    ],
+    "sha1": "d6a0efc20564661722573aae5419940062fe29ed",
+    "name": "Framed",
+    "facts": [
+     "entities"
+    ],
+    "reason": "Record 0050 section 17: Framed; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [336, 428],
+    "sha1": "854879d317d9d5adee270f9415a646e7009986f4",
+    "name": "RdcuUac3Open",
+    "facts": [
+     "protocol",
+     "formats",
+     "clock-valid",
+     "clock-set",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: RdcuUac3Open; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [429, 441],
+    "sha1": "828225dab4f1f39b2716b01eecaa1e5af69fb5c0",
+    "name": "RdcuUac3Power",
+    "facts": [
+     "power",
+     "badd-power"
+    ],
+    "reason": "Record 0050 section 17: RdcuUac3Power; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.h",
+    "lines": [
+     1,
+     72
+    ],
+    "sha1": "8d6468e91f7ca7b83bc4f8cbe031069e0972a6b9",
+    "name": "preamble",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: authored declarations and context; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     1,
+     31
+    ],
+    "sha1": "3b605c9194e0574fdc24f3c0e08213b6f6e716bf",
+    "name": "preamble",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: authored declarations and context; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     32,
+     47
+    ],
+    "sha1": "e65ad65012faef3627a0a6fb41e1d066d541cc03",
+    "name": "Cluster",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Cluster; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     48,
+     56
+    ],
+    "sha1": "41c5c3a1e3a27878db3b5f8f5426442205b5bb36",
+    "name": "Reset",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Reset; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     57,
+     99
+    ],
+    "sha1": "aeac1bc7cbd95d56e05b003ee590971491e3ce57",
+    "name": "Full",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Full; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     100,
+     116
+    ],
+    "sha1": "01ac8e9ad04b74b40f5bc13adb82750df15e3995",
+    "name": "BaddOf",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: BaddOf; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     117,
+     121
+    ],
+    "sha1": "faf56b95e746363c388f78c491e0689291a504e4",
+    "name": "Open3",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Open3; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [
+     122,
+     131
+    ],
+    "sha1": "4129245fd488fe24be12be4c2c7821532abed4f8",
+    "name": "Hook",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Hook; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [132, 248],
+    "sha1": "a90a035b5a17d8fb6a9d4550509136cb5a4a513a",
+    "name": "Functions",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Functions; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [249, 259],
+    "sha1": "8b07bc0dad401fa4d308d347ecb85012ebb6906f",
+    "name": "Power",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Power; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [260, 375],
+    "sha1": "f40dbe67397948a4526a0b0983cbcfe5108e8003",
+    "name": "Profiles",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Profiles; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [376, 472],
+    "sha1": "2399d3a01fb546a5ad7947422308543aa5b0086e",
+    "name": "Hostile",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: Hostile; facts only, corrections and vectors of record 0017 section 9.10."
+   },
+   {
+    "file": "tests/host/rdcuauv3.c",
+    "lines": [473, 483],
+    "sha1": "d13ad5fd5fb6ad3dac0c103c03b003aa9d1b66dc",
+    "name": "main",
+    "facts": [
+     "entities",
+     "mixer",
+     "clock-valid",
+     "clock-set",
+     "protocol",
+     "formats",
+     "packet",
+     "features",
+     "badd-power",
+     "power",
+     "probe"
+    ],
+    "reason": "Record 0050 section 17: main; facts only, corrections and vectors of record 0017 section 9.10. Use the host test entry that suppresses crash dialogs during altered-copy tests."
+   }
+  ],
+  "destinations": [
+   "src/class/audio/rdcuaud3.c",
+   "src/class/audio/rdcuaud3.h",
+   "tests/host/rdcuauv3.c"
+  ]
+ }
+}

@@ -1,0 +1,67 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Windows 98 first edition, Second Edition and ME, and Windows 95 under
+; rdc-winwdm's WINWDM.386 (design record 0034, section 2.16): binds the child devnode
+; the storage front end rdcumsc.sys makes for each unit (RDCUMS\GenDisk,
+; RDCUMS\GenCdRom; design record 0034, section 2.12; roadmap questions 885
+; and 888) to the I/O Supervisor, which loads the port driver file
+; RDCUMSIO.PDR for it from SYSTEM\IOSUBSYS. The class is Storage, as
+; Windows ME's own usbntmap.inf has its children's, with the class's
+; install for a system that has none. Staged by rdc-usb-windows's
+; installer with RDCUMSIO.PDR beside it. The names Windows shows are
+; approved (roadmap question 1333); DriverVer carries the
+; token of the date that packaging stamps (src/class/inf/README.md).
+; A CD's child is installed with no driver (roadmap question 956): no port
+; driver is loaded for it and no request reaches the side, until a guest's
+; CD leg passes through the port driver; a disk's child is bound as above.
+[Version]
+Signature="$CHICAGO$"
+Class=Storage
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[ClassInstall]
+AddReg=Class.AddReg
+
+[Class.AddReg]
+HKR,,,,%ClassName%
+HKR,,Icon,,-9
+
+[SourceDisksNames]
+1=%Disk1%,,,
+
+[SourceDisksFiles]
+RDCUMSIO.PDR=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Disk%=Child,RDCUMS\GenDisk
+%CdRom%=NoDriver,RDCUMS\GenCdRom
+
+; No DevLoader, no PortDriver, no file: the device is installed and left
+; without a driver.
+[NoDriver]
+
+[Child]
+CopyFiles=Child.Copy
+AddReg=Child.AddReg
+
+[Child.Copy]
+RDCUMSIO.PDR
+
+[Child.AddReg]
+HKR,,DevLoader,,*IOS
+HKR,,PortDriver,,RDCUMSIO.PDR
+HKR,,PreloadDrivers,,""
+
+[Strings]
+Provider="Retro Driver Consortium"
+ClassName="Storage device"
+Disk1="RDC USB drivers"
+Disk="USB disk (RDC)"
+CdRom="USB CD or DVD drive (RDC)"

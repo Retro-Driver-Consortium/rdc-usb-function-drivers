@@ -1,0 +1,1087 @@
+{
+ "about": "The correspondence map of design record 0013, section 2, for what is written here after usb-wdm-free's src/serial/usbcom ucio.c, usbcom.c and usbcomv.c (candidate/usb-wdm-free/usbcom): every function of the three files placed once. Classes: core (dest and the function there that carries it), front end and upper side (dest, the file that is to carry it, not written yet unless it exists, and, once written, destination, the function there that carries it), replaced (by: the operation, service or status of the contract that does it), left out (reason). serial_arrival.py check holds every candidate function placed once, every core destination and every destination named for a front end or upper side present in its file, and every operation named declared in src/include.",
+ "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+ "files": [
+  "ucio.c",
+  "usbcom.c",
+  "usbcomv.c"
+ ],
+ "functions": [
+  {
+   "file": "ucio.c",
+   "function": "UcAddOp",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcAddOp"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcArmPoll",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcArmPoll"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcCancelPoll",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcCancelPoll",
+   "note": "the timer asked is not taken back; its run finds nothing due"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcConfigPending",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcConfigPending",
+   "note": "settings a full queue holds back as well (usbcomv.c UvTxPull)"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcDataBusy",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcDataBusy"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcKindBusy",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcDataBusy"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcCollectBusy",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcCollectBusy"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcCancelList",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcCancelList"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPollDpc",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortTick"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcResetPipe",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcResets",
+   "note": "in Work; RdcuClPipeReset ends what is on the pipe"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcResetWorker",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcResets",
+   "note": "in Work; RdcuClPipeReset ends what is on the pipe"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcQueueReset",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcResets",
+   "note": "in Work; RdcuClPipeReset ends what is on the pipe"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcDeliverRx",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcRun",
+   "note": "outside the lock, in a run"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPump",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPump",
+   "note": "the operations in UcStep (Work), the OUT and the deliveries in UcRun"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcComplete",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcComplete",
+   "note": "the zero-length packet is RDCUCL_XF_ZERO_PACKET"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcAttach",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "RdcuSrOpen",
+   "note": "never waits: RDCUSR_E_BUSY"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcDetach",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "RdcuSrClose"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcKick",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "RdcuSrKick"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcControl",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "RdcuSrControl"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcXferInit",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcXferInit"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPortCreate",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortCreate"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPortFree",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortFree"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcXferFree",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortFree"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPortStop",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortStop"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPortSuspend",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortSuspend"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPortResume",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortResume"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPrepare",
+   "class": "replaced",
+   "by": "RdcuClXferSubmit"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcBuildBulk",
+   "class": "replaced",
+   "by": "RdcuClXferSubmit"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcBuildControlUrb",
+   "class": "replaced",
+   "by": "RdcuClDevControl"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPipeRequest",
+   "class": "replaced",
+   "by": "RdcuClPipeReset"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcDone",
+   "class": "replaced",
+   "by": "RdcuClPipeClose"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcQueueDpc",
+   "class": "replaced",
+   "by": "RdcuClTimerAt"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcDpc",
+   "class": "replaced",
+   "by": "RdcuClTimerAt"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcDeviceGone",
+   "class": "replaced",
+   "by": "RDCUCL_E_GONE"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcWaitData",
+   "class": "left out",
+   "reason": "RdcuSrOpen never waits; the wait is the upper side's (record 0013, section 5)"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcPortStart",
+   "class": "left out",
+   "reason": "a port starts with Attach; a stop and a start of the device is a detach and an attach"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcSplitWait",
+   "class": "left out",
+   "reason": "the test flavour that splits a cancel (record 0013, section 3)"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcSplitDrop",
+   "class": "left out",
+   "reason": "the test flavour that splits a cancel (record 0013, section 3)"
+  },
+  {
+   "file": "ucio.c",
+   "function": "UcSplitCancel",
+   "class": "left out",
+   "reason": "the test flavour that splits a cancel (record 0013, section 3)"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcLookupQuirks",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrcl.c",
+   "destination": "UcLookupQuirks"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcConfigure",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrcl.c",
+   "destination": "SrAttach",
+   "note": "the configuration is the host's; the alternates by RdcuClIfSelect"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcPortSetup",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrcl.c",
+   "destination": "SrAttach",
+   "note": "the configuration is the host's; the alternates by RdcuClIfSelect"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcFindPipe",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcFindEp"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcFdoStart",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcPortInit",
+   "note": "the chip's AC_OP_INIT; the rest SrAttach"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcFdoStopPorts",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrcl.c",
+   "destination": "UcStopPorts"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcSubmitUrbSync",
+   "class": "replaced",
+   "by": "RdcuClDevControl"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcGetDescriptor",
+   "class": "replaced",
+   "by": "RdcuClDevInfo"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcCompleteIrp",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcWcsLen",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAppend",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAppendAscii",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAppendHex4",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAppendDec",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcPortNameW",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcMarkUsed",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcSignal",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcCallLowerSync",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcOpenKey",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcSetString",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcQuery",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcReadPortName",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcScanEnum",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcRememberName",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcReadRemembered",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcWriteRemembered",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcWriteNames",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcWriteSerialComm",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcDeconfigure",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcCreatePdo",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAcquire",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcRelease",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "DriverEntry",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcUnload",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcMakeKeyTag",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAddDevice",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcDispatch",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcAllocString",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcPdoPnp",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcFdoRelations",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcFdoRemove",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcFdoPnp",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcDispatchPnp",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcPowerUpDone",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcDevIrpDone",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcSystemUpDone",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcSleepDevDone",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcDispatchPower",
+   "class": "front end",
+   "dest": "src/class/serial/rdcusrwd.c"
+  },
+  {
+   "file": "usbcom.c",
+   "function": "UcTraceV",
+   "class": "replaced",
+   "by": "RdcuClLogLine"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvQueueLine",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcOweSettings"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvQueueFlow",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcOweSettings"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvQueueControl",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcOweSettings"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvSettingsOwed",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "UcSettingsOwed"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetCommState",
+   "class": "core",
+   "dest": "src/class/serial/rdcusrpt.c",
+   "destination": "RdcuSrSetState",
+   "note": "VCOMM's own part (its errors, UvCtsHold, the kick) is the upper side's"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvTraceV",
+   "class": "replaced",
+   "by": "RdcuClLogLine"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvNtCreate",
+   "class": "left out",
+   "reason": "no table between two binaries (question 176)"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvNtIoctl",
+   "class": "left out",
+   "reason": "no table between two binaries (question 176)"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvNtClose",
+   "class": "left out",
+   "reason": "no table between two binaries (question 176)"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvGetTable",
+   "class": "left out",
+   "reason": "no table between two binaries (question 176)"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvHeapAlloc",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxHeapAlloc"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvHeapFree",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxHeapFree"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvSystemTime",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxSystemTime"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvScheduleEvent",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxScheduleEvent"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvCancelEvent",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxCancelEvent"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvSetTimeout",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxSetTimeout"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvCancelTimeout",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxCancelTimeout"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvRegisterPortDriver",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxRegister"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvAddPort",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxAddPort"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvMapWin32ToRing0",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxWin32ToRing0"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvMapRing0ToWin32",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "RdcuVxRing0ToWin32"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvCopy",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvCopy"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvZero",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvZero"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvSchedule",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvSchedule"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvKick",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvKick"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvQueueOp",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvQueueOp"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvPutOp",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvPutOp"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvCtsHold",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvCtsHold"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvRaise",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvRaise"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvNotifyRx",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvNotifyRx"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvNotifyTx",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvNotifyTx"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvEvent",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvEvent"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvTimeout",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvTimeout"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvEventThunk",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "VxEventThunk"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvTimeoutThunk",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvx.c",
+   "destination": "VxTimeoutThunk"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvRxData",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvRxData"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvTxPull",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvTxPull"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvTxDone",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvTxDone"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvSerialState",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvSerialState"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvGone",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvGone"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetCommState",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetCommState"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvOwnQueue",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvOwnQueue"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetup",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortSetup"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortTransmitChar",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortTransmitChar"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvFree",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvFree"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortClose",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortClose"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvComstat",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvComstat"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetQueueStatus",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetQueueStatus"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortClearError",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortClearError"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetModemStatusShadow",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortSetModemStatusShadow"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvSettableBauds",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvSettableBauds"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetProperties",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetProperties"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortEscapeFunction",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortEscapeFunction"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortPurge",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortPurge"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetEventMask",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortSetEventMask"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetEventMask",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetEventMask"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortWrite",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortWrite"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortRead",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortRead"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortEnableNotification",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortEnableNotification"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetReadCallBack",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortSetReadCallBack"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetWriteCallBack",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortSetWriteCallBack"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetModemStatus",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetModemStatus"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetCommConfig",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetCommConfig"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortSetCommConfig",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortSetCommConfig"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortGetError",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortGetError"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortDeviceIOCtl",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "PortDeviceIOCtl"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvStrLen",
+   "class": "left out",
+   "reason": "DriverControl reads no port name: the side names its ports itself (question 181)"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvNameEq",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "UvNameEq"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "PortOpen",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "RdcuVpPortOpen"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvDriverControl",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "RdcuVpDriverControl"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvDynamicInit",
+   "class": "upper side",
+   "dest": "src/class/serial/rdcusrvp.c",
+   "destination": "RdcuSrVpArrived"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvCtlTrace",
+   "class": "left out",
+   "reason": "no VxD control procedure: the side is in the WDM image (question 176); the log is RdcuClUtLog"
+  },
+  {
+   "file": "usbcomv.c",
+   "function": "UvControl",
+   "class": "left out",
+   "reason": "no DDB or VxD control procedure: the side is in the WDM image (question 176)"
+  }
+ ]
+}

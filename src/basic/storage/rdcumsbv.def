@@ -1,0 +1,19 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; RDCUMSBV.VXD (src/basic/storage/rdcumsbv.c; design record 0049, sections
+; 3 and 8, its probe build): the module name is the DDB's name and the DDB
+; is export ordinal 1, as the Windows 98 DDK's "Building a Virtual Device"
+; has it. Loaded statically by a device= line in SYSTEM.INI's [386Enh];
+; every section is locked, since its hook, time-outs and events run in any
+; context VMM calls them in.
+VXD RDCUMSBV
+DESCRIPTION 'RDC USB storage boot disk VxD (probe)'
+SEGMENTS
+    _LTEXT  CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _LDATA  CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _TEXT   CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _DATA   CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    CONST   CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _BSS    CLASS 'LCODE' PRELOAD NONDISCARDABLE
+EXPORTS
+    _RDCUMSBV_DDB @1

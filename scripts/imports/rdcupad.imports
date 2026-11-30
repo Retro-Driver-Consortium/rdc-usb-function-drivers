@@ -1,0 +1,31 @@
+# rdcupad.imports - what rdcupad.sys (the game pad driver; design record 0018,
+# section 5) may import on x86, for scripts/check-imports.ps1. Drafted from the
+# image scripts/build-pads.ps1 builds, which imports exactly these rows. Every row
+# is in win98-first.exports and win98-second.exports beside this file.
+hal.dll!KeGetCurrentIrql
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+hidclass.sys!HidRegisterMinidriver
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedExchange
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAllocateIrp
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoFreeIrp
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoReleaseCancelSpinLock
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!PoCallDriver
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwQueryValueKey

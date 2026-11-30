@@ -1,0 +1,56 @@
+# rdcuser.imports - what rdcuser.sys (the serial WDM front end, src/class/serial/rdcusrwd.c with
+# the serial core, the bridges' modules, the helpers of src/common, the URB adapter and WDM host
+# of src/adapt, and the NT side rdcusrnt.c; design record 0038) may import on x86, for
+# scripts/check-imports.ps1. Drafted from the image scripts/build-srfe.ps1 builds, which imports
+# exactly these rows. Every row is in win98-first.exports and win98-second.exports beside this
+# file, and in winwdm-surface.exports or beside it as scripts/build-srfe.ps1 names.
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedExchange
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAttachDeviceToDeviceStack
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoCreateSymbolicLink
+ntoskrnl.exe!IoDeleteDevice
+ntoskrnl.exe!IoDeleteSymbolicLink
+ntoskrnl.exe!IoDetachDevice
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoReleaseCancelSpinLock
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KefAcquireSpinLockAtDpcLevel
+ntoskrnl.exe!KefReleaseSpinLockFromDpcLevel
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimer
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!PoCallDriver
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!RtlDeleteRegistryValue
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!RtlWriteRegistryValue
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwWaitForSingleObject

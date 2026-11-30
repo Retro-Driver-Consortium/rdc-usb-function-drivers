@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 Yeo Kheng Meng
+ * Direct test of the predicate used by the actual guest USB worker.
+ */
+#include <stdio.h>
+#include "rdcuauwa.h"
+static unsigned int checks;
+static int Check(int value,unsigned int line)
+{checks++;if(!value) {printf("FAIL watchdog line%u\n",line);return 0;}return 1;}
+#define CHECK(x) if(!Check((x),__LINE__)) return 1
+#include "rdcunopt.h"
+RDCU_TEST_MAIN_VOID(rdcuautwBody)
+{
+    unsigned int i;UAC_WATCH_TICK last,now,base,oldWall;
+    CHECK(!RdcuUacFeedbackExpired(0,0));CHECK(!RdcuUacFeedbackExpired(2000000,0));
+    CHECK(RdcuUacFeedbackExpired(2000001,0));CHECK(!RdcuUacFeedbackExpired(0,1));
+    CHECK(!RdcuUacFeedbackExpired(0,~(UAC_WATCH_TICK)0));
+    for(i=0;i<100000;i++) {
+        base=((UAC_WATCH_TICK)i<<32)+123;
+        CHECK(!RdcuUacFeedbackExpired(base,base));
+        CHECK(!RdcuUacFeedbackExpired(base+1999999,base));
+        CHECK(!RdcuUacFeedbackExpired(base+2000000,base));
+        CHECK(RdcuUacFeedbackExpired(base+2000001,base));
+        CHECK(!RdcuUacFeedbackExpired(base,base+1));
+    }
+    last=(~(UAC_WATCH_TICK)0)-4000000;
+    CHECK(RdcuUacFeedbackExpired(last+2000001,last));
+    CHECK(!RdcuUacFeedbackExpired(last+2000000,last));
+    /* A wall-clock correction must not change either result. Only the
+     * independently advancing interrupt count is passed to the worker test.
+     * Show why using old wall-clock differences can disagree in both ways. */
+    last=10000000;now=last+1000000;oldWall=now+36000000000;
+    CHECK(oldWall-last>2000000);CHECK(!RdcuUacFeedbackExpired(now,last));
+    now=last+3000000;oldWall=now-10000000;
+    CHECK(oldWall<last);CHECK(RdcuUacFeedbackExpired(now,last));
+    /* A successful unchanged feedback packet refreshes this timestamp,
+     * whereas no packet leaves it fixed. Predicate behavior is identical. */
+    last=now;CHECK(!RdcuUacFeedbackExpired(now+2000000,last));
+    CHECK(RdcuUacFeedbackExpired(now+2000001,last));
+    /* Start of stream: 1 s before the first valid rate, then 200 ms. */
+    base=5000000;
+    CHECK(!RdcuUacFeedbackLate(base+2000001,base,0));
+    CHECK(!RdcuUacFeedbackLate(base+10000000,base,0));
+    CHECK(RdcuUacFeedbackLate(base+10000001,base,0));
+    CHECK(RdcuUacFeedbackLate(base+2000001,base,1));
+    CHECK(!RdcuUacFeedbackLate(base+2000000,base,1));
+    CHECK(!RdcuUacFeedbackLate(base,base+1,0));
+    CHECK(!RdcuUacFeedbackLate(base,base+1,1));
+    /* Section 25: the deadlines in bus time. */
+    CHECK(!RdcuUacFeedbackStale(0,1)); CHECK(!RdcuUacFeedbackStale(0,0));
+    CHECK(!RdcuUacFeedbackStale(200000,1)); CHECK(RdcuUacFeedbackStale(200001,1));
+    CHECK(!RdcuUacFeedbackStale(1000000,0)); CHECK(RdcuUacFeedbackStale(1000001,0));
+    CHECK(RdcuUacFeedbackPacketUs(1,1)==125 && RdcuUacFeedbackPacketUs(1,2)==250 &&
+          RdcuUacFeedbackPacketUs(1,3)==500 && RdcuUacFeedbackPacketUs(1,4)==1000);
+    CHECK(RdcuUacFeedbackPacketUs(1,0)==125 && RdcuUacFeedbackPacketUs(1,9)==1000);
+    CHECK(RdcuUacFeedbackPacketUs(0,1)==1000 && RdcuUacFeedbackPacketUs(0,4)==1000);
+    /* 8-packet URBs a frame each: 25 back unusable are 200 ms (not yet
+     * stale once active), the 26th is; at start 125 then 126. */
+    {
+        unsigned long us=0; int n;
+        for(n=0;n<25;n++) us=RdcuUacFeedbackAdd(us,8,1000);
+        CHECK(us==200000 && !RdcuUacFeedbackStale(us,1));
+        us=RdcuUacFeedbackAdd(us,8,1000); CHECK(RdcuUacFeedbackStale(us,1));
+        for(us=0,n=0;n<125;n++) us=RdcuUacFeedbackAdd(us,8,1000);
+        CHECK(!RdcuUacFeedbackStale(us,0));
+        us=RdcuUacFeedbackAdd(us,8,1000); CHECK(RdcuUacFeedbackStale(us,0));
+    }
+    CHECK(!RdcuUacFeedbackStaleBus(0,0,1) && !RdcuUacFeedbackStaleBus(200000,200000,1));
+    CHECK(RdcuUacFeedbackStaleBus(200001,0,1) && RdcuUacFeedbackStaleBus(0,200001,1));
+    CHECK(!RdcuUacFeedbackStaleBus(1000000,1000000,0) && RdcuUacFeedbackStaleBus(0,1000001,0));
+    /* Feedback held while 4 ms data URBs come back: 50 are 200 ms, 51 stale. */
+    {
+        unsigned long q=0; int n;
+        for(n=0;n<50;n++) q=RdcuUacFeedbackAdd(q,1,4000);
+        CHECK(!RdcuUacFeedbackStaleBus(0,q,1));
+        q=RdcuUacFeedbackAdd(q,1,4000); CHECK(RdcuUacFeedbackStaleBus(0,q,1));
+    }
+    /* 49 data URBs of 4 ms, then one unusable 8-packet feedback URB of
+     * 125 us packets, repeated: the data count is not reset by it, so the
+     * 51st data URB is stale. */
+    {
+        unsigned long u=0,q=0; int n;
+        for(n=1;n<=51;n++) {
+            q=RdcuUacFeedbackAdd(q,1,4000);
+            if(n%49==0) u=RdcuUacFeedbackAdd(u,8,125);
+            CHECK(RdcuUacFeedbackStaleBus(u,q,1)==(n>=51));
+        }
+    }
+    /* A 128 ms backlog of data (32 URBs of 4 ms, stamps 1-32) came back
+     * before a usable feedback URB (stamp 33), which the worker retires
+     * first: none of the backlog counts, so 50 newer URBs are not stale
+     * and the 51st is. Stamps wrap. */
+    {
+        unsigned long q=0,from=33,st; int n;
+        for(st=1;st<=32;st++) if(RdcuUacFeedbackAfter(st,from)) q=RdcuUacFeedbackAdd(q,1,4000);
+        CHECK(q==0);
+        for(n=0,st=34;n<50;n++,st++) if(RdcuUacFeedbackAfter(st,from)) q=RdcuUacFeedbackAdd(q,1,4000);
+        CHECK(!RdcuUacFeedbackStaleBus(0,q,1));
+        if(RdcuUacFeedbackAfter(st,from)) q=RdcuUacFeedbackAdd(q,1,4000);
+        CHECK(RdcuUacFeedbackStaleBus(0,q,1));
+        CHECK(RdcuUacFeedbackAfter(2,0xfffffffful) && !RdcuUacFeedbackAfter(0xfffffffful,2) && !RdcuUacFeedbackAfter(5,5));
+    }
+    /* Both feedback slots usable, retired by index in reverse of their
+     * stamps (slot 0 came back as 34, slot 1 as 1, data 2-33 between):
+     * the older one is not after the newest retired (34) and moves
+     * nothing, so the backlog still does not count. */
+    {
+        unsigned long newest=0,from=0,q=0,st;
+        if(RdcuUacFeedbackAfter(34,newest)) { newest=34; from=34; q=0; }
+        if(RdcuUacFeedbackAfter(1,newest)) { newest=1; from=1; q=0; }
+        CHECK(newest==34 && from==34);
+        for(st=2;st<=33;st++) if(RdcuUacFeedbackAfter(st,from)) q=RdcuUacFeedbackAdd(q,1,4000);
+        CHECK(q==0);
+    }
+    /* Retired oldest first: slot 1 usable as 999, slot 0 unusable as 1000,
+     * quiet at 196 ms. The worker's pick (the oldest stamp) takes slot 1:
+     * it resets both counts; slot 0 then adds its 8 packets of 1 ms. */
+    {
+        unsigned long stamp[2]={1000,999},q=196000,u=0,newest=998; int pick,usable[2]={0,1},k;
+        for(k=0;k<2;k++) {
+            pick=(stamp[1]!=0&&(stamp[0]==0||RdcuUacFeedbackAfter(stamp[0],stamp[1])))?1:0;
+            if(RdcuUacFeedbackAfter(stamp[pick],newest)) {
+                newest=stamp[pick];
+                if(usable[pick]) u=q=0; else u=RdcuUacFeedbackAdd(u,8,1000);
+            }
+            stamp[pick]=0;
+        }
+        CHECK(q==0 && u==8000 && newest==1000);
+        q=RdcuUacFeedbackAdd(RdcuUacFeedbackAdd(q,1,4000),1,4000);
+        CHECK(!RdcuUacFeedbackStaleBus(u,q,1));
+    }
+    /* Both clocks must be past the deadline (98 SE under NUSB): bus time
+     * past it with 100 ms of interrupt time is not stale, nor 2 s of
+     * interrupt time with no bus time; both past it is. */
+    CHECK(!RdcuUacFeedbackStaleBoth(base+1000000,base,8000000ul,0,1));
+    CHECK(!RdcuUacFeedbackStaleBoth(base+1000000,base,0,8000000ul,0));
+    CHECK(!RdcuUacFeedbackStaleBoth(base+20000000,base,0,0,1));
+    CHECK(RdcuUacFeedbackStaleBoth(base+2000001,base,200001,0,1));
+    CHECK(!RdcuUacFeedbackStaleBoth(base+2000000,base,200001,0,1));
+    CHECK(!RdcuUacFeedbackStaleBoth(base+2000001,base,200000,0,1));
+    CHECK(RdcuUacFeedbackStaleBoth(base+10000001,base,0,1000001,0));
+    CHECK(!RdcuUacFeedbackStaleBoth(base+10000000,base,0,1000001,0));
+    CHECK(RdcuUacFeedbackAdd(0xfffffff0ul,8,1000)==0xfffffffful);
+    CHECK(RdcuUacFeedbackAdd(0,0x80000000ul,4)==0xfffffffful);
+    printf("PASS: %u monotonic feedback watchdog checks\n",checks);return 0;
+}

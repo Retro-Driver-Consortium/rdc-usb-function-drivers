@@ -1,0 +1,7 @@
+# UAS on a real drive at alternate 1
+
+Observed on Windows XP SP3 with a real Transcend StoreJet, ASMedia 174C:5106, passed through QEMU usb-host: with qemu-xhci and rdcuxhci at 5000 Mb/s, and with usb-ehci at 480 Mb/s, rdcuas, bound by the rig through the drive's hardware id added to its INF (Windows forms the drive's compatible ids from alternate 0, Bulk-Only, so the INF's `USB\Class_08&SubClass_06&Prot_62` line does not match it), fails its start with problem 10. The capture shows SET_CONFIGURATION, no SET_INTERFACE and no bulk traffic.
+
+The drive has Bulk-Only 08/06/50 at interface 0 alternate 0 and UAS 08/06/62 at alternate 1. The WDM host's alternate-0-only class match answers RDCUCL_E_PARAM before the engine's Attach, which already handles alternate 1. QEMU usb-uas puts UAS at alternate 0 and did not expose this failure.
+
+State: fixed on the build host by the two-pass match of design record 0029, section 9.8. Alternate-0 matches keep priority; only a miss tries non-zero alternates. Host readings are in `docs/testing/uas-front-end.md`. The real drive later passed in [High Speed QEMU EHCI readings](../testing/uas-front-end.md#real-drive-high-speed-passes). The physical StoreJet's streamed SuperSpeed UAS reading was blocked on the Windows QEMU host and is deferred to [release 2 task 4.8](../roadmap-release-2.md#phase-4---uas). [The StoreJet test record](../testing/storejet-release-1.md#superspeed-uas-attempt-on-the-windows-test-host)

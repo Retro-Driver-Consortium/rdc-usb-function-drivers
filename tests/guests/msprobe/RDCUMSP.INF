@@ -1,0 +1,30 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Test only, never staged (tests/guests/msprobe/README.md): binds the probe
+; build of rdcumsc.sys on Windows 98 and ME to QEMU's USB storage device
+; (USB\VID_46F4&PID_0001, the usb-storage model). It carries no file: the
+; rig's first phase copies RDCUMSC.SYS to SYSTEM32\DRIVERS and this INF to
+; the INF folder before the device is plugged. The name Windows shows is a
+; name approved by the maintainers (roadmap question 1333).
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGuid={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Probe%=Probe,USB\VID_46F4&PID_0001
+
+[Probe]
+AddReg=Loader
+
+[Loader]
+HKR,,DevLoader,,*NTKERN
+HKR,,NTMPDriver,,RDCUMSC.SYS
+
+[Strings]
+Provider="Retro Driver Consortium"
+Probe="USB storage probe, test only (RDC)"

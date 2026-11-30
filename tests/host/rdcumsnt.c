@@ -1,0 +1,3974 @@
+/*
+ * rdcumsnt.c - the host test of the storage upper side on Windows NT 3.1 to
+ * 4.0, the virtual SCSI port (design record 0029, section 11; question
+ * 665): src/basic/storage/rdcumsnp.c and the slot layer built for it
+ * (rdcumsns.c, which includes rdcumssl.c unchanged), with the SRB part
+ * (rdcumsfs.c) and src/common/rdcuclut.c, over a small kernel of the
+ * test's own (tests/host/msntk), with a unit core and a WDM host of the
+ * test's in place of rdcumsco.c and rdcuclwh.c.
+ *
+ * The slot executor's thread is driven a turn at a time. RdcuMsNtTurn is
+ * called by the test, and by the kernel's wait where a device control
+ * waits for it. An instance's executor is the test running the side's
+ * class table's entries with that host named as the executor (onExec);
+ * a wait for a call carried to an instance runs that instance's Work when
+ * the side has woken it. The unit core's calls check that they are made
+ * on their instance's executor and, but for the four a notice may make,
+ * outside its entries.
+ *
+ * Read here: the side's beginning and its failures; the class table; the
+ * port device's requests; the SRB functions and their refusals; SRBs to
+ * empty slots and to units, through the slot layer and the SRB part, with
+ * their data, sense and statuses; the inquiry data from a snapshot, the
+ * slots frozen; the capabilities, the address, a rescan; the pass-through
+ * and its ranges; units arriving, their partitions counted and their
+ * media work made on their executors; a media change marking the class
+ * drivers' mounted volumes; the detach; a notice outside an entry; a unit
+ * no instance has; no memory left; the reader's separate wrapper, its
+ * Attach, Detach and Work under the slot layer gate, its other entries
+ * preserved and an unknown table returned unchanged (record 0022,
+ * section 15; question 1230). Not read: two threads at once (the
+ * side's thread itself), the real unit core and WDM host (their own suites), NT's
+ * class drivers. The UAS case carries a command through rdcuasmu.c with
+ * the slot gate held, models recovery on a separate engine executor and
+ * engine Detach completing it, then reads refusal of a later command and
+ * the unit leaving notice before the unit host is released.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ntddk.h>
+#include <srb.h>
+#include <ntddscsi.h>
+#include <ntdddisk.h>
+#include <ctype.h>
+#include "rdcumsnp.h"
+#include "rdcumssc.h"
+#include "rdcumswd.h"
+#include "rdcuclsv.h"
+#include "rdcuasmu.h"
+#include "rdcuclut.h"
+
+static int checks;
+static int failures;
+
+static void check(int ok, const char *what)
+{
+    checks++;
+    if (!ok) {
+        failures++;
+        printf("FAIL: %s\n", what);
+    }
+}
+
+static char logText[16384];
+
+BOOLEAN RdcuClLogLine(const char *text)
+{
+    if (strlen(logText) + strlen(text) + 2 < sizeof(logText)) {
+        strcat(logText, text);
+        strcat(logText, "\n");
+    }
+    return TRUE;
+}
+
+/* ------------------------------------------------------------------ */
+/* The WDM host's part and the executors                              */
+/* ------------------------------------------------------------------ */
+
+struct RdcuClHost {
+    int Woken;
+    const RDCUCL_CLASS *Base;
+    RDCUCL_INST *Inst;
+    int UnitsToArrive;
+    RDCUCL_STATUS AttachAnswer;
+};
+
+static RDCUCL_HOST hostA, hostB, hostC;
+static DEVICE_OBJECT functionA, functionB, storageHost;
+static FILE_OBJECT storageHostFile;
+static IRP storageHostIrp;
+static IO_STATUS_BLOCK *storageHostStatus;
+static PVOID storageHostOutput;
+static int storageService, storageQueries, storagePublishes, storageWithdrawals;
+static PDEVICE_OBJECT storageOwners[4];
+#define TEST_STORAGE_IOCTL 0x00222438UL
+
+typedef NTSTATUS (NTAPI *STORAGE_UPDATE)(PDEVICE_OBJECT, PDEVICE_OBJECT, UCHAR, UCHAR, UCHAR, BOOLEAN);
+
+PVOID RdcuMsWdFdo(PVOID Fe)
+{
+    check(Fe == &hostA || Fe == &hostB, "publish for the bound function");
+    return Fe == &hostA ? &functionA : &functionB;
+}
+static RDCUCL_HOST *onExec;         /* the executor the test runs as; NULL: the side's or a caller's thread */
+static int inCore;                  /* inside an entry of the unit core */
+static int inNotice;                /* inside a notice the unit core makes */
+#define TEST_START_MS 1000UL
+static ULONG clockMs = TEST_START_MS;
+static int inTurn;
+static int carried;                 /* calls made on an executor the test ran from a wait */
+
+void RdcuClWakeWork(RDCUCL_HOST *host)
+{
+    host->Woken = 1;
+}
+
+ULONG RdcuClClockMs(void)
+{
+    return clockMs;
+}
+
+static const RDCUCL_CLASS *NtCls(void)
+{
+    return RdcuMsNtSide.Class(&RdcuMsClass);
+}
+
+static void Turn(void);
+static ULONG lastWorkAnswer;        /* what the last work entry RunOthers ran answered */
+
+/* What another thread would do while this one waits: a woken instance's
+   Work on its executor, else a turn of the side's thread. 0: nothing. */
+static int RunOthers(void)
+{
+    RDCUCL_HOST *hs[3];
+    RDCUCL_HOST *was = onExec;
+    ULONG nb = 0;
+    int i;
+
+    hs[0] = &hostA;
+    hs[1] = &hostB;
+    hs[2] = &hostC;
+    for (i = 0; i < 3; i++) {
+        if (hs[i]->Woken && hs[i]->Inst != NULL) {
+            hs[i]->Woken = 0;
+            onExec = hs[i];
+            carried++;
+            lastWorkAnswer = RdcuMsNtSide.Class(hs[i]->Base != NULL ? hs[i]->Base : &RdcuMsClass)->Work(hs[i]->Inst, &nb);
+            onExec = was;
+            return 1;
+        }
+    }
+    if (!inTurn) {
+        inTurn = 1;
+        onExec = NULL;
+        RdcuMsNtTurn();
+        onExec = was;
+        inTurn = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* The small kernel                                                   */
+/* ------------------------------------------------------------------ */
+
+static long pool;                   /* pool blocks not freed */
+static long devices;                /* devices not deleted */
+static int heldLocks;
+static int failAlloc;               /* the n-th allocation from now fails (1: the next) */
+static int failCreate;
+static int failThread;
+static int takenPorts;              /* \Device\ScsiPort0 to n - 1 are taken */
+static KIRQL irqlNow;
+static PDEVICE_OBJECT madeDev;
+static WCHAR linkName[64];
+static WCHAR linkTarget[64];
+static int linksMade;
+static int linksDeleted;
+static PKSTART_ROUTINE threadRoutine, scanRoutine;
+static PVOID scanContext;
+static void CheckScanContext(void);
+static int dosOccupied[26], dosOwned[26], dosCreated, dosCreateFails, dosDeleteFails;
+static void (*duringDosDelete)(void);
+static void (*duringSideStart)(void);
+static int inScanThread, scanExits, failScanThread;
+static int closes;
+
+void KeInitializeSpinLock(KSPIN_LOCK *l)
+{
+    l->Held = 0;
+}
+
+void KeAcquireSpinLock(KSPIN_LOCK *l, KIRQL *irql)
+{
+    check(irqlNow <= DISPATCH_LEVEL, "a spin lock taken above dispatch level");
+    check(!l->Held, "a spin lock taken twice");
+    l->Held = 1;
+    heldLocks++;
+    *irql = irqlNow;
+    irqlNow = DISPATCH_LEVEL;
+}
+
+void KeReleaseSpinLock(KSPIN_LOCK *l, KIRQL irql)
+{
+    check(irqlNow == DISPATCH_LEVEL, "a spin lock released outside dispatch level");
+    check(l->Held, "a spin lock released that is not held");
+    l->Held = 0;
+    heldLocks--;
+    irqlNow = irql;
+}
+
+static PKEVENT slotGate;
+static PKEVENT diskDone;
+static PIO_STATUS_BLOCK diskIos;
+static NTSTATUS diskStatus;
+static int diskPending, diskWaits;
+static void CompleteDisk(void);
+static void (*duringDiskWait)(void);
+
+void KeInitializeEvent(PKEVENT e, int type, BOOLEAN state)
+{
+    e->Type = type;
+    e->Signalled = state;
+    if (type == SynchronizationEvent && state) {
+        slotGate = e;
+    }
+}
+
+LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
+{
+    LONG was = e->Signalled;
+
+    (void)inc;
+    (void)wait;
+    e->Signalled = 1;
+    return was;
+}
+
+NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable, PLARGE_INTEGER timeout)
+{
+    PKEVENT e = (PKEVENT)o;
+    int rounds = 0;
+
+    (void)reason;
+    (void)mode;
+    (void)alertable;
+    (void)timeout;
+    check(irqlNow == PASSIVE_LEVEL, "a blocking wait above passive level");
+    check(heldLocks == 0, "a wait with a spin lock held");
+    if (e == diskDone && diskPending) {
+        diskWaits++;
+        if (duringDiskWait != NULL) {
+            duringDiskWait();
+        }
+        CompleteDisk();
+    }
+    while (!e->Signalled && rounds < 50 && RunOthers()) {
+        rounds++;
+    }
+    check(e->Signalled, "a wait that nothing ends");
+    if (e->Type == SynchronizationEvent) {
+        e->Signalled = 0;
+    }
+    return STATUS_SUCCESS;
+}
+
+static int multiWaits;
+
+NTSTATUS KeWaitForMultipleObjects(ULONG count, PVOID objs[], int type, int reason, int mode, BOOLEAN alertable,
+                                  PLARGE_INTEGER timeout, PVOID blocks)
+{
+    ULONG i;
+
+    (void)reason;
+    (void)mode;
+    (void)alertable;
+    (void)timeout;
+    (void)blocks;
+    multiWaits++;
+    check(irqlNow == PASSIVE_LEVEL, "a blocking wait above passive level");
+    check(heldLocks == 0, "a wait with a spin lock held");
+    check(type == WaitAny && count == 2, "the detach waits for either of two objects");
+    for (i = 0; i < count; i++) {
+        PKEVENT e = (PKEVENT)objs[i];
+        if (e->Signalled) {
+            if (e->Type == SynchronizationEvent) {
+                e->Signalled = 0;
+            }
+            return (NTSTATUS)(STATUS_WAIT_0 + i);
+        }
+    }
+    check(0, "a wait for either of two objects that nothing ends");
+    return STATUS_WAIT_0;
+}
+
+KIRQL KeGetCurrentIrql(void)
+{
+    return irqlNow;
+}
+
+PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag)
+{
+    PVOID p;
+
+    (void)type;
+    (void)tag;
+    if (failAlloc > 0 && --failAlloc == 0) {
+        return NULL;
+    }
+    p = malloc(n);
+    memset(p, 0xA5, n);
+    pool++;
+    return p;
+}
+
+void ExFreePool(PVOID p)
+{
+    free(p);
+    pool--;
+}
+
+static int WEqual(const WCHAR *a, const char *b)
+{
+    while (*a != 0 && *b != 0 && *a == (WCHAR)*b) {
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static int WEqualStr(PUNICODE_STRING s, const char *b)
+{
+    USHORT i;
+
+    for (i = 0; i < s->Length / sizeof(WCHAR); i++) {
+        if (b[i] == 0 || s->Buffer[i] != (WCHAR)b[i]) {
+            return 0;
+        }
+    }
+    return b[i] == 0;
+}
+
+NTSTATUS IoCreateDevice(PDRIVER_OBJECT drv, ULONG extension, PUNICODE_STRING name, ULONG type,
+                        ULONG characteristics, BOOLEAN exclusive, PDEVICE_OBJECT *out)
+{
+    PDEVICE_OBJECT d;
+    char taken[32];
+    int i;
+    USHORT k;
+
+    (void)extension;
+    (void)characteristics;
+    (void)exclusive;
+    for (i = 0; i < takenPorts; i++) {
+        sprintf(taken, "\\Device\\ScsiPort%d", i);
+        if (name != NULL && WEqualStr(name, taken)) {
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
+    }
+    if (failCreate) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    d = (PDEVICE_OBJECT)calloc(1, sizeof(*d));
+    d->DriverObject = drv;
+    d->DeviceType = type;
+    d->Flags = DO_DEVICE_INITIALIZING;
+    for (k = 0; name != NULL && k < name->Length / sizeof(WCHAR) && k < 63; k++) {
+        d->Name[k] = name->Buffer[k];
+    }
+    devices++;
+    madeDev = d;
+    *out = d;
+    return STATUS_SUCCESS;
+}
+
+void IoDeleteDevice(PDEVICE_OBJECT d)
+{
+    d->Deleted = 1;
+    devices--;
+}
+
+static const char aliasLinkPath[] = "\\Device\\RdcUsbDiskClassImage";
+static const char aliasKeyPath[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\RdcUsbDiskClassAlias";
+static int aliasLink, aliasKey, aliasHandle, aliasValues, aliasClass, aliasLoads;
+static int aliasMode, aliasDeletes, aliasLinkDeletes, aliasLoaded;
+static int aliasOldLink, aliasOldKey, aliasHiddenDisk;
+static int aliasBadImage;
+
+static int AliasName(PUNICODE_STRING Name, const char *Base)
+{
+    char next[96];
+    int suffix;
+
+    if (WEqualStr(Name, Base)) {
+        return 1;
+    }
+    for (suffix = 1; suffix <= 10; suffix++) {
+        sprintf(next, "%s%d", Base, suffix);
+        if (WEqualStr(Name, next)) {
+            return suffix + 1;
+        }
+    }
+    return 0;
+}
+enum { AliasOk, AliasKeyFailure, AliasKeyExists, AliasValueFailure, AliasLinkExists,
+       AliasLoadFailure, AliasPull, AliasPullBeforeCreate, AliasNoDisk, AliasCleanupFailure };
+static void Attach(RDCUCL_HOST *h, int units, RDCUCL_STATUS answer, RDCUCL_STATUS want);
+static void Detach(RDCUCL_HOST *h);
+
+NTSTATUS IoCreateSymbolicLink(PUNICODE_STRING link, PUNICODE_STRING target)
+{
+    USHORT k;
+    int name = AliasName(link, aliasLinkPath);
+
+    if (name) {
+        CheckScanContext();
+        check(aliasKey == name && aliasHandle && aliasValues == aliasClass &&
+              WEqualStr(target, "\\SystemRoot\\System32\\Drivers"), "alias the inbox driver directory");
+        if (aliasLink == name || aliasOldLink == name || aliasMode == AliasLinkExists) {
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
+        aliasLink = name;
+        if (aliasMode == AliasPull) {
+            Detach(&hostA);
+        }
+        return STATUS_SUCCESS;
+    }
+    if (link->Length == 14 * sizeof(WCHAR)) {
+        unsigned letter = link->Buffer[12] - L'A';
+
+        CheckScanContext();
+        check(letter >= 2 && letter < 26, "try a DOS drive letter from C to Z");
+        if (letter < 2 || letter >= 26) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (dosOccupied[letter] || dosOwned[letter]) {
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
+        if (dosCreateFails) {
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        dosOwned[letter] = 1;
+        dosCreated++;
+    }
+    memset(linkName, 0, sizeof(linkName));
+    memset(linkTarget, 0, sizeof(linkTarget));
+    for (k = 0; k < link->Length / sizeof(WCHAR) && k < 63; k++) {
+        linkName[k] = link->Buffer[k];
+    }
+    for (k = 0; k < target->Length / sizeof(WCHAR) && k < 63; k++) {
+        linkTarget[k] = target->Buffer[k];
+    }
+    linksMade++;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS IoDeleteSymbolicLink(PUNICODE_STRING link)
+{
+    int name = AliasName(link, aliasLinkPath);
+
+    if (name) {
+        CheckScanContext();
+        check(aliasLink == name && aliasKey && aliasHandle && !aliasLoaded,
+              "only delete the unloaded image alias we created");
+        aliasLinkDeletes++;
+        if (aliasMode == AliasCleanupFailure) {
+            aliasOldLink = aliasLink;
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        aliasLink = 0;
+        return STATUS_SUCCESS;
+    }
+    if (link->Length == 14 * sizeof(WCHAR)) {
+        unsigned letter = link->Buffer[12] - L'A';
+
+        CheckScanContext();
+        check(letter < 26 && dosOwned[letter] && !dosOccupied[letter], "only delete a DOS letter we own");
+        if (dosDeleteFails) {
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        if (letter < 26) {
+            dosOwned[letter] = 0;
+        }
+        if (duringDosDelete != NULL) {
+            duringDosDelete();
+        }
+    }
+    linksDeleted++;
+    return STATUS_SUCCESS;
+}
+
+void RtlInitUnicodeString(PUNICODE_STRING s, const WCHAR *text)
+{
+    USHORT n = 0;
+
+    while (text[n] != 0) {
+        n++;
+    }
+    s->Buffer = (PWSTR)text;
+    s->Length = (USHORT)(n * sizeof(WCHAR));
+    s->MaximumLength = (USHORT)(s->Length + sizeof(WCHAR));
+}
+
+static int lastBoost;
+
+void IofCompleteRequest(PIRP irp, int boost)
+{
+    irp->Completed++;
+    lastBoost = boost;
+}
+
+PVOID MmMapLockedPages(PMDL mdl, int mode)
+{
+    (void)mode;
+    return mdl->Mapped;
+}
+
+NTSTATUS PsCreateSystemThread(PHANDLE h, ULONG access, PVOID attributes, HANDLE process, PVOID client,
+                              PKSTART_ROUTINE routine, PVOID context)
+{
+    (void)access;
+    (void)attributes;
+    (void)process;
+    (void)client;
+    if (failThread) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (threadRoutine != NULL && routine != threadRoutine) {
+        check(scanRoutine == NULL && !inScanThread && irqlNow == PASSIVE_LEVEL &&
+              onExec == NULL && !heldLocks && slotGate->Signalled,
+              "start one independent passive rescan thread outside the gate");
+        if (failScanThread) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        scanRoutine = routine;
+        scanContext = context;
+        *h = (HANDLE)&scanRoutine;
+        return STATUS_SUCCESS;
+    }
+    threadRoutine = routine;
+    if (duringSideStart != NULL) {
+        duringSideStart();
+    }
+    *h = (HANDLE)&threadRoutine;
+    return STATUS_SUCCESS;
+}
+
+static ULONG hostStart;
+static ULONG hostStartType = REG_DWORD;
+enum { HostKey = 1, VersionKey, DiskKey, ScsiKey };
+static int keyOpen, keyFails, keyReads;
+static ULONG hostStartLength = sizeof(ULONG);
+static NTSTATUS hostStartStatus = STATUS_SUCCESS;
+static const WCHAR *ntVersion = L"4.0";
+static NTSTATUS versionStatus;
+static ULONG versionType;
+static int versionOdd, versionEmpty;
+enum { NativeNormal, NativeShortHeader, NativePastBuffer, NativeShortData };
+static int nativeReply;
+static ULONG serviceStart, serviceType = 1;
+static int serviceMissing, serviceRead, loadCount, loadKey, loadMakesDisk;
+static NTSTATUS loadStatus;
+static const WCHAR *nativeImagePath, *nativeObjectName;
+
+NTSTATUS ZwClose(HANDLE h)
+{
+    if (h == &aliasHandle) {
+        check(aliasHandle, "close the alias key handle once");
+        aliasHandle = 0;
+        return STATUS_SUCCESS;
+    }
+    if (h == &keyOpen) {
+        check(keyOpen != 0, "the registry key closed once");
+        keyOpen = 0;
+        return STATUS_SUCCESS;
+    }
+    closes++;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS ZwCreateKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs, ULONG Title,
+                     PUNICODE_STRING Class, ULONG Options, PULONG Disposition)
+{
+    int name = AliasName(Attrs->ObjectName, aliasKeyPath);
+
+    CheckScanContext();
+    check(!aliasHandle && !keyOpen && name && !aliasLoaded &&
+          Attrs->Attributes == OBJ_CASE_INSENSITIVE && Access == (KEY_SET_VALUE | DELETE) &&
+          !Title && Class == NULL && Options == REG_OPTION_VOLATILE, "only create an RDC volatile alias key");
+    if (aliasMode == AliasKeyFailure) {
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    *Key = &aliasHandle;
+    aliasHandle = 1;
+    if (aliasMode == AliasKeyExists || aliasKey == name || aliasOldKey == name) {
+        *Disposition = REG_OPENED_EXISTING_KEY;
+    } else {
+        *Disposition = REG_CREATED_NEW_KEY;
+        aliasKey = name;
+        aliasValues = 0;
+        aliasClass = loadKey == DiskKey ? 5 : 4;
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS ZwDeleteKey(HANDLE Key)
+{
+    CheckScanContext();
+    check(Key == &aliasHandle && aliasHandle && aliasKey, "only delete the alias key we created");
+    aliasDeletes++;
+    if (aliasLoaded) {
+        check(0, "the loaded class must keep its volatile service key");
+        return (NTSTATUS)0xC0000121L;
+    }
+    if (aliasMode == AliasCleanupFailure) {
+        aliasOldKey = aliasKey;
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    aliasKey = 0;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS ZwSetValueKey(HANDLE Key, PUNICODE_STRING Name, ULONG Title, ULONG Type, PVOID Data, ULONG Bytes)
+{
+    static const char *const fields[] = { "Type", "Start", "ErrorControl", "ImagePath", "ObjectName" };
+    static const ULONG numbers[] = { 1, 3, 0 };
+    UNICODE_STRING text;
+    const char *expected = NULL;
+    char image[64];
+
+    CheckScanContext();
+    check(Key == &aliasHandle && aliasHandle && aliasKey && !Title, "write only to the created alias key");
+    check(aliasValues < 5 && WEqualStr(Name, fields[aliasValues]), "prepare each loader value in order");
+    if (aliasValues < 3) {
+        check(Type == REG_DWORD && Bytes == sizeof(ULONG) && *(PULONG)Data == numbers[aliasValues],
+              "alias a demand-start kernel service with ignorable boot errors");
+    } else if (aliasValues < 5) {
+        if (aliasValues == 3) {
+            const char *base = loadKey == DiskKey ? "\\disk.sys" : "\\scsidisk.sys";
+
+            if (aliasKey == 1) {
+                sprintf(image, "%s%s", aliasLinkPath, base);
+            } else {
+                sprintf(image, "%s%d%s", aliasLinkPath, aliasKey - 1, base);
+            }
+            expected = image;
+        } else {
+            expected = loadKey == DiskKey ? "\\Driver\\Disk" : "\\Driver\\Scsidisk";
+        }
+        RtlInitUnicodeString(&text, (const WCHAR *)Data);
+        check(Type == REG_SZ && Bytes == text.MaximumLength && WEqualStr(&text, expected),
+              "preserve the inbox basename and original owner");
+    }
+    aliasValues++;
+    return aliasMode == AliasValueFailure && aliasValues == 4 ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+}
+
+NTSTATUS ZwOpenKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs)
+{
+    PUNICODE_STRING name = Attrs->ObjectName;
+    int kind = 0;
+
+    check(!keyOpen && irqlNow == PASSIVE_LEVEL && !heldLocks, "registry key opened at passive level without a lock");
+    check(Access == KEY_QUERY_VALUE && Attrs->Attributes == OBJ_CASE_INSENSITIVE, "read-only registry key");
+    if (WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\wdmhost") ||
+        WEqualStr(name, "\\REGISTRY\\Machine\\System\\ControlSet001\\Services\\WDMHOST")) {
+        keyReads++;
+        if (keyFails) {
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        kind = HostKey;
+    } else {
+        CheckScanContext();
+        if (WEqualStr(name, "\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion")) {
+            kind = VersionKey;
+        } else {
+            check(WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk") ||
+                  WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsidisk"),
+                  "open only a native disk class service");
+            serviceRead++;
+            if (serviceMissing) {
+                return STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            kind = WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk") ?
+                   DiskKey : ScsiKey;
+        }
+    }
+    keyOpen = kind;
+    *Key = &keyOpen;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS ZwQueryValueKey(HANDLE Key, PUNICODE_STRING Name, int Class, PVOID Data, ULONG Size, PULONG Got)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)Data;
+    ULONG header = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data), number;
+    UNICODE_STRING version;
+
+    check(Key == &keyOpen && keyOpen && Class == 2, "query an open key for partial information");
+    if (keyOpen == VersionKey) {
+        check(WEqualStr(Name, "CurrentVersion"), "read the installed NT version");
+        if (versionStatus != STATUS_SUCCESS) {
+            return versionStatus;
+        }
+        RtlInitUnicodeString(&version, ntVersion);
+        value->Type = versionType;
+        value->DataLength = versionEmpty ? 0 : version.Length + sizeof(WCHAR) - versionOdd;
+        check(Size >= header + value->DataLength, "version fits the value buffer");
+        memcpy(value->Data, version.Buffer, value->DataLength);
+    } else if (keyOpen == HostKey) {
+        check(WEqualStr(Name, "Start") && Size >= header + sizeof(hostStart), "read the host start value");
+        if (hostStartStatus != STATUS_SUCCESS) {
+            return hostStartStatus;
+        }
+        value->Type = hostStartType;
+        value->DataLength = hostStartLength;
+        memcpy(value->Data, &hostStart, sizeof(hostStart));
+    } else if (WEqualStr(Name, "ImagePath") || WEqualStr(Name, "ObjectName")) {
+        const WCHAR *setting = WEqualStr(Name, "ImagePath") ? nativeImagePath : nativeObjectName;
+
+        if (setting == NULL) {
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        RtlInitUnicodeString(&version, setting);
+        value->Type = WEqualStr(Name, "ImagePath") ? REG_EXPAND_SZ : REG_SZ;
+        value->DataLength = version.MaximumLength;
+        if (WEqualStr(Name, "ImagePath")) {
+            if (aliasBadImage == 1) {
+                value->Type = REG_DWORD;
+            } else if (aliasBadImage == 2) {
+                value->DataLength = 0;
+            } else if (aliasBadImage == 3) {
+                value->DataLength--;
+            }
+        }
+        check(Size >= header + value->DataLength, "native path fits the value buffer");
+        memcpy(value->Data, version.Buffer, value->DataLength);
+    } else {
+        check(WEqualStr(Name, "Start") || WEqualStr(Name, "Type"), "validate the native class service");
+        number = WEqualStr(Name, "Start") ? serviceStart : serviceType;
+        value->Type = REG_DWORD;
+        value->DataLength = sizeof(number);
+        if (Size < header + sizeof(number)) {
+            return STATUS_BUFFER_OVERFLOW;
+        }
+        memcpy(value->Data, &number, sizeof(number));
+    }
+    *Got = header + value->DataLength;
+    if (keyOpen == VersionKey) {
+        switch (nativeReply) {
+        case NativeShortHeader: *Got = header - 1; break;
+        case NativePastBuffer: *Got = Size + 1; break;
+        case NativeShortData: (*Got)--; break;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+BOOLEAN RtlEqualUnicodeString(PUNICODE_STRING First, PUNICODE_STRING Second, BOOLEAN IgnoreCase)
+{
+    unsigned i;
+
+    if (First->Length != Second->Length) {
+        return FALSE;
+    }
+    for (i = 0; i < First->Length / sizeof(WCHAR); i++) {
+        WCHAR a = First->Buffer[i], b = Second->Buffer[i];
+
+        if ((IgnoreCase ? tolower(a) : a) != (IgnoreCase ? tolower(b) : b)) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+static DRIVER_OBJECT diskDriver, ideDriver;
+static DEVICE_OBJECT nativeDisk, ideDisk, surplusDisk, newDisk, upperDisk;
+static FILE_OBJECT nativeFile, ideFile, surplusFile, newFile;
+static DEVICE_OBJECT numberedDisk;
+static FILE_OBJECT numberedFile;
+static IRP diskIrp;
+static int diskAt, appearedAt, openedDiskAt, diskOpens, diskSends, diskBuildFails, diskAppear, diskAppearsAt;
+static int diskPullOnOpen, diskPullOnCompletion, ideAt, surplusAt;
+static int ideCloses, surplusCloses, diskChangeOnOpen;
+static void RescanInquiry(void);
+static void ScanStickSlots(void);
+static NTSTATUS ReadGeometryCapacity(void);
+static void ChangeScanDisk(void);
+static FILE_OBJECT *diskRequestFile;
+static ULONG diskCode;
+static PVOID diskOutput;
+static int layoutPort, addressReads, layoutReads, layoutInvalid;
+static UCHAR addressPath, addressTarget, addressLun;
+static ULONG addressLength, addressBytes;
+static NTSTATUS addressStatus;
+enum { LayoutNormal, LayoutShortReply, LayoutLongReply, LayoutNumberZero,
+       LayoutUnsupported, LayoutEmpty, LayoutWhole, LayoutWholeFat, LayoutWholeHuge,
+       LayoutWholeOffset, LayoutWholeHidden, LayoutWholeBoot, LayoutWholeZeroLength,
+       LayoutWholeNegativeLength, LayoutWholeMultiple, LayoutWholeFat12, LayoutNumberedFat12,
+       LayoutAfterPlaceholder, LayoutFromFirstScan };
+static int layoutReply, pullDuringLayout, failLayoutAlloc;
+enum { PartRefresh, PartWrongStart, PartWrongLength, PartWrongNumber, PartWrongOwner,
+       PartWrongType, PartUnrecognized, PartShort, PartPull, PartPullBeforeOpen,
+       PartNewMedium, PartNewMediumBeforeOpen, PartEarlyAttach,
+       PartGeometryShort, PartGeometryPull };
+static int partReply, partReads, partOpens;
+static ULONG nativePartStart, nativeCapacity;
+static int modelStick, emptyReader, geometryReads, geometryPull, geometryShort;
+#define STICK_START 63UL
+#define STICK_LENGTH 1032129UL
+#define STICK_LAST 1032191UL
+#define PLACEHOLDER_LAST (2048UL * 25 - 1)
+
+NTSTATUS ZwLoadDriver(PUNICODE_STRING Name)
+{
+    CheckScanContext();
+    check(!keyOpen, "the registry handle is closed before loading the class");
+    if (AliasName(Name, aliasKeyPath)) {
+        check(aliasLink == aliasKey && aliasKey == AliasName(Name, aliasKeyPath) &&
+              aliasHandle && aliasValues == aliasClass, "load only a complete alias");
+        aliasLoads++;
+        if (aliasLoaded) {
+            return STATUS_IMAGE_ALREADY_LOADED;
+        }
+        if (aliasMode == AliasLoadFailure || aliasMode == AliasCleanupFailure) {
+            return STATUS_IO_DEVICE_ERROR;
+        }
+        aliasLoaded = 1;
+        diskAt = 1;
+        aliasHiddenDisk = aliasMode == AliasNoDisk;
+        if (loadKey == ScsiKey) {
+            static WCHAR owner[48];
+            char narrow[48];
+            unsigned i;
+
+            if (aliasKey == 1) {
+                strcpy(narrow, "\\Driver\\RdcUsbDiskClassAlias");
+            } else {
+                sprintf(narrow, "\\Driver\\RdcUsbDiskClassAlias%d", aliasKey - 1);
+            }
+            for (i = 0; i <= strlen(narrow); i++) {
+                owner[i] = (WCHAR)narrow[i];
+            }
+            RtlInitUnicodeString(&diskDriver.DriverName, owner);
+        }
+        return STATUS_SUCCESS;
+    }
+    loadCount++;
+    if (WEqualStr(Name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk")) {
+        loadKey = DiskKey;
+    } else if (WEqualStr(Name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsidisk")) {
+        loadKey = ScsiKey;
+    } else {
+        check(0, "load the native disk class service path");
+    }
+    if (loadMakesDisk) {
+        diskAt = 1;
+    }
+    if (aliasMode == AliasPullBeforeCreate) {
+        Detach(&hostA);
+    }
+    return loadStatus;
+}
+
+
+NTSTATUS PsTerminateSystemThread(NTSTATUS Status)
+{
+    check(inScanThread && Status == STATUS_SUCCESS, "the rescan thread exits explicitly");
+    scanExits++;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NTAPI StorageUpdate(PDEVICE_OBJECT Function, PDEVICE_OBJECT Port,
+    UCHAR Path, UCHAR Target, UCHAR Lun, BOOLEAN Publish)
+{
+    check(irqlNow == PASSIVE_LEVEL && !heldLocks && slotGate && !slotGate->Signalled,
+          "publish while holding the slot gate without a spin lock");
+    check(Port == madeDev && Path == 0 && Lun == 0 && Target < 4, "publish a slot's full SCSI address");
+    if (Target >= 4) return STATUS_INVALID_PARAMETER;
+    check(storageOwners[Target] == (Publish ? NULL : Function), "release only the slot this function owns");
+    storageOwners[Target] = Publish ? Function : NULL;
+    if (Publish) ++storagePublishes;
+    else ++storageWithdrawals;
+    return STATUS_SUCCESS;
+}
+
+static void CheckScanContext(void)
+{
+    check(inScanThread && irqlNow == PASSIVE_LEVEL && heldLocks == 0 && slotGate->Signalled && onExec == NULL,
+          "native disk access on its own passive thread outside the slot gate and spin locks");
+}
+
+NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJECT *File, PDEVICE_OBJECT *Device)
+{
+    char path[64];
+    int n;
+
+    if (WEqualStr(Name, "\\Device\\WdmHost")) {
+        ++storageQueries;
+        if (!storageService) return STATUS_OBJECT_NAME_NOT_FOUND;
+        check(Access == FILE_READ_ATTRIBUTES && irqlNow == PASSIVE_LEVEL && !heldLocks,
+              "discover the optional service from the host control device");
+        storageHostFile.DeviceObject = &storageHost;
+        storageHostFile.References++;
+        *File = &storageHostFile;
+        *Device = &storageHost;
+        return STATUS_SUCCESS;
+    }
+    CheckScanContext();
+    check(Access == FILE_READ_ATTRIBUTES, "open the disk without requiring a filesystem mount");
+    for (n = 0; n < 64; n++) {
+        sprintf(path, "\\Device\\Harddisk%d\\Partition0", n);
+        if (WEqualStr(Name, path)) {
+            break;
+        }
+    }
+    if (n == 64 && layoutReply == LayoutAfterPlaceholder) {
+        unsigned part;
+
+        for (part = 1; part <= 24; part++) {
+            sprintf(path, "\\Device\\Harddisk%d\\Partition%u", appearedAt, part);
+            if (WEqualStr(Name, path)) {
+                partOpens++;
+                if (part != 1) {
+                    return STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+                numberedDisk.DriverObject = partReply == PartWrongOwner ? &ideDriver : &diskDriver;
+                numberedFile.DeviceObject = &numberedDisk;
+                *File = &numberedFile;
+                *Device = &numberedDisk;
+                numberedFile.References++;
+                return STATUS_SUCCESS;
+            }
+        }
+    }
+    check(n < 64, "only bounded disk names opened");
+    diskOpens++;
+    if (diskChangeOnOpen) {
+        diskChangeOnOpen = 0;
+        ChangeScanDisk();
+    }
+    if (n == diskAt && aliasHiddenDisk) {
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    if (n == diskAt) {
+        openedDiskAt = n;
+        if (diskPullOnOpen) {
+            diskPullOnOpen = 0;
+            Detach(&hostA);
+        }
+        *File = &nativeFile;
+        *Device = &upperDisk;
+    } else if (n == ideAt) {
+        *File = &ideFile;
+        *Device = &ideDisk;
+    } else if (n == surplusAt) {
+        *File = &surplusFile;
+        *Device = &surplusDisk;
+    } else if (n == appearedAt) {
+        *File = &newFile;
+        *Device = &newDisk;
+    } else {
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    (*File)->References++;
+    return STATUS_SUCCESS;
+}
+
+void ObDereferenceObject(PFILE_OBJECT File)
+{
+    if (File != &storageHostFile) CheckScanContext();
+    check(File->References > 0, "release the disk file reference once");
+    ideCloses += File == &ideFile;
+    surplusCloses += File == &surplusFile;
+    File->References--;
+}
+
+static PFILE_OBJECT DiskFile(PDEVICE_OBJECT Device)
+{
+    if (Device == &upperDisk) {
+        return &nativeFile;
+    }
+    if (Device == &newDisk) {
+        return &newFile;
+    }
+    return Device == &surplusDisk ? &surplusFile : NULL;
+}
+
+PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, ULONG InLen, PVOID Out,
+                                  ULONG OutLen, BOOLEAN Internal, PKEVENT Done, PIO_STATUS_BLOCK Ios)
+{
+    if (Device == &storageHost) {
+        check(Code == TEST_STORAGE_IOCTL && Internal && In != NULL && InLen == sizeof(PDEVICE_OBJECT) &&
+              *(PDEVICE_OBJECT *)In == madeDev && OutLen == sizeof(STORAGE_UPDATE) && Out != NULL,
+              "discover version 1 for the recorded port by kernel internal control");
+        memset(&storageHostIrp, 0, sizeof(storageHostIrp));
+        storageHostIrp.CurrentLocation = 2;
+        storageHostStatus = Ios;
+        storageHostOutput = Out;
+        return &storageHostIrp;
+    }
+    CheckScanContext();
+    check(In == NULL && InLen == 0 && !Internal && !Done->Signalled, "build a native disk IOCTL");
+    if (Code == IOCTL_DISK_FIND_NEW_DEVICES || Code == IOCTL_SCSI_RESCAN_BUS) {
+        PFILE_OBJECT file = DiskFile(Device);
+        check(file != NULL && file->References == 1 && Out == NULL && OutLen == 0,
+              "build the bufferless rescan on the referenced class disk");
+        if (diskBuildFails) {
+            return NULL;
+        }
+    } else if (Code == IOCTL_DISK_GET_DRIVE_GEOMETRY) {
+        check(Device == &newDisk && newFile.References == 1 && Out != NULL &&
+              OutLen == sizeof(DISK_GEOMETRY), "build a read-only geometry refresh on the whole disk");
+    } else if (Code == IOCTL_DISK_GET_PARTITION_INFO) {
+        check(Device == &numberedDisk && numberedFile.References == 1 && Out != NULL &&
+              OutLen == sizeof(PARTITION_INFORMATION), "build the read-only numbered partition refresh");
+    } else {
+        check((Device == &newDisk || Device == &upperDisk) && Out != NULL &&
+              (Code == IOCTL_SCSI_GET_ADDRESS ? OutLen == sizeof(SCSI_ADDRESS) :
+               Code == IOCTL_DISK_GET_DRIVE_LAYOUT && OutLen >= sizeof(DRIVE_LAYOUT_INFORMATION)),
+              "build a bounded native disk address or layout request");
+    }
+    memset(&diskIrp, 0, sizeof(diskIrp));
+    diskIrp.CurrentLocation = 2;
+    diskDone = Done;
+    diskIos = Ios;
+    diskIos->Status = STATUS_PENDING;
+    diskCode = Code;
+    diskOutput = Out;
+    return &diskIrp;
+}
+
+static void CompleteDisk(void)
+{
+    CheckScanContext();
+    check(diskRequestFile->References == 1, "the native disk remains referenced until the request completes");
+    if (diskPullOnCompletion) {
+        diskPullOnCompletion = 0;
+        Detach(&hostA);
+    }
+    RescanInquiry();
+    if (layoutReply == LayoutFromFirstScan) {
+        ScanStickSlots();
+    }
+    diskIos->Status = diskStatus;
+    if (diskAppear) {
+        appearedAt = diskAppearsAt >= 0 ? diskAppearsAt : (ideAt == 0 ? 3 : 0);
+    }
+    (void)KeSetEvent(diskDone, IO_NO_INCREMENT, FALSE);
+}
+
+NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
+{
+    PIO_STACK_LOCATION sp = IoGetNextIrpStackLocation(Irp);
+
+    if (Device == &storageHost) {
+        check(Irp == &storageHostIrp && sp->FileObject == &storageHostFile && storageHostFile.References == 1,
+              "query a referenced host control device");
+        if (storageService == 1) return STATUS_INVALID_DEVICE_REQUEST;
+        *(STORAGE_UPDATE *)storageHostOutput = StorageUpdate;
+        storageHostStatus->Information = sizeof(STORAGE_UPDATE);
+        return STATUS_SUCCESS;
+    }
+    CheckScanContext();
+    check(Irp == &diskIrp, "send the built request");
+    if (diskCode == IOCTL_DISK_GET_DRIVE_GEOMETRY) {
+        NTSTATUS st;
+        IO_STATUS_BLOCK *geometryIos = diskIos;
+
+        check(Device == &newDisk && sp->FileObject == &newFile,
+              "refresh geometry on the addressed disk with its file");
+        geometryReads++;
+        st = ReadGeometryCapacity();
+        geometryIos->Information = sizeof(DISK_GEOMETRY) - geometryShort;
+        if (geometryPull) {
+            Detach(&hostA);
+        }
+        return st;
+    }
+    if (diskCode == IOCTL_DISK_GET_PARTITION_INFO) {
+        PPARTITION_INFORMATION part = (PPARTITION_INFORMATION)diskOutput;
+
+        check(Device == &numberedDisk && sp->FileObject == &numberedFile && numberedFile.References == 1,
+              "refresh the same referenced numbered partition");
+        partReads++;
+        nativePartStart = STICK_START;
+        part->PartitionNumber = partReply == PartWrongNumber ? 2 : 1;
+        part->StartingOffset.QuadPart = 512 * (STICK_START + (partReply == PartWrongStart));
+        part->PartitionLength.QuadPart = 512 * (STICK_LENGTH - (partReply == PartWrongLength));
+        part->PartitionType = (UCHAR)(partReply == PartWrongType ? PARTITION_IFS : PARTITION_HUGE);
+        part->RecognizedPartition = (BOOLEAN)(partReply != PartUnrecognized);
+        diskIos->Information = sizeof(*part) - (partReply == PartShort);
+        if (partReply == PartPull || partReply == PartNewMedium) {
+            Detach(&hostA);
+            if (partReply == PartNewMedium) {
+                Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+            }
+        }
+        return STATUS_SUCCESS;
+    }
+    if (diskCode == IOCTL_SCSI_GET_ADDRESS) {
+        PSCSI_ADDRESS a = (PSCSI_ADDRESS)diskOutput;
+
+        check(sp->FileObject == (Device == &newDisk ? &newFile : &nativeFile), "address request keeps its file");
+        addressReads++;
+        a->Length = addressLength;
+        a->PortNumber = (UCHAR)layoutPort;
+        a->PathId = addressPath;
+        a->TargetId = addressTarget;
+        a->Lun = addressLun;
+        diskIos->Information = addressBytes;
+        if (failLayoutAlloc) {
+            failAlloc = 1;
+            failLayoutAlloc = 0;
+        }
+        return addressStatus;
+    }
+    if (diskCode == IOCTL_DISK_GET_DRIVE_LAYOUT) {
+        PDRIVE_LAYOUT_INFORMATION layout = (PDRIVE_LAYOUT_INFORMATION)diskOutput;
+        PPARTITION_INFORMATION e = layout->PartitionEntry;
+
+        check(sp->FileObject == (Device == &newDisk ? &newFile : &nativeFile), "layout request keeps its file");
+        layoutReads++;
+        memset(e, 0, 4 * sizeof(*e));
+        layout->PartitionCount = layoutInvalid ? 5 : 4;
+        e[0].PartitionNumber = 1;
+        e[0].RecognizedPartition = TRUE;
+        e[0].PartitionType = PARTITION_FAT_16;
+        e[1].PartitionNumber = 2;
+        e[1].RecognizedPartition = TRUE;
+        e[1].PartitionType = 0x05;
+        e[2].PartitionNumber = 3;
+        e[2].RecognizedPartition = TRUE;
+        e[2].PartitionType = PARTITION_IFS;
+        e[3].PartitionNumber = 4;
+        e[3].PartitionType = PARTITION_HUGE;
+        diskIos->Information = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry) + 4 * sizeof(*e);
+        switch (layoutReply) {
+        case LayoutFromFirstScan:
+        case LayoutAfterPlaceholder:
+            if (nativeCapacity != STICK_LAST ||
+                (layoutReply == LayoutFromFirstScan && nativePartStart != STICK_START)) {
+                memset(e, 0, 4 * sizeof(*e));
+                break;
+            }
+            layout->PartitionCount = 1;
+            diskIos->Information = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry) + sizeof(*e);
+            memset(e, 0, sizeof(*e));
+            e[0].PartitionNumber = nativePartStart == STICK_START ? 1 : 0;
+            e[0].StartingOffset.QuadPart = 512 * STICK_START;
+            e[0].PartitionLength.QuadPart = 512 * STICK_LENGTH;
+            e[0].PartitionType = PARTITION_HUGE;
+            e[0].RecognizedPartition = TRUE;
+            break;
+        case LayoutShortReply:
+            diskIos->Information = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry) - 1;
+            break;
+        case LayoutLongReply:
+            diskIos->Information += 128 * sizeof(*e);
+            break;
+        case LayoutNumberZero:
+            e[0].PartitionNumber = 0;
+            break;
+        case LayoutUnsupported:
+            e[0].PartitionType = e[2].PartitionType = 0x83;
+            break;
+        case LayoutEmpty:
+            layout->PartitionCount = 0;
+            diskIos->Information = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry);
+            break;
+        case LayoutWhole:
+        case LayoutWholeFat:
+        case LayoutWholeHuge:
+        case LayoutWholeOffset:
+        case LayoutWholeHidden:
+        case LayoutWholeBoot:
+        case LayoutWholeZeroLength:
+        case LayoutWholeNegativeLength:
+        case LayoutWholeMultiple:
+        case LayoutWholeFat12:
+        case LayoutNumberedFat12:
+            layout->PartitionCount = layoutReply == LayoutWholeMultiple ? 2 : 1;
+            memset(e, 0, 2 * sizeof(*e));
+            e[0].PartitionLength.QuadPart = 512 * 2880;
+            switch (layoutReply) {
+            case LayoutWholeFat:
+            case LayoutWholeHuge:
+            case LayoutNumberedFat12:
+                e[0].PartitionNumber = 1;
+                e[0].RecognizedPartition = TRUE;
+                break;
+            }
+            switch (layoutReply) {
+            case LayoutWholeFat: e[0].PartitionType = PARTITION_FAT_16; break;
+            case LayoutWholeHuge: e[0].PartitionType = PARTITION_HUGE; break;
+            case LayoutWholeOffset: e[0].StartingOffset.QuadPart = 512; break;
+            case LayoutWholeHidden: e[0].HiddenSectors = 1; break;
+            case LayoutWholeBoot: e[0].BootIndicator = TRUE; break;
+            case LayoutWholeZeroLength: e[0].PartitionLength.QuadPart = 0; break;
+            case LayoutWholeNegativeLength: e[0].PartitionLength.QuadPart = -512; break;
+            case LayoutWholeFat12:
+            case LayoutNumberedFat12: e[0].PartitionType = PARTITION_FAT_12; break;
+            }
+            diskIos->Information = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry) +
+                                   layout->PartitionCount * sizeof(*e);
+            break;
+        }
+        if (pullDuringLayout) {
+            Detach(&hostA);
+            if (partReply == PartNewMediumBeforeOpen) {
+                Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+            }
+        }
+        return STATUS_SUCCESS;
+    }
+    diskRequestFile = DiskFile(Device);
+    check(diskCode == IOCTL_DISK_FIND_NEW_DEVICES && diskRequestFile != NULL && sp->FileObject == diskRequestFile,
+          "send the scan to the class disk stack with the referenced file object");
+    if (diskRequestFile == NULL) {
+        diskRequestFile = &nativeFile;
+    }
+    diskSends++;
+    if (diskPending) {
+        return STATUS_PENDING;
+    }
+    CompleteDisk();
+    return diskStatus;
+}
+
+/* ------------------------------------------------------------------ */
+/* The unit core of the test                                          */
+/* ------------------------------------------------------------------ */
+
+struct _RDCUMS_UNIT {
+    RDCUCL_HOST *Host;
+    RDCUMS_INST *Inst;
+    UCHAR Number;
+    UCHAR Ready;
+    UCHAR Prepared;
+    UCHAR InsertNext;           /* the reader gets a card on its next poll */
+    UCHAR ChangeNext;           /* its next media work tells of a new medium */
+    UCHAR Gone;                 /* its requests are answered as of a device gone */
+    UCHAR Attention;
+    ULONG LastLba;
+    ULONG Identity;
+    UCHAR Blocks[8][512];
+    ULONG Executes;
+    ULONG Quiet;
+    ULONG Polls;
+    ULONG PollMs;
+    ULONG Works;
+    ULONG Flushes;
+    ULONG Writes;
+    ULONG WritesAtFlush;
+    const IRP *LaterWrite;
+    RDCUCL_STATUS FlushStatus;
+};
+
+struct RdcuClInst {
+    RDCUCL_HOST *Host;
+    int Count;
+    RDCUMS_UNIT Units[2];
+};
+
+static int attaches;
+static int detaches;
+static int coreWorks;
+
+static void OnExecutor(RDCUMS_UNIT *u, int request, const char *what)
+{
+    char m[128];
+
+    sprintf(m, "%s made on its instance's executor", what);
+    check(u->Host == onExec, m);
+    if (request) {
+        sprintf(m, "%s made outside the unit core's entries and notices", what);
+        check(!inCore && !inNotice, m);
+    }
+}
+
+void RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
+{
+    OnExecutor(Unit, 0, "RdcuMsUnitInfo");
+    memset(Out, 0, sizeof(*Out));
+    Out->Inst = Unit->Inst;
+    Out->Host = Unit->Host;
+    Out->Number = Unit->Number;
+    Out->Type = 0;
+    Out->Removable = 0x80;
+    Out->MediumReady = Unit->Ready;
+    Out->Prepared = Unit->Prepared;
+    Out->BlockSize = 512;
+    Out->LastLba = Unit->LastLba;
+    Out->LastLbaLow = Unit->LastLba;
+    Out->MediumGen = 1;
+    Out->MaxXfer = 65536;
+    Out->Identity = Unit->Identity;
+    Out->Protocol = 0x50;
+#if defined(RDCUMS_WD_UAS)
+    if (Unit->Host->Base == &RdcuMsUwClass) {
+        Out->Protocol = RDCUMS_PROTOCOL_UAS;
+        Out->MaxXfer = 0x200000UL;
+    }
+#endif
+    Out->Gone = Unit->Gone;
+    memcpy(Out->Inquiry, "\0\x80\x02\x02\x1f\0\0\0RDCTEST UNITDISK        1.00", 36);
+}
+
+static void Answer(RDCUMS_REQ *Req, UCHAR Status, ULONG Moved)
+{
+    Req->Status = Status;
+    Req->ScsiStatus = 0;
+    Req->SenseLength = 0;
+    Req->Transferred = Moved;
+}
+
+void RdcuMsExecute(RDCUMS_INST *Inst, RDCUMS_REQ *Req)
+{
+    RDCUMS_UNIT *u = Req->Unit;
+    ULONG lba, n;
+
+    OnExecutor(u, 1, "RdcuMsExecute");
+    check(Inst == u->Inst, "RdcuMsExecute given the unit's instance");
+    check(Req->SenseRoom >= 18 && Req->Sense != NULL, "RdcuMsExecute given a sense buffer of 18 bytes or more");
+    u->Executes++;
+    if (Req->Flags & RDCUMS_RQ_QUIET) {
+        u->Quiet++;
+    }
+    if (u->Gone) {
+        Answer(Req, RDCUMS_S_NO_DEVICE, 0);
+        return;
+    }
+    if (u->Attention && !(Req->Flags & RDCUMS_RQ_QUIET)) {
+        u->Attention = 0;
+        Answer(Req, RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID, 0);
+        memset(Req->Sense, 0, 18);
+        Req->Sense[0] = 0x70;
+        Req->Sense[2] = 0x06;
+        Req->Sense[7] = 10;
+        Req->Sense[12] = 0x28;
+        Req->ScsiStatus = 2;
+        Req->SenseLength = 18;
+        return;
+    }
+    lba = ((ULONG)Req->Cdb[2] << 24) | ((ULONG)Req->Cdb[3] << 16) | ((ULONG)Req->Cdb[4] << 8) | Req->Cdb[5];
+    n = ((ULONG)Req->Cdb[7] << 8) | Req->Cdb[8];
+    switch (Req->Cdb[0]) {
+    case 0x25:
+        if (Req->DataLength < 8 || Req->Direction != RDCUMS_DIR_IN) {
+            Answer(Req, RDCUMS_S_ERROR, 0);
+            return;
+        }
+        ((UCHAR *)Req->Data)[0] = (UCHAR)(u->LastLba >> 24);
+        ((UCHAR *)Req->Data)[1] = (UCHAR)(u->LastLba >> 16);
+        ((UCHAR *)Req->Data)[2] = (UCHAR)(u->LastLba >> 8);
+        ((UCHAR *)Req->Data)[3] = (UCHAR)u->LastLba;
+        memcpy((UCHAR *)Req->Data + 4, "\0\0\x02\0", 4);
+        Answer(Req, RDCUMS_S_SUCCESS, 8);
+        return;
+    case 0x28:      /* READ(10) */
+        if (lba + n > 8 || Req->DataLength < n * 512 || Req->Direction != RDCUMS_DIR_IN) {
+            Answer(Req, RDCUMS_S_ERROR, 0);
+            return;
+        }
+        memcpy(Req->Data, u->Blocks[lba], n * 512);
+        Answer(Req, RDCUMS_S_SUCCESS, n * 512);
+        return;
+    case 0x2A:      /* WRITE(10) */
+        if (lba + n > 8 || Req->DataLength < n * 512 || Req->Direction != RDCUMS_DIR_OUT) {
+            Answer(Req, RDCUMS_S_ERROR, 0);
+            return;
+        }
+        memcpy(u->Blocks[lba], Req->Data, n * 512);
+        u->Writes++;
+        Answer(Req, RDCUMS_S_SUCCESS, n * 512);
+        return;
+    case 0xC1:      /* the test's: a check condition with sense data */
+        memset(Req->Sense, 0, 18);
+        Req->Sense[0] = 0x70;
+        Req->Sense[2] = 0x03;
+        Req->Sense[7] = 10;
+        Req->Sense[12] = 0x11;
+        Req->Status = RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID;
+        Req->ScsiStatus = 0x02;
+        Req->SenseLength = 18;
+        Req->Transferred = 0;
+        return;
+    case 0xC3:      /* the test's: 100 bytes moved, then a check condition */
+        memset(Req->Data, 0x5D, 100);
+        memset(Req->Sense, 0, 18);
+        Req->Sense[0] = 0x70;
+        Req->Sense[2] = 0x03;
+        Req->Sense[7] = 10;
+        Req->Status = RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID;
+        Req->ScsiStatus = 0x02;
+        Req->SenseLength = 18;
+        Req->Transferred = 100;
+        return;
+    case 0xC2:      /* the test's: a short read that ended good */
+        memset(Req->Data, 0x5C, 100);
+        Answer(Req, RDCUMS_S_SUCCESS, 100);
+        return;
+    default:
+        Answer(Req, RDCUMS_S_SUCCESS, 0);
+        return;
+    }
+}
+
+#if defined(RDCUMS_WD_UAS)
+static int interleave, engineOpen, engineUsers, engineRecovery, engineDetached, engineCompleted;
+static RDCUCL_HOST engineHost;
+static RDCUUAS_MU engineMu;
+static RDCUMS_XPORT engineXport;
+static RDCUUAS_REQ *engineRequest;
+static int unitLock;
+
+PVOID RdcuClMemAlloc(ULONG size) { return ExAllocatePoolWithTag(NonPagedPool, size, 0); }
+void RdcuClMemFree(PVOID p) { ExFreePool(p); }
+RDCUCL_TOKEN RdcuClLock(RDCUCL_HOST *host)
+{
+    check(host == &hostC && !unitLock, "completion uses the live unit host lock");
+    unitLock = 1;
+    return NULL;
+}
+void RdcuClUnlock(RDCUCL_HOST *host, RDCUCL_TOKEN token)
+{
+    (void)host; (void)token;
+    check(unitLock, "unit host lock released once");
+    unitLock = 0;
+}
+void RdcuClEventInit(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG kind)
+{ (void)host; (void)kind; memset(ev, 0, sizeof(*ev)); }
+void RdcuClEventSet(RDCUCL_HOST *host, RDCUCL_EVENT *ev)
+{ (void)host; ev->Storage[0] = ev; }
+static RDCUCL_INST *EngineEnter(PVOID ctx)
+{
+    (void)ctx;
+    if (!engineOpen) return NULL;
+    engineUsers++;
+    return (RDCUCL_INST *)&engineHost;
+}
+static void EngineLeave(PVOID ctx) { (void)ctx; engineUsers--; }
+RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
+{
+    check(inst == (RDCUCL_INST *)&engineHost && engineUsers == 1, "submit counted on distinct engine host");
+    check(engineRequest == NULL, "one unit command outstanding");
+    engineRequest = req;
+    return RDCUCL_OK;
+}
+ULONG RdcuClEventWait(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG ms)
+{
+    RDCUCL_HOST *was = onExec;
+    RDCUUAS_REQ *req;
+    (void)ms;
+    check(host == &hostC && onExec == &hostC && engineRequest != NULL,
+          "unit command waits on its own executor");
+    check(slotGate != NULL && !slotGate->Signalled && engineUsers == 0,
+          "holder carries the command with the NT gate held, no engine call held across wait");
+    /* A separate executor can run recovery while the unit executor waits.
+       Then engine Detach supplies the last completion before unit Detach. */
+    onExec = &engineHost;
+    check(onExec != host && !slotGate->Signalled, "engine recovery runs independently of the held NT gate");
+    engineRecovery++;
+    engineOpen = 0;
+    check(engineUsers == 0, "stop closes admission with no submit outstanding");
+    req = engineRequest;
+    engineRequest = NULL;
+    engineDetached = 1;
+    req->SrbStatus = RDCUUAS_SRB_NO_DEVICE;
+    req->Complete(req);
+    engineCompleted++;
+    onExec = was;
+    check(ev->Storage[0] != NULL, "engine Detach completes the waiting unit command");
+    return RDCUCL_WAIT_SIGNALLED;
+}
+#endif
+
+RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *Unit)
+{
+    OnExecutor(Unit, 1, "RdcuMsFlush");
+    Unit->Flushes++;
+    Unit->WritesAtFlush = Unit->Writes;
+    if (Unit->LaterWrite != NULL) {
+        check(!Unit->LaterWrite->Completed, "the later write on another LUN waits its turn");
+    }
+#if defined(RDCUMS_WD_UAS)
+    if (interleave) {
+        RDCUMS_XCMD cmd;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.CdbLength = 10;
+        cmd.Cdb[0] = 0x35;
+        engineXport.Command(engineXport.Context, &cmd);
+        check(cmd.Status == RDCUMS_S_NO_DEVICE && engineDetached && engineCompleted == 1,
+              "waiting command answered by engine Detach before unit Detach");
+        engineXport.Command(engineXport.Context, &cmd);
+        check(cmd.Status == RDCUMS_S_NO_DEVICE && engineRequest == NULL,
+              "later command refused after engine admission closes");
+    }
+#endif
+    return Unit->FlushStatus;
+}
+
+RDCUCL_STATUS RdcuMsPrepare(RDCUMS_UNIT *Unit)
+{
+    OnExecutor(Unit, 1, "RdcuMsPrepare");
+    return RDCUCL_OK;
+}
+
+RDCUCL_STATUS RdcuMsRemove(RDCUMS_UNIT *Unit)
+{
+    OnExecutor(Unit, 1, "RdcuMsRemove");
+    return RDCUCL_OK;
+}
+
+void RdcuMsSetPoll(RDCUMS_UNIT *Unit, ULONG Ms, ULONG Flags)
+{
+    (void)Flags;
+    OnExecutor(Unit, 0, "RdcuMsSetPoll");
+    Unit->PollMs = Ms;
+    Unit->Polls++;
+}
+
+void RdcuMsSetAttention(RDCUMS_UNIT *Unit)
+{
+    OnExecutor(Unit, 0, "RdcuMsSetAttention");
+    if (modelStick) {
+        Unit->Attention = 1;
+    }
+}
+
+void RdcuMsKeepSense(RDCUMS_UNIT *Unit, const UCHAR *Sense)
+{
+    (void)Sense;
+    OnExecutor(Unit, 0, "RdcuMsKeepSense");
+}
+
+void RdcuMsUnitWork(RDCUMS_UNIT *Unit)
+{
+    OnExecutor(Unit, 1, "RdcuMsUnitWork");
+    Unit->Works++;
+    if (Unit->InsertNext && Unit->PollMs != 0) {
+        Unit->InsertNext = 0;
+        Unit->Ready = 1;
+        Unit->ChangeNext = 1;
+    }
+    if (Unit->ChangeNext) {
+        Unit->ChangeNext = 0;
+        inNotice = 1;
+        RdcuMsNtSide.Changed(Unit->Host, Unit);
+        inNotice = 0;
+    }
+}
+
+static RDCUCL_STATUS CoreAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, RDCUCL_INST **inst)
+{
+    RDCUCL_INST *i;
+    int k;
+
+    (void)dev;
+    (void)ifn;
+    check(onExec == host, "Attach on its instance's executor");
+    check(slotGate != NULL && !slotGate->Signalled, "Attach: slot layer gate held");
+    i = (RDCUCL_INST *)calloc(1, sizeof(*i));
+    i->Host = host;
+    inCore = 1;
+    for (k = 0; k < host->UnitsToArrive && k < 2; k++) {
+        RDCUMS_UNIT *u = &i->Units[k];
+        u->Host = host;
+        u->Inst = i;
+        u->Number = (UCHAR)k;
+        u->Ready = (UCHAR)!emptyReader;
+        u->LastLba = modelStick ? STICK_LAST : 7;
+        if (modelStick) {
+            UCHAR *entry = u->Blocks[0] + 446;
+            entry[4] = 0x06;
+            entry[8] = (UCHAR)STICK_START;
+            entry[12] = (UCHAR)(STICK_LENGTH & 0xFF);
+            entry[13] = (UCHAR)((STICK_LENGTH >> 8) & 0xFF);
+            entry[14] = (UCHAR)(STICK_LENGTH >> 16);
+            u->Blocks[0][510] = 0x55;
+            u->Blocks[0][511] = 0xAA;
+        }
+        u->Identity = (ULONG)(((host == &hostA) ? 0x100 : (host == &hostB) ? 0x200 : 0x300) + k);
+        i->Count++;
+        inNotice = 1;
+        RdcuMsNtSide.Arrived(host, u);
+        inNotice = 0;
+    }
+    if (host->AttachAnswer != RDCUCL_OK) {
+        for (k = 0; k < i->Count; k++) {
+            inNotice = 1;
+            RdcuMsNtSide.Left(host, &i->Units[k]);
+            inNotice = 0;
+        }
+        inCore = 0;
+        free(i);
+        return host->AttachAnswer;
+    }
+    inCore = 0;
+    *inst = i;
+    host->Inst = i;
+    return RDCUCL_OK;
+}
+
+static void CoreDetach(RDCUCL_INST *inst)
+{
+    int k;
+
+    check(onExec == inst->Host, "Detach on its instance's executor");
+    check(slotGate != NULL && !slotGate->Signalled, "Detach: slot layer gate held");
+    inCore = 1;
+    for (k = 0; k < inst->Count; k++) {
+        inNotice = 1;
+        RdcuMsNtSide.Left(inst->Host, &inst->Units[k]);
+        inNotice = 0;
+    }
+    inCore = 0;
+    inst->Host->Inst = NULL;
+    free(inst);
+}
+
+static int workNotices;              /* TWork makes a medium change notice of its first unit */
+
+static ULONG CoreWork(RDCUCL_INST *inst, ULONG *nb)
+{
+    (void)nb;
+    check(onExec == inst->Host, "Work on its instance's executor");
+    check(slotGate != NULL && !slotGate->Signalled, "Work: slot layer gate held");
+    if (workNotices && inst->Count > 0) {
+        inCore = 1;
+        inNotice = 1;
+        RdcuMsNtSide.Changed(inst->Host, &inst->Units[0]);
+        inNotice = 0;
+        inCore = 0;
+    }
+    return RDCUCL_WORK_IDLE;
+}
+
+/* Separate entries make routing to the wrong base observable. */
+static int readerAttaches, readerDetaches, readerWorks;
+
+static RDCUCL_STATUS TAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, RDCUCL_INST **inst)
+{
+    attaches++;
+    return CoreAttach(host, dev, ifn, inst);
+}
+
+static void TDetach(RDCUCL_INST *inst)
+{
+    detaches++;
+    CoreDetach(inst);
+}
+
+static ULONG TWork(RDCUCL_INST *inst, ULONG *nb)
+{
+    coreWorks++;
+    return CoreWork(inst, nb);
+}
+
+static RDCUCL_STATUS RAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, RDCUCL_INST **inst)
+{
+    readerAttaches++;
+    return CoreAttach(host, dev, ifn, inst);
+}
+
+static void RDetach(RDCUCL_INST *inst)
+{
+    readerDetaches++;
+    CoreDetach(inst);
+}
+
+static ULONG RWork(RDCUCL_INST *inst, ULONG *nb)
+{
+    readerWorks++;
+    return CoreWork(inst, nb);
+}
+
+static void RResetBegin(RDCUCL_INST *inst) { (void)inst; }
+static RDCUCL_STATUS RResetRestore(RDCUCL_INST *inst) { (void)inst; return RDCUCL_OK; }
+static void RResetEnd(RDCUCL_INST *inst, RDCUCL_STATUS result) { (void)inst; (void)result; }
+static ULONG RSuspend(RDCUCL_INST *inst) { (void)inst; return RDCUCL_SUSPEND_QUIET; }
+static RDCUCL_STATUS RResume(RDCUCL_INST *inst, ULONG hint) { (void)inst; (void)hint; return RDCUCL_OK; }
+
+static void TResetBegin(RDCUCL_INST *inst)
+{
+    (void)inst;
+}
+
+static RDCUCL_STATUS TResetRestore(RDCUCL_INST *inst)
+{
+    (void)inst;
+    return RDCUCL_OK;
+}
+
+static void TResetEnd(RDCUCL_INST *inst, RDCUCL_STATUS result)
+{
+    (void)inst;
+    (void)result;
+}
+
+static const RDCUCL_MATCH TMatch[1] = { { RDCUCL_MATCH_CLASS, 0x08, 0, 0, 0, 0, 0 } };
+static const RDCUCL_SETTING TSettings[1] = { { "RdcUsbStorageMaxTransferKB", 0, 0, 0xFFFFFFFFUL } };
+const RDCUCL_CLASS RdcuMsClass = {
+    RDCUCL_CONTRACT_VERSION, "storage", TMatch, 1, TSettings, 1,
+    TAttach, TDetach, TWork, NULL, TResetBegin, TResetRestore, TResetEnd, NULL, NULL
+};
+
+static const RDCUCL_MATCH RMatch[] = {
+    { RDCUCL_MATCH_CLASS | RDCUCL_MATCH_VENDOR | RDCUCL_MATCH_PRODUCT, 0xFF, 0, 0, 0, 0x0BDA, 0x0129 }
+};
+const RDCUCL_CLASS RdcuRtsxClass = {
+    RDCUCL_CONTRACT_VERSION, "reader", RMatch, 1, NULL, 0,
+    RAttach, RDetach, RWork, NULL, RResetBegin, RResetRestore, RResetEnd, RSuspend, RResume
+};
+
+#if defined(RDCUMS_WD_UAS)
+static int uasAttaches, uasDetaches, uasWorks;
+static RDCUCL_STATUS UAttach(RDCUCL_HOST *h, RDCUCL_DEV *d, ULONG n, RDCUCL_INST **i)
+{
+    uasAttaches++;
+    return CoreAttach(h, d, n, i);
+}
+static void UDetach(RDCUCL_INST *i)
+{
+    uasDetaches++;
+    CoreDetach(i);
+}
+static ULONG UWork(RDCUCL_INST *i, ULONG *n)
+{
+    uasWorks++;
+    return CoreWork(i, n);
+}
+const RDCUCL_CLASS RdcuMsUwClass = {
+    RDCUCL_CONTRACT_VERSION, "uas-units", NULL, 0, NULL, 0,
+    UAttach, UDetach, UWork, NULL, NULL, NULL, NULL, NULL, NULL
+};
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Requests                                                           */
+/* ------------------------------------------------------------------ */
+
+static PDEVICE_OBJECT port;
+static DRIVER_OBJECT driver;
+static DRIVER_OBJECT classDriver;
+static DEVICE_OBJECT classDev, cdDev, deadDev;
+static VPB mounted;
+static IRP irp;
+static SCSI_REQUEST_BLOCK srb;
+static UCHAR senseBuf[32];
+static UCHAR dataBuf[4096];
+static MDL mdl;
+
+/* A request on dev, the side's answer; *taken whether it was the side's. */
+static NTSTATUS Send(PDEVICE_OBJECT dev, UCHAR major, int *taken)
+{
+    long s;
+
+    irp.CurrentLocation = 2;
+    irp.StackCount = 3;
+    irp.Stack[1].MajorFunction = major;
+    irp.Stack[1].DeviceObject = dev;
+    *taken = -1;
+    s = RdcuMsNtSide.Request(dev, &irp, taken);
+    return (NTSTATUS)s;
+}
+
+static void NewIrp(void)
+{
+    memset(&irp, 0, sizeof(irp));
+    irp.IoStatus.Status = 0x12345;
+    irp.IoStatus.Information = 0xABCD;
+}
+
+/* An SRB for target t, function f, CDB of n bytes, data of len bytes in
+   the MDL at its start, the flags given, an 18-byte sense buffer; the
+   class driver's device classDev above. */
+static void NewSrb(UCHAR f, UCHAR t, const UCHAR *cdb, UCHAR n, ULONG len, ULONG flags)
+{
+    NewIrp();
+    memset(&srb, 0, sizeof(srb));
+    memset(senseBuf, 0xEE, sizeof(senseBuf));
+    srb.Length = sizeof(srb);
+    srb.Function = f;
+    srb.TargetId = t;
+    srb.CdbLength = n;
+    if (cdb != NULL) {
+        memcpy(srb.Cdb, cdb, n > 16 ? 16 : n);
+    }
+    srb.DataTransferLength = len;
+    srb.SrbFlags = flags;
+    srb.SenseInfoBuffer = senseBuf;
+    srb.SenseInfoBufferLength = 18;
+    srb.TimeOutValue = 10;
+    mdl.StartVa = dataBuf;
+    mdl.ByteOffset = 0;
+    mdl.ByteCount = sizeof(dataBuf);
+    mdl.Mapped = dataBuf;
+    irp.MdlAddress = (len != 0) ? &mdl : NULL;
+    srb.DataBuffer = (len != 0) ? dataBuf : NULL;
+    irp.Stack[1].Parameters.Scsi.Srb = &srb;
+    irp.Stack[2].DeviceObject = &classDev;
+}
+
+static NTSTATUS SendSrbIrp(PIRP request)
+{
+    int taken;
+    NTSTATUS s;
+
+    request->CurrentLocation = 2;
+    request->StackCount = 3;
+    request->Stack[1].MajorFunction = IRP_MJ_SCSI;
+    request->Stack[1].DeviceObject = port;
+    s = (NTSTATUS)RdcuMsNtSide.Request(port, request, &taken);
+    check(taken == 1, "an SRB on the port is the side's");
+    return s;
+}
+
+static NTSTATUS SendSrb(void)
+{
+    return SendSrbIrp(&irp);
+}
+
+/* An SRB queued, then answered at the side's next turn. */
+static NTSTATUS SrbTurn(void)
+{
+    NTSTATUS s = SendSrb();
+
+    check(s == STATUS_PENDING && irp.Pending && srb.SrbStatus == SRB_STATUS_PENDING && irp.Completed == 0,
+          "an SRB to a slot is pending, marked so, until the side's turn");
+    Turn();
+    check(irp.Completed == 1, "the SRB is completed once at the side's turn");
+    return irp.IoStatus.Status;
+}
+
+static NTSTATUS Ioctl(ULONG code, PVOID buf, ULONG in, ULONG out)
+{
+    int taken;
+    NTSTATUS s;
+
+    NewIrp();
+    irp.AssociatedIrp.SystemBuffer = buf;
+    irp.Stack[1].Parameters.DeviceIoControl.IoControlCode = code;
+    irp.Stack[1].Parameters.DeviceIoControl.InputBufferLength = in;
+    irp.Stack[1].Parameters.DeviceIoControl.OutputBufferLength = out;
+    s = Send(port, IRP_MJ_DEVICE_CONTROL, &taken);
+    check(taken == 1 && irp.Completed == 1 && irp.IoStatus.Status == s,
+          "a device control on the port is the side's, completed once with its status");
+    return s;
+}
+
+static void Attach(RDCUCL_HOST *h, int units, RDCUCL_STATUS answer, RDCUCL_STATUS want)
+{
+    RDCUCL_INST *inst = NULL;
+    RDCUCL_STATUS s;
+
+    h->Base = &RdcuMsClass;
+    h->UnitsToArrive = units;
+    h->AttachAnswer = answer;
+    onExec = h;
+    s = NtCls()->Attach(h, NULL, 0, &inst);
+    onExec = NULL;
+    check(s == want, "the class table's Attach answers the unit core's");
+}
+
+static void Detach(RDCUCL_HOST *h)
+{
+    onExec = h;
+    NtCls()->Detach(h->Inst);
+    onExec = NULL;
+}
+
+static void RescanInquiry(void)
+{
+    UCHAR inquiry[256];
+
+    check(Ioctl(IOCTL_SCSI_GET_INQUIRY_DATA, inquiry, 0, sizeof(inquiry)) == STATUS_SUCCESS,
+          "Disk can ask the port for inquiry data while the rescan is in flight");
+}
+
+static ULONG ReadCapacity(UCHAR Target)
+{
+    static const UCHAR cap[10] = { 0x25 };
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, Target, cap, sizeof(cap), 8, SRB_FLAGS_DATA_IN);
+    if (SrbTurn() != STATUS_SUCCESS || srb.DataTransferLength != 8) {
+        return 0;
+    }
+    return ((ULONG)dataBuf[0] << 24) | ((ULONG)dataBuf[1] << 16) |
+           ((ULONG)dataBuf[2] << 8) | dataBuf[3];
+}
+
+static NTSTATUS ReadGeometryCapacity(void)
+{
+    nativeCapacity = ReadCapacity(0);
+    if (nativeCapacity == 0 && (senseBuf[2] & 0x0F) == 0x06 && senseBuf[12] == 0x28) {
+        nativeCapacity = ReadCapacity(0);
+    }
+    check(nativeCapacity == STICK_LAST, "the refreshed disk geometry uses the real capacity");
+    return nativeCapacity == 0 ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+}
+
+static void ScanStickSlots(void)
+{
+    static const UCHAR tur[6] = { 0 };
+    static const UCHAR read[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    UCHAR target;
+    ULONG last, start, executes;
+
+    for (target = 0; target < 4; target++) {
+        executes = hostA.Inst->Units[0].Executes;
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, target, tur, sizeof(tur), 0, 0);
+        check(SrbTurn() == STATUS_SUCCESS, "Disk tests the slot's readiness during the rescan");
+        check(hostA.Inst->Units[0].Executes == executes + (target == 0),
+              "only the populated slot sends TEST UNIT READY to the unit");
+        last = ReadCapacity(target);
+        check(last == (target == 0 ? STICK_LAST : PLACEHOLDER_LAST),
+              "Disk reads real capacity on slot 0 and synthetic capacity on each empty slot");
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, target, read, sizeof(read), 512, SRB_FLAGS_DATA_IN);
+        check(SrbTurn() == STATUS_SUCCESS && dataBuf[450] == 0x06 &&
+              dataBuf[510] == 0x55 && dataBuf[511] == 0xAA, "Disk reads an MBR during the rescan");
+        start = (ULONG)dataBuf[454] | ((ULONG)dataBuf[455] << 8);
+        check(start == (target == 0 ? STICK_START : 2048),
+              "Disk reads the real LBA 63 partition and synthetic empty-slot partitions");
+        if (target == 0) {
+            nativeCapacity = last;
+            nativePartStart = start;
+        }
+    }
+}
+
+/* A turn of the side's thread, as the thread makes it. */
+static void Turn(void)
+{
+    inTurn = 1;
+    RdcuMsNtTurn();
+    inTurn = 0;
+}
+
+static int Has(const char *what)
+{
+    return strstr(logText, what) != NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* The tests                                                          */
+/* ------------------------------------------------------------------ */
+
+static void TestBegin(void)
+{
+    const RDCUCL_CLASS *c;
+    long s;
+
+    check(strcmp(RdcuMsNtSide.Name, "nt") == 0 && RdcuMsNtSide.Pinned == 1, "the NT side's name, and it pins the image");
+    check(RdcuMsNtSide.Arrived != NULL && RdcuMsNtSide.Left != NULL && RdcuMsNtSide.Changed != NULL &&
+          RdcuMsNtSide.Begin != NULL && RdcuMsNtSide.Request != NULL && RdcuMsNtSide.Class != NULL,
+          "every entry of the NT side's table");
+
+    /* IoCreateDevice's failure other than a name taken */
+    failCreate = 1;
+    s = RdcuMsNtSide.Begin(&driver, NULL);
+    check(s == STATUS_INSUFFICIENT_RESOURCES && devices == 0 && threadRoutine == NULL,
+          "Begin: IoCreateDevice's failure returned, no thread made");
+    failCreate = 0;
+
+    /* every name taken */
+    takenPorts = 64;
+    s = RdcuMsNtSide.Begin(&driver, NULL);
+    check(s == STATUS_OBJECT_NAME_COLLISION && devices == 0, "Begin: every port number taken");
+
+    /* no thread: the port and its link undone */
+    takenPorts = 2;
+    failThread = 1;
+    s = RdcuMsNtSide.Begin(&driver, NULL);
+    check(s == STATUS_INSUFFICIENT_RESOURCES && devices == 0 && linksDeleted == linksMade && linksMade == 1,
+          "Begin: no thread, the port device and its link undone");
+    free(madeDev);
+    failThread = 0;
+    linksMade = linksDeleted = 0;
+
+    logText[0] = 0;
+    s = RdcuMsNtSide.Begin(&driver, NULL);
+    check(s == STATUS_SUCCESS, "Begin succeeds");
+    port = madeDev;
+    check(port != NULL && WEqual(port->Name, "\\Device\\ScsiPort2"), "the port is the first free number, ScsiPort2");
+    check(port->DeviceType == FILE_DEVICE_CONTROLLER, "the port is a controller device");
+    check((port->Flags & DO_DIRECT_IO) != 0 && (port->Flags & DO_DEVICE_INITIALIZING) == 0 &&
+          port->AlignmentRequirement == FILE_WORD_ALIGNMENT,
+          "the port: direct I/O, word alignment, its initializing flag cleared");
+    check(linksMade == 1 && WEqual(linkName, "\\DosDevices\\Scsi2:") && WEqual(linkTarget, "\\Device\\ScsiPort2"),
+          "the port's link, \\DosDevices\\Scsi2:");
+    check(threadRoutine != NULL && closes == 1, "the side's thread made, its handle closed");
+    check(Has("rdcumsnp: SCSI port 2 created, 4 slot(s)") &&
+          Has("no WDMHOST service in the storage registry path"), "Begin logs a directly loaded port");
+
+    c = NtCls();
+    check(c != NULL && c != &RdcuMsClass, "the side's class table is its own");
+    check(c->Version == RdcuMsClass.Version && c->Name == RdcuMsClass.Name && c->Match == RdcuMsClass.Match &&
+          c->MatchCount == RdcuMsClass.MatchCount && c->Settings == RdcuMsClass.Settings &&
+          c->SettingCount == RdcuMsClass.SettingCount, "the class table: the unit core's match and settings");
+    check(c->Deferred == RdcuMsClass.Deferred && c->ResetBegin == RdcuMsClass.ResetBegin &&
+          c->ResetRestore == RdcuMsClass.ResetRestore && c->ResetEnd == RdcuMsClass.ResetEnd &&
+          c->Suspend == RdcuMsClass.Suspend && c->Resume == RdcuMsClass.Resume,
+          "the class table: the unit core's reset, deferred and power entries as they are");
+    check(c->Attach != RdcuMsClass.Attach && c->Detach != RdcuMsClass.Detach && c->Work != RdcuMsClass.Work,
+          "the class table: Attach, Detach and Work the side's");
+}
+
+static void TestRequests(void)
+{
+    static const UCHAR majors[3] = { IRP_MJ_CREATE, IRP_MJ_CLOSE, IRP_MJ_CLEANUP };
+    DEVICE_OBJECT other;
+    int taken;
+    int i;
+    NTSTATUS s;
+
+    for (i = 0; i < 3; i++) {
+        NewIrp();
+        s = Send(port, majors[i], &taken);
+        check(taken == 1 && s == STATUS_SUCCESS && irp.IoStatus.Status == STATUS_SUCCESS &&
+              irp.IoStatus.Information == 0 && irp.Completed == 1, "an open, close or cleanup of the port succeeds");
+    }
+    NewIrp();
+    s = Send(port, IRP_MJ_READ, &taken);
+    check(taken == 1 && s == STATUS_INVALID_DEVICE_REQUEST && irp.Completed == 1, "another request on the port refused");
+    NewIrp();
+    memset(&other, 0, sizeof(other));
+    s = Send(&other, IRP_MJ_CREATE, &taken);
+    check(taken == 0 && irp.Completed == 0 && irp.IoStatus.Status == 0x12345,
+          "a request on another device is not the side's, left untouched");
+}
+
+static void TestSrbFunctions(void)
+{
+    static const UCHAR ok[] = {
+        SRB_FUNCTION_RELEASE_QUEUE, SRB_FUNCTION_FLUSH_QUEUE,
+        SRB_FUNCTION_ABORT_COMMAND, SRB_FUNCTION_RESET_BUS, SRB_FUNCTION_RESET_DEVICE,
+        SRB_FUNCTION_RELEASE_RECOVERY, SRB_FUNCTION_TERMINATE_IO
+    };
+    int i;
+    NTSTATUS s;
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, NULL, 6, 0, 0);
+    irp.Stack[1].Parameters.Scsi.Srb = NULL;
+    s = SendSrb();
+    check(s == STATUS_INVALID_PARAMETER && irp.IoStatus.Status == STATUS_INVALID_PARAMETER && irp.Completed == 1,
+          "a SCSI request with no SRB refused");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 4, NULL, 6, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_DEVICE_DOES_NOT_EXIST && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT && irp.Completed == 1,
+          "an SRB for a target past the slots: selection timeout");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, NULL, 6, 0, 0);
+    srb.PathId = 1;
+    s = SendSrb();
+    check(s == STATUS_DEVICE_DOES_NOT_EXIST && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT, "an SRB for path 1");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, NULL, 6, 0, 0);
+    srb.Lun = 1;
+    s = SendSrb();
+    check(s == STATUS_DEVICE_DOES_NOT_EXIST && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT, "an SRB for LUN 1");
+
+    NewSrb(SRB_FUNCTION_CLAIM_DEVICE, 0, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS && srb.DataBuffer == (PVOID)port &&
+          irp.Completed == 1, "a claim succeeds and gives the port device");
+    NewSrb(SRB_FUNCTION_CLAIM_DEVICE, 0, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_DEVICE_BUSY && srb.SrbStatus == SRB_STATUS_BUSY, "a second claim of a slot: busy");
+    NewSrb(SRB_FUNCTION_RELEASE_DEVICE, 0, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS, "a release succeeds");
+    NewSrb(SRB_FUNCTION_CLAIM_DEVICE, 0, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_SUCCESS, "a claim after the release succeeds");
+    NewSrb(SRB_FUNCTION_ATTACH_DEVICE, 1, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_SUCCESS && srb.DataBuffer == (PVOID)port, "an attach of slot 1 claims it");
+    NewSrb(SRB_FUNCTION_REMOVE_DEVICE, 1, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_SUCCESS, "a removal of slot 1 releases it");
+
+    for (i = 0; i < (int)sizeof(ok); i++) {
+        NewSrb(ok[i], 2, NULL, 0, 0, 0);
+        s = SendSrb();
+        check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS && irp.Completed == 1 && !irp.Pending,
+              "the queue, abort, reset and terminate functions answered at once");
+    }
+    NewSrb(SRB_FUNCTION_IO_CONTROL, 2, NULL, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST,
+          "another function refused");
+}
+
+static void TestCacheSrbs(void)
+{
+    static const UCHAR write10[10] = { 0x2A, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const UCHAR functions[] = { SRB_FUNCTION_FLUSH, SRB_FUNCTION_SHUTDOWN };
+    RDCUMS_UNIT *u;
+    IRP pendingWrite, cache;
+    SCSI_REQUEST_BLOCK writeSrb, cacheSrb;
+    ULONG writes, flushes;
+    unsigned i;
+    NTSTATUS s;
+
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    u = &hostA.Inst->Units[0];
+    for (i = 0; i < sizeof(functions); i++) {
+        writes = u->Writes;
+        flushes = u->Flushes;
+
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+        pendingWrite = irp;
+        writeSrb = srb;
+        pendingWrite.Stack[1].Parameters.Scsi.Srb = &writeSrb;
+        check(SendSrbIrp(&pendingWrite) == STATUS_PENDING && pendingWrite.Pending,
+              "the earlier write is accepted");
+
+        NewSrb(functions[i], 0, NULL, 0, 0, 0);
+        cache = irp;
+        cacheSrb = srb;
+        cache.Stack[1].Parameters.Scsi.Srb = &cacheSrb;
+        irqlNow = DISPATCH_LEVEL;
+        s = SendSrbIrp(&cache);
+        check(irqlNow == DISPATCH_LEVEL, "cache dispatch preserves the caller's IRQL");
+        irqlNow = PASSIVE_LEVEL;
+        check(s == STATUS_PENDING && cache.Pending && cacheSrb.SrbStatus == SRB_STATUS_PENDING,
+              "cache SRB pends at dispatch level");
+
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+        check(SendSrb() == STATUS_PENDING && irp.Pending, "a later write is still accepted");
+        check(!pendingWrite.Completed && !cache.Completed && !irp.Completed &&
+              u->Writes == writes && u->Flushes == flushes, "the side has yet to run any request");
+
+        Turn();
+        check(u->WritesAtFlush == writes + 1 && u->Writes == writes + 2 && u->Flushes == flushes + 1,
+              "the unit flush runs once, after the first write and before the later write");
+        check(pendingWrite.Completed == 1 && writeSrb.SrbStatus == SRB_STATUS_SUCCESS &&
+              irp.Completed == 1 && srb.SrbStatus == SRB_STATUS_SUCCESS,
+              "both writes complete successfully once");
+        check(cache.Completed == 1 && cacheSrb.SrbStatus == SRB_STATUS_SUCCESS &&
+              cache.IoStatus.Status == STATUS_SUCCESS && cache.IoStatus.Information == 0,
+              "the cache SRB completes successfully once after its flush");
+    }
+
+    writes = u->Writes;
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+    check(SrbTurn() == STATUS_SUCCESS && u->Writes == writes + 1,
+          "a write submitted after the shutdown SRB completed still reaches the unit");
+
+    u->FlushStatus = RDCUCL_E_IO;
+    RdcuClUtLevel = RDCUCL_UT_ERR;
+    logText[0] = 0;
+    NewSrb(SRB_FUNCTION_FLUSH, 0, NULL, 0, 0, 0);
+    check(SrbTurn() == STATUS_IO_DEVICE_ERROR && srb.SrbStatus == SRB_STATUS_ERROR &&
+          Has("disk 0 cache flush failed"), "a failed device flush fails the SRB and logs at error level");
+
+    NewSrb(SRB_FUNCTION_SHUTDOWN, 0, NULL, 0, 0, 0);
+    failAlloc = 1;
+    check(SendSrb() == STATUS_INSUFFICIENT_RESOURCES && irp.Completed == 1 && !irp.Pending,
+          "a cache SRB that cannot be queued fails at once");
+    u->FlushStatus = RDCUCL_E_GONE;
+    logText[0] = 0;
+    NewSrb(SRB_FUNCTION_FLUSH, 0, NULL, 0, 0, 0);
+    check(SrbTurn() == STATUS_DEVICE_DOES_NOT_EXIST && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT &&
+          !Has("cache flush failed"), "a device lost during the flush reports removal without an error log");
+
+    RdcuClUtLevel = RDCUCL_UT_INFO;
+    logText[0] = 0;
+    NewSrb(SRB_FUNCTION_FLUSH, 0, NULL, 0, 0, 0);
+    flushes = u->Flushes;
+    check(SendSrb() == STATUS_PENDING && irp.Pending && !irp.Completed && u->Flushes == flushes,
+          "the flush is still pending when removal starts");
+    Detach(&hostA);
+    check(hostA.Inst == NULL && !irp.Completed, "removal finishes before the queued flush runs");
+    Turn();
+    check(irp.Completed == 1 && irp.IoStatus.Status == STATUS_DEVICE_DOES_NOT_EXIST &&
+          irp.IoStatus.Information == 0 && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT &&
+          Has("disk 0 cache flush failed for SRB function 08, status 0a"),
+          "the pending flush completes once with device-gone and an informational diagnostic");
+}
+
+static void TestCacheTwoUnits(void)
+{
+    static const UCHAR write10[10] = { 0x2A, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    RDCUMS_UNIT *u0, *u1;
+    IRP first, cache;
+    SCSI_REQUEST_BLOCK firstSrb, cacheSrb;
+
+    Attach(&hostA, 2, RDCUCL_OK, RDCUCL_OK);
+    u0 = &hostA.Inst->Units[0];
+    u1 = &hostA.Inst->Units[1];
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 1, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+    first = irp;
+    firstSrb = srb;
+    first.Stack[1].Parameters.Scsi.Srb = &firstSrb;
+    check(SendSrbIrp(&first) == STATUS_PENDING, "the write to the second unit is queued");
+
+    NewSrb(SRB_FUNCTION_FLUSH, 1, NULL, 0, 0, 0);
+    cache = irp;
+    cacheSrb = srb;
+    cache.Stack[1].Parameters.Scsi.Srb = &cacheSrb;
+    check(SendSrbIrp(&cache) == STATUS_PENDING, "the flush to the second unit is queued");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+    check(SendSrb() == STATUS_PENDING, "the later write to the first unit is queued");
+    u1->LaterWrite = &irp;
+    u1->FlushStatus = RDCUCL_E_IO;
+    Turn();
+    check(u1->WritesAtFlush == 1 && u1->Writes == 1 && u1->Flushes == 1 &&
+          first.Completed == 1 && firstSrb.SrbStatus == SRB_STATUS_SUCCESS,
+          "the flush runs on the second unit after its earlier write");
+    check(cache.Completed == 1 && cacheSrb.SrbStatus == SRB_STATUS_ERROR &&
+          u0->Flushes == 0 && u0->Writes == 1 && irp.Completed == 1 && srb.SrbStatus == SRB_STATUS_SUCCESS,
+          "a failed flush on the second unit leaves the later write to the first unit successful");
+    Detach(&hostA);
+}
+
+static void TestProbeCache(void)
+{
+    static const UCHAR functions[] = { SRB_FUNCTION_FLUSH, SRB_FUNCTION_SHUTDOWN };
+    RDCUMS_UNIT *u;
+    unsigned i;
+    NTSTATUS s;
+    long livePool;
+
+    check(RdcuMsNtSide.Begin(&driver, NULL) == STATUS_SUCCESS, "the read-only probe port starts");
+    port = madeDev;
+    check(WEqual(linkName, "\\DosDevices\\RdcMsProbe0:"), "the port has the probe link");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    u = &hostA.Inst->Units[0];
+    livePool = pool;
+    for (i = 0; i < sizeof(functions); i++) {
+        NewSrb(functions[i], 0, NULL, 0, 0, 0);
+        irqlNow = DISPATCH_LEVEL;
+        s = SendSrb();
+        irqlNow = PASSIVE_LEVEL;
+        check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS && !irp.Pending &&
+              irp.Completed == 1 && irp.IoStatus.Status == STATUS_SUCCESS && irp.IoStatus.Information == 0,
+              "the read-only probe answers the cache SRB immediately");
+        Turn();
+        check(u->Flushes == 0 && pool == livePool && irp.Completed == 1,
+              "the probe neither queues nor sends a device flush");
+    }
+    Detach(&hostA);
+}
+
+static void TestSrbRefused(void)
+{
+    static const UCHAR read10[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const UCHAR cdb16[16] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+    NTSTATUS s;
+    long was = pool;
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 0, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST && irp.Completed == 1 &&
+          !irp.Pending, "an SRB with a CDB of 0 bytes refused, nothing queued");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, cdb16, 17, 0, 0);
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST,
+          "an SRB with a CDB of 17 bytes refused");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 10, 512, 0);
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST && !irp.Pending,
+          "data whose direction the flags do not say refused (question 591)");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 10, 512, SRB_FLAGS_DATA_IN | SRB_FLAGS_DATA_OUT);
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST,
+          "data with both direction flags refused");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    srb.DataBuffer = dataBuf + sizeof(dataBuf) - 256;
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST,
+          "data running past its MDL refused");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    srb.DataBuffer = dataBuf - 16;
+    s = SendSrb();
+    check(s == STATUS_INVALID_DEVICE_REQUEST && srb.SrbStatus == SRB_STATUS_INVALID_REQUEST,
+          "data before its MDL refused");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    mdl.Mapped = NULL;
+    s = SendSrb();
+    check(s == STATUS_INSUFFICIENT_RESOURCES && srb.SrbStatus == SRB_STATUS_ERROR,
+          "an MDL that cannot be mapped: an error, no resources");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    failAlloc = 1;
+    s = SendSrb();
+    check(s == STATUS_INSUFFICIENT_RESOURCES && srb.SrbStatus == SRB_STATUS_ERROR, "no memory for the request");
+    failAlloc = 0;
+    check(pool == was, "no memory left by a refused SRB");
+}
+
+static void TestEmptySlots(void)
+{
+    static const UCHAR tur[6] = { 0, 0, 0, 0, 0, 0 };
+    static const UCHAR inq[6] = { 0x12, 0, 0, 0, 36, 0 };
+    static const UCHAR cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    NTSTATUS s;
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, tur, 6, 0, 0);
+    s = SrbTurn();
+    check(s == STATUS_IO_DEVICE_ERROR && srb.SrbStatus == (SRB_STATUS_ERROR | SRB_STATUS_AUTOSENSE_VALID) &&
+          srb.ScsiStatus == 0x02, "TEST UNIT READY to an empty slot: a check condition");
+    check(srb.SenseInfoBufferLength == 18 && (senseBuf[2] & 0x0F) == 0x02 && senseBuf[12] == 0x3A &&
+          senseBuf[18] == 0xEE, "its sense, NOT READY, MEDIUM NOT PRESENT, copied to the SRB's 18 bytes and no further");
+    check(irp.IoStatus.Information == 0 && lastBoost == IO_DISK_INCREMENT, "no bytes, completed with the disk's boost");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, tur, 6, 0, 0);
+    srb.SenseInfoBufferLength = 8;
+    s = SrbTurn();
+    check(srb.SenseInfoBufferLength == 8 && senseBuf[8] == 0xEE && (srb.SrbStatus & SRB_STATUS_AUTOSENSE_VALID),
+          "a sense buffer of 8 bytes: 8 copied, its length 8");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, tur, 6, 0, SRB_FLAGS_DISABLE_AUTOSENSE);
+    s = SrbTurn();
+    check(srb.SenseInfoBufferLength == 0 && senseBuf[0] == 0xEE && srb.SrbStatus == SRB_STATUS_ERROR,
+          "autosense disabled: no sense copied, its length 0 (question 592)");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, inq, 6, 36, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS && srb.DataTransferLength == 36 &&
+          irp.IoStatus.Information == 36, "INQUIRY to an empty slot answered by the slot, 36 bytes");
+    check(dataBuf[0] == 0x00 && (dataBuf[1] & 0x80) != 0, "an empty slot is a removable disk");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, cap, 10, 8, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_IO_DEVICE_ERROR && senseBuf[12] == 0x3A,
+          "READ CAPACITY to an empty slot before the class drivers asked for the slots: no medium");
+}
+
+static void TestUnits(void)
+{
+    static const UCHAR read10[10] = { 0x28, 0, 0, 0, 0, 3, 0, 0, 1, 0 };
+    static const UCHAR write10[10] = { 0x2A, 0, 0, 0, 0, 5, 0, 0, 1, 0 };
+    static const UCHAR inq[6] = { 0x12, 0, 0, 0, 36, 0 };
+    static const UCHAR sense[6] = { 0xC1, 0, 0, 0, 0, 0 };
+    static const UCHAR shortRead[10] = { 0xC2, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    RDCUMS_UNIT *a, *b;
+    NTSTATUS s;
+    int was;
+
+    logText[0] = 0;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    a = &hostA.Inst->Units[0];
+    check(attaches == 1 && a->Quiet >= 1, "an attach: the unit's partitions read with quiet requests");
+    check(Has("msc 0 lun 0: slot 0, type 0, 'RDCTEST  UNITDISK        '"),
+          "the unit placed in slot 0, its line naming the device's number 0");
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    b = &hostB.Inst->Units[0];
+    check(Has("msc 1 lun 0: slot 1, type 0"), "a second device's unit in slot 1, the device's number 1");
+
+    memset(a->Blocks[3], 0x3A, 512);
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    was = carried;
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS && srb.DataTransferLength == 512 &&
+          irp.IoStatus.Information == 512 && dataBuf[0] == 0x3A && dataBuf[511] == 0x3A,
+          "READ(10) of slot 0: the unit's block, 512 bytes");
+    check(carried > was, "the unit core's calls carried to the instance's executor from the side's turn");
+    check(srb.SenseInfoBufferLength == 0 && senseBuf[0] == 0xEE, "a good SRB: no sense, its length 0");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 1, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+    memset(dataBuf, 0x5B, 512);
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS && b->Blocks[5][0] == 0x5B && b->Blocks[5][511] == 0x5B &&
+          irp.IoStatus.Information == 512, "WRITE(10) of slot 1 reaches the second device's unit");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, inq, 6, 36, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS && memcmp(dataBuf + 8, "RDCTEST UNITDISK", 16) == 0,
+          "INQUIRY of slot 0 answered with the unit's data");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, sense, 6, 0, 0);
+    s = SrbTurn();
+    check(s == STATUS_IO_DEVICE_ERROR && srb.SrbStatus == (SRB_STATUS_ERROR | SRB_STATUS_AUTOSENSE_VALID) &&
+          srb.ScsiStatus == 0x02 && srb.SenseInfoBufferLength == 18 && senseBuf[2] == 0x03 && senseBuf[12] == 0x11,
+          "a check condition of the unit: its sense copied, the autosense bit");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, shortRead, 10, 512, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS && srb.SrbStatus == SRB_STATUS_SUCCESS && srb.DataTransferLength == 100 &&
+          irp.IoStatus.Information == 100, "a short read that ended good: success, the bytes moved (question 590)");
+
+    a->Gone = 1;
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_DEVICE_DOES_NOT_EXIST && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT,
+          "a device gone: selection timeout, no such device");
+    a->Gone = 0;
+
+    /* media work, and a notice from inside it */
+    a->Works = 0;
+    b->Works = 0;
+    logText[0] = 0;
+    a->ChangeNext = 1;
+    Turn();
+    check(a->Works == 1 && b->Works == 1, "each unit's media work made at a turn");
+    check(Has("slot 0: medium in") && !Has("outside its attach"),
+          "a medium change from inside the media work: the slot counted again, the notice held");
+
+    /* a notice from the core's own Work: passed on under the hold the work
+       entry took, no wait; a work entry with a call given makes it alone
+       and asks to be called again at once */
+    {
+        ULONG nb = 0;
+        RDCUCL_HOST *was = onExec;
+        int works = coreWorks;
+
+        logText[0] = 0;
+        workNotices = 1;
+        onExec = &hostB;
+        check(NtCls()->Work(hostB.Inst, &nb) == RDCUCL_WORK_IDLE && coreWorks == works + 1,
+              "the work entry with no call given runs the core's Work");
+        onExec = was;
+        workNotices = 0;
+        check(!Has("outside its attach"), "a notice from the core's Work passed on under the work entry's hold");
+    }
+
+    /* a notice outside the instance's entries */
+    logText[0] = 0;
+    onExec = &hostB;
+    RdcuMsNtSide.Changed(&hostB, b);
+    onExec = NULL;
+    check(Has("rdcumsnp: a notice of device 1 outside its attach, detach and media work"),
+          "a notice outside the instance's entries named in the log");
+
+    /* the calls carried from elsewhere */
+    lastWorkAnswer = RDCUCL_WORK_IDLE;
+    check(RdcuMsNtFlush(b) == RDCUCL_OK && b->Flushes == 1, "a flush carried to the second device's executor");
+    check(lastWorkAnswer == RDCUCL_WORK_PASS_DONE, "the work entry that made a carried call asks to be called again");
+    check(RdcuMsNtPrepare(b) == RDCUCL_OK && RdcuMsNtRemove(b) == RDCUCL_OK, "a preparation and a removal carried");
+}
+
+static void TestStray(void)
+{
+    RDCUMS_UNIT stray;
+    RDCUMS_UNIT_INFO ui;
+    RDCUMS_REQ q;
+    UCHAR sense[18];
+
+    memset(&stray, 0, sizeof(stray));
+    memset(&q, 0, sizeof(q));
+    RdcuMsNtUnitInfo(&stray, &ui);
+    check(ui.Gone == 1 && ui.Inst == NULL, "a unit no instance has reads as gone");
+    q.Unit = &stray;
+    q.Sense = sense;
+    q.SenseRoom = 18;
+    q.Transferred = 77;
+    RdcuMsNtExecute(NULL, &q);
+    check(q.Status == RDCUMS_S_NO_DEVICE && q.Transferred == 0, "a request to it: no device");
+    check(RdcuMsNtFlush(&stray) == RDCUCL_E_GONE && RdcuMsNtPrepare(&stray) == RDCUCL_E_GONE &&
+          RdcuMsNtRemove(&stray) == RDCUCL_E_GONE, "its flush, preparation and removal: gone");
+    RdcuMsNtSetPoll(&stray, 1, 0);
+    RdcuMsNtSetAttention(&stray);
+    RdcuMsNtKeepSense(&stray, sense);
+    RdcuMsNtUnitWork(&stray);
+    check(1, "its poll, attention, kept sense and work made nowhere");
+}
+
+static void TestInquiryData(void)
+{
+    static UCHAR buf[512];
+    static const UCHAR cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    PSCSI_ADAPTER_BUS_INFO info = (PSCSI_ADAPTER_BUS_INFO)buf;
+    PSCSI_INQUIRY_DATA d;
+    ULONG first = (sizeof(SCSI_ADAPTER_BUS_INFO) + 3) & ~3UL;
+    ULONG entry = (FIELD_OFFSET(SCSI_INQUIRY_DATA, InquiryData) + 36 + 3) & ~3UL;
+    ULONG need = first + entry * 4;
+    NTSTATUS s;
+    ULONG i;
+    long was = pool;
+
+    s = Ioctl(IOCTL_SCSI_GET_INQUIRY_DATA, buf, 0, need - 1);
+    check(s == STATUS_BUFFER_TOO_SMALL && irp.IoStatus.Information == 0, "the inquiry data into too small a buffer");
+    irqlNow = 2;
+    s = Ioctl(IOCTL_SCSI_GET_INQUIRY_DATA, buf, 0, need);
+    check(s == STATUS_INVALID_DEVICE_REQUEST, "the inquiry data asked above PASSIVE_LEVEL refused");
+    irqlNow = 0;
+    memset(buf, 0xCC, sizeof(buf));
+    s = Ioctl(IOCTL_SCSI_GET_INQUIRY_DATA, buf, 0, sizeof(buf));
+    check(s == STATUS_SUCCESS && irp.IoStatus.Information == need, "the inquiry data of the four slots");
+    check(info->NumberOfBuses == 1 && info->BusData[0].NumberOfLogicalUnits == 4 &&
+          info->BusData[0].InitiatorBusId == 7 && info->BusData[0].InquiryDataOffset == first,
+          "one bus, four logical units, the initiator 7, the first entry's offset");
+    for (i = 0; i < 4; i++) {
+        d = (PSCSI_INQUIRY_DATA)(buf + first + i * entry);
+        check(d->PathId == 0 && d->TargetId == (UCHAR)i && d->Lun == 0 && d->InquiryDataLength == 36,
+              "each slot's entry: path 0, its target, LUN 0, 36 bytes");
+        check(d->NextInquiryDataOffset == ((i + 1 < 4) ? first + (i + 1) * entry : 0), "each entry's next offset");
+        check(d->DeviceClaimed == (BOOLEAN)(i == 0), "slot 0 claimed, the others not");
+    }
+    d = (PSCSI_INQUIRY_DATA)(buf + first);
+    check(memcmp(d->InquiryData + 8, "RDCTEST UNITDISK", 16) == 0, "slot 0's entry: its unit's INQUIRY data");
+    check(pool == was, "the snapshot's memory freed");
+
+    /* the slots are frozen from the inquiry on: an empty slot shows the placeholder */
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, cap, 10, 8, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS && srb.DataTransferLength == 8 && dataBuf[6] == 0x02 && dataBuf[7] == 0x00,
+          "after the inquiry, READ CAPACITY of an empty slot answered by its placeholder");
+
+    /* the placeholder ends a minute after the freeze */
+    clockMs += 61000;
+    logText[0] = 0;
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 3, cap, 10, 8, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_IO_DEVICE_ERROR && Has("slot 3: placeholder done (time)"),
+          "the placeholder ends a minute after the freeze, then no medium");
+}
+
+static void TestControls(void)
+{
+    UCHAR buf[64];
+    PVOID *ptr = (PVOID *)buf;
+    PIO_SCSI_CAPABILITIES caps = (PIO_SCSI_CAPABILITIES)buf;
+    PSCSI_ADDRESS a = (PSCSI_ADDRESS)buf;
+    NTSTATUS s;
+
+    s = Ioctl(IOCTL_SCSI_GET_CAPABILITIES, buf, 0, sizeof(PVOID));
+    check(s == STATUS_SUCCESS && irp.IoStatus.Information == sizeof(PVOID) && *ptr != NULL &&
+          ((PIO_SCSI_CAPABILITIES)*ptr)->MaximumTransferLength == 0x100000,
+          "the capabilities by pointer, 1 MB a transfer");
+    memset(buf, 0, sizeof(buf));
+    s = Ioctl(IOCTL_SCSI_GET_CAPABILITIES, buf, 0, sizeof(buf));
+    check(s == STATUS_SUCCESS && irp.IoStatus.Information == sizeof(IO_SCSI_CAPABILITIES) &&
+          caps->Length == sizeof(IO_SCSI_CAPABILITIES) && caps->MaximumTransferLength == 0x100000 &&
+          caps->MaximumPhysicalPages == 0x100000 / PAGE_SIZE + 1 && caps->AlignmentMask == 1 &&
+          caps->AdapterUsesPio == TRUE && caps->TaggedQueuing == FALSE, "the capabilities copied");
+    s = Ioctl(IOCTL_SCSI_GET_CAPABILITIES, buf, 0, 6);
+    check(s == STATUS_BUFFER_TOO_SMALL, "the capabilities into too small a buffer");
+    memset(buf, 0xCC, sizeof(buf));
+    s = Ioctl(IOCTL_SCSI_GET_ADDRESS, buf, 0, sizeof(SCSI_ADDRESS));
+    check(s == STATUS_SUCCESS && a->PortNumber == 2 && a->PathId == 0 && a->TargetId == 0 && a->Lun == 0 &&
+          a->Length == sizeof(SCSI_ADDRESS) && irp.IoStatus.Information == sizeof(SCSI_ADDRESS),
+          "the address: port 2");
+    s = Ioctl(IOCTL_SCSI_GET_ADDRESS, buf, 0, 2);
+    check(s == STATUS_BUFFER_TOO_SMALL, "the address into too small a buffer");
+    s = Ioctl(IOCTL_SCSI_RESCAN_BUS, buf, 0, 0);
+    check(s == STATUS_SUCCESS, "a rescan succeeds");
+    s = Ioctl(IOCTL_SCSI_MINIPORT, buf, 0, 0);
+    check(s == STATUS_INVALID_DEVICE_REQUEST, "another device control refused");
+}
+
+static void TestPassThrough(void)
+{
+    static UCHAR buf[sizeof(SCSI_PASS_THROUGH) + 32 + 1024];
+    PSCSI_PASS_THROUGH pt = (PSCSI_PASS_THROUGH)buf;
+    ULONG senseOff = sizeof(SCSI_PASS_THROUGH);
+    ULONG dataOff = sizeof(SCSI_PASS_THROUGH) + 32;
+    NTSTATUS s;
+
+    memset(buf, 0, sizeof(buf));
+    pt->Length = sizeof(SCSI_PASS_THROUGH);
+    pt->TargetId = 1;
+    pt->CdbLength = 10;
+    pt->Cdb[0] = 0x28;
+    pt->Cdb[5] = 5;
+    pt->Cdb[8] = 1;
+    pt->DataIn = SCSI_IOCTL_DATA_IN;
+    pt->DataTransferLength = 512;
+    pt->DataBufferOffset = dataOff;
+    pt->SenseInfoOffset = senseOff;
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_SUCCESS && pt->ScsiStatus == 0 && pt->DataTransferLength == 512 && pt->SenseInfoLength == 0 &&
+          buf[dataOff] == 0x5B && buf[dataOff + 511] == 0x5B && irp.IoStatus.Information == dataOff + 512,
+          "a pass-through READ(10) of slot 1: the block read, its length");
+
+    pt->Cdb[0] = 0xC1;
+    pt->DataTransferLength = 0;
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_SUCCESS && pt->ScsiStatus == 0x02 && pt->SenseInfoLength == 18 && buf[senseOff + 12] == 0x11 &&
+          irp.IoStatus.Information == senseOff + 18, "a pass-through check condition: its sense copied and counted");
+
+    /* the sense written over the structure: the checked values used */
+    pt->Cdb[0] = 0xC3;
+    pt->DataTransferLength = 512;
+    pt->DataBufferOffset = dataOff;
+    pt->DataIn = SCSI_IOCTL_DATA_IN;
+    pt->SenseInfoOffset = (ULONG)FIELD_OFFSET(SCSI_PASS_THROUGH, DataTransferLength);
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_SUCCESS && irp.IoStatus.Information == dataOff + 100 && buf[dataOff] == 0x5D,
+          "sense written over the structure: the length from the values checked");
+
+    /* the buffer's two sides: data out within what was given, data in and
+       the sense within what is taken back, the rest of the output cleared */
+    memset(buf, 0xEE, sizeof(buf));
+    memset(buf, 0, sizeof(SCSI_PASS_THROUGH));
+    pt->Length = sizeof(SCSI_PASS_THROUGH);
+    pt->TargetId = 1;
+    pt->CdbLength = 10;
+    pt->Cdb[0] = 0x28;
+    pt->Cdb[5] = 5;
+    pt->Cdb[8] = 1;
+    pt->DataIn = SCSI_IOCTL_DATA_IN;
+    pt->DataTransferLength = 512;
+    pt->DataBufferOffset = dataOff;
+    pt->SenseInfoOffset = senseOff;
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(SCSI_PASS_THROUGH), sizeof(buf));
+    check(s == STATUS_SUCCESS && buf[dataOff] == 0x5B && buf[senseOff] == 0 && buf[senseOff + 31] == 0 &&
+          buf[dataOff + 512] == 0, "data in past the input: read, the output bytes nobody wrote cleared");
+    pt->DataIn = SCSI_IOCTL_DATA_OUT;
+    pt->DataTransferLength = 512;
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(SCSI_PASS_THROUGH), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "data out past what the program gave refused");
+    pt->DataIn = SCSI_IOCTL_DATA_IN;
+    pt->DataTransferLength = 0;
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(SCSI_PASS_THROUGH));
+    check(s == STATUS_INVALID_PARAMETER, "a sense past what the program takes back refused");
+
+    memset(buf, 0, sizeof(SCSI_PASS_THROUGH));
+    pt->Length = sizeof(SCSI_PASS_THROUGH);
+    pt->TargetId = 1;
+    pt->CdbLength = 10;
+    pt->Cdb[0] = 0x28;
+    pt->DataIn = SCSI_IOCTL_DATA_IN;
+    pt->DataTransferLength = 0x200;
+    pt->DataBufferOffset = 0xFFFFFF00UL;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "a data offset whose sum with the length wraps refused");
+    pt->DataBufferOffset = 4;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "data beginning inside the structure refused");
+    pt->DataBufferOffset = dataOff;
+    pt->SenseInfoOffset = 0xFFFFFFF0UL;
+    pt->SenseInfoLength = 18;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "a sense offset whose sum with the length wraps refused");
+    pt->SenseInfoOffset = senseOff;
+    pt->DataIn = SCSI_IOCTL_DATA_UNSPECIFIED;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "data whose direction is not said refused");
+    pt->DataIn = SCSI_IOCTL_DATA_IN;
+    pt->CdbLength = 0;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "a pass-through CDB of 0 bytes refused");
+    pt->CdbLength = 17;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "a pass-through CDB of 17 bytes refused");
+    pt->CdbLength = 10;
+    pt->TargetId = 4;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "a pass-through to a target past the slots refused");
+    pt->TargetId = 1;
+    pt->Length = 8;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_PARAMETER, "a pass-through of another length refused");
+    pt->Length = sizeof(SCSI_PASS_THROUGH);
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(SCSI_PASS_THROUGH) - 1, 0);
+    check(s == STATUS_INVALID_PARAMETER, "a pass-through shorter than its structure refused");
+    irqlNow = 2;
+    s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
+    check(s == STATUS_INVALID_DEVICE_REQUEST, "a pass-through above PASSIVE_LEVEL refused");
+    irqlNow = 0;
+}
+
+static void TestMediaChange(void)
+{
+    static const UCHAR read10[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    NTSTATUS s;
+
+    /* the class driver's partition device on slot 0, mounted; a CD's and a
+       deleted device's beside it */
+    memset(&classDev, 0, sizeof(classDev));
+    memset(&cdDev, 0, sizeof(cdDev));
+    memset(&deadDev, 0, sizeof(deadDev));
+    mounted.Flags = VPB_MOUNTED;
+    classDev.DeviceType = FILE_DEVICE_DISK;
+    classDev.DriverObject = &classDriver;
+    classDev.Vpb = &mounted;
+    cdDev.DeviceType = 0x00000002UL;    /* FILE_DEVICE_CD_ROM */
+    cdDev.DriverObject = &classDriver;
+    cdDev.Vpb = &mounted;
+    deadDev.DeviceType = FILE_DEVICE_DISK;
+    deadDev.DriverObject = &classDriver;
+    deadDev.Vpb = &mounted;
+    classDriver.DeviceObject = &classDev;
+    classDev.NextDevice = &cdDev;
+    cdDev.NextDevice = &deadDev;
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_SUCCESS, "a read of slot 0 from the class driver's device");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    irp.Stack[2].DeviceObject = &cdDev;
+    s = SrbTurn();
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    irp.Stack[2].DeviceObject = &deadDev;
+    s = SrbTurn();
+    cdDev.NextDevice = NULL;            /* deadDev deleted by its driver */
+
+    logText[0] = 0;
+    Detach(&hostA);
+    check(detaches == 1 && Has("slot 0: device removed"), "the detach: slot 0 let go and told");
+    check((classDev.Flags & DO_VERIFY_VOLUME) != 0, "the mounted volume of slot 0 marked for verification");
+    check((cdDev.Flags & DO_VERIFY_VOLUME) == 0, "a device that is not a disk's not remembered");
+    check((deadDev.Flags & DO_VERIFY_VOLUME) == 0, "a device no longer on its driver's list not marked");
+    check(Has("slot 0: medium changed, 1 mounted volume(s) marked for verification"), "the media change's line");
+
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    s = SrbTurn();
+    check(s == STATUS_IO_DEVICE_ERROR && senseBuf[12] == 0x3A, "slot 0 after the detach: no medium");
+}
+
+static void TestAttachFails(void)
+{
+    long was = pool;
+
+    logText[0] = 0;
+    Attach(&hostC, 1, RDCUCL_E_GONE, RDCUCL_E_GONE);
+    check(pool == was, "an attach that fails leaves no memory");
+    check(Has("slot 0: device removed"), "its unit's slot let go again");
+}
+
+/* Record 0022, section 15, question 1230: the reader's own entries,
+   with the same gate and notice rules as the storage table. */
+static void TestReaderClass(void)
+{
+    const RDCUCL_CLASS *c = RdcuMsNtSide.Class(&RdcuRtsxClass);
+    RDCUCL_CLASS unknown;
+    RDCUCL_INST *inst = NULL;
+    RDCUCL_STATUS answer;
+    ULONG nb = 0;
+    long before = pool;
+    int a = attaches, d = detaches, w = coreWorks;
+
+    memset(&unknown, 0, sizeof(unknown));
+    check(RdcuMsNtSide.Class(&unknown) == &unknown, "unknown class: returned unchanged");
+    check(NtCls() != c && NtCls()->Attach != RdcuMsClass.Attach, "storage and reader: distinct wrappers");
+    check(c != NULL && c != &RdcuRtsxClass, "reader: side wraps its class table");
+    check(c->Version == RdcuRtsxClass.Version && c->Name == RdcuRtsxClass.Name && c->Match == RMatch &&
+          c->MatchCount == 1 && c->Settings == NULL && c->SettingCount == 0,
+          "reader: metadata, match rows and settings preserved");
+    check(c->Deferred == RdcuRtsxClass.Deferred && c->ResetBegin == RResetBegin &&
+          c->ResetRestore == RResetRestore && c->ResetEnd == RResetEnd && c->Suspend == RSuspend && c->Resume == RResume,
+          "reader: deferred, reset and power entries preserved");
+    check(c->Attach != RAttach && c->Detach != RDetach && c->Work != RWork, "reader: Attach, Detach and Work wrapped");
+    /* An unfilled wrapper must fail a check without calling a null entry. */
+    if (c->Attach == NULL || c->Detach == NULL || c->Work == NULL) {
+        check(0, "reader: wrapper entries filled at Begin");
+        return;
+    }
+    hostC.Base = &RdcuRtsxClass;
+    hostC.UnitsToArrive = 1;
+    hostC.AttachAnswer = RDCUCL_OK;
+    logText[0] = 0;
+    onExec = &hostC;
+    answer = c->Attach(&hostC, NULL, 0, &inst);
+    onExec = NULL;
+    check(answer == RDCUCL_OK && readerAttaches == 1 && attaches == a, "reader Attach: only reader entry run");
+    check(inst != NULL && inst->Units[0].Quiet > 0 && !Has("outside its attach"),
+          "reader Attach: notice and partition calls under the slot layer hold");
+    if (inst == NULL) {
+        return;
+    }
+    workNotices = 1;
+    logText[0] = 0;
+    onExec = &hostC;
+    check(c->Work(inst, &nb) == RDCUCL_WORK_IDLE && readerWorks == 1 && coreWorks == w,
+          "reader Work: only reader entry run");
+    onExec = NULL;
+    workNotices = 0;
+    check(!Has("outside its attach"), "reader Work: notice under the instance hold");
+    check(RdcuMsNtFlush(&inst->Units[0]) == RDCUCL_OK && lastWorkAnswer == RDCUCL_WORK_PASS_DONE,
+          "reader executor: carried call served under the slot layer hold");
+    logText[0] = 0;
+    onExec = &hostC;
+    c->Detach(inst);
+    onExec = NULL;
+    check(readerDetaches == 1 && detaches == d && hostC.Inst == NULL, "reader Detach: only reader entry run");
+    check(!Has("outside its attach") && pool == before, "reader Detach: notice held, no record left");
+}
+
+#if defined(RDCUMS_WD_UAS)
+static void TestUasClass(void)
+{
+    const RDCUCL_CLASS *c = RdcuMsNtSide.Class(&RdcuMsUwClass);
+    RDCUCL_CLASS unknown;
+    RDCUCL_INST *inst = NULL;
+    RDCUCL_STATUS answer;
+    ULONG nb = 0;
+    long before = pool;
+    int a = attaches, d = detaches, w = coreWorks;
+
+    memset(&unknown, 0, sizeof(unknown));
+    check(RdcuMsNtSide.Class(&unknown) == &unknown, "unknown class: returned unchanged");
+    check(NtCls() != c && NtCls()->Attach != RdcuMsClass.Attach, "storage and UAS: distinct wrappers");
+    check(c != NULL && c != &RdcuMsUwClass, "UAS: side wraps its class table");
+    check(c->Version == RdcuMsUwClass.Version && c->Name == RdcuMsUwClass.Name && c->Match == NULL &&
+          c->MatchCount == 0 && c->Settings == NULL && c->SettingCount == 0,
+          "UAS: metadata, match rows and settings preserved");
+    check(c->Deferred == RdcuMsUwClass.Deferred && c->ResetBegin == NULL &&
+          c->ResetRestore == NULL && c->ResetEnd == NULL && c->Suspend == NULL && c->Resume == NULL,
+          "UAS: deferred, reset and power entries preserved");
+    check(c->Attach != UAttach && c->Detach != UDetach && c->Work != UWork, "UAS: Attach, Detach and Work wrapped");
+    /* An unfilled wrapper must fail a check without calling a null entry. */
+    if (c->Attach == NULL || c->Detach == NULL || c->Work == NULL) {
+        check(0, "UAS: wrapper entries filled at Begin");
+        return;
+    }
+    hostC.Base = &RdcuMsUwClass;
+    hostC.UnitsToArrive = 1;
+    hostC.AttachAnswer = RDCUCL_OK;
+    logText[0] = 0;
+    onExec = &hostC;
+    answer = c->Attach(&hostC, NULL, 0, &inst);
+    onExec = NULL;
+    check(answer == RDCUCL_OK && uasAttaches == 1 && attaches == a, "UAS Attach: only UAS entry run");
+    check(inst != NULL && inst->Units[0].Quiet > 0 && !Has("outside its attach"),
+          "UAS Attach: notice and partition calls under the slot layer hold");
+    if (inst == NULL) {
+        return;
+    }
+    {
+        IO_SCSI_CAPABILITIES caps;
+        PIO_SCSI_CAPABILITIES cached = NULL;
+
+        answer = Ioctl(IOCTL_SCSI_GET_CAPABILITIES, (PUCHAR)&caps, 0, sizeof(caps));
+        check(answer == STATUS_SUCCESS && caps.MaximumTransferLength == 0x200000UL &&
+              caps.MaximumPhysicalPages == 513, "UAS port capabilities use the negotiated size and page bound");
+        answer = Ioctl(IOCTL_SCSI_GET_CAPABILITIES, (PUCHAR)&cached, 0, sizeof(cached));
+        check(answer == STATUS_SUCCESS && cached != NULL &&
+              cached->MaximumTransferLength == caps.MaximumTransferLength &&
+              cached->MaximumPhysicalPages == caps.MaximumPhysicalPages,
+              "UAS class drivers can request a persistent capability pointer");
+    }
+    workNotices = 1;
+    logText[0] = 0;
+    onExec = &hostC;
+    check(c->Work(inst, &nb) == RDCUCL_WORK_IDLE && uasWorks == 1 && coreWorks == w,
+          "UAS Work: only UAS entry run");
+    onExec = NULL;
+    workNotices = 0;
+    check(!Has("outside its attach"), "UAS Work: notice under the instance hold");
+    check(RdcuMsNtFlush(&inst->Units[0]) == RDCUCL_OK && lastWorkAnswer == RDCUCL_WORK_PASS_DONE,
+          "UAS executor: carried call served under the slot layer hold");
+    {
+        RDCUUAS_LUN_INFO info;
+        long commandPool = pool;
+        memset(&info, 0, sizeof(info));
+        info.Count = 1;
+        info.MaxTransfer = 65536;
+        engineOpen = 1;
+        engineUsers = engineRecovery = engineDetached = engineCompleted = 0;
+        engineRequest = NULL;
+        RdcuUasMuInit(&engineMu, &hostC, EngineEnter, EngineLeave, NULL, &info, &engineXport);
+        interleave = 1;
+        (void)KeWaitForSingleObject(slotGate, Executive, KernelMode, FALSE, NULL);
+        check(RdcuMsNtFlush(&inst->Units[0]) == RDCUCL_OK && lastWorkAnswer == RDCUCL_WORK_PASS_DONE,
+              "held NT gate carries a command through the UAS transport");
+        (void)KeSetEvent(slotGate, IO_NO_INCREMENT, FALSE);
+        interleave = 0;
+        check(engineRecovery == 1 && engineCompleted == 1 && pool == commandPool,
+              "recovery and engine stop finish the last completion before unit detach and host deletion");
+    }
+    logText[0] = 0;
+    onExec = &hostC;
+    c->Detach(inst);
+    onExec = NULL;
+    check(uasDetaches == 1 && detaches == d && hostC.Inst == NULL, "UAS Detach: only UAS entry run");
+    check(engineCompleted == 1 && engineRequest == NULL && Has("device removed"),
+          "unit leaving notice follows the engine completion before the unit host is released");
+    check(!Has("outside its attach") && pool == before, "UAS Detach: notice held, no record left");
+}
+
+#endif
+
+static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
+{
+    UNICODE_STRING path;
+
+    if (port != NULL) {
+        IoDeleteDevice(port);
+        free(port);
+    }
+    hostStart = start;
+    logText[0] = 0;
+    diskAt = 2;
+    diskAppearsAt = -1;
+    appearedAt = openedDiskAt = ideAt = surplusAt = -1;
+    ideCloses = surplusCloses = 0;
+    RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Disk");
+    RtlInitUnicodeString(&ideDriver.DriverName, L"\\Driver\\Atdisk");
+    nativeDisk.DriverObject = surplusDisk.DriverObject = newDisk.DriverObject = &diskDriver;
+    ideDisk.DriverObject = upperDisk.DriverObject = &ideDriver;
+    nativeFile.DeviceObject = &nativeDisk;
+    ideFile.DeviceObject = &ideDisk;
+    surplusFile.DeviceObject = &surplusDisk;
+    newFile.DeviceObject = &newDisk;
+    RtlInitUnicodeString(&path, registryPath);
+    check(RdcuMsNtSide.Begin(&driver, &path) == STATUS_SUCCESS && !keyOpen, "begin a hosted port");
+    port = madeDev;
+    diskSends = diskOpens = diskPending = diskWaits = diskAppear = diskBuildFails = 0;
+    diskPullOnOpen = diskPullOnCompletion = 0;
+    diskStatus = STATUS_SUCCESS;
+    serviceRead = loadCount = serviceMissing = loadMakesDisk = layoutReads = layoutInvalid = pullDuringLayout = 0;
+    aliasLink = aliasKey = aliasHandle = aliasValues = aliasLoads = aliasClass = 0;
+    aliasDeletes = aliasLinkDeletes = 0;
+    aliasMode = AliasOk;
+    aliasOldLink = aliasOldKey = aliasLoaded = aliasHiddenDisk = aliasBadImage = 0;
+    nativeImagePath = nativeObjectName = NULL;
+    serviceStart = 0;
+    serviceType = 1;
+    ntVersion = L"4.0";
+    loadStatus = versionStatus = addressStatus = STATUS_SUCCESS;
+    versionType = REG_SZ;
+    versionOdd = versionEmpty = 0;
+    nativeReply = NativeNormal;
+    layoutPort = -1;
+    addressReads = 0;
+    layoutReply = LayoutNormal;
+    partReply = PartRefresh;
+    partReads = partOpens = 0;
+    nativePartStart = nativeCapacity = 0;
+    modelStick = emptyReader = geometryReads = geometryPull = geometryShort = 0;
+    failLayoutAlloc = 0;
+    addressPath = addressTarget = addressLun = 0;
+    addressLength = addressBytes = sizeof(SCSI_ADDRESS);
+    dosCreated = dosCreateFails = dosDeleteFails = 0;
+    duringDosDelete = NULL;
+    memset(dosOccupied, 0, sizeof(dosOccupied));
+    memset(dosOwned, 0, sizeof(dosOwned));
+}
+
+static void RunScan(void)
+{
+    PKSTART_ROUTINE run;
+    int exits = scanExits;
+
+    RdcuMsNtTurn();
+    run = scanRoutine;
+    RdcuMsNtTurn();
+    check(run != NULL && onExec == NULL, "the slot executor launched a separate rescan thread");
+    scanRoutine = NULL;
+    if (run != NULL) {
+        inScanThread = 1;
+        run(scanContext);
+        inScanThread = 0;
+        check(scanExits == exits + 1, "the rescan thread terminated");
+        check(!nativeFile.References && !ideFile.References && !surplusFile.References && !newFile.References &&
+              !numberedFile.References,
+              "no native disk file reference left after the rescan thread");
+    }
+    diskDone = NULL;
+    diskIos = NULL;
+}
+
+static void AttachDuringSideStart(void)
+{
+    duringSideStart = NULL;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+}
+
+static void ChangeScanDisk(void)
+{
+    onExec = &hostA;
+    RdcuMsNtSide.Changed(&hostA, &hostA.Inst->Units[0]);
+    onExec = NULL;
+}
+
+static void BeginScanPort(ULONG start)
+{
+    BeginScanPortAt(start, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\wdmhost\\Drivers\\rdcumsc");
+}
+
+static void NoticeDuringDiskWait(void)
+{
+    if (hostB.Inst == NULL) {
+        Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    }
+    ChangeScanDisk();
+    ChangeScanDisk();
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL, "the notices cannot start another scan before the IRP completes");
+}
+
+static void TestRescan(void)
+{
+    int reads = keyReads;
+
+    BeginScanPort(0);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(keyReads == reads + 1 && scanRoutine == NULL && diskSends == 0 && diskOpens == 0,
+          "a boot-start hosted port leaves discovery to the boot class scan");
+    Detach(&hostA);
+
+    keyFails = 1;
+    BeginScanPort(3);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && diskOpens == 0, "an unreadable host start does not risk a second boot scan");
+    Detach(&hostA);
+    keyFails = 0;
+
+    hostStartType = 1;
+    BeginScanPort(3);
+    hostStartType = REG_DWORD;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && diskOpens == 0 && Has("host Start is not a DWORD (type 1, bytes 4)") &&
+          !Has("cannot read the host start type"), "a non-DWORD host start has its own diagnostic");
+    Detach(&hostA);
+
+    hostStartStatus = STATUS_BUFFER_OVERFLOW;
+    BeginScanPort(3);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && Has("host Start is not a DWORD (value too large)"),
+          "an overflowed host Start is separately diagnosed and takes the boot route");
+    Detach(&hostA);
+    hostStartStatus = STATUS_SUCCESS;
+
+    hostStartLength = 2;
+    BeginScanPort(3);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && Has("host Start is not a DWORD (type 4, bytes 2)"),
+          "a short DWORD host Start is rejected");
+    Detach(&hostA);
+    hostStartLength = sizeof(ULONG);
+
+    BeginScanPort(3);
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && diskOpens == 0 && Has("host Start 3") &&
+          Has("host registry key \\Registry\\Machine\\System\\CurrentControlSet\\Services\\wdmhost"),
+          "a late port reports its host and waits for a disk arrival");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(diskSends == 0 && diskOpens == 0, "arrivals do not call Disk inline");
+    diskPending = diskAppear = 1;
+    RunScan();
+    check(diskSends == 1 && openedDiskAt == 2 && diskWaits == 1 && diskOpens == 129 &&
+          Has("disk rescan issued for SCSI port 2, status 00000000") && Has("Harddisk0 Partition0 appeared"),
+          "one successful synchronous scan tries lower names and observes a new disk after completion");
+    Detach(&hostB);
+    Detach(&hostA);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(diskSends == 2, "a replug gets another scan even after success");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    diskPending = 1;
+    duringDiskWait = NoticeDuringDiskWait;
+    RunScan();
+    check(diskSends == 1 && diskWaits == 1 && hostB.Inst != NULL,
+          "arrival and change notices during a successful wait defer the next IOCTL");
+    diskPending = 1;
+    RunScan();
+    duringDiskWait = NULL;
+    RunScan();
+    RdcuMsNtTurn();
+    check(diskSends == 3 && diskWaits == 3 && scanRoutine == NULL,
+          "notices during the follow-up coalesce into one further pass");
+    ChangeScanDisk();
+    RunScan();
+    check(diskSends == 4, "a notice delivered after the scan completes re-arms the scan");
+    Detach(&hostB);
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    diskAt = -1;
+    ideAt = 0;
+    serviceMissing = 1;
+    diskChangeOnOpen = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(diskOpens == 64 && diskSends == 0 && ideCloses == 1 &&
+          Has("Harddisk0 Partition0 skipped, owner \\Driver\\Atdisk") &&
+          Has("no SCSI class disk to rescan") && !port->Deleted,
+          "an IDE-only host logs its disk owner, exhausts the lookup and leaves the port in place");
+    logText[0] = 0;
+    RunScan();
+    check(diskOpens == 128 && diskSends == 0 && ideCloses == 2 &&
+          !Has("Partition0 skipped") && !Has("no SCSI class disk to rescan"),
+          "the in-flight media notice retries without repeating the same lookup diagnostics");
+    RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
+    diskAt = 1;
+    surplusAt = 2;
+    diskAppear = 1;
+    ChangeScanDisk();
+    RunScan();
+    check(openedDiskAt == 1 && diskSends == 1 && ideCloses == 4 && surplusCloses == 2 &&
+          Has("Harddisk3 Partition0 appeared"), "a new notice retries, skipping Atdisk and releasing a surplus class disk");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    diskAt = -1;
+    ideAt = 0;
+    ideDriver.DriverName.Buffer = NULL;
+    ideDriver.DriverName.Length = 0;
+    serviceMissing = 1;
+    diskChangeOnOpen = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(Has("Partition0 skipped, owner (unnamed)"), "an empty owner has a useful diagnostic");
+    diskChangeOnOpen = 1;
+    RunScan();
+    diskAt = 1;
+    RunScan();
+    check(diskSends == 1, "a notice during a follow-up that fails before dispatch survives the failure");
+    ChangeScanDisk();
+    RunScan();
+    check(diskSends == 2, "the next notice still queues a new pass");
+    Detach(&hostA);
+
+    duringSideStart = AttachDuringSideStart;
+    BeginScanPort(3);
+    hostA.Inst->Units[0].Prepared = 1;
+    RunScan();
+    check(diskOpens == 0 && diskSends == 0, "a Begin-time arrival queues a scan but an unready slot blocks lookup");
+    hostA.Inst->Units[0].Prepared = 0;
+    ChangeScanDisk();
+    failScanThread = 1;
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && Has("cannot start the disk rescan thread"), "thread creation failure is logged");
+    logText[0] = 0;
+    ChangeScanDisk();
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && !Has("cannot start the disk rescan thread"), "a repeated thread failure stays quiet");
+    failScanThread = 0;
+    ChangeScanDisk();
+    RunScan();
+    check(diskSends == 1, "a media change retries after an unready slot and thread creation failure");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    diskPending = 1;
+    diskStatus = STATUS_IO_DEVICE_ERROR;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(diskSends == 1 && diskWaits == 1 && diskOpens == 64 && Has("status c0000185") && !port->Deleted,
+          "a failed pending request is logged without a follow-up lookup or port removal");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    diskStatus = STATUS_INVALID_DEVICE_REQUEST;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(diskSends == 1 && diskWaits == 0 && Has("status c0000010"), "an immediate Disk refusal is logged");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    diskBuildFails = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(diskSends == 0 && Has("cannot allocate the disk rescan"), "a failed request allocation releases the disk");
+    logText[0] = 0;
+    ChangeScanDisk();
+    RunScan();
+    check(diskSends == 0 && !Has("cannot allocate the disk rescan"), "a repeated allocation failure stays quiet");
+    diskBuildFails = 0;
+    ChangeScanDisk();
+    RunScan();
+    check(diskSends == 1, "a media change retries after request allocation failure");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    Detach(&hostA);
+    RunScan();
+    check(diskOpens == 0 && diskSends == 0, "removal before the worker avoids the lookup");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    diskPullOnOpen = 1;
+    RunScan();
+    check(diskOpens == 64 && diskSends == 0 && hostA.Inst == NULL,
+          "removal during lookup cancels dispatch and releases the native disk");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    diskPullOnCompletion = diskPending = 1;
+    RunScan();
+    check(diskSends == 1 && diskWaits == 1 && hostA.Inst == NULL && Has("status 00000000"),
+          "removal while Disk is handling the request leaves the completion and port valid");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(diskSends == 2, "a replacement disk also gets a scan after a pull during dispatch");
+    Detach(&hostA);
+}
+
+static void BeginIdeScan(void)
+{
+    /* The registry path in the provider-backed NT 4.0 reading. */
+    BeginScanPortAt(3, L"\\REGISTRY\\Machine\\System\\ControlSet001\\Services\\WDMHOST\\Drivers\\rdcumsc");
+    diskAt = -1;
+    ideAt = 0;
+}
+
+static void TestClassVersion(void)
+{
+    int mode;
+
+    for (mode = NativeShortHeader; mode <= NativeShortData; mode++) {
+        BeginIdeScan();
+        nativeReply = mode;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(!keyOpen && serviceRead == 0 && loadCount == 0 &&
+              Has("cannot read the NT version for disk class load (c000000d)"),
+              "a malformed partial-information reply cannot select a class");
+        Detach(&hostA);
+    }
+
+    for (mode = 0; mode < 5; mode++) {
+        const char *diagnostic;
+
+        BeginIdeScan();
+        if (mode == 0) {
+            versionStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+            diagnostic = "cannot read the NT version for disk class load (c0000034)";
+        } else if (mode == 1) {
+            versionType = REG_DWORD;
+            diagnostic = "malformed CurrentVersion for disk class load";
+        } else if (mode == 2) {
+            versionOdd = 1;
+            diagnostic = "malformed CurrentVersion for disk class load";
+        } else if (mode == 3) {
+            versionEmpty = 1;
+            diagnostic = "malformed CurrentVersion for disk class load (type 1, bytes 0)";
+        } else {
+            ntVersion = L"3.5";
+            diagnostic = "unsupported NT version for disk class load: 3.5";
+        }
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(!keyOpen && serviceRead == 0 && loadCount == 0 && Has(diagnostic),
+              "an unusable NT version is reported with its own diagnostic");
+        logText[0] = 0;
+        Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(!keyOpen && serviceRead == 0 && loadCount == 0 && !Has(diagnostic),
+              "an unusable NT version is reported once per port");
+        Detach(&hostB);
+        Detach(&hostA);
+    }
+}
+
+static void TestClassLoad(void)
+{
+    UNICODE_STRING target;
+
+    BeginIdeScan();
+    serviceMissing = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 0 && serviceRead == 1 && Has("class Disk service Start unavailable (c0000034)"),
+          "a missing native service is reported without a load");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    serviceStart = 4;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 0 && serviceRead == 1 && Has("class Disk service disabled"),
+          "a disabled native service stays disabled");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    serviceType = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 0 && serviceRead == 2 && Has("class Disk service unusable"),
+          "a non-kernel service cannot be loaded");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    loadStatus = STATUS_IO_DEVICE_ERROR;
+    loadMakesDisk = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && loadKey == DiskKey && diskOpens == 64 && diskSends == 0 &&
+          Has("class Disk load status c0000185"), "a failed load is logged without a recheck or an IOCTL");
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && loadCount == 1, "a native loader failure cannot loop");
+    diskAt = -1;
+    loadMakesDisk = 0;
+    ChangeScanDisk();
+    RunScan();
+    check(loadCount == 1, "a media notice does not retry the load");
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 2, "a subsequent new disk re-arms one class load");
+    Detach(&hostB);
+    Detach(&hostA);
+
+    BeginIdeScan();
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && diskOpens == 128 && diskSends == 0 &&
+          Has("class Disk load status 00000000") && Has("no SCSI class disk after disk class load"),
+          "a successful load with no class-owned disk reports the discovery gap");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    ntVersion = L"3.51";
+    RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
+    loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+    aliasMode = AliasNoDisk;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && loadKey == ScsiKey && diskOpens == 192 && diskSends == 0 &&
+          Has("class Scsidisk load status c000010e") && Has("disk class image already loaded without a SCSI class disk"),
+          "already loaded requires a recheck, and reports a missing class disk");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+    loadMakesDisk = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && aliasLoads == 0 && !aliasKey && diskSends == 1 && Has("SCSI class disk found after disk class load"),
+          "already loaded can still yield a usable class disk");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    loadMakesDisk = 1;
+    layoutPort = 2;
+    dosOccupied[2] = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && diskSends == 1 && layoutReads == 1 && dosOwned[3] && dosOwned[4] &&
+          !dosOwned[2] && !dosOwned[5] && Has("Harddisk1 Partition0 appeared after disk class load") &&
+          Has("DOS letter D: assigned to Harddisk1 Partition1") &&
+          Has("DOS letter E: assigned to Harddisk1 Partition3"), "a successful load assigns only recognized partitions");
+    RtlInitUnicodeString(&target, linkTarget);
+    check(WEqualStr(&target, "\\Device\\Harddisk1\\Partition3"),
+          "a DOS link names the numbered partition, not Partition0");
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && diskSends == 2 && !dosOwned[5] && dosOwned[3] && dosOwned[4],
+          "an existing class disk uses the IOCTL and no duplicate letters");
+    Detach(&hostB);
+    RunScan();
+    check(dosOwned[3] && dosOwned[4] && diskSends == 2, "another slot leaving does not remove our links or rescan");
+    Detach(&hostA);
+    RunScan();
+    check(!dosOwned[3] && !dosOwned[4] && dosOccupied[2] && diskSends == 2,
+          "the removed disk's links are deleted, with an occupied letter untouched");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosOwned[3] && dosOwned[4] && diskSends == 3,
+          "replug rediscovers the same native disk and recreates the links");
+    Detach(&hostA);
+    RunScan();
+}
+
+static void TestLateLetters(void)
+{
+    int reads;
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 3;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(layoutReads == 0 && !dosOwned[2] &&
+          Has("SCSI address rejected (00000000), bytes 8 length 8 port 3 (ours 2)"),
+          "a disk on another SCSI port is logged without assigning a letter");
+    logText[0] = 0;
+    RdcuClUtLevel = RDCUCL_UT_ERR;
+    reads = addressReads;
+    ChangeScanDisk();
+    RunScan();
+    RdcuClUtLevel = RDCUCL_UT_INFO;
+    check(addressReads > reads && layoutReads == 0 && !Has("SCSI address rejected"),
+          "another scan does not report a foreign port at error level");
+
+    layoutPort = 2;
+    layoutInvalid = 1;
+    ChangeScanDisk();
+    RunScan();
+    check(layoutReads == 1 && !dosOwned[2] && Has("cannot read Harddisk0 partition layout"),
+          "a truncated partition array cannot create a link");
+
+    layoutInvalid = 0;
+    pullDuringLayout = 1;
+    ChangeScanDisk();
+    RunScan();
+    check(layoutReads == 2 && !dosCreated && !dosOwned[2] && !dosOwned[3] && hostA.Inst == NULL,
+          "a pull while reading the layout cannot assign letters");
+    RunScan();
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    memset(dosOccupied, 1, sizeof(dosOccupied));
+    dosOccupied[25] = 0;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosCreated == 1 && dosOwned[25] && Has("DOS letter Z: assigned to Harddisk0 Partition1") &&
+          Has("no free DOS letter for Harddisk0 Partition3"), "letter search reaches Z and stops there");
+    Detach(&hostA);
+    RunScan();
+    check(!dosOwned[25], "the last letter is also cleaned up");
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosOwned[2] && dosOwned[3] && !dosOwned[4] && Has("Harddisk0 Partition0 appeared after disk rescan"),
+          "the ordinary late rescan assigns letters starting at C");
+    Detach(&hostA);
+    RunScan();
+    check(!dosOwned[2] && !dosOwned[3], "a removed disk loses the links from an ordinary rescan");
+}
+
+static void TestClassAlias(void)
+{
+    int version, mode;
+
+    for (version = 0; version < 2; version++) {
+        BeginIdeScan();
+        if (version) {
+            ntVersion = L"3.51";
+            nativeImagePath = L"system32\\Drivers\\SCSIDISK.SYS";
+        } else {
+            nativeImagePath = L"\\SystemRoot\\System32\\Drivers\\DISK.SYS";
+            nativeObjectName = L"\\Driver\\Disk";
+        }
+        loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+        layoutPort = 2;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(loadCount == 1 && aliasLoads == 1 && aliasValues == (version ? 4 : 5) &&
+              aliasKey && !aliasHandle && aliasLink && !aliasDeletes && !aliasLinkDeletes &&
+              diskSends == 1 && dosOwned[2] &&
+              Has(version ? "alias Scsidisk result 00000000" : "alias Disk result 00000000") &&
+              Has("Harddisk1 Partition0 appeared after disk class load") &&
+              Has("DOS letter C: assigned to Harddisk1 Partition1"),
+              "the native loader recovers the IDE-only class and letters after the image collision");
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2], "the alias-loaded disk loses its letter on removal");
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(loadCount == 1 && aliasLoads == 1 && diskSends == 2 && dosOwned[2],
+              "later arrivals go directly to the loaded class");
+        Detach(&hostA);
+        RunScan();
+    }
+
+    BeginIdeScan();
+    loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+    aliasMode = AliasNoDisk;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(aliasLoaded && aliasLoads == 1 && !diskSends &&
+          Has("disk alias loaded, waiting for a class disk"), "report an alias whose disk cannot yet open");
+    Detach(&hostA);
+    RunScan();
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(loadCount == 1 && aliasLoads == 1 && !diskSends, "do not load an already initialized alias");
+    aliasHiddenDisk = 0;
+    ChangeScanDisk();
+    RunScan();
+    check(aliasLoads == 1 && diskSends == 1 && dosOwned[2],
+          "when a class disk becomes visible, rescan and letter it using the saved vacancy");
+    Detach(&hostA);
+    RunScan();
+
+    for (mode = AliasKeyFailure; mode <= AliasCleanupFailure; mode++) {
+        int called, keyCreated;
+
+        if (mode == AliasNoDisk) {
+            continue;
+        }
+        called = mode == AliasLoadFailure || mode == AliasCleanupFailure;
+        keyCreated = mode != AliasKeyFailure && mode != AliasKeyExists && mode != AliasPullBeforeCreate;
+        BeginIdeScan();
+        loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+        aliasMode = mode;
+        if (mode == AliasCleanupFailure) {
+            ntVersion = L"3.51";
+        }
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(loadCount == 1 && aliasLoads == called && aliasDeletes == keyCreated &&
+              aliasLinkDeletes == (called || mode == AliasPull) && !aliasHandle &&
+              aliasLink == (mode == AliasCleanupFailure) && aliasKey == (mode == AliasCleanupFailure) &&
+              !diskSends && !aliasLoaded, "each alias failure cleans up only the objects it created");
+        if (mode == AliasPullBeforeCreate) {
+            check(Has("alias deferred until a disk is present"), "check presence before creating the alias");
+        }
+        if (hostA.Inst != NULL) {
+            Detach(&hostA);
+        }
+        if (mode == AliasLoadFailure || mode == AliasCleanupFailure ||
+            mode == AliasKeyExists || mode == AliasLinkExists) {
+            RunScan();
+            aliasMode = AliasOk;
+            Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+            RunScan();
+            check(aliasLoaded && aliasLoads == called + 1 && diskSends == 1 &&
+                  aliasKey == (mode == AliasLoadFailure ? 1 : 2) && aliasLink == aliasKey,
+                  "retry a failed alias load even if its old names survived");
+            Detach(&hostA);
+            RunScan();
+        }
+    }
+    BeginIdeScan();
+    ntVersion = L"3.51";
+    loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+    aliasMode = AliasKeyExists;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    for (mode = 1; mode <= 10; mode++) {
+        Detach(&hostA);
+        RunScan();
+        if (mode == 10) {
+            aliasMode = AliasOk;
+        }
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+    }
+    check(loadCount == 11 && aliasKey == 11 && aliasLink == 11 && dosOwned[2],
+          "the eleventh attempt loads alias 10 and recognizes its derived owner");
+    Detach(&hostA);
+    RunScan();
+
+    for (mode = 0; mode < 5; mode++) {
+        BeginIdeScan();
+        loadStatus = STATUS_IMAGE_ALREADY_LOADED;
+        if (mode == 1) {
+            nativeObjectName = L"\\Driver\\OtherDisk";
+        } else if (mode == 0) {
+            nativeImagePath = L"\\SystemRoot\\System32\\Drivers\\other.sys";
+        } else {
+            nativeImagePath = L"\\SystemRoot\\System32\\Drivers\\disk.sys";
+            aliasBadImage = mode - 1;
+        }
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(loadCount == 1 && !aliasLoads && !aliasDeletes && !aliasHandle &&
+              Has(mode == 1 ? "alias refused by native ObjectName" : "alias refused by native ImagePath"),
+              "an invalid or customized inbox service never becomes an alias load");
+        Detach(&hostA);
+    }
+}
+
+static void TestPopulatedScan(void)
+{
+    ULONG savedClock = clockMs;
+
+    clockMs = TEST_START_MS;
+    BeginScanPort(3);
+    modelStick = 1;
+    layoutReply = LayoutFromFirstScan;
+    diskAppear = 1;
+    diskAppearsAt = 1;
+    layoutPort = 2;
+    dosOccupied[2] = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!geometryReads && !partReads && layoutReads == 1 && dosCreated == 1 && dosOwned[3] &&
+          !dosOwned[2] && Has("DOS letter D: assigned to Harddisk1 Partition1"),
+          "the first scan assigns D: to the real FAT16 partition without a refresh");
+    Detach(&hostA);
+    RunScan();
+    check(!dosOwned[3] && dosOccupied[2], "pulling the stick releases D: only");
+    clockMs = savedClock;
+}
+
+static void TestSlotPlaceholder(void)
+{
+    ULONG savedClock = clockMs;
+    int mode;
+
+    clockMs = TEST_START_MS;
+    BeginScanPort(3);
+    modelStick = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RescanInquiry();
+    UsbScsiPlaceholder(24);
+    check(ReadCapacity(0) == STICK_LAST, "an already ready unit supplies its capacity when placeholders are set");
+    Detach(&hostA);
+    check(ReadCapacity(0) == 0, "a pull after the real capacity read cannot restore the placeholder");
+    RunScan();
+
+    BeginScanPort(3);
+    RescanInquiry();
+    modelStick = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    Detach(&hostA);
+    check(ReadCapacity(0) == PLACEHOLDER_LAST, "a pull before the first capacity read restores the reservation");
+    RunScan();
+
+    for (mode = 0; mode < 2; mode++) {
+        BeginScanPort(3);
+        if (mode) {
+            RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
+        }
+        RescanInquiry();
+        modelStick = emptyReader = 1;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        check(ReadCapacity(0) == PLACEHOLDER_LAST, "attachment of an empty reader keeps the reservation");
+        UsbScsiPlaceholder(24);
+        nativeCapacity = ReadCapacity(0);
+        check(nativeCapacity == PLACEHOLDER_LAST, "an empty attached reader reserves the placeholder capacity");
+        nativePartStart = mode ? STICK_START : 2048;
+        if (mode) {
+            nativeCapacity = STICK_LAST; /* Scsidisk model supplies its capacity without a separate IOCTL. */
+        }
+        layoutReply = LayoutAfterPlaceholder;
+        diskAppear = 1;
+        diskAppearsAt = 1;
+        layoutPort = 2;
+        RunScan();
+        check(!dosCreated && !layoutReads, "an empty reader has no letter");
+        hostA.Inst->Units[0].InsertNext = 1;
+        RunScan();
+        check(dosOwned[2] && geometryReads == !mode && layoutReads == 1,
+              "inserting a card retires the placeholder and queues the letter pass");
+        hostA.Inst->Units[0].Attention = 0;
+        hostA.Inst->Units[0].ChangeNext = 1;
+        RdcuMsNtTurn();
+        check(!hostA.Inst->Units[0].Attention, "a later notice does not repeat the placeholder attention");
+        RunScan();
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2], "removing the reader cleans up the card's letter");
+    }
+    clockMs = savedClock;
+}
+
+static void TestPlaceholderLetters(void)
+{
+    UCHAR read[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const UCHAR tur[6] = { 0 };
+    ULONG lba, savedClock = clockMs;
+    int mode, part;
+
+    /* Begin gives the test port new placeholders. The slot layer's
+       first inquiry is shared with the other tests in this process. */
+    clockMs = TEST_START_MS;
+    for (mode = PartRefresh; mode <= PartGeometryPull; mode++) {
+        BeginScanPort(3);
+        RescanInquiry();
+        nativeCapacity = ReadCapacity(0);
+        check(nativeCapacity == PLACEHOLDER_LAST, "Disk caches the empty slot's geometry");
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read, sizeof(read), 512, SRB_FLAGS_DATA_IN);
+        check(SrbTurn() == STATUS_SUCCESS && dataBuf[450] == 0x06 &&
+              dataBuf[510] == 0x55 && dataBuf[511] == 0xAA, "Disk reads the empty slot's synthetic MBR");
+        nativePartStart = (ULONG)dataBuf[454] | ((ULONG)dataBuf[455] << 8);
+        check(nativePartStart == 2048 && nativePartStart != STICK_START, "the saved extent differs from the FAT16 stick");
+        for (part = 4; part <= 24 && mode != PartEarlyAttach; part++) {
+            lba = 2048UL * part - 32;
+            read[4] = (UCHAR)(lba >> 8);
+            read[5] = (UCHAR)lba;
+            NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read, sizeof(read), 512, SRB_FLAGS_DATA_IN);
+            check(SrbTurn() == STATUS_SUCCESS && dataBuf[510] == 0x55 && dataBuf[511] == 0xAA,
+                  "Disk walks the placeholder's extended partition chain");
+        }
+        read[4] = read[5] = 0;
+        check(Has("slot 0: placeholder done (partition table read)") == (mode != PartEarlyAttach),
+              "Disk either finishes the placeholder chain or is interrupted by attachment");
+        layoutReply = LayoutAfterPlaceholder;
+        partReply = mode;
+        pullDuringLayout = mode == PartPullBeforeOpen || mode == PartNewMediumBeforeOpen;
+        geometryShort = mode == PartGeometryShort;
+        geometryPull = mode == PartGeometryPull;
+        diskAppear = 1;
+        diskAppearsAt = 1;
+        layoutPort = 2;
+        modelStick = 1;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, tur, sizeof(tur), 0, 0);
+        check(SrbTurn() == STATUS_IO_DEVICE_ERROR && (senseBuf[2] & 0x0F) == 0x06 && senseBuf[12] == 0x28,
+              "a real stick replacing the placeholder announces UNIT ATTENTION on its first request");
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, tur, sizeof(tur), 0, 0);
+        check(SrbTurn() == STATUS_SUCCESS, "the retry reaches the real medium");
+        RunScan();
+        check(geometryReads == 1 && nativeCapacity == STICK_LAST,
+              "read-only geometry refresh replaces the cached placeholder capacity");
+        if (geometryShort || geometryPull) {
+            check(!layoutReads && !partReads && !dosCreated,
+                  "a short geometry reply or a pull during refresh leaves the disk unlettered");
+            if (hostA.Inst != NULL) {
+                Detach(&hostA);
+            }
+            RunScan();
+            continue;
+        }
+        check(layoutReads == 1 && partReads == (mode != PartWrongOwner && mode != PartPullBeforeOpen &&
+                                                   mode != PartNewMediumBeforeOpen),
+              "refresh the unnumbered layout only on its live class disk");
+        if (mode == PartPullBeforeOpen || mode == PartNewMediumBeforeOpen) {
+            check(partOpens == 0, "a pull before refresh stops partition opens");
+        }
+        if (mode == PartRefresh || mode == PartEarlyAttach) {
+            check(partOpens == 1 && dosCreated == 1 && dosOwned[2] &&
+                  Has("DOS letter C: assigned to Harddisk1 Partition1"),
+                  "the real FAT16 extent gets a letter on the refreshed partition device");
+        } else {
+            check(dosCreated == 0, "a wrong or truncated native reply, foreign owner or pull cannot assign a letter");
+            if (mode != PartPull && mode != PartNewMedium) {
+                check(Has("Harddisk1 has unnumbered extents with no matching partition device"),
+                      "distinguish a failed partition refresh from an unrecognized layout");
+            }
+        }
+        if (hostA.Inst != NULL) {
+            Detach(&hostA);
+        }
+        RunScan();
+        check(!dosOwned[2], "pulling the real medium leaves no link to the placeholder partition");
+    }
+    clockMs = savedClock;
+}
+
+static void TestLetterReplies(void)
+{
+    static const char *const badAddr[] = {
+        "SCSI address rejected (c0000185)", "bytes 7 length 8",
+        "bytes 8 length 7", "path 1 target 0 lun 0",
+        "path 0 target 0 lun 1", "path 0 target 255 lun 0"
+    };
+    unsigned i;
+    long livePool;
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuClUtLevel = RDCUCL_UT_ERR;
+    for (i = 0; i < sizeof(badAddr) / sizeof(badAddr[0]); i++) {
+        logText[0] = 0;
+        addressStatus = i == 0 ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+        addressBytes = sizeof(SCSI_ADDRESS) - (i == 1);
+        addressLength = sizeof(SCSI_ADDRESS) - (i == 2);
+        addressPath = (UCHAR)(i == 3);
+        addressLun = (UCHAR)(i == 4);
+        addressTarget = (UCHAR)(i == 5 ? 255 : 0);
+        ChangeScanDisk();
+        RunScan();
+        check(layoutReads == 0 && dosCreated == 0 && Has(badAddr[i]),
+              "each failed or mismatched address is logged at error level before reading a layout");
+    }
+    RdcuClUtLevel = RDCUCL_UT_INFO;
+
+    addressTarget = 0;
+    livePool = pool;
+    for (i = LayoutShortReply; i <= LayoutLongReply; i++) {
+        logText[0] = 0;
+        layoutReply = (int)i;
+        ChangeScanDisk();
+        RunScan();
+        check(pool == livePool && dosCreated == 0 && Has("cannot read Harddisk0 partition layout"),
+              "a layout byte count outside the buffer bounds cannot create a link");
+    }
+    layoutReply = LayoutUnsupported;
+    ChangeScanDisk();
+    RunScan();
+    check(dosCreated == 0 && Has("Harddisk0 has no recognized partition"),
+          "an unsupported partition table cannot create a whole-disk link");
+    layoutReply = LayoutNumberZero;
+    ChangeScanDisk();
+    failLayoutAlloc = 1;
+    RunScan();
+    check(pool == livePool && dosCreated == 0 && Has("cannot allocate Harddisk0 partition layout"),
+          "a failed layout allocation cannot create a link");
+    ChangeScanDisk();
+    dosCreateFails = 1;
+    RunScan();
+    check(dosCreated == 0 && Has("cannot create DOS letter C: (c0000185)"),
+          "an error other than a collision leaves the letter unclaimed");
+    ChangeScanDisk();
+    dosCreateFails = 0;
+    RunScan();
+    check(dosCreated == 1 && dosOwned[2] && Has("DOS letter C: assigned to Harddisk0 Partition3"),
+          "an entry with partition number zero is not a numbered partition");
+    Detach(&hostA);
+    dosDeleteFails = 1;
+    RunScan();
+    check(dosOwned[2] && Has("cannot delete DOS letter C: (c0000185)"),
+          "a failed deletion leaves the letter tracked");
+    dosDeleteFails = 0;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    layoutPort = 3;
+    RunScan();
+    check(!dosOwned[2] && Has("DOS letter C: released from Harddisk0 Partition3"),
+          "a later notice retries the failed deletion");
+    Detach(&hostA);
+}
+
+static void TestWholeDiskLetters(void)
+{
+    UNICODE_STRING target;
+    int mode;
+
+    for (mode = LayoutEmpty; mode <= LayoutWholeHuge; mode++) {
+        BeginScanPort(3);
+        diskAppear = 1;
+        layoutPort = 2;
+        layoutReply = mode;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        RtlInitUnicodeString(&target, linkTarget);
+        check(dosCreated == 1 && dosOwned[2] && WEqualStr(&target, "\\Device\\Harddisk0\\Partition0"),
+              "an empty layout or whole-disk entry gives Partition0 a DOS letter");
+        ChangeScanDisk();
+        RunScan();
+        check(dosCreated == 2 && dosOwned[2] && Has("DOS letter C: released from Harddisk0 Partition0"),
+              "a new medium in the same slot replaces the old link before reassignment");
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2], "removing a whole-disk volume releases its DOS letter");
+    }
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    layoutReply = LayoutWholeOffset;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    for (mode = LayoutWholeOffset; mode <= LayoutWholeFat12; mode++) {
+        logText[0] = 0;
+        layoutReply = mode;
+        ChangeScanDisk();
+        RunScan();
+        check(dosCreated == 0 && Has("Harddisk0 has no recognized partition"),
+              "an ineligible whole-disk layout gets no Partition0 letter");
+    }
+    layoutReply = LayoutNumberedFat12;
+    ChangeScanDisk();
+    RunScan();
+    RtlInitUnicodeString(&target, linkTarget);
+    check(dosCreated == 1 && dosOwned[2] && WEqualStr(&target, "\\Device\\Harddisk0\\Partition1"),
+          "a recognized FAT12 entry with a partition number gets a numbered letter");
+    Detach(&hostA);
+    RunScan();
+}
+
+static void ArriveDuringDosDelete(void)
+{
+    duringDosDelete = NULL;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+}
+
+static void TestLetterLifetime(void)
+{
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    addressTarget = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!dosCreated && layoutReads == 0, "an address for an empty target cannot borrow another slot");
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosCreated == 2 && dosOwned[2] && dosOwned[3], "a second live slot can own the letters");
+    Detach(&hostA);
+    RunScan();
+    check(dosOwned[2] && dosOwned[3], "removing target zero does not remove the second target's letters");
+    Detach(&hostB);
+    RunScan();
+    check(!dosOwned[2] && !dosOwned[3], "removing the actual target removes its letters");
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    Detach(&hostA);
+    duringDosDelete = ArriveDuringDosDelete;
+    RunScan();
+    check(hostB.Inst != NULL && !dosOwned[2] && diskSends == 1,
+          "a cleanup-only pass preserves an arrival during link deletion");
+    RunScan();
+    check(diskSends == 2, "an arrival during cleanup gets its own scan");
+    Detach(&hostB);
+    RunScan();
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    pullDuringLayout = 1;
+    RunScan();
+    check(hostA.Inst == NULL && !dosOwned[2] && !dosOwned[3],
+          "a removal during layout I/O cleans up before the scan thread exits");
+    Detach(&hostB);
+    RunScan();
+}
+
+static void TestStorageInventory(void)
+{
+    int mode;
+    SCSI_ADDRESS address;
+    for (mode = 0; mode <= 2; ++mode) {
+        int queries = storageQueries;
+        storageService = mode;
+        BeginScanPort(0);
+        check(storageQueries == queries + 1 && storageHostFile.References == 0,
+              "each port discovers once and closes the host control file");
+        Attach(&hostA, 2, RDCUCL_OK, RDCUCL_OK);
+        Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+        if (mode != 2) {
+            check(!storagePublishes && !storageWithdrawals, "absent service leaves normal slot operations alone");
+            check(Ioctl(IOCTL_SCSI_GET_ADDRESS, &address, 0, sizeof(address)) == STATUS_SUCCESS &&
+                  address.TargetId == 0, "an older host gets the legacy port-level address");
+        } else {
+            check(storagePublishes == 3 && storageOwners[0] == &functionA &&
+                  storageOwners[1] == &functionA && storageOwners[2] == &functionB,
+                  "distinct shared targets are registered against their own function devices");
+            check(Ioctl(IOCTL_SCSI_GET_ADDRESS, &address, 0, sizeof(address)) == STATUS_INVALID_DEVICE_REQUEST,
+                  "the shared port does not return an ambiguous unit address");
+        }
+        Detach(&hostA);
+        if (mode == 2) check(storageWithdrawals == 2 && !storageOwners[0] && !storageOwners[1] &&
+                            storageOwners[2] == &functionB, "detaching one function leaves the other target registered");
+        Detach(&hostB);
+        if (mode == 2) check(storageWithdrawals == 3 && !storageOwners[2], "the last function withdraws its target");
+    }
+}
+
+#include "rdcunopt.h"
+RDCU_TEST_MAIN_ARGS(rdcumsntBody)
+{
+    if (argc == 2 && strcmp(argv[1], "probe") == 0) {
+        TestProbeCache();
+    } else {
+        TestBegin();
+        TestRequests();
+        TestSrbFunctions();
+        TestSrbRefused();
+        TestEmptySlots();
+        TestUnits();
+        TestStray();
+        TestInquiryData();
+        TestControls();
+        TestPassThrough();
+        TestMediaChange();
+        TestAttachFails();
+        Detach(&hostB);
+        TestReaderClass();
+#if defined(RDCUMS_WD_UAS)
+        TestUasClass();
+#endif
+        TestRescan();
+        TestClassVersion();
+        TestClassLoad();
+        TestLateLetters();
+        TestClassAlias();
+        TestPopulatedScan();
+        TestSlotPlaceholder();
+        TestPlaceholderLetters();
+        TestLetterReplies();
+        TestWholeDiskLetters();
+        TestLetterLifetime();
+        BeginScanPort(0);
+        TestCacheSrbs();
+        TestCacheTwoUnits();
+        TestStorageInventory();
+    }
+    check(pool == 0, "no memory left");
+    check(devices == 1, "the port device alone stands");
+    check(heldLocks == 0, "no lock left held");
+    printf("rdcumsnt: %d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

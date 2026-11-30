@@ -1,0 +1,773 @@
+{
+  "about": "Historical source ranges, placements and edits retained as provenance by record 0073. The former source comparison is retired.",
+ "source_snapshot": "WINUSB 1.2",
+ "sources": [
+  "src/core/ptp.c"
+ ],
+ "ranges": [
+  {
+   "source": "src/core/ptp.c",
+   "lines": [
+    1,
+    567
+   ],
+   "sha1": "91ff794a7bbf9b077c74e6d288770533176f15de",
+   "what": "head, limits, the touchpad's state, the report descriptor parser, the feature reports, the gestures, the report entry and the tick",
+   "class": "core",
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "place": null
+  },
+  {
+   "source": "src/core/ptp.c",
+   "lines": [
+    568,
+    615
+   ],
+   "sha1": "08e8c5afa6214d3a9499c76e6dcbfec4ed2af436",
+   "what": "ptp_new_abs, ptp_contacts: the gesture engine fed by the touchpads that report their contacts in their own protocols (PS/2 Synaptics and ELAN, RMI4 and ELAN over SMBus)",
+   "class": "not-usb",
+   "dest": null,
+   "place": "Left out: not USB (\"Left out of the RDC USB repositories\", maintainers; rdc-usb-dos D4; record 0005, section 10)"
+  }
+ ],
+ "edits": [
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "after",
+    25
+   ],
+   "sha1": "35d4cf30dd9cb97f7f1f6170d00b1401217ec358",
+   "code": true,
+   "text": "#define PTP_QUEUE   4           /* events of one report or tick kept for the host: a frame gives three at most */",
+   "reason": "The size of the touchpad's event queue (the queue edit below; record 0005, section 10)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    370,
+    370
+   ],
+   "sha1": "1a9778a42dd42bd10e732dee85996916897c18c3",
+   "code": true,
+   "text": "    queue(p, dx, dy, dz, dw, b);",
+   "reason": "The event to the queue, not to WINUSB's plat_mouse (record 0005, section 10)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    504,
+    504
+   ],
+   "sha1": "d216055056e77b5108d5dff01e898bab373e3c98",
+   "code": true,
+   "text": "    emit(p, dx, dy, dz, dw);",
+   "reason": "Every frame gives its event to the queue, which keeps none that changes nothing. WINUSB gave one only on motion, a click held, a change of the finger count or the pad's button down, so the pad's button let go while the finger rested still reached the host only at the next motion or lift: a held button that stayed down (record 0005, section 10)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    511,
+    511
+   ],
+   "sha1": "78074b7513e226451ec67b46959806b0fc5f4f2b",
+   "code": true,
+   "text": "static void input(struct ptp *p, const u8 *r, u32 len)",
+   "reason": "The report's work, now static: ptp_input, below, runs it under the core's lock and gives its events after (record 0005, section 10)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "after",
+    25
+   ],
+   "sha1": "35d4cf30dd9cb97f7f1f6170d00b1401217ec358",
+   "code": true,
+   "text": "#define PTP_MAXBITS 8192        /* the most bits of one report this parser takes: 1,024 bytes */\n#define PTP_MAXSPAN 32767       /* the widest logical range of X or Y the gestures take */\n#define PTP_MAXUM   1000000000L /* travel kept within this many micrometres either way */\n#ifndef PTP_STEP\n#define PTP_STEP()              /* a host test counts the descriptor walk's steps here */\n#endif",
+   "reason": "The bounds the fixes of record 0005, section 10.6 use: a report's length, a coordinate's logical range, the travel added up. Finding 4 (record 0005, section 10.7): PTP_STEP, empty unless a host test defines it, marks each step of the descriptor walk, so that a test bounds the walk by a count instead of a clock."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    51,
+    51
+   ],
+   "sha1": "0edacb01f6da12d4d0b6167200c8d74fc011a865",
+   "code": true,
+   "text": "    u8 modeid, surfid, btnid;   /* each feature's own report */",
+   "reason": "Finding 1 (record 0005, section 10.6): the Surface Switch and the Button Switch kept one report ID, the last found, while each kept its offset in its own report, so a descriptor that puts them in two reports had the Surface Switch written at its offset into the other, shorter report, past the caller's buffer. Each keeps its own."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    53,
+    53
+   ],
+   "sha1": "89237e31580cc599c64831c23e777af7742ea058",
+   "code": true,
+   "text": "    int modebits, surfbits, btnbits;    /* lengths of those reports in bits */",
+   "reason": "Finding 1 (record 0005, section 10.6): each feature's report length, as its ID."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    99,
+    108
+   ],
+   "sha1": "3e35f9edd9e1a3eb859ea61310ff417dcf2cc22e",
+   "code": true,
+   "text": "/* writes a field into a report of len bytes; 0 when the field does not lie within it */\nstatic int putbits(u8 *d, int len, const struct pfield *f, u32 v)\n{\n    u32 i;\n    if (f->off < 0 || f->size > 32 || (u32)f->off + f->size > (u32)len * 8) return 0;\n    for (i = 0; i < f->size; i++) {\n        u32 b = (u32)f->off + i;\n        if (v & (1UL << i)) d[b / 8] |= (u8)(1 << (b % 8));\n        else d[b / 8] &= (u8)~(1 << (b % 8));\n    }\n    return 1;\n}",
+   "reason": "Finding 1 (record 0005, section 10.6): every write of a feature report is checked against the length of the buffer it goes into; WINUSB's wrote at the field's offset whatever the buffer."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    120,
+    139
+   ],
+   "sha1": "3840995310368c1103abd7367f5fc91f7b46486b",
+   "code": true,
+   "text": "static u32 phys_um(s32 pmin, s32 pmax, u32 unit, u32 uexp)\n{\n    u32 v, mult, um;\n    int e = (int)(uexp & 15);\n    if (e >= 8) e -= 16;\n    if (pmax <= pmin) return 0;\n    v = (u32)pmax - (u32)pmin;                             /* pmax > pmin: no overflow */\n    if ((unit & 0xFFFF) == 0x0011) mult = 10000;            /* centimetre */\n    else if ((unit & 0xFFFF) == 0x0013) mult = 25400;       /* inch */\n    else return 0;\n    /* sizes above 400 mm are taken as unknown by the caller: stop before any overflow */\n    for (; e > 0; e--) {\n        if (v > 400000UL) return 0;\n        v *= 10;\n    }\n    for (; e < 0 && v > 0xFFFFFFFFUL / mult; e++) v /= 10;\n    if (v > 0xFFFFFFFFUL / mult) return 0;\n    um = v * mult;\n    for (; e < 0; e++) um /= 10;\n    return um;\n}",
+   "reason": "Finding 2 (record 0005, section 10.6): the physical range's difference and its scaling by the unit and the exponent were worked out in signed and 32-bit arithmetic with no bound, which overflows for a wide range or a large exponent; now unsigned and checked, a size too large to keep given as unknown."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    227,
+    227
+   ],
+   "sha1": "c91ef60a1a8d8768f77e576a5d24728b6c28e433",
+   "code": true,
+   "text": "                u32 f, nf;\n                s32 *o;",
+   "reason": "Finding 3 (record 0005, section 10.6): the item's field count, bounded, and its report's offset."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "after",
+    230
+   ],
+   "sha1": "e85e22c5c36022bebaebff8d529872e44908ecb5",
+   "code": true,
+   "text": "                /* the item's bits bounded before they are walked: a report longer than\n                   PTP_MAXBITS is not one this parser takes, and the descriptor is refused;\n                   padding (constant) and fields of no size are counted, not walked */\n                o = tag == 0x08 ? &r->in : &r->feat;\n                if (rsize > PTP_MAXBITS || rcount > PTP_MAXBITS || (u32)*o + rsize * rcount > PTP_MAXBITS) {\n                    bad = 1;\n                    break;\n                }\n                nf = rcount;\n                if ((v & 1) || rsize == 0) {\n                    *o += (s32)(rsize * rcount);\n                    if (tag == 0x08 && tpdepth >= 0 && tpid < 0 && rcount) {\n                        tpid = id;                      /* the first input report of the collection */\n                        p->repid = (u8)tpid;\n                    }\n                    nf = 0;\n                }",
+   "reason": "Finding 3 (record 0005, section 10.6): WINUSB walked an item's fields one by one up to its Report Count, so a count of 0xFFFFFFFF made some 4.3 billion turns at attach and the offsets overflowed. The item is bounded first (a report of at most 1,024 bytes; the descriptor refused otherwise), and padding is counted at once; the first input item of the touch pad collection still names its report, as WINUSB's loop did."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    231,
+    231
+   ],
+   "sha1": "33d0e9495a646a6a59f582291515e82495820df7",
+   "code": true,
+   "text": "                for (f = 0; f < nf; f++) {",
+   "reason": "Finding 3 (record 0005, section 10.6): the walk takes the bounded count; padding is not walked."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    251,
+    251
+   ],
+   "sha1": "1c3add973311be8a4ed8b095dec18c11e7e5b1e8",
+   "code": true,
+   "text": "                            p->surfid = id;",
+   "reason": "Finding 1 (record 0005, section 10.6): the Surface Switch's own report."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    254,
+    254
+   ],
+   "sha1": "1c3add973311be8a4ed8b095dec18c11e7e5b1e8",
+   "code": true,
+   "text": "                            p->btnid = id;",
+   "reason": "Finding 1 (record 0005, section 10.6): the Button Switch's own report."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    273,
+    273
+   ],
+   "sha1": "95808e2195c65d68cd9154c639d46b5e8c7633dc",
+   "code": true,
+   "text": "                                p->xrange = span(lmin, lmax);",
+   "reason": "Finding 2 (record 0005, section 10.6): the range without signed overflow, and 0 when the gestures cannot take it."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    279,
+    279
+   ],
+   "sha1": "968b471489aff9c3c636eab7332615203cf39162",
+   "code": true,
+   "text": "                                p->yrange = span(lmin, lmax);",
+   "reason": "Finding 2 (record 0005, section 10.6): the range without signed overflow, and 0 when the gestures cannot take it."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    294,
+    294
+   ],
+   "sha1": "18437766104efaf5810b0e9a9893d14ad4db9dc5",
+   "code": true,
+   "text": "        if (ro[i].id == p->surfid) p->surfbits = (int)ro[i].feat;\n        if (ro[i].id == p->btnid) p->btnbits = (int)ro[i].feat;",
+   "reason": "Finding 1 (record 0005, section 10.6): each feature's report length from its own report."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "before",
+    296
+   ],
+   "sha1": "d1af8031db693f0e4f87d0ec65ff982c895f0682",
+   "code": true,
+   "text": "    if (bad) return -1;",
+   "reason": "Finding 3 (record 0005, section 10.6): a descriptor with a report too long for the parser is refused."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "after",
+    299
+   ],
+   "sha1": "8cf98e91b15f21e0fc9ceb051a283b13ae77a76a",
+   "code": true,
+   "text": "    /* a coordinate range the gesture arithmetic takes: 1 to PTP_MAXSPAN logical units */\n    if (p->nslot && (!span(p->s[0].x.lmin, p->s[0].x.lmax) || !span(p->s[0].y.lmin, p->s[0].y.lmax)))\n        return -1;",
+   "reason": "Finding 2 (record 0005, section 10.6): WINUSB took any logical range; a Y of 32 bits from 0 to 0x10000000 made yrange * 16 wrap to 0 on 32 bits and the scroll divided by it. A touchpad whose first finger's X or Y range is empty or wider than 32,767 units is not taken as a touchpad (the core then reads it as before, a mouse or its relative touch pad); every contact is held to that finger's range (input), so every difference the gestures scale stays within it."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "before",
+    140
+   ],
+   "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+   "code": true,
+   "text": "/* the logical range lmin..lmax when the gestures can take it (1 to PTP_MAXSPAN), else 0 */\nstatic s32 span(s32 lmin, s32 lmax)\n{\n    if (lmax <= lmin || (u32)lmax - (u32)lmin > PTP_MAXSPAN) return 0;\n    return (s32)((u32)lmax - (u32)lmin);\n}\n\n/* v held to lo..hi */\nstatic s32 clampv(s32 v, s32 lo, s32 hi)\n{\n    return v < lo ? lo : v > hi ? hi : v;\n}\n",
+   "reason": "Finding 2 (record 0005, section 10.6): the range check and the clamp the fixes use."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    436,
+    437
+   ],
+   "sha1": "e44cddfeb8c06cd026649b24f204a954be9c053d",
+   "code": true,
+   "text": "        p->netx = clampv(p->netx + ux, -PTP_MAXUM, PTP_MAXUM);\n        p->nety = clampv(p->nety + uy, -PTP_MAXUM, PTP_MAXUM);",
+   "reason": "Finding 2 (record 0005, section 10.6): the travel added up over a long touch is held within a bound, so it cannot overflow."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    450,
+    450
+   ],
+   "sha1": "b1be80fb610655602af1fc3bd1127dfeaed7a59f",
+   "code": true,
+   "text": "            p->swx = clampv(p->swx + ux, -PTP_MAXUM, PTP_MAXUM);",
+   "reason": "Finding 2 (record 0005, section 10.6): the swipe's travel held within a bound, so it cannot overflow."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    501,
+    502
+   ],
+   "sha1": "11fa32605072aeb2860931ccc69e32d9ba3071c5",
+   "code": true,
+   "text": "    p->tdx = clampv(p->tdx + dx, -PTP_MAXUM, PTP_MAXUM);\n    p->tdy = clampv(p->tdy + dy, -PTP_MAXUM, PTP_MAXUM);",
+   "reason": "Finding 2 (record 0005, section 10.6): the touch's pointer counts (for the log) held within a bound, so they cannot overflow."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    525,
+    525
+   ],
+   "sha1": "b85e998675d7a39c5c9db47a9b5a2fa3dd70dec3",
+   "code": true,
+   "text": "    if (!cnt && p->expect <= 0) {\n        /* a report of no contact outside a frame: the rest of a frame whose start was\n           lost when a slot holds a touching contact, else the pad's button alone (the\n           finger lifted with the button held, or a click with no finger on the pad) */\n        for (i = 0; i < p->nslot; i++)\n            if (bits(r, len, &p->s[i].tip)) return;\n        p->ncur = 0;\n        p->curbtn = 0;\n        for (i = 0; i < 3; i++)\n            if (bits(r, len, &p->btn[i])) p->curbtn |= (u8)(1 << i);\n        frame(p);\n        return;\n    }",
+   "reason": "Finding 4 (record 0005, section 10.6): WINUSB dropped every report with a contact count of 0 outside a frame as the rest of a frame whose start was lost, so the pad's button let go after the finger had lifted (Contact Count 0) was never read and the host's left button stayed down, and a click with no finger was lost. Such a report is now the rest of a lost frame only when a slot holds a touching contact; otherwise it is a frame of no contact with its buttons."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    541,
+    542
+   ],
+   "sha1": "ea863e9de9ed4a309c52c4d5a1e1e00922bffe6a",
+   "code": true,
+   "text": "        c.x = clampv(bits(r, len, &s->x), p->s[0].x.lmin, p->s[0].x.lmax);\n        c.y = clampv(bits(r, len, &s->y), p->s[0].y.lmin, p->s[0].y.lmax);",
+   "reason": "Finding 2 (record 0005, section 10.6): a position outside the logical range (a device's fault, or a slot of another range) held to the first finger's range, from which xrange and yrange come, so no difference the gestures scale exceeds them."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    146,
+    146
+   ],
+   "sha1": "93211be0fe0a004484e5d13269e511539e562fad",
+   "code": true,
+   "text": "    int sp = 0, nus = 0, depth = 0, tpdepth = -1, slot = -1, i, tpid = -1;\n    int bad = 0;",
+   "reason": "Finding 3 (record 0005, section 10.6): set when an item is too long for the parser; the descriptor is then refused."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "after",
+    44
+   ],
+   "sha1": "67c032517336f3b1d99d3233c636eb1954aa4346",
+   "code": true,
+   "text": "    int inbits;                 /* the length of that report in bits, after its ID */",
+   "reason": "Finding 3 (record 0005, section 10.7): the touchpad's input report's length, so that a shorter report is refused."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "before",
+    235
+   ],
+   "sha1": "b61aacc69ce842ce6e07fc245cb13ac60aefe297",
+   "code": true,
+   "text": "                    PTP_STEP();",
+   "reason": "Finding 4 (record 0005, section 10.7): a step of the descriptor walk, counted by a host test."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "after",
+    293
+   ],
+   "sha1": "c94c999e33df31307d0dc53f75d4a9d87fef4812",
+   "code": true,
+   "text": "        if (ro[i].id == p->repid) p->inbits = (int)ro[i].in;",
+   "reason": "Finding 3 (record 0005, section 10.7): the touchpad's input report's length in bits."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "before",
+    519
+   ],
+   "sha1": "667b278118f86a13bdf709b87936143858131c96",
+   "code": true,
+   "text": "    if (len * 8 < (u32)p->inbits) return;               /* shorter than its layout: refused */",
+   "reason": "Finding 3 (record 0005, section 10.7): a field past the end of a report read as 0, so a report shorter than its layout (an ID alone) gave a contact count of 0 and no contact, and ended a touch: it could let a drag or the pad's button go, or make a tap. A report shorter than the touchpad's input report is refused before any scan time, contact or button is read."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    229,
+    229
+   ],
+   "sha1": "fd14b20f05e543ed5af012a56cf5af90b20cd92b",
+   "code": true,
+   "text": "                if (i == nro) {\n                    bad = 1;                    /* the report ID table full: refused */\n                    break;\n                }",
+   "reason": "Finding 3 (record 0005, section 10.8): with the table of report IDs full, WINUSB put an item of an ID not recorded in slot 0, so a touchpad whose report came after the table filled was parsed with no length of its own (inbits 0) and a report of its ID alone was taken. A descriptor with more report IDs than the table holds is refused."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    24,
+    24
+   ],
+   "sha1": "288ecbd6ec3ea4382796e58b3eb93798734f7c3f",
+   "code": true,
+   "text": "#define DRAG_MS     300         /* a single tap holds the button this long: touch again to drag */",
+   "reason": "Change P1 (record 0005, section 10.9): the click of a single tap held 300 ms for tap and drag, where WINUSB 1.2 held it 180 ms, as WINUSB 1.4-pre has it (core/ptp.c line 25): a second touch after a slower tap still drags."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "insert",
+   "at": [
+    "before",
+    81
+   ],
+   "sha1": "84634a1d1f6ca5fe53ab7c1849359ba04d2c79e7",
+   "code": true,
+   "text": "    u8 realbtn;                 /* separate buttons, not a clickpad: each one is itself */",
+   "reason": "Change P3 (record 0005, section 10.9): the pad's buttons are its own buttons, not a clickpad's, as WINUSB 1.4-pre keeps it (core/ptp.c line 76); set by ptp_set_buttons."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "delete",
+   "lines": [
+    43,
+    43
+   ],
+   "sha1": "07812b32344b29de0b151cd2bd0e91d1ec422e76",
+   "code": true,
+   "reason": "used marked a slot of the table, which is gone: a touchpad is its instance's memory (record 0016, section 3, question 304, step 7a)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "delete",
+   "lines": [
+    16,
+    16
+   ],
+   "sha1": "fabd76e7d9776954970f8e486e263043149fd670",
+   "code": true,
+   "reason": "The limit is the glue's (rdcuhdco.c, HID_PADS) (record 0016, section 3, question 304, step 7a)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "delete",
+   "lines": [
+    84,
+    85
+   ],
+   "sha1": "8db5ada3fcf5d2bcb56615c4d5567158313e2907",
+   "code": true,
+   "reason": "A touchpad is its instance's memory, not a slot of a table (record 0016, section 3, question 304, step 7a)."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    81,
+    81
+   ],
+   "sha1": "84634a1d1f6ca5fe53ab7c1849359ba04d2c79e7",
+   "code": true,
+   "text": "    int lastb;                  /* buttons as last given to the host */\n    int nq;                     /* events kept until the core's lock is let go */\n    USB_MOUSE_EVENT q[PTP_QUEUE];\n    RDCUCL_HOST *host;          /* the instance's: its lock and its pointer call */",
+   "reason": "WINUSB called its plat_mouse, or the PS/2 and SMBus touchpads' own output, through out. Here every touchpad is USB and its events go to the host as the core's USB_MOUSE_EVENT, with the button transitions worked out from the buttons last given (lastb), kept in a queue while the core's lock is held and given after it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    150,
+    150
+   ],
+   "sha1": "93c9f02c5fb5399b09932170bcd7651964525c11",
+   "code": true,
+   "text": "    RdcuClUtSet(ro, 0, sizeof(ro));",
+   "reason": "No C library in a core: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    320,
+    333
+   ],
+   "sha1": "69d931b7dbfd9ef36c061b01f9ae651438a510af",
+   "code": true,
+   "text": "\nstruct ptp *ptp_new(const u8 *rd, int n, int *err, RDCUCL_HOST *host)\n{\n    struct ptp *p = (struct ptp *)RdcuClMemAlloc(sizeof(*p));\n    if (p == NULL) {\n        if (err != NULL) *err = RDCUCL_E_NOMEM;\n        return NULL;\n    }\n    RdcuClUtSet(p, 0, sizeof(*p));\n    p->host = host;\n    if (parse(p, rd, n)) {\n        RdcuClMemFree(p);\n        return NULL;\n    }\n    RdcuClUtLog(RDCUCL_UT_INFO, \"ptp: touchpad, %d contact slot(s), %lu x %lu mm, report %u%s\\n\", p->nslot, p->xum / 1000,\n           p->yum / 1000, p->repid, p->mode.off >= 0 ? \"\" : \", no input mode feature\");",
+   "reason": "The log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). A touchpad is its instance's memory, let go when the descriptor is refused; no memory is told apart. No C library in a core, and out is gone (record 0005, section 10) (record 0016, section 3, question 304, step 7a). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    339,
+    339
+   ],
+   "sha1": "6d2e58df38eac4d1aab44b2e6971b127bcc99c78",
+   "code": true,
+   "text": "    if (p) RdcuClMemFree(p);",
+   "reason": "The touchpad's memory is let go (record 0016, section 3, question 304, step 7a). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    341,
+    361
+   ],
+   "sha1": "d1c862c559b0177b01e033790e31e50e58b0f7e4",
+   "code": true,
+   "text": "\n/* feature report 'which': 0, Input Mode = touchpad; 1, Surface Switch on, with the Button\n   Switch when it is in the same report (or the Button Switch alone when there is no\n   Surface Switch); 2, the Button Switch on when it is in a report of its own.\n   buf[0] = report ID; returns the length or 0. Each field is written within its own\n   report's length, and only when that length fits in max. */\nint ptp_feature(struct ptp *p, int which, u8 *buf, int max)\n{\n    const struct pfield *f1, *f2 = NULL;\n    u8 id;\n    int nbits, len;\n    if (which == 0) {\n        f1 = &p->mode;\n        id = p->modeid;\n        nbits = p->modebits;\n    } else if (which == 1 && p->surface.off >= 0) {\n        f1 = &p->surface;\n        id = p->surfid;\n        nbits = p->surfbits;\n        if (p->button.off >= 0 && p->btnid == p->surfid) f2 = &p->button;\n    } else if ((which == 1 && p->surface.off < 0) ||\n               (which == 2 && p->surface.off >= 0 && p->btnid != p->surfid)) {\n        f1 = &p->button;\n        id = p->btnid;\n        nbits = p->btnbits;\n    } else {\n        return 0;\n    }\n    if (f1->off < 0 || nbits <= 0 || nbits > PTP_MAXBITS) return 0;\n    len = 1 + (nbits + 7) / 8;\n    if (len > max) return 0;\n    RdcuClUtSet(buf, 0, (u32)len);\n    buf[0] = id;\n    if (!putbits(buf + 1, len - 1, f1, which == 0 ? 3 : 1)) return 0;\n    if (f2 != NULL && !putbits(buf + 1, len - 1, f2, 1)) return 0;\n    return len;\n}\n\n/* ---------------------------------------------------------------- gestures */\n",
+   "reason": "Finding 1 (record 0005, section 10.6): the feature reports built from each feature's own report ID and length, the Button Switch sent in a report of its own when it is not in the Surface Switch's (PtpSetMode asks for a third report), and every write checked against the report's length; WINUSB sized the report by one of the two and wrote both fields at their offsets. Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    366,
+    366
+   ],
+   "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+   "code": true,
+   "text": "\n/* The core's mouse event for what WINUSB gave plat_mouse: the buttons (left 1, right 2,\n   middle 4, back 8, forward 16) as transitions from those last given, the wheel in notches\n   (positive away from the user), the pan (positive to the right), the motion in counts.\n   Kept while the core's lock is held and given to the host by flush once it is let go, so\n   that the host's pointer call is never made under the lock. An event that changes nothing is not\n   kept, as MouseReport gives none. */\nstatic void queue(struct ptp *p, s32 dx, s32 dy, int dz, int dw, int b)\n{\n    static const USHORT down[5] = { UMOU_LEFT_DOWN, UMOU_RIGHT_DOWN, UMOU_MIDDLE_DOWN, UMOU_B4_DOWN, UMOU_B5_DOWN };\n    static const USHORT up[5] = { UMOU_LEFT_UP, UMOU_RIGHT_UP, UMOU_MIDDLE_UP, UMOU_B4_UP, UMOU_B5_UP };\n    USB_MOUSE_EVENT *e;\n    int i, diff = (b ^ p->lastb) & 0x1F;\n    if (!diff && !dx && !dy && !dz && !dw) return;\n    if (p->nq >= PTP_QUEUE) return;             /* not reached: a frame queues three at most */\n    e = &p->q[p->nq++];\n    RdcuClUtSet(e, 0, sizeof(*e));\n    for (i = 0; i < 5; i++)\n        if (diff & (1 << i)) e->ButtonFlags |= (b & (1 << i)) ? down[i] : up[i];\n    p->lastb = b & 0x1F;\n    e->X = dx;\n    e->Y = dy;\n    if (dz) {\n        e->Wheel = (SHORT)dz;\n        e->ButtonFlags |= UMOU_WHEEL;\n    }\n    e->Pan = (SHORT)dw;\n}\n\n/* Called with the core's lock held, which it lets go; then gives the host what was queued */\nstatic void flush(struct ptp *p, RDCUCL_TOKEN tok)\n{\n    USB_MOUSE_EVENT q[PTP_QUEUE];\n    int n = p->nq, i;\n    for (i = 0; i < n; i++) q[i] = p->q[i];\n    p->nq = 0;\n    RdcuClUnlock(p->host, tok);\n    for (i = 0; i < n; i++) RdcuHidPointer(p->host, &q[i]);\n}\n",
+   "reason": "The touchpad's events in the core's own event record (rdcuhdin.h, USB_MOUSE_EVENT), as MouseReport gives a mouse's, and given to the host outside the core's lock, as KbdReport gives its keys: the gesture state is shared by the report's completion and the core's tick, both deferred and on NT possibly on two processors at once (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    378,
+    378
+   ],
+   "sha1": "7273c10a4f7fb6abf408e11717fba49f75b09fa6",
+   "code": true,
+   "text": "    u32 now = p->scan.off >= 0 ? p->devms : RdcuClClockMs();   /* reports may arrive in bursts */",
+   "reason": "The clock: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    454,
+    454
+   ],
+   "sha1": "9d156561cf00631dce3c6597dae4d594eaba80c7",
+   "code": true,
+   "text": "                p->tapup = RdcuClClockMs() + CLICK_MS;",
+   "reason": "The clock: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    456,
+    456
+   ],
+   "sha1": "ce73138a32d77391ffff66ac6e62222c5e82d084",
+   "code": true,
+   "text": "                RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: three-finger swipe, button %d\\n\", p->tapbtn);",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    469,
+    471
+   ],
+   "sha1": "541cdca342433022666f8eccfe2724138cd8faff",
+   "code": true,
+   "text": "    /* pad button: left, right when two fingers rest on the pad. A finger in the bottom\n       sixth (the button area of a clickpad: the thumb that presses it while another finger\n       drags) does not count. */\n    if (p->realbtn) {\n        /* buttons of their own (below or beside the pad): left, right and middle as pressed */\n        if (p->curbtn && p->curbtn != p->btnheld) {\n            p->clicked = 1;\n            RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: buttons %d\\n\", p->curbtn);\n        }\n        p->btnheld = p->curbtn;\n    } else if (p->curbtn && !p->btnheld) {\n        int up = 0;\n        for (i = 0; i < n && i < MAXCONTACT; i++)\n            if (c[i].y <= p->yrange - p->yrange / 6) up++;\n        p->btnheld = (p->curbtn & 2) || up >= 2 ? 2 : (p->curbtn & 4) ? 4 : 1;",
+   "reason": "Changes P2 and P3 (record 0005, section 10.9), as WINUSB 1.4-pre has them (core/ptp.c lines 478-492), its DBG2 named as the interim seam names the log: a clickpad's press is the right button only when two fingers rest above its bottom sixth, so the thumb that presses the button area while another finger drags gives the left button, not the right; a pad whose buttons are its own gives each as pressed, left, right and middle, whatever the fingers do. Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    473,
+    473
+   ],
+   "sha1": "f884c3e16f55f1b26c6a2bc5018ada1ec714e350",
+   "code": true,
+   "text": "        RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: pad button, button %d\\n\", p->btnheld);",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    477,
+    477
+   ],
+   "sha1": "0502325a7d3dd71fdc833021e51f41c3be5860a0",
+   "code": true,
+   "text": "        RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: pad button up, %d contact(s)\\n\", n);",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    487,
+    487
+   ],
+   "sha1": "9fe1c7bb62ed0f728bcc6d337b6826b67e4896a0",
+   "code": true,
+   "text": "            p->tapup = RdcuClClockMs() + CLICK_MS;",
+   "reason": "The clock: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    490,
+    491
+   ],
+   "sha1": "4a54ad9ad30b982c7602b7b72681a522e57166fb",
+   "code": true,
+   "text": "            /* a single tap holds its click a little longer: a touch meanwhile drags */\n            p->tapup = RdcuClClockMs() + (p->tapbtn == 1 ? DRAG_MS : CLICK_MS);   /* ptp_tick ends it */",
+   "reason": "The clock: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    494,
+    494
+   ],
+   "sha1": "42365afc3012eb85fe609443c16c78bd0d62fb72",
+   "code": true,
+   "text": "        RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: tap, button %d\\n\", p->tapbtn);",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    498,
+    498
+   ],
+   "sha1": "8f8fd4439bcb22ba7a8418b25ba7552082fc3767",
+   "code": true,
+   "text": "        RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: drag ends\\n\");",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    500,
+    500
+   ],
+   "sha1": "8bcd02f5724213acbb26d0963b84c1ad3ee8df55",
+   "code": true,
+   "text": "    if (dz || dw) RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: wheel %d %d\\n\", dz, dw);",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    503,
+    503
+   ],
+   "sha1": "2d87690434cce9bdc57951f5eb23d5ac70ab7aa3",
+   "code": true,
+   "text": "    if (!n && p->nprev)\n        RdcuClUtLog(RDCUCL_UT_TRACE, \"ptp: touch ends, %d finger(s), pointer %ld %ld\\n\", p->maxn, p->tdx, p->tdy);",
+   "reason": "The trace log: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    505,
+    505
+   ],
+   "sha1": "32146dc182ff83ea909ea9e179951181f0052dbf",
+   "code": true,
+   "text": "    RdcuClUtCopy(p->prev, c, sizeof(p->cur));",
+   "reason": "No C library in a core: WINUSB's own call, named as the interim seam names it (record 0005, section 10). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    549,
+    567
+   ],
+   "sha1": "fd9376651539f880583790263ecd621ba5573532",
+   "code": true,
+   "text": "\n/* One input report of the touchpad's interrupt pipe (the core's completion, deferred\n   context): the gesture state under the core's lock, the events to the host after it */\nvoid ptp_input(struct ptp *p, const u8 *r, u32 len)\n{\n    RDCUCL_TOKEN tok;\n    if (p == NULL) return;\n    tok = RdcuClLock(p->host);\n    input(p, r, len);\n    flush(p, tok);\n}\n\n/* the pad has separate buttons (not a clickpad): they give left, right and middle as they\n   are, whatever the fingers on the pad do */\nvoid ptp_set_buttons(struct ptp *p, int separate)\n{\n    if (p) p->realbtn = (u8)(separate != 0);\n}\n\n/* A tap's click ends a moment later: from the core's tick (HidTick), with the core's lock\n   held, which it lets go */\nvoid ptp_tick(struct ptp *p, u32 now, RDCUCL_TOKEN tok)\n{\n    if (p->tapup && (s32)(now - p->tapup) >= 0) {\n        p->tapup = 0;\n        emit(p, 0, 0, 0, 0);\n    }\n    flush(p, tok);\n}\n\n/* A tap's click to end, and when: for the instance's next Deferred (record 0016, step 7b).\n   With the instance's lock held */\nint ptp_due(const struct ptp *p, u32 *when)\n{\n    if (p == NULL || !p->tapup) return 0;\n    *when = p->tapup;\n    return 1;\n}\n\n/* The touchpad's buttons let go and its touch forgotten: from HidReleaseInput, before a\n   device reset and at removal, when no report of it is in progress */\nvoid ptp_release(struct ptp *p)\n{\n    RDCUCL_TOKEN tok;\n    if (p == NULL) return;\n    tok = RdcuClLock(p->host);\n    p->tapup = 0;\n    p->dragging = 0;\n    p->btnheld = 0;\n    p->curbtn = 0;\n    p->ncur = p->nprev = 0;\n    p->expect = 0;\n    emit(p, 0, 0, 0, 0);\n    flush(p, tok);\n}\n",
+   "reason": "The report entry the core's completion calls: the gesture state is the lock's, OsMouseInput is called after it (record 0005, section 10). A button a touchpad holds (a tap's click, a drag, the pad's button) is let go when its device is reset or removed, as HidReleaseInput lets go a mouse's buttons and a keyboard's keys; WINUSB freed the touchpad with nothing let go (hid.c 591; record 0005, section 10). Change P3 (record 0005, section 10.9): the host's or the core's call that marks a pad's buttons as its own, as WINUSB 1.4-pre has it (core/ptp.c lines 622-627). No USB path calls it yet: WINUSB 1.4-pre's only callers are its PS/2 touchpads (roadmap question 220). The tick is one touchpad's, the instances' table being walked by the core's tick under its lock, so that the memory stays until the events are copied; the events given after the lock is let go (record 0005, section 10) (record 0016, section 3, question 304, step 7a). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  },
+  {
+   "dest": "src/basic/hid/rdcuhdtp.c",
+   "source": "src/core/ptp.c",
+   "kind": "replace",
+   "lines": [
+    1,
+    15
+   ],
+   "sha1": "5ee94a00ab9a7a82262b99f2c9d06e9cceb07bdc",
+   "code": true,
+   "text": "/* rdcuhdtp.c (WINUSB's ptp.c) - precision touchpads (HID digitizer \"Touch Pad\" collection)\n   over USB, and their gestures.\n   The touchpad is switched from mouse mode to touchpad mode (feature \"Input Mode\" = 3),\n   then the contacts are turned into mouse events:\n     one finger moves the pointer, a short tap clicks (two fingers: right, three: middle);\n     tap and touch again at once: the left button stays down while the finger moves (drag),\n     two quick taps: a double click;\n     two fingers moving up or down turn the wheel, sideways the horizontal wheel;\n     three fingers swiping sideways: back (to the right) and forward (to the left);\n     the pad's button clicks left, right with two fingers on the pad; separate buttons beside\n     or below the pad (ptp_set_buttons) click as they are. */\n/*\n * Changed on arrival in rdc-usb-function-drivers: src/core/ptp.c in the\n * WINUSB 1.2 snapshot, for the HID core of\n * design record 0005, section 10 (roadmap task 6.2): the touchpads that\n * report their contacts in their own protocols (PS/2, SMBus) left out, not\n * being USB; the events given to the host as the core's own mouse events,\n * after the core's lock is let go; WINUSB's base types and calls in the\n * interim seam's names. Each change is an edit of\n * scripts/arrival-hid/ptp-ranges.json, with its reason. Record 0005,\n * section 10.9 adds what WINUSB 1.4-pre's src/core/ptp.c (taken as it\n * stands) changes: a single tap's click held 300 ms, a clickpad's thumb in\n * its bottom sixth, ptp_set_buttons. Record 0016, step 7b: on the\n * class-driver contract and src/common's helpers, the instance's lock and\n * its host's pointer call; ptp_due for the tick asked at its deadline.\n */\n#define RDCUHID_CONTRACT_ONLY   /* the core: the contract, not the seam (rdcuhdin.h) */\n#include \"rdcuhdin.h\"\n#include \"rdcuclut.h\"\n\n/* WINUSB's base types (its core.h) in the interim seam's */\ntypedef UCHAR u8;\ntypedef USHORT u16;\ntypedef SHORT s16;\ntypedef ULONG u32;\ntypedef LONG s32;\n",
+   "reason": "The head names the file and what it serves here: the touchpads of other protocols are left out (record 0005, section 10). The head names the source file and snapshot of a file changed on arrival, and how it changed (record 0005, section 10). The core's header in place of WINUSB's usb.h, and WINUSB's fixed-width names given by the seam's types, 32 bits on every compiler that builds the core (rdc-usb-core src/include/usbos.h), so that the arrived lines keep their types (record 0005, section 10). The head names the separate buttons ptp_set_buttons serves, in WINUSB 1.4-pre's words (core/ptp.c lines 11-12; record 0005, section 10.9). Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls. Record 0016, section 6, step 7b: the core on the class-driver contract (src/include) and src/common's helpers in place of the interim seam's calls."
+  }
+ ]
+}

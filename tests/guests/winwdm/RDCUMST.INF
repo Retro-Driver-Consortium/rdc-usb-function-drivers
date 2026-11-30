@@ -1,0 +1,52 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Test only, never staged (tests/guests/winwdm/README.md, "The storage
+; cases"): binds rdcumsc.sys on Windows 98 SE, ME, 2000 and XP to QEMU's USB
+; storage devices (USB\VID_46F4&PID_0001: usb-storage and usb-bot) and
+; the test card reader (USB\VID_0BDA&PID_0129: usb-rtsx), each a
+; hardware id, so that it outranks the system's own match on the class
+; (usbstor.inf on 2000 and XP). It carries no file: the rig's first phase
+; copies RDCUMSC.SYS to the drivers folder and this INF to the INF folder
+; before the device is plugged. The name Windows shows is approved by the
+; maintainers (roadmap question 1333).
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGuid={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Stor%=Stor,USB\VID_46F4&PID_0001
+%Stor%=Stor,USB\VID_0BDA&PID_0129
+
+; --- Windows 98 SE and ME ----------------------------------------------------
+
+[Stor]
+AddReg=Stor.Loader
+
+[Stor.Loader]
+HKR,,DevLoader,,*NTKERN
+HKR,,NTMPDriver,,RDCUMSC.SYS
+
+; --- Windows 2000 and XP -----------------------------------------------------
+
+[Stor.NT]
+; nothing to copy or write: the image is in place before the device is plugged
+
+[Stor.NT.Services]
+AddService=rdcumsc,0x00000002,Stor.Service
+
+[Stor.Service]
+DisplayName=%StorSvc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\RDCUMSC.SYS
+
+[Strings]
+Provider="Retro Driver Consortium"
+Stor="USB storage, class rig test only (RDC)"
+StorSvc="USB storage, class rig test only (RDC)"

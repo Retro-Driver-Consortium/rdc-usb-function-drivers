@@ -1,0 +1,56 @@
+# rdcuuac1.imports - what rdcuuac1.sys (the test set's uac1; design record 0015,
+# section 5.5) may import, for scripts/check-imports.ps1. Drafted from the image
+# scripts/build-test.ps1 builds, which imports exactly these rows. Every row is in
+# win98-first.exports and win98-second.exports beside this file; the driver is
+# for Windows 98 Second Edition only.
+hal.dll!KeGetCurrentIrql
+hal.dll!KeQueryPerformanceCounter
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExQueueWorkItem
+ntoskrnl.exe!InterlockedCompareExchange
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedExchange
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAllocateIrp
+ntoskrnl.exe!IoBuildDeviceIoControlRequest
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoFreeIrp
+ntoskrnl.exe!IoGetDeviceProperty
+ntoskrnl.exe!IoInvalidateDeviceState
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IoOpenDeviceInterfaceRegistryKey
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoRegisterDeviceInterface
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeGetCurrentThread
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeMutex
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeReleaseMutex
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetPriorityThread
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!ObfReferenceObject
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwOpenKey
+ntoskrnl.exe!ZwQueryKey
+ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwSetValueKey
+portcls.sys!PcAddAdapterDevice
+portcls.sys!PcInitializeAdapterDriver
+portcls.sys!PcNewPort
+portcls.sys!PcNewServiceGroup
+portcls.sys!PcRegisterAdapterPowerManagement
+portcls.sys!PcRegisterPhysicalConnection
+portcls.sys!PcRegisterSubdevice
+portcls.sys!PcRequestNewPowerState

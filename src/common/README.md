@@ -1,0 +1,9 @@
+# src/common
+
+Code the drivers of every kind share.
+
+- `rdcuplat.h`, `rdcuplat.c`: which kernel a WDM image runs under, VMM or NT, read once at `DriverEntry` from the registry path and, on x86, the code selector (design record 0021). For WDM images; no core includes it. The same bytes are rdc-usb-windows's `src/wdm/rdcuplat.h` and `rdcuplat.c`: a change is made in both.
+- `rdcuclut.h`, `rdcuclut.c`: the class cores' small helpers: memory, byte order, the walk over descriptors, a formatter and a line of the log over `RdcuClLogLine` (design record 0016, section 16). No operating system, no C library.
+- `rdcuclsx.h`, `rdcuclsx.c`: a bulk or interrupt transfer waited for, split at the pipe's largest transfer, cancelled at its time, over the contract's lower edge and services (the same section).
+- `rdcuscbk.h`, `rdcuscbk.c`: a block read or write of a CDB decoded (READ and WRITE (6), (10), (12), (16)) and checked against the medium and the buffer, with no product that can wrap (design record 0022, section 9). Pure; for any target that answers block commands itself, first the Realtek card readers' `sdcard.c` when it arrives.
+- `rdcuscmd.h`, `rdcuscmd.c`: the SCSI command helpers the storage cores share, the initiator's side: the command blocks of SPC-4 and SBC-3 they send built into the caller's buffer, a value a field cannot carry refused, and the answers decoded (sense data in both formats, a mark for each field given; INQUIRY; READ CAPACITY (10) and (16); the mode header and pages) (design record 0025). Pure. The storage core's unit core and slot layer build their command blocks and read their sense data by them (record 0025, section 7), and the storage upper side to the I/O Supervisor uses them (record 0034); the CD and DVD command set and the UAS engine not yet (record 0025, section 3).

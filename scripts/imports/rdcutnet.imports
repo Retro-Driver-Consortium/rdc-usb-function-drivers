@@ -1,0 +1,28 @@
+# rdcutnet.imports - what rdcutnet.sys (the CDC-ECM test miniport; design
+# record 0039, section 7.4) may import, for scripts/build-tnet.ps1, which
+# requires the image to import exactly these rows. Every row is in
+# usbndis5.measure beside this file, and every ndis.sys row is one
+# RLTKLAN's build imports there.
+ndis.sys!NdisAcquireSpinLock
+ndis.sys!NdisAllocateMemory
+ndis.sys!NdisAllocateSpinLock
+ndis.sys!NdisFreeMemory
+ndis.sys!NdisFreeSpinLock
+ndis.sys!NdisInitializeWrapper
+ndis.sys!NdisMCancelTimer
+ndis.sys!NdisMGetDeviceProperty
+ndis.sys!NdisMInitializeTimer
+ndis.sys!NdisMRegisterMiniport
+ndis.sys!NdisMSetAttributesEx
+ndis.sys!NdisQueryBuffer
+ndis.sys!NdisReleaseSpinLock
+ndis.sys!NdisSetTimer
+ndis.sys!NdisTerminateWrapper
+ntoskrnl.exe!IoAllocateIrp
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoFreeIrp
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeWaitForSingleObject

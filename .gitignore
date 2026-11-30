@@ -1,0 +1,40 @@
+# Build outputs
+obj/
+out/
+bin/
+objchk*/
+objfre*/
+*.obj
+*.o
+*.lib
+*.exp
+*.res
+*.map
+*.lst
+*.pdb
+*.sys
+*.exe
+*.dll
+*.vxd
+*.386
+*.pdr
+*.mpd
+*.cat
+*.log
+*.err
+*.wrn
+
+# Local reference material and toolchains: never tracked
+external/*
+!external/README.md
+tools/*
+!tools/README.md
+docs/references/*
+!docs/references/README.md
+
+# Python caches
+__pycache__/
+*.pyc
+
+# The latest release files (releases/) are tracked as shipped, binaries included
+!releases/**

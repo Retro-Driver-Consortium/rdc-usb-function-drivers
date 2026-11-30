@@ -1,0 +1,1657 @@
+{
+ "about": "The correspondence map of the UAS core engine (design record 0012, section 11; roadmap questions 127 and 487): every function of the candidate's C files from xHCI98 3.6.0.0 src/uas (candidate/xhci98/uas, the comparison base) placed once: core, with the function of the engine file that carries it; front end, with the roadmap task (4.3 or 4.5); replaced, with the lower-edge or beside-edge operation that replaces it; or left out, with the reason. Every core carrier is checked. Checked by uas_arrival.py check.",
+ "candidate": "candidate/xhci98/uas",
+ "files": [
+  "uas_xport.c",
+  "uas_fdo.c",
+  "uas_pdo.c",
+  "uas_streams.c",
+  "uas_entry.c",
+  "uas_mem.c"
+ ],
+ "engine": "src/class/uas/rdcuasxp.c",
+ "classes": {
+  "core": [
+   "E",
+   "S",
+   "S-E",
+   "D"
+  ],
+  "front end": [
+   "W",
+   "B"
+  ],
+  "replaced": [
+   "E",
+   "S",
+   "S-E",
+   "D",
+   "W",
+   "B"
+  ],
+  "left out": [
+   "E",
+   "S",
+   "S-E",
+   "D",
+   "W",
+   "B"
+  ]
+ },
+ "tasks": [
+  "4.3",
+  "4.5"
+ ],
+ "counts": "Function definitions found by uas_arrival.py: uas_xport.c 106, uas_fdo.c 29, uas_pdo.c 28, uas_streams.c 6, uas_entry.c 14, uas_mem.c 9. Record 0012, How its counts were taken, has uas_fdo.c 27 and uas_streams.c 5: its rule takes one type name before the function name, which leaves out uasTakeLimit and uasTakeDword (uas_fdo.c 258 and 326, whose headers carry NTAPI), and uas_streams.c has six definitions by that rule too (lines 11, 22, 51, 78, 164 and 174).",
+ "rows": [
+  {
+   "file": "uas_xport.c",
+   "function": "uasRef",
+   "line": 128,
+   "class": "E",
+   "place": "replaced",
+   "by": "RdcuClPipeClose: a close returns once every transfer of its pipe has completed, so cls_detach needs no rundown count"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasDeref",
+   "line": 134,
+   "class": "E",
+   "place": "replaced",
+   "by": "RdcuClPipeClose: a close returns once every transfer of its pipe has completed, so cls_detach needs no rundown count"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasActInit",
+   "line": 141,
+   "class": "E",
+   "place": "core",
+   "carries": "uasActInit"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasActSubmit",
+   "line": 147,
+   "class": "E",
+   "place": "core",
+   "carries": "uasActSubmit"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasActCancel",
+   "line": 161,
+   "class": "E",
+   "place": "core",
+   "carries": "uasActCancel",
+   "note": "the stream recovery's owing (UasStreamOnCancel) is the streamed sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasWantRecovery",
+   "line": 192,
+   "class": "E",
+   "place": "core",
+   "carries": "uasWantRecovery",
+   "note": "the sleep seal (Sealed) is the power sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasSlotIdle",
+   "line": 206,
+   "class": "E",
+   "place": "core",
+   "carries": "uasSlotIdle"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasNeedShared",
+   "line": 220,
+   "class": "E",
+   "place": "core",
+   "carries": "uasNeedShared"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCheckDone",
+   "line": 242,
+   "class": "E",
+   "place": "core",
+   "carries": "uasCheckDone"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasXferBuild",
+   "line": 279,
+   "class": "E",
+   "place": "core",
+   "carries": "uasXferBuild"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPostStatus",
+   "line": 307,
+   "class": "E",
+   "place": "core",
+   "carries": "uasPostStatus",
+   "note": "the status read on a stream is the streamed sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPostData",
+   "line": 332,
+   "class": "E",
+   "place": "core",
+   "carries": "uasPostData",
+   "note": "the data transfer on a stream is the streamed sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPostIu",
+   "line": 354,
+   "class": "E",
+   "place": "core",
+   "carries": "uasPostIu"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasActRun",
+   "line": 371,
+   "class": "E",
+   "place": "core",
+   "carries": "uasActRun",
+   "note": "with the refused submit of record 0012, section 3 (uasXferRefused)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasRequestDone",
+   "line": 425,
+   "class": "E",
+   "place": "core",
+   "carries": "uasRequestDone"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCompleteRequest",
+   "line": 442,
+   "class": "E",
+   "place": "core",
+   "carries": "uasCompleteRequest",
+   "note": "a program's pass-through finish (UasPdoPassFinish) is the front end, task 4.3"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFailRequest",
+   "line": 499,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFailRequest"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasClaimQueued",
+   "line": 522,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the cancel routine of a pass-through IRP on the queue"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCancelling",
+   "line": 539,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the cancel routine of a pass-through IRP on the queue"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPassCancel",
+   "line": 555,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the cancel routine of a pass-through IRP on the queue"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasAdmit",
+   "line": 576,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAdmit",
+   "note": "a logical unit's admission (LunOpen) is tested by RdcuUasSubmit"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasResponseStatus",
+   "line": 597,
+   "class": "E",
+   "place": "core",
+   "carries": "uasResponseStatus"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFailOrigin",
+   "line": 614,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFailOrigin",
+   "note": "the failure ring noted by the engine, the bus record packed by the front end (record 0037, section 17.3; question 1092)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFailXfers",
+   "line": 628,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFailXfers",
+   "note": "the failure ring noted by the engine (record 0037, section 17.3; question 1092)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFailNoteLocked",
+   "line": 657,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFailNote",
+   "note": "the failure ring noted by the engine (record 0037, section 17.3; question 1092)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineNoteReplay",
+   "line": 681,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFailNoteLocal",
+   "note": "noted where RdcuUasSubmit takes the request (record 0037, section 17.3; question 1093)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineNoteLocal",
+   "line": 700,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFailNoteLocal",
+   "note": "noted where RdcuUasSubmit takes the request (record 0037, section 17.3; question 1093)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFinish",
+   "line": 724,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFinish",
+   "note": "its failure noted into the engine ring (uasFailNote; record 0037, section 17.3)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasSlotReset",
+   "line": 818,
+   "class": "E",
+   "place": "core",
+   "carries": "uasSlotReset"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasSlotPrepare",
+   "line": 850,
+   "class": "E",
+   "place": "core",
+   "carries": "uasSlotPrepare",
+   "note": "from the core request in place of the SRB; its MDL is the front end"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTeleCount",
+   "line": 911,
+   "class": "E",
+   "place": "core",
+   "carries": "uasTeleCount",
+   "note": "the telemetry counts kept by the engine, given in RdcuUasStats (record 0037, section 17.4; question 1095)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPump",
+   "line": 936,
+   "class": "E",
+   "place": "core",
+   "carries": "uasPump",
+   "note": "the sleep hold and a logical unit's locked queue are the power sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasSlotFault",
+   "line": 1057,
+   "class": "E",
+   "place": "core",
+   "carries": "uasSlotFault"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasStatusIu",
+   "line": 1069,
+   "class": "E",
+   "place": "core",
+   "carries": "uasStatusIu",
+   "note": "the drive's refusal of ATA PASS-THROUGH recorded for its unit (UasAtaRefusal), the settings sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasXferDone",
+   "line": 1172,
+   "class": "E",
+   "place": "core",
+   "carries": "uasXferDone"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTeleDone",
+   "line": 1265,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3",
+   "note": "telemetry, record 0012, section 2, class B"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFailBuild",
+   "line": 1305,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the failure record, record 0012, section 2, class B"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTeleBuild",
+   "line": 1341,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3",
+   "note": "telemetry, record 0012, section 2, class B"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTeleSend",
+   "line": 1405,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3",
+   "note": "telemetry, record 0012, section 2, class B"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasArmTimer",
+   "line": 1428,
+   "class": "E",
+   "place": "core",
+   "carries": "uasArmTimer",
+   "note": "RdcuClTimerAt in place of KeSetTimer (record 0012, section 4.5)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTick",
+   "line": 1437,
+   "class": "E",
+   "place": "core",
+   "carries": "uasDeferred",
+   "note": "the class table's Deferred; the faster reset's cancel wait, the settings sub-step; telemetry the front end"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasEndSlotLocked",
+   "line": 1547,
+   "class": "E",
+   "place": "core",
+   "carries": "uasEndSlotLocked"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasEndLun",
+   "line": 1570,
+   "class": "E",
+   "place": "core",
+   "carries": "uasEndLun",
+   "note": "with the quarantine of its slots a parameter, for the device reset of this sub-step (question 488)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasAbortAll",
+   "line": 1589,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAbortAll"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasSleepMs",
+   "line": 1619,
+   "class": "E",
+   "place": "replaced",
+   "by": "RdcuClSleep"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasWaitAllFree",
+   "line": 1631,
+   "class": "E",
+   "place": "replaced",
+   "by": "RdcuClPipeCancel on the four pipes (record 0012, sections 4.7 and 5)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTmf",
+   "line": 1662,
+   "class": "E",
+   "place": "core",
+   "carries": "uasTmf",
+   "note": "RdcuClEventWait on an event in the slot; the stream proof flag is the streamed sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasTmfOk",
+   "line": 1738,
+   "class": "E",
+   "place": "core",
+   "carries": "uasTmfOk"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasReleaseQuarantine",
+   "line": 1745,
+   "class": "E",
+   "place": "core",
+   "carries": "uasReleaseQuarantine"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCycleOwed",
+   "line": 1774,
+   "class": "E",
+   "place": "core",
+   "note": "RdcuClDevReset of kind RDCUCL_RESET_CYCLE (record 0012, section 4.7, step 5)",
+   "carries": "uasCycleOwed"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasResetDevice",
+   "line": 1818,
+   "class": "E",
+   "place": "core",
+   "carries": "uasResetDevice",
+   "note": "RdcuClDevReset of kind RDCUCL_RESET_PORT with the reset entries uasResetBegin, uasResetRestore and uasResetEnd (record 0012, section 4.7, steps 1 to 5); inside Attach none is asked (roadmap question 644)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasGiveUp",
+   "line": 1894,
+   "class": "E",
+   "place": "core",
+   "carries": "uasGiveUp"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasResetLun",
+   "line": 1958,
+   "class": "E",
+   "place": "core",
+   "carries": "uasResetLun"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasAbortTask",
+   "line": 1969,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAbortTask",
+   "note": "the faster reset's arming, the settings sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFastDue",
+   "line": 2010,
+   "class": "D",
+   "place": "core",
+   "carries": "uasFastDue",
+   "note": "its failure noted into the engine ring (uasFailNote; record 0037, section 17.3)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasSlotOfPdo",
+   "line": 2030,
+   "class": "E",
+   "place": "core",
+   "carries": "uasSlotOfPdo"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasEndPdoSlots",
+   "line": 2045,
+   "class": "E",
+   "place": "core",
+   "carries": "uasEndPdoSlots"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCloseDone",
+   "line": 2067,
+   "class": "E",
+   "place": "left out",
+   "reason": "the close runs its own recovery inline in its own entry (record 0012, section 5), so no closing unit waits for the worker and none is signalled by it"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCloseLun",
+   "line": 2085,
+   "class": "E",
+   "place": "core",
+   "note": "the close of one logical unit, its recovery inline in the close entry (record 0012, section 5)",
+   "carries": "uasCloseLun"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasCloseNext",
+   "line": 2130,
+   "class": "E",
+   "place": "left out",
+   "reason": "the close runs its own recovery inline in its own entry (record 0012, section 5), so no closing unit waits for the worker to be found"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFindSrb",
+   "line": 2143,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFindSrb"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasFindVictim",
+   "line": 2165,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFindVictim"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasRecoveryRequest",
+   "line": 2175,
+   "class": "E",
+   "place": "core",
+   "carries": "uasRecoveryRequest",
+   "note": "the device reset request (SRB_FUNCTION_RESET_BUS) is the device reset sub-step"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasStreamProofLocked",
+   "line": 2214,
+   "class": "S-E",
+   "place": "core",
+   "carries": "uasStreamProofLocked"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasResetPipe",
+   "line": 2263,
+   "class": "S-E",
+   "place": "core",
+   "carries": "uasResetPipe",
+   "note": "RdcuClPipeReset on each gated pipe"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasStreamRecover",
+   "line": 2281,
+   "class": "S-E",
+   "place": "core",
+   "carries": "uasStreamRecover"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasRecoveryPhase",
+   "line": 2362,
+   "class": "S-E",
+   "place": "core",
+   "note": "runs only after the engine's own port reset of a contract device (record 0012, section 4.7, step 4; roadmap question 624)",
+   "carries": "uasRecoveryPhase"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasRecoveryNext",
+   "line": 2459,
+   "class": "E",
+   "place": "core",
+   "carries": "uasRecoveryNext",
+   "note": "the close of a unit is none of its: the close does its recovery inline (record 0012, section 5)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasRecoveryWorker",
+   "line": 2505,
+   "class": "E",
+   "place": "core",
+   "carries": "uasWork",
+   "note": "the class table's Work"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineInit",
+   "line": 2597,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAttach"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineFree",
+   "line": 2676,
+   "class": "E",
+   "place": "core",
+   "carries": "uasFreeInstance"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineStart",
+   "line": 2715,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAttach"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineStop",
+   "line": 2769,
+   "class": "E",
+   "place": "core",
+   "carries": "uasStop",
+   "note": "the timer cancel, telemetry and rundown replaced by the host's rule of rdcuclen.h and the closes' drains"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineSubmit",
+   "line": 2843,
+   "class": "E",
+   "place": "core",
+   "carries": "RdcuUasSubmit"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineSubmitPass",
+   "line": 2874,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3",
+   "note": "a program pass-through IRP with its cancel routine"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineAbort",
+   "line": 2917,
+   "class": "E",
+   "place": "core",
+   "carries": "RdcuUasAbort"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineReset",
+   "line": 2988,
+   "class": "E",
+   "place": "core",
+   "carries": "RdcuUasResetLun",
+   "note": "with RdcuUasResetDevice beside it, SRB_FUNCTION_RESET_BUS held for the worker and answered by the device reset (uasRecoveryRequest)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineFlush",
+   "line": 3016,
+   "class": "E",
+   "place": "core",
+   "carries": "RdcuUasFlush"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineOpenLun",
+   "line": 3055,
+   "class": "E",
+   "place": "core",
+   "note": "every unit open from Attach (roadmap question 645)",
+   "carries": "RdcuUasOpenLun"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineCloseLun",
+   "line": 3074,
+   "class": "E",
+   "place": "core",
+   "note": "its recovery inline (uasCloseLun) and its wait for the unit's requests in the close entry itself, not by the worker (record 0012, section 5; roadmap question 646)",
+   "carries": "RdcuUasCloseLun"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasIcmdFree",
+   "line": 3142,
+   "class": "E",
+   "place": "core",
+   "carries": "uasIcmdFree"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasIcmdTake",
+   "line": 3163,
+   "class": "E",
+   "place": "core",
+   "carries": "uasIcmdTake"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasIcmdDone",
+   "line": 3191,
+   "class": "E",
+   "place": "core",
+   "carries": "uasIcmdDone"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasDeadlineStart",
+   "line": 3213,
+   "class": "E",
+   "place": "core",
+   "carries": "uasDeadlineStart",
+   "note": "over RdcuClClockMs, the host's monotonic clock; the deadlines of the sleep hold and the wake check (the recovery phase's commands keep their own bound)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasDeadlineLeft",
+   "line": 3223,
+   "class": "E",
+   "place": "core",
+   "carries": "uasDeadlineLeft",
+   "note": "over RdcuClClockMs, the host's monotonic clock; uasDeadlineCommand sends an internal command against one"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasInternalCommandEx",
+   "line": 3250,
+   "class": "E",
+   "place": "core",
+   "carries": "uasInternalCommandAs",
+   "note": "its deadline taken as the command's time; with the deadline of the sleep hold or the wake check, through uasDeadlineCommand"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasInternalCommandAs",
+   "line": 3266,
+   "class": "E",
+   "place": "core",
+   "carries": "uasInternalCommandAs",
+   "note": "the recovery form; its abandon form was the emulator flavour's test switch (record 0012, section 2)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasInternalCommand",
+   "line": 3429,
+   "class": "E",
+   "place": "core",
+   "carries": "uasInternalCommand"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineUnlockQueue",
+   "line": 3438,
+   "class": "E",
+   "place": "core",
+   "carries": "RdcuUasReleaseLun",
+   "note": "the hold and release of a logical unit's queue (record 0012, section 8): RdcuUasHoldLun sets what uas_pdo.c's LOCK_QUEUE set, the pump reads it as uasPump 998-999 did"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPowerLock",
+   "line": 3457,
+   "class": "E",
+   "place": "left out",
+   "reason": "the power entries run on the instance's one executor, one entry at a time with every work entry (rdcuclen.h), so no lock between them is needed (record 0012, section 5)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasPowerUnlock",
+   "line": 3462,
+   "class": "E",
+   "place": "left out",
+   "reason": "the power entries run on the instance's one executor, one entry at a time with every work entry (rdcuclen.h), so no lock between them is needed (record 0012, section 5)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasResumeAsk",
+   "line": 3470,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the resume requests of the bus (record 0012, section 8)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasResumeRequest",
+   "line": 3491,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the resume requests of the bus (record 0012, section 8)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasQuiescentLocked",
+   "line": 3502,
+   "class": "E",
+   "place": "core",
+   "carries": "uasQuiescentLocked",
+   "note": "also no internal command queued, no held recovery request, no stream recovery owed, no tag quarantined and no transfer kept (record 0033, section 2.1: nothing in flight and nothing admitted)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasUnseal",
+   "line": 3520,
+   "class": "E",
+   "place": "core",
+   "carries": "uasUnseal"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasLunsHold",
+   "line": 3544,
+   "class": "E",
+   "place": "core",
+   "carries": "uasLunsHold",
+   "note": "the open units of the instance's own list, with no reference taken: no close of a unit runs beside a power entry, each taking the instance's turn (rdcuasif.h, RdcuUasCloseLun)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasLunsRelease",
+   "line": 3564,
+   "class": "E",
+   "place": "left out",
+   "reason": "uasLunsHold takes no reference to let go: the units are the instance's own list, and no close of a unit runs beside a power entry, each taking the instance's turn (rdcuasif.h, RdcuUasCloseLun)"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasIdCommand",
+   "line": 3580,
+   "class": "E",
+   "place": "core",
+   "carries": "uasIdCommand"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasIdPage",
+   "line": 3613,
+   "class": "E",
+   "place": "core",
+   "carries": "uasIdPage"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasReadId",
+   "line": 3650,
+   "class": "E",
+   "place": "core",
+   "carries": "uasReadId"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineSleep",
+   "line": 3773,
+   "class": "E",
+   "place": "core",
+   "carries": "uasSuspend",
+   "note": "cls_suspend, less the bus requests (record 0012, section 8; record 0033, section 2.1): the withdrawal and the declaration are the front end's, from the answer's QUIET and KEEP"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineHold",
+   "line": 3899,
+   "class": "E",
+   "place": "replaced",
+   "by": "the class table's entries: the host enters no entry of an instance once its detach has begun and runs them one at a time (rdcuclen.h), so a power dispatch needs no rundown reference"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineRelease",
+   "line": 3915,
+   "class": "E",
+   "place": "replaced",
+   "by": "the class table's entries: the host enters no entry of an instance once its detach has begun and runs them one at a time (rdcuclen.h), so a power dispatch needs no rundown reference"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "UasEngineWake",
+   "line": 3922,
+   "class": "E",
+   "place": "core",
+   "carries": "uasResume",
+   "note": "cls_resume (record 0012, section 8; record 0033, section 2.2): the host calls the entry, so no work item is queued"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasMediumCheck",
+   "line": 3945,
+   "class": "E",
+   "place": "core",
+   "carries": "uasMediumCheck"
+  },
+  {
+   "file": "uas_xport.c",
+   "function": "uasWakeWorker",
+   "line": 3980,
+   "class": "E",
+   "place": "core",
+   "carries": "uasResume",
+   "note": "less the bus's withdrawal, query, report and UasWakeDecide (the front end's, its answer given as the hint) and CYCLE_PORT (RdcuClDevReset of kind RDCUCL_RESET_CYCLE, uasCycleOwed)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasSignal",
+   "line": 26,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasForwardSync",
+   "line": 35,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasInternalIoctl",
+   "line": 47,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasSyncUrb",
+   "line": 72,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClIfSelect and RdcuClPipeOpen"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasSyncIoctl",
+   "line": 83,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasBusIoctl",
+   "line": 90,
+   "class": "B",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasRecoveryIoctl",
+   "line": 104,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClDevReset",
+   "note": "taken up by the device reset sub-step"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasRecoveryUrb",
+   "line": 127,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClPipeReset",
+   "note": "taken up by the streamed sub-step"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasGetDescriptor",
+   "line": 139,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClDevInfo"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasReadSerial",
+   "line": 168,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3",
+   "note": "the storage ids"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasNoteDword",
+   "line": 210,
+   "class": "B",
+   "place": "front end",
+   "task": "4.5",
+   "note": "the notes written back by UasNoteDword and UasNotePolicy in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasNotePolicy",
+   "line": 227,
+   "class": "B",
+   "place": "front end",
+   "task": "4.5",
+   "note": "the notes written back by UasNoteDword and UasNotePolicy in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasTakeLimit",
+   "line": 258,
+   "class": "W",
+   "place": "front end",
+   "task": "4.5",
+   "note": "the drive's own transfer limit read by UasTakeLimit and UasReadLimit in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasReadLimit",
+   "line": 290,
+   "class": "W",
+   "place": "front end",
+   "task": "4.5",
+   "note": "the drive's own transfer limit read by UasTakeLimit and UasReadLimit in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasTakeDword",
+   "line": 326,
+   "class": "W",
+   "place": "front end",
+   "task": "4.5",
+   "note": "a drive setting read from the registry"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasReadDeviceDword",
+   "line": 356,
+   "class": "W",
+   "place": "front end",
+   "task": "4.5",
+   "note": "a drive setting read from the registry"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasReadNoAta",
+   "line": 377,
+   "class": "D",
+   "place": "core",
+   "carries": "uasReadNoAta",
+   "note": "the settings read at Attach by RdcuClConfigGet from the class table's Settings; the registry read is the WDM host's (uasReadDeviceDword, task 4.5); XhciUasQemuTest not carried (roadmap question 749)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasAskPolicy",
+   "line": 406,
+   "class": "B",
+   "place": "front end",
+   "task": "4.5",
+   "note": "UasWdmPolicy in rdcuasbw.c asks before host selection for both front ends; UasPolicyValue and UasDeviceLimit arrived in rdcuaswp.c, C bounded by the engine and adapter (record 0046 section 4, question 1240)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasSelect",
+   "line": 468,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAttach",
+   "note": "RdcuClIfSelect and RdcuClPipeOpen (record 0012, section 4.1, items 2 and 3)"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasStreamsWanted",
+   "line": 527,
+   "class": "S",
+   "place": "core",
+   "carries": "uasStreamsWanted"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasReportLuns",
+   "line": 543,
+   "class": "E",
+   "place": "core",
+   "carries": "uasReportLuns"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasInquiry",
+   "line": 585,
+   "class": "E",
+   "place": "core",
+   "carries": "uasInquiry"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasFdoStart",
+   "line": 616,
+   "class": "E",
+   "place": "core",
+   "carries": "uasAttach",
+   "note": "the core part: the walk, the selection, the engine start, REPORT LUNS and INQUIRY; the streams open is the streamed sub-step; the descriptor reads, the policy, the serial and the logical unit devices are the front end"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasFdoQuiesce",
+   "line": 777,
+   "class": "E",
+   "place": "core",
+   "carries": "uasStop"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasBusRelations",
+   "line": 783,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasFdoRemove",
+   "line": 829,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasFdoPnp",
+   "line": 854,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "uasWakeDone",
+   "line": 928,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_fdo.c",
+   "function": "UasFdoPower",
+   "line": 949,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "UasPdoCreate",
+   "line": 129,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasQueryId",
+   "line": 196,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPdoUnlink",
+   "line": 239,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasCapabilities",
+   "line": 263,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "UasPdoPnp",
+   "line": 298,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "UasPdoPower",
+   "line": 429,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasSrbDone",
+   "line": 451,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasNoAta",
+   "line": 471,
+   "class": "D",
+   "place": "core",
+   "carries": "uasNoAta",
+   "note": "the engine's request filter (record 0012, section 2), in RdcuUasSubmit"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasAtaReplay",
+   "line": 485,
+   "class": "D",
+   "place": "core",
+   "carries": "uasAtaReplay",
+   "note": "the engine's request filter (record 0012, section 2), in RdcuUasSubmit"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasSrbNoAta",
+   "line": 510,
+   "class": "D",
+   "place": "core",
+   "carries": "uasSrbNoAta",
+   "note": "the answer, completed by a pass of Work (uasLocalDone), never inside RdcuUasSubmit"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPdoEnter",
+   "line": 534,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPdoLeave",
+   "line": 546,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "UasPdoScsi",
+   "line": 557,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPdoScsiInside",
+   "line": 580,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPutString",
+   "line": 656,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasDeviceProperty",
+   "line": 673,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasAdapterProperty",
+   "line": 725,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "UasPdoDeviceControl",
+   "line": 755,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPassStatus",
+   "line": 854,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPlanStatus",
+   "line": 874,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPassSrb",
+   "line": 889,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPassDrop",
+   "line": 918,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPassLocal",
+   "line": 946,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPassThrough",
+   "line": 986,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasSiocReply",
+   "line": 1080,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasMiniport",
+   "line": 1094,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "uasPassDispatch",
+   "line": 1189,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_pdo.c",
+   "function": "UasPdoPassFinish",
+   "line": 1221,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_streams.c",
+   "function": "uasStreamsSignal",
+   "line": 11,
+   "class": "S",
+   "place": "replaced",
+   "by": "RdcuClStreamsOpen and RdcuClStreamsClose"
+  },
+  {
+   "file": "uas_streams.c",
+   "function": "uasStreamsIoctl",
+   "line": 22,
+   "class": "S",
+   "place": "replaced",
+   "by": "RdcuClStreamsOpen and RdcuClStreamsClose"
+  },
+  {
+   "file": "uas_streams.c",
+   "function": "uasStreamsRequest",
+   "line": 51,
+   "class": "S",
+   "place": "replaced",
+   "by": "RdcuClStreamsOpen"
+  },
+  {
+   "file": "uas_streams.c",
+   "function": "UasStreamsOpen",
+   "line": 78,
+   "class": "S",
+   "place": "replaced",
+   "by": "RdcuClStreamsQuery and RdcuClStreamsOpen"
+  },
+  {
+   "file": "uas_streams.c",
+   "function": "UasStreamsPipe",
+   "line": 164,
+   "class": "S",
+   "place": "replaced",
+   "by": "RDCUCL_XFER.StreamId"
+  },
+  {
+   "file": "uas_streams.c",
+   "function": "UasStreamsClose",
+   "line": 174,
+   "class": "S",
+   "place": "replaced",
+   "by": "RdcuClStreamsClose"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "UasWaitEvent",
+   "line": 43,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClEventWait"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "UasZero",
+   "line": 55,
+   "class": "E",
+   "place": "core",
+   "carries": "UasZero",
+   "note": "a byte helper the engine calls, no C library in a core"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "UasCopy",
+   "line": 66,
+   "class": "E",
+   "place": "core",
+   "carries": "UasCopy",
+   "note": "a byte helper the engine calls, no C library in a core"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "UasCompleteIrp",
+   "line": 79,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasAddDevice",
+   "line": 87,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasUnload",
+   "line": 122,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchPnp",
+   "line": 127,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchPower",
+   "line": 138,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchInternal",
+   "line": 151,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchControl",
+   "line": 165,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchCreateClose",
+   "line": 180,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchOther",
+   "line": 187,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "uasDispatchSystemControl",
+   "line": 202,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_entry.c",
+   "function": "DriverEntry",
+   "line": 219,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasPoolInit",
+   "line": 28,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClMemAlloc"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasAlloc",
+   "line": 43,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClMemAlloc"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasFree",
+   "line": 54,
+   "class": "W",
+   "place": "replaced",
+   "by": "RdcuClMemFree"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasDataMdl",
+   "line": 69,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasFreeMdl",
+   "line": 87,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasLockBuffer",
+   "line": 103,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasUnlockBuffer",
+   "line": 130,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasIrpAlloc",
+   "line": 145,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  },
+  {
+   "file": "uas_mem.c",
+   "function": "UasIrpReset",
+   "line": 159,
+   "class": "W",
+   "place": "front end",
+   "task": "4.3"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+  "about": "USBNT 1.3's mass storage files, brought in as they stand as the unadapted candidate candidate/usbnt/storage (design record 0004, section 5): nothing renamed, split or restructured; the only change on arrival is LF to CRLF. usbblk.h comes with them so that the candidate holds what usbmsc.c includes; it is left out of src/basic/storage (record 0004, section 2). ntscsi.c, NT's side, is not brought (section 3).",
+  "source_snapshot": "WINUSB 1.4 NT line (1.3 snapshot)",
+  "dest": "candidate/usbnt/storage",
+  "manifest": "candidate/usbnt/storage/ARRIVAL.tsv",
+  "design_record": "record 0004 (proposed); task 3.1",
+  "path_rules": [],
+  "files": [
+    {"source": "src/usbmsc.c", "dest": "usbmsc.c"},
+    {"source": "src/usbscsi.h", "dest": "usbscsi.h"},
+    {"source": "src/usbblk.h", "dest": "usbblk.h"}
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "about": "The plan of the candidate candidate/winusb-1.4-pre/audio (design record 0014, section 8.1, and record 0017, section 4.1; roadmap tasks 7.1, 7.3 and 7.4; question 216): WINUSB 1.4-pre's sound engine and synthesizer, each file named by its path in WINUSB 1.4-pre and its SHA-256 (WINUSB 1.4-pre has no commit; question 214), with the line ranges that never enter the candidate, each by the SHA-1 of its text (LF line endings, the lines joined by LF) and the question that holds it. The check uses the tracked candidate.",
+  "source_snapshot": "WINUSB 1.4-pre",
+  "dest": "candidate/winusb-1.4-pre/audio",
+  "manifest": "candidate/winusb-1.4-pre/audio/ARRIVAL.tsv",
+  "held_list": "candidate/winusb-1.4-pre/audio/HELD.tsv",
+  "count": 5,
+  "design_record": "record 0014, section 8.1; record 0017, section 4.1; roadmap tasks 7.1, 7.3 and 7.4",
+  "files": [
+    {
+      "source": "src/core/aeng.c",
+      "name": "aeng.c",
+      "lines": 1723,
+      "sha256": "dfbe87913d521f920bdd16063275f7e5ca937541745db129770865ad487d7297",
+      "notices": "none",
+      "held": [
+        {
+          "lines": [
+            6,
+            9
+          ],
+          "sha1": "20f75f68b76a2739a6e573f9438f008d4e11cd92",
+          "question": 213,
+          "what": "the WIN_AUDIO branch of the Sound Blaster emulation's include and SB_ON() switch, up to its #else"
+        },
+        {
+          "lines": [
+            11,
+            11
+          ],
+          "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+          "question": 213,
+          "what": "the #endif of that switch, which leaves SB_ON() defined as 0"
+        },
+        {
+          "lines": [
+            589,
+            591
+          ],
+          "sha1": "bee83cc50fbdc385a20cb824af4db706c8611a66",
+          "question": 213,
+          "what": "the WIN_AUDIO block of out_service: the emulation's producer"
+        },
+        {
+          "lines": [
+            734,
+            739
+          ],
+          "sha1": "6c1e1f93d32f7a8c6c0b16325d01f1daa0bc7e80",
+          "question": 213,
+          "what": "the WIN_AUDIO block of the bridge's prototypes, both its sides"
+        },
+        {
+          "lines": [
+            744,
+            749
+          ],
+          "sha1": "3575887bb0d1d46bbe7191411b71567680fe413c",
+          "question": 213,
+          "what": "the WIN_AUDIO block of aeng_poll: the bridge's poll and the emulation's MIDI input, both sides"
+        },
+        {
+          "lines": [
+            772,
+            778
+          ],
+          "sha1": "739f1211cc875acdbb55dbee1155a7b8a2da4cf8",
+          "question": 213,
+          "what": "the WIN_AUDIO block of aeng_shutdown: the emulation's stop and the bridge's state, both sides"
+        },
+        {
+          "lines": [
+            821,
+            823
+          ],
+          "sha1": "5f775be9932dfefe9e88ee662866d8d20a343dbf",
+          "question": 213,
+          "what": "the WIN_AUDIO block of the bridge's MIDI prototype"
+        },
+        {
+          "lines": [
+            831,
+            833
+          ],
+          "sha1": "4cdc4c15dd9f16ce7384fb53885feed64b801619",
+          "question": 213,
+          "what": "the WIN_AUDIO block of aeng_midi: the MIDI path to WINAUDIO"
+        },
+        {
+          "lines": [
+            1183,
+            1515
+          ],
+          "sha1": "e90a4503c34287ed6bd86ea51cdefc109b169b2e",
+          "question": 213,
+          "what": "the sound bridge between WINAUDIO and WINUSB, both its sides"
+        }
+      ]
+    },
+    {
+      "source": "src/core/synth.c",
+      "name": "synth.c",
+      "lines": 715,
+      "sha256": "0a1f4ea75a305e0cd093067e7145b969429ff8aa84da38ae767e17baff2197ff",
+      "notices": "none",
+      "held": []
+    },
+    {
+      "source": "src/core/synthtab.h",
+      "name": "synthtab.h",
+      "lines": 172,
+      "sha256": "37a61d7d4d68d7d6653a9b87fb5b257a905133f8f26b6e4c251b2976f1fb5660",
+      "notices": "none",
+      "held": []
+    },
+    {
+      "source": "src/core/srctab.h",
+      "name": "srctab.h",
+      "lines": 270,
+      "sha256": "cdb41c7aa09c5e457685f52243f780b551fe741db60913503ea9f806c96af0c9",
+      "notices": "none",
+      "held": []
+    },
+    {
+      "source": "src/core/audio.h",
+      "name": "audio.h",
+      "lines": 168,
+      "sha256": "f40afafd1973d17e2d8ec834ffd477d42d97e06e8f163e758272489470d089b6",
+      "notices": "none",
+      "held": []
+    }
+  ]
+}

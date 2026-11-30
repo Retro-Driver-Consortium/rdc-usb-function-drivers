@@ -1,0 +1,168 @@
+{
+  "about": "The source-range map of usb-wdm-free's host test of usbcom's pure files, src/serial/usbcom/acmhost.c, into tests/host/rdcusrtv.c (design record 0013, sections 2 and 11), in the form of serial-ranges.json and checked with it; a map of its own because the test's own helpers have names the core uses for other things, which the linkage rule of rdc-usb-core's ranges.py reads by name alone.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_repo": "../usb-wdm-free",
+  "rename_map": "renames-serial.json",
+  "sources": [
+    "src/serial/usbcom/acmhost.c"
+  ],
+  "ranges": [
+    {
+      "source": "src/serial/usbcom/acmhost.c",
+      "lines": [
+        1,
+        488
+      ],
+      "sha1": "870d0abd818906016f829824278641987e3ffb21",
+      "what": "the vectors of the walk, the line, SERIAL_STATE, the queues, the port names",
+      "class": "test",
+      "dest": "tests/host/rdcusrtv.c",
+      "place": null
+    },
+    {
+      "source": "src/serial/usbcom/acmhost.c",
+      "lines": [
+        489,
+        516
+      ],
+      "sha1": "5e3d61658ad9298530d0795fedd26d6c306ae0ce",
+      "what": "FmtIs, TestFormat",
+      "class": "trace",
+      "dest": null,
+      "place": "candidate/usb-wdm-free/usbcom: the vectors of AcFormat, which is left out"
+    },
+    {
+      "source": "src/serial/usbcom/acmhost.c",
+      "lines": [
+        517,
+        1306
+      ],
+      "sha1": "231d90ba4cbf571e837870d5c69476a8697da369",
+      "what": "the modules' vectors, the vendor ports, CTS, main",
+      "class": "test",
+      "dest": "tests/host/rdcusrtv.c",
+      "place": null
+    }
+  ],
+  "edits": [
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        18,
+        19
+      ],
+      "sha1": "6689708736842521a3e5ea506175e48910d128e0",
+      "text": "#include \"rdcusrac.h\"\n#include \"rdcusrch.h\"",
+      "reason": "Record 0013, section 2: the file names of question 178."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        375,
+        375
+      ],
+      "sha1": "e98bc0a93080d8e3d5dc42a41da98811ae3e46c5",
+      "text": "typedef struct QS { AC_UPTR addr; AC_U32 size, count, get, put; AC_QUEUE q; AC_U8 buf[16]; } QS;",
+      "reason": "Record 0013, section 15.3 (question 372): a queue's memory address is held at pointer width, so that the queues work on amd64; on x86 the width is the one that was there."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        379,
+        379
+      ],
+      "sha1": "3b29bcd7a9a04aeccb11570c0c797bac59d2a9c9",
+      "text": "    s->addr = (AC_UPTR)s->buf; s->size = size; s->count = s->get = s->put = 0;",
+      "reason": "Record 0013, section 15.3 (question 372): a queue's memory address is held at pointer width, so that the queues work on amd64; on x86 the width is the one that was there."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        456,
+        456
+      ],
+      "sha1": "02ce3b208ec3af5c47f222b66c31f90824545cb7",
+      "text": "    rx.addr = (AC_UPTR)rx.buf; rx.get = 99;",
+      "reason": "Record 0013, section 15.3 (question 372): a queue's memory address is held at pointer width, so that the queues work on amd64; on x86 the width is the one that was there."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "delete",
+      "lines": [
+        1296,
+        1296
+      ],
+      "sha1": "26135d4273cf5dbe8e0111be7d6f61a12878891c",
+      "reason": "The vectors of AcFormat are left out with it (record 0013, section 2)."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        19
+      ],
+      "sha1": "4040b73657ee3c13d5ebfec8985ebba403e1e791",
+      "text": "#include \"rdcusrmd.h\"",
+      "reason": "Question 211: the test reads the CH341 module's step generator and framing, so it includes its family's header beside the chip core's."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        578
+      ],
+      "sha1": "fe4136b89a8ae3fdf1bf76ca4cf60180cbc8ac26",
+      "text": "    CHECK(AcChipFamily(0x1A86, 0x7523) == AC_FAM_CH341);\n    CHECK(AcChipFamily(0x1A86, 0x5523) == AC_FAM_CH341);\n    CHECK(AcChipFamily(0x4348, 0x5523) == AC_FAM_CH341);\n    CHECK(AcChipFamily(0x1A86, 0x7524) == AC_FAM_CDC);",
+      "reason": "Question 211: the CH340 and CH341 ids (1A86:7523, 1A86:5523, 4348:5523) are the family's, and 1A86:7524 is not."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        1142
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "static void TestCh341(void)\n{\n    /* The divisor and prescaler at every standard rate (ch_divisor). */\n    static const struct { AC_U32 Rate; AC_U16 Div; } g_Div[] = {\n        {      50, 0x1600 }, {      75, 0x6400 }, {     110, 0x2B04 },\n        {     134, 0x5104 }, {     150, 0xB200 }, {     200, 0x8B04 },\n        {     300, 0xD900 }, {     600, 0x6401 }, {    1200, 0xB201 },\n        {    1800, 0xCC01 }, {    2400, 0xD901 }, {    4800, 0x6402 },\n        {    7200, 0x9802 }, {    9600, 0xB202 }, {   14400, 0xCC02 },\n        {   19200, 0xD902 }, {   28800, 0x3003 }, {   38400, 0x6403 },\n        {   57600, 0x9803 }, {  115200, 0xCC03 }, {  128000, 0xD103 },\n        {  230400, 0xE603 }, {  256000, 0xD107 }, {  460800, 0xF303 },\n        {  500000, 0xF403 }, {  576000, 0xEB07 }, {  921600, 0xF307 },\n        { 1000000, 0xFA03 }, { 1500000, 0xFC03 }, { 2000000, 0xFD03 },\n        { 3000000, 0xFE03 }\n    };\n    AC_CHIP c;\n    AC_SETUP s;\n    AC_U8 d[18], lc[8], in[2], buf[8];\n    AC_U32 step, off, i;\n    AC_U16 st = 0;\n    int r, bits, par, stop;\n\n    for (i = 0; i < sizeof(g_Div) / sizeof(g_Div[0]); i++)\n        CHECK(AcCh341Divisor(g_Div[i].Rate) == g_Div[i].Div);\n    CHECK(AcCh341Divisor(0) == 0x0100 && AcCh341Divisor(45) == 0x0100);   /* 46 baud */\n    CHECK(AcCh341Divisor(4000000) == AcCh341Divisor(3000000));\n\n    /* CH340, version 0x30: the version, the serial init, 9600 8N1, both\n       lines off; every step's request and wValue. */\n    Dev(d, 0x1A86, 0x7523, 0x0110, 0x0100, 0, 64, 0);\n    AcChipSetup(&c, AC_FAM_CH341, d, 0, 64);\n    CHECK(c.Part == 0 && c.Limits.MinBaud == 46 && c.Limits.MaxBaud == 3000000);\n    CHECK(c.Limits.DataBits == DB_5_TO_8 && c.Limits.StopBits == (SB_1 | SB_2) &&\n          c.Limits.Parity == PAR_ALL);\n    step = 0;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0 && Is(&s, 0xC0, 0x5F, 0, 0, 2));\n    in[0] = 0x30; in[1] = 0;\n    step = 1;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(c.Part == 0x30 && r == AC_STEP_SEND && Is(&s, 0xC0, 0x95, 0x0005, 0, 2));\n    step = 2;                                         /* the BREAK register answered */\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA1, 0, 0, 0) && !(c.Flags & AC_CF_CHLIMIT));\n    step = 3;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0));\n    step = 4;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x2518, 0xC3, 0));\n    step = 5;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA4, 0xFFFF, 0, 0));\n    step = 6;\n    CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n    CHECK(!AcChipPolls(&c) && !AcChipResetsPipes(&c) && AcChipFlowCaps(&c) == 0 && AcChipBreak(&c));\n\n    /* Each open configures the part again, less the version read. */\n    step = 0;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA1, 0, 0, 0));\n    step = 1;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0));\n    step = 2;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x2518, 0xC3, 0));\n    step = 3;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA4, 0xFFFF, 0, 0));\n    step = 4;                                         /* the modem lines read */\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0xC0, 0x95, 0x0706, 0, 2));\n    in[0] = 0xF5; in[1] = 0xEE;                       /* CTS off, DSR and DCD on, RI off */\n    st = 0;\n    step = 5;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == (AC_STEP_DONE | AC_STEP_STATE) && st == (AC_SS_NOCTS | AC_SS_DSR | AC_SS_DCD));\n    step = 5;                                         /* a failed or short read: no state */\n    CHECK(Step(&c, AC_OP_OPEN, 0, NULL, &step, 0, in, 2, &s, &st) == AC_STEP_DONE);\n    step = 5;\n    CHECK(Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, in, 1, &s, &st) == AC_STEP_DONE);\n\n    /* The line coding's rate and LCR: 5 to 8 data bits, every parity, 1\n       and 2 stop bits. */\n    Lc7(lc, 115200, 0, 0, 8);\n    step = 0;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0xCC83, 0));\n    for (bits = 5; bits <= 8; bits++) {\n        for (par = 0; par <= 4; par++) {\n            for (stop = 0; stop <= 2; stop += 2) {\n                AC_U8 want = 0xC0;               /* receive and transmit on */\n                if (bits == 6) want |= 0x01;\n                else if (bits == 7) want |= 0x02;\n                else if (bits == 8) want |= 0x03;\n                if (par != 0) {\n                    want |= 0x08;\n                    if (par == 2 || par == 4) want |= 0x10;\n                    if (par == 3 || par == 4) want |= 0x20;\n                }\n                if (stop == 2) want |= 0x04;\n                Lc7(lc, 9600, (AC_U8)stop, (AC_U8)par, (AC_U8)bits);\n                step = 0;\n                Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n                CHECK(Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0));\n                step = 1;\n                r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n                CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x2518, want, 0));\n                step = 2;\n                CHECK(Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n            }\n        }\n    }\n\n    /* Break: read LCR and BREAK, clear BREAK and the transmitter, write\n       both; off sets them again. A failed read writes nothing. */\n    in[0] = 0xC3; in[1] = 0x40;\n    step = 0;\n    r = Step(&c, UCOP_BREAK, 0xFFFF, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0xC0, 0x95, 0x1805, 0, 2));\n    step = 1;\n    r = Step(&c, UCOP_BREAK, 0xFFFF, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1805, 0x00C2, 0));\n    in[0] = 0xC2; in[1] = 0x00;\n    step = 0;\n    Step(&c, UCOP_BREAK, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    step = 1;\n    r = Step(&c, UCOP_BREAK, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1805, 0x40C3, 0));\n    step = 1;\n    CHECK(Step(&c, UCOP_BREAK, 0xFFFF, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_DONE);\n\n    /* Close: DTR and RTS off, then BREAK and the transmitter released from\n       what the read gives (a break left on: 0x00 and 0x83). A failed or\n       short read writes nothing. */\n    step = 0;\n    r = Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA4, 0xFFFF, 0, 0));\n    step = 1;\n    r = Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0xC0, 0x95, 0x1805, 0, 2));\n    in[0] = 0x00; in[1] = 0x83;\n    step = 2;\n    r = Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1805, 0xC301, 0));\n    in[0] = 0xC2; in[1] = 0x00;\n    step = 2;\n    r = Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1805, 0x40C3, 0));\n    step = 3;\n    CHECK(Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n    step = 2;\n    CHECK(Step(&c, AC_OP_CLOSE, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_DONE);\n    step = 2;\n    CHECK(Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, in, 1, &s, &st) == AC_STEP_DONE);\n\n    /* DTR and RTS, active low. */\n    step = 0;\n    Step(&c, UCOP_CONTROL, 3, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(Is(&s, 0x40, 0xA4, 0xFF9F, 0, 0));\n    step = 0;\n    Step(&c, UCOP_CONTROL, 1, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(Is(&s, 0x40, 0xA4, 0xFFDF, 0, 0));\n    step = 0;\n    Step(&c, UCOP_CONTROL, 2, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(Is(&s, 0x40, 0xA4, 0xFFBF, 0, 0));\n    step = 0;\n    Step(&c, UCOP_CONTROL, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(Is(&s, 0x40, 0xA4, 0xFFFF, 0, 0));\n\n    /* The status packet's byte 2, the modem lines inverted. */\n    buf[0] = 0xC0; buf[1] = 0; buf[2] = 0xF3; buf[3] = 0;\n    off = 0;\n    CHECK(AcChipNotify(&c, buf, 4, &off, &st) == 1 &&\n          st == (AC_SS_NOCTS | AC_SS_RING | AC_SS_DCD));\n    CHECK(AcChipNotify(&c, buf, 4, &off, &st) == 0);\n    buf[2] = 0xFC;                                    /* CTS and DSR on */\n    off = 0;\n    CHECK(AcChipNotify(&c, buf, 4, &off, &st) == 1 && st == AC_SS_DSR);\n    off = 0;\n    CHECK(AcChipNotify(&c, buf, 3, &off, &st) == 0);\n\n    /* Version 0x28: bit 7 of the divisor is set, the line control is not. */\n    Dev(d, 0x1A86, 0x7523, 0x0110, 0x0100, 0, 64, 0);\n    AcChipSetup(&c, AC_FAM_CH341, d, 0, 64);\n    in[0] = 0x28; in[1] = 0;\n    step = 0;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    step = 1;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(c.Part == 0x28 && c.Limits.DataBits == DB(8) && c.Limits.StopBits == SB_1 &&\n          c.Limits.Parity == 0x01);\n    CHECK(AcCheckLine(&c.Limits, 9600, 8, 0, 0) == 0);\n    CHECK(AcCheckLine(&c.Limits, 9600, 7, 0, 0) == AC_IE_BYTESIZE);\n    CHECK(AcCheckLine(&c.Limits, 9600, 8, 1, 0) == AC_IE_DEFAULT);\n    step = 2;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA1, 0, 0, 0));\n    step = 3;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0));\n    step = 4;                                         /* no LCR: the modem control */\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA4, 0xFFFF, 0, 0));\n    step = 5;\n    CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n    Lc7(lc, 9600, 0, 0, 8);\n    step = 0;\n    Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n    step = 1;\n    CHECK(Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n\n    /* Version 0x27: no bit 7 either. */\n    in[0] = 0x27;\n    step = 1;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(c.Part == 0x27 && c.Limits.DataBits == DB(8));\n    step = 3;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0xB202, 0));\n\n    /* A restricted part: its BREAK register read stalls (Linux's\n       ch341_detect_quirks). No BREAK is offered, and below prescaler 3 the\n       divisor takes no factor: 110, 134 and 200 baud, 0x2B04, 0x5104 and\n       0x8B04 on a part that reads, are 0x9500, 0xA900 and 0xC500; rates at\n       prescaler 3 are as before. */\n    Dev(d, 0x1A86, 0x7523, 0x0110, 0x0100, 0, 64, 0);\n    AcChipSetup(&c, AC_FAM_CH341, d, 0, 64);\n    in[0] = 0x31; in[1] = 0;\n    step = 1;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    step = 2;\n    c.Stalled = 1;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    c.Stalled = 0;\n    CHECK(r == AC_STEP_SEND && step == 2 && Is(&s, 0x40, 0xA1, 0, 0, 0) &&\n          (c.Flags & AC_CF_CHLIMIT));\n    CHECK(!AcChipBreak(&c));\n    CHECK(AcCh341DivisorLimited(110) == 0x9500 && AcCh341DivisorLimited(134) == 0xA900 &&\n          AcCh341DivisorLimited(200) == 0xC500);\n    CHECK(AcCh341DivisorLimited(9600) == AcCh341Divisor(9600) &&\n          AcCh341DivisorLimited(115200) == AcCh341Divisor(115200) &&\n          AcCh341DivisorLimited(1000000) == AcCh341Divisor(1000000));\n    Lc7(lc, 110, 0, 0, 8);\n    step = 0;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0x9580, 0));\n    /* the restriction kept across an open, and a part that reads again clears it */\n    step = 1;\n    Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0) && !AcChipBreak(&c));\n    step = 2;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(AcChipBreak(&c));\n\n    /* A version read that fails or comes back short is asked again, three\n       times in all; then the part is not set up (the port is not started),\n       never taken for version 0. One that answers the second time goes on. */\n    Dev(d, 0x1A86, 0x7523, 0x0110, 0x0100, 0, 64, 0);\n    AcChipSetup(&c, AC_FAM_CH341, d, 0, 64);\n    step = 0;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0xC0, 0x5F, 0, 0, 2));\n    step = 1;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0 && Is(&s, 0xC0, 0x5F, 0, 0, 2));\n    step = 1;\n    in[0] = 0x30;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 1, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0 && Is(&s, 0xC0, 0x5F, 0, 0, 2));\n    step = 1;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == (AC_STEP_DONE | AC_STEP_FAIL) && c.Part == 0);\n    step = 0;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    step = 1;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    step = 1;\n    in[0] = 0x31; in[1] = 0;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && c.Part == 0x31 && Is(&s, 0xC0, 0x95, 0x0005, 0, 2));\n\n    /* Only a STALL of the BREAK read marks a restricted part. One that fails\n       otherwise (a timeout) or comes back short is read again, three times in\n       all, then the part is not set up; two bytes clear the restriction. */\n    c.Flags |= AC_CF_CHLIMIT;\n    step = 2;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 1 && Is(&s, 0xC0, 0x95, 0x0005, 0, 2) &&\n          (c.Flags & AC_CF_CHLIMIT));\n    step = 2;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 1, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 1 && Is(&s, 0xC0, 0x95, 0x0005, 0, 2));\n    step = 2;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == (AC_STEP_DONE | AC_STEP_FAIL));\n    step = 0;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    step = 1;\n    Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    step = 2;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 1, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 1 && (c.Flags & AC_CF_CHLIMIT));\n    step = 2;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 2 && Is(&s, 0x40, 0xA1, 0, 0, 0) &&\n          !(c.Flags & AC_CF_CHLIMIT));\n\n    /* A configuration write that fails is sent again, three times in all.\n       At the init the part is then not set up; a line coding stops at a\n       divisor that still fails, its line control not sent; an open stops\n       at the write that still fails. */\n    step = 3;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 2 && Is(&s, 0x40, 0xA1, 0, 0, 0));\n    step = 3;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 3 && Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0));\n    step = 4;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 3 && Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0));\n    step = 4;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 3);\n    step = 4;\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == (AC_STEP_DONE | AC_STEP_FAIL));\n    step = 6;                                         /* the modem write, the last */\n    r = Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 5 && Is(&s, 0x40, 0xA4, 0xFFFF, 0, 0));\n    step = 6;\n    CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n\n    Lc7(lc, 115200, 0, 0, 8);\n    step = 0;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0x9A, 0x1312, 0xCC83, 0));\n    step = 1;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0 && Is(&s, 0x40, 0x9A, 0x1312, 0xCC83, 0));\n    step = 1;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0);\n    step = 1;\n    CHECK(Step(&c, UCOP_LINE_CODING, 0, lc, &step, 0, NULL, 0, &s, &st) == AC_STEP_DONE);\n    step = 0;\n    Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n    step = 1;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 0, NULL, 0, &s, &st);\n    step = 1;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 1 && Is(&s, 0x40, 0x9A, 0x2518, 0xC3, 0));\n    step = 2;\n    r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 1 && Is(&s, 0x40, 0x9A, 0x2518, 0xC3, 0));\n    step = 2;\n    CHECK(Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n\n    step = 0;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0xA1, 0, 0, 0));\n    step = 1;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0 && Is(&s, 0x40, 0xA1, 0, 0, 0));\n    step = 1;\n    r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 0, NULL, 0, &s, &st);\n    CHECK(r == AC_STEP_SEND && step == 0);\n    step = 1;\n    CHECK(Step(&c, AC_OP_OPEN, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_DONE);\n}\n",
+      "reason": "Question 211: the CH341 module's cases, its set-up, rates, line control, modem lines, BREAK, a restricted part and the retries of its transfers."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        1300
+      ],
+      "sha1": "992e889ed5ff51f8945680ebbc9023d1a8bea0bb",
+      "text": "    TestCh341();",
+      "reason": "Question 211: the CH341 cases are run with the other chips'."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        1287,
+        1287
+      ],
+      "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+      "text": "#include \"rdcunopt.h\"\nRDCU_TEST_MAIN_VOID(rdcusrtvBody)",
+      "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+    }
+  ]
+}

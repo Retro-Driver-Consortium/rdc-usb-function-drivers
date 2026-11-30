@@ -1,0 +1,52 @@
+# rdcuvdu.imports - what rdcuvdu.sys (the webcam's stream class minidriver:
+# the WDM file src/class/video/rdcuvdsm.c with the policy rdcuvdfl.c, the
+# formats rdcuvdfm.c, the controls map rdcuvdpc.c, the video core
+# rdcuvdco.c and the URB adapter and WDM host of src/adapt; design record
+# 0044, section 16; roadmap task 8.2, step 5) may import on x86, for
+# scripts/check-imports.ps1. Drafted from the WDM file's external symbols
+# (scripts/test-videosm.ps1: the 21 kernel and HAL exports and the four
+# StreamClass names) and from scripts/imports/rdcuclwk.imports, what the
+# URB adapter and WDM host link, without its three contiguous-memory rows,
+# which the video core's path does not call. Every row is in
+# win98-first.exports and win98-second.exports beside this file and is
+# declared by the Windows 98 DDK's import libraries (WDM, HAL, NTOSKRNL and
+# STREAM).
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExQueueWorkItem
+ntoskrnl.exe!InterlockedCompareExchange
+ntoskrnl.exe!InterlockedExchange
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!MmMapLockedPages
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!RtlExtendedLargeIntegerDivide
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwWaitForSingleObject
+stream.sys!StreamClassCallAtNewPriority
+stream.sys!StreamClassCompleteRequestAndMarkQueueReady
+stream.sys!StreamClassRegisterAdapter
+stream.sys!StreamClassScheduleTimer

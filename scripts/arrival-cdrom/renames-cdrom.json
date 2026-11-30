@@ -1,0 +1,308 @@
+{
+  "about": "Historical source ranges, placements and edits retained as provenance by record 0073. The former source comparison is retired.",
+ "source": {
+  "project": "WINUSB",
+  "version": "1.2",
+  "repository": "https://github.com/ages2001/WINUSB",
+  "snapshot": "WINUSB 1.2"
+ },
+ "rows": [
+  {
+   "kind": "identifier",
+   "old": "u8",
+   "new": "UCHAR",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "WINUSB's byte type; the base types of the class cores (roadmap question 37)"
+  },
+  {
+   "kind": "identifier",
+   "old": "u32",
+   "new": "ULONG",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "WINUSB's 32-bit type; the same"
+  },
+  {
+   "kind": "identifier",
+   "old": "cdrom",
+   "new": "RdcuCd",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "the drive's structure tag; the typedef RDCU_CD names it"
+  },
+  {
+   "kind": "identifier",
+   "old": "cd_packet_fn",
+   "new": "RDCU_CD_PACKET",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "the packet function's type"
+  },
+  {
+   "kind": "identifier",
+   "old": "CDP_OUT",
+   "new": "RDCU_CD_OUT",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "the packet length's data-out bit"
+  },
+  {
+   "kind": "identifier",
+   "old": "RAWSECT",
+   "new": "RDCU_CD_RAWSECT",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "the raw sector's length"
+  },
+  {
+   "kind": "identifier",
+   "old": "memset",
+   "new": "RdcuCdFill",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "no C library in a core (AGENTS.md, Coding style): the core's own fill, in rdcucdmc.c"
+  },
+  {
+   "kind": "identifier",
+   "old": "be32",
+   "new": "RdcuCdBe32",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "put_be32",
+   "new": "RdcuCdPutBe32",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "cmd",
+   "new": "RdcuCdCmd",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported: one command with its sense fetch"
+  },
+  {
+   "kind": "identifier",
+   "old": "read_capacity",
+   "new": "RdcuCdReadCapacity",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "cd_ready",
+   "new": "RdcuCdReady",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "read_sectors",
+   "new": "RdcuCdReadSectors",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "cd_rw",
+   "new": "RdcuCdReadBlocks",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported, on the drive's state"
+  },
+  {
+   "kind": "identifier",
+   "old": "cd_media",
+   "new": "RdcuCdMedia",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "the Windows 9x port driver's medium query"
+  },
+  {
+   "kind": "identifier",
+   "old": "cd_command",
+   "new": "RdcuCdPassThrough",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "the Windows 9x port driver's pass-through"
+  },
+  {
+   "kind": "identifier",
+   "old": "rb2hsg",
+   "new": "RdcuCdMsfToLba",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "Red Book MSF to a logical block address"
+  },
+  {
+   "kind": "identifier",
+   "old": "hsg2rb",
+   "new": "RdcuCdLbaToMsf",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "a logical block address to Red Book MSF"
+  },
+  {
+   "kind": "identifier",
+   "old": "start_stop",
+   "new": "RdcuCdStartStop",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "lock_door",
+   "new": "RdcuCdLockDoor",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "read_toc",
+   "new": "RdcuCdReadTocMsf",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 3; proposed",
+   "why": "exported"
+  },
+  {
+   "kind": "identifier",
+   "old": "subq",
+   "new": "RdcuCdSubQ",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 10; proposed",
+   "why": "READ SUB-CHANNEL of the current position or the media catalog number into the drive's buffer (the audio step, record 0007, section 10)"
+  },
+  {
+   "kind": "identifier",
+   "old": "audio_busy",
+   "new": "RdcuCdAudioBusy",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 10; proposed",
+   "why": "a play going on (the audio step)"
+  },
+  {
+   "kind": "identifier",
+   "old": "play",
+   "new": "RdcuCdPlay",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 10; proposed",
+   "why": "PLAY AUDIO MSF (the audio step)"
+  },
+  {
+   "kind": "identifier",
+   "old": "pause_resume",
+   "new": "RdcuCdPauseResume",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 10; proposed",
+   "why": "PAUSE/RESUME (the audio step)"
+  },
+  {
+   "kind": "identifier",
+   "old": "msf",
+   "new": "RdcuCdMsf",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 10; proposed",
+   "why": "a 4-byte address field as minute, second, frame (the audio step)"
+  },
+  {
+   "kind": "identifier",
+   "old": "stop_play",
+   "new": "RdcuCdStopPlay",
+   "match": "word",
+   "contexts": [
+    "c-identifier"
+   ],
+   "record": "0007, section 10; proposed",
+   "why": "STOP PLAY/SCAN: the function the range map makes of WINUSB's stop request 669-674, named in its edit (the audio step)"
+  }
+ ]
+}

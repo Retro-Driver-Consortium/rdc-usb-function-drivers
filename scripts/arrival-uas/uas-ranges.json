@@ -1,0 +1,2705 @@
+{
+  "about": "The source-range map of design record 0006: xHCI98 3.6.0.0's src/uas/uas_iu.c and uas_iu.h, the pure part of its UAS driver, with the host test test/test_uas.c and its test/test_harness.h, every line placed once, in a file under src/class/uas or tests/host or left out with its class and place; each range pinned by the SHA-1 of its lines' LF text in the candidate, checked with scripts/arrival-usbnt/ranges.py against the tracked candidate. Classes as record 0006, section 2: IU the information units and what reading them needs, which come; test-IU the host vectors of those, test the shared check helpers, which come; W the Windows upper side, B built on xHCI98's private bus interface, left out until their tasks; E the transport engine's decisions, D a drive's own settings, S-E the stream recovery and the recovery phase, which come into src/class/uas/rdcuasdc.c and rdcuasdc.h with their vectors in tests/host/rdcuastd.c (design record 0012, section 11; roadmap questions 127, 128 and 160 to 164), and S the streams handshake, of which UasStreamsContract comes with them and UasStreamsAcked, on the bus's acknowledgment flag, is left out (question 161); a class with two letters joined holds both (W-D: uasBytes and uasClear, the pass-through's helpers that the answers of class D use, which come with the decisions, question 163). Lines of the decisions' vectors that read what has not arrived are left out with their own class (question 164). The destinations differ from their ranges by comments and by the edits listed below, each pinned to its source lines and with its reason; the rename map is empty.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "local_sources": {
+    "src/uas/uas_iu.c": "candidate/xhci98/uas/uas_iu.c",
+    "src/uas/uas_iu.h": "candidate/xhci98/uas/uas_iu.h",
+    "test/test_uas.c": "candidate/xhci98/uas/test/test_uas.c",
+    "test/test_harness.h": "candidate/xhci98/uas/test/test_harness.h"
+  },
+  "rename_map": "renames-uas.json",
+  "sources": [
+    "src/uas/uas_iu.c",
+    "src/uas/uas_iu.h",
+    "test/test_uas.c",
+    "test/test_harness.h"
+  ],
+  "ranges": [
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1,
+        7
+      ],
+      "sha1": "06be6b0a705ea022bcb1f3e48fd788a55abca2cd",
+      "what": "head comment, the include of uas_iu.h",
+      "class": "IU",
+      "dest": "src/class/uas/rdcuasiu.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        8,
+        17
+      ],
+      "sha1": "c05d9f12990068cdb524bc4b9dc19a003887aebb",
+      "what": "the includes of xhci98_streams.h and xhci98_xfer.h, the telemetry's two compile-time checks against the bus's counts",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        18,
+        476
+      ],
+      "sha1": "91ab3cc2208c5376b6ea1c9df11e083fcfafd1ee",
+      "what": "tags, the SAM LUN field, the COMMAND and TASK MANAGEMENT IUs built, the received IUs parsed, the configuration walk, REPORT LUNS, the status fold, the CDB direction",
+      "class": "IU",
+      "dest": "src/class/uas/rdcuasiu.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        477,
+        703
+      ],
+      "sha1": "d291f4aeb3ca6d4d3ce32a1bdee27a25050b8396",
+      "what": "the storage ids built from INQUIRY data (UasBuildId and its helpers)",
+      "class": "W",
+      "dest": "src/class/uas/rdcuaswp.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        704,
+        748
+      ],
+      "sha1": "f6ad9645a00a8f3b825f14f2ac921ce7990863b9",
+      "what": "telemetry buckets, the engine's counts at a command's start (record 0037, section 17.4; question 1095)",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        749,
+        828
+      ],
+      "sha1": "f5061ef690dfa110e063b8281791edba567b1269",
+      "what": "the transfer policy from the bus's answer, the device's own transfer limit (arrived, record 0046 section 4)",
+      "class": "B",
+      "dest": "src/class/uas/rdcuaswp.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        829,
+        935
+      ],
+      "sha1": "ed0de5246bc4582f7914065b6bec45a8e919247a",
+      "what": "the sense fold, the vital product data list, the medium identity compared (the medium check)",
+      "class": "E",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        936,
+        957
+      ],
+      "sha1": "0e71960ed713832a771e3b99f22311fef410bba7",
+      "what": "UasWakeDecide, on the bus's resume states",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        958,
+        980
+      ],
+      "sha1": "5ed9bf2ed0a7b2b7bba2835467e81ae680d4553c",
+      "what": "SCSI and ATA pass-through and the SMART requests: the section's head, uasRd16, uasRd32, uasWr32",
+      "class": "W",
+      "dest": "src/class/uas/rdcuaswp.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        981,
+        998
+      ],
+      "sha1": "0046c54dfb76969a9145c1cd66ace63ff538862d",
+      "what": "uasBytes and uasClear, which pass-through and the answers to a drive set so share (roadmap question 163)",
+      "class": "W-D",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        999,
+        1650
+      ],
+      "sha1": "b42b1523e949eb80ff398cb01bbbb2cdf1415da6",
+      "what": "SCSI and ATA pass-through and the SMART requests, from uasFits",
+      "class": "W",
+      "dest": "src/class/uas/rdcuaswp.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1651,
+        1734
+      ],
+      "sha1": "f5cc089164a9dbc3d30d4c0e3269fcf447c9ef1a",
+      "what": "ATA PASS-THROUGH answered for a drive set so, a drive's own refusal replayed, their sense",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1735,
+        1765
+      ],
+      "sha1": "5100462bba55575b287bbdd96e9e8c1c4d8eb60c",
+      "what": "UasFailPack, a failure for the bus's record, called by the front end's rdcuasbr.c alone (record 0037, section 17.5; question 1096)",
+      "class": "B",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1766,
+        1781
+      ],
+      "sha1": "a4581e57fbbfea5c0713fb7874e37614bcdf9df9",
+      "what": "UasFastResetDue, the faster reset",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1782,
+        1832
+      ],
+      "sha1": "20c0ab15a6232eba8131ccf578fb8a8ad5435663",
+      "what": "the timeout with the status in, the give-up count per direction",
+      "class": "E",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1833,
+        1839
+      ],
+      "sha1": "2cb75daf51893d334333387135513c4f7c530621",
+      "what": "UasFinalCancelDue, the faster reset",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1840,
+        1882
+      ],
+      "sha1": "0a024bef2f26412a17e502f525c7ac1d990d4fc4",
+      "what": "the stream recovery, the recovery phase after a port reset",
+      "class": "S-E",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1883,
+        1887
+      ],
+      "sha1": "85850a36f92c262367144cfbd853005653b931cb",
+      "what": "UasStreamsAcked, on the bus's acknowledgment flag",
+      "class": "S",
+      "dest": null,
+      "place": "candidate/xhci98/uas (design record 0012, sections 4.8 and 6: UasStreamsAcked reads the acknowledgment flag of xHCI98's bus, XHCI98_STREAMS_F_ACK_CONTRACT of xhci98_streams.h; in the core the acknowledgment is RDCUCL_STREAMS.AckMask of src/include/rdcuclle.h, whose count UasStreamsContract takes; roadmap question 161)"
+    },
+    {
+      "source": "src/uas/uas_iu.c",
+      "lines": [
+        1888,
+        1906
+      ],
+      "sha1": "f2a925082672fb0f8ecdb765758e98894dfebb21",
+      "what": "UasStreamsContract, the pump's barrier",
+      "class": "S-E",
+      "dest": "src/class/uas/rdcuasdc.c",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        1,
+        23
+      ],
+      "sha1": "46f37112139b56e9f0be208f25d8959e28d12e8e",
+      "what": "head comment, the include guard",
+      "class": "IU",
+      "dest": "src/class/uas/rdcuasiu.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        24,
+        24
+      ],
+      "sha1": "21d2ae6e9394668cf62e2b06edd05f01e526003c",
+      "what": "#include \"../xhci_compat.h\"",
+      "class": "IU",
+      "dest": "src/class/uas/rdcuasiu.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        25,
+        172
+      ],
+      "sha1": "a3bd69ddf773ee5562c0c90ab09828bfcd1c6db1",
+      "what": "IU ids and lengths, task attributes, task management functions, response codes, pipe usages, the interface triple, SCSI status, tags, the encoders, the parse, the LUN field, the configuration walk, REPORT LUNS, the status fold, the CDB direction",
+      "class": "IU",
+      "dest": "src/class/uas/rdcuasiu.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        173,
+        190
+      ],
+      "sha1": "a369d90d62f5c01d9d8e118c79bb920ea912c3c1",
+      "what": "the storage ids",
+      "class": "W",
+      "dest": "src/class/uas/rdcuaswp.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        191,
+        204
+      ],
+      "sha1": "e8cbc19623188cbc5c60d86c08365b2a171ac4f7",
+      "what": "telemetry buckets (record 0037, section 17.4)",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        205,
+        262
+      ],
+      "sha1": "11a66a3206667d2ee7e3354db4cb4dfece2fd421",
+      "what": "the transfer policy, the device's own limit (arrived, record 0046 section 4)",
+      "class": "B",
+      "dest": "src/class/uas/rdcuaswp.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        263,
+        324
+      ],
+      "sha1": "1bf12472672a68f4d870e41180a08c4359148d67",
+      "what": "the sense fold, the vital product data list, the LUN identity and its comparison",
+      "class": "E",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        325,
+        342
+      ],
+      "sha1": "9231c713efae55a4cfd84a271d1cd95c8d4c7e4f",
+      "what": "UasWakeDecide",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        343,
+        560
+      ],
+      "sha1": "e7d0b87616c834aed9c392fdbd6b4444e168ebb0",
+      "what": "pass-through and SMART",
+      "class": "W",
+      "dest": "src/class/uas/rdcuaswp.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        561,
+        595
+      ],
+      "sha1": "54e4495885a99ddc4356b4fd940a6e063f423420",
+      "what": "ATA PASS-THROUGH answered or replayed, their sense",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        596,
+        603
+      ],
+      "sha1": "15db760b82955edc2836f9a732cb949873ac04eb",
+      "what": "the comment of UasFailPack (record 0037, section 17.5)",
+      "class": "B",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        604,
+        623
+      ],
+      "sha1": "79009ccee8f575a048751caf6a5aadfca42cd0a1",
+      "what": "the faster reset",
+      "class": "D",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        624,
+        675
+      ],
+      "sha1": "e5da0b2009ba47534336ead8a16b1d4befcbfe22",
+      "what": "the timeout with the status in, the give-up count per direction",
+      "class": "E",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        676,
+        680
+      ],
+      "sha1": "15a78e405668df76c5be1f4976b84a38b1e4133d",
+      "what": "UasFailPack (record 0037, section 17.5)",
+      "class": "B",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        681,
+        748
+      ],
+      "sha1": "41ed78b1e541fc16f5e8bd627a9f6be95300a26f",
+      "what": "the stream recovery, the pump's barrier, the recovery phase after a port reset",
+      "class": "S-E",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        749,
+        762
+      ],
+      "sha1": "78e53ac13826fe6f6e7fc48b540b3a258c53edfc",
+      "what": "the streams handshake's comment and UAS_SC_*",
+      "class": "S",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        763,
+        763
+      ],
+      "sha1": "4c076d01be8ecd6edfde61ac4ca76573fd3ce236",
+      "what": "UasStreamsAcked's declaration",
+      "class": "S",
+      "dest": null,
+      "place": "candidate/xhci98/uas (design record 0012, sections 4.8 and 6: UasStreamsAcked reads the acknowledgment flag of xHCI98's bus, XHCI98_STREAMS_F_ACK_CONTRACT of xhci98_streams.h; in the core the acknowledgment is RDCUCL_STREAMS.AckMask of src/include/rdcuclle.h, whose count UasStreamsContract takes; roadmap question 161)"
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        764,
+        765
+      ],
+      "sha1": "e1481ac619f82d9438b94b2891006381198c0d01",
+      "what": "UasStreamsContract's declaration",
+      "class": "S",
+      "dest": "src/class/uas/rdcuasdc.h",
+      "place": null
+    },
+    {
+      "source": "src/uas/uas_iu.h",
+      "lines": [
+        766,
+        766
+      ],
+      "sha1": "456970150e9a570d7b527c2d095e95497ffc4f14",
+      "what": "the end of the include guard",
+      "class": "IU",
+      "dest": "src/class/uas/rdcuasiu.h",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1,
+        25
+      ],
+      "sha1": "2299c6806c95c9996b108ace4ca3ef0e9c95af94",
+      "what": "head comment, the C library's headers, the include of uas_iu.h",
+      "class": "test-IU",
+      "dest": "tests/host/rdcuasti.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        26,
+        27
+      ],
+      "sha1": "31f848796a515978ee07801b35610f53f85faa4c",
+      "what": "the includes of xhci98_xfer.h and xhci98_streams.h",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        28,
+        462
+      ],
+      "sha1": "82876487391c7d56e4c3e6da189521fb4f5a89fc",
+      "what": "the include of test_harness.h, bytes_eq, the vectors of tags, the COMMAND and TASK MANAGEMENT IUs, the parse, the LUN field, the configuration walk, REPORT LUNS, the status fold and the CDB direction",
+      "class": "test-IU",
+      "dest": "tests/host/rdcuasti.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        463,
+        564
+      ],
+      "sha1": "0dc75725db3ef81ab58588fdb5fe65af6fa7134c",
+      "what": "the storage ids' vectors",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        565,
+        586
+      ],
+      "sha1": "cacfd58c2271af8680fa95cea4af8e8c347493b6",
+      "what": "the telemetry buckets' vectors (record 0037, section 17.4)",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        587,
+        793
+      ],
+      "sha1": "09aee20e1e72e06a14ea7c0b4f91abf5ebc59654",
+      "what": "the transfer policy, the device's own limit (arrived, record 0046 section 4)",
+      "class": "B",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        794,
+        940
+      ],
+      "sha1": "f280c63b788975f8b54b288d0503e0a4a6ba5807",
+      "what": "the sense fold, the vital product data list, the medium identity",
+      "class": "E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        941,
+        968
+      ],
+      "sha1": "80a04925a15a8b5c7216e63084c804a3c55d5528",
+      "what": "the wake decision",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        969,
+        1793
+      ],
+      "sha1": "012f0629a9d2d5b19d116999bb994c74ae483398",
+      "what": "pass-through and SMART",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1794,
+        1809
+      ],
+      "sha1": "ddccb3aeae59a2bff2fc3bcc01c7210c3193063b",
+      "what": "test_no_ata: its head and the CDBs it reads",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1810,
+        1813
+      ],
+      "sha1": "72b650698ba7044073993f287947b2f3a6ee8c74",
+      "what": "test_no_ata: the CDB and registers only its pass-through part reads",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1814,
+        1816
+      ],
+      "sha1": "f976db12b039198cb73346d5297bd0b20d9506c6",
+      "what": "test_no_ata: the sense wanted, the sense buffer",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1817,
+        1821
+      ],
+      "sha1": "24421c62ea05fb083a4e538c5aa9d77036174921",
+      "what": "test_no_ata: the pass-through and SMART part's variables",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1822,
+        1822
+      ],
+      "sha1": "f302fc96102d7ee6253628acd9d7f0f1944acdbe",
+      "what": "test_no_ata: n",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1823,
+        1824
+      ],
+      "sha1": "a0320fdf2e79cb5d9a194e629df22250202d2cd9",
+      "what": "test_no_ata: the SMART part's variables",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1825,
+        1844
+      ],
+      "sha1": "4c3f528242b4b249e2daa2f703da21fcc53d6322",
+      "what": "test_no_ata: UasNoAtaCdb and UasInvalidCdbSense",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1845,
+        1890
+      ],
+      "sha1": "db98cb6189d79fb8bbed63b62b8f79f3ace6b57d",
+      "what": "test_no_ata: the answer through UasPtPlan, UasPtResult, UasSmartPlan and UasSmartResult",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1891,
+        1892
+      ],
+      "sha1": "b3127725f678ca5b1038b1df45a06f2ff4e1f544",
+      "what": "test_no_ata: its end",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1893,
+        1930
+      ],
+      "sha1": "90f3b843a83417acad8bd73c0ba2ff6f9f0ff809",
+      "what": "UasFailPack",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1931,
+        1962
+      ],
+      "sha1": "2bbf3733ebaa3ef5155e5f921f6f8e696cf79122",
+      "what": "the faster reset",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1963,
+        1963
+      ],
+      "sha1": "5cc6dc8823e33e20e3c02d6204036cc4ad2a6412",
+      "what": "the faster reset's event number in the bus's failure record",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1964,
+        1965
+      ],
+      "sha1": "b3127725f678ca5b1038b1df45a06f2ff4e1f544",
+      "what": "the faster reset: its end",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1966,
+        1988
+      ],
+      "sha1": "b83471b0b471f918f5bf974852f9491542026c9d",
+      "what": "the timeout with the status in",
+      "class": "E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1989,
+        1989
+      ],
+      "sha1": "2a38dc38d4ee2a4c79bdee66070e8a1e17f83e5d",
+      "what": "the final timeout's event number in the bus's failure record",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        1990,
+        2007
+      ],
+      "sha1": "752eb0455d2288869693510cfb38e36fbebfa0d5",
+      "what": "the give-up",
+      "class": "E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2008,
+        2008
+      ],
+      "sha1": "4976c8697d6d87e3def5d235a7370c30881973d0",
+      "what": "the give-up's event number in the bus's failure record",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2009,
+        2066
+      ],
+      "sha1": "68994d88262e9eb1f32c9de8b2a37395cde1acba",
+      "what": "the give-up count per direction",
+      "class": "E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2067,
+        2137
+      ],
+      "sha1": "d827ca993931363ec774b0bc201a72d8abfc45d5",
+      "what": "a drive's own refusal replayed",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2138,
+        2138
+      ],
+      "sha1": "ce9b718d628f9de89b5ac2a36fbe2c9f8abfda54",
+      "what": "the replay's event number in the bus's failure record",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2139,
+        2140
+      ],
+      "sha1": "b3127725f678ca5b1038b1df45a06f2ff4e1f544",
+      "what": "a drive's own refusal replayed: its end",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2141,
+        2245
+      ],
+      "sha1": "c4c8f0564c874e8d1547eda7c09d8f88fa16b7a7",
+      "what": "the stream recovery, the recovery phase, the head of the streams handshake's vectors",
+      "class": "S-E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2246,
+        2252
+      ],
+      "sha1": "e559e24fe9a98286576363cbb6d9974cd1848724",
+      "what": "UasStreamsAcked's vectors",
+      "class": "S",
+      "dest": null,
+      "place": "candidate/xhci98/uas (design record 0012, sections 4.8 and 6: UasStreamsAcked reads the acknowledgment flag of xHCI98's bus, XHCI98_STREAMS_F_ACK_CONTRACT of xhci98_streams.h; in the core the acknowledgment is RDCUCL_STREAMS.AckMask of src/include/rdcuclle.h, whose count UasStreamsContract takes; roadmap question 161)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2253,
+        2260
+      ],
+      "sha1": "d79e2d5faef7662c9a89047b30de93c66e51dfe2",
+      "what": "UasStreamsContract's vectors",
+      "class": "S-E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2261,
+        2262
+      ],
+      "sha1": "865133706516d234e57774bbb9d7a89910e24c7e",
+      "what": "main's head",
+      "class": "test-IU",
+      "dest": "tests/host/rdcuasti.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2263,
+        2264
+      ],
+      "sha1": "181fa5738d97876129094fdaa8dcb8b6568a0803",
+      "what": "main: the handshake and the stream recovery",
+      "class": "S-E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2265,
+        2265
+      ],
+      "sha1": "04587ebeebb4b85dd53b5cf6497a7e45da1d51b0",
+      "what": "main: the tags",
+      "class": "test-IU",
+      "dest": "tests/host/rdcuasti.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2266,
+        2266
+      ],
+      "sha1": "91f6236e155d887c4e837b76977dfc1547b17aac",
+      "what": "main: the telemetry buckets",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2267,
+        2268
+      ],
+      "sha1": "126673af4e96ed700d624eccbc230e15bcbf4a71",
+      "what": "main: the policy, the device's limit (arrived, record 0046 section 4)",
+      "class": "B",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2269,
+        2276
+      ],
+      "sha1": "460ad44fc0f781a326e97cb51f2fa19470574a22",
+      "what": "main: the IUs, the parse, the LUN field, the configuration walk, REPORT LUNS, the status fold, the CDB direction",
+      "class": "test-IU",
+      "dest": "tests/host/rdcuasti.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2277,
+        2277
+      ],
+      "sha1": "a75887cc32ab167f528ebec74dff72a2a3476c12",
+      "what": "main: the storage ids",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2278,
+        2280
+      ],
+      "sha1": "92fc6b9a4e0ef1fee13ee3609bd4368c87e37acc",
+      "what": "main: the sense fold, the vital product data list, the medium identity",
+      "class": "E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2281,
+        2281
+      ],
+      "sha1": "337f92264b61c7d8b8488aa1b758683a42194eec",
+      "what": "main: the wake decision",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2282,
+        2291
+      ],
+      "sha1": "0eb98edb7e933e6d22b86b8983ff6b03f5f9366f",
+      "what": "main: pass-through and SMART",
+      "class": "W",
+      "dest": "tests/host/rdcuastw.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2292,
+        2292
+      ],
+      "sha1": "627cfaaf5dbc6142c3463013d7c9136330595ab8",
+      "what": "main: ATA PASS-THROUGH answered",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2293,
+        2293
+      ],
+      "sha1": "1fd94c62f7bffa657e738d1addb4046799d988a5",
+      "what": "main: UasFailPack",
+      "class": "B",
+      "dest": null,
+      "place": "candidate/xhci98/uas (record 0006, section 2: built on the private interface of xHCI98's bus driver, xhci98_xfer.h and xhci98_streams.h (rdc-usb-windows src/include/rdcu_xfer.h; rdc-usb-core src/xhci/rdcu_streams.h), whose streams part rdc-usb-windows is designing anew; waits for roadmap task 4.4)"
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2294,
+        2294
+      ],
+      "sha1": "1bcc951e5055ac5cd0493b361d67691911dbaaa2",
+      "what": "main: the faster reset",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2295,
+        2296
+      ],
+      "sha1": "760187c13a683d679cd6861914e6e07206486801",
+      "what": "main: the timeout with the status in, the give-up",
+      "class": "E",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2297,
+        2297
+      ],
+      "sha1": "3b5dd83dd6af08b0985dab45627058663e233242",
+      "what": "main: the refusal replayed",
+      "class": "D",
+      "dest": "tests/host/rdcuastd.c",
+      "place": null
+    },
+    {
+      "source": "test/test_uas.c",
+      "lines": [
+        2298,
+        2301
+      ],
+      "sha1": "89e55bcf850fd6c21d08bf221234c001263cbada",
+      "what": "main's summary and its result",
+      "class": "test-IU",
+      "dest": "tests/host/rdcuasti.c",
+      "place": null
+    },
+    {
+      "source": "test/test_harness.h",
+      "lines": [
+        1,
+        100
+      ],
+      "sha1": "2f53382a775a3ce9e75192be0709170c7df5cf63",
+      "what": "the check helpers the host suites share, whole",
+      "class": "test",
+      "dest": "tests/host/rdcuasth.h",
+      "place": null
+    }
+  ],
+  "edits": [
+    {
+      "dest": "tests/host/rdcuasti.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        2261,
+        2262
+      ],
+      "sha1": "865133706516d234e57774bbb9d7a89910e24c7e",
+      "code": true,
+      "text": "#include \"rdcunopt.h\"\nRDCU_TEST_MAIN_VOID(rdcuastiBody)\n{",
+      "reason": "The shared host-test entry wrapper suppresses crash dialogs during altered-copy runs."
+    },
+    {
+      "dest": "src/class/uas/rdcuasiu.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        24,
+        24
+      ],
+      "sha1": "21d2ae6e9394668cf62e2b06edd05f01e526003c",
+      "code": true,
+      "text": "#include \"rdcutypes.h\"",
+      "reason": "Design record 0006, section 4: the pure part takes its base types from rdc-usb-core's src/include/rdcutypes.h (found by the include path of the build and of the tests) in place of xHCI98's ../xhci_compat.h, which outside its host-test build includes ntddk.h (its line 115) and so would bring the DDK into a core (roadmap question 2). The types are the same names and widths as xhci_compat.h's host-test branch gives them (roadmap question 37)."
+    },
+    {
+      "dest": "tests/host/rdcuasti.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        25,
+        25
+      ],
+      "sha1": "d4e67a1cad8d27f30d0e355e5470bfe78a476c27",
+      "code": true,
+      "text": "#include \"../../src/class/uas/rdcuasiu.h\"",
+      "reason": "Design record 0006, section 5: the test sits in tests/host and the core in src/class/uas, two levels apart, where xHCI98 has test/ beside src/; and the header is named rdcuasiu.h here (roadmap question 36). The include path moved by task 0.11."
+    },
+    {
+      "dest": "src/class/uas/rdcuasiu.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        7,
+        7
+      ],
+      "sha1": "88cd5c71f5b86566cd9db3ef8e21fc5921b17d56",
+      "code": true,
+      "text": "#include \"rdcuasiu.h\"",
+      "reason": "Roadmap question 36 (maintainers: \"rdcu prefix\"): the UAS core's files take the rdcu prefix, and xHCI98's uas_iu.h is src/class/uas/rdcuasiu.h here."
+    },
+    {
+      "dest": "tests/host/rdcuasti.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        28,
+        28
+      ],
+      "sha1": "334abe75446d0815f60ee12576a68f574a046097",
+      "code": true,
+      "text": "#include \"rdcuasth.h\"",
+      "reason": "Roadmap question 36 (maintainers: \"rdcu prefix\"): the UAS core's files take the rdcu prefix, and xHCI98's test_harness.h is tests/host/rdcuasth.h here."
+    },
+    {
+      "dest": "src/class/uas/rdcuasiu.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        151,
+        151
+      ],
+      "sha1": "7497545a9765cbf1b3a0b41ca65dbaaf36ca256b",
+      "code": true,
+      "linkage": true,
+      "text": "ULONG uasGet16(const UCHAR *p)",
+      "reason": "Linkage (roadmap question 162): uasGet16 is static in uas_iu.c, used there by the parse of the received IUs, which stays in rdcuasiu.c, and by UasVpdListComplete and UasVpdListHas of the medium check, which go to src/class/uas/rdcuasdc.c (design record 0012, section 11); it loses static and is declared in rdcuasiu.h."
+    },
+    {
+      "dest": "src/class/uas/rdcuasiu.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        171
+      ],
+      "sha1": "37d47aa78660ee4b5d411833dbf6005f5f0111f0",
+      "code": true,
+      "text": "ULONG uasGet16(const UCHAR *p);",
+      "reason": "Linkage (roadmap question 162): the declaration of uasGet16, defined in rdcuasiu.c and used by src/class/uas/rdcuasdc.c, beside the other functions rdcuasiu.c defines."
+    },
+    {
+      "dest": "src/class/uas/rdcuasdc.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        191
+      ],
+      "sha1": "f779b662a5fb3103ad7abdaee0c1370685ccacd3",
+      "code": true,
+      "text": "#ifndef RDCUASDC_H\n#define RDCUASDC_H\n\n#include \"rdcuasiu.h\"\n",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the decisions' header is a file of its own here, where xHCI98 declares them in uas_iu.h, whose include guard and base types rdcuasiu.h holds; rdcuasdc.h has its own guard and takes the base types and the protocol's constants (UAS_SCSI_CHECK_CONDITION) from rdcuasiu.h."
+    },
+    {
+      "dest": "src/class/uas/rdcuasdc.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        765
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "code": true,
+      "text": "#endif",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the end of rdcuasdc.h's own include guard."
+    },
+    {
+      "dest": "src/class/uas/rdcuasdc.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        704
+      ],
+      "sha1": "f63e410522263c4f69bdb81b4652499d7dcf50e6",
+      "code": true,
+      "text": "#include \"rdcuasdc.h\"\n",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the decisions are a file of their own here, which includes their header, rdcuasdc.h, where xHCI98's uas_iu.c includes uas_iu.h."
+    },
+    {
+      "dest": "tests/host/rdcuastd.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        565
+      ],
+      "sha1": "61e36978db67dbf7145140a5f8611f53f2e70aa4",
+      "code": true,
+      "text": "#include <stdio.h>\n#include <string.h>\n#include \"../../src/class/uas/rdcuasdc.h\"\n#include \"rdcuasth.h\"\n",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the decisions' vectors are a test program of their own here, so they include, as test_uas.c 22-28 do for the whole test, the C library's headers, the decisions' header by its path here (the test in tests/host, the core in src/class/uas) and the check helpers, rdcuasth.h, xHCI98's test_harness.h. The include path moved by task 0.11."
+    },
+    {
+      "dest": "tests/host/rdcuastd.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        565
+      ],
+      "sha1": "61e36978db67dbf7145140a5f8611f53f2e70aa4",
+      "code": true,
+      "text": "static int td_bytes_eq(const UCHAR *a, const UCHAR *b, ULONG n)\n{\n    return memcmp(a, b, n) == 0;\n}\n",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): test_uas.c's bytes_eq (30-33), which its vectors of UasInvalidCdbSense read, written again in this test program, since its text arrived in tests/host/rdcuasti.c, a program of its own; named td_bytes_eq here, so that the map's linkage rule does not take the two programs' helpers for one static function used across files."
+    },
+    {
+      "dest": "tests/host/rdcuastd.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1836,
+        1836
+      ],
+      "sha1": "dd1cb313c932227f3e68972c504a097a1642c9d3",
+      "code": true,
+      "text": "    CHECK(td_bytes_eq(sense, want, 18), \"fixed, ILLEGAL REQUEST, 24h/00h\");",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the name of this test program's own copy of bytes_eq, td_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastd.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1840,
+        1840
+      ],
+      "sha1": "c610d7f26644238e6627400b879b8a959ae6a2d1",
+      "code": true,
+      "text": "    CHECK(td_bytes_eq(sense, want, 8), \"the first 8 bytes\");",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the name of this test program's own copy of bytes_eq, td_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastd.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        2263
+      ],
+      "sha1": "5833f27445e225ff9bfa6d1104a693d861443e98",
+      "code": true,
+      "text": "#include \"rdcunopt.h\"\nRDCU_TEST_MAIN_VOID(rdcuastdBody)\n{",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the head of this test program's main, test_uas.c 2261-2262, whose text arrived in tests/host/rdcuasti.c. The shared host-test entry wrapper suppresses crash dialogs during altered-copy runs."
+    },
+    {
+      "dest": "tests/host/rdcuastd.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        2297
+      ],
+      "sha1": "3b5dd83dd6af08b0985dab45627058663e233242",
+      "code": true,
+      "text": "\n    printf(\"\\n%d checks, %d failures\\n\", checks, failures);\n    return failures;\n}",
+      "reason": "Design record 0012, section 11 (roadmap questions 127, 128 and 160): the summary and result of this test program's main, test_uas.c 2298-2301, whose text arrived in tests/host/rdcuasti.c."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        173
+      ],
+      "sha1": "f779b662a5fb3103ad7abdaee0c1370685ccacd3",
+      "code": true,
+      "text": "#ifndef RDCUASWP_H\n#define RDCUASWP_H\n\n#include \"rdcuasiu.h\"\n",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the storage ids' header is a file of its own here, the front end's pure part, where xHCI98 declares them in uas_iu.h; it takes the base types through rdcuasiu.h."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        560
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "code": true,
+      "text": "ULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, BOOLEAN ios);\n\n#endif",
+      "reason": "Task 4.7 declares the shared UAS size calculation before the closing include guard. Design record 0037, section 4 (roadmap questions 595 and 698): the end of rdcuaswp.h's own include guard. After the pass-through and SMART part since Design record 0046, section 6.1 (roadmap question 1022)."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        477
+      ],
+      "sha1": "f63e410522263c4f69bdb81b4652499d7dcf50e6",
+      "code": true,
+      "text": "#include \"rdcuaswp.h\"\n#include \"rdcuasif.h\"\n",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the storage ids are a file of their own here, the front end's pure part, which includes its header, rdcuaswp.h."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        596,
+        596
+      ],
+      "sha1": "9b065d4d4ac43fd06c367b0627882cf7ac2993c6",
+      "code": true,
+      "text": "#define UAS_ENUMERATOR  \"RDCUUAS\\\\\"",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator of a unit's device id is RDCUUAS, in place of xHCI98's XHCIUAS (record 0030, section 2.2)."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        1650
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "code": true,
+      "text": "\nULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, BOOLEAN ios)\n{\n    ULONG commandCeiling = ios ? UAS_POLICY_FALLBACK_BYTES : RDCUUAS_COMMAND_MAX;\n    ULONG ceiling = pipeCeiling < commandCeiling ? pipeCeiling : commandCeiling;\n\n    return policyBytes < ceiling ? policyBytes : ceiling;\n}\n",
+      "reason": "Record 0046, section 4 (task 4.7): bound the UAS policy by the engine, adapter and I/O Supervisor limits."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        463
+      ],
+      "sha1": "f63e410522263c4f69bdb81b4652499d7dcf50e6",
+      "code": true,
+      "text": "#include <stdio.h>\n#include <string.h>\n#include \"../../src/class/uas/rdcuaswp.h\"\n#include \"../../src/class/uas/rdcuasdc.h\"\n#include \"rdcuasth.h\"\n",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the storage ids' vectors are a test program of their own here, so they include, as test_uas.c does at its head (lines 1-28), the C library's headers they read, the ids' header and the shared check helpers. Since Design record 0046, section 6.1 (roadmap question 1022), the decisions' header too, for the lines of test_no_ata that read UasNoAtaCdb and UasInvalidCdbSense. The include path moved by task 0.11."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        486,
+        486
+      ],
+      "sha1": "a25a676f89a9529c5dfbe5dccf3e1f9265480577",
+      "code": true,
+      "text": "    CHECK(strcmp(out, \"RDCUUAS\\\\Disk&Ven_SanDisk&Prod_Extreme_Pro&Rev_1.00\")",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        494,
+        494
+      ],
+      "sha1": "d8a817385be6eb942806514219e47175a298442d",
+      "code": true,
+      "text": "    CHECK(strcmp(p, \"RDCUUAS\\\\DiskSanDisk_Extreme_Pro_____1.00\") == 0,",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        497,
+        497
+      ],
+      "sha1": "6c1386df7bcf73144552db5acdfcb908aff90064",
+      "code": true,
+      "text": "    CHECK(strcmp(p, \"RDCUUAS\\\\DiskSanDisk_Extreme_Pro_____\") == 0,",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        500,
+        500
+      ],
+      "sha1": "061e51c0b0962919815b3ae6b63a939743aee49e",
+      "code": true,
+      "text": "    CHECK(strcmp(p, \"RDCUUAS\\\\DiskSanDisk_\") == 0, \"the vendor alone\");",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        512,
+        512
+      ],
+      "sha1": "c4fa3be275c31fc10fcdaba052881a8d667c4f57",
+      "code": true,
+      "text": "    CHECK(n != 0 && strcmp(out, \"RDCUUAS\\\\Disk\") == 0 &&",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        533,
+        533
+      ],
+      "sha1": "60b18b6791dbdc3528061cc01f0d092f277674cc",
+      "code": true,
+      "text": "    CHECK(n != 0 && strncmp(out, \"RDCUUAS\\\\CdRom\", 13) == 0 &&",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        540,
+        540
+      ],
+      "sha1": "e5cfb0ab8d6eb175f9ead721ff4cb69810faa869",
+      "code": true,
+      "text": "    CHECK(n != 0 && strcmp(out, \"RDCUUAS\\\\Disk\") == 0,",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        546,
+        546
+      ],
+      "sha1": "55e6f46241160c5755bf041ab1119119ad0cf2d0",
+      "code": true,
+      "text": "    CHECK(n != 0 && strncmp(out, \"RDCUUAS\\\\Other\", 13) == 0 && *p == 0,",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        553,
+        553
+      ],
+      "sha1": "3886fb4f73eedc351697ef2ad92264dec2425b17",
+      "code": true,
+      "text": "    CHECK(n != 0 && strncmp(out, \"RDCUUAS\\\\Disk&Ven___nDisk\", 24) == 0,",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the enumerator RDCUUAS, as the source's UAS_ENUMERATOR is renamed; the same length, so each strncmp count stands."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        2267
+      ],
+      "sha1": "5515a8d08688e13cbe5019c794e17fae6c3d76d0",
+      "code": true,
+      "text": "#include \"rdcunopt.h\"\nRDCU_TEST_MAIN_VOID(rdcuastwBody)\n{",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the head of this test program's main, test_uas.c 2261-2262, whose text arrived in tests/host/rdcuasti.c. Record 0046 section 4: before the policy calls, now arrived too. The shared host-test entry wrapper suppresses crash dialogs during altered-copy runs."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        2291
+      ],
+      "sha1": "f3683398e908c1845999423add3e2821d3b802ca",
+      "code": true,
+      "text": "    test_no_ata_pt();\n\n    printf(\"\\n%d checks, %d failures\\n\", checks, failures);\n    return failures;\n}",
+      "reason": "Design record 0037, section 4 (roadmap questions 595 and 698): the summary and result of this test program's main, test_uas.c 2298-2301, whose text arrived in tests/host/rdcuasti.c. After main's pass-through calls (2282-2291) since Design record 0046, section 6.1 (roadmap question 1022), with the call of test_no_ata's pass-through lines (2292's, whose test is in tests/host/rdcuastd.c)."
+    },
+    {
+      "dest": "src/class/uas/rdcuasdc.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        981,
+        981
+      ],
+      "sha1": "6279b84497e13e26af72482519222a8f8ef9625f",
+      "code": true,
+      "linkage": true,
+      "text": "VOID uasBytes(PUCHAR dst, const UCHAR *src, ULONG n)",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the pass-through and SMART part, arrived in rdcuaswp.c, reads this helper of the decisions (question 163), so it is external here, one copy for both files, as uasGet16 is."
+    },
+    {
+      "dest": "src/class/uas/rdcuasdc.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        990,
+        990
+      ],
+      "sha1": "e9110cc11ce38807fcf3713f97598841a3ee19f8",
+      "code": true,
+      "linkage": true,
+      "text": "VOID uasClear(PUCHAR dst, ULONG n)",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the pass-through and SMART part, arrived in rdcuaswp.c, reads this helper of the decisions (question 163), so it is external here, one copy for both files, as uasGet16 is."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        958
+      ],
+      "sha1": "f63e410522263c4f69bdb81b4652499d7dcf50e6",
+      "code": true,
+      "text": "VOID uasBytes(PUCHAR dst, const UCHAR *src, ULONG n);\nVOID uasClear(PUCHAR dst, ULONG n);\n",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the declarations of rdcuasdc.c's uasBytes and uasClear (uas_iu.c 981-998), which the pass-through part reads and which arrived with the decisions."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        969
+      ],
+      "sha1": "f63e410522263c4f69bdb81b4652499d7dcf50e6",
+      "code": true,
+      "text": "static int tw_bytes_eq(const UCHAR *a, const UCHAR *b, ULONG n)\n{\n    return memcmp(a, b, n) == 0;\n}\n",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): test_uas.c's bytes_eq (30-33), whose text arrived in tests/host/rdcuasti.c, a test program of its own, as a copy of this program's own named tw_bytes_eq, as rdcuastd.c has td_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1102,
+        1102
+      ],
+      "sha1": "0770c871fcc984519b45828ae9f50acca262e2df",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(p.Cdb, inquiry, 6), \"the CDB as sent\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1203,
+        1203
+      ],
+      "sha1": "f358276ede9f6bcf226b550da06dac223363227c",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(p.Cdb, inquiry, 6), \"the CDB at 36\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1256,
+        1256
+      ],
+      "sha1": "2d22a81fabf7e758d44f1ce554e500e8f7186e08",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cdb, identWant, 16),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1260,
+        1260
+      ],
+      "sha1": "383b4f063edf3b5a7058c3d70602a6f700c1467a",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cdb, identWant, 16), \"sent with count 1\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1263,
+        1263
+      ],
+      "sha1": "41a78a95ae148b54fa9a8da9347941f50a0db0e1",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cdb, identWant, 16), \"sent with count 1 too\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1274,
+        1274
+      ],
+      "sha1": "aeee30dea73e2bdf6c1db571c08b17a8a1df2058",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cdb, rdWant, 16),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1278,
+        1278
+      ],
+      "sha1": "605083d7d8a4b4a4af829c3833bea23b3b676ceb",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cdb, rsWant, 16), \"non-data (3), CK_COND, no length\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1312,
+        1312
+      ],
+      "sha1": "c3c0c53bec698671d3f290f845205dc036a86b9b",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(p.Cur, ident, 8), \"the task file kept\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1367,
+        1367
+      ],
+      "sha1": "16d0136d6fb704442b1a97720908a45c255e5b41",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cur, descCur, 8), \"ERROR, COUNT, LBA low/mid/high, DEVICE,\"",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1369,
+        1369
+      ],
+      "sha1": "a1e13aa63793c59fe534870e864ad7c2989fc83c",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(prev, descPrev, 8), \"EXTEND: the upper bytes\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1374,
+        1374
+      ],
+      "sha1": "e7c21883d9e97be054b0183eede1f1f98d04688e",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(prev, zero8, 8), \"no upper bytes taken\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1383,
+        1383
+      ],
+      "sha1": "ffc66e4cd1d6d93e2cb721a62f70ec91b3f3f27d",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(cur, fixedCur, 8), \"INFORMATION and COMMAND-SPECIFIC\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1441,
+        1441
+      ],
+      "sha1": "e9fd7830ae724f9c8796fe12ae0eed4f9a947eb5",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 44, illegal, 18), \"the sense at its offset\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1469,
+        1469
+      ],
+      "sha1": "a2057fb373ded44134c7edd5abeb4ff1973a17d7",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 32, identBack, 8),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1471,
+        1471
+      ],
+      "sha1": "a3de97860ce64900ef1ce2329579c2747d8c18ce",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 24, zero, 8), \"previous registers as sent\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1477,
+        1477
+      ],
+      "sha1": "1dbfadca14c1e59d6ebaaca553b31259093e8928",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 32, identNoRegs, 8),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1488,
+        1488
+      ],
+      "sha1": "662aa7fa63adb40f767e14aeb1325fd3e638a9ee",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 32, rsBack, 8),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1497,
+        1497
+      ],
+      "sha1": "f49cc63576f74bd82e1870fbb70b3891b73541f9",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 32, noRegsBack, 8),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1601,
+        1601
+      ],
+      "sha1": "cd6d1a302e11e102514ccf1d91f4fe449b9c38b7",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(p.Cdb, readWant, 16),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1620,
+        1620
+      ],
+      "sha1": "3b6c9e005aaf574b39b77e4323957bf0385385a0",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(p.Cdb, rsWant, 16), \"non-data, CK_COND\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1651,
+        1651
+      ],
+      "sha1": "3c12c36b99a5b2bbf1e13d96196fec6201befcf4",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(p.Cdb, identWant, 16),",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1714,
+        1714
+      ],
+      "sha1": "76e52c09e33b828d66447d7ca15de36110202898",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(out + 16, data, 512), \"the data\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1755,
+        1755
+      ],
+      "sha1": "177dd01a9cf99adf69da98bf7853d8feef8fa97d",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(out + 16, okRegs, 8), \"IDEREGS: 4Fh/C2h, Status 50h\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1856,
+        1856
+      ],
+      "sha1": "d413e03a14c5d57774c4ddb0b0f7968f57353c35",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 44, want, 18), \"the sense in place\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        1867,
+        1867
+      ],
+      "sha1": "fb7b789b425c775e0066dead3fdb98e94df2623d",
+      "code": true,
+      "text": "    CHECK(tw_bytes_eq(ptbuf + 32, identNoRegs, 8), \"Error 04h, Status 51h\");",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the name of this test program's own copy of bytes_eq, tw_bytes_eq."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        1810
+      ],
+      "sha1": "afe6f6c4711f1e95031afbbf542aa79afbef73b6",
+      "code": true,
+      "text": "static void test_no_ata_pt(void)\n{\n    static const UCHAR ata16[16] = { 0x85, 0x08, 0x0E, 0, 0, 0, 1, 0, 0, 0,\n                                     0, 0, 0, 0xA0, 0xEC, 0 };\n",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the pass-through and SMART lines of test_no_ata (1802-1892), whose other lines arrived in tests/host/rdcuastd.c, as a function of their own here, with its head and the CDB ata16 they read of its D lines (1804-1805), repeated."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        1813
+      ],
+      "sha1": "6a571217597832f42d3d94a5dd070efe38d18ce0",
+      "code": true,
+      "text": "    static const UCHAR want[18] = { 0x70, 0, 0x05, 0, 0, 0, 0, 10, 0, 0,\n                                    0, 0, 0x24, 0x00, 0, 0, 0, 0 };\n    UCHAR sense[32];",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the sense test_no_ata's pass-through lines compare with and the buffer they read (1814-1816, its D lines), repeated in the function of their own."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        1821
+      ],
+      "sha1": "59e2dfe3d769dd632dea2220402beed0b51e9b61",
+      "code": true,
+      "text": "    ULONG n;",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the count test_no_ata's pass-through lines read (1822, its D line), repeated in the function of their own."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        1890
+      ],
+      "sha1": "72f6d3d9ee441da417072bbe8b5684d787a73907",
+      "code": true,
+      "text": "}\n",
+      "reason": "Design record 0046, section 6.1 (roadmap question 1022): the end of the function of test_no_ata's pass-through lines (1891, its D line)."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        753,
+        753
+      ],
+      "sha1": "15f33adcb0939e46624cf28c5fc3444197838a89",
+      "code": true,
+      "text": "ULONG UasPolicyValue(ULONG sent, const UAS_BR_POLICY *reply,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        759,
+        759
+      ],
+      "sha1": "2b16cfea501d2260346bc731e115adcadcd94ae7",
+      "code": true,
+      "text": "        *source = UAS_BR_TELE_SRC_UNSUPPORTED;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        763,
+        763
+      ],
+      "sha1": "e3eda2db77286f7312e685ce09081417d9f3c707",
+      "code": true,
+      "text": "        *source = UAS_BR_TELE_SRC_MALFORMED;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        767,
+        767
+      ],
+      "sha1": "2d4d1afead396286ef0c0985d142bce5ff561e6b",
+      "code": true,
+      "text": "        *source = UAS_BR_TELE_SRC_TRANSPORT;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        770,
+        770
+      ],
+      "sha1": "5cb5eef294cc8fc3d8df3d506483ec88901d2dbc",
+      "code": true,
+      "text": "    *source = UAS_BR_TELE_SRC_MALFORMED;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        771,
+        771
+      ],
+      "sha1": "6bcb90636692fe0bb3784354def3a75aa7bd9b12",
+      "code": true,
+      "text": "    if (reply->Signature != UAS_BR_POLICY_SIGNATURE ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        772,
+        772
+      ],
+      "sha1": "612ba84b42f96f1819a610a019bb9be17ab52312",
+      "code": true,
+      "text": "        reply->Version != UAS_BR_POLICY_VERSION ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        773,
+        773
+      ],
+      "sha1": "b1555c25d46a9fcb3e4796bcb919554c3f251b71",
+      "code": true,
+      "text": "        reply->Size != sizeof(UAS_BR_POLICY) ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        774,
+        774
+      ],
+      "sha1": "cc6bafbb0ae078d08afba025c28dabb4b5f4590e",
+      "code": true,
+      "text": "        reply->Status != UAS_BR_POLICY_SUCCESS ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        775,
+        775
+      ],
+      "sha1": "3f6922dcd937c35581867219dcd78540bfb58169",
+      "code": true,
+      "text": "        reply->MinBytes != UAS_BR_POLICY_MIN_BYTES ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        776,
+        776
+      ],
+      "sha1": "ca92e82ccb832c5ee2c9cd55c78c3fe26b593284",
+      "code": true,
+      "text": "        reply->MaxBytes != UAS_BR_POLICY_MAX_BYTES ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        777,
+        777
+      ],
+      "sha1": "c47d1a31c010a29daa9b86aecf71dc5b3ebe8ffc",
+      "code": true,
+      "text": "        reply->StepBytes != UAS_BR_POLICY_STEP_BYTES ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        778,
+        778
+      ],
+      "sha1": "309c2ae7a794934afcd90841d42414e631ba7bb7",
+      "code": true,
+      "text": "        reply->CommandBytes < UAS_BR_POLICY_MIN_BYTES ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        779,
+        779
+      ],
+      "sha1": "2b6c604727e42d51599069962a30787c39c6be67",
+      "code": true,
+      "text": "        reply->CommandBytes > UAS_BR_POLICY_MAX_BYTES ||",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        780,
+        780
+      ],
+      "sha1": "d481a38816728dd79f979ebb452784f7ec0386fe",
+      "code": true,
+      "text": "        (reply->CommandBytes % UAS_BR_POLICY_STEP_BYTES) != 0) {",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        788,
+        788
+      ],
+      "sha1": "e052062d37220adbd08b9a4fc7a48dfc5cc22390",
+      "code": true,
+      "text": "    *source = UAS_BR_TELE_SRC_BUS;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        811,
+        811
+      ],
+      "sha1": "33a8d230177d9b169127631bd5c6a0a1b584c610",
+      "code": true,
+      "text": "    if (busSource != UAS_BR_TELE_SRC_BUS) {",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        817,
+        817
+      ],
+      "sha1": "13eb27ad3c1e0d0a6f8b79ba7cb59b439d2ab2bd",
+      "code": true,
+      "text": "    bytes = (value + UAS_BR_POLICY_STEP_BYTES / 2UL) &",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        818,
+        818
+      ],
+      "sha1": "5f2812a53884c18f3c1b0d0cdc03f047cf53f34f",
+      "code": true,
+      "text": "            ~(UAS_BR_POLICY_STEP_BYTES - 1UL);",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        819,
+        819
+      ],
+      "sha1": "89a1fc263a328c0c79f6c062ecf9a1cfb0c454ca",
+      "code": true,
+      "text": "    if (bytes < UAS_BR_POLICY_MIN_BYTES) {",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        820,
+        820
+      ],
+      "sha1": "df2c45051bd111400cf52b0bba6860654fcf5d62",
+      "code": true,
+      "text": "        bytes = UAS_BR_POLICY_MIN_BYTES;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        822,
+        822
+      ],
+      "sha1": "64791d2c902f3aa14adef38b96396ff05f39f2e2",
+      "code": true,
+      "text": "    if (bytes > UAS_BR_POLICY_MAX_BYTES) {",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        823,
+        823
+      ],
+      "sha1": "d4a4d20f1a4a1048bf0ab6ec287819ec94442c06",
+      "code": true,
+      "text": "        bytes = UAS_BR_POLICY_MAX_BYTES;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "replace",
+      "lines": [
+        826,
+        826
+      ],
+      "sha1": "1215e581a791ae1fff9263cdd2baf499d59a8b22",
+      "code": true,
+      "text": "    *source = UAS_BR_TELE_SRC_DEVICE;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        207,
+        207
+      ],
+      "sha1": "5e037dc6746615a9a3f5bd56dbdc0d63f747f800",
+      "code": true,
+      "text": " * IOCTL_UAS_BR_POLICY (xhci98_xfer.h). `sent` says how the",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        211,
+        211
+      ],
+      "sha1": "3851baefedaad22041561ad7e46ab2db6dd617f8",
+      "code": true,
+      "text": " * sets *source to the UAS_BR_TELE_SRC_* that says which.",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        222,
+        222
+      ],
+      "sha1": "5687d6d40ea3f8bde20534a59a729f1d724785c2",
+      "code": true,
+      "text": "struct _UAS_BR_POLICY;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        223,
+        223
+      ],
+      "sha1": "478a60901574bcbb997cfeba06d92fa775c0e7da",
+      "code": true,
+      "text": "ULONG UasPolicyValue(ULONG sent, const struct _UAS_BR_POLICY *reply,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        233,
+        233
+      ],
+      "sha1": "a4ed7c8ba4e1e4997f78b3b3233002754bd60b6c",
+      "code": true,
+      "text": " * the command size and sets *source (UAS_BR_TELE_SRC_DEVICE when the value",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "replace",
+      "lines": [
+        238,
+        238
+      ],
+      "sha1": "659055949678566134edb0c9514752aa26fa886e",
+      "code": true,
+      "text": " * the bus answered (UAS_BR_TELE_SRC_BUS): an older",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        589,
+        589
+      ],
+      "sha1": "ab78509bed97bd4bf3038b506f4c98878599fb1c",
+      "code": true,
+      "text": "static void good_reply(UAS_BR_POLICY *r, ULONG bytes)",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        592,
+        592
+      ],
+      "sha1": "8644a5932d0787ffffaf6569d4c72f2055e84ca5",
+      "code": true,
+      "text": "    r->Signature = UAS_BR_POLICY_SIGNATURE;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        593,
+        593
+      ],
+      "sha1": "01f1634563f3b28f1f3303758bf39eca94162c13",
+      "code": true,
+      "text": "    r->Version = UAS_BR_POLICY_VERSION;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        595,
+        595
+      ],
+      "sha1": "1b01c5e5a9bdbeb9fc11e81e16ac69dcd44143ca",
+      "code": true,
+      "text": "    r->Status = UAS_BR_POLICY_SUCCESS;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        597,
+        597
+      ],
+      "sha1": "98c3ab9844584c06cd382836a3c1d66dfe7aa25a",
+      "code": true,
+      "text": "    r->MinBytes = UAS_BR_POLICY_MIN_BYTES;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        598,
+        598
+      ],
+      "sha1": "c593fc37006a1e6dac3c15dbc947c9aac30b48c4",
+      "code": true,
+      "text": "    r->MaxBytes = UAS_BR_POLICY_MAX_BYTES;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        599,
+        599
+      ],
+      "sha1": "3c7f9f0afe4fd9727672520a557037b7db6369b2",
+      "code": true,
+      "text": "    r->StepBytes = UAS_BR_POLICY_STEP_BYTES;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        604,
+        604
+      ],
+      "sha1": "36a56d14e9c7ca3a7468036787cd3b4d7bf67c9e",
+      "code": true,
+      "text": "    UAS_BR_POLICY r;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        607,
+        607
+      ],
+      "sha1": "d29fab252c9c4b6ada9810085784685d7bb07d17",
+      "code": true,
+      "text": "    CHECK_EQ(UAS_BR_POLICY_MIN_BYTES, 64UL * 1024, \"64 KiB at least\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        608,
+        608
+      ],
+      "sha1": "0cbf8dc22e58c8d4a984df6a4764981796eed452",
+      "code": true,
+      "text": "    CHECK_EQ(UAS_BR_POLICY_MAX_BYTES, 2048UL * 1024, \"2 MiB at most\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        609,
+        609
+      ],
+      "sha1": "490a3d97be12b6dc0bb7bd3ef4fa29d002928348",
+      "code": true,
+      "text": "    CHECK_EQ(UAS_BR_POLICY_DEFAULT_BYTES, 1024UL * 1024, \"1 MiB default\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        610,
+        610
+      ],
+      "sha1": "fedab64caff1cf57f960b204e34d5168cf1d88f8",
+      "code": true,
+      "text": "    CHECK_EQ(sizeof(UAS_BR_POLICY), 12 * 4,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        616,
+        616
+      ],
+      "sha1": "5382aa4d8af2cb5a39cdf4c815f65772664307ec",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_BUS, \"from the bus\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        620,
+        620
+      ],
+      "sha1": "2e1bd81d71d44b68e95bf8ebdf41a31a76955659",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_BUS, \"still the bus's\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        630,
+        630
+      ],
+      "sha1": "33af9039d2a3981f84830ebba5daff5352f8caeb",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_UNSUPPORTED, \"said as unsupported\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        633,
+        633
+      ],
+      "sha1": "32282c6a3124bf6ec67e38705ed56c7d2be13f0a",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_TRANSPORT, \"said as transport\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        639,
+        639
+      ],
+      "sha1": "b1f30ff2d78c3d95de098e4f2bf1371d70680a06",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_MALFORMED, \"said as out of contract\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        647,
+        647
+      ],
+      "sha1": "c9f900d4f87e8525053333482e009868b05c2277",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_MALFORMED, \"out of contract\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        657,
+        657
+      ],
+      "sha1": "646ddec6f595b02ae20cebfab0883022333cd7e2",
+      "code": true,
+      "text": "    r.Status = UAS_BR_POLICY_INVALID;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        681,
+        681
+      ],
+      "sha1": "c9f900d4f87e8525053333482e009868b05c2277",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_MALFORMED, \"out of contract\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        697,
+        697
+      ],
+      "sha1": "5e564ee613e70ab38ed6847540d03db5bdf21b6a",
+      "code": true,
+      "text": "    const ULONG BUS = UAS_BR_TELE_SRC_BUS;",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        709,
+        709
+      ],
+      "sha1": "a97c3167e30273ba141a44f23312b372a47f166c",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_DEVICE, \"the device's\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        715,
+        715
+      ],
+      "sha1": "a97c3167e30273ba141a44f23312b372a47f166c",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_DEVICE, \"the device's\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        776,
+        776
+      ],
+      "sha1": "10e45bf6c4111502c328065939a82fe696b32c28",
+      "code": true,
+      "text": "    CHECK_EQ(devlim(0x10000UL, UAS_BR_TELE_SRC_UNSUPPORTED, 1, D, 4,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        780,
+        780
+      ],
+      "sha1": "4574893a2cdb39e88c71c67894152e48a84ea9df",
+      "code": true,
+      "text": "    CHECK_EQ(src, UAS_BR_TELE_SRC_UNSUPPORTED, \"the older bus's source\");",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        781,
+        781
+      ],
+      "sha1": "7ef4327888c2a4d6032588c2f101c0a93b017b33",
+      "code": true,
+      "text": "    CHECK_EQ(devlim(0x10000UL, UAS_BR_TELE_SRC_TRANSPORT, 1, D, 4,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        785,
+        785
+      ],
+      "sha1": "2d8b6e8dc8949ca6eaafec1d82775736267accb6",
+      "code": true,
+      "text": "    CHECK_EQ(devlim(0x10000UL, UAS_BR_TELE_SRC_MALFORMED, 1, D, 4,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "replace",
+      "lines": [
+        788,
+        788
+      ],
+      "sha1": "10e45bf6c4111502c328065939a82fe696b32c28",
+      "code": true,
+      "text": "    CHECK_EQ(devlim(0x10000UL, UAS_BR_TELE_SRC_UNSUPPORTED, 1, D, 4,",
+      "reason": "Record 0046 section 4: bus names held here as UAS_BR names, with the bus numbering unchanged."
+    },
+    {
+      "dest": "src/class/uas/rdcuaswp.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        205
+      ],
+      "sha1": "f779b662a5fb3103ad7abdaee0c1370685ccacd3",
+      "code": true,
+      "text": "#include \"rdcuasbp.h\"",
+      "reason": "Record 0046 section 4: exact pure policy layout and held bus numbers in rdcuasbp.h, shared by rdcuasbr.h without its engine interface dependency."
+    }
+  ]
+}

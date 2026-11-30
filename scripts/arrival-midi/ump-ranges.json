@@ -1,0 +1,1109 @@
+{
+ "candidate": "candidate/winusb-1.4-pre/midi",
+ "ranges": [
+  {
+   "source": "uavnd.h",
+   "lines": [
+    1,
+    25
+   ],
+   "sha1": "b805e65a1071500d0c287ec2e2863e42182309e7",
+   "dest": "src/class/midi/rdcumdum.h",
+   "class": "core"
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    240,
+    246
+   ],
+   "sha1": "f2170965879f14bc5a738604e0ad0e1eccd59722",
+   "dest": "src/class/midi/rdcumdum.h",
+   "class": "core"
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    286,
+    286
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "dest": "src/class/midi/rdcumdum.h",
+   "class": "core"
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    26,
+    239
+   ],
+   "sha1": "153549fcbe3769cf9a6130b1a15f0783e373fc4d",
+   "dest": "src/class/midi/rdcumdum.c",
+   "class": "core"
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    247,
+    285
+   ],
+   "sha1": "ab278a980fbc54de7bfcc5c0484a7d7ce1cdd156",
+   "dest": "src/class/midi/rdcumdum.c",
+   "class": "core"
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    1,
+    8
+   ],
+   "sha1": "9e9ba43758c94b0946a447e2c2cb63afd03d33d1",
+   "dest": "engine/IsMidi2",
+   "class": "core"
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    9,
+    18
+   ],
+   "sha1": "ba4c011190ca49d044330e56ef4411abd19f368b",
+   "dest": "engine/UmpSend",
+   "class": "core"
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    19,
+    43
+   ],
+   "sha1": "91844c8ba33f3f6587bf871be5749330731845e3",
+   "dest": "engine/UmpCollect",
+   "class": "core"
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    44,
+    95
+   ],
+   "sha1": "de5ebe8904761e791e330891349785291402a7eb",
+   "dest": "engine/UmpDiscover",
+   "class": "core"
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    96,
+    113
+   ],
+   "sha1": "4f04b6e7954d67cab56ceb1b5818cff552fcc425",
+   "dest": "engine/FillUmp",
+   "class": "core"
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    114,
+    125
+   ],
+   "sha1": "8d09eb5dfc7fad061d46d6eb2ee9d5272edef233",
+   "dest": "engine/TakeUmp",
+   "class": "core"
+  }
+ ],
+ "renames": [
+  {
+   "pattern": "\\buvb\\b",
+   "new": "UCHAR",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buvw\\b",
+   "new": "USHORT",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buvl\\b",
+   "new": "ULONG",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_fb\\b",
+   "new": "RdcuMdUmpFb",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump\\b",
+   "new": "RdcuMdUmp",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\bUV_MAXFB\\b",
+   "new": "RDCUMD_MAXFB",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_up\\b",
+   "new": "RdcuMdUmpUp",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_words\\b",
+   "new": "RdcuMdUmpWords",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_from_event\\b",
+   "new": "RdcuMdUmpFromEvent",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_stream\\b",
+   "new": "RdcuMdUmpStream",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_to_midi\\b",
+   "new": "RdcuMdUmpToMidi",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_gtbs\\b",
+   "new": "RdcuMdUmpGtbs",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "\\buv_ump_ports\\b",
+   "new": "RdcuMdUmpPorts",
+   "reason": "Core names and fixed-width contract types."
+  },
+  {
+   "pattern": "UV_UMP_",
+   "new": "RDCUMD_UMP_",
+   "reason": "Core constant prefix."
+  }
+ ],
+ "edits": [
+  {
+   "source": "uavnd.h",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "b583cb5f2ded656525c72f0d79fa461ad8874c64",
+   "dest": "src/class/midi/rdcumdum.h",
+   "kind": "replace",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later",
+    " * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.",
+    " * Adapted from WINUSB 1.4-pre; record 0050, section 16.",
+    " */",
+    "#ifndef RDCUMDUM_H",
+    "#define RDCUMDUM_H",
+    "#include \"rdcutypes.h\"",
+    "#ifdef __cplusplus",
+    "extern \"C\" {",
+    "#endif",
+    "/* ---------------------------------------------------------------- USB MIDI 2.0 (UMP) */"
+   ],
+   "reason": "Header wrapper, SPDX under question 1170, types and include guard."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    286,
+    286
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "dest": "src/class/midi/rdcumdum.h",
+   "kind": "replace",
+   "text": [
+    "/* All codec calls: context any; no lock required; never wait. */",
+    "ULONG RdcuMdUmpUp(ULONG v, int sb, int db);",
+    "int RdcuMdUmpWords(UCHAR type);",
+    "int RdcuMdUmpFromEvent(struct RdcuMdUmp *s, const UCHAR *e, ULONG *w);",
+    "void RdcuMdUmpStream(struct RdcuMdUmp *s, const ULONG *w);",
+    "int RdcuMdUmpToMidi(struct RdcuMdUmp *s, const ULONG *w, UCHAR *m, UCHAR *grp);",
+    "int RdcuMdUmpGtbs(const UCHAR *g, int len, struct RdcuMdUmpFb *fb, int max, UCHAR *proto);",
+    "int RdcuMdUmpPorts(struct RdcuMdUmp *s, struct RdcuMdUmpFb *gt, int ngt, int max, const char **src);",
+    "#ifdef __cplusplus",
+    "}",
+    "#endif",
+    "#endif"
+   ],
+   "reason": "Public prototypes and C linkage, context and guard."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    26,
+    26
+   ],
+   "sha1": "2efd7691813342e40048979d1be165709312116c",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later",
+    " * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.",
+    " * Adapted from WINUSB 1.4-pre; record 0050, section 16.",
+    " */",
+    "#include \"rdcumdum.h\"",
+    "",
+    "/* All functions: context any; caller serializes state; never wait. */",
+    "/* MIDI 2.0 \"min-center-max\" scaling (the bit repeat of the MIDI 2.0 specification) */"
+   ],
+   "reason": "Module wrapper, SPDX and public entry points; contract word types."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    27,
+    27
+   ],
+   "sha1": "5fadb433dd9db77024f6568a70f5f64727892624",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "ULONG RdcuMdUmpUp(ULONG v, int sb, int db)"
+   ],
+   "reason": "Module wrapper, SPDX and public entry points; contract word types."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    41,
+    41
+   ],
+   "sha1": "079d4862d7ca68b642cf007b08919802e90899cf",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "int RdcuMdUmpWords(UCHAR type)"
+   ],
+   "reason": "Module wrapper, SPDX and public entry points; contract word types."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    49,
+    49
+   ],
+   "sha1": "eb213d293ead1c8798dd6f375ab7cbc8972b1451",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "int RdcuMdUmpFromEvent(struct RdcuMdUmp *s, const UCHAR *e, ULONG *w)"
+   ],
+   "reason": "Module wrapper, SPDX and public entry points; contract word types."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    120,
+    120
+   ],
+   "sha1": "23e36a58e17fc98d67b329a17de3414b0391cb45",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "void RdcuMdUmpStream(struct RdcuMdUmp *s, const ULONG *w)"
+   ],
+   "reason": "Module wrapper, SPDX and public entry points; contract word types."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    162,
+    162
+   ],
+   "sha1": "8b13e5c42448e1fa025ceadc70d610a0edf48de6",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "int RdcuMdUmpToMidi(struct RdcuMdUmp *s, const ULONG *w, UCHAR *m, UCHAR *grp)"
+   ],
+   "reason": "Module wrapper, SPDX and public entry points; contract word types."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    249,
+    249
+   ],
+   "sha1": "0272746d52480298e982b3b171e5586d890a90f1",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "int RdcuMdUmpGtbs(const UCHAR *g, int len, struct RdcuMdUmpFb *fb, int max, UCHAR *proto)"
+   ],
+   "reason": "Public entry points and bounds before descriptor advance."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    254,
+    255
+   ],
+   "sha1": "e68f18af0646f3f46d0fa5f41808760667846236",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "    for (p = g; len >= 2 && p[0] >= 2 && p[0] <= len; len -= p[0], p += p[0])",
+    "        if (p[0] >= 13 && p[1] == 0x26 && p[2] == 0x02 && n < max) {"
+   ],
+   "reason": "Public entry points and bounds before descriptor advance."
+  },
+  {
+   "source": "uavnd.h",
+   "lines": [
+    270,
+    270
+   ],
+   "sha1": "07578d82ab00e6eede643d54e13d2aacfe725837",
+   "dest": "src/class/midi/rdcumdum.c",
+   "kind": "replace",
+   "text": [
+    "int RdcuMdUmpPorts(struct RdcuMdUmp *s, struct RdcuMdUmpFb *gt, int ngt, int max, const char **src)"
+   ],
+   "reason": "Public entry points and bounds before descriptor advance."
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    1,
+    8
+   ],
+   "sha1": "9e9ba43758c94b0946a447e2c2cb63afd03d33d1",
+   "dest": "engine/IsMidi2",
+   "kind": "replace",
+   "text": [
+    "static BOOLEAN IsMidi2(const RDCUCL_DEV_INFO *info, ULONG number,",
+    "                        RDCUMD_INTERFACE *iface)",
+    "{",
+    "    const UCHAR *b = info->Config, *d;",
+    "    ULONG off, len;",
+    "    BOOLEAN inside = FALSE, midi2 = FALSE;",
+    "    RDCUMD_ENDPOINT *e;",
+    "    UCHAR seen = 0;",
+    "",
+    "    for (off = 0; off < info->ConfigLength; off += len) {",
+    "        if (info->ConfigLength - off < 2) return FALSE;",
+    "        d = b + off;",
+    "        len = d[0];",
+    "        if (len < 2 || len > info->ConfigLength - off) return FALSE;",
+    "        if (d[1] == 4) {",
+    "            if (len < 9) return FALSE;",
+    "            inside = (BOOLEAN)(d[2] == number && d[3] == 1 &&",
+    "                                d[5] == 1 && d[6] == 3);",
+    "            if (inside) {",
+    "                if (seen) return FALSE;",
+    "                seen = 1;",
+    "                iface->Number = (UCHAR)number;",
+    "                iface->Alternate = 1;",
+    "                iface->Count = 0;",
+    "            }",
+    "        } else if (inside && d[1] == 0x24 && len >= 7 && d[2] == 1) {",
+    "            midi2 = (BOOLEAN)(d[3] == 0 && d[4] == 2);",
+    "        } else if (inside && d[1] == 5) {",
+    "            if (len < 7 || (d[3] & 3) != 2 || !(d[2] & 15) ||",
+    "                (d[2] & 0x70) || iface->Count >= 2) return FALSE;",
+    "            e = &iface->Endpoint[iface->Count++];",
+    "            e->Address = d[2]; e->Type = 2; e->Interval = d[6];",
+    "            e->MaxPacket = (unsigned short)(d[4] | (d[5] << 8));",
+    "            if (e->MaxPacket < 16 || e->MaxPacket > RDCUMD_PACKET_MAX)",
+    "                return FALSE;",
+    "            e->Cables = 16;",
+    "            if (iface->Count == 2 &&",
+    "                !((iface->Endpoint[0].Address ^ e->Address) & 0x80))",
+    "                return FALSE;",
+    "        }",
+    "    }",
+    "    return (BOOLEAN)(seen && midi2 && iface->Count);",
+    "}"
+   ],
+   "reason": "Bounded descriptor traversal and alternate-1 bulk endpoint parsing."
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    9,
+    18
+   ],
+   "sha1": "ba4c011190ca49d044330e56ef4411abd19f368b",
+   "dest": "engine/UmpSend",
+   "kind": "replace",
+   "text": [
+    "static void UmpSend(RDCUCL_INST *inst, ULONG w0, ULONG w1)",
+    "{",
+    "    MD_PIPE *p = &inst->OutPipe[0];",
+    "    ULONG got;",
+    "    UmpPut(p->Slot[0].Buffer, w0); UmpPut(p->Slot[0].Buffer + 4, w1);",
+    "    UmpPut(p->Slot[0].Buffer + 8, 0); UmpPut(p->Slot[0].Buffer + 12, 0);",
+    "    (void)UmpExchange(p, 16, 200, &got);",
+    "}"
+   ],
+   "reason": "Contract exchange and instance-owned buffers replace UsbTransfer."
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    19,
+    43
+   ],
+   "sha1": "91844c8ba33f3f6587bf871be5749330731845e3",
+   "dest": "engine/UmpCollect",
+   "kind": "replace",
+   "text": [
+    "static void UmpCollect(RDCUCL_INST *inst, ULONG tries)",
+    "{",
+    "    MD_PIPE *p = &inst->InPipe[0];",
+    "    ULONG idle = 0, act, i, w[4];",
+    "    UCHAR mb[12], g;",
+    "    int k, nw;",
+    "    while (tries-- && idle < 2 && !inst->AnyKept && !inst->DiscoveryError) {",
+    "        if (UmpExchange(p, p->Size, 50, &act) != RDCUCL_OK || !act) {",
+    "            idle++;",
+    "            continue;",
+    "        }",
+    "        idle = 0;",
+    "        for (i = 0; i + 4 <= act;) {",
+    "            nw = RdcuMdUmpWords((UCHAR)(p->Slot[0].Buffer[i + 3] >> 4));",
+    "            if (i + 4 * nw > act) break;",
+    "            for (k = 0; k < nw; k++) w[k] = UmpWord(p->Slot[0].Buffer + i + 4 * k);",
+    "            i += 4 * nw;",
+    "            if ((w[0] >> 28) == 15) RdcuMdUmpToMidi(&inst->Ump, w, mb, &g);",
+    "        }",
+    "    }",
+    "}"
+   ],
+   "reason": "Bounded collection on contract transfers; only stream replies count."
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    44,
+    95
+   ],
+   "sha1": "de5ebe8904761e791e330891349785291402a7eb",
+   "dest": "engine/UmpDiscover",
+   "kind": "replace",
+   "text": [
+    "static RDCUCL_STATUS UmpDiscover(RDCUCL_INST *inst)",
+    "{",
+    "    UCHAR g[160], setup[8] = {0x81, 6, 1, 0x26, 0, 0, 160, 0}, proto = 0;",
+    "    struct RdcuMdUmpFb gt[RDCUMD_MAXFB];",
+    "    const char *src;",
+    "    ULONG got = 0, k, j, n, outs = 0, ins = 0;",
+    "    int ngt;",
+    "    setup[4] = (UCHAR)inst->Info.Interface;",
+    "    if (RdcuClDevControl(inst->Dev, setup, g, sizeof(g), 1000, &got) != RDCUCL_OK || got > sizeof(g))",
+    "        got = 0;",
+    "    ngt = RdcuMdUmpGtbs(g, (int)got, gt, RDCUMD_MAXFB, &proto);",
+    "    if (inst->Info.OutPipes && inst->Info.InPipes) {",
+    "        UmpSend(inst, RDCUMD_UMP_EP_DISCOVERY0, RDCUMD_UMP_EP_DISCOVERY1);",
+    "        UmpCollect(inst, 8);",
+    "        if (inst->Ump.ver >= 0x11 && inst->Ump.fbs && !inst->AnyKept && !inst->DiscoveryError) {",
+    "            UmpSend(inst, RDCUMD_UMP_FB_DISCOVERY0, 0);",
+    "            UmpCollect(inst, 8 + 2 * inst->Ump.fbs);",
+    "        }",
+    "        if (inst->Ump.ver && (inst->Ump.caps & 1) && !inst->AnyKept && !inst->DiscoveryError) {",
+    "            UmpSend(inst, RDCUMD_UMP_CONFIG_MIDI1, 0);",
+    "            UmpCollect(inst, 8);",
+    "        }",
+    "    }",
+    "    if (inst->AnyKept) return RDCUCL_E_KEPT;",
+    "    if (inst->DiscoveryError) return inst->DiscoveryError;",
+    "    if (!inst->Ump.proto)",
+    "        inst->Ump.proto = (UCHAR)(inst->Ump.ver ? ((inst->Ump.caps & 1) ? 1 : 2) : proto ? proto : 1);",
+    "    n = RdcuMdUmpPorts(&inst->Ump, gt, ngt, RDCUMD_MAXFB, &src);",
+    "    if (!n) {",
+    "        n = 1;",
+    "        inst->Ump.fb[0].dir = 3; inst->Ump.fb[0].first = 0; inst->Ump.fb[0].num = 16;",
+    "    }",
+    "    for (j = 0; j < 16; j++) inst->InPipe[0].Port[j] = 0;",
+    "    inst->Info.Ump = 1;",
+    "    for (k = 0; k < n; k++) {",
+    "        inst->Map.Out[k].Cable = inst->Map.In[k].Cable = 0xFF;",
+    "    }",
+    "    for (k = 0; k < n; k++) {",
+    "        struct RdcuMdUmpFb *f = &inst->Ump.fb[k];",
+    "        if (f->first >= 16 || !f->num || f->num > 16 - f->first) continue;",
+    "        if ((f->dir & 1) && inst->Info.OutPipes) {",
+    "            inst->Map.Out[k].Pipe = 0; inst->Map.Out[k].Cable = f->first;",
+    "            inst->Info.OutputMask |= 1UL << k;",
+    "            (void)RdcuMdEncoderInit(&inst->OutPort[k].Encoder, f->first);",
+    "            outs++;",
+    "        }",
+    "        if ((f->dir & 2) && inst->Info.InPipes) {",
+    "            inst->Map.In[k].Pipe = 0; inst->Map.In[k].Cable = f->first;",
+    "            inst->Info.InputMask |= 1UL << k;",
+    "            for (j = f->first; j < (ULONG)f->first + f->num; j++)",
+    "                if (!inst->InPipe[0].Port[j]) inst->InPipe[0].Port[j] = (UCHAR)(k + 1);",
+    "            ins++;",
+    "        }",
+    "    }",
+    "    inst->Info.Outputs = inst->Map.Outputs = outs ? n : 0;",
+    "    inst->Info.Inputs = inst->Map.Inputs = ins ? n : 0;",
+    "    inst->Info.Names = n;",
+    "    inst->OutPipe[0].First = 0; inst->OutPipe[0].Ports = outs ? n : 0;",
+    "    return inst->Info.Names ? RDCUCL_OK : RDCUCL_E_PARAM;",
+    "}"
+   ],
+   "reason": "Contract control request and port map; no logging or OS calls."
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    96,
+    113
+   ],
+   "sha1": "4f04b6e7954d67cab56ceb1b5818cff552fcc425",
+   "dest": "engine/FillUmp",
+   "kind": "replace",
+   "text": [
+    "static void FillUmp(MD_PIPE *p, ULONG *mask)",
+    "{",
+    "    RDCUCL_INST *inst = p->Inst;",
+    "    ULONG max = p->Size / 4, n = 0, index, k;",
+    "    MD_PORT *q;",
+    "    UCHAR e[4];",
+    "    ULONG w[2];",
+    "    int r, count, j;",
+    "    BOOLEAN progress = TRUE;",
+    "",
+    "    while (n + 2 <= max && progress) {",
+    "        progress = FALSE;",
+    "        for (k = 0; k < p->Ports && n + 2 <= max; k++) {",
+    "            index = p->First + (p->Next + k) % p->Ports;",
+    "            q = &inst->OutPort[index];",
+    "            while (q->Run && q->Count) {",
+    "                r = RdcuMdEncodeByte(&q->Encoder, q->Ring[q->Head], e);",
+    "                q->Head = (q->Head + 1) % RDCUMD_RING;",
+    "                q->Count--;",
+    "                *mask |= 1UL << index;",
+    "                progress = TRUE;",
+    "                if (r < 0) inst->Stats.BadEvents++;",
+    "                if (r <= 0) continue;",
+    "                count = RdcuMdUmpFromEvent(&inst->Ump, e, w);",
+    "                for (j = 0; j < count; j++, n++) {",
+    "                    UmpPut(p->Slot[0].Buffer + 4 * n, w[j]);",
+    "                    p->Owner[n] = (UCHAR)index;",
+    "                }",
+    "                break;",
+    "            }",
+    "        }",
+    "        if (p->Ports) p->Next = (p->Next + 1) % p->Ports;",
+    "    }",
+    "    p->Packets = n;",
+    "}"
+   ],
+   "reason": "Existing encoder, ring acceptance and per-word owner accounting; reserve two words."
+  },
+  {
+   "source": "usbaudio.c",
+   "lines": [
+    114,
+    125
+   ],
+   "sha1": "8d09eb5dfc7fad061d46d6eb2ee9d5272edef233",
+   "dest": "engine/TakeUmp",
+   "kind": "replace",
+   "text": [
+    "static ULONG TakeUmp(MD_PIPE *p, const UCHAR *b, ULONG size)",
+    "{",
+    "    RDCUCL_INST *inst = p->Inst;",
+    "    ULONG i = 0, w[4], port, mask = 0, j;",
+    "    UCHAR mb[12], g;",
+    "    MD_PORT *q;",
+    "    int k, n, nw;",
+    "",
+    "    while (i + 4 <= size) {",
+    "        nw = RdcuMdUmpWords((UCHAR)(b[i + 3] >> 4));",
+    "        if (i + 4 * nw > size) {",
+    "            inst->Stats.BadEvents++;",
+    "            break;",
+    "        }",
+    "        for (k = 0; k < nw; k++) w[k] = UmpWord(b + i + 4 * k);",
+    "        i += 4 * nw;",
+    "        n = RdcuMdUmpToMidi(&inst->Ump, w, mb, &g);",
+    "        if (!n || !p->Port[g]) continue;",
+    "        port = p->Port[g] - 1;",
+    "        q = &inst->InPort[port];",
+    "        if (!q->Run) continue;",
+    "        mask |= 1UL << port;",
+    "        if ((ULONG)n > RDCUMD_RING - q->Count) {",
+    "            q->Lost++;",
+    "            inst->Stats.InLost++;",
+    "            continue;",
+    "        }",
+    "        for (j = 0; j < (ULONG)n; j++)",
+    "            q->Ring[(q->Head + q->Count + j) % RDCUMD_RING] = mb[j];",
+    "        q->Count += n;",
+    "    }",
+    "    return mask;",
+    "}"
+   ],
+   "reason": "Existing rings, group routing and whole-message loss accounting."
+  }
+ ],
+ "engine_regions": {
+  "engine/IsMidi2": "IsMidi2",
+  "engine/UmpSend": "UmpSend",
+  "engine/UmpCollect": "UmpCollect",
+  "engine/UmpDiscover": "UmpDiscover",
+  "engine/FillUmp": "FillUmp",
+  "engine/TakeUmp": "TakeUmp"
+ },
+ "source_files": [
+  {
+   "candidate": "candidate/winusb-1.4-pre/midi/uavnd.h",
+   "source": "src/nt/src/uavnd.h",
+   "sha256": "bd9c1f053b82e3725f0b656532699d78e42f4e6ce61eff0b093dacf312200756",
+   "ranges": [
+    [
+     1153,
+     1438
+    ]
+   ],
+   "candidate_sha256": "36d782476078f8fb76f93a19ffc36c44a84f8df9437546196793fbb9ddafd1fe"
+  },
+  {
+   "candidate": "candidate/winusb-1.4-pre/midi/usbaudio.c",
+   "source": "src/nt/src/usbaudio.c",
+   "sha256": "8602cc4890096b1f8198ad589657dd03fa4b0c186adab2a9a615e0f440e1aab0",
+   "ranges": [
+    [
+     1644,
+     1738
+    ],
+    [
+     4350,
+     4367
+    ],
+    [
+     4613,
+     4624
+    ]
+   ],
+   "candidate_sha256": "0a030d81032a59dc332d65791e2f50f11a1e26af5fce34838fbe71c4ddc203aa"
+  }
+ ],
+ "support": {
+  "UmpWord": [
+   "static ULONG UmpWord(const UCHAR *b)",
+   "{",
+   "    return (ULONG)b[0] | ((ULONG)b[1] << 8) |",
+   "           ((ULONG)b[2] << 16) | ((ULONG)b[3] << 24);",
+   "}"
+  ],
+  "UmpPut": [
+   "static void UmpPut(UCHAR *b, ULONG w)",
+   "{",
+   "    b[0] = (UCHAR)w; b[1] = (UCHAR)(w >> 8);",
+   "    b[2] = (UCHAR)(w >> 16); b[3] = (UCHAR)(w >> 24);",
+   "}"
+  ],
+  "UmpDone": [
+   "static void UmpDone(RDCUCL_XFER *x)",
+   "{",
+   "    MD_SLOT *s = (MD_SLOT *)x->Context;",
+   "    MD_PIPE *p = s->Pipe;",
+   "    if (x->Status == RDCUCL_E_KEPT) {",
+   "        p->Kept = TRUE;",
+   "        p->Inst->AnyKept = TRUE;",
+   "    } else s->Busy = FALSE;",
+   "    RdcuClEventSet(p->Inst->Host, &p->Ended);",
+   "}"
+  ],
+  "UmpExchange": [
+   "static RDCUCL_STATUS UmpExchange(MD_PIPE *p, ULONG len, ULONG ms, ULONG *got)",
+   "{",
+   "    MD_SLOT *s = &p->Slot[0];",
+   "    RDCUCL_STATUS st;",
+   "    *got = 0;",
+   "    s->X.Pipe = p->Handle; s->X.Buffer = s->Buffer;",
+   "    s->X.Length = len; s->X.Flags = RDCUCL_XF_SHORT_OK;",
+   "    s->X.Complete = UmpDone; s->X.Context = s;",
+   "    RdcuClEventReset(p->Inst->Host, &p->Ended);",
+   "    s->Busy = TRUE;",
+   "    st = RdcuClXferSubmit(&s->X);",
+   "    if (st != RDCUCL_OK) { s->Busy = FALSE; return st; }",
+   "    if (RdcuClEventWait(p->Inst->Host, &p->Ended, ms) != RDCUCL_WAIT_SIGNALLED) {",
+   "        st = RdcuClPipeCancel(p->Handle);",
+   "        if (st != RDCUCL_OK || s->Busy) {",
+   "            p->Inst->DiscoveryError = st != RDCUCL_OK ? st : RDCUCL_E_IO;",
+   "            return p->Inst->DiscoveryError;",
+   "        }",
+   "        if (p->Kept) return RDCUCL_E_KEPT;",
+   "        return RDCUCL_E_TIMEOUT;",
+   "    }",
+   "    st = s->X.Status;",
+   "    if (st == RDCUCL_E_STALL) (void)RdcuClPipeReset(p->Handle);",
+   "    if (st == RDCUCL_OK && s->X.Actual <= len) *got = s->X.Actual;",
+   "    return st;",
+   "}"
+  ],
+  "Notify": [
+   "static void Notify(RDCUCL_INST *inst, BOOLEAN input, ULONG mask)",
+   "{",
+   "    ULONG i;",
+   "    RDCUCL_TOKEN tok;",
+   "    MD_PORT *q;",
+   "    RDCUMD_NOTIFY fn;",
+   "    PVOID context;",
+   "",
+   "    for (i = 0; mask != 0; i++, mask >>= 1) {",
+   "        if (!(mask & 1))",
+   "            continue;",
+   "        q = PortAt(inst, input, i);",
+   "        if (q == NULL)",
+   "            continue;",
+   "        tok = RdcuClLock(inst->Host);",
+   "        fn = q->Notify;",
+   "        context = q->Context;",
+   "        if (fn != NULL)",
+   "            q->Calls++;",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "        if (fn == NULL)",
+   "            continue;",
+   "        fn(context);",
+   "        tok = RdcuClLock(inst->Host);",
+   "        q->Calls--;",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "    }",
+   "}"
+  ],
+  "InDone": [
+   "static void InDone(RDCUCL_XFER *x)",
+   "{",
+   "    MD_SLOT *s = (MD_SLOT *)x->Context;",
+   "    MD_PIPE *p = s->Pipe;",
+   "    RDCUCL_INST *inst = p->Inst;",
+   "    RDCUCL_TOKEN tok;",
+   "    RDCUCL_STATUS st = x->Status;",
+   "    ULONG mask = 0;",
+   "    BOOLEAN wake = FALSE;",
+   "",
+   "    tok = RdcuClLock(inst->Host);",
+   "    if (st == RDCUCL_E_KEPT) {",
+   "        p->Kept = TRUE;",
+   "        inst->AnyKept = TRUE;               /* the slot stays Busy */",
+   "        mask = Fail(p, st, FALSE);",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "        Notify(inst, TRUE, mask);",
+   "        return;",
+   "    }",
+   "    if (st == RDCUCL_OK) {",
+   "        ULONG size = x->Actual;",
+   "",
+   "        if (size > p->Size)",
+   "            size = 0;",
+   "        inst->Stats.RxXfers++;",
+   "        inst->Stats.RxBytes += size;",
+   "        p->Errors = 0;",
+   "        mask = inst->UmpMode ? TakeUmp(p, s->Buffer, size)",
+   "                             : TakeEvents(p, s->Buffer, size);",
+   "    } else if (!inst->Stop && !inst->Paused && !inst->Resetting) {",
+   "        if (st == RDCUCL_E_CANCELLED || st == RDCUCL_E_REFUSED) {",
+   "            /* the engine's own drain (a pipe being cleared), or one it did",
+   "               not ask for */",
+   "            if (!p->Halted)",
+   "                mask = Fail(p, st, FALSE);",
+   "        } else {",
+   "            mask = Fail(p, st, TRUE);",
+   "        }",
+   "        wake = TRUE;",
+   "    }",
+   "    s->Busy = FALSE;",
+   "    RdcuClUnlock(inst->Host, tok);",
+   "    if (wake)",
+   "        RdcuClWakeWork(inst->Host);",
+   "    Notify(inst, TRUE, mask);",
+   "    if (st == RDCUCL_OK)",
+   "        StartIn(p);",
+   "}"
+  ],
+  "SubmitOut": [
+   "static void SubmitOut(MD_PIPE *p)",
+   "{",
+   "    RDCUCL_INST *inst = p->Inst;",
+   "    MD_SLOT *s = &p->Slot[0];",
+   "    RDCUCL_TOKEN tok;",
+   "    RDCUCL_STATUS st;",
+   "    ULONG mask = 0, ended = 0;",
+   "",
+   "    tok = RdcuClLock(inst->Host);",
+   "    if (Blocked(p) || s->Busy) {",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "        return;",
+   "    }",
+   "    if (p->Packets == 0) {",
+   "        if (inst->UmpMode) FillUmp(p, &mask);",
+   "        else Fill(p, &mask);",
+   "    }",
+   "    if (p->Packets == 0) {",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "        Notify(inst, FALSE, mask);",
+   "        return;",
+   "    }",
+   "    s->Busy = TRUE;",
+   "    s->X.Pipe = p->Handle;",
+   "    s->X.Buffer = s->Buffer;",
+   "    s->X.Length = p->Packets * 4;",
+   "    s->X.Flags = 0;",
+   "    s->X.Complete = OutDone;",
+   "    s->X.Context = s;",
+   "    p->Deadline = RdcuClClockMs() + RDCUMD_OUT_MS;",
+   "    RdcuClTimerAt(inst->Host, RDCUMD_OUT_MS);",
+   "    RdcuClUnlock(inst->Host, tok);",
+   "    st = RdcuClXferSubmit(&s->X);",
+   "    if (st != RDCUCL_OK) {",
+   "        /* not sent: kept for the next try */",
+   "        tok = RdcuClLock(inst->Host);",
+   "        s->Busy = FALSE;",
+   "        p->Seq++;",
+   "        if (inst->Stop || inst->Resetting)",
+   "            ended = Lose(p, 0);",
+   "        else if (!inst->Paused)",
+   "            ended = Fail(p, st, FALSE);",
+   "        RdcuClEventSet(inst->Host, &p->Ended);",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "        RdcuClWakeWork(inst->Host);",
+   "    }",
+   "    Notify(inst, FALSE, mask | ended);",
+   "}"
+  ],
+  "SetPipe": [
+   "static RDCUCL_STATUS SetPipe(RDCUCL_INST *inst, MD_PIPE *p, BOOLEAN in,",
+   "                             ULONG index, const RDCUCL_DEV_INFO *info,",
+   "                             const RDCUMD_INTERFACE *iface)",
+   "{",
+   "    const RDCUMD_ENDPOINT *e;",
+   "    ULONG k;",
+   "",
+   "    e = &iface->Endpoint[in ? inst->Map.InPipe[index] : inst->Map.OutPipe[index]];",
+   "    p->Inst = inst;",
+   "    p->In = in;",
+   "    p->Cables = e->Cables;",
+   "    p->Endpoint = FindEndpoint(info, iface, e);",
+   "    if (p->Endpoint == NULL)",
+   "        return RDCUCL_E_PARAM;",
+   "    for (k = 0; k < RDCUMD_SLOTS; k++)",
+   "        p->Slot[k].Pipe = p;",
+   "    RdcuClEventInit(inst->Host, &p->Ended, RDCUCL_EVENT_NOTIFICATION);",
+   "    if (in) {",
+   "        /* a read takes a whole packet: a shorter buffer can fail it */",
+   "        p->Size = e->MaxPacket;",
+   "        if (p->Size > RDCUMD_PACKET_MAX)",
+   "            return RDCUCL_E_NOT_SUPPLIED;",
+   "        for (k = 0; k < inst->Info.Inputs; k++)",
+   "            if (inst->Map.In[k].Pipe == index)",
+   "                p->Port[inst->Map.In[k].Cable] = (UCHAR)(k + 1);",
+   "        return RDCUCL_OK;",
+   "    }",
+   "    p->Size = e->MaxPacket & ~3UL;",
+   "    if (p->Size > RDCUMD_OUT_MAX)",
+   "        p->Size = RDCUMD_OUT_MAX;",
+   "    p->First = inst->Info.Outputs;",
+   "    for (k = 0; k < inst->Info.Outputs; k++) {",
+   "        if (inst->Map.Out[k].Pipe != index)",
+   "            continue;",
+   "        if (k < p->First)",
+   "            p->First = k;",
+   "        p->Ports++;",
+   "    }",
+   "    return RDCUCL_OK;",
+   "}"
+  ],
+  "MdAttach": [
+   "static RDCUCL_STATUS MdAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,",
+   "    ULONG interface_number, RDCUCL_INST **out)",
+   "{",
+   "    return RdcuMdAttachAt(host, dev, interface_number, 0, out);",
+   "}"
+  ],
+  "RdcuMdAttachAt": [
+   "RDCUCL_STATUS RdcuMdAttachAt(RDCUCL_HOST *host, RDCUCL_DEV *dev,",
+   "    ULONG interface_number, ULONG settings_base, RDCUCL_INST **out)",
+   "{",
+   "    RDCUCL_DEV_INFO info;",
+   "    RDCUMD_INTERFACE *iface;",
+   "    MD_TEXT *text;",
+   "    RDCUCL_INST *inst;",
+   "    RDCUCL_STATUS st;",
+   "    ULONG i;",
+   "",
+   "    if ((RdcuClVersion() >> 16) != RDCUCL_CONTRACT_MAJOR)",
+   "        return RDCUCL_E_NOT_SUPPLIED;",
+   "    st = RdcuClDevInfo(dev, &info);",
+   "    if (st != RDCUCL_OK)",
+   "        return st;",
+   "    inst = (RDCUCL_INST *)RdcuClMemAlloc(sizeof(*inst));",
+   "    iface = (RDCUMD_INTERFACE *)RdcuClMemAlloc(sizeof(*iface));",
+   "    text = (MD_TEXT *)RdcuClMemAlloc(sizeof(*text));",
+   "    if (inst == NULL || iface == NULL || text == NULL) {",
+   "        RdcuClMemFree(inst);",
+   "        RdcuClMemFree(iface);",
+   "        RdcuClMemFree(text);",
+   "        return RDCUCL_E_NOMEM;",
+   "    }",
+   "    inst->Host = host;",
+   "    inst->SettingsBase = settings_base;",
+   "    inst->Dev = dev;",
+   "    st = RDCUCL_E_PARAM;",
+   "    inst->UmpMode = (BOOLEAN)(MdSetting(inst, 0) == 1 &&",
+   "                              IsMidi2(&info, interface_number, iface));",
+   "    if (!inst->UmpMode && !FindAlternate(&info, interface_number, iface))",
+   "        goto fail;",
+   "    inst->Info.Names = RdcuMdMapPorts(iface, &inst->Map);",
+   "    if (inst->Info.Names == 0)",
+   "        goto fail;",
+   "    inst->Info.Outputs = inst->Map.Outputs;",
+   "    inst->Info.Inputs = inst->Map.Inputs;",
+   "    inst->Info.OutPipes = inst->Map.OutPipes;",
+   "    inst->Info.InPipes = inst->Map.InPipes;",
+   "    inst->Info.Interface = iface->Number;",
+   "    inst->Info.Alternate = iface->Alternate;",
+   "",
+   "    st = RDCUCL_E_NOMEM;",
+   "    if (inst->Info.Outputs != 0) {",
+   "        inst->OutPort = (MD_PORT *)RdcuClMemAlloc(inst->Info.Outputs * sizeof(MD_PORT));",
+   "        if (inst->OutPort == NULL)",
+   "            goto fail;",
+   "    }",
+   "    if (inst->Info.Inputs != 0) {",
+   "        inst->InPort = (MD_PORT *)RdcuClMemAlloc(inst->Info.Inputs * sizeof(MD_PORT));",
+   "        if (inst->InPort == NULL)",
+   "            goto fail;",
+   "    }",
+   "    inst->Name = (unsigned short (*)[32])RdcuClMemAlloc(inst->Info.Names * 32 * sizeof(unsigned short));",
+   "    if (inst->Name == NULL)",
+   "        goto fail;",
+   "    for (i = 0; i < inst->Info.Outputs; i++)",
+   "        (void)RdcuMdEncoderInit(&inst->OutPort[i].Encoder, inst->Map.Out[i].Cable);",
+   "    for (i = 0; i < PipeCount(inst); i++) {",
+   "        st = SetPipe(inst, PipeAt(inst, i), (BOOLEAN)(i < inst->Info.InPipes),",
+   "                     i < inst->Info.InPipes ? i : i - inst->Info.InPipes,",
+   "                     &info, iface);",
+   "        if (st != RDCUCL_OK)",
+   "            goto fail;",
+   "    }",
+   "    st = OpenPipes(inst);",
+   "    if (st != RDCUCL_OK) {",
+   "        ClosePipes(inst);",
+   "        goto fail;",
+   "    }",
+   "    if (inst->UmpMode) {",
+   "        st = UmpDiscover(inst);",
+   "        if (st != RDCUCL_OK) { ClosePipes(inst); goto fail; }",
+   "    }",
+   "    ReadNames(inst, text, info.Device);",
+   "    RdcuClMemFree(text);",
+   "    RdcuClMemFree(iface);",
+   "    *out = inst;",
+   "    RdcuClWakeWork(host);           /* Work starts the IN pipes */",
+   "    return RDCUCL_OK;",
+   "",
+   "fail:",
+   "    RdcuClMemFree(text);",
+   "    RdcuClMemFree(iface);",
+   "    FreeInst(inst);",
+   "    return st;",
+   "}"
+  ],
+  "MdResetEnd": [
+   "static void MdResetEnd(RDCUCL_INST *inst, RDCUCL_STATUS result)",
+   "{",
+   "    RDCUCL_TOKEN tok;",
+   "    MD_PIPE *p;",
+   "    ULONG n, in = 0, out = 0;",
+   "    UCHAR old_proto = inst->Ump.proto;",
+   "",
+   "    /* ResetRestore admits control requests and pipe opens, not transfers.",
+   "       The gate is lifted here, while Resetting still blocks normal data. */",
+   "    if (result == RDCUCL_OK && inst->UmpMode && inst->Info.InPipes && inst->Info.OutPipes) {",
+   "        inst->DiscoveryError = RDCUCL_OK;",
+   "        inst->Ump.proto = 0;",
+   "        inst->Ump.ver = inst->Ump.caps = 0;",
+   "        UmpSend(inst, RDCUMD_UMP_EP_DISCOVERY0, RDCUMD_UMP_EP_DISCOVERY1);",
+   "        UmpCollect(inst, 8);",
+   "        if ((inst->Ump.caps & 1) && !inst->AnyKept && !inst->DiscoveryError) {",
+   "            UmpSend(inst, RDCUMD_UMP_CONFIG_MIDI1, 0);",
+   "            UmpCollect(inst, 8);",
+   "        }",
+   "        if (!inst->Ump.proto) inst->Ump.proto = inst->Ump.ver ? ((inst->Ump.caps & 1) ? 1 : 2) : old_proto;",
+   "        if (inst->AnyKept) result = RDCUCL_E_KEPT;",
+   "        else if (inst->DiscoveryError) result = inst->DiscoveryError;",
+   "    }",
+   "    if (result != RDCUCL_OK)",
+   "        ClosePipes(inst);",
+   "    tok = RdcuClLock(inst->Host);",
+   "    inst->Resetting = FALSE;",
+   "    if (result == RDCUCL_E_GONE)",
+   "        inst->Gone = TRUE;",
+   "    for (n = 0; n < PipeCount(inst); n++) {",
+   "        p = PipeAt(inst, n);",
+   "        p->Halted = FALSE;",
+   "        p->Retry = FALSE;",
+   "        p->Errors = 0;",
+   "        p->Dead = (BOOLEAN)(result != RDCUCL_OK || p->Kept || inst->Gone);",
+   "        if (!p->In)",
+   "            out |= Lose(p, 0);",
+   "        if (!p->Dead)",
+   "            continue;",
+   "        if (p->In)",
+   "            in |= PipePorts(p);",
+   "        else",
+   "            out |= PipePorts(p);",
+   "    }",
+   "    RdcuClUnlock(inst->Host, tok);",
+   "    RdcuClWakeWork(inst->Host);",
+   "    Notify(inst, TRUE, in);",
+   "    Notify(inst, FALSE, out);",
+   "}"
+  ],
+  "MdResetRestore": [
+   "static RDCUCL_STATUS MdResetRestore(RDCUCL_INST *inst)",
+   "{",
+   "    return OpenPipes(inst);",
+   "}"
+  ],
+  "RdcuMdBind": [
+   "RDCUCL_STATUS RdcuMdBind(RDCUCL_INST *inst, BOOLEAN input, ULONG port,",
+   "                         RDCUMD_NOTIFY notify, PVOID context)",
+   "{",
+   "    MD_PORT *q = PortAt(inst, input, port);",
+   "    RDCUCL_TOKEN tok;",
+   "    ULONG calls;",
+   "",
+   "    if (q == NULL) {",
+   "        if (notify == NULL && port < inst->Info.Names) return RDCUCL_OK;",
+   "        return RDCUCL_E_PARAM;",
+   "    }",
+   "    tok = RdcuClLock(inst->Host);",
+   "    q->Notify = notify;",
+   "    q->Context = context;",
+   "    RdcuClUnlock(inst->Host, tok);",
+   "    while (notify == NULL) {",
+   "        tok = RdcuClLock(inst->Host);",
+   "        calls = q->Calls;",
+   "        RdcuClUnlock(inst->Host, tok);",
+   "        if (calls == 0)",
+   "            break;",
+   "        Pause(inst);",
+   "    }",
+   "    return RDCUCL_OK;",
+   "}"
+  ],
+  "MdSetting": [
+   "static ULONG MdSetting(RDCUCL_INST *inst, ULONG index)",
+   "{",
+   "    ULONG value = 0;",
+   "",
+   "    (void)RdcuMdConfigGet(inst, index, &value);",
+   "    return value;",
+   "}"
+  ]
+ }
+}

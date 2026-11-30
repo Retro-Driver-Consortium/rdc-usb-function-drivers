@@ -1,0 +1,125 @@
+{
+  "about": "The lines the candidate candidate/usb-wdm-free/audio rewrites on arrival (design record 0015, section 5.4; roadmap question 250): usb-wdm-free's comments, and its INF's DriverVer, carry dates, which no tracked file here may (AGENTS.md, Commits and tracked text). Each entry names the file here, the line (usb-wdm-free's numbering, no line being added or removed), the SHA-1 of the source line's text (the line itself is not repeated, since it carries what the rewrite removes), the line as it arrives and the reason. But for the INF's DriverVer only comment text changes.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "entries": [
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacctl.h",
+      "line": 3,
+      "source_sha1": "2eb3eb5f1cb00c23a4f5ce48c6c5a42c0bbefc11",
+      "arrived": " * Original UAC2 scalar controls, USB-IF Audio2 chapter5.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacdesc.c",
+      "line": 4,
+      "source_sha1": "6bff1cdf3500014a1202ce7e1d98da204b404e32",
+      "arrived": " * <d>-wave1.md. No DDK samples or third-party code used.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+      "line": 122,
+      "source_sha1": "f1940ad3667e2a9d737282f1abc274d5a22c33d9",
+      "arrived": "/* The project's mark on every name (owner), as the INFs carry",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacdesc.h",
+      "line": 131,
+      "source_sha1": "022b7aaa35e7c2a64ebc1121dbffed006f55f689",
+      "arrived": " * and only then is the rest cut from the end (owner:",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uactopo.c",
+      "line": 49,
+      "source_sha1": "bbb802f567a0161ba6e5d02f1df2cd125baa24bc",
+      "arrived": "     * (wdmaud(07)+2F3C) on a wave filter with a capture pair",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uactopo.h",
+      "line": 71,
+      "source_sha1": "14da73c24f97895d8124cd5b990520341c0456fd",
+      "arrived": " * page fault on such a topology filter,",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uactopo.h",
+      "line": 72,
+      "source_sha1": "155c70260c08b2ed09ef0a68ecf40db199a4ae74",
+      "arrived": " * docs/testing/<d>-uac2-98se.md); every node has an input and an",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacusb.c",
+      "line": 551,
+      "source_sha1": "6f82fd49c1bab397cbe27e84cead63704f2a8423",
+      "arrived": "         * with USB 2.0): ME's own hub answers so (32 bytes).",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacusb.c",
+      "line": 832,
+      "source_sha1": "7d3f4dc2b511b18095969d6fb8bcd455c10ac5d1",
+      "arrived": "     * faulted WDMAud (wdmaud(07)+2F3C); cause not read. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacusb.c",
+      "line": 1918,
+      "source_sha1": "7f9cfbadc05bd3fa2c7ec8d282c4ca51d78ae0fa",
+      "arrived": "    /* 98 SE: waiting on a thread object faulted there (usbmidi's stop path),",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacusb.c",
+      "line": 1919,
+      "source_sha1": "6550def267d1363f0de862f256b530672c8818fc",
+      "arrived": "     * so the stop waits for Exited; 2000 and later also wait",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacusb.c",
+      "line": 1925,
+      "source_sha1": "d1f6be7979affccbdaa9c0d1e0f45c3085703017",
+      "arrived": "     * asked: lowering the game's priority cured the pops. The",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacwdm.cpp",
+      "line": 101,
+      "source_sha1": "482c2222c05263f78c90e2ffa2dfef1f2c2c871a",
+      "arrived": " * IoFreeWorkItem (link probe against the 98 DDK wdm.lib). The",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacwdm.cpp",
+      "line": 1343,
+      "source_sha1": "7536870634c3f27e872758f2b43827455131888c",
+      "arrived": "     * 2 of 2), so capture may open at its lowest rate and",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacwdm.cpp",
+      "line": 1534,
+      "source_sha1": "71d8d8512826b45f198da75934a1681f4724b928",
+      "arrived": "         * output's mixer had no speaker line (the X4 gate). */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/common/uacwdm.cpp",
+      "line": 1694,
+      "source_sha1": "95277fd3ee47ff71d30bf7ad95bd7f6411466d9f",
+      "arrived": "         * silence (98 SE, 8 channels). Plain PCM only where it",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/audio/uac1/uac1wdm.inf",
+      "line": 11,
+      "source_sha1": "0adbd3dca3f2a2fb3f661d01951a89addcdb9ca8",
+      "arrived": "DriverVer=01/01/2026,0.1.2.0",
+      "reason": "AGENTS.md, Commits and tracked text: the release date of the source's DriverVer is made the fixed placeholder date of the INF-only packages (the INF file format requires a date; roadmap question 75); the version kept."
+    }
+  ]
+}

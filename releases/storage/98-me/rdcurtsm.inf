@@ -1,0 +1,64 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+;
+; rdcurtsm.inf - the Realtek USB card readers of the manufacturer set bound
+; to the storage WDM front end's rdcumsc.sys by their own ids (design
+; record 0022, section 15; roadmap questions 1230 to 1232). A reader's
+; interface is vendor-specific, class FFh, so no class line of rdcumsc.inf,
+; whose table matches class 08h alone, reaches it, and each row here names
+; one reader by its vendor and product ids. The rows are in the undecorated
+; [Models]; the installer offers this file on Windows 98 first edition, 98
+; SE and ME only, by device name, unticked, and not staged by default
+; (record 0011, question 84), ME carrying a storage driver for class
+; devices but none for these vendor-specific readers. The sections after
+; [Models] are rdcumsc.inf's own, the same text (scripts/check-msinf.py),
+; and rdcumsc.sys comes from the folder this file is installed from,
+; beside it. The maintainers approved the strings (roadmap question 1333).
+
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models
+
+; Each row: one Realtek reader's vendor-specific interface, class FFh,
+; reached by its vendor and product ids (rdcurtsx.c, RtsxMatch).
+[Models]
+%RtsxRdr%=RdcuMsc,USB\VID_0BDA&PID_0129
+%RtsxRdr%=RdcuMsc,USB\VID_0BDA&PID_0139
+%RtsxRdr%=RdcuMsc,USB\VID_0BDA&PID_0140
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcumsc.sys=1
+
+[DestinationDirs]
+RdcuMsc.Copy=10,system32\drivers
+
+[RdcuMsc]
+CopyFiles=RdcuMsc.Copy
+AddReg=RdcuMsc.AddReg
+
+[RdcuMsc.Copy]
+rdcumsc.sys
+
+; The unit core's one setting (RdcuMsClass.Settings). A 9x install file writes
+; a DWORD as its four bytes; 0 lets the core choose the transfer by the
+; device's speed. Never over a value already there. The Realtek card
+; readers' module reads no setting (RdcuRtsxClass has none, its largest
+; command a fixed 64 KB): on a reader the value is written and not read.
+[RdcuMsc.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,rdcumsc.sys
+HKR,,RdcUsbStorageMaxTransferKB,0x00000003,00,00,00,00
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium drivers"
+RtsxRdr="Realtek USB card reader (RDC)"

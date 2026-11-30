@@ -1,0 +1,10 @@
+{
+  "about": "The rename map of the UAS arrival (design record 0006, section 5), in the format of rdc-usb-core's scripts/arrival/renames.json: empty. The candidate candidate/xhci98/uas arrives unadapted, and the pure part under src/class/uas names no setting, no file of xHCI98's and no symbol a rename would reach; the setting names of the driver (XhciUas...) are renamed by the change that adapts the file that reads each (roadmap task 4.5), as RdcUsbUas... (README.md, Names).",
+  "source": {
+    "project": "xHCI98",
+    "version": "3.6.0.0",
+    "repository": "https://github.com/yeokm1/xhci98",
+    "snapshot": "xHCI98 3.6.0.0"
+  },
+  "rows": []
+}

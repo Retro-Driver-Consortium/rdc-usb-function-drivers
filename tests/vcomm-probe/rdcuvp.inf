@@ -1,0 +1,69 @@
+; rdcuvp.inf - the VCOMM probe build of rdcuser.sys on Windows 98 first
+; edition, Second Edition and ME (design record 0013, section 7.1;
+; docs/testing/serial-vcomm-probe.md). Test code only; nothing of it is
+; shipped, and none of its strings is a user-visible string of the project.
+;
+; ROOT\RDCUSER: a root-enumerated device whose driver is the probe image,
+; loaded by NTKERN. RdcUsbSerialVcomm 1 is the switch of section 7.1;
+; RdcUsbSerialProbeMode is the probe's own (rdcuvp.h: 1 adds the port from
+; the start, 2 adds it again after each close, 4 makes a child devnode,
+; 8 registers no port driver, 16 keeps a device object of its own, 32
+; names the port COM3, not COM7).
+;
+; RDCUSER\COMPORT: the child devnode of VP_MODE_CHILD, of class Ports, its
+; loader VCOMM and no PortDriver: the image itself registers with VCOMM.
+;
+; ASCII only, CRLF line endings. The build writes the DriverVer date in
+; place of the placeholder (an INF needs a date; none is tracked).
+
+[Version]
+Signature="$CHICAGO$"
+Class=Ports
+ClassGUID={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[DestinationDirs]
+DefaultDestDir=10,System32\Drivers
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+rdcuser.sys=1
+
+[Manufacturer]
+%Provider%=VpModels
+
+[VpModels]
+%DeviceDesc%=VpInstall,ROOT\RDCUSER
+%PortDesc%=VpPort,RDCUSER\COMPORT
+
+[VpInstall]
+CopyFiles=VpCopy
+AddReg=VpAddReg
+
+[VpCopy]
+rdcuser.sys
+
+[VpAddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,rdcuser.sys
+HKR,,RdcUsbSerialVcomm,0x00010001,1
+HKR,,RdcUsbSerialProbeMode,0x00010001,1
+
+[VpPort]
+AddReg=VpPortReg
+
+[VpPortReg]
+HKR,,DevLoader,,*vcomm
+HKR,,PortSubClass,1,01
+HKR,,Contention,,*vcd
+HKR,,ConfigDialog,,serialui.dll
+HKR,,EnumPropPages,,"serialui.dll,EnumPropPages"
+
+[Strings]
+Provider="Retro Driver Consortium"
+DiskName="RDC VCOMM probe"
+DeviceDesc="RDC VCOMM probe device (RDC)"
+PortDesc="RDC VCOMM probe port (RDC)"

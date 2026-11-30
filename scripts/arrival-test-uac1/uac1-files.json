@@ -1,0 +1,222 @@
+{
+  "about": "The plan of the candidate candidate/usb-wdm-free/audio (design record 0015, sections 5.2 and 5.4): usb-wdm-free's files at the commit, each with its line count and the SHA-256 of its blob, both as the record gives them.",
+  "source_project": "usb-wdm-free",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_prefix": "src/audio/",
+  "dest": "candidate/usb-wdm-free/audio",
+  "manifest": "candidate/usb-wdm-free/audio/ARRIVAL.tsv",
+  "count": 35,
+  "design_record": "record 0015, section 5.4; roadmap task 0.12",
+  "files": [
+    {
+      "source": "common/uacwdm.cpp",
+      "lines": 2787,
+      "sha256": "489cea4cd6970ac20fec33f02416b3e440eb187719cb13031e42f02e3d6a0f29",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacusb.c",
+      "lines": 2539,
+      "sha256": "fbf65bf60ae5e95d82f3bc071d8daf1e41743f30bc16719b7c12e46e858bb901",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uaccap.c",
+      "lines": 665,
+      "sha256": "e4cd2c310e619e3349b1a42280242064d3747c03c2fd2c2d4f9fd6d16b5dd142",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uaclevel.c",
+      "lines": 515,
+      "sha256": "c4325f2f6f329f01831e57495bcab6cbe51702ff12cc3665d8198115ea7f6df7",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacplan.c",
+      "lines": 491,
+      "sha256": "231069b70dbf9ce92e57706c866b939b1abf3a7ea6faecd68f95b24fc74684fc",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacdesc.c",
+      "lines": 448,
+      "sha256": "8933ed33eb3d59a2dbebc57ef3f72b2af64a58c30e0f121f9779cd4e607dcd38",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacvol.c",
+      "lines": 400,
+      "sha256": "3e9b156ac14dc6520acdb952faf3806f995e26ea269eb59191175d6739d9d5d5",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacconv.c",
+      "lines": 266,
+      "sha256": "3b0db8f584b80ddf5cc8b6c9184e24e742c28108cf45d0c9bd5abc90c62c847e",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacctl.c",
+      "lines": 172,
+      "sha256": "394c51cba4abbd1bb7b9951764f93571db22b31e8a73686c5f072d009002fed9",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacrate.c",
+      "lines": 93,
+      "sha256": "38d1c7ab7bfc65e64668725216697b7a0829fa69121c3d131ba8e53e740d673a",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uactopo.c",
+      "lines": 93,
+      "sha256": "3b9f405816a5c29489a547d4c94753bd92332121db7b3c88145b7733233858d3",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacstream.h",
+      "lines": 525,
+      "sha256": "61a7b85612dbeaf59d0f240dff450e1e059322b99e6228f5292f14b0f2168ee4",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacplan.h",
+      "lines": 349,
+      "sha256": "04dc917db12380389d15d2092db89911eb76b1a43f6903b147bc82da7f7dae1a",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uaccap.h",
+      "lines": 208,
+      "sha256": "92a559ae07eb728067d788123b6ce07c15e6a7ca2ece96fe334858baf8d4d016",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacusb.h",
+      "lines": 182,
+      "sha256": "1d29778620e11330753c0457b27fccf982ec8c5eea29f1551bc72188d7fed742",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacdesc.h",
+      "lines": 143,
+      "sha256": "0158d4e256af8a87087eb87b8f0a8975ef9891e4fd42c8885069efce6e484585",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacvol.h",
+      "lines": 139,
+      "sha256": "9b9e0866080e0171cefd9804fec069e1ddad573a6b78bb7a8d93e91c106746c7",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uaclevel.h",
+      "lines": 128,
+      "sha256": "e665e4547a30cad1640a1420c75e1d36004055ffc0183a4a791684924187c27d",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacgate.h",
+      "lines": 124,
+      "sha256": "a305992a4e571b4290022dbbf50a4174f1d05d0089f8cd7605eec8e59beaa2dd",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacconv.h",
+      "lines": 93,
+      "sha256": "8ea51d255cf0dc5e0088b0049c3ce912e78963e2486739a177f0450980d12931",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacwatch.h",
+      "lines": 93,
+      "sha256": "390807398fee62d80f7bbfdd4ce0e45c774784ec39b0914807bcd5f07d7199be",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uactopo.h",
+      "lines": 80,
+      "sha256": "1836cb7ac8f4657a320aa7d7d1b40c280c86708e0d84ea8df4cd10a1d8c08c76",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacctl.h",
+      "lines": 76,
+      "sha256": "c1acd02ef8db20a8b6f39276c7bb0d71a4f9becc8b4fedf81227b0cdb388225c",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/uacrate.h",
+      "lines": 71,
+      "sha256": "aebca12403d6857a9981685b3d9e902c376192cb0bdc9d1ada25c72db1a21e4d",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "common/punknown.h",
+      "lines": 5,
+      "sha256": "4556fcfad2137649cdb56a03680ac474ebd85cb1c225227169471cb2ea6106f9",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later"
+    },
+    {
+      "source": "uac1/uac1desc.c",
+      "lines": 614,
+      "sha256": "13f6f46c302ea0c9cfac1bbec7670e66dba1fc2575a1a7dc6c2d82d98f6a5444",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uac1desc.h",
+      "lines": 119,
+      "sha256": "6b2b5f4fa342befc51711648ce47c9c71930004079e10789f42436f4762d5f5b",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uac1model.c",
+      "lines": 113,
+      "sha256": "9884caf3bf521cd7315f91669e82816aaaf99d527fe5cb5cf096b7ac245a9bd7",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uacfmt.c",
+      "lines": 75,
+      "sha256": "59c2ada1667d4a256fcab7956636c7c28d9e814435beb96985ae9720a769eb8f",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uacfmt.h",
+      "lines": 69,
+      "sha256": "9672d58aba76f4af3eaead2d2a2c2ee21aee5da62528acb65f5e2d716cd84d07",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uac1wdm.rc",
+      "lines": 30,
+      "sha256": "76a287ad32927ba7e6cae5e29ee86620bf5bafd9cb69085f075c661a053eec19",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uac1wdm.inf",
+      "lines": 114,
+      "sha256": "e6c9af8ac9a87c47084c7394021518a905f1b04522a0c0b767aece70da648d75",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/uac1test.c",
+      "lines": 777,
+      "sha256": "ba0ab08e7e0f783d700fd013b352d1d20402cd3bfbf8ced3c930fd6531e9fcfe",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/test.cmd",
+      "lines": 51,
+      "sha256": "9f3577c7e3706d873e124ded98c920a741f200fe2eed6a89108c35f9add93405",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "uac1/build.cmd",
+      "lines": 168,
+      "sha256": "983c252c76dffeb1ce3cc0a99434072786e2c3974dba2bd2d3f90edd9187cec8",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    }
+  ]
+}

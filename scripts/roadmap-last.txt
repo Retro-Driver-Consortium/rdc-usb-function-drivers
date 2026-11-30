@@ -1,0 +1,21 @@
+# The last task number of each phase of the roadmap (docs/roadmap.md and
+# docs/roadmap-release-2.md together), one "phase last" line each. A task added
+# at the end of a phase, or a phase added, is written here in the same change;
+# scripts/check-lists.ps1 fails on a task past the last, on a phase or a last
+# task gone from the roadmap files, and on a gap.
+0 18
+1 4
+2 4
+3 7
+4 8
+5 8
+6 5
+7 12
+8 8
+9 2
+10 4
+11 3
+12 2
+13 1
+14 1
+15 1

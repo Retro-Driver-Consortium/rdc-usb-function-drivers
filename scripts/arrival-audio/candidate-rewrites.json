@@ -1,0 +1,13 @@
+{
+  "about": "The lines of candidate/usb-wdm-free/audio-tests rewritten on arrival (a date, which no tracked file here may carry), each with its line, the SHA-1 of the source line, the line as it arrives and its reason.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "entries": [
+    {
+      "file": "candidate/usb-wdm-free/audio-tests/uac2/desctest.c",
+      "line": 641,
+      "source_sha1": "0d42c285df3a14c462ae5378087d6bf574ab94e5",
+      "arrived": "     * <d>); a name that fits keeps it. */",
+      "reason": "A date in a comment."
+    }
+  ]
+}

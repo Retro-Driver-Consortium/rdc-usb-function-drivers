@@ -1,0 +1,162 @@
+{
+  "about": "The plan of the candidate candidate/usb-wdm-free/hid (design record 0018, section 2): usb-wdm-free's xpad98 files at the commit, each with its line count and the SHA-256 of its blob, both as the record gives them.",
+  "source_project": "usb-wdm-free",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_prefix": "src/hid/",
+  "dest": "candidate/usb-wdm-free/hid",
+  "manifest": "candidate/usb-wdm-free/hid/ARRIVAL.tsv",
+  "count": 25,
+  "design_record": "record 0018, section 3; roadmap task 11.1",
+  "files": [
+    {
+      "source": "xpad98/xpad98.c",
+      "lines": 556,
+      "sha256": "d0ce38c07abe7753923d4e8c379f3d6b4d271f8c5f4267c8ed540a0e61bb3eb5",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/usbio.c",
+      "lines": 717,
+      "sha256": "b5718ea7e852d6785993a4318dd0a6074445f9989de921539ce271f051476511",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/xusb.c",
+      "lines": 199,
+      "sha256": "e2bab1ede227e5bcaea95fa4850e8a53bd6dacc4e62a0cd46e3662d6d1de3fe7",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Linux xpad.c's notice (Copyright (c) 2002 Marko Friedemann and the others it names); Changes for xpad98 (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/gip.c",
+      "lines": 214,
+      "sha256": "c8fa7f28d59f28066fb64cecad3f5904783f58b87ffa6369634bac237a63b8c4",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Linux xpad.c's notice (Copyright (c) 2002 Marko Friedemann and the others it names); Changes for xpad98 (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/devtab.c",
+      "lines": 369,
+      "sha256": "011baf8e2a82288ddf49ed6c055b5f0d8fa96c74867491187be24b7169840a5a",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Linux xpad.c's notice (Copyright (c) 2002 Marko Friedemann and the others it names); Changes for xpad98 (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/xpcfg.c",
+      "lines": 159,
+      "sha256": "03454ffae3f8ef5375a3ccd6f8b49a47d0a70673d3bba18f2cfd03b0f26215fa",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/report.c",
+      "lines": 332,
+      "sha256": "ae87df32ee7237b4281188d4d97810fa2a896711fe54a41edbea369abaa6703d",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/xpad98.h",
+      "lines": 181,
+      "sha256": "3b01a21eff16977fabbc7d6c58292877f8f5815c3542f6f7701447bf0d1258d6",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/xpcore.h",
+      "lines": 195,
+      "sha256": "1a14d81c090586a21d1a287924a7db59ebe71631b95038027bbb50b8dae27f69",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (Linux xpad.c, GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/xpad98.rc",
+      "lines": 31,
+      "sha256": "9948646a70b5e1305bfdae55abfd3991fab8815b2a48b9ac7f7b67b06840ba35",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (Linux xpad.c, GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/xp98me.inf",
+      "lines": 276,
+      "sha256": "58b46362bbe85a353d29f106164e0e613d83a6f464279f10a4320be313a7ce19",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (Linux xpad.c, GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/xp2k.inf",
+      "lines": 275,
+      "sha256": "9e1196c47147ece9292d3f805f44596e0edee72ccddb2bbf90a4471007cddcd4",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (Linux xpad.c, GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/xpxpv.inf",
+      "lines": 219,
+      "sha256": "87b9db01cdefe157b884d4e46ccfe87b428f8ea6ee5d9c8cb9d6fa1008510822",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; a row of usb-wdm-free's NOTICE.md (Linux xpad.c, GPL-2.0-or-later)"
+    },
+    {
+      "source": "xpad98/xptest.c",
+      "lines": 828,
+      "sha256": "34ac1eb7f897e87a18c097068d2bff31191ff632f4e0a16e71c19b4b8199889f",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/xpademu.py",
+      "lines": 784,
+      "sha256": "3343706c58ba0c3f9d02031278d020912772b64f80ca75848e169d48075ac92d",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/xpsimtest.py",
+      "lines": 414,
+      "sha256": "56a2ff951f6a012e83fc9ecb34815ffc49366b3b018d780ab7a43e02c33530d8",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/joytest.c",
+      "lines": 202,
+      "sha256": "ea11e1422ad4e42962765afbe99776ae931aa6b1a718b280554442af69e86ae8",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/hidtest.c",
+      "lines": 205,
+      "sha256": "824e2732d8eb0c4c09e0af816767cd450a29283761778f09d12987539b10b3f0",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/infchk.ps1",
+      "lines": 88,
+      "sha256": "95a0bd2878b21e5524631a93979720c5b9fcfdb5130fb542f2e054d14797370d",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/chkimp.ps1",
+      "lines": 91,
+      "sha256": "9ee5de42635b7360e69be9ad7ee99d0b22df9e74e5e0e501a1761a9b21c6482c",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/test.ps1",
+      "lines": 32,
+      "sha256": "1a035fd3da8a000b05ba8d8f3f7b7dec36a79963ed3e0d7dee0327a7a9996883",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/simtest.ps1",
+      "lines": 32,
+      "sha256": "45e84af9eb48aa3e19a46b66b5524f3d72aa4f81bdb4fe4c16805e3213dc5dcd",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/build.cmd",
+      "lines": 197,
+      "sha256": "c7ae8b95d030f0ca775f848435004b59ecec2f4fa6ef54cb5e09b5054fa1d3bb",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/joytest.cmd",
+      "lines": 25,
+      "sha256": "3b058c7674c0771253c545802136a7323f0ad3e6fa01352ac2b31de0690a8e24",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "xpad98/hidtest.cmd",
+      "lines": 25,
+      "sha256": "7638e0d00f1e423c8753fca7555551f832a7559ea02875e59532a67de83c2a09",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    }
+  ]
+}

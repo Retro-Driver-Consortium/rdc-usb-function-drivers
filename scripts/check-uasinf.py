@@ -1,0 +1,435 @@
+#!/usr/bin/env python3
+# check-uasinf.py - the UAS driver INF, src/class/uas/rdcuas.inf
+# (design record 0052, sections 2 and 3): ASCII and CRLF, the single class
+# line, referenced sections, hardware settings and string keys.
+#
+#   python -B scripts/check-uasinf.py               check the INF
+#   python -B scripts/check-uasinf.py --self-test   check it, then each
+#                                                   altered copy of it, each
+#                                                   of which must be caught
+#
+# No file of Windows is read here.
+#
+# Exit 0 when every check passes; 1 otherwise.
+#
+# Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+import argparse
+import os
+import re
+import sys
+
+DEFAULT_INF = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "..", "src", "class", "uas", "rdcuas.inf")
+
+CLASS_ID = "USB\\Class_08&SubClass_06&Prot_62"
+MANUFACTURER_VALUE = "UasModels,NTamd64"
+# The 64-bit package's catalog, named for amd64 alone: rdc-usb-windows's
+# make-packages.ps1 refuses a 64-bit INF that copies a .sys and names no
+# catalog, and a catalog named for x86 (its question 44).
+CATALOG = "rdcuas.cat"
+
+# The INF binds the class line alone by the maintainers' decision
+# (record 0052, section 2). Each entry is (install section, compatible id).
+DRIVES = (("Uas.Dev", CLASS_ID),)
+
+REQUIRED_SECTIONS = (
+    "Uas.Dev", "Uas.Dev.HW",
+    "Uas.Dev.NTx86", "Uas.Dev.NTx86.Services", "Uas.Dev.NTx86.HW",
+    "Uas.Dev.NTamd64", "Uas.Dev.NTamd64.Services", "Uas.Dev.NTamd64.HW",
+    "Uas.Param98.AddReg", "Uas.ParamNt.AddReg",
+    "Uas.AddService", "Uas.CopyFiles", "Uas.AddReg",
+)
+
+# Both settings default to zero and preserve an existing value.
+PARAM98_ADDREG = (
+    "RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00",
+    "RdcUsbUasFastReset,0x00000003,00,00,00,00",
+)
+PARAMNT_ADDREG = (
+    "RdcUsbUasNoAtaPassThrough,0x00010003,0",
+    "RdcUsbUasFastReset,0x00010003,0",
+)
+SETTINGS = (
+    ("Uas.Param98.AddReg", PARAM98_ADDREG),
+    ("Uas.ParamNt.AddReg", PARAMNT_ADDREG),
+)
+
+# The AddReg section each device hardware section must name.
+HW_ADDREG = (
+    ("Uas.Dev.HW", "Uas.Param98.AddReg"),
+    ("Uas.Dev.NTx86.HW", "Uas.ParamNt.AddReg"),
+    ("Uas.Dev.NTamd64.HW", "Uas.ParamNt.AddReg"),
+)
+
+KEY_RE = re.compile(r"%([^%\r\n]+)%")
+
+
+def check_bytes(data, label):
+    """Returns (checks made, failures) for the bytes of one INF."""
+    checks = [0]
+    fails = []
+
+    def want(condition, message):
+        checks[0] += 1
+        if not condition:
+            fails.append("%s: %s" % (label, message))
+
+    # The text: ASCII with CRLF and no control byte other than TAB.
+    for i, b in enumerate(data):
+        why = None
+        if b >= 0x80:
+            why = "byte 0x%02x is not ASCII" % b
+        elif b == 0x0D:
+            if i + 1 >= len(data) or data[i + 1] != 0x0A:
+                why = "CR not followed by LF"
+        elif b == 0x0A:
+            if i == 0 or data[i - 1] != 0x0D:
+                why = "LF not preceded by CR"
+        elif b < 0x20 and b != 0x09:
+            why = "control byte 0x%02x" % b
+        elif b == 0x7F:
+            why = "control byte 0x7f"
+        if why:
+            want(False, "offset %d: %s" % (i, why))
+            break
+    want(not fails, "the text is ASCII with CRLF and no other control byte")
+    if fails:
+        return checks[0], fails
+
+    text = data.decode("ascii")
+    lines = text.split("\r\n")
+    # The lines that are not comments: what the INF says, not its head.
+    active = "\r\n".join(l for l in lines if not l.strip().startswith(";"))
+
+    # Sections and their entries.
+    sections = {}
+    current = None
+    for number, raw in enumerate(lines, 1):
+        t = raw.strip()
+        if not t or t.startswith(";"):
+            continue
+        if t.startswith("[") and t.endswith("]"):
+            name = t[1:-1].strip()
+            key = name.casefold()
+            if key in sections:
+                fails.append("%s: line %d: section [%s] repeats"
+                             % (label, number, name))
+            else:
+                sections[key] = {"name": name, "entries": []}
+            current = key
+            continue
+        if current is None:
+            fails.append("%s: line %d: %r is outside a section"
+                         % (label, number, t))
+            continue
+        if "=" in t:
+            key, value = t.split("=", 1)
+            sections[current]["entries"].append(
+                (number, key.strip(), value.strip()))
+        else:
+            # A data line (an AddReg entry, a file of a CopyFiles section):
+            # kept whole, as its own key.
+            sections[current]["entries"].append((number, t, t))
+
+    def entries(section):
+        found = sections.get(section.casefold())
+        return found["entries"] if found else None
+
+    def norm(section_entries):
+        if section_entries is None:
+            return None
+        return [(k.casefold(), v.casefold()) for (_, k, v) in section_entries]
+
+    # [Manufacturer]: one models section with only the amd64 decoration.
+    manufacturer = entries("Manufacturer")
+    want(manufacturer is not None, "no [Manufacturer]")
+    if manufacturer is not None:
+        want(len(manufacturer) == 1,
+             "[Manufacturer]: %d lines, expected one" % len(manufacturer))
+        if len(manufacturer) == 1:
+            _, key, value = manufacturer[0]
+            want(key.casefold() == "%provider%",
+                 "[Manufacturer]: key %r, expected %%Provider%%" % key)
+            want(value.casefold() == MANUFACTURER_VALUE.casefold(),
+                 "[Manufacturer]: %r, expected %r"
+                 % (value, MANUFACTURER_VALUE))
+
+    # [Version]: CatalogFile.NTamd64 alone names the catalog; no bare,
+    # .NT or .NTx86 key, which an x86 system would read.
+    version = entries("Version")
+    want(version is not None, "no [Version]")
+    if version is not None:
+        cats = [(k, v) for (_, k, v) in version
+                if k.casefold().startswith("catalogfile")]
+        want(len(cats) == 1 and cats[0][0].casefold() == "catalogfile.ntamd64"
+             and cats[0][1].casefold() == CATALOG.casefold(),
+             "[Version]: catalog keys %r, expected CatalogFile.NTamd64=%s alone"
+             % (cats, CATALOG))
+
+    # [UasModels] and [UasModels.NTamd64]: the same model lines as DRIVES.
+    expected_models = [(d[0], d[1]) for d in DRIVES]
+    for sec in ("UasModels", "UasModels.NTamd64"):
+        model_entries = entries(sec)
+        want(model_entries is not None, "no [%s]" % sec)
+        if model_entries is None:
+            continue
+        got = []
+        wellformed = True
+        for (number, key, value) in model_entries:
+            if key.casefold() != "%uasdesc%":
+                want(False, "[%s] line %d: key %r, expected %%UasDesc%%"
+                     % (sec, number, key))
+                wellformed = False
+                continue
+            parts = [p.strip() for p in value.split(",")]
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                want(False, "[%s] line %d: %r, expected section,id"
+                     % (sec, number, value))
+                wellformed = False
+                continue
+            got.append((parts[0], parts[1]))
+        if wellformed:
+            want([(s.casefold(), i.casefold()) for (s, i) in got]
+                 == [(s.casefold(), i.casefold()) for (s, i) in expected_models],
+                 "[%s]: models %r, expected %r"
+                 % (sec, got, expected_models))
+
+    # No other USB id may appear in any section or field.
+    for mid in re.findall(r'USB\\[^\s,;"%]+', active, re.IGNORECASE):
+        want(mid.casefold() == CLASS_ID.casefold(),
+             "id %r, expected only %r" % (mid, CLASS_ID))
+
+    # The sections the INF must have, and every section it references.
+    for sec in REQUIRED_SECTIONS:
+        want(entries(sec) is not None, "no [%s]" % sec)
+    for secinfo in sections.values():
+        for (number, key, value) in secinfo["entries"]:
+            k = key.casefold()
+            if k in ("addreg", "copyfiles"):
+                targets = [t.strip() for t in value.split(",")]
+            elif k == "addservice":
+                fields = [t.strip() for t in value.split(",")]
+                # AddService=name,flags,install-section[,event-log,...]: the
+                # third field names the service-install section, and an
+                # event-log section in the fourth must exist too.
+                want(len(fields) >= 3 and bool(fields[2]),
+                     "[%s] line %d: AddService needs its third field"
+                     % (secinfo["name"], number))
+                targets = fields[2:4]
+            else:
+                continue
+            for target in targets:
+                want(target.casefold() in sections,
+                     "[%s] line %d: %s names [%s], which does not exist"
+                     % (secinfo["name"], number, key, target))
+    # Each hardware section names its own settings AddReg (rule 7).
+    for hw, target in HW_ADDREG:
+        ent = entries(hw)
+        want(ent is not None, "no [%s]" % hw)
+        if ent is not None:
+            got = norm(ent)
+            want(got == [("addreg", target.casefold())],
+                 "[%s]: entries %r, expected AddReg=%s" % (hw, got, target))
+
+    # The device settings.
+    for sec, expected in SETTINGS:
+        ent = entries(sec)
+        want(ent is not None, "no [%s]" % sec)
+        if ent is None:
+            continue
+        got = []
+        for (number, key, value) in ent:
+            line = key
+            want(line.casefold().startswith("hkr,,"),
+                 "[%s] line %d: %r, expected HKR,,<name>,<flags>,<value>"
+                 % (sec, number, line))
+            got.append(line[5:].strip().casefold())
+        want(set(got) == set(s.casefold() for s in expected)
+             and len(got) == len(expected),
+             "[%s]: values %s, expected %s"
+             % (sec, sorted(got), list(expected)))
+
+    # Every %key% used is in [Strings].
+    strings = entries("Strings")
+    want(strings is not None, "no [Strings]")
+    if strings is not None:
+        defined = set(k.casefold() for (_, k, _) in strings)
+        # %12% and its like are the system's own strings, not [Strings] keys.
+        used = set(m.casefold() for m in KEY_RE.findall(active)
+                   if not m.isdigit())
+        want(not (used - defined),
+             "every %%key%% used is defined; missing %s"
+             % sorted(used - defined))
+
+    return checks[0], fails
+
+
+def replace(data, old, new):
+    count = data.count(old)
+    if count != 1:
+        raise ValueError("%r appears %d times, expected once" % (old, count))
+    return data.replace(old, new, 1)
+
+
+def replace_first(data, old, new):
+    if old not in data:
+        raise ValueError("%r is not in the INF" % old)
+    return data.replace(old, new, 1)
+
+
+def replace_last(data, old, new):
+    index = data.rfind(old)
+    if index < 0:
+        raise ValueError("%r is not in the INF" % old)
+    return data[:index] + new + data[index + len(old):]
+
+
+def remove_line(data, line):
+    return replace(data, line + b"\r\n", b"")
+
+
+def add_line_before(data, anchor, line):
+    target = anchor + b"\r\n"
+    index = data.find(target)
+    if index < 0:
+        raise ValueError("%r is not a line of the INF" % anchor)
+    return data[:index] + line + b"\r\n" + data[index:]
+
+
+def add_model_line(data, line):
+    # Adds a model line at the end of [UasModels], before [UasModels.NTamd64].
+    return add_line_before(data, b"[UasModels.NTamd64]", line)
+
+
+# Each altered copy is a function of the INF's bytes; each must be caught.
+MUTANTS = (
+    ("a Prot_50 class line added",
+     lambda d: add_model_line(
+         d, b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_50")),
+    ("a class line with no protocol added",
+     lambda d: add_model_line(
+         d, b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06")),
+    ("a bare class line added",
+     lambda d: add_model_line(d, b"%UasDesc%=Uas.Dev,USB\\Class_08")),
+    ("a hardware id added",
+     lambda d: add_model_line(
+         d, b"%UasDesc%=Uas.Dev,USB\\VID_174C&PID_5106")),
+    ("the class line removed from [UasModels.NTamd64]",
+     lambda d: replace_last(
+         d, b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_62\r\n", b"")),
+    ("the class line protocol changed to 50",
+     lambda d: replace_first(
+         d, b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_62",
+         b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_50")),
+    ("an NTx86.6.2 decoration added",
+     lambda d: replace(d, b"%Provider%=UasModels,NTamd64",
+                       b"%Provider%=UasModels,NTx86.6.2,NTamd64")),
+    ("a settings value set to 1",
+     lambda d: replace(d, b"RdcUsbUasNoAtaPassThrough,0x00010003,0",
+                       b"RdcUsbUasNoAtaPassThrough,0x00010003,1")),
+    ("the 98 no-clobber bit dropped",
+     lambda d: replace(
+         d, b"RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00",
+         b"RdcUsbUasNoAtaPassThrough,0x00000001,00,00,00,00")),
+    ("the NT no-clobber bit dropped",
+     lambda d: replace(d, b"RdcUsbUasNoAtaPassThrough,0x00010003,0",
+                       b"RdcUsbUasNoAtaPassThrough,0x00010001,0")),
+    ("the amd64 catalog removed",
+     lambda d: remove_line(d, b"CatalogFile.NTamd64=rdcuas.cat")),
+    ("the catalog named for every architecture",
+     lambda d: replace(d, b"CatalogFile.NTamd64=rdcuas.cat",
+                       b"CatalogFile=rdcuas.cat")),
+    ("an x86 catalog added",
+     lambda d: replace(d, b"CatalogFile.NTamd64=rdcuas.cat\r\n",
+                       b"CatalogFile.NTamd64=rdcuas.cat\r\nCatalogFile.NTx86=rdcuas.cat\r\n")),
+    ("the catalog misnamed",
+     lambda d: replace(d, b"CatalogFile.NTamd64=rdcuas.cat",
+                       b"CatalogFile.NTamd64=rdcuasx.cat")),
+    ("an LF with no CR",
+     lambda d: replace(d, b"Class=USB\r\n", b"Class=USB\n")),
+    ("a CR with no LF",
+     lambda d: replace(d, b"Class=USB\r\n", b"Class=USB\r")),
+    ("a byte of 0x80",
+     lambda d: replace(d, b"Class=USB\r\n", b"Class=USB\x80\r\n")),
+    ("a %key% not in [Strings]",
+     lambda d: replace_first(d, b"%UasDesc%", b"%NoSuchString%")),
+    ("a missing Services section",
+     lambda d: remove_line(d, b"[Uas.Dev.NTx86.Services]")),
+    ("a hardware section routed to the wrong settings",
+     lambda d: replace(d, b"AddReg=Uas.Param98.AddReg",
+                       b"AddReg=Uas.ParamNt.AddReg")),
+    ("a CopyFiles list naming a missing section",
+     lambda d: replace_first(d, b"CopyFiles=Uas.CopyFiles",
+                            b"CopyFiles=Uas.CopyFiles,DoesNotExist")),
+    ("an AddReg list naming a missing section",
+     lambda d: replace_first(d, b"AddReg=Uas.AddReg",
+                            b"AddReg=Uas.AddReg,Missing.AddReg")),
+    ("an AddService third field missing",
+     lambda d: replace_first(
+         d, b"AddService=rdcuas,0x00000002,Uas.AddService",
+         b"AddService=rdcuas,0x00000002")),
+)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(
+        description="Check the UAS driver INF, rdcuas.inf (record 0052).")
+    parser.add_argument("--inf", default=DEFAULT_INF,
+                        help="the INF to check")
+    parser.add_argument("--self-test", action="store_true",
+                        help="also check altered copies, each of which must "
+                             "be caught")
+    args = parser.parse_args(argv)
+
+    path = os.path.normpath(args.inf)
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        print("FAIL: cannot read %s: %s" % (path, error))
+        return 1
+
+    label = os.path.basename(path)
+    checks, fails = check_bytes(data, label)
+    for failure in fails:
+        print("FAIL: " + failure)
+    if not args.self_test:
+        if fails:
+            print("check-uasinf: %d checks, %d failures" % (checks, len(fails)))
+            return 1
+        print("OK: check-uasinf: %s, %d checks, no failures" % (label, checks))
+        return 0
+
+    bad = 0
+    if fails:
+        print("FAIL: the INF itself: %d failures" % len(fails))
+        bad += 1
+    caught = 0
+    for name, mutate in MUTANTS:
+        try:
+            altered = mutate(data)
+        except (ValueError, TypeError) as error:
+            print("FAIL: altered copy %r could not be made: %s"
+                  % (name, error))
+            bad += 1
+            continue
+        _, altered_fails = check_bytes(altered, "altered copy: " + name)
+        if altered_fails:
+            caught += 1
+        else:
+            print("FAIL: altered copy %r passed the check" % name)
+            bad += 1
+    total = len(MUTANTS)
+    if bad:
+        print("FAIL: check-uasinf self-test: %d checks on the INF, %d "
+              "failures; %d of %d altered copies caught"
+              % (checks, len(fails), caught, total))
+        return 1
+    print("OK: check-uasinf self-test: %d checks on the INF, no failures; "
+          "%d of %d altered copies caught" % (checks, caught, total))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

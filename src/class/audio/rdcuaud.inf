@@ -1,0 +1,237 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Copyright (C) 2026 Yeo Kheng Meng
+;
+; rdcuaud.inf - the audio core's PortCls front end, rdcuaud.sys (design
+; record 0043, section 12.9, amended by record 0050, section 18). Written
+; after usb-wdm-free's uac2wdm.inf, its sections and its Windows 98 SE and
+; ME install kept. [Models] is read by Windows 98 SE, ME and 2000 (none of
+; them reads a decoration), [Models.NTx86.5.1] by XP, [Models.NTamd64] by
+; XP x64 and Server 2003 x64, [Models.NTx86.6.0] and [Models.NTamd64.6.0]
+; by Vista to 8.1, and [Models.NTx86.10.0] and [Models.NTamd64.10.0] by
+; Windows 10 and later. USB Audio 2.0's class lines, the function's IAD and
+; its AudioControl interface, are bound where the system carries no USB
+; Audio 2.0 driver of its own; Windows 10 carries one from its version
+; 1703, so there only the id a user picks by hand is listed. USB Audio
+; 1.0's class line (the AudioControl interface's protocol 00) is bound on
+; 98 SE, ME, 2000, XP and XP x64, in place of Windows' own usbaudio.sys,
+; staged only while rdc-usb-windows's installer component for it is on,
+; opt-in until record 0050, section 9's readings pass (record 0050,
+; sections 4.3 and 4.4); no decoration Vista or later reads names it. On
+; Vista to 10 a 1.0 device is this driver's only by the hand-picked id.
+; Whether a system has a working driver of its own for a device is found by
+; rdc-usb-windows's installer, which decides whether to stage this file. A
+; device's own ids are the manufacturer set's (question 83). The strings
+; are approved (roadmap question 1333).
+;
+; The catalog (rdc-usb-windows's scripts\make-packages.ps1 and
+; scripts\sign-test.ps1): CatalogFile.NTamd64 alone, the 64-bit
+; package's catalog rdcuaud.cat, the x86 sections naming none, no 32-bit
+; catalog being made (that repository's question 44).
+
+[Version]
+Signature="$CHICAGO$"
+Class=MEDIA
+ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+CatalogFile.NTamd64=rdcuaud.cat
+
+[Manufacturer]
+%Provider%=Models,NTx86.5.1,NTx86.6.0,NTamd64,NTamd64.6.0,NTx86.10.0,NTamd64.10.0
+
+; Windows 98 SE, ME and 2000. 2000 installs [RDCUAUD.NT], which asks for a
+; restart, as uac2wdm.inf's [UAC2.NT]: its USB 2.0 hub driver stopped
+; Windows when a driver started on a device the hub had started before.
+[Models]
+%Generic%=RDCUAUD,USB\Class_01&SubClass_00&Prot_20
+%Generic%=RDCUAUD,USB\Class_01&SubClass_01&Prot_20
+%Generic10%=RDCUAUD,USB\Class_01&SubClass_01&Prot_00
+%Manual%=RDCUAUD,RDCUAUD_BY_HAND
+
+; XP, x86: [RDCUAUDXP.NT], with no restart.
+[Models.NTx86.5.1]
+%Generic%=RDCUAUDXP,USB\Class_01&SubClass_00&Prot_20
+%Generic%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_20
+%Generic10%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_00
+%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND
+
+; Vista to 8.1, x86: the 2.0 class lines and the hand-picked id alone, so
+; the 1.0 line never reaches a system whose own usbaudio.sys serves 1.0.
+[Models.NTx86.6.0]
+%Generic%=RDCUAUDXP,USB\Class_01&SubClass_00&Prot_20
+%Generic%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_20
+%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND
+
+; XP x64 and Server 2003 x64.
+[Models.NTamd64]
+%Generic%=RDCUAUD,USB\Class_01&SubClass_00&Prot_20
+%Generic%=RDCUAUD,USB\Class_01&SubClass_01&Prot_20
+%Generic10%=RDCUAUD,USB\Class_01&SubClass_01&Prot_00
+%Manual%=RDCUAUD,RDCUAUD_BY_HAND
+
+; Vista to 8.1, x64: the 2.0 class lines and the hand-picked id alone, as
+; [Models.NTx86.6.0].
+[Models.NTamd64.6.0]
+%Generic%=RDCUAUD,USB\Class_01&SubClass_00&Prot_20
+%Generic%=RDCUAUD,USB\Class_01&SubClass_01&Prot_20
+%Manual%=RDCUAUD,RDCUAUD_BY_HAND
+
+[Models.NTx86.10.0]
+%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND
+
+[Models.NTamd64.10.0]
+%Manual%=RDCUAUD,RDCUAUD_BY_HAND
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuaud.sys=1
+
+[DestinationDirs]
+DefaultDestDir=10,system32\drivers
+Driver.Copy=10,system32\drivers
+Driver.Copy.NT=12
+
+[Driver.Copy]
+rdcuaud.sys
+
+[Driver.Copy.NT]
+rdcuaud.sys
+
+; Windows 98 SE and ME: AlsoInstall uses the inbox INF's own source.
+; KS.Registration installs KSProxy and WDMAUDIO.Registration queues
+; SysAudio for the kernel audio stack. The XP DDK AC97 OEM sample uses
+; AlsoInstall for 9x installations from a separate driver disk.
+[RDCUAUD]
+AlsoInstall=KS.Registration(ks.inf),WDMAUDIO.Registration(wdmaudio.inf)
+CopyFiles=Driver.Copy
+AddReg=Loader9x,AudioSupport,Settings9x
+
+[Loader9x]
+HKR,,DevLoader,,"*NTKERN,MMDEVLDR.VXD"
+HKR,,NTMPDriver,,rdcuaud.sys
+
+; WDMAud gives the wave, mixer and MIDI APIs; the midi subclass is
+; WDMAud's software synth rendered through KMixer to this device, as
+; Windows' own USB audio INF lists it (uac2wdm.inf). Windows makes the
+; device the preferred one when it installs it; 2 so that Vista, which
+; takes an odd value, keeps its own choice.
+[AudioSupport]
+HKR,,AssociatedFilters,,wdmaud
+HKR,,Driver,,rdcuaud.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%Device%
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Description,,%Device%
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Description,,%Device%
+HKR,,SetupPreferredAudioDevices,3,02,00,00,00
+
+; The class table's settings (docs/using/audio-driver.md), each at its
+; default, never over a value already there (no-clobber); 9x takes the
+; DWORD as its four bytes.
+[Settings9x]
+HKR,,RdcUsbMidiUmp,0x00000003,00,00,00,00
+HKR,,RdcUsbAudioQueueMs,0x00000003,20,00,00,00
+HKR,,RdcUsbAudioFeedbackLoss,0x00000003,00,00,00,00
+HKR,,RdcUsbAudioQueueGrow,0x00000003,00,00,00,00
+HKR,,RdcUsbAudioAltHoldMs,0x00000003,C8,00,00,00
+HKR,,RdcUsbAudioAltReleaseMs,0x00000003,D0,07,00,00
+
+[SettingsNT]
+HKR,,RdcUsbMidiUmp,0x00010003,0
+HKR,,RdcUsbAudioQueueMs,0x00010003,32
+HKR,,RdcUsbAudioFeedbackLoss,0x00010003,0
+HKR,,RdcUsbAudioQueueGrow,0x00010003,0
+HKR,,RdcUsbAudioAltHoldMs,0x00010003,200
+HKR,,RdcUsbAudioAltReleaseMs,0x00010003,2000
+
+; Windows 2000.
+[RDCUAUD.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy.NT
+AddReg=AudioSupport,SettingsNT
+Reboot
+
+; XP and later, x86.
+[RDCUAUDXP.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy.NT
+AddReg=AudioSupport,SettingsNT
+
+[RDCUAUD.NTamd64]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy.NT
+AddReg=AudioSupport,SettingsNT
+
+[RDCUAUD.NT.Services]
+AddService=rdcuaud,0x00000002,Service
+
+[RDCUAUDXP.NT.Services]
+AddService=rdcuaud,0x00000002,Service
+
+[RDCUAUD.NTamd64.Services]
+AddService=rdcuaud,0x00000002,Service
+
+[Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\rdcuaud.sys
+
+; RENDER and CAPTURE come from the wave filter's own categories
+; (PcRegisterSubdevice registers those its descriptor lists): an INF line
+; would claim RENDER for a capture-only device too, which 98 SE's WDMAud
+; faulted on (uac2wdm.inf).
+[RDCUAUD.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[RDCUAUD.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[RDCUAUDXP.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[RDCUAUD.NTamd64.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[Wave.Interface]
+AddReg=Wave.Interface.Reg
+
+[Topology.Interface]
+AddReg=Topology.Interface.Reg
+
+[Wave.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+
+[Topology.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+
+[Strings]
+Provider="Retro Driver Consortium"
+Device="USB Audio (RDC)"
+Service="USB Audio driver (RDC)"
+Generic="USB Audio 2.0 device (RDC)"
+Generic10="USB Audio 1.0 device (RDC)"
+Manual="USB Audio device, class compliant (RDC)"
+Disk="Retro Driver Consortium USB Audio disk"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+Proxy="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"

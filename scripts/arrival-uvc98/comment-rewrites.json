@@ -1,0 +1,55 @@
+{
+  "about": "The lines the candidate candidate/usb-wdm-free/uvc98 rewrites on arrival (record 0003, section 3.1; record 0017, section 2): comments of usb-wdm-free's that carry a date, one of them a test record's file name, which no tracked file here may carry (AGENTS.md, Commits and tracked text). Each entry names the file here, the line (usb-wdm-free's numbering, no line being added or removed), the SHA-1 of the source line's text (set by the pin command, never typed), the line as it arrives and the reason. Only comment text changes.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "entries": [
+    {
+      "file": "candidate/usb-wdm-free/uvc98/m1cap.c",
+      "line": 61,
+      "source_sha1": "b2dc8a100c4d868d9f62135deb2599e6b24f3a9d",
+      "arrived": "         * required size (seen in a guest run), a single or comma-separated",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/uvc98/m1cap.c",
+      "line": 250,
+      "source_sha1": "9a60f2b2921046b7b57e2f66293980536a88d83f",
+      "arrived": "     * minidriver (a guest run); with 1 the same connect created the pin.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/uvc98/uvcdesc.c",
+      "line": 18,
+      "source_sha1": "2265e4e2d45ae94b2080846c0c84feef4e060a5c",
+      "arrived": " * docs/testing/<d>-uvc-layouts.md. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date; the date is taken out of the test record's file name, the name otherwise kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/uvc98/uvciso.c",
+      "line": 34,
+      "source_sha1": "878ebcf6fedd157acaa4cd08d05d3e0e58f86e4e",
+      "arrived": "         * than the endpoint's payload (uvcsim legs). A packet",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/uvc98/uvcportn.c",
+      "line": 46,
+      "source_sha1": "318aceb143da642cd61a522be09a276d00b0e46f",
+      "arrived": "     * docs/testing/<d>-uvc98-vfw.md). The one call completes and",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date; the date is taken out of the test record's file name, the name otherwise kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/uvc98/uvcwork.c",
+      "line": 19,
+      "source_sha1": "8c954ec23988ee3c78e64c66b51bc62195a6081e",
+      "arrived": " * wdm.lib), and waiting on a thread object faults there (usbmidi",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/uvc98/uvcwork.c",
+      "line": 20,
+      "source_sha1": "d8c4817cc4e8562246016b26dccb605f3abe01bf",
+      "arrived": " * 98 SE record). So the join item is an executive work item",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    }
+  ]
+}

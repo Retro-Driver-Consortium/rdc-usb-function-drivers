@@ -1,0 +1,90 @@
+{
+  "about": "The lines the candidate candidate/usb-wdm-free/hid rewrites on arrival (design record 0018, section 3; roadmap question 331): usb-wdm-free's comments, and its INFs' DriverVer, carry dates, which no tracked file here may (AGENTS.md, Commits and tracked text). Each entry names the file here, the line (usb-wdm-free's numbering, no line being added or removed), the SHA-1 of the source line's text (the line itself is not repeated, since it carries what the rewrite removes), the line as it arrives and the reason. But for the INFs' DriverVer only comment text changes.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "entries": [
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/devtab.c",
+      "line": 295,
+      "source_sha1": "2d73b146dde7db8b93d607cb743a442bbcb5dd9c",
+      "arrived": "/* Morii's x360c, final builds (design 5.1): left to that driver. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/report.c",
+      "line": 25,
+      "source_sha1": "cddf276aa20843753deec25dfd94a9503c92e6ab",
+      "arrived": "        opt->Layout = 0;                        /* Owner */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/report.c",
+      "line": 42,
+      "source_sha1": "873044db441e65151e02615fa032230e0b84bed0",
+      "arrived": "        opt->Deadzone = 0;                      /* Owner: off */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/report.c",
+      "line": 68,
+      "source_sha1": "f4a751ff176ae086b95743583284f2788256e0ec",
+      "arrived": " * the pad \"not connected correctly\" and WinMM reads nothing (guest",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/report.c",
+      "line": 171,
+      "source_sha1": "fb38086ef557122221c1e0e7565e0d758a4e996f",
+      "arrived": "         * up (the centre too) out of range (HIDTEST on a guest leg:",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xpcore.h",
+      "line": 153,
+      "source_sha1": "d2e502de3aa23de126fb2ddbc4bf0cee04806105",
+      "arrived": " * pad's seven with USBD_STATUS_NO_MEMORY (98 SE leg); the",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xp98me.inf",
+      "line": 22,
+      "source_sha1": "0adbd3dca3f2a2fb3f661d01951a89addcdb9ca8",
+      "arrived": "DriverVer=01/01/2026,0.1.2.0",
+      "reason": "AGENTS.md, Commits and tracked text: the INF's DriverVer date made the fixed placeholder of the INF-only packages; its version kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xp2k.inf",
+      "line": 17,
+      "source_sha1": "0adbd3dca3f2a2fb3f661d01951a89addcdb9ca8",
+      "arrived": "DriverVer=01/01/2026,0.1.2.0",
+      "reason": "AGENTS.md, Commits and tracked text: the INF's DriverVer date made the fixed placeholder of the INF-only packages; its version kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xpxpv.inf",
+      "line": 17,
+      "source_sha1": "0adbd3dca3f2a2fb3f661d01951a89addcdb9ca8",
+      "arrived": "DriverVer=01/01/2026,0.1.2.0",
+      "reason": "AGENTS.md, Commits and tracked text: the INF's DriverVer date made the fixed placeholder of the INF-only packages; its version kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xptest.c",
+      "line": 526,
+      "source_sha1": "23e0e51fcf03d4e578835c93c8a4141691a70f4d",
+      "arrived": "         * the logical range must fit that (98 SE leg). */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xptest.c",
+      "line": 728,
+      "source_sha1": "c62a5bff470649476a1d038d0edc996e445d7c03",
+      "arrived": "/* 98 SE's joyhid refuses Rx/Ry (guest legs): on 9x the right stick",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/hid/xpad98/xpsimtest.py",
+      "line": 239,
+      "source_sha1": "e9f3c3e93c852811f9f36e81e8b8d750b88f7437",
+      "arrived": "            p[2] = i            # the driver numbers from 0 (2000 SP4 leg)",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    }
+  ]
+}

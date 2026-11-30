@@ -1,0 +1,1230 @@
+/* rdcuauen.c (WINUSB 1.4-pre's aeng.c) - sound engine: streams in shared rings, mixing, sample rate conversion, capture.
+   Shared by WINAUDIO (HDA, AC'97) and WINUSB (USB Audio). No floating point: the core runs
+   in a VxD, where the FPU belongs to the virtual machines. */
+#include "rdcuauen.h"
+#include "rdcuausr.h"
+#ifdef _MSC_VER
+/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of a constant
+   condition (SB_ON), of int narrowed by assignment and of assignment in a condition */
+#pragma warning(disable: 4127 4244 4706)
+#endif
+#define SB_ON() 0
+
+#define MAXSTREAM   32
+#define CHUNK       256             /* output frames per mixing step */
+#define MAXIN       (CHUNK * 4 + 8) /* input frames for one step (down to 1/4) */
+
+struct rsmp {
+    u32 step;                       /* input frames per output frame, 16.16 */
+    u32 frac;                       /* 16.16; >= 1.0: the next input frame is needed */
+    int hp;                         /* oldest history entry */
+    s16 h[SRC_TAPS][2];
+    const s16 (*tab)[SRC_TAPS];
+    u8 pass;                        /* same rate: copy */
+};
+
+struct astream {
+    u8 used, dir, running, dev;
+    u32 ring;                       /* winring, seg:off in the system VM */
+    u32 rate, bits, ch, flt, fsz;
+    u32 vl, vr;                     /* 0..65536 */
+    u32 lastfill;                   /* device byte count where the stream's data ends */
+    struct rsmp rs;
+    struct winring *direct;         /* internal stream (Sound Blaster emulation): its ring */
+    u8 rt;                          /* produced in real time: never limits how far ahead we mix */
+    u8 volctl;                      /* MX_* that scales it */
+    u8 ds;                          /* DirectSound: DS_PRIMARY, DS_SECONDARY */
+    u8 loop;                        /* DirectSound secondary buffer: plays round and round */
+    u8 *data;                       /* DirectSound: the buffer (else the ring's data) */
+    u32 dspos;                      /* DirectSound secondary buffer: where it starts playing */
+};
+#define DS_GUARD        40      /* ms between the engine and the primary buffer's write cursor */
+#define DS_PRIMARY      1
+#define DS_SECONDARY    2
+
+static struct adev *adevs[MAXADEV];
+static struct astream streams[MAXSTREAM];
+static s32 acc[CHUNK * 2];
+static s16 tin[MAXIN * 2];
+static s16 tout[CHUNK * 4 * 2];
+static int synth_dev = -1;          /* device the synthesizer plays on */
+static int rt_dev = -1;             /* device of the internal streams */
+static u8 lowlat;                   /* DOS: serviced often (RTC), short latency */
+
+static struct aehost host;          /* the host's table (aeng_init; question 474) */
+
+/* a direction its device has, with a rate and a ring: the divisors of the conversion and
+   the service (record 0017, section 10.1) */
+#define AE_HAS(a, dir) ((dir) ? ((a)->caps & WINAC_IN) && (a)->in.rate && (a)->in.size : \
+                     ((a)->caps & WINAC_OUT) && (a)->out.rate && (a)->out.size)
+
+/* no C library in a core (AGENTS.md, Coding style): memset and memcpy written here, and the
+   host's clock */
+void aeng_set(void *p, int c, u32 n)
+{
+    u8 *d = (u8 *)p;
+    while (n--) *d++ = (u8)c;
+}
+
+void aeng_copy(void *p, const void *q, u32 n)
+{
+    u8 *d = (u8 *)p;
+    const u8 *s = (const u8 *)q;
+    while (n--) *d++ = *s++;
+}
+
+u32 aeng_ms(void)
+{
+    return host.ms ? host.ms() : 0;
+}
+
+/* ---------------------------------------------------------------- helpers */
+
+static s16 hard16(s32 v)
+{
+    if (v > 32767) return 32767;
+    if (v < -32768) return -32768;
+    return (s16)v;
+}
+
+/* soft limit above -1.2 dB: loud mixes of several streams round off instead of clipping */
+static s16 clip16(s32 v)
+{
+    if (v > 28672) {
+        if (v > 2000000L) return 32767;
+        return (s16)(32767 - (s32)(16769025L / (v - 28672 + 4095)));
+    }
+    if (v < -28672) {
+        if (v < -2000000L) return -32767;
+        return (s16)-(32767 - (s32)(16769025L / (-v - 28672 + 4095)));
+    }
+    return (s16)v;
+}
+
+/* IEEE single <-> 16-bit PCM without the FPU */
+static s16 f2s(u32 f)
+{
+    int e = (int)((f >> 23) & 0xFF);
+    u32 m = (f & 0x7FFFFFUL) | 0x800000UL;
+    s32 v;
+    if (e < 127 - 16) return 0;
+    if (e >= 127) v = 32767;
+    else v = (s32)(m >> (135 - e));
+    if (v > 32767) v = 32767;
+    return (s16)((f & 0x80000000UL) ? -v : v);
+}
+
+static u32 s2f(s16 s)
+{
+    u32 a, sign = 0;
+    int p = 15;
+    if (!s) return 0;
+    if (s < 0) {
+        sign = 0x80000000UL;
+        a = (u32)(-(s32)s);
+    } else {
+        a = (u32)s;
+    }
+    while (!(a & (1UL << p))) p--;
+    return sign | ((u32)(p - 15 + 127) << 23) | ((a << (23 - p)) & 0x7FFFFFUL);
+}
+
+static s16 dec1(const u8 *p, u32 bits, u32 flt)
+{
+    switch (bits) {
+    case 8: return (s16)(((s16)p[0] - 128) << 8);
+    case 16: return (s16)(p[0] | (p[1] << 8));
+    case 24: return (s16)(p[1] | (p[2] << 8));
+    default:
+        if (flt) return f2s((u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24));
+        return (s16)(p[2] | (p[3] << 8));
+    }
+}
+
+static void enc1(u8 *p, s16 v, u32 bits, u32 flt)
+{
+    u32 f;
+    switch (bits) {
+    case 8: p[0] = (u8)((v >> 8) + 128); break;
+    case 16: p[0] = (u8)v; p[1] = (u8)(v >> 8); break;
+    case 24: p[0] = 0; p[1] = (u8)v; p[2] = (u8)(v >> 8); break;
+    default:
+        f = flt ? s2f(v) : ((u32)(s32)v << 16);
+        p[0] = (u8)f; p[1] = (u8)(f >> 8); p[2] = (u8)(f >> 16); p[3] = (u8)(f >> 24);
+    }
+}
+
+static struct winring *ringp(struct astream *s)
+{
+    struct winring *r = s->direct ? s->direct : host.ring ? host.ring(s->ring) : NULL;
+    if (!r || r->magic != WINRING_MAGIC || !r->size) return NULL;
+    return r;
+}
+
+/* ---------------------------------------------------------------- resampler */
+
+/* a new rate on the fly: the history stays */
+static void rs_rate(struct rsmp *r, u32 in, u32 out)
+{
+    u32 ratio = (u32)(((u64)in * 100) / out);
+    r->pass = (u8)(in == out);
+    r->step = (u32)(((u64)in << 16) / out);
+    r->tab = src_tab[ratio <= 100 ? 0 : ratio <= 170 ? 1 : ratio <= 300 ? 2 : 3];
+}
+
+static void rs_init(struct rsmp *r, u32 in, u32 out)
+{
+    aeng_set(r, 0, sizeof(*r));
+    rs_rate(r, in, out);
+    r->frac = 0x10000UL;
+}
+
+/* n input frames -> up to max output frames; *used = input frames taken */
+static int rs_run(struct rsmp *r, const s16 *in, int n, s16 *out, int max, int *used)
+{
+    int p = 0, u = 0;
+    if (r->pass) {
+        int k = MIN(n, max);
+        aeng_copy(out, in, (u32)k * 4);
+        *used = k;
+        return k;
+    }
+    while (p < max) {
+        const s16 *c;
+        s32 l = 0, rr = 0;
+        int k, j;
+        while (r->frac >= 0x10000UL) {
+            if (u >= n) goto done;
+            r->h[r->hp][0] = in[u * 2];
+            r->h[r->hp][1] = in[u * 2 + 1];
+            r->hp = (r->hp + 1) & (SRC_TAPS - 1);
+            u++;
+            r->frac -= 0x10000UL;
+        }
+        c = r->tab[r->frac >> 10];
+        for (k = 0, j = r->hp; k < SRC_TAPS; k++, j = (j + 1) & (SRC_TAPS - 1)) {
+            l += (s32)r->h[j][0] * c[k];
+            rr += (s32)r->h[j][1] * c[k];
+        }
+        out[p * 2] = hard16(l >> 15);
+        out[p * 2 + 1] = hard16(rr >> 15);
+        p++;
+        r->frac += r->step;
+    }
+done:
+    *used = u;
+    return p;
+}
+
+/* Windows volumes are linear in amplitude (half way: -6 dB); hardware amplifiers count in dB
+   steps. The attenuation in 1/100 dB: 20 * log10(65535 / v), 0xFFFFFFFF for silence. */
+u32 aeng_att_cdb(u32 v)
+{
+    u32 x, l2 = 0, bit;
+    if (!v) return 0xFFFFFFFFUL;
+    if (v >= 65535) return 0;
+    x = (65535UL << 15) / v;                    /* Q15, >= 1.0 */
+    while (x >= 65536UL) {
+        x >>= 1;
+        l2 += 65536UL;
+    }
+    for (bit = 32768UL; bit; bit >>= 1) {
+        x = (x * x) >> 15;
+        if (x >= 65536UL) {
+            x >>= 1;
+            l2 |= bit;
+        }
+    }
+    return (u32)(((u64)l2 * 60206UL) >> 16) / 100;     /* 6.0206 dB per octave */
+}
+
+/* ---------------------------------------------------------------- devices */
+
+/* MX_* value for the hardware: the master is 0 while muted */
+static u32 hwval(struct adev *a, int ctl)
+{
+    return ctl == MX_MASTER && a->mute ? 0 : a->vol[ctl];
+}
+
+int adev_register(struct adev *a)
+{
+    int i, j;
+    for (i = 0; i < MAXADEV; i++)
+        if (adevs[i] == a) {            /* plugged in again: same number, same settings */
+            a->gone = 0;
+            a->out.running = a->in.running = 0;
+            if (a->ops->set_vol)
+                for (j = 0; j < MX_COUNT; j++)
+                    if (j != MX_MASTER || a->hwvol) a->ops->set_vol(a, j, hwval(a, j));
+            if (a->insrc && a->ops->set_src) a->ops->set_src(a, a->insrc);
+            return i;
+        }
+    for (i = 0; i < MAXADEV; i++) {
+        if (adevs[i]) continue;
+        adevs[i] = a;
+        a->index = i;
+        for (j = 0; j < MX_COUNT; j++) a->vol[j] = 0xC000C000UL;
+        a->vol[MX_MASTER] = 0xFFFFFFFFUL;
+        a->vol[MX_WAVE] = 0xFFFFFFFFUL;
+        a->vol[MX_SYNTH] = 0xFFFFFFFFUL;
+        a->vol[MX_LINE] = 0;                    /* line-in pass-through off */
+        if (a->ops->set_src && a->insrc) a->ops->set_src(a, a->insrc);
+        if (a->caps & WINAC_OUT) a->caps |= WINAC_SYNTH;
+        if (a->ops->set_vol)
+            for (j = 0; j < MX_COUNT; j++)
+                if (j != MX_MASTER || a->hwvol) a->ops->set_vol(a, j, hwval(a, j));
+        return i;
+    }
+    return -1;
+}
+
+void adev_unregister(struct adev *a)
+{
+    int i;
+    for (i = 0; i < MAXSTREAM; i++)
+        if (streams[i].used && streams[i].dev == a->index) {
+            struct winring *r = ringp(&streams[i]);
+            if (r) r->flags |= RF_GONE;
+            streams[i].running = 0;
+        }
+    a->gone = 1;
+    if (synth_dev == a->index) synth_dev = -1;
+}
+
+struct adev *adev_get(int i)
+{
+    return (i >= 0 && i < MAXADEV) ? adevs[i] : NULL;
+}
+
+int adev_count(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAXADEV; i++) if (adevs[i]) n++;
+    return n;
+}
+
+/* ---------------------------------------------------------------- DMA coherency */
+
+void aeng_flush_dma(void *p, u32 n)
+{
+    if (host.flush) host.flush(p, n);
+}
+
+/* ---------------------------------------------------------------- playback */
+
+/* reads up to n frames from the ring without taking them */
+static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
+{
+    u32 avail = (r->wr - r->rd) / s->fsz, off, i, bs = s->bits / 8;
+    u8 *d = s->data ? s->data : (u8 *)r + 32;
+    if ((u32)n > avail) n = (int)avail;
+    off = r->rd % r->size;
+    for (i = 0; i < (u32)n; i++) {
+        u8 *f = d + off;
+        s16 l = dec1(f, s->bits, s->flt);
+        dst[i * 2] = l;
+        dst[i * 2 + 1] = s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l;
+        off += s->fsz;
+        if (off >= r->size) off = 0;
+    }
+    return n;
+}
+
+/* DirectSound's primary buffer: what the engine took becomes silence, so that a part the
+   mixer has not written again in time plays as a gap rather than as the sound of one turn of
+   the buffer ago */
+static void ds_taken(struct astream *s, struct winring *r, u32 n)
+{
+    u32 off = r->rd % r->size, k;
+    while (n) {
+        k = MIN(n, r->size - off);
+        aeng_set(s->data + off, s->bits == 8 ? 0x80 : 0, k);
+        n -= k;
+        off = 0;
+    }
+}
+
+static void render(struct adev *a, struct astream *s, struct winring *r, int frames, u32 fill)
+{
+    u32 wl = a->vol[s->volctl] & 0xFFFF, wr = a->vol[s->volctl] >> 16;
+    s32 gl = (s32)(((u64)s->vl * (wl + 1)) >> 16), gr = (s32)(((u64)s->vr * (wr + 1)) >> 16);
+    int got = 0;
+    if (s->ds == DS_PRIMARY || s->loop) {
+        /* always full, like the DMA buffer of a card; the counters stay far from wrapping
+           (the offsets in the buffer are counter % size) */
+        if (r->rd >= 0x40000000UL) {
+            u32 k = (r->pos < r->rd ? r->pos : r->rd);
+            k -= k % r->size;
+            r->rd -= k;
+            r->pos -= k;
+        }
+        r->wr = r->rd + r->size;
+    }
+    while (got < frames) {
+        int want = MIN(frames - got, CHUNK * 4);
+        int need = s->rs.pass ? want : (int)(((u64)want * s->rs.step) >> 16) + 2;
+        int nin, used, prod, i;
+        if (need > MAXIN) need = MAXIN;
+        nin = peek(s, r, tin, need);
+        prod = rs_run(&s->rs, tin, nin, tout, want, &used);
+        if (s->ds == DS_PRIMARY) ds_taken(s, r, (u32)used * s->fsz);
+        r->rd += (u32)used * s->fsz;
+        for (i = 0; i < prod; i++) {
+            acc[(got + i) * 2] += (tout[i * 2] * gl) >> 16;
+            acc[(got + i) * 2 + 1] += (tout[i * 2 + 1] * gr) >> 16;
+        }
+        got += prod;
+        if (prod) s->lastfill = fill + (u32)got * 4;
+        if (!prod && !used) {
+            if (r->wr == r->rd && s->lastfill && !s->rt) r->flags |= RF_UNDERRUN;
+            break;
+        }
+    }
+}
+
+static void mix(struct adev *a, s16 *dst, int frames, u32 fill)
+{
+    int i, live = 0;
+    u32 ml = hwval(a, MX_MASTER) & 0xFFFF, mr = hwval(a, MX_MASTER) >> 16;
+    aeng_set(acc, 0, (u32)frames * 8);
+    for (i = 0; i < MAXSTREAM; i++) {
+        struct astream *s = &streams[i];
+        struct winring *r;
+        if (!s->used || !s->running || s->dir || s->dev != a->index) continue;
+        if (!(r = ringp(s))) continue;
+        render(a, s, r, frames, fill);
+        live++;
+    }
+    if (a->index == synth_dev) synth_render(acc, frames, a->out.rate, a->vol[MX_SYNTH]);
+    if (a->hwvol) ml = mr = 0xFFFF;
+    for (i = 0; i < frames; i++) {
+        dst[i * 2] = clip16((s32)(((s64)acc[i * 2] * (ml + 1)) >> 16));
+        dst[i * 2 + 1] = clip16((s32)(((s64)acc[i * 2 + 1] * (mr + 1)) >> 16));
+    }
+}
+
+/* playback position of each stream: what was taken minus what still waits in the device */
+static void out_positions(struct adev *a)
+{
+    struct ahw *h = &a->out;
+    int i;
+    for (i = 0; i < MAXSTREAM; i++) {
+        struct astream *s = &streams[i];
+        struct winring *r;
+        s32 ahead;
+        u32 back, pos;
+        if (!s->used || s->dir || s->dev != a->index || !(r = ringp(s))) continue;
+        ahead = (s32)(s->lastfill - h->hwtotal) / 4;
+        if (ahead < 0) ahead = 0;
+        back = (u32)(((u64)(u32)ahead * s->rs.step) >> 16) * s->fsz;
+        pos = r->rd - (back < r->rd ? back : r->rd);
+        if ((s32)(pos - r->pos) > 0) r->pos = pos;
+        if (!ahead && r->rd == r->wr) r->pos = r->rd;
+    }
+}
+
+static u32 latency_bytes(struct ahw *h)
+{
+    /* the VxD services every 10 ms, the DOS core every timer tick (55 ms, and polls can
+       be skipped while DOS is busy) */
+    u32 ms = h->latms ? h->latms : (lowlat ? host.latlow : host.lat) + h->adapt;
+    u32 b = (h->rate / 1000 * ms) * 4;
+    if (b > h->size - h->period) b = h->size - h->period;
+    return b & ~3UL;
+}
+
+/* output frames the running streams can supply now (0xFFFFFFFF: no limit) */
+static u32 stream_limit(struct adev *a)
+{
+    u32 lim = 0xFFFFFFFFUL;
+    int i;
+    for (i = 0; i < MAXSTREAM; i++) {
+        struct astream *s = &streams[i];
+        struct winring *r;
+        u32 in, outf;
+        if (!s->used || !s->running || s->dir || s->dev != a->index || s->rt || s->ds || !(r = ringp(s))) continue;
+        in = (r->wr - r->rd) / s->fsz;
+        outf = s->rs.pass ? in : (u32)(((u64)in << 16) / s->rs.step);
+        outf = outf > 2 ? outf - 2 : 0;
+        if (outf < lim) lim = outf;
+    }
+    return lim;
+}
+
+/* Silence after the written data: when the service comes late (DOS busy with the disk,
+   interrupts off for long) the device plays silence there, not the sound of one ring turn
+   ago (which is heard as a loop) */
+static void zero_ahead(struct adev *a, struct ahw *h)
+{
+    u32 guard = h->size / 2, end, from;
+    if ((s32)(h->zeroed - h->fill) < 0) h->zeroed = h->fill;
+    if (h->fill - h->hwtotal + guard + h->period > h->size) guard = h->size - (h->fill - h->hwtotal) - h->period;
+    if ((s32)guard <= 0) return;
+    end = h->fill + guard;
+    from = h->zeroed;
+    while ((s32)(end - from) > 0) {
+        u32 off = from % h->size, n = end - from;
+        if (n > h->size - off) n = h->size - off;
+        aeng_set(h->buf + off, 0, n);
+        if (!h->noflush) aeng_flush_dma(h->buf + off, n);
+        if (a->ops->commit) a->ops->commit(a, off, n);
+        from += n;
+    }
+    h->zeroed = end;
+}
+
+/* The real-time streams (Sound Blaster, FM) are produced as fast as the device plays: when
+   the mixing goes further ahead, they get that much silence once, or they would run dry at
+   every gap of their producer from then on */
+static void rt_pad(struct adev *a, u32 ms)
+{
+    int i;
+    for (i = 0; i < MAXSTREAM; i++) {
+        struct astream *s = &streams[i];
+        struct winring *r;
+        u32 n, off;
+        if (!s->used || !s->rt || s->dev != a->index || !(r = ringp(s))) continue;
+        n = s->rate * ms / 1000 * s->fsz;
+        if (n > r->size - (r->wr - r->rd)) n = r->size - (r->wr - r->rd);
+        n -= n % s->fsz;
+        while (n) {
+            u32 k;
+            off = r->wr % r->size;
+            k = r->size - off < n ? r->size - off : n;
+            aeng_set((u8 *)r + 32 + off, 0, k);
+            r->wr += k;
+            n -= k;
+        }
+    }
+}
+
+static void out_service(struct adev *a)
+{
+    struct ahw *h = &a->out;
+    u32 pos, d, target, lim, floor;
+    if (!h->running) return;
+    pos = a->ops->pos(a, 0);
+    if (pos >= h->size) pos = 0;
+    d = (pos + h->size - h->lastpos) % h->size;
+    h->lastpos = pos;
+    h->hwtotal += d;
+    if ((s32)(h->fill - h->hwtotal) < 0) {                          /* we were late */
+        h->late++;
+        /* mix further ahead from now on: controllers that fetch far ahead of what they play
+           (the AC'97 and HD Audio of virtual machines take tens of ms at once) */
+        if (h->adapt < 200) {
+            h->adapt += 20;
+            rt_pad(a, 20);
+        }
+        /* resume a little ahead: the controller has already fetched the bytes at its position */
+        h->fill = h->hwtotal + ((h->rate / 1000 * 4) * 4 & ~3UL);
+    }
+    /* as far ahead as the streams have data, up to the latency; never less than the safety
+       margin (then a starving stream gets a gap of silence instead of stale sound) */
+    target = h->hwtotal + latency_bytes(h);
+    floor = h->hwtotal + latency_bytes(h) / 3;
+    lim = stream_limit(a);
+    if (lim != 0xFFFFFFFFUL && (s32)(target - (h->fill + lim * 4)) > 0) {
+        target = h->fill + lim * 4;
+        if ((s32)(floor - target) > 0) target = floor;
+    }
+    while ((s32)(target - h->fill) > 0) {
+        u32 off = h->fill % h->size, n = target - h->fill;
+        if (n > h->size - off) n = h->size - off;
+        if (n > CHUNK * 4) n = CHUNK * 4;
+        n &= ~3UL;
+        if (!n) break;
+        mix(a, (s16 *)(h->buf + off), (int)(n / 4), h->fill);
+        if (!h->noflush) aeng_flush_dma(h->buf + off, n);
+        if (a->ops->commit) a->ops->commit(a, off, n);
+        h->fill += n;
+    }
+    zero_ahead(a, h);
+    if (a->ops->mixed) a->ops->mixed(a);
+    out_positions(a);
+}
+
+/* ---------------------------------------------------------------- capture */
+
+static void capture(struct astream *s, struct winring *r, const s16 *in, int n)
+{
+    u32 bs = s->bits / 8;
+    while (n > 0) {
+        int used, prod, i;
+        prod = rs_run(&s->rs, in, n, tout, CHUNK * 4, &used);
+        for (i = 0; i < prod; i++) {
+            u8 *d;
+            if (r->wr - r->rd + s->fsz > r->size) {
+                r->flags |= RF_OVERRUN;
+                break;
+            }
+            d = (u8 *)r + 32 + (r->wr % r->size);
+            if (s->ch == 1) {
+                enc1(d, (s16)(((s32)tout[i * 2] + tout[i * 2 + 1]) / 2), s->bits, s->flt);
+            } else {
+                u32 c;
+                enc1(d, tout[i * 2], s->bits, s->flt);
+                enc1(d + bs, tout[i * 2 + 1], s->bits, s->flt);
+                for (c = 2; c < s->ch; c++) enc1(d + c * bs, 0, s->bits, s->flt);
+            }
+            r->wr += s->fsz;
+            r->pos = r->wr;
+        }
+        if (!used && !prod) break;
+        in += used * 2;
+        n -= used;
+    }
+}
+
+static void in_service(struct adev *a)
+{
+    struct ahw *h = &a->in;
+    u32 pos, d;
+    int i;
+    if (!h->running) return;
+    pos = a->ops->pos(a, 1);
+    if (pos >= h->size) pos = 0;
+    d = (pos + h->size - h->lastpos) % h->size;
+    h->lastpos = pos;
+    while (d) {
+        u32 off = h->fill % h->size, n = d;
+        if (n > h->size - off) n = h->size - off;
+        if (!h->noflush) aeng_flush_dma(h->buf + off, n);      /* drop stale cache lines */
+        for (i = 0; i < MAXSTREAM; i++) {
+            struct astream *s = &streams[i];
+            struct winring *r;
+            if (!s->used || !s->running || !s->dir || s->dev != a->index || !(r = ringp(s))) continue;
+            capture(s, r, (const s16 *)(h->buf + off), (int)(n / 4));
+        }
+        h->fill += n;
+        d -= n;
+    }
+}
+
+/* ---------------------------------------------------------------- service */
+
+static int dev_busy(struct adev *a, int dir)
+{
+    int i;
+    for (i = 0; i < MAXSTREAM; i++)
+        if (streams[i].used && streams[i].dev == a->index && streams[i].dir == dir) return 1;
+    return 0;
+}
+
+static void hw_start(struct adev *a, int dir)
+{
+    struct ahw *h = dir ? &a->in : &a->out;
+    int i;
+    /* a direction with no ring or no rate is not started: the service divides by its size
+       and the synthesizer by its rate (record 0017, section 10.1) */
+    if (h->running || a->gone || !h->size || !h->rate) return;
+    aeng_set(h->buf, 0, h->size);
+    if (!h->noflush) aeng_flush_dma(h->buf, h->size);
+    h->fill = h->hwtotal = h->lastpos = 0;
+    /* playback starts on silence that outlasts the first service (and the controller's prefetch) */
+    if (!dir) {
+        u32 lead = latency_bytes(h);
+        h->fill = h->zeroed = lead > h->period ? lead : h->period;
+    }
+    for (i = 0; i < MAXSTREAM; i++)
+        if (streams[i].dev == a->index) streams[i].lastfill = 0;
+    if (a->ops->start(a, dir) == 0) h->running = 1;
+}
+
+static void hw_stop(struct adev *a, int dir)
+{
+    struct ahw *h = dir ? &a->in : &a->out;
+    if (!h->running) return;
+    a->ops->stop(a, dir);
+    h->running = 0;
+}
+
+/* a direction is in use (streams, the synthesizer, the Sound Blaster emulation): half-duplex
+   cards stop the other direction only when it is not */
+int aeng_busy(struct adev *a, int dir)
+{
+    return dev_busy(a, dir) || (!dir && a->index == synth_dev && synth_busy()) ||
+           (!dir && a->index == rt_dev && SB_ON());
+}
+
+/* a direction nobody used for 2 s is stopped (the last sound has been heard) */
+static void idle_stop(struct adev *a, int dir)
+{
+    struct ahw *h = dir ? &a->in : &a->out;
+    int busy;
+    if (!h->running) return;
+    busy = dev_busy(a, dir) || (!dir && a->index == synth_dev && synth_busy()) ||
+           (!dir && a->index == rt_dev && SB_ON());
+    if (busy) {
+        h->idle = 0;
+        return;
+    }
+    if (!h->idle) h->idle = aeng_ms() | 1;
+    else if (aeng_ms() - h->idle > 2000) hw_stop(a, dir);
+}
+
+
+void aeng_poll(void)
+{
+    int i;
+    for (i = 0; i < MAXADEV; i++) {
+        struct adev *a = adevs[i];
+        if (!a || a->gone) continue;
+        if (a->ops->poll) a->ops->poll(a);
+        if (a->index == synth_dev && synth_busy() && !a->out.running) hw_start(a, 0);
+        if (a->index == rt_dev && SB_ON() && !a->out.running) hw_start(a, 0);
+        out_service(a);
+        in_service(a);
+        idle_stop(a, 0);
+        idle_stop(a, 1);
+    }
+}
+
+void aeng_init(const struct aehost *h)
+{
+    host = *h;
+    aeng_set(streams, 0, sizeof(streams));
+    synth_dev = rt_dev = -1;            /* none chosen yet, after a shutdown too */
+    synth_init(host.nosynth);
+}
+
+void aeng_shutdown(void)
+{
+    int i;
+    for (i = 0; i < MAXADEV; i++) {
+        struct adev *a = adevs[i];
+        if (!a) continue;
+        hw_stop(a, 0);
+        hw_stop(a, 1);
+        if (a->ops->shutdown) a->ops->shutdown(a);
+        adevs[i] = NULL;
+    }
+    aeng_set(streams, 0, sizeof(streams));
+}
+
+void aeng_remove(struct adev *a)
+{
+    int i;
+    for (i = 0; i < MAXADEV; i++)
+        if (adevs[i] == a) {
+            hw_stop(a, 0);
+            hw_stop(a, 1);
+            if (a->ops->shutdown) a->ops->shutdown(a);
+            adev_unregister(a);
+            return;
+        }
+}
+
+/* ---------------------------------------------------------------- internal streams */
+
+/* the device the synthesizer and the emulated Sound Blaster play on */
+static int default_dev(void)
+{
+    int d, pass;
+    if (synth_dev >= 0 && adevs[synth_dev] && !adevs[synth_dev]->gone) return synth_dev;
+    /* a device that is not hidden first, then any (WINUSB 1.4-pre: with /USBSB the bridge to
+       WINUSB first, a part of WINAUDIO's that never arrives, question 213) */
+    for (pass = 0; pass < 2; pass++)
+        for (d = 0; d < MAXADEV; d++)
+            if (adevs[d] && !adevs[d]->gone && (adevs[d]->caps & WINAC_SYNTH) &&
+                (pass || !adevs[d]->hidden))
+                return d;
+    return -1;
+}
+
+
+/* MIDI of the Sound Blaster emulation (MPU-401, DSP MIDI): the synthesizer, or with /USBMIDI
+   the USB MIDI output of WINUSB */
+void aeng_midi(const u8 *m, int len)
+{
+    int d = default_dev();
+    struct adev *a;
+    if (d < 0) return;
+    a = adevs[d];
+    if (synth_dev != d) {
+        if (synth_dev >= 0) synth_reset();
+        synth_dev = d;
+    }
+    synth_midi(m, len);
+    if (!a->out.running) hw_start(a, 0);
+}
+
+/* the hardware MIDI output of a sound card (the MPU-401 UART of a Sound Blaster Live! /
+   Audigy), not USB MIDI */
+int aeng_midi_hw(const u8 *m, int len)
+{
+    int d;
+    for (d = 0; d < MAXADEV; d++) {
+        struct adev *a = adevs[d];
+        if (a && !a->gone && a->midiout && a->ops->midi && a->type != AT_USB) {
+            a->ops->midi(a, m, len);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void aeng_lowlat(int on)
+{
+    lowlat = (u8)on;
+}
+
+/* a 16-bit stereo stream in a ring of the core, produced in real time */
+int aeng_rt_open(struct winring *r, u32 rate, int volctl)
+{
+    int i, d = default_dev();
+    struct astream *s;
+    if (d < 0 || !AE_HAS(adevs[d], 0)) return -1;
+    for (i = 0; i < MAXSTREAM; i++)
+        if (!streams[i].used) break;
+    if (i == MAXSTREAM) return -1;
+    s = &streams[i];
+    aeng_set(s, 0, sizeof(*s));
+    s->direct = r;
+    s->rt = 1;
+    s->dev = (u8)d;
+    s->rate = rate;
+    s->bits = 16;
+    s->ch = 2;
+    s->fsz = 4;
+    s->vl = s->vr = 0x10000UL;
+    s->volctl = (u8)volctl;
+    rs_init(&s->rs, rate, adevs[d]->out.rate);
+    s->used = 1;
+    rt_dev = d;
+    return i;
+}
+
+static struct astream *rt_get(int id)
+{
+    if (id < 0 || id >= MAXSTREAM || !streams[id].used || !streams[id].direct) return NULL;
+    return &streams[id];
+}
+
+/* running: silence first, as much as the device plays before the producer has had its
+   first period, plus a cushion against the jitter of the service times */
+void aeng_rt_run(int id, int run)
+{
+    struct astream *s = rt_get(id);
+    struct adev *a;
+    struct winring *r;
+    u32 lead, want, n, cushion;
+    if (!s) return;
+    a = adev_get(s->dev);
+    s->running = (u8)run;
+    if (!run || !a || a->gone) return;
+    if (!AE_HAS(a, 0)) {
+        s->running = 0;
+        return;
+    }
+    if (!a->out.running) hw_start(a, 0);
+    r = s->direct;
+    lead = a->out.fill - a->out.hwtotal;
+    want = latency_bytes(&a->out);
+    cushion = lowlat ? host.cushlow : host.cush;
+    n = want > lead ? (want - lead) / 4 : 0;
+    n = (u32)(((u64)n * s->rate) / a->out.rate) + s->rate * cushion / 1000;
+    if (n * 4 > r->size / 2) n = r->size / 8;
+    aeng_set((u8 *)r + 32, 0, r->size);
+    r->rd = 0;
+    r->wr = r->pos = n * 4;
+    rs_init(&s->rs, s->rate, a->out.rate);
+}
+
+void aeng_rt_rate(int id, u32 rate)
+{
+    struct astream *s = rt_get(id);
+    struct adev *a;
+    if (!s || s->rate == rate) return;
+    a = adev_get(s->dev);
+    s->rate = rate;
+    if (a && AE_HAS(a, 0)) rs_init(&s->rs, rate, a->out.rate);
+}
+
+void aeng_rt_vol(int id, u32 vl, u32 vr)
+{
+    struct astream *s = rt_get(id);
+    if (!s) return;
+    s->vl = vl;
+    s->vr = vr;
+}
+
+void aeng_rt_close(int id)
+{
+    struct astream *s = rt_get(id);
+    if (s) aeng_set(s, 0, sizeof(*s));
+}
+
+/* ---------------------------------------------------------------- DirectSound
+
+   The buffers of the DirectSound HAL (Windows 95/98/ME, dsvxd.c). The primary buffer loops:
+   DirectSound's kernel mixer fills it ahead of the write cursor while the engine plays it
+   round and round, as a card plays its DMA buffer. The secondary buffers are mixed by the
+   engine like the wave streams, each at its own rate, volume and pan; one plays once from
+   where it stands to its end, or round and round. The play cursor is what is heard now,
+   the write cursor what the engine has taken. */
+
+static struct astream *ds_get(int id)
+{
+    if (id < 0 || id >= MAXSTREAM || !streams[id].used || !streams[id].ds) return NULL;
+    return &streams[id];
+}
+
+int aeng_ds_format(int id, u32 rate, u32 bits, u32 ch)
+{
+    struct astream *s = ds_get(id);
+    struct adev *a;
+    if (!s || !(a = adev_get(s->dev)) || a->gone || !AE_HAS(a, 0)) return -1;
+    if ((bits != 8 && bits != 16) || (ch != 1 && ch != 2) || rate < 100 || rate > 192000) return -1;
+    if (s->direct->size % (bits / 8 * ch)) return -1;
+    s->rate = rate;
+    s->bits = bits;
+    s->ch = ch;
+    s->fsz = bits / 8 * ch;
+    rs_init(&s->rs, rate, a->out.rate);
+    return 0;
+}
+
+/* r: the header of the buffer's counters (r->size its bytes), data: the buffer */
+int aeng_ds_open(int dev, struct winring *r, u8 *data, u32 rate, u32 bits, u32 ch, int secondary)
+{
+    struct adev *a = adev_get(dev);
+    struct astream *s;
+    int i;
+    if (!a || a->gone || !(a->caps & WINAC_OUT) || !r || !data || r->magic != WINRING_MAGIC || !r->size) return -1;
+    for (i = 0; i < MAXSTREAM; i++)
+        if (!streams[i].used) break;
+    if (i == MAXSTREAM) return -1;
+    s = &streams[i];
+    aeng_set(s, 0, sizeof(*s));
+    s->direct = r;
+    s->data = data;
+    s->ds = (u8)(secondary ? DS_SECONDARY : DS_PRIMARY);
+    s->dev = (u8)dev;
+    s->vl = s->vr = 0x10000UL;
+    s->volctl = MX_WAVE;
+    s->used = 1;
+    if (aeng_ds_format(i, rate, bits, ch)) {
+        aeng_set(s, 0, sizeof(*s));
+        return -1;
+    }
+    r->rd = r->wr = r->pos = 0;
+    return i;
+}
+
+/* streams free for more buffers */
+int aeng_ds_free(void)
+{
+    int i, n = 0;
+    for (i = 0; i < MAXSTREAM; i++) n += !streams[i].used;
+    return n;
+}
+
+static void ds_start(struct astream *s, struct adev *a)
+{
+    if (!AE_HAS(a, 0)) return;
+    s->lastfill = 0;
+    rs_init(&s->rs, s->rate, a->out.rate);
+    s->running = 1;
+    if (!a->out.running) hw_start(a, 0);
+}
+
+/* the primary buffer */
+void aeng_ds_run(int id, int run)
+{
+    struct astream *s = ds_get(id);
+    struct adev *a;
+    if (!s) return;
+    a = adev_get(s->dev);
+    if (!run || !a || a->gone) {
+        s->running = 0;
+        return;
+    }
+    if (s->running) return;
+    s->direct->pos = s->direct->rd;
+    ds_start(s, a);
+}
+
+/* a secondary buffer that played once to its end */
+static int ds_done(struct astream *s)
+{
+    return !s->loop && s->direct->pos >= s->direct->size;
+}
+
+/* a secondary buffer plays from where it stands (again from the start after its end);
+   one playing already only takes the new looping */
+void aeng_ds_play(int id, int loop)
+{
+    struct astream *s = ds_get(id);
+    struct winring *r;
+    struct adev *a;
+    u32 off;
+    if (!s || s->ds != DS_SECONDARY || !(a = adev_get(s->dev)) || a->gone) return;
+    r = s->direct;
+    if (s->running && !ds_done(s)) {
+        if (!loop && s->loop) {
+            /* to its end from this turn on: the counters back to the offsets of this turn */
+            u32 k = r->rd - r->rd % r->size;
+            r->rd -= k;
+            r->pos = r->pos >= k ? r->pos - k : 0;
+            r->wr = r->size;
+        }
+        s->loop = (u8)(loop != 0);
+        return;
+    }
+    off = s->running ? 0 : s->dspos;
+    if (off >= r->size) off = 0;
+    s->loop = (u8)(loop != 0);
+    r->rd = r->pos = off;
+    r->wr = s->loop ? off + r->size : r->size;
+    ds_start(s, a);
+}
+
+/* stopped where it is heard (at the start after its end) */
+void aeng_ds_stop(int id)
+{
+    struct astream *s = ds_get(id);
+    if (!s || s->ds != DS_SECONDARY) return;
+    if (s->running) s->dspos = ds_done(s) ? 0 : s->direct->pos % s->direct->size;
+    s->running = 0;
+}
+
+void aeng_ds_setpos(int id, u32 off)
+{
+    struct astream *s = ds_get(id);
+    struct winring *r;
+    if (!s || s->ds != DS_SECONDARY) return;
+    r = s->direct;
+    off -= off % s->fsz;
+    if (off >= r->size) off = 0;
+    s->dspos = off;
+    if (!s->running) return;
+    r->rd = r->pos = off;
+    r->wr = s->loop ? off + r->size : r->size;
+}
+
+void aeng_ds_rate(int id, u32 rate)
+{
+    struct astream *s = ds_get(id);
+    struct adev *a;
+    if (!s || !(a = adev_get(s->dev)) || s->rate == rate) return;
+    s->rate = rate;
+    if (AE_HAS(a, 0)) rs_rate(&s->rs, rate, a->out.rate);
+}
+
+/* 0..65536 each */
+void aeng_ds_vol(int id, u32 vl, u32 vr)
+{
+    struct astream *s = ds_get(id);
+    if (!s) return;
+    s->vl = vl > 0x10000UL ? 0x10000UL : vl;
+    s->vr = vr > 0x10000UL ? 0x10000UL : vr;
+}
+
+/* the cursors, byte offsets in the buffer: without the engine's lock (DirectSound asks
+   often); a secondary buffer that played once to its end is at its size */
+void aeng_ds_pos(int id, u32 *play, u32 *write)
+{
+    struct astream *s = ds_get(id);
+    struct winring *r;
+    u32 rd, pos;
+    if (!s) {
+        *play = *write = 0;
+        return;
+    }
+    r = s->direct;
+    if (s->ds == DS_SECONDARY && !s->running) {
+        *play = *write = s->dspos;
+        return;
+    }
+    rd = r->rd;
+    pos = r->pos;
+    if ((s32)(rd - pos) < 0 || rd - pos >= r->size) pos = rd;
+    if (s->ds == DS_SECONDARY && !s->loop) {
+        *play = pos >= r->size ? r->size : pos;
+        *write = rd % r->size;
+        return;
+    }
+    *play = pos % r->size;
+    if (s->ds == DS_PRIMARY) {
+        /* the primary buffer: what DirectSound's mixer (or a program writing it) has written
+           ahead of the write cursor is only a few ms; the engine takes it in steps of its
+           service and more after a late service. A write cursor DS_GUARD ms further on keeps
+           those steps inside data that is written already. */
+        u32 g = s->rate * DS_GUARD / 1000 * s->fsz;
+        rd += g < r->size / 2 ? g : r->size / 2;
+    }
+    *write = rd % r->size;
+}
+
+void aeng_ds_close(int id)
+{
+    struct astream *s = ds_get(id);
+    if (s) aeng_set(s, 0, sizeof(*s));
+}
+
+/* DOS: the Sound Blaster emulation between timer polls (RTC) */
+void aeng_tick(void)
+{
+    struct adev *a = adev_get(rt_dev);
+    int i;
+    /* devices whose hardware ring is too small for the timer tick (AMD ACP 2.x: 8 KB, 42 ms) */
+    for (i = 0; i < MAXADEV; i++) {
+        struct adev *f = adevs[i];
+        if (!f || f->gone || !f->fastpoll || (f == a && SB_ON())) continue;
+        if (f->out.running) out_service(f);
+        if (f->in.running) in_service(f);
+    }
+    if (!a || a->gone || !SB_ON()) return;
+    if (!a->out.running) hw_start(a, 0);
+    out_service(a);
+}
+
+
+/* ---------------------------------------------------------------- the host's interface
+
+   The stream and mixer requests of the host's programming interface (on rdc-usb-dos,
+   WINF_AUD_OPEN, WINF_AUD_CTL, WINF_AUD_MIX and WINF_AUD_MIDI), each as WINUSB 1.4-pre's
+   API takes it once the host has decoded the request; the answers are WINE_*. */
+
+/* a wave stream: dir 0 playback, 1 recording; ring the address the host's table turns into
+   the stream's ring; *id the stream's number, from 1 */
+int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u32 *id)
+{
+    struct adev *a = adev_get(dev);
+    struct astream *s = NULL;
+    struct winring *r;
+    int i;
+    if (!a || a->gone) return WINE_NODEV;
+    if (!AE_HAS(a, dir)) return WINE_NODEV;
+    if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || (flt && bits != 32)) return WINE_BADFN;
+    if (!ch || ch > 8 || rate < 2000 || rate > 384000) return WINE_BADFN;
+    for (i = 0; i < MAXSTREAM; i++)
+        if (!streams[i].used) {
+            s = &streams[i];
+            break;
+        }
+    if (!s) return WINE_BUSY;
+    aeng_set(s, 0, sizeof(*s));
+    s->ring = ring;
+    s->dir = (u8)dir;
+    s->dev = (u8)a->index;
+    s->rate = rate;
+    s->bits = bits;
+    s->ch = ch;
+    s->flt = flt;
+    s->fsz = bits / 8 * ch;
+    r = ringp(s);
+    if (!r || r->size % s->fsz) return WINE_BADFN;
+    s->vl = s->vr = 0x10000UL;
+    s->volctl = MX_WAVE;
+    if (dir) rs_init(&s->rs, a->in.rate, rate);
+    else rs_init(&s->rs, rate, a->out.rate);
+    s->used = 1;
+    hw_start(a, (int)dir);
+    *id = (u32)(s - streams) + 1;
+    return WINE_OK;
+}
+
+/* a stream's control: n its number, op AC_*, arg the value of AC_VOLUME */
+int aeng_ctl(u32 n, u32 op, u32 arg)
+{
+    struct astream *s;
+    struct adev *a;
+    struct winring *r;
+    if (!n || n > MAXSTREAM || !streams[n - 1].used || streams[n - 1].direct) return WINE_BADFN;
+    s = &streams[n - 1];
+    a = adev_get(s->dev);
+    r = ringp(s);
+    switch (op) {
+    case AC_START:
+        if (a && !AE_HAS(a, s->dir)) return WINE_NODEV;
+        if (a && !a->gone) hw_start(a, s->dir);
+        s->running = 1;
+        break;
+    case AC_PAUSE:
+        s->running = 0;
+        break;
+    case AC_RESET:
+        s->running = 0;
+        if (r) {
+            if (s->dir) r->wr = r->rd;
+            else r->rd = r->wr;
+            r->pos = s->dir ? r->wr : r->rd;
+            r->flags &= ~(RF_UNDERRUN | RF_OVERRUN);
+        }
+        if (a && AE_HAS(a, s->dir)) {
+            if (s->dir) rs_init(&s->rs, a->in.rate, s->rate);
+            else rs_init(&s->rs, s->rate, a->out.rate);
+        }
+        break;
+    case AC_CLOSE:
+        s->used = 0;
+        s->running = 0;
+        break;
+    case AC_VOLUME:
+        s->vl = (arg & 0xFFFF) + 1;
+        s->vr = (arg >> 16) + 1;
+        break;
+    default:
+        return WINE_BADFN;
+    }
+    return WINE_OK;
+}
+
+/* a mixer control of device dev: ctl MX_*, MX_SRC or MX_MUTE, set to val when set is not 0; *ret
+   its value. The saved settings are the host's (question 473): it stores them after a set. */
+int aeng_mix(int dev, u32 ctl, int set, u32 val, u32 *ret)
+{
+    struct adev *a = adev_get(dev);
+    if (!a) return WINE_NODEV;
+    if (ctl == MX_SRC) {
+        if (set && (val & a->insrcs)) {
+            a->insrc = (u8)val;
+            if (a->ops->set_src && !a->gone) a->ops->set_src(a, (int)val);
+        }
+        *ret = a->insrc;
+        return WINE_OK;
+    }
+    if (ctl == MX_MUTE) {
+        if (set) {
+            a->mute = val != 0;
+            if (a->ops->set_vol && !a->gone) a->ops->set_vol(a, MX_MASTER, hwval(a, MX_MASTER));
+        }
+        *ret = a->mute;
+        return WINE_OK;
+    }
+    if (ctl >= MX_COUNT) return WINE_BADFN;
+    if (set) {
+        a->vol[ctl] = val;
+        if (a->ops->set_vol && !a->gone) a->ops->set_vol(a, (int)ctl, hwval(a, (int)ctl));
+    }
+    *ret = a->vol[ctl];
+    return WINE_OK;
+}
+
+/* a MIDI message of len bytes to device d, 0xFF the synthesizer on the first device that has
+   one: the device's USB MIDI output, else the synthesizer playing on it */
+int aeng_dev_midi(int d, const u8 *p, int len)
+{
+    struct adev *a;
+        if (d == 0xFF) {                        /* the synthesizer on the default device */
+            for (d = 0; d < MAXADEV; d++)
+                if (adevs[d] && !adevs[d]->gone && (adevs[d]->caps & WINAC_SYNTH)) break;
+            if (d == MAXADEV) return WINE_NODEV;
+        }
+        a = adev_get(d);
+        if (!a || a->gone) return WINE_NODEV;
+        if (a->midiout && a->ops->midi) {
+            a->ops->midi(a, p, len);
+            return WINE_OK;
+        }
+        if (!(a->caps & WINAC_SYNTH)) return WINE_NODEV;
+        if (synth_dev != d) {
+            if (synth_dev >= 0) synth_reset();
+            synth_dev = d;
+        }
+        synth_midi(p, len);
+        if (!a->out.running) hw_start(a, 0);
+        return WINE_OK;
+}

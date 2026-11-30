@@ -1,0 +1,104 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+; uac1, the USB Audio Class 1.0 driver of usb-wdm-free, kept here for testing
+; on Windows 98 SE only: playback and capture in the formats and rates the
+; device describes. The installer copies it and does not install it.
+[Version]
+Signature="$CHICAGO$"
+Class=MEDIA
+ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models,NTx86,NTamd64
+
+; Windows 98 SE only. XP and later read the decorated model sections,
+; which are empty here, so they never match. 2000 and ME read the
+; undecorated [Models] like 98 SE; nothing stages this INF there, and it is
+; copied on 98 SE only, so they meet it only if a user points Update Driver
+; at it, which is not supported.
+; A USB Audio 1.0 function as a composite parent presents
+; it: by its AudioControl interface (01/01/00: the legacy grouping, or a
+; MIDI-only AC+MS function, which starts as a null function), or by an IAD
+; (bFunctionSubClass 00 or 02, protocol 00). These rank above
+; WDMA_USB.INF's USB\CLASS_01, a later entry of the same compatible list;
+; the devices WDMA_USB.INF lists by hardware id, and those usbmidi.inf lists,
+; keep their drivers. USB Audio 2.0 functions (protocol 20) are uac2's.
+[Models]
+%Device%=UAC1,USB\Class_01&SubClass_01&Prot_00
+%Device%=UAC1,USB\Class_01&SubClass_00&Prot_00
+%Device%=UAC1,USB\Class_01&SubClass_02&Prot_00
+
+; XP and later: nothing.
+[Models.NTx86]
+[Models.NTamd64]
+
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+rdcuuac1.sys=1
+[DestinationDirs]
+Driver.Copy=10,system32\drivers
+
+; AlsoInstall resolves KS and WDM audio files from Windows Setup's source.
+; WDMAUDIO.Registration also queues the SysAudio install.
+[UAC1]
+AlsoInstall=KS.Registration(ks.inf),WDMAUDIO.Registration(wdmaudio.inf)
+CopyFiles=Driver.Copy
+AddReg=Loader,AudioSupport,Queue9x
+[Driver.Copy]
+rdcuuac1.sys
+[Loader]
+HKR,,DevLoader,,"*NTKERN,MMDEVLDR.VXD"
+HKR,,NTMPDriver,,rdcuuac1.sys
+[AudioSupport]
+; As uac2wdm.inf: the published PortCls multimedia registration contract;
+; the midi subclass gives WinMM WDMAud's software synthesiser through
+; this device, not the device's own MIDI.
+HKR,,AssociatedFilters,,wdmaud
+HKR,,Driver,,rdcuuac1.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%Device%
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Description,,%Device%
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Description,,%Device%
+; Windows makes the device the preferred one when it installs it, as
+; Windows' own USB audio INF does.
+HKR,,SetupPreferredAudioDevices,3,02,00,00,00
+
+; The driver core's settings: the milliseconds of audio queued to the USB
+; stack (16 to 128, default 32), the real-time worker, and the volume
+; range's top at 0 dB. Written at the defaults, never over a value already there; 9x
+; takes the DWORD as its four bytes.
+[Queue9x]
+HKR,,RdcUsbAudioQueueMs,0x00000003,20,00,00,00
+HKR,,RdcUsbAudioRealtime,0x00000003,01,00,00,00
+HKR,,RdcUsbAudioVolAboveZero,0x00000003,00,00,00,00
+
+; RENDER and CAPTURE come from the wave filter (PcRegisterSubdevice
+; registers the categories its descriptor lists), as in uac2wdm.inf.
+[UAC1.Interfaces]
+AddInterface=%Audio%,Wave,Wave.Interface
+AddInterface=%Audio%,Topology,Topology.Interface
+AddInterface=%Topology%,Topology,Topology.Interface
+[Wave.Interface]
+AddReg=Wave.Interface.Reg
+[Topology.Interface]
+AddReg=Topology.Interface.Reg
+[Wave.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+[Topology.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+
+[Strings]
+Provider="Retro Driver Consortium"
+Device="USB Audio 1.0 for testing (RDC)"
+Disk="Retro Driver Consortium test drivers"
+Audio="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+Topology="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+Proxy="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Yeo Kheng Meng
+// rdcupad.sys version resource.
+#include "../../../include/rdcuver.h"
+
+1 VERSIONINFO
+FILEVERSION RDCU_VERSION_TUPLE
+PRODUCTVERSION RDCU_VERSION_TUPLE
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS 0x00040004L
+FILETYPE 0x00000003L
+FILESUBTYPE 0x00000000L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904E4"
+        BEGIN
+            VALUE "CompanyName", "Retro Driver Consortium\0"
+            VALUE "FileDescription", "USB game pad driver (RDC)\0"
+            VALUE "FileVersion", RDCU_VERSION_STRING
+            VALUE "InternalName", "rdcupad\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Yeo Kheng Meng; parts from Linux xpad.c (GPL-2.0-or-later)\0"
+            VALUE "OriginalFilename", "rdcupad.sys\0"
+            VALUE "ProductName", "Retro Driver Consortium USB drivers\0"
+            VALUE "ProductVersion", RDCU_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1252
+    END
+END

@@ -1,0 +1,10 @@
+{
+  "about": "The rename map of the storage candidate's arrival (candidate/usbnt/storage): empty. The candidate arrives unadapted, so nothing is renamed; the setting names src/basic/storage takes are renames-storage.json's (design record 0004, section 5).",
+  "source": {
+    "project": "USBNT",
+    "version": "1.3",
+    "repository": "https://github.com/ages2001/USBNT",
+    "snapshot": "WINUSB 1.4 NT line (1.3 snapshot)"
+  },
+  "rows": []
+}

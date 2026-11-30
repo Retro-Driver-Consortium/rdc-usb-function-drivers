@@ -1,0 +1,76 @@
+{
+  "about": "The comment lines the candidate candidate/xhci98/uas rewrites on arrival (design record 0006, section 3): xHCI98's comments carry dates and name review rounds, which no tracked file here may (AGENTS.md, Commits and tracked text). Each entry names the file here, the line (xHCI98's numbering, unchanged since no line is added or removed), the SHA-1 of the source line's text (the original line from the xHCI98 3.6.0.0 snapshot is not repeated here, since it carries what the rewrite removes), the line as it arrives and the reason. Only comment text changed on arrival.",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "entries": [
+    {
+      "file": "candidate/xhci98/uas/uas_fdo.c",
+      "line": 281,
+      "source_sha1": "687e7dcd737f7f4cf69bafc1a742399c258ea56d",
+      "arrived": " * Task 36.22 (owner): Microsoft's per-device",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/uas_fdo.c",
+      "line": 348,
+      "source_sha1": "63f6ac449f53f4ee7116dfb1a8f070ab80a22cb7",
+      "arrived": " * Issue 26: XhciUasNoAtaPassThrough, a REG_DWORD in the UAS",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/uas_xport.c",
+      "line": 2004,
+      "source_sha1": "8a4c9591e109bfd80966a9c74df7e3b0bb6d7a64",
+      "arrived": " * Issue 26, XhciUasFastReset (owner): whether this timed-out",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/uas_iu.h",
+      "line": 227,
+      "source_sha1": "8e6b887ba701446a8386bd362c959d2a1db4d10f",
+      "arrived": " * Task 36.22, owner: Microsoft's per-device limit, the",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/uas_iu.h",
+      "line": 237,
+      "source_sha1": "f2000ea99aeb89701ab03c08faeb201c8aa650a9",
+      "arrived": " * the existing tools write for 2 MiB (owner) - and only when",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/uas_iu.h",
+      "line": 562,
+      "source_sha1": "dd0e57e3f8a65ad0c2b5a1cc3bfaa6c0795a3d39",
+      "arrived": " * Issue 26: ATA PASS-THROUGH answered by this driver for a",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/uas_iu.h",
+      "line": 605,
+      "source_sha1": "dff8024a455a68cd6c77d9c9860513946f4b0cec",
+      "arrived": " * Issue 26, XhciUasFastReset (owner; default 0, and at 0",
+      "reason": "AGENTS.md, Commits and tracked text: no document or file carries a date but a copyright notice; the date of the decision is removed, the decision kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/test/test_harness.h",
+      "line": 12,
+      "source_sha1": "4a0f6e013d67a1ef7c7e721194315abae31c6521",
+      "arrived": " * of 2^32.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review round, or a date; the reference to the audit and its date is removed, the reasoning kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/test/test_harness.h",
+      "line": 55,
+      "source_sha1": "9ee6edf60419eaad4a0b3bdec47ef0821f57ad99",
+      "arrived": " * failure readable without opening the file.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review round, or a date; the reference to the audit and its date is removed, the reasoning kept."
+    },
+    {
+      "file": "candidate/xhci98/uas/test/test_harness.h",
+      "line": 74,
+      "source_sha1": "4a9e76138d299a7e70220dc3d40591fcd1f0f807",
+      "arrived": " * above bit 31 would compare equal. The operand",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file names a review round, or a date; the reference to the audit and its date is removed, the reasoning kept."
+    }
+  ]
+}

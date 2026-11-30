@@ -1,0 +1,42 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Test only, never staged (tests/guests/msprobe/README.md): binds the child
+; devnode the probe build of rdcumsc.sys makes for each unit on Windows 98
+; and ME (RDCUMS\GenDisk, RDCUMS\GenCdRom; design record 0034, section
+; 2.12) to the I/O Supervisor, which loads RDCUMSIO.PDR for it. It carries
+; no file: the rig's first phase copies RDCUMSIO.PDR to SYSTEM\IOSUBSYS and
+; this INF to the INF folder before the device is plugged; the INF to ship
+; is src/basic/storage/rdcumsio.inf. The names Windows shows are approved by the
+; maintainers (roadmap question 1333).
+[Version]
+Signature="$CHICAGO$"
+Class=Storage
+Provider=%Provider%
+
+[ClassInstall]
+AddReg=Class.AddReg
+
+[Class.AddReg]
+HKR,,,,%ClassName%
+HKR,,Icon,,-9
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Disk%=Child,RDCUMS\GenDisk
+%CdRom%=Child,RDCUMS\GenCdRom
+
+[Child]
+AddReg=Child.AddReg
+
+[Child.AddReg]
+HKR,,DevLoader,,*IOS
+HKR,,PortDriver,,RDCUMSIO.PDR
+HKR,,PreloadDrivers,,""
+
+[Strings]
+Provider="Retro Driver Consortium"
+ClassName="Storage device"
+Disk="USB storage probe disk, test only (RDC)"
+CdRom="USB storage probe CD drive, test only (RDC)"

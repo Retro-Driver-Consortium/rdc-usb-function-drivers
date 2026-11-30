@@ -1,0 +1,1449 @@
+/*
+ * rdcusrte.c - the serial core's engine (rdcusrpt.c, rdcusrcl.c) on fake serial
+ * devices (rdcusrfd.c), the fake lower edge and the fake host (design record
+ * 0013, sections 5.1, 11 and 16). One thread: a callback acts through the
+ * hooks below, inside its run; and a work entry of the fake host's executor
+ * parks at a wait, as one does on a host with no thread (record 0002,
+ * section 12).
+ *
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "rdcusrfd.h"
+#include "rdcusrpt.h"
+
+extern const RDCUCL_CLASS RdcuSrClass;
+
+static int g_fail, g_checks;
+static int g_late;         /* what no check sees at once: a callback after a close, one under the lock, work without end */
+
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fail++; \
+    printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+/* ---- the host -------------------------------------------------------------- */
+
+static RDCUCL_HOST g_h;
+static RDCUCL_INST *g_i;
+static ULONG g_wakes;
+
+static RDCUCL_STATUS Attach(void)
+{
+    RDCUCL_STATUS st;
+    ClFhEnter(&g_h, CLFH_ENT_ATTACH);
+    st = RdcuSrClass.Attach(&g_h, FakeLeDev(), 0, &g_i);
+    ClFhLeave(&g_h, CLFH_ENT_ATTACH);
+    if (g_h.TimerAsks != 0)
+        g_late++;               /* a Deferred asked for before there is an instance */
+    if (st != RDCUCL_OK)
+        ClFhAttachFailed(&g_h);
+    return st;
+}
+
+static void Detach(void)
+{
+    ClFhDetachBegin(&g_h);
+    ClFhEnter(&g_h, CLFH_ENT_DETACH);
+    RdcuSrClass.Detach(g_i);
+    ClFhLeave(&g_h, CLFH_ENT_DETACH);
+    g_i = NULL;
+}
+
+static void Work(void)
+{
+    ULONG nb = 0;
+    int n;
+    for (n = 0; g_wakes != g_h.Wakes && n < 100; n++) {
+        g_wakes = g_h.Wakes;
+        ClFhEnter(&g_h, CLFH_ENT_WORK);
+        if (RdcuSrClass.Work(g_i, &nb) != RDCUCL_WORK_IDLE)
+            g_late++;
+        ClFhLeave(&g_h, CLFH_ENT_WORK);
+    }
+    if (n >= 100)
+        g_late++;               /* asked for without end */
+}
+
+static void Deferred(void)
+{
+    ULONG now;
+    int was = ClFhContext();
+
+    ClFhSetContext(CLFH_CTX_WORK);
+    now = RdcuClClockMs();
+    ClFhSetContext(was);
+    if (!g_h.TimerPending || (LONG)(now - g_h.TimerDue) < 0)
+        return;
+    g_h.TimerPending = FALSE;
+    ClFhEnter(&g_h, CLFH_ENT_DEFERRED);
+    RdcuSrClass.Deferred(g_i);
+    ClFhLeave(&g_h, CLFH_ENT_DEFERRED);
+}
+
+/* Everything asked for, until nothing is owed now. */
+static void Settle(void)
+{
+    int n;
+    for (n = 0; n < 20; n++) {
+        Deferred();
+        Work();
+    }
+}
+
+static void Pass(ULONG ms)
+{
+    while (ms--) {
+        ClFhAdvance(1);
+        Settle();
+    }
+}
+
+static int Saved;
+#define WORKCTX()   (Saved = ClFhContext(), ClFhSetContext(CLFH_CTX_WORK))
+#define BACK()      ClFhSetContext(Saved)
+
+/* ---- the upper side --------------------------------------------------------- */
+
+typedef struct UP {
+    RDCUSR_PORT *Port;
+    UCHAR   Rx[16384];
+    ULONG   RxLen, RxRoom;
+    UCHAR   Tx[16384];
+    ULONG   TxLen, TxAt;
+    ULONG   States, Last, Done, Sent, Idle, Gone, RxCalls, Pulls;
+    ULONG   InCall, MaxCall;
+    unsigned long Run;
+    void  (*OnRx)(struct UP *u, unsigned long run);
+    void  (*OnDone)(struct UP *u, unsigned long run);
+    void  (*OnState)(struct UP *u, unsigned long run);
+    void  (*OnGone)(struct UP *u, unsigned long run);
+    BOOLEAN Closed;         /* a close has returned: no callback may come */
+    long    CloseRc;
+} UP;
+
+static UP g_u, g_v;
+
+static void In(UP *u, unsigned long run)
+{
+    u->Run = run;
+    if (u->Closed)
+        g_late++;
+    if (++u->InCall > u->MaxCall)
+        u->MaxCall = u->InCall;
+    if (ClFhLocksHeld() != 0)
+        g_late++;
+}
+
+static unsigned long UpRx(void *ctx, unsigned long run, const unsigned char *d, unsigned long n)
+{
+    UP *u = (UP *)ctx;
+    ULONG take = n < u->RxRoom ? n : u->RxRoom;
+    In(u, run);
+    u->RxCalls++;
+    memcpy(u->Rx + u->RxLen, d, take);
+    u->RxLen += take;
+    u->RxRoom -= take;
+    if (u->OnRx) u->OnRx(u, run);
+    u->InCall--;
+    return take;
+}
+
+static unsigned long UpPull(void *ctx, unsigned long run, unsigned char *b, unsigned long max)
+{
+    UP *u = (UP *)ctx;
+    ULONG n = u->TxLen - u->TxAt;
+    In(u, run);
+    u->Pulls++;
+    if (n > max) n = max;
+    memcpy(b, u->Tx + u->TxAt, n);
+    u->TxAt += n;
+    u->InCall--;
+    return n;
+}
+
+static void UpDone(void *ctx, unsigned long run, unsigned long sent, unsigned long idle)
+{
+    UP *u = (UP *)ctx;
+    In(u, run);
+    u->Done++;
+    u->Sent += sent;
+    u->Idle = idle;
+    if (u->OnDone) u->OnDone(u, run);
+    u->InCall--;
+}
+
+static void UpState(void *ctx, unsigned long run, unsigned short state)
+{
+    UP *u = (UP *)ctx;
+    In(u, run);
+    u->States++;
+    u->Last = state;
+    if (u->OnState) u->OnState(u, run);
+    u->InCall--;
+}
+
+static void UpGone(void *ctx, unsigned long run)
+{
+    UP *u = (UP *)ctx;
+    In(u, run);
+    u->Gone++;
+    if (u->OnGone) u->OnGone(u, run);
+    u->InCall--;
+}
+
+static long Open(UP *u, ULONG n)
+{
+    RDCUSR_PORT_INFO info;
+    UCIF_CALLBACKS cb;
+    long rc;
+
+    memset(u, 0, sizeof(*u));
+    u->RxRoom = sizeof(u->Rx);
+    WORKCTX();
+    if (RdcuSrPortInfo(g_i, n, &info) != RDCUCL_OK) { BACK(); return -1; }
+    u->Port = info.Port;
+    cb.Size = sizeof(cb);
+    cb.Context = u;
+    cb.RxData = UpRx; cb.TxPull = UpPull; cb.TxDone = UpDone; cb.SerialState = UpState; cb.Gone = UpGone;
+    rc = RdcuSrOpen(u->Port, &cb);
+    BACK();
+    return rc;
+}
+
+static long Close(UP *u, unsigned long run)
+{
+    long rc;
+    WORKCTX();
+    rc = RdcuSrClose(u->Port, run);
+    BACK();
+    if (rc == 0) u->Closed = TRUE;
+    return rc;
+}
+
+static long Kick(UP *u, ULONG f)
+{
+    long rc;
+    WORKCTX();
+    rc = RdcuSrKick(u->Port, f);
+    BACK();
+    return rc;
+}
+
+static long Op(UP *u, ULONG op, ULONG value)
+{
+    UCIF_OP o;
+    long rc;
+    memset(&o, 0, sizeof(o));
+    o.Op = op; o.Value = value;
+    WORKCTX();
+    rc = RdcuSrControl(u->Port, &o);
+    BACK();
+    return rc;
+}
+
+static long Set(UP *u, ULONG rate, ULONG bits, ULONG mask)
+{
+    AC_DCB d;
+    long rc;
+    AcDefaultDcb(&d, 4096);
+    d.BaudRate = rate;
+    d.BitMask = bits;
+    WORKCTX();
+    rc = RdcuSrSetState(u->Port, &d, mask);
+    BACK();
+    return rc;
+}
+
+static void Send(UP *u, const void *d, ULONG n)
+{
+    memcpy(u->Tx + u->TxLen, d, n);
+    u->TxLen += n;
+    Kick(u, UCK_TX);
+    Settle();
+}
+
+/* ---- a test's start and end -------------------------------------------------- */
+
+static void Begin(void)
+{
+    ClFhReset();
+    FakeLeReset();
+    ClFbBind();
+    ClFhHostInit(&g_h, RdcuSrClass.Settings, RdcuSrClass.SettingCount);
+    g_wakes = 0;
+    g_late = 0;
+    g_i = NULL;
+}
+
+static void End(void)
+{
+    int i, svc, why;
+    if (g_i != NULL)
+        Detach();
+    CHECK(ClFhViolations() == 0);
+    for (i = 0; i < ClFhViolations() && i < 4; i++)
+        if (ClFhViolationAt(i, &svc, &why))
+            printf("  violation %s: %s\n", ClFhServiceName(svc), ClFhWhyName(why));
+    CHECK(FakeLe.Violations == 0);
+    CHECK(ClFhMemLive == 0 && ClFhLocksHeld() == 0);
+    CHECK(g_late == 0);
+    for (i = 0; i < FAKE_PIPES; i++)
+        CHECK(!FakeLe.Pipes[i].InUse);
+}
+
+static ULONG Queued(ULONG ep)
+{
+    RDCUCL_PIPE *p = FakeSrPipe(ep);
+    return p != NULL ? p->Queued : 0xFFFFUL;
+}
+
+/* ---- attach --------------------------------------------------------------------- */
+
+static void TestAttach(void)
+{
+    RDCUSR_PORT_INFO info;
+    int k;
+
+    Begin(); FakeSrCdc(1, 0, 8);
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 1 && FakeSr.Count == 0);
+    CHECK(RdcuSrPortInfo(g_i, 0, &info) == RDCUCL_OK && info.Vendor == 0x2341 && info.Interface == 0);
+    CHECK(info.Caps == (UCIF_CAP_BREAK | UCIF_CAP_LINE) && RdcuSrPortInfo(g_i, 1, &info) == RDCUCL_E_PARAM);
+    CHECK(Queued(0x81) == 0 && Queued(0x83) == 0);          /* nothing runs before an open */
+    CHECK(FakeSrPipe(0x83)->Caps.Interval == 0 && FakeSrPipe(0x83)->Interval == 10);
+    End();
+
+    Begin(); FakeSrCdc(1, 1, 16);
+    CHECK(Attach() == RDCUCL_OK && FakeLe.Dev.Alt[1] == 1 && FakeSrPipe(0x81) != NULL);
+    End();
+
+    Begin(); FakeSrCdc(2, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 2 && FakeSrPipe(0x85) != NULL);
+    End();
+    Begin(); FakeSrCdc(2, 0, 16); FakeLe.IfMask = 0x0C;     /* the second function's alone */
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 1 && FakeSrPipe(0x81) == NULL);
+    End();
+    Begin(); FakeSrCdc(2, 0, 16); FakeLe.IfMask = 0x01;     /* half a function */
+    CHECK(Attach() == RDCUCL_E_NOT_SUPPLIED);
+    End();
+
+    Begin(); FakeSrFtdi(0x0600);
+    CHECK(Attach() == RDCUCL_OK && FakeSr.Count == 0);
+    CHECK(RdcuSrPortInfo(g_i, 0, &info) == RDCUCL_OK && info.Family == AC_FAM_FTDI && (info.Caps & UCIF_CAP_PAIRFLOW));
+    End();
+    Begin(); FakeSrPl2303(0x0110, 0x0300, 0);
+    CHECK(Attach() == RDCUCL_OK && FakeSr.Count == 11 && FakeSrIs(10, 0x40, 1, 2, 0x44, 0));
+    End();
+    Begin(); FakeSrCp210x(AC_CP_2105, 2);
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 2 && FakeSrIs(0, 0xC0, 0xFF, 0x370B, 0, 1));
+    CHECK(RdcuSrPortInfo(g_i, 0, &info) == 0 && (info.Caps & UCIF_CAP_BREAK));
+    CHECK(RdcuSrPortInfo(g_i, 1, &info) == 0 && !(info.Caps & UCIF_CAP_BREAK));
+    End();
+
+    /* Every failure leaves nothing. */
+    for (k = 1; k <= 3; k++) {
+        Begin(); FakeSrCdc(2, 0, 16); ClFhMemFailAt = k;
+        CHECK(Attach() == RDCUCL_E_NOMEM);
+        g_i = NULL;
+        End();
+    }
+    Begin(); FakeSrPl2303(0x0110, 0x0300, 0); FakeLe.Dev.Gone = TRUE;
+    CHECK(Attach() != RDCUCL_OK);
+    g_i = NULL;
+    End();
+
+    /* The settings: the reads in flight and their size, in whole packets. */
+    Begin(); FakeSrFtdi(0x0600);
+    ClFhConfigStore(&g_h, 1, 3); ClFhConfigStore(&g_h, 2, 1000);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Queued(0x81) == 3 && FakeSrPipe(0x81)->Head->Length == 960);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- data ----------------------------------------------------------------------- */
+
+static void TestData(void)
+{
+    UCHAR big[300];
+    ULONG i;
+
+    for (i = 0; i < sizeof(big); i++) big[i] = (UCHAR)i;
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Queued(0x81) == 8 && Queued(0x83) == 1 && Queued(0x02) == 0 && FakeSrPipe(0x81)->Head->Length == 4096);
+    CHECK(FakeSrIn(0x81, "hello", 5) && g_u.RxLen == 5 && memcmp(g_u.Rx, "hello", 5) == 0);
+    CHECK(Queued(0x81) == 8);
+
+    /* A full upper side holds the read, and only a kick gives it again. */
+    g_u.RxRoom = 3;
+    CHECK(FakeSrIn(0x81, "abcdef", 6) && g_u.RxLen == 8 && Queued(0x81) == 7);
+    i = g_u.RxCalls;
+    CHECK(FakeSrIn(0x81, "gh", 2) && g_u.RxLen == 8 && Queued(0x81) == 6);
+    Settle();
+    CHECK(g_u.RxCalls == i);
+    g_u.RxRoom = 100;
+    CHECK(Kick(&g_u, UCK_RX) == 0);
+    Settle();
+    CHECK(g_u.RxLen == 13 && memcmp(g_u.Rx, "helloabcdefgh", 13) == 0 && Queued(0x81) == 8);
+
+    /* Purge drops what is held, and nothing else. */
+    g_u.RxRoom = 0;
+    FakeSrIn(0x81, "xyz", 3);
+    CHECK(Queued(0x81) == 7 && Kick(&g_u, UCK_PURGE_RX) == 0);
+    Settle();
+    CHECK(Queued(0x81) == 8);
+    g_u.RxRoom = 100;
+    FakeSrIn(0x81, "q", 1);
+    CHECK(g_u.RxLen == 14 && g_u.Rx[13] == 'q');
+
+    /* One OUT at a time. */
+    Send(&g_u, big, 300);
+    CHECK(Queued(0x02) == 1 && FakeSrPipe(0x02)->Head->Length == 300);
+    CHECK(memcmp(FakeSrPipe(0x02)->Head->Buffer, big, 300) == 0);
+    Send(&g_u, "more", 4);
+    CHECK(Queued(0x02) == 1);
+    FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 300);
+    CHECK(g_u.Done == 1 && g_u.Sent == 300 && Queued(0x02) == 1 && FakeSrPipe(0x02)->Head->Length == 4);
+    CHECK(Kick(&g_u, UCK_PURGE_TX) == 0);
+    CHECK(FakeLeCancelsPending() == 1);
+    FakeLeCancelWork();
+    CHECK(g_u.Done == 2 && g_u.Sent == 300 && g_u.Idle == 1 && Queued(0x02) == 0);
+    Send(&g_u, "again", 5);
+    CHECK(Queued(0x02) == 1);
+
+    /* A refused OUT: told, reset, no pull meanwhile. */
+    FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 5);
+    FakeLe.RefuseNext = RDCUCL_E_NOMEM;
+    i = g_u.Done;
+    Send(&g_u, "lost", 4);
+    CHECK(g_u.Done == i + 1 && Queued(0x02) == 0 && FakeLe.PipeResets == 1);
+    Send(&g_u, "kept", 4);
+    CHECK(Queued(0x02) == 1);
+    CHECK(g_u.MaxCall == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- halts ------------------------------------------------------------------------ */
+
+static void TestHalts(void)
+{
+    int k;
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 1 && Queued(0x81) == 8 && g_u.States == 0);
+    FakeSrIn(0x81, "ok", 2);
+    for (k = 0; k < 3; k++) {
+        FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0);
+        Settle();
+        CHECK(Queued(0x81) == 8);
+    }
+    FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 4 && Queued(0x81) < 8);      /* three without a byte: left halted */
+    Send(&g_u, "out", 3);
+    CHECK(Queued(0x02) == 1);                               /* the other way still runs */
+    FakeLeComplete(FakeSrPipe(0x02), RDCUCL_E_STALL, 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 5 && g_u.Done == 1 && g_u.Sent == 0);
+    Send(&g_u, "out", 3);
+    CHECK(Queued(0x02) == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- the operations ----------------------------------------------------------------- */
+
+#define ALL 0x1FFFF
+
+static void TestOps(void)
+{
+    ULONG n, i;
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Set(&g_u, 115200, AC_fBinary, ALL) == 0);
+    Settle();
+    CHECK(FakeSr.Count == 2 && FakeSrIs(0, 0x21, 0x20, 0, 0, 7) && FakeSrIs(1, 0x21, 0x22, 3, 0, 0));
+    CHECK(FakeSr.Log[0].Data[0] == 0x00 && FakeSr.Log[0].Data[1] == 0xC2 && FakeSr.Log[0].Data[2] == 1 && FakeSr.Log[0].Data[6] == 8);
+    CHECK(Set(&g_u, 115200, AC_fBinary, ALL) == 0);
+    Settle();
+    CHECK(FakeSr.Count == 2);                               /* nothing changed, nothing sent */
+    CHECK(Set(&g_u, 0, AC_fBinary, AC_mBaudRate) == AC_IE_BAUDRATE);
+    CHECK(Set(&g_u, 0, AC_fBinary | AC_fDTRDisable, ALL) == AC_IE_BAUDRATE);
+    Settle();
+    CHECK(FakeSr.Count == 2);
+
+    /* In call order, none coalesced (a reset sequence of lines). */
+    n = FakeSr.Count;
+    for (i = 0; i < 6; i++)
+        CHECK(Op(&g_u, UCOP_CONTROL, i & 3) == 0);
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0 && Op(&g_u, UCOP_BREAK, 0) == 0);
+    Settle();
+    for (i = 0; i < 6; i++)
+        CHECK(FakeSrIs(n + i, 0x21, 0x22, i & 3, 0, 0));
+    CHECK(FakeSrIs(n + 6, 0x21, 0x23, 0xFFFF, 0, 0) && FakeSrIs(n + 7, 0x21, 0x23, 0, 0, 0) && FakeSr.Count == n + 8);
+
+    /* The queue full: refused, and a setting held back, not lost, in order. */
+    for (n = 0; Op(&g_u, UCOP_CONTROL, 1) == 0 && n < 100; n++)
+        ;
+    CHECK(n == UC_OPS - UC_OPS_RESERVED);
+    CHECK(Op(&g_u, UCOP_CONTROL, 1) == RDCUSR_E_FULL);
+    CHECK(Set(&g_u, 1200, AC_fBinary | AC_fDTRDisable, ALL) == 0);
+    CHECK(Op(&g_u, UCOP_CONTROL | UCOP_F_CLOSING, 3) == RDCUSR_E_FULL);     /* behind what is owed */
+    Settle();
+    CHECK(FakeSrIs(FakeSr.Count - 2, 0x21, 0x20, 0, 0, 7) && FakeSrIs(FakeSr.Count - 1, 0x21, 0x22, 2, 0, 0));
+    CHECK(FakeSr.Log[(FakeSr.Count - 2) % FSR_LOG].Data[0] == 0xB0);
+
+    /* The 1200-baud touch: the line, then the drop at the close, whatever the queue. */
+    for (i = 0; i < 100 && Op(&g_u, UCOP_CONTROL, 1) == 0; i++)
+        ;
+    CHECK(Set(&g_u, 300, AC_fBinary, ALL) == 0);
+    n = FakeSr.Count;
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    CHECK(Open(&g_v, 0) == RDCUSR_E_BUSY);                  /* the close still runs */
+    FakeLeCancelWork();
+    Settle();
+    i = FakeSr.Count;
+    CHECK(i == n + (UC_OPS - UC_OPS_RESERVED) + 4);
+    CHECK(FakeSrIs(i - 4, 0x21, 0x20, 0, 0, 7) && FakeSrIs(i - 3, 0x21, 0x22, 3, 0, 0) &&
+          FakeSrIs(i - 2, 0x21, 0x22, 0, 0, 0) && FakeSrIs(i - 1, 0x21, 0x22, 0, 0, 0));
+    CHECK(Open(&g_u, 0) == 0);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* Break only where it can be sent; a failed request does not stop the queue. */
+    Begin(); FakeSrCp210x(AC_CP_2105, 2);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 1) == 0);
+    Settle();
+    n = FakeSr.Count;
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    CHECK(FakeSr.Count == n);
+    FakeSr.FailAt = 1;
+    CHECK(Op(&g_u, UCOP_CONTROL, 3) == 0 && Op(&g_u, UCOP_CONTROL, 1) == 0);
+    Settle();
+    CHECK(FakeSr.Count == n + 2);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- notifications (S3) ------------------------------------------------------------- */
+
+static void TestNotify(void)
+{
+    static const UCHAR st[10] = { 0xA1, 0x20, 0, 0, 0, 0, 2, 0, 3, 0 };
+    UCHAR other[10], two[20];
+    static const USHORT maxes[4] = { 8, 10, 16, 64 };
+    int k;
+
+    for (k = 0; k < 4; k++) {
+        Begin(); FakeSrCdc(1, 0, maxes[k]);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        CHECK(FakeSrPipe(0x83)->Head->Length == maxes[k]);  /* one packet */
+        if (maxes[k] == 8) {
+            CHECK(FakeSrIn(0x83, st, 8) && g_u.States == 0);
+            CHECK(FakeSrIn(0x83, st + 8, 2));
+        } else {
+            CHECK(FakeSrIn(0x83, st, 10));
+        }
+        CHECK(g_u.States == 1 && g_u.Last == 3 && Queued(0x83) == 1);
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+    }
+    Begin(); FakeSrCdc(1, 0, 8);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    /* Cut short: dropped, and the next read whole. */
+    FakeSrIn(0x83, st, 4);
+    FakeSrIn(0x83, st, 8); FakeSrIn(0x83, st + 8, 2);
+    CHECK(g_u.States == 1);
+    /* Not a notification: dropped. */
+    FakeSrIn(0x83, "garbage!", 8);
+    FakeSrIn(0x83, st, 8); FakeSrIn(0x83, st + 8, 2);
+    CHECK(g_u.States == 2);
+    /* A foreign notification passed over. */
+    memcpy(other, st, 10); other[1] = 0x00;
+    FakeSrIn(0x83, other, 8); FakeSrIn(0x83, other + 8, 2);
+    CHECK(g_u.States == 2);
+    /* A length no buffer holds: dropped, read again. */
+    memcpy(other, st, 10); other[6] = 0xFF; other[7] = 0xFF;
+    FakeSrIn(0x83, other, 8);
+    FakeSrIn(0x83, st, 8); FakeSrIn(0x83, st + 8, 2);
+    CHECK(g_u.States == 3);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+    /* Two in one packet. */
+    Begin(); FakeSrCdc(1, 0, 64);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    memcpy(two, st, 10); memcpy(two + 10, st, 10); two[18] = 1;
+    CHECK(FakeSrIn(0x83, two, 20) && g_u.States == 2 && g_u.Last == 1);
+    FakeLeComplete(FakeSrPipe(0x83), RDCUCL_E_STALL, 0);
+    Settle();
+    CHECK(Queued(0x83) == 0 && Queued(0x81) == 8);          /* left idle; data still flows */
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+    Begin(); FakeSrPl2303(0x0110, 0x0300, 0);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    memset(other, 0, 10); other[8] = 0x81;
+    CHECK(FakeSrPipe(0x81)->Head->Length == 10 && FakeSrIn(0x81, other, 10) && g_u.Last == 0x01);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- the bridges' opens, polls and waits ---------------------------------------------- */
+
+static void TestChips(void)
+{
+    ULONG n, m, k;
+    static const UCHAR pkt[4] = { 0x31, 0x60, 'h', 'i' };
+    static const UCHAR bare[2] = { 0x11, 0x60 };
+
+    /* FTDI: no transfer before the open, no OUT before a fresh status. */
+    Begin(); FakeSrFtdi(0x0600);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    CHECK(Queued(0x81) == 0);
+    Settle();
+    CHECK(FakeSrIs(0, 0x40, 0, 0, 0, 0) && Queued(0x81) == 8);
+    Send(&g_u, "data", 4);
+    CHECK(Queued(0x02) == 0);
+    CHECK(FakeSrIn(0x81, pkt, 4) && g_u.RxLen == 2 && g_u.States == 1 && g_u.Last == AC_SS_DSR);
+    CHECK(Queued(0x02) == 1);
+    CHECK(FakeSrIn(0x81, pkt, 4) && g_u.States == 1);       /* the lines unchanged */
+    CHECK(FakeSrIn(0x81, bare, 2) && g_u.States == 2 && Queued(0x81) == 8 && g_u.RxLen == 4);
+    /* Settings go before the data behind them. */
+    FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 4);
+    CHECK(Set(&g_u, 9600, AC_fBinary, ALL) == 0);
+    g_u.TxLen = g_u.TxAt = 0;
+    memcpy(g_u.Tx, "z", 1); g_u.TxLen = 1;
+    Kick(&g_u, UCK_TX);
+    Deferred();
+    CHECK(Queued(0x02) == 0);
+    Work();
+    CHECK(Queued(0x02) == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+    /* And with no status at all, after the wait. */
+    Begin(); FakeSrFtdi(0x0600);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    Send(&g_u, "data", 4);
+    Pass(UC_POLL_MS * 2 + 10);
+    CHECK(Queued(0x02) == 0);
+    Pass(UC_POLL_MS * 2);
+    CHECK(Queued(0x02) == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* CP210x: polled while open, a change told once. */
+    Begin(); FakeSrCp210x(AC_CP_2104, 1);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    Pass(UC_POLL_MS + 5);
+    CHECK(g_u.States == 1 && g_u.Last == AC_SS_DSR);
+    Pass(UC_POLL_MS * 2);
+    CHECK(g_u.States == 1);
+    FakeSr.ModemStatus = 0xB0;
+    Pass(UC_POLL_MS + 5);
+    CHECK(g_u.States == 2 && g_u.Last == (AC_SS_DSR | AC_SS_DCD));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    FakeLeCancelWork();
+    Settle();
+    n = FakeSr.Count;
+    CHECK(FakeSrIs(n - 1, 0x41, 0x00, 0, 0, 0));
+    Pass(UC_POLL_MS * 3);
+    CHECK(FakeSr.Count == n);
+    End();
+
+    /* The PL2303 H: both pipes reset at each open. */
+    Begin(); FakeSrPl2303(0x0110, 0x0300, 2);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 2 && Queued(0x83) == 8);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* The CH340: a BREAK left on when the queue is full, the cleanup's break
+       off refused, is released by the reserved close (BREAK register bit 0
+       set, the transmitter on), and the next open finds the line idle. */
+    Begin(); FakeSrCh34x(0x30);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeSr.ChBreak == 0xFF && FakeSr.ChLcr == 0xC3);
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    CHECK(FakeSr.ChBreak == 0xFE && FakeSr.ChLcr == 0x83);
+    for (n = 0; Op(&g_u, UCOP_CONTROL, 1) == 0 && n < 100; n++)
+        ;
+    CHECK(n == UC_OPS - UC_OPS_RESERVED);
+    CHECK(Op(&g_u, UCOP_BREAK, 0) == RDCUSR_E_FULL);         /* as the NT cleanup asks it */
+    CHECK(FakeSr.ChBreak == 0xFE);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    FakeLeCancelWork();
+    Settle();
+    n = FakeSr.Count;
+    CHECK(FakeSr.ChBreak == 0xFF && FakeSr.ChLcr == 0xC3);
+    CHECK(FakeSrIs(n - 3, 0x40, 0xA4, 0xFFFF, 0, 0) && FakeSrIs(n - 2, 0xC0, 0x95, 0x1805, 0, 2) &&
+          FakeSrIs(n - 1, 0x40, 0x9A, 0x1805, 0xC3FF, 0));
+    CHECK(Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeSr.ChBreak == 0xFF && FakeSr.ChLcr == 0xC3);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* A restricted CH340, its BREAK register's reads stalled at the attach's
+       probe: a break is taken and nothing sent, and 110 baud is set with no
+       factor (0x9580 with the no-buffer bit), not the 0x2B84 of a part that
+       reads. */
+    Begin(); FakeSrCh34x(0x31);
+    FakeSr.ChNoBreak = TRUE;
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    n = FakeSr.Count;
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    CHECK(FakeSr.Count == n);
+    CHECK(Set(&g_u, 110, AC_fBinary, ALL) == 0);
+    Settle();
+    CHECK(FakeSr.Count > n && FakeSrIs(n, 0x40, 0x9A, 0x1312, 0x9580, 0));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* A CH340 whose version read stalls three times is not started: the
+       attach fails after three tries, nothing else sent. Two stalls and an
+       answer: started. */
+    Begin(); FakeSrCh34x(0x30);
+    FakeSr.ChVersionFails = 3;
+    CHECK(Attach() != RDCUCL_OK && FakeSr.Count == 3 && FakeSrIs(2, 0xC0, 0x5F, 0, 0, 2));
+    End();
+    Begin(); FakeSrCh34x(0x30);
+    FakeSr.ChVersionFails = 2;
+    CHECK(Attach() == RDCUCL_OK && FakeSr.Count > 3 && FakeSrIs(3, 0xC0, 0x95, 0x0005, 0, 2));
+    CHECK(Open(&g_u, 0) == 0 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* Only a STALL of the BREAK probe marks a restricted part. A probe that
+       times out three times fails the attach, nothing more sent; one that
+       times out or comes back short, then answers, leaves BREAK offered. */
+    Begin(); FakeSrCh34x(0x30);
+    FakeSr.ChProbeTimeouts = 3;
+    CHECK(Attach() != RDCUCL_OK && FakeSr.Count == 4 && FakeSrIs(3, 0xC0, 0x95, 0x0005, 0, 2));
+    End();
+    for (n = 0; n < 2; n++) {
+        Begin(); FakeSrCh34x(0x31);
+        if (n == 0)
+            FakeSr.ChProbeTimeouts = 1;
+        else
+            FakeSr.ChProbeShort = 2;
+        CHECK(Attach() == RDCUCL_OK && FakeSrIs(n + 2, 0xC0, 0x95, 0x0005, 0, 2) &&
+              FakeSrIs(n + 3, 0x40, 0xA1, 0, 0, 0));
+        CHECK(Open(&g_u, 0) == 0);
+        Settle();
+        m = FakeSr.Count;
+        CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+        Settle();
+        CHECK(FakeSr.Count == m + 2 && FakeSr.ChBreak == 0xFE);
+        CHECK(Set(&g_u, 110, AC_fBinary, ALL) == 0);
+        Settle();
+        CHECK(FakeSrIs(m + 2, 0x40, 0x9A, 0x1312, 0x2B84, 0));
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+    }
+
+    /* A divisor write that fails is sent again. One that fails three times
+       ends the line coding before the line control write, which would
+       succeed; at the attach it leaves the part not set up. */
+    Begin(); FakeSrCh34x(0x31);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    m = FakeSr.Count;
+    FakeSr.ChDivisorFails = 3;
+    CHECK(Set(&g_u, 110, AC_fBinary, ALL) == 0);
+    Settle();
+    CHECK(FakeSr.Count >= m + 3 && FakeSrIs(m, 0x40, 0x9A, 0x1312, 0x2B84, 0) &&
+          FakeSrIs(m + 1, 0x40, 0x9A, 0x1312, 0x2B84, 0) && FakeSrIs(m + 2, 0x40, 0x9A, 0x1312, 0x2B84, 0));
+    for (k = m + 3; k < FakeSr.Count; k++)
+        CHECK(!FakeSrIs(k, 0x40, 0x9A, 0x2518, 0xC3, 0));
+    m = FakeSr.Count;
+    FakeSr.ChDivisorFails = 1;
+    CHECK(Set(&g_u, 300, AC_fBinary, ALL) == 0);
+    Settle();
+    CHECK(FakeSr.Count >= m + 3 && FakeSrIs(m, 0x40, 0x9A, 0x1312, FakeSr.Log[m % FSR_LOG].Setup[4] |
+          ((ULONG)FakeSr.Log[m % FSR_LOG].Setup[5] << 8), 0) &&
+          memcmp(FakeSr.Log[m % FSR_LOG].Setup, FakeSr.Log[(m + 1) % FSR_LOG].Setup, 8) == 0 &&
+          FakeSrIs(m + 2, 0x40, 0x9A, 0x2518, 0xC3, 0));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+    Begin(); FakeSrCh34x(0x31);
+    FakeSr.ChDivisorFails = 3;
+    CHECK(Attach() != RDCUCL_OK && FakeSr.Count == 6 && FakeSrIs(5, 0x40, 0x9A, 0x1312, 0xB282, 0));
+    End();
+
+    /* Lines held steady, no status packet: each open reads them (register
+       0706h), CTS off and DSR and DCD on, and tells the upper side. */
+    Begin(); FakeSrCh34x(0x30);
+    FakeSr.ChStatus = 0xF5;
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(g_u.States == 1 && g_u.Last == (AC_SS_NOCTS | AC_SS_DSR | AC_SS_DCD));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    FakeLeCancelWork();
+    Settle();
+    CHECK(Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(g_u.States == 1 && g_u.Last == (AC_SS_NOCTS | AC_SS_DSR | AC_SS_DCD));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- sleep and reset ------------------------------------------------------------------- */
+
+static void Suspend(void)
+{
+    ClFhEnter(&g_h, CLFH_ENT_SUSPEND);
+    CHECK(RdcuSrClass.Suspend(g_i) == RDCUCL_SUSPEND_QUIET);
+    ClFhLeave(&g_h, CLFH_ENT_SUSPEND);
+}
+
+/* Each hint in turn: the serial core resumes the same way whatever it is
+   told (record 0033, question 649). */
+static ULONG g_hint;
+
+static void Resume(void)
+{
+    ClFhEnter(&g_h, CLFH_ENT_RESUME);
+    CHECK(RdcuSrClass.Resume(g_i, g_hint) == RDCUCL_OK);
+    ClFhLeave(&g_h, CLFH_ENT_RESUME);
+    g_hint = (g_hint + 1) % 3;
+}
+
+static void RsBegin(PVOID c) { (void)c; ClFhEnter(&g_h, CLFH_ENT_RESET_BEGIN); RdcuSrClass.ResetBegin(g_i); ClFhLeave(&g_h, CLFH_ENT_RESET_BEGIN); }
+static RDCUCL_STATUS RsRestore(PVOID c)
+{
+    RDCUCL_STATUS st;
+    (void)c;
+    ClFhEnter(&g_h, CLFH_ENT_RESET_RESTORE);
+    st = RdcuSrClass.ResetRestore(g_i);
+    ClFhLeave(&g_h, CLFH_ENT_RESET_RESTORE);
+    return st;
+}
+static void RsEnd(PVOID c, RDCUCL_STATUS r) { (void)c; ClFhEnter(&g_h, CLFH_ENT_RESET_END); RdcuSrClass.ResetEnd(g_i, r); ClFhLeave(&g_h, CLFH_ENT_RESET_END); }
+
+static RDCUCL_STATUS DevReset(void)
+{
+    RDCUCL_STATUS st;
+    FakeLe.ResetBegin = RsBegin; FakeLe.ResetRestore = RsRestore; FakeLe.ResetEnd = RsEnd;
+    ClFhEnter(&g_h, CLFH_ENT_WORK);
+    CHECK(ClFhDevResetBegin(&g_h));
+    st = RdcuClDevReset(FakeLeDev(), RDCUCL_RESET_PORT);
+    ClFhDevResetEnd(&g_h);
+    ClFhLeave(&g_h, CLFH_ENT_WORK);
+    return st;
+}
+
+/* A submit prepared on another processor before a suspend or a reset begins,
+   not yet returned: the suspend's or the reset's entry waits for it, before
+   the pipes are cancelled. The stall stands for that processor's submit
+   returning. */
+static int   g_going_stalls;
+static ULONG g_going_queued;
+static ULONG g_going_phase;
+
+static void GoingReturns(void)
+{
+    if (g_going_stalls++ == 0) {
+        g_going_queued = Queued(0x81);
+        g_going_phase = FakeLe.ResetPhase;
+        g_u.Port->Goings--;
+    }
+}
+
+static void TestSleep(void)
+{
+    ULONG n;
+
+    Begin(); FakeSrFtdi(0x0600);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    CHECK(Set(&g_u, 9600, AC_fBinary, ALL) == 0);
+    Settle();
+    n = FakeSr.Count;
+    Suspend();
+    CHECK(Queued(0x81) == 0);
+    CHECK(Op(&g_u, UCOP_CONTROL, 1) == 0);                  /* queued while asleep: newer, after the restore */
+    Settle();
+    CHECK(FakeSr.Count == n && Queued(0x81) == 0);
+    Resume();
+    Resume();                                               /* coalesced */
+    CHECK(Queued(0x81) == 0);
+    Settle();
+    /* open, data, rate, lines as they were; then the new lines */
+    CHECK(FakeSr.Count == n + 5 && FakeSrIs(n, 0x40, 0, 0, 0, 0) && FakeSrIs(n + 1, 0x40, 4, 8, 0, 0) &&
+          FakeSrIs(n + 3, 0x40, 1, 0x0303, 0, 0) && FakeSrIs(n + 4, 0x40, 1, 0x0301, 0, 0));
+    CHECK(Queued(0x81) == 8);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    Begin(); FakeSrCdc(1, 1, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    CHECK(Set(&g_u, 9600, AC_fBinary, ALL) == 0);
+    Settle();
+    n = FakeSr.Count;
+    CHECK(DevReset() == RDCUCL_OK);
+    Settle();
+    CHECK(FakeLe.Dev.Alt[1] == 1 && Queued(0x81) == 8 && Queued(0x83) == 1);
+    CHECK(FakeSr.Count == n + 2 && FakeSrIs(n, 0x21, 0x20, 0, 0, 7) && FakeSrIs(n + 1, 0x21, 0x22, 3, 0, 0));
+    /* A reset whose restore fails: the device is leaving. */
+    FakeLe.NoBwInterface = 1; FakeLe.NoBwAlt = 1;
+    CHECK(DevReset() != RDCUCL_OK);
+    Settle();
+    CHECK(Kick(&g_u, UCK_TX) == RDCUCL_E_GONE);
+    Detach();
+    CHECK(g_u.Gone == 1 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* A submit on its way across a suspend: waited for before the cancels. */
+    Begin(); FakeSrCdc(1, 1, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Queued(0x81) == 8);
+    g_going_stalls = 0;
+    g_u.Port->Goings++;
+    ClFhStallHook = GoingReturns;
+    Suspend();
+    ClFhStallHook = 0;
+    CHECK(g_going_stalls == 1 && g_going_queued == 8 && g_u.Port->Goings == 0);
+    g_u.Port->Goings = 0;                                   /* not waited for: no wait without end below */
+    CHECK(Queued(0x81) == 0);
+    Resume();
+    Settle();
+    CHECK(Queued(0x81) == 8);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* And across a device reset: waited for inside the reset's first step. */
+    Begin(); FakeSrCdc(1, 1, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    g_going_stalls = 0;
+    g_going_phase = 0;
+    g_u.Port->Goings++;
+    ClFhStallHook = GoingReturns;
+    CHECK(DevReset() == RDCUCL_OK);
+    ClFhStallHook = 0;
+    CHECK(g_going_stalls == 1 && g_going_phase == FAKE_RESET_BEGIN && g_u.Port->Goings == 0);
+    g_u.Port->Goings = 0;                                   /* not waited for: no wait without end below */
+    Settle();
+    CHECK(Queued(0x81) == 8);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+/* ---- sessions (section 5.1) -------------------------------------------------------------- */
+
+static void CloseHere(UP *u, unsigned long run)
+{
+    u->CloseRc = RdcuSrClose(u->Port, run);
+    if (u->CloseRc == 0)
+        u->Closed = TRUE;
+    u->OnRx = NULL; u->OnDone = NULL; u->OnState = NULL;
+}
+
+static void Reopen(UP *u, unsigned long run)
+{
+    UCIF_CALLBACKS cb;
+    (void)run;
+    memset(&cb, 0, sizeof(cb));
+    cb.Size = sizeof(cb); cb.RxData = UpRx; cb.TxPull = UpPull; cb.TxDone = UpDone;
+    cb.SerialState = UpState; cb.Gone = UpGone;
+    u->CloseRc = RdcuSrOpen(u->Port, &cb);
+}
+
+static void Busywork(UP *u, unsigned long run)
+{
+    UCIF_OP o;
+    AC_DCB d;
+    (void)run;
+    memset(&o, 0, sizeof(o));
+    o.Op = UCOP_CONTROL; o.Value = 1;
+    AcDefaultDcb(&d, 0);
+    u->OnRx = NULL;
+    u->CloseRc = RdcuSrKick(u->Port, UCK_TX | UCK_RX) | RdcuSrControl(u->Port, &o) |
+                 RdcuSrSetState(u->Port, &d, ALL);
+}
+
+/* Bytes that arrive while a delivery is being made. */
+static void MoreArrives(UP *u, unsigned long run)
+{
+    (void)run;
+    u->OnRx = NULL;
+    u->CloseRc = FakeSrIn(0x81, "2", 1);
+}
+
+static void PurgeHere(UP *u, unsigned long run)
+{
+    (void)run;
+    u->OnRx = NULL;
+    u->CloseRc = RdcuSrKick(u->Port, UCK_PURGE_RX);
+}
+
+/* Detach on another processor, up to what it marks under the lock. */
+static void DetachMarks(UP *u, unsigned long run)
+{
+    u->Port->Gone = TRUE;
+    u->Port->GoneOwed = TRUE;
+    CloseHere(u, run);
+}
+
+static void DetachMarksOnly(UP *u, unsigned long run)
+{
+    (void)run;
+    u->OnRx = NULL;
+    u->Port->Gone = TRUE;
+    u->Port->GoneOwed = TRUE;
+}
+
+/* A run on another processor, in its callback: ends after three milliseconds. */
+static ULONG g_slept;
+static void RunEnds(RDCUCL_HOST *h, PVOID c)
+{
+    (void)h;
+    if (++g_slept == 3)
+        ((RDCUSR_PORT *)c)->RunActive = FALSE;
+}
+
+static void TestSessions(void)
+{
+    static const UCHAR st[10] = { 0xA1, 0x20, 0, 0, 0, 0, 2, 0, 3, 0 };
+    UP old;
+    UCHAR two[20];
+    int k;
+
+    /* A close from inside each callback, with its token: no callback after. */
+    for (k = 0; k < 4; k++) {
+        Begin(); FakeSrCdc(1, 0, 64);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        g_u.CloseRc = -1;
+        memcpy(two, st, 10);
+        memcpy(two + 10, st, 10);
+        if (k == 0) { g_u.OnRx = CloseHere; FakeSrIn(0x81, "abc", 3); }
+        if (k == 1) { g_u.OnDone = CloseHere; Send(&g_u, "x", 1); FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1); }
+        if (k == 2) { g_u.OnState = CloseHere; FakeSrIn(0x83, two, 20); }
+        if (k == 3) { g_u.OnGone = CloseHere; Detach(); }
+        CHECK(g_u.CloseRc == 0);
+        if (k < 3) {
+            CHECK(Close(&g_u, RDCUSR_RUN_NONE) == RDCUCL_E_PARAM);
+            FakeLeCancelWork();
+            Settle();
+            CHECK(Open(&g_v, 0) == 0);
+            CHECK(Close(&g_v, RDCUSR_RUN_NONE) == 0);
+        }
+        End();
+    }
+
+    /* A close from work while a run is in a callback elsewhere waits for it. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    g_slept = 0;
+    g_u.Port->RunActive = TRUE;
+    g_h.WaitHook = RunEnds; g_h.WaitHookContext = g_u.Port;
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0 && g_slept == 3);
+    g_h.WaitHook = NULL;
+    g_u.Port->RunActive = FALSE; g_u.Port->Open = FALSE; g_u.Port->Closing = FALSE; g_u.Port->Refs--;   /* what that run's end does */
+    End();
+
+    /* A stale token is read as none. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    FakeSrIn(0x81, "a", 1);
+    g_slept = 0;
+    g_u.Port->RunActive = TRUE;
+    g_u.Port->Run++;
+    g_h.WaitHook = RunEnds; g_h.WaitHookContext = g_u.Port;
+    CHECK(Close(&g_u, g_u.Run) == 0 && g_slept == 3);
+    g_h.WaitHook = NULL;
+    g_u.Port->RunActive = FALSE; g_u.Port->Open = FALSE; g_u.Port->Closing = FALSE; g_u.Port->Refs--;
+    End();
+
+    /* From deferred outside a callback: refused, the session as it was. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuSrClose(g_u.Port, RDCUSR_RUN_DEFERRED) == RDCUCL_E_PARAM);
+    ClFhSetContext(CLFH_CTX_NONE);
+    FakeSrIn(0x81, "abc", 3);
+    CHECK(g_u.RxLen == 3);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* A delivery owed when the session closes is dropped. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    g_u.RxRoom = 0;
+    FakeSrIn(0x81, "abc", 3);
+    CHECK(g_u.RxCalls == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    Settle();
+    CHECK(g_u.RxCalls == 1);
+    /* Busy while the last session's transfers end, then its late completions
+       never reach the next. */
+    CHECK(Open(&g_v, 0) == RDCUSR_E_BUSY);
+    FakeLeCancelWork();
+    Settle();
+    memcpy(&old, &g_u, sizeof(old));
+    CHECK(Open(&g_v, 0) == 0);
+    CHECK(Open(&g_u, 0) == RDCUSR_E_BUSY);
+    Settle();
+    FakeSrIn(0x81, "new", 3);
+    CHECK(g_v.RxLen == 3 && old.RxLen == g_u.RxLen);
+    CHECK(Close(&g_v, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* From a callback: the entries accepted, an open of its own port refused. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    g_u.CloseRc = -1;
+    g_u.OnRx = Busywork;
+    FakeSrIn(0x81, "a", 1);
+    CHECK(g_u.CloseRc == 0);
+    Settle();
+    CHECK(FakeSr.Count == 3);       /* its line, its lines, and the control before them */
+    g_u.OnRx = MoreArrives;
+    FakeSrIn(0x81, "1", 1);
+    CHECK(g_u.CloseRc == TRUE && g_u.RxLen == 3 && memcmp(g_u.Rx, "a12", 3) == 0 && g_u.MaxCall == 1);
+    g_u.OnRx = Reopen;
+    FakeSrIn(0x81, "b", 1);
+    CHECK(g_u.CloseRc == RDCUSR_E_BUSY);
+    g_u.OnRx = PurgeHere;
+    g_u.RxRoom = 1;
+    FakeSrIn(0x81, "cd", 2);        /* purged while being delivered: the rest is gone */
+    Settle();
+    g_u.RxRoom = 10;
+    CHECK(Queued(0x81) == 8);
+    FakeSrIn(0x81, "e", 1);
+    CHECK(g_u.RxLen == 6 && g_u.Rx[5] == 'e' && g_u.MaxCall == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+static void TestDetach(void)
+{
+    /* With a port open: Gone once, nothing after; the block lives until the close. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    Send(&g_u, "x", 1);
+    Detach();
+    CHECK(g_u.Gone == 1 && ClFhMemLive == 1);
+    CHECK(g_u.Port->Dead && g_u.Port->Inst == NULL && g_u.Port->Refs == 1);  /* let go whole, under the lock */
+    CHECK(Kick(&g_u, UCK_TX) == RDCUCL_E_GONE && Op(&g_u, UCOP_CONTROL, 1) == RDCUCL_E_GONE);
+    CHECK(Set(&g_u, 9600, AC_fBinary, ALL) == RDCUCL_E_GONE);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0 && ClFhMemLive == 0);
+    End();
+
+    /* A Detach landing in an Rx that then closes: no Gone, one end. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    g_u.OnRx = DetachMarks;
+    FakeSrIn(0x81, "a", 1);
+    CHECK(g_u.CloseRc == 0);
+    Detach();
+    CHECK(g_u.Gone == 0);
+    End();
+
+    /* And in one that does not: Gone made by that run, once. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    g_u.OnRx = DetachMarksOnly;
+    FakeSrIn(0x81, "a", 1);
+    CHECK(g_u.Gone == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    Detach();
+    CHECK(g_u.Gone == 1);
+    End();
+
+    /* Draft 0.3: what a kick asked of Deferred, and an armed poll, are let go
+       when the detach begins; Gone is still made, by Detach. */
+    Begin(); FakeSrCp210x(AC_CP_2104, 1);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(g_u.Port->PollArmed);
+    g_u.RxRoom = 1;
+    FakeSrIn(0x81, "ab", 2);
+    g_u.RxRoom = 100;
+    CHECK(Kick(&g_u, UCK_RX) == 0 && g_h.TimerPending);
+    ClFhDetachBegin(&g_h);
+    CHECK(Kick(&g_u, UCK_RX) == 0);
+    Detach();
+    CHECK(g_u.RxLen == 1 && g_u.Gone == 1 && !g_h.TimerPending);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    /* A session closing before Detach is owed none, its close's work dropped. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    Detach();
+    CHECK(g_u.Gone == 0);
+    End();
+
+    /* A kept transfer: its block is never given back. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLeKeep(FakeSrPipe(0x81)));
+    Detach();
+    CHECK(g_u.Gone == 1 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    CHECK(ClFhMemLive == 1);
+    ClFhMemLive = 0;
+    End();
+
+    /* A transfer kept by the suspend's cancel: not QUIET, and not at a
+       later suspend either (record 0033, section 2.3). */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLeKeep(FakeSrPipe(0x81)));
+    ClFhEnter(&g_h, CLFH_ENT_SUSPEND);
+    CHECK(RdcuSrClass.Suspend(g_i) == 0);
+    ClFhLeave(&g_h, CLFH_ENT_SUSPEND);
+    ClFhEnter(&g_h, CLFH_ENT_SUSPEND);
+    CHECK(RdcuSrClass.Suspend(g_i) == 0);
+    ClFhLeave(&g_h, CLFH_ENT_SUSPEND);
+    Detach();
+    CHECK(g_u.Gone == 1 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    CHECK(ClFhMemLive == 1);
+    ClFhMemLive = 0;
+    End();
+}
+
+/* ---- a host with no thread --------------------------------------------------- */
+
+/* Work entries of the fake host's executor (rdcuclfh.h, "A host with no
+   thread"), entered and resumed from outside every entry: the close of a
+   port whose run is in progress elsewhere, and Detach. Every wait of such an
+   entry parks once the call's budget is spent, and what another processor
+   does between two calls is written by the test, one thread (record 0013,
+   section 11; record 0002, section 12). */
+static CLFH_EXEC g_x;
+static long g_rc;
+static int g_done;
+
+static ULONG BodyClose(PVOID context, ULONG *not_before)
+{
+    (void)context;
+    (void)not_before;
+    g_rc = RdcuSrClose(g_u.Port, RDCUSR_RUN_NONE);
+    if (g_rc == 0)
+        g_u.Closed = TRUE;
+    g_done = 1;
+    return RDCUCL_WORK_IDLE;
+}
+
+static ULONG BodyDetach(PVOID context, ULONG *not_before)
+{
+    (void)context;
+    (void)not_before;
+    RdcuSrClass.Detach(g_i);
+    g_i = NULL;
+    g_done = 1;
+    return RDCUCL_WORK_IDLE;
+}
+
+static void TestNoThread(void)
+{
+    ULONG nb;
+
+    /* A mistake in what this test writes between two calls would leave a
+       wait without end. The suite's unaltered run has no outer bound, so the
+       fake host ends the program after this many services instead
+       (rdcuclfh.h). */
+    ClFhCallLimit = ClFhCallCount + 200000UL;
+
+    /* A close from work with a run in progress elsewhere: its wait parks, and
+       it waits again while the run goes on; the run's end between two calls
+       lets it go on. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Queued(0x81) == 8);
+    CHECK(ClFhExecInit(&g_x, 0) == 1);
+    g_u.Port->RunActive = TRUE;             /* a run in progress elsewhere, marked */
+    g_u.Port->Run++;
+    g_done = 0;
+    g_rc = -1;
+    CHECK(ClFhExecCall(&g_x, &g_h, CLFH_ENT_WORK, BodyClose, NULL, &nb) == RDCUCL_WORK_PARKED);
+    CHECK(!g_done && g_x.State == CLFH_EXEC_PARKED && g_x.Parks == 1);
+    CHECK(ClFhContext() == CLFH_CTX_NONE && ClFhLocksHeld() == 0 && g_h.WorkDepth == 1);
+    CHECK(g_u.Port->Closing && g_u.Port->Calls == 1);
+    ClFhAdvance(1);
+    CHECK(ClFhExecResume(&g_x, &nb) == RDCUCL_WORK_PARKED && !g_done && g_x.Parks == 2);
+    g_u.Port->RunActive = FALSE;            /* the run ends elsewhere */
+    ClFhAdvance(1);
+    CHECK(ClFhExecResume(&g_x, &nb) == RDCUCL_WORK_IDLE && g_done && g_rc == 0);
+    CHECK(g_x.State == CLFH_EXEC_IDLE && g_u.Port->Calls == 0);
+    g_u.Port->Open = FALSE; g_u.Port->Closing = FALSE; g_u.Port->Refs--;   /* what that run's end does */
+    End();
+
+    /* The instance's detach begun while the close is parked: its wait ends
+       cancelled and is not parked again, and the close still ends. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(ClFhExecInit(&g_x, 0) == 1);
+    g_u.Port->RunActive = TRUE;
+    g_u.Port->Run++;
+    g_done = 0;
+    g_rc = -1;
+    CHECK(ClFhExecCall(&g_x, &g_h, CLFH_ENT_WORK, BodyClose, NULL, &nb) == RDCUCL_WORK_PARKED);
+    CHECK(g_x.Parks == 1 && !g_done);
+    ClFhDetachBegin(&g_h);                  /* the host begins the detach between two calls */
+    CHECK(ClFhExecReady(&g_x) == 1);
+    g_u.Port->RunActive = FALSE;            /* the detach ends the run elsewhere */
+    CHECK(ClFhExecResume(&g_x, &nb) == RDCUCL_WORK_IDLE && g_done && g_rc == 0);
+    CHECK(g_x.Parks == 1);                  /* cancelled, never parked again */
+    CHECK(ClFhStalls == 1);                 /* and the cancelled wait is the stall taken for it */
+    g_u.Port->Open = FALSE; g_u.Port->Closing = FALSE; g_u.Port->Refs--;
+    End();
+
+    /* Detach: the close of each of the three pipes parks until the time that
+       operation takes has passed; the port's block lives until the session's
+       close. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(ClFhExecInit(&g_x, 0) == 1);
+    FakeLe.OpWait = 20;
+    g_done = 0;
+    CHECK(ClFhExecCall(&g_x, &g_h, CLFH_ENT_DETACH, BodyDetach, NULL, &nb) == RDCUCL_WORK_PARKED);
+    CHECK(!g_done && g_x.State == CLFH_EXEC_PARKED && g_x.Parks == 1);
+    CHECK(g_h.Cancelled && g_u.Gone == 1 && ClFhLocksHeld() == 0);
+    CHECK(ClFhExecReady(&g_x) == 0);        /* a drain's wait is not cut short */
+    ClFhAdvance(20);
+    CHECK(ClFhExecReady(&g_x) == 1);
+    while (ClFhExecResume(&g_x, &nb) == RDCUCL_WORK_PARKED)
+        ClFhAdvance(20);
+    CHECK(g_done && g_x.State == CLFH_EXEC_IDLE && g_x.Parks == 3);
+    CHECK(ClFhMemLive == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0 && ClFhMemLive == 0);
+    End();
+
+    /* Detach with a submit still on its way: its wait for that submit is a
+       stall, and what another processor's submit does is the stub. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(ClFhExecInit(&g_x, 0) == 1);
+    g_going_stalls = 0;
+    g_going_queued = 0;
+    g_u.Port->Goings++;
+    ClFhStallHook = GoingReturns;
+    g_done = 0;
+    CHECK(ClFhExecCall(&g_x, &g_h, CLFH_ENT_DETACH, BodyDetach, NULL, &nb) == RDCUCL_WORK_IDLE);
+    ClFhStallHook = 0;
+    CHECK(g_done && g_going_stalls == 1 && g_going_queued == 8 && g_u.Port->Goings == 0);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+    ClFhCallLimit = 0;
+}
+
+/* ---- the pure part's S2 and S4 -------------------------------------------------------------- */
+
+static void TestPure(void)
+{
+    static UCHAR c[4096];
+    AC_FUNC f[2];
+    AC_IFACE ifs[80];
+    AC_UPTR addr;
+    AC_U32 size = 8, count = 0, get = 0, put = 0, act = 0, ev = 0;
+    AC_QUEUE q;
+    AC_DCB d;
+    AC_FLOW fl;
+    AC_U8 mem[8], out[8];
+    ULONG n = 9, i;
+
+    addr = (AC_UPTR)mem;
+    q.Addr = &addr; q.Size = &size; q.Count = &count; q.Get = &get; q.Put = &put;
+    AcDefaultDcb(&d, 8);
+    d.BitMask |= AC_fInX; d.XonLim = 0; d.XoffLim = 4;
+    memset(&fl, 0, sizeof(fl));
+    CHECK(AcRxPut(&q, &d, &fl, (const AC_U8 *)"abcdef", 6, &ev, &act) == 6 && (fl.Status & AC_fXoffSent));
+    act = 0;
+    CHECK(AcRxGet(&q, &d, &fl, out, 5, &act) == 5 && (fl.Status & AC_fXoffSent) && act == 0);
+    CHECK(AcRxGet(&q, &d, &fl, out, 5, &act) == 1 && !(fl.Status & AC_fXoffSent) && fl.FlowChar == 0x11 && act != 0);
+
+    /* 60 alternates of a camera, each with six isochronous endpoints, then a port
+       whose data interface hides its bulk pair behind them. */
+    memset(c, 0, sizeof(c));
+    c[0] = 9; c[1] = 2;
+    for (i = 0; i < 62; i++) {
+        ULONG k, eps = i < 60 ? 6 : (i == 60 ? 1 : 3);
+        c[n] = 9; c[n + 1] = 4; c[n + 2] = (UCHAR)(i < 60 ? 0 : i - 59); c[n + 3] = (UCHAR)(i < 60 ? i : 0);
+        c[n + 4] = (UCHAR)eps; c[n + 5] = (UCHAR)(i < 60 ? 0x0E : (i == 60 ? 2 : 0x0A)); c[n + 6] = 2;
+        n += 9;
+        if (i == 61) {
+            for (k = 0; k < 5; k++) {
+                c[n] = 7; c[n + 1] = 5; c[n + 2] = (UCHAR)(0x85 + k); c[n + 3] = 1; c[n + 4] = 64; n += 7;
+            }
+            c[n] = 7; c[n + 1] = 5; c[n + 2] = 0x82; c[n + 3] = 2; c[n + 4] = 64; n += 7;
+            c[n] = 7; c[n + 1] = 5; c[n + 2] = 0x02; c[n + 3] = 2; c[n + 4] = 64; n += 7;
+        } else {
+            for (k = 0; k < eps; k++) {
+                c[n] = 7; c[n + 1] = 5; c[n + 2] = (UCHAR)(0x81 + k); c[n + 3] = (UCHAR)(i == 60 ? 3 : 1); c[n + 4] = 8; n += 7;
+            }
+        }
+    }
+    c[2] = (UCHAR)n; c[3] = (UCHAR)(n >> 8);
+    CHECK(AcFindFunctions(c, n, 0, f, 2) == 1 && f[0].CommIf == 1 && f[0].DataIf == 2 &&
+          f[0].BulkIn == 0x82 && f[0].BulkOut == 0x02 && f[0].NotifyEp == 0x81);
+    CHECK(AcListInterfaces(c, n, ifs, 80) == 62 && ifs[61].Number == 2 && AcListInterfaces(c, n, ifs, 61) == -1);
+    c[n - 7] = 9;                                           /* the last descriptor too long */
+    CHECK(AcFindFunctions(c, n, 0, f, 2) == -1);
+    c[n - 7] = 7;
+    /* More useful alternates than the table: the first are kept. */
+    n = 9;
+    for (i = 0; i < 40; i++) {
+        c[n] = 9; c[n + 1] = 4; c[n + 2] = (UCHAR)i; c[n + 3] = 0; c[n + 4] = 2; c[n + 5] = 0xFF; n += 9;
+        c[n] = 7; c[n + 1] = 5; c[n + 2] = 0x81; c[n + 3] = 2; c[n + 4] = 64; n += 7;
+        c[n] = 7; c[n + 1] = 5; c[n + 2] = 0x01; c[n + 3] = 2; c[n + 4] = 64; n += 7;
+    }
+    c[2] = (UCHAR)n; c[3] = (UCHAR)(n >> 8);
+    CHECK(AcFindVendorPorts(c, n, 0, f, 2) == 2 && f[1].CommIf == 1);
+}
+
+#include "rdcunopt.h"
+RDCU_TEST_MAIN_VOID(rdcusrteBody)
+{
+    CHECK(RdcuSrClass.Version == RDCUCL_CONTRACT_VERSION && RdcuSrClass.SettingCount == 3);
+    TestPure();
+    TestAttach();
+    TestData();
+    TestHalts();
+    TestOps();
+    TestNotify();
+    TestChips();
+    TestSleep();
+    TestSessions();
+    TestDetach();
+    TestNoThread();
+    printf("%s: %d checks, %d failures\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
+    return g_fail ? 1 : 0;
+}

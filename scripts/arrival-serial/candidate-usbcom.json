@@ -1,0 +1,125 @@
+{
+  "about": "usb-wdm-free's usbcom, brought in as it stands as the unadapted candidate candidate/usb-wdm-free/usbcom (design record 0013, section 2; roadmap question 170): its sources, host test, test tools and simulators with their tests, and the boards' ids; nothing renamed, split or restructured; the changes on arrival are LF to CRLF and the lines of comment-rewrites.json. Each file's line count and the SHA-256 of its blob. Not brought: the build and test scripts, the resource scripts and the manifest, the INFs, and imports-wdmx86.txt, which states no licence and waits (record 0013, section 2).",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_prefix": "src/serial/usbcom/",
+  "dest": "candidate/usb-wdm-free/usbcom",
+  "manifest": "candidate/usb-wdm-free/usbcom/ARRIVAL.tsv",
+  "design_record": "record 0013, section 2; roadmap task 9.1",
+  "count": 19,
+  "files": [
+    {
+      "source": "acmcore.c",
+      "lines": 739,
+      "sha256": "26cef2a7aa301351470978b7a190ce629a45dce583112308ff7faf65d8e1c2ba",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "acmcore.h",
+      "lines": 372,
+      "sha256": "2f0f304dcd5cb0e24cee49c8aa9adf4faea0a5ed2d611776d1e21472b98b3d29",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "chipcore.c",
+      "lines": 807,
+      "sha256": "fd210be2ed34a85c492c5c975f8f85e537900510d00f83aaabcdcf2ea13f72e9",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "chipcore.h",
+      "lines": 188,
+      "sha256": "a272f338f6aadbf229fc550e3218c6bfa61010f74a79735ec06cf38c527f4cf3",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "ftdibaud.c",
+      "lines": 90,
+      "sha256": "50aada406edacc124ec12ba982a2439561fd142e5a144accdf19b559dc9cba1e",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2009 - 2013 Johan Hovold (jhovold@gmail.com); Copyright (C) 1999 - 2001 Greg Kroah-Hartman (greg@kroah.com), Bill Ryder (bryder@sgi.com); Copyright (C) 2002 Kuba Ober (kuba@mareimbrium.org); Changes Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "ucif.h",
+      "lines": 139,
+      "sha256": "0c52dfc54f4826cfe48a848bda014cad26e177dd5acc333fd5f10d2015fe4bfe",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "ucio.c",
+      "lines": 1090,
+      "sha256": "dd5887f186a884af41a48fa2db34d7a4605bea5528d25ba7030c29199666dc7e",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbcom.c",
+      "lines": 1321,
+      "sha256": "9a20e313b02e83f2d1d3c69abe3ca080abd026f5ddc0b63470843a06f2a622ee",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbcom.h",
+      "lines": 231,
+      "sha256": "9d92fb1b04ddc5de769cafa7cbc5051bd35048f13725bc23fabb48d6482cd8ca",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbcomv.c",
+      "lines": 1470,
+      "sha256": "46519a909e33ded17083a72b99e694df4610ee8fc7a6cae7c649e59fa0611039",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbcomv.def",
+      "lines": 20,
+      "sha256": "d1d0368840a57216bb085ab9aad9a09aed11022e854f78f6d748b079ee23db1f",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later"
+    },
+    {
+      "source": "acmhost.c",
+      "lines": 1306,
+      "sha256": "f08a394f4ac978af6bca527d2040c1dffc168e8e77742bab70f3436f3c17bbd9",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "comtest.c",
+      "lines": 1048,
+      "sha256": "8243ec0bd29d00ab414f58b7f4d102af91f260967865618c9e27ce6b317d4062",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later"
+    },
+    {
+      "source": "cdcprobe.c",
+      "lines": 266,
+      "sha256": "b8f57e5d10ee1a02a6f9eafbaf64d1594e2265e12fda3b067608078ba7cd3072",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "acmemu.py",
+      "lines": 519,
+      "sha256": "d55648cd6fb31013df9e39390de0951aafd3cdb80cb12e2b1bcd99162ea0cd3a",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "acmtest.py",
+      "lines": 487,
+      "sha256": "0f55003a35d88af78d164dab7c23415c19acf8d74a3dd28ac97c2e892618150f",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "chipemu.py",
+      "lines": 818,
+      "sha256": "44926d7950f51d6f7d6fb9f825af09780b4f201ce0f78e5576d1fc91ee88079e",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "chiptest.py",
+      "lines": 346,
+      "sha256": "f6bceaea5b6c1fc162cd3c8997bdc0ddd803b8a76adbcc11e2ffa06b8492f3a9",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "boardids.txt",
+      "lines": 201,
+      "sha256": "3aad0ede8296c0ec04a75bdab9ab83216e253fa5fde058c512bbb26e8dbd0962",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later"
+    }
+  ]
+}

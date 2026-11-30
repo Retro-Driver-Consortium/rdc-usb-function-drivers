@@ -1,0 +1,68 @@
+# rdcumsc.imports - what rdcumsc.sys (the storage WDM front end, src/basic/storage/rdcumswd.c
+# with the unit core, the helpers of src/common and the URB adapter and WDM host of src/adapt;
+# design record 0029, section 9; and the upper side on Windows NT 3.1 to 4.0, rdcumsnp.c with
+# the slot layer built for it and the SRB part; section 11; and the I/O Supervisor side, design
+# record 0034) may import on x86, for
+# scripts/check-imports.ps1. Drafted from the image scripts/build-msfe.ps1 builds, which imports
+# exactly these rows. Every row is in win98-first.exports and win98-second.exports beside this
+# file, and in winwdm-surface.exports or beside it as scripts/build-msfe.ps1 names.
+hal.dll!KeGetCurrentIrql
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExQueueWorkItem
+ntoskrnl.exe!ExfInterlockedInsertTailList
+ntoskrnl.exe!ExfInterlockedRemoveHeadList
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAttachDeviceToDeviceStack
+ntoskrnl.exe!IoBuildDeviceIoControlRequest
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoCreateSymbolicLink
+ntoskrnl.exe!IoDeleteDevice
+ntoskrnl.exe!IoDeleteSymbolicLink
+ntoskrnl.exe!IoDetachDevice
+ntoskrnl.exe!IoGetDeviceObjectPointer
+ntoskrnl.exe!IoGetDeviceProperty
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoInvalidateDeviceRelations
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!MmMapLockedPages
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!ObfReferenceObject
+ntoskrnl.exe!PoCallDriver
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!RtlEqualUnicodeString
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!RtlQueryRegistryValues
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwCreateKey
+ntoskrnl.exe!ZwDeleteKey
+ntoskrnl.exe!ZwLoadDriver
+ntoskrnl.exe!ZwOpenKey
+ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwSetValueKey
+ntoskrnl.exe!ZwWaitForSingleObject

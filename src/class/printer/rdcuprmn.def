@@ -1,0 +1,20 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+;
+; rdcuprmn.def - the exports of rdcuprmn.dll, the Windows 98 print spooler
+; port monitor (design record 0040, section 4.2). Written here: usb-wdm-free's
+; export tables state no licence and did not arrive (record 0040, section 1;
+; roadmap question 23).
+;
+; InitializeMonitorEx is the spooler's entry: it is given the MONITOR table
+; (the 98 DDK's INC_WIN98_WINSPLP.H). InstallMonitor is RUNDLL32's, to
+; register the monitor with the running spooler after the install. The
+; DLL's entry point, DllEntryPoint, is the image's entry, not an export.
+
+LIBRARY RDCUPRMN
+
+DESCRIPTION 'RDC USB printer port monitor'
+
+EXPORTS
+    InitializeMonitorEx
+    InstallMonitor

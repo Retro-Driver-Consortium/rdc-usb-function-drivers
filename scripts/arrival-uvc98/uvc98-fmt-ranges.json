@@ -1,0 +1,175 @@
+{
+ "about": "The range map of the webcam stream minidriver's formats (design record 0044, section 4; roadmap task 8.2, step 3): usb-wdm-free's uvcfmt.c and uvcfmt.h into src/class/video/rdcuvdfm.c and rdcuvdfm.h, the YUY2 to RGB24 conversion only; the format table's entries are written here, not arrived, so the KS data-range code is left out with its place. Classes: conversion the conversion's lines placed in rdcuvdfm; written the candidate's lines whose place is taken by code written here. The renames are applied by word to every placed line no edit covers; the edits each carry the sizes the conversion checks before it runs (section 6), pinned by the SHA-1 of the candidate lines they replace. This file is step 3's portion of scripts/arrival-uvc98; the arrival check that reads it lands with the rest of the step 3 maps.",
+ "files": [
+  "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+  "candidate/usb-wdm-free/uvc98/uvcfmt.h"
+ ],
+ "renames": [
+  {
+   "pattern": "\\bUvfRgbStride\\b",
+   "new": "RdcuVdFmRgbStride",
+   "reason": "The conversion's name under the rdcu prefix (AGENTS.md, Names)."
+  },
+  {
+   "pattern": "\\bunsigned char\\b",
+   "new": "UCHAR",
+   "reason": "rdcuvdfm.c has no system header; rdcutypes.h's names (record 0044, section 4)."
+  },
+  {
+   "pattern": "\\bunsigned int\\b",
+   "new": "ULONG",
+   "reason": "As above."
+  },
+  {
+   "pattern": "\\bunsigned long\\b",
+   "new": "ULONG",
+   "reason": "As above."
+  }
+ ],
+ "ranges": [
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+   "lines": [
+    1,
+    32
+   ],
+   "sha1": "dd4d4737ddeb1e1725aa699f76246527d1a04eb7",
+   "class": "written",
+   "what": "the format table's head, includes and GUID helpers (Same, Null, SameOrAny)",
+   "dest": null,
+   "place": "not brought: rdcuvdfm.c's entries are written here (record 0044, section 6)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+   "lines": [
+    33,
+    34
+   ],
+   "sha1": "877cc0707c58f96d04f9b53ab75e3c1eebf1da79",
+   "class": "conversion",
+   "what": "UvfRgbStride, the bytes of one RGB24 DIB row",
+   "dest": "src/class/video/rdcuvdfm.c",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+   "lines": [
+    35,
+    181
+   ],
+   "sha1": "4d64c2a195ceeb1128a937ad2d39b40ad86e5b8f",
+   "class": "written",
+   "what": "the KS data-range table (Fill, Add, Usable, UvfBuild, Rect, Kind, UvfMatch, UvfIntersect)",
+   "dest": null,
+   "place": "not brought: the entries are written here over the core's WINUSB_CAMERA (record 0044, section 6)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+   "lines": [
+    182,
+    202
+   ],
+   "sha1": "8c9c2d040a9ae11305ac6b6cdc7e1bbd09454642",
+   "class": "conversion",
+   "what": "Clamp and UvfYuy2ToRgb24, the YUY2 to RGB24 conversion",
+   "dest": "src/class/video/rdcuvdfm.c",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.h",
+   "lines": [
+    1,
+    41
+   ],
+   "sha1": "29c4f8848c18262ddf161530c58bc939f9242b69",
+   "class": "written",
+   "what": "the KS structures, constants and the build, match and intersection declarations",
+   "dest": null,
+   "place": "not brought: the entries are written here (record 0044, section 6)"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.h",
+   "lines": [
+    42,
+    47
+   ],
+   "sha1": "ce07633861319a2e1800154cd942a23f2e32d3ac",
+   "class": "conversion",
+   "what": "the conversion's declarations",
+   "dest": "src/class/video/rdcuvdfm.h",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.h",
+   "lines": [
+    48,
+    48
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "class": "written",
+   "what": "the guard's end",
+   "dest": null,
+   "place": "rdcuvdfm.h has its own guard"
+  }
+ ],
+ "edits": [
+  {
+   "dest": "src/class/video/rdcuvdfm.c",
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+   "kind": "replace",
+   "lines": [
+    185,
+    189
+   ],
+   "sha1": "b957da400a7c0c55f200be2894d4926338914ae8",
+   "code": true,
+   "text": [
+    "ULONG RdcuVdFmYuy2ToRgb24(const UCHAR *src, ULONG srcBytes, UCHAR *dst,",
+    "                          ULONG dstBytes, ULONG width, ULONG height)",
+    "{",
+    "    ULONG stride, srcNeed, dstNeed, x, y;",
+    "    if (Yuy2Bytes(width, height, &srcNeed) || srcBytes < srcNeed) return 0;",
+    "    stride = RdcuVdFmRgbStride(width);",
+    "    if (MulOverflow(stride, height, &dstNeed) || dstBytes < dstNeed) return 0;"
+   ],
+   "reason": "The signature takes the source's and the read's room, and the conversion checks the source's bytes and the read's room before it runs, a read too short refused (record 0044, section 6)."
+  },
+  {
+   "dest": "src/class/video/rdcuvdfm.c",
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.c",
+   "kind": "replace",
+   "lines": [
+    202,
+    202
+   ],
+   "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+   "code": true,
+   "text": [
+    "    return dstNeed;",
+    "}"
+   ],
+   "reason": "The conversion returns the bytes written (the stride times height), so the caller knows how much of the read it filled (record 0044, section 5)."
+  },
+  {
+   "dest": "src/class/video/rdcuvdfm.h",
+   "source": "candidate/usb-wdm-free/uvc98/uvcfmt.h",
+   "kind": "replace",
+   "lines": [
+    44,
+    47
+   ],
+   "sha1": "7b954009eebda21c86539ff0f41492068e033b5b",
+   "code": true,
+   "text": [
+    "/* YUY2 (BT.601 studio range, top-down) to a bottom-up RGB24 DIB (B,G,R),",
+    "   integer only, width even. Returns the bytes written (the stride times",
+    "   height), or 0 when src holds fewer than width times height times 2 bytes",
+    "   or dst fewer than the stride times height, the products computed with",
+    "   their overflow checked. */",
+    "ULONG RdcuVdFmYuy2ToRgb24(const UCHAR *src, ULONG srcBytes, UCHAR *dst,",
+    "                          ULONG dstBytes, ULONG width, ULONG height);"
+   ],
+   "reason": "The declaration names the room the conversion checks and the bytes it returns (record 0044, section 6)."
+  }
+ ]
+}

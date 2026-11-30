@@ -1,0 +1,52 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+; Windows 98 first edition and Second Edition (ME has rdcuflpm.inf): binds
+; the USB mass storage driver of a storage pack on the system to USB floppy
+; drives that speak UFI (class 08, subclass 04, protocol 00 or 01). The INF
+; carries no file. It needs USBSTOR.SYS, USBNTMAP.SYS and USBMPHLP.PDR and
+; the floppy child binding on the system; neither edition of Windows 98
+; has them of its own, so a storage pack must have put them there. Where
+; they are absent the device finds no driver file.
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGuid={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%CBI%=UFI_CBI,USB\Class_08&SubClass_04&Prot_00
+%CB%=UFI_CB,USB\Class_08&SubClass_04&Prot_01
+
+[UFI_CBI]
+AddReg=Loader,CBI.Flags
+
+[UFI_CBI.HW]
+AddReg=Mapper
+
+[UFI_CB]
+AddReg=Loader,CB.Flags
+
+[UFI_CB.HW]
+AddReg=Mapper
+
+[Loader]
+HKR,,DevLoader,,*NTKERN
+HKR,,NTMPDriver,,USBSTOR.SYS
+
+[Mapper]
+HKR,,upperfilters,0,"USBNTMAP.SYS"
+
+[CBI.Flags]
+HKR,,DriverFlags,0x00010001,2
+
+[CB.Flags]
+HKR,,DriverFlags,0x00010001,3
+
+[Strings]
+Provider="Retro Driver Consortium"
+CBI="USB UFI floppy (CBI) (RDC)"
+CB="USB UFI floppy (CB) (RDC)"

@@ -1,0 +1,112 @@
+# usbndis5.measure - the imports of real USB NDIS 5 miniports with the WDM
+# lower edge (design record 0039, section 4; roadmap question 719), the
+# measure scripts/build-tnet.ps1 holds scripts/imports/rdcutnet.imports to:
+# a row of that list must be a row here. One "module!function" per row, the
+# module lower-cased, with the miniports that import it after it.
+#
+# AX88772.SYS 3.0.3.12 (SHA-256 7a712d4600b02eed49de275ac2459de454b4ada467df61608cba09b50df04862)
+# and xhcinet.sys 3.6.0.0 (SHA-256 8b51f253ff409a46fc87bc30deadafc09d9a9d9c692139b370939e43816d9075):
+# rdc-usb-windows docs/gap-analysis/ndis-samples.csv (maintainers: "Accept (Recommended)").
+# SHA-256 of the Git blob: a5793f88af87453808b0911dfe24e25aa37c9f74e86589907c8cd1d2ff1baedd
+# Git blob ID: 39d897c5abb510e2fe9a1eedfd9f7e3ff65b1f34.
+# RLTKLAN.SYS 1.1, its Windows 2000 and XP build for x86 (SHA-256
+# 4c34f55823c54d5ae444c8ba7b59c62667c0a014fc692feedb3d8d37b46789a6): its
+# import table read with objdump -p, as data.
+hal.dll!KeGetCurrentIrql  # RLTKLAN.SYS 1.1
+hal.dll!KeLowerIrql  # RLTKLAN.SYS 1.1
+hal.dll!KeRaiseIrql  # RLTKLAN.SYS 1.1
+hal.dll!KeStallExecutionProcessor  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1
+hal.dll!KfAcquireSpinLock  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+hal.dll!KfLowerIrql  # AX88772.SYS 3.0.3.12, xhcinet.sys 3.6.0.0
+hal.dll!KfRaiseIrql  # AX88772.SYS 3.0.3.12, xhcinet.sys 3.6.0.0
+hal.dll!KfReleaseSpinLock  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+hal.dll!READ_PORT_UCHAR  # RLTKLAN.SYS 1.1
+hal.dll!READ_PORT_ULONG  # RLTKLAN.SYS 1.1
+hal.dll!READ_PORT_USHORT  # RLTKLAN.SYS 1.1
+hal.dll!WRITE_PORT_UCHAR  # RLTKLAN.SYS 1.1
+hal.dll!WRITE_PORT_ULONG  # RLTKLAN.SYS 1.1
+hal.dll!WRITE_PORT_USHORT  # RLTKLAN.SYS 1.1
+ndis.sys!EthFilterDprIndicateReceive  # RLTKLAN.SYS 1.1
+ndis.sys!EthFilterDprIndicateReceiveComplete  # RLTKLAN.SYS 1.1
+ndis.sys!NDIS_BUFFER_TO_SPAN_PAGES  # AX88772.SYS 3.0.3.12, xhcinet.sys 3.6.0.0
+ndis.sys!NdisAcquireSpinLock  # RLTKLAN.SYS 1.1
+ndis.sys!NdisAdjustBufferLength  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisAllocateBuffer  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisAllocateBufferPool  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisAllocateMemory  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisAllocateMemoryWithTag  # AX88772.SYS 3.0.3.12
+ndis.sys!NdisAllocatePacket  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisAllocatePacketPool  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisAllocateSpinLock  # RLTKLAN.SYS 1.1
+ndis.sys!NdisCloseConfiguration  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisFreeBuffer  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisFreeBufferPool  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisFreeMemory  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisFreePacket  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisFreePacketPool  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisFreeSpinLock  # RLTKLAN.SYS 1.1
+ndis.sys!NdisInitializeWrapper  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisInterlockedDecrement  # AX88772.SYS 3.0.3.12
+ndis.sys!NdisInterlockedIncrement  # AX88772.SYS 3.0.3.12
+ndis.sys!NdisMAllocateMapRegisters  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMAllocateSharedMemory  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMCancelTimer  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisMDeregisterInterrupt  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMDeregisterIoPortRange  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMFreeMapRegisters  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMFreeSharedMemory  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMGetDeviceProperty  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisMIndicateStatus  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMIndicateStatusComplete  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMInitializeTimer  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisMMapIoSpace  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMQueryAdapterResources  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMRegisterInterrupt  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMRegisterIoPortRange  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMRegisterMiniport  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisMResetComplete  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMSendResourcesAvailable  # RLTKLAN.SYS 1.1
+ndis.sys!NdisMSetAttributesEx  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisMSleep  # AX88772.SYS 3.0.3.12, xhcinet.sys 3.6.0.0
+ndis.sys!NdisMUnmapIoSpace  # RLTKLAN.SYS 1.1
+ndis.sys!NdisOpenConfiguration  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisQueryBuffer  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisQueryBufferOffset  # AX88772.SYS 3.0.3.12, xhcinet.sys 3.6.0.0
+ndis.sys!NdisReadConfiguration  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisReadNetworkAddress  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1
+ndis.sys!NdisReleaseSpinLock  # RLTKLAN.SYS 1.1
+ndis.sys!NdisSetTimer  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisTerminateWrapper  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ndis.sys!NdisUnchainBufferAtFront  # xhcinet.sys 3.6.0.0
+ndis.sys!NdisWriteConfiguration  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!ExAllocatePoolWithTag  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1
+ntoskrnl.exe!ExFreePool  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1
+ntoskrnl.exe!IoAllocateIrp  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!IoCancelIrp  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1
+ntoskrnl.exe!IoFreeIrp  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!IoGetDeviceObjectPointer  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!IoGetDeviceProperty  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!IoIsWdmVersionAvailable  # xhcinet.sys 3.6.0.0
+ntoskrnl.exe!IoOpenDeviceRegistryKey  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!IofCallDriver  # AX88772.SYS 3.0.3.12, RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!KeClearEvent  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!KeDelayExecutionThread  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!KeInitializeEvent  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!KeInitializeSpinLock  # AX88772.SYS 3.0.3.12, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!KeSetEvent  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!KeWaitForSingleObject  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!MmIsAddressValid  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!ObReferenceObjectByHandle  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!ObfDereferenceObject  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!ObfReferenceObject  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!PsCreateSystemThread  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!PsTerminateSystemThread  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!RtlCompareMemory  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!ZwClose  # RLTKLAN.SYS 1.1, xhcinet.sys 3.6.0.0
+ntoskrnl.exe!ZwOpenKey  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!ZwQueryKey  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!ZwSetValueKey  # RLTKLAN.SYS 1.1
+ntoskrnl.exe!ZwWaitForSingleObject  # RLTKLAN.SYS 1.1
+usbd.sys!USBD_GetUSBDIVersion  # AX88772.SYS 3.0.3.12
+usbd.sys!_USBD_CreateConfigurationRequestEx@8  # AX88772.SYS 3.0.3.12
+usbd.sys!_USBD_ParseConfigurationDescriptorEx@28  # AX88772.SYS 3.0.3.12

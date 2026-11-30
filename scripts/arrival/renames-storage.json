@@ -1,0 +1,31 @@
+{
+  "about": "The rename map of the storage core under src/basic/storage (design record 0004, section 5), in the format of rdc-usb-core's scripts/arrival/renames.json: the settings USBNT's usbmsc.c reads, named RdcUsb and the device kind (README.md, Names): MaxDisks and MaxTransferKB; the third, UseUas, read only to choose the UAS path, is left out with that path and has no row (design record 0016, section 6, step 4). The names are proposed, not decided (record 0004, question 3). Applied by storage-ranges.json (rename_map) to src/basic/storage only; candidate/usbnt/storage keeps USBNT's names, with the empty renames-storage-candidate.json. Each row's also_in names where the same name occurs in USBNT's files that are not here.",
+  "source": {
+    "project": "USBNT",
+    "version": "1.3",
+    "repository": "https://github.com/ages2001/USBNT",
+    "snapshot": "WINUSB 1.4 NT line (1.3 snapshot)"
+  },
+  "rows": [
+    {
+      "kind": "setting",
+      "old": "MaxDisks",
+      "new": "RdcUsbStorageMaxDisks",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0004, question 3 (proposed)",
+      "here": "src/basic/storage/rdcumssl.c, the slot layer (usbmsc.c 2244 and 2246, UsbScsiInit; 2424, a log line of RdcuMsUnitArrived; design record 0016, section 18)",
+      "also_in": "src/ntos.c 55, as \"MaxDisks\" and L\"MaxDisks\" (rdc-usb-windows src/nt, NT's host)"
+    },
+    {
+      "kind": "setting",
+      "old": "MaxTransferKB",
+      "new": "RdcUsbStorageMaxTransferKB",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0004, question 3 (proposed)",
+      "here": "src/basic/storage/rdcumsco.c (usbmsc.c 2740, RdcuMsSeamAttach, the seam's MscAttach until design record 0016's step 6)",
+      "also_in": "src/ntos.c 68, as \"MaxTransferKB\" and L\"MaxTransferKB\" (rdc-usb-windows src/nt, NT's host)"
+    }
+  ]
+}

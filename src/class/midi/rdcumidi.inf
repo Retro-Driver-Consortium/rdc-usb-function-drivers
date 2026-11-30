@@ -1,0 +1,152 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Copyright (C) 2026 Yeo Kheng Meng
+;
+; rdcumidi.inf - the MIDI WDM front end, rdcumidi.sys (design record 0020,
+; section 7). Written after usb-wdm-free's usbmidi.inf, in one file where
+; usbmidi wrote one for each system: [Models] is read by Windows 98 SE, ME and 2000
+; (none of them reads a TargetOS decoration), [Models.NTx86.5.1] by XP and
+; later on x86, [Models.NTamd64] by the 64-bit systems. The class line
+; binds a MIDIStreaming interface that Windows makes a function of its
+; own where [Models] is read; on XP and later, where Windows' own
+; usbaudio.sys serves them, only the id a user picks by hand is listed, as
+; usbmidi had it. A class-compliant device's audio control and
+; MIDIStreaming interfaces are one function, named by the audio control
+; interface, whose compatible ids every USB speaker carries as well: no
+; class line here names them, which would take speakers from usbaudio.sys
+; (record 0020, section 9.2). Such a function is rdcuaud.sys's now (record
+; 0050, section 4.3), by that driver's class line where the installer
+; stages it and by the manufacturer set's src/manufacturer/inf/rdcumidm.inf
+; meanwhile; rdcumidi.sys stays for a MIDIStreaming interface Windows makes
+; a function of its own, and by the id a user picks by hand. Which systems
+; the installer stages this file on is rdc-usb-windows's (question 781). A
+; device's own ids are the manufacturer set's (question 83). The strings
+; are approved (roadmap question 1333).
+;
+; The catalog (rdc-usb-windows's scripts\make-packages.ps1 and
+; scripts\sign-test.ps1): CatalogFile.NTamd64 alone, the 64-bit
+; package's catalog rdcumidi.cat, the x86 sections naming none, no 32-bit
+; catalog being made (that repository's question 44).
+
+[Version]
+Signature="$CHICAGO$"
+Class=MEDIA
+ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+CatalogFile.NTamd64=rdcumidi.cat
+
+[Manufacturer]
+%Provider%=Models,NTx86.5.1,NTamd64
+
+[Models]
+%Generic%=RDCUMIDI,USB\Class_01&SubClass_03&Prot_00
+%Manual%=RDCUMIDI,RDCUMIDI_BY_HAND
+
+[Models.NTx86.5.1]
+%Manual%=RDCUMIDI,RDCUMIDI_BY_HAND
+
+[Models.NTamd64]
+%Manual%=RDCUMIDI,RDCUMIDI_BY_HAND
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcumidi.sys=1
+
+[DestinationDirs]
+DefaultDestDir=10,system32\drivers
+Driver.Copy=10,system32\drivers
+
+[Driver.Copy]
+rdcumidi.sys
+
+; The setting at its default, never over a value already there (no-clobber);
+; 9x takes the DWORD as its four bytes.
+[Settings9x]
+HKR,,RdcUsbMidiUmp,0x00000003,00,00,00,00
+
+[SettingsNT]
+HKR,,RdcUsbMidiUmp,0x00010003,0
+
+[MidiSupport]
+HKR,,AssociatedFilters,,wdmaud
+HKR,,Driver,,rdcumidi.sys
+HKR,Drivers,SubClasses,,"midi"
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Description,,%Device%
+
+[Midi.Interface]
+AddReg=Midi.Interface.Reg
+
+[Midi.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+
+; Windows 98 SE and ME: the WDM driver is loaded by NTKERN, with MMDEVLDR
+; for the multimedia API. Use AlsoInstall so Setup reads the inbox KS and
+; WDM audio sections from the Windows installation source (record 0066).
+[RDCUMIDI]
+AlsoInstall=KS.Registration(ks.inf),WDMAUDIO.Registration(wdmaudio.inf)
+CopyFiles=Driver.Copy
+AddReg=Loader9x,MidiSupport,Settings9x
+
+[Loader9x]
+HKR,,DevLoader,,"*NTKERN,MMDEVLDR.VXD"
+HKR,,NTMPDriver,,rdcumidi.sys
+
+[RDCUMIDI.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Midi00,Midi.Interface
+AddInterface=%KSCATEGORY_RENDER%,Midi00,Midi.Interface
+AddInterface=%KSCATEGORY_CAPTURE%,Midi00,Midi.Interface
+
+; Windows 2000 and later, x86. The KS and WDMAUDIO registrations copy the
+; system's KS and WDM audio files; where those are in use, Windows 2000
+; asks for a restart after installing (as usbmidi found).
+[RDCUMIDI.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy
+AddReg=MidiSupport,SettingsNT
+
+[RDCUMIDI.NT.Services]
+AddService=rdcumidi,0x00000002,Service
+
+[RDCUMIDI.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Midi00,Midi.Interface
+AddInterface=%KSCATEGORY_RENDER%,Midi00,Midi.Interface
+AddInterface=%KSCATEGORY_CAPTURE%,Midi00,Midi.Interface
+
+[RDCUMIDI.NTamd64]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy
+AddReg=MidiSupport,SettingsNT
+
+[RDCUMIDI.NTamd64.Services]
+AddService=rdcumidi,0x00000002,Service
+
+[RDCUMIDI.NTamd64.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Midi00,Midi.Interface
+AddInterface=%KSCATEGORY_RENDER%,Midi00,Midi.Interface
+AddInterface=%KSCATEGORY_CAPTURE%,Midi00,Midi.Interface
+
+[Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\rdcumidi.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+Device="USB MIDI (RDC)"
+Service="USB MIDI 1.0 driver (RDC)"
+Generic="USB MIDI device (RDC)"
+Manual="USB MIDI device, class compliant (RDC)"
+Disk="Retro Driver Consortium USB MIDI disk"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+Proxy="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"

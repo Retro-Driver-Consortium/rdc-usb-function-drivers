@@ -1,0 +1,198 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+; Windows 2000 and later, x86 and x64: binds Windows' own usbser.sys to
+; CDC-ACM functions as COM ports. Original INF; Windows supplies every
+; binary. No catalog.
+;
+; The model lists name boards by vendor and product id. Windows 2000 lists
+; single-function boards whole and a composite board's CDC-ACM function by
+; its interface (&MI_00) where the board's descriptors fix that function at
+; interface 0, so the board's other functions are not taken from the
+; drivers that serve them; the same boards' whole-device bindings are
+; src/manufacturer/inf/rdcucdcm.inf, offered by device name and not staged
+; by default (design record 0011, section 1.1). A composite board whose
+; descriptors compose the interfaces at run time and do not fix the CDC
+; function at interface 0 (the arduino-esp32 boards) is listed by neither
+; whole nor interface here: on Windows 2000 rdcucdcm.inf alone binds it
+; whole, and the class match serves it on XP and later. The class line
+; binds a CDC-ACM function a bus splits off, because no in-box INF binds
+; it. The USBCOM id is for manual "Have Disk" selection only: no device
+; reports it. XP and later: usbccgp splits composites and the ACM
+; interface-class match serves their functions, so only single-function
+; CDC devices are listed whole.
+; This INF is for Windows NT-family systems; it names no section a
+; Windows 9x system reads.
+[Version]
+Signature="$Windows NT$"
+Class=Ports
+ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models,NTx86,NTamd64
+
+[Models]
+%Uno%=ACM,USB\VID_2341&PID_0043
+%Uno%=ACM,USB\VID_2A03&PID_0043
+%Pico%=ACM,USB\VID_2E8A&PID_000A&MI_00
+%Stm32%=ACM,USB\VID_0483&PID_5740
+%Ch9102%=ACM,USB\VID_1A86&PID_55D4
+%SparkFun%=ACM,USB\VID_1B4F&PID_0110&MI_00
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_2B74
+%SparkFun%=ACM,USB\VID_1B4F&PID_2B75&MI_00
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_514D
+%SparkFun%=ACM,USB\VID_1B4F&PID_516D&MI_00
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_9203
+%SparkFun%=ACM,USB\VID_1B4F&PID_9204&MI_00
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_9205
+%SparkFun%=ACM,USB\VID_1B4F&PID_9206&MI_00
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_F100
+%SparkFun%=ACM,USB\VID_1B4F&PID_F101&MI_00
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0036
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0037
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0237
+%Arduino%=ACM,USB\VID_2341&PID_8036&MI_00
+%Arduino%=ACM,USB\VID_2341&PID_8037&MI_00
+%Arduino%=ACM,USB\VID_2341&PID_8237&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_800B&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_800F&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8013&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8018&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_801B&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_801C&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_801E&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8020&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8022&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8027&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8029&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_802B&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_802D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_802F&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8031&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8033&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8035&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8037&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_803D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_803F&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8043&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8045&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8047&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8049&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8051&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8053&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8071&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8087&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80BF&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80C9&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80CB&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80CD&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80D8&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80DA&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80E3&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80EF&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80F1&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80F7&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80FB&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80FD&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_80FF&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8101&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8103&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8105&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8107&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8109&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_810B&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_810D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8121&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8127&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8129&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_812B&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_812D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_812F&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8131&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_813D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_814D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_814F&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8151&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8153&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8155&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8157&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_8159&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_815D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_816B&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_816D&MI_00
+%Adafruit%=ACM,USB\VID_239A&PID_DEAD&MI_00
+%ArduinoBoot%=ACM,USB\VID_2A03&PID_0036
+%ArduinoBoot%=ACM,USB\VID_2A03&PID_0037
+%Arduino%=ACM,USB\VID_2A03&PID_8036&MI_00
+%Arduino%=ACM,USB\VID_2A03&PID_8037&MI_00
+%Generic%=ACM,USB\Class_02&SubClass_02
+%Manual%=ACM,USBCOM\MANUAL_CDC_ACM
+
+; XP and later: single-function CDC devices are listed whole.
+[Models.NTx86]
+%Uno%=ACM,USB\VID_2341&PID_0043
+%Uno%=ACM,USB\VID_2A03&PID_0043
+%Pico%=ACM,USB\VID_2E8A&PID_000A&MI_00
+%Stm32%=ACM,USB\VID_0483&PID_5740
+%Ch9102%=ACM,USB\VID_1A86&PID_55D4
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_2B74
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_514D
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_9203
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_9205
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_F100
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0036
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0037
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0237
+%ArduinoBoot%=ACM,USB\VID_2A03&PID_0036
+%ArduinoBoot%=ACM,USB\VID_2A03&PID_0037
+%Generic%=ACM,USB\Class_02&SubClass_02
+%Manual%=ACM,USBCOM\MANUAL_CDC_ACM
+
+[Models.NTamd64]
+%Uno%=ACM,USB\VID_2341&PID_0043
+%Uno%=ACM,USB\VID_2A03&PID_0043
+%Pico%=ACM,USB\VID_2E8A&PID_000A&MI_00
+%Stm32%=ACM,USB\VID_0483&PID_5740
+%Ch9102%=ACM,USB\VID_1A86&PID_55D4
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_2B74
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_514D
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_9203
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_9205
+%SparkFunBoot%=ACM,USB\VID_1B4F&PID_F100
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0036
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0037
+%ArduinoBoot%=ACM,USB\VID_2341&PID_0237
+%ArduinoBoot%=ACM,USB\VID_2A03&PID_0036
+%ArduinoBoot%=ACM,USB\VID_2A03&PID_0037
+%Generic%=ACM,USB\Class_02&SubClass_02
+%Manual%=ACM,USBCOM\MANUAL_CDC_ACM
+
+[ACM.NT]
+Include=mdmcpq.inf
+CopyFiles=FakeModemCopyFileSection
+
+[ACM.NT.Services]
+AddService=usbser,0x00000002,SerialService
+
+[SerialService]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\usbser.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+Service="Windows USB serial driver"
+Uno="Arduino Uno R3 (USB serial) (RDC)"
+Pico="Raspberry Pi Pico SDK serial (RDC)"
+Generic="USB serial port (CDC-ACM) (RDC)"
+ArduinoBoot="Arduino Leonardo/Micro bootloader (USB serial) (RDC)"
+Arduino="Arduino Leonardo/Micro (USB serial) (RDC)"
+SparkFunBoot="SparkFun 32U4 bootloader (USB serial) (RDC)"
+SparkFun="SparkFun board (USB serial) (RDC)"
+Adafruit="Adafruit board (USB serial) (RDC)"
+Stm32="STM32 Virtual COM Port (RDC)"
+Ch9102="WCH CH9102 USB serial (RDC)"
+Manual="USB serial port (CDC-ACM), manual selection (RDC)"

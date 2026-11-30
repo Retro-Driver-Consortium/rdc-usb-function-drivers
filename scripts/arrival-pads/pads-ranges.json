@@ -1,0 +1,2395 @@
+{
+  "about": "The range map of the game pad driver (design record 0018, section 3; roadmap question 331): every line of every file of candidate/usb-wdm-free/hid once, in a file under src/manufacturer/gamepad/rdcupad, tests/host, tests/pads or scripts, or left out with its class and its place; the renames, applied to every placed line no edit covers; and the edits, each a replacement pinned by the SHA-1 of the candidate lines it replaces, with its reason. pads_arrival.py checks it.",
+  "candidate": "candidate/usb-wdm-free/hid",
+  "renames": [
+    {
+      "pattern": "\\bxpad98(?=\\.sys\\b)",
+      "new": "rdcupad",
+      "reason": "The output file, rdcupad.sys (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpad98\\.c\\b",
+      "new": "rdcupdmd.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])usbio\\.c\\b",
+      "new": "rdcupdub.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xusb\\.c\\b",
+      "new": "rdcupdxu.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])gip\\.c\\b",
+      "new": "rdcupdgi.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])devtab\\.c\\b",
+      "new": "rdcupddt.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpcfg\\.c\\b",
+      "new": "rdcupdcf.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])report\\.c\\b",
+      "new": "rdcupdrp.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpad98\\.h\\b",
+      "new": "rdcupdmd.h",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpcore\\.h\\b",
+      "new": "rdcupdco.h",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpad98\\.rc\\b",
+      "new": "rdcupad.rc",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xp98me\\.inf\\b",
+      "new": "rdcupad9.inf",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xp2k\\.inf\\b",
+      "new": "rdcupad2.inf",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpxpv\\.inf\\b",
+      "new": "rdcupadx.inf",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xptest\\.c\\b",
+      "new": "rdcupdts.c",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpademu\\.py\\b",
+      "new": "rdcupdem.py",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "(?<![\\w.])xpsimtest\\.py\\b",
+      "new": "rdcupdsm.py",
+      "reason": "The file's name here (record 0018, section 4; roadmap question 332)."
+    },
+    {
+      "pattern": "\\bXPAD98_H\\b",
+      "new": "RDCUPDMD_H",
+      "reason": "The header's guard, as its name here."
+    },
+    {
+      "pattern": "\\bXPCORE_H\\b",
+      "new": "RDCUPDCO_H",
+      "reason": "The header's guard, as its name here."
+    },
+    {
+      "pattern": "\\bxpad98\\b(?! \\(C\\))",
+      "new": "rdcupad",
+      "reason": "The driver's name; a notice (\"Changes for xpad98 (C)\") keeps it (roadmap question 332)."
+    },
+    {
+      "pattern": "\\bXPAD(?=[\\].,']|$)",
+      "new": "RDCUPAD",
+      "reason": "The INFs' section names, which no user sees (roadmap question 332)."
+    },
+    {
+      "pattern": "\\bXPAD(?=\\\\s)",
+      "new": "RDCUPAD",
+      "reason": "The INFs' section name in the INF check."
+    },
+    {
+      "pattern": "\\bxptest\\b",
+      "new": "rdcupdts",
+      "reason": "The host test's name here."
+    },
+    {
+      "pattern": "\\bxpademu\\b",
+      "new": "rdcupdem",
+      "reason": "The simulator's name here."
+    },
+    {
+      "pattern": "\\bxpcore\\.dll\\b",
+      "new": "rdcupdco.dll",
+      "reason": "The library the simulator's test loads, as its name here."
+    },
+    {
+      "pattern": "\\bXPCORE_DLL\\b",
+      "new": "RDCUPAD_DLL",
+      "reason": "The environment variable naming that library."
+    },
+    {
+      "pattern": "\\binfchk(?=\\.ps1|:)",
+      "new": "check-padinf",
+      "reason": "The INF check's name here (scripts/check-padinf.ps1)."
+    },
+    {
+      "pattern": "\\b(?:sim)?test(?=\\.ps1\\b)",
+      "new": "test-pads",
+      "reason": "The test script's name here (scripts/test-pads.ps1)."
+    },
+    {
+      "pattern": "'usb-wdm-free simulation'",
+      "new": "'rdc-usb simulation'",
+      "reason": "The simulator's manufacturer string."
+    },
+    {
+      "pattern": "b'usb-wdm-free xpad simulation 0\\.1'",
+      "new": "b'rdc-usb pad simulation 0.1'",
+      "reason": "The simulator's hello string."
+    },
+    {
+      "pattern": "\\bdocs/design/gamepad\\.md\\b",
+      "new": "usb-wdm-free's gamepad.md",
+      "reason": "usb-wdm-free's document, said whose it is (src/manufacturer/gamepad/README.md)."
+    }
+  ],
+  "ranges": [
+    {
+      "source": "xpad98/xpad98.c",
+      "lines": [
+        1,
+        556
+      ],
+      "sha1": "f6213ea1dc7ecd522115856b16f1a1ee4f26448f",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/usbio.c",
+      "lines": [
+        1,
+        717
+      ],
+      "sha1": "4921effaa6bb27b0e703ad7c14778b432696b780",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xusb.c",
+      "lines": [
+        1,
+        199
+      ],
+      "sha1": "aa2424add7ebfa2007503a983f6c090c6f9d2afd",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdxu.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/gip.c",
+      "lines": [
+        1,
+        214
+      ],
+      "sha1": "a4cbe93d055ab8ecc380ff3ed20c13ad23fac637",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdgi.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/devtab.c",
+      "lines": [
+        1,
+        369
+      ],
+      "sha1": "26115c8b142d9ad35725acbdd39af68b298ff43d",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupddt.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpcfg.c",
+      "lines": [
+        1,
+        159
+      ],
+      "sha1": "f12d9ce55e549b40d37b6a4956e1cb7e9f6a4e4f",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdcf.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/report.c",
+      "lines": [
+        1,
+        332
+      ],
+      "sha1": "e81db30f8a4c65f44d194d1fd97dd8202a0ad406",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdrp.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpad98.h",
+      "lines": [
+        1,
+        181
+      ],
+      "sha1": "3f83b8f66c1a4e0de8a49d96d9db4a3fa787656d",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpcore.h",
+      "lines": [
+        1,
+        195
+      ],
+      "sha1": "104fc1d29be507172e6fc738d10ce55969803945",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdco.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpad98.rc",
+      "lines": [
+        1,
+        31
+      ],
+      "sha1": "4490fa3f9a8fc568fd35a0bbd740d31b1003a345",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xp98me.inf",
+      "lines": [
+        1,
+        276
+      ],
+      "sha1": "09a46a21baf9337e9222e7930e7ad94e1062300b",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xp2k.inf",
+      "lines": [
+        1,
+        275
+      ],
+      "sha1": "ac3651d952910f0aacbfb53430c0d30f895704de",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpxpv.inf",
+      "lines": [
+        1,
+        219
+      ],
+      "sha1": "0789c875eed3dfc7a4c7f7dac120c5cfef887986",
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "xpad98/xptest.c",
+      "lines": [
+        1,
+        828
+      ],
+      "sha1": "49b0e462a2dde8f1a19aa156edb70b4b36b5d365",
+      "dest": "tests/host/rdcupdts.c",
+      "class": "test",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpademu.py",
+      "lines": [
+        1,
+        784
+      ],
+      "sha1": "242a4937f3f7b19638fab2924c8fc9e345e6f277",
+      "dest": "tests/pads/rdcupdem.py",
+      "class": "test",
+      "place": null
+    },
+    {
+      "source": "xpad98/xpsimtest.py",
+      "lines": [
+        1,
+        414
+      ],
+      "sha1": "60a15c7d484866d000d40f47de0b6c964229cf39",
+      "dest": "tests/pads/rdcupdsm.py",
+      "class": "test",
+      "place": null
+    },
+    {
+      "source": "xpad98/joytest.c",
+      "lines": [
+        1,
+        202
+      ],
+      "sha1": "6137acfd6e186774bb30fb8d3636cdec61995274",
+      "dest": "tests/pads/joytest.c",
+      "class": "test",
+      "place": null
+    },
+    {
+      "source": "xpad98/hidtest.c",
+      "lines": [
+        1,
+        205
+      ],
+      "sha1": "971436394f0639b30b5a7bf491976ed3a9ae95ba",
+      "dest": "tests/pads/hidtest.c",
+      "class": "test",
+      "place": null
+    },
+    {
+      "source": "xpad98/infchk.ps1",
+      "lines": [
+        1,
+        88
+      ],
+      "sha1": "e7d64ce1c56954c4af3ae8ccc9720e085f5a1423",
+      "dest": "scripts/check-padinf.ps1",
+      "class": "test",
+      "place": null
+    },
+    {
+      "source": "xpad98/chkimp.ps1",
+      "lines": [
+        1,
+        91
+      ],
+      "sha1": "114aaa423cce576b5ce95156967ae7d57853ff67",
+      "dest": null,
+      "class": "build",
+      "place": "scripts/check-imports.ps1, with scripts/imports/rdcupad.imports and rdcupad.amd64.imports"
+    },
+    {
+      "source": "xpad98/test.ps1",
+      "lines": [
+        1,
+        32
+      ],
+      "sha1": "3325e077bf0a1e4dae1191880313d378dc19be6b",
+      "dest": null,
+      "class": "build",
+      "place": "scripts/test-pads.ps1, written here with its command line"
+    },
+    {
+      "source": "xpad98/simtest.ps1",
+      "lines": [
+        1,
+        32
+      ],
+      "sha1": "ac484e9a30c783bea26777feeb217b59fc1f899b",
+      "dest": null,
+      "class": "build",
+      "place": "scripts/test-pads.ps1, written here with its command lines"
+    },
+    {
+      "source": "xpad98/build.cmd",
+      "lines": [
+        1,
+        197
+      ],
+      "sha1": "127ab3b7e22c1baa1d790ad789e79d4cef55ac7e",
+      "dest": null,
+      "class": "build",
+      "place": "scripts/build-pads.ps1, written here with its command lines"
+    },
+    {
+      "source": "xpad98/joytest.cmd",
+      "lines": [
+        1,
+        25
+      ],
+      "sha1": "252c3179f0e640e061669d40cafdb19f128a075f",
+      "dest": null,
+      "class": "build",
+      "place": "scripts/build-pads.ps1 -Tools"
+    },
+    {
+      "source": "xpad98/hidtest.cmd",
+      "lines": [
+        1,
+        25
+      ],
+      "sha1": "5794c75f707579b5b4d972030b6a590adcf5de98",
+      "dest": null,
+      "class": "build",
+      "place": "scripts/build-pads.ps1 -Tools"
+    }
+  ],
+  "edits": [
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "source": "xpad98/xpad98.rc",
+      "kind": "replace",
+      "lines": [
+        4,
+        6
+      ],
+      "sha1": "fcbb877a9044645156b0130745130632ff6203e6",
+      "text": [
+        "#include \"../../../include/rdcuver.h\"",
+        "",
+        "1 VERSIONINFO",
+        "FILEVERSION RDCU_VERSION_TUPLE",
+        "PRODUCTVERSION RDCU_VERSION_TUPLE"
+      ],
+      "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "source": "xpad98/xpad98.rc",
+      "kind": "replace",
+      "lines": [
+        19,
+        19
+      ],
+      "sha1": "2841a9d61680c8ed30e16ff5fcc2f85fd8e14835",
+      "text": [
+        "            VALUE \"FileVersion\", RDCU_VERSION_STRING"
+      ],
+      "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "source": "xpad98/xpad98.rc",
+      "kind": "replace",
+      "lines": [
+        24,
+        24
+      ],
+      "sha1": "9419e39398e427f0ca123719c5b01f8ea6bfee9f",
+      "text": [
+        "            VALUE \"ProductVersion\", RDCU_VERSION_STRING"
+      ],
+      "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        96,
+        96
+      ],
+      "sha1": "1c5bb2c960a7b02feed5e68d24d4923a1747cc3f",
+      "text": [
+        "        { L\"RdcUsbPadLayout\", FIELD_OFFSET(XP_OPTIONS, Layout) },"
+      ],
+      "reason": "The setting's name, RdcUsb and the kind: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        97,
+        97
+      ],
+      "sha1": "98b4a85970f839bb7e6c134361e5ccd6c0bce186",
+      "text": [
+        "        { L\"RdcUsbPadTriggerButtons\", FIELD_OFFSET(XP_OPTIONS, TriggerButtons) },"
+      ],
+      "reason": "The setting's name, RdcUsb and the kind: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        98,
+        98
+      ],
+      "sha1": "588666bd539f3c94cd4e6233e51020006740f6a6",
+      "text": [
+        "        { L\"RdcUsbPadTriggerThreshold\", FIELD_OFFSET(XP_OPTIONS, TriggerThreshold) },"
+      ],
+      "reason": "The setting's name, RdcUsb and the kind: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        99,
+        99
+      ],
+      "sha1": "f34d84776f846cd8d7437a5b4f288cef65f3635f",
+      "text": [
+        "        { L\"RdcUsbPadTopUsage\", FIELD_OFFSET(XP_OPTIONS, TopUsage) },"
+      ],
+      "reason": "The setting's name, RdcUsb and the kind: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        100,
+        100
+      ],
+      "sha1": "7d18ef2012e38d7444b686a36a2a181a83641f2c",
+      "text": [
+        "        { L\"RdcUsbPadGuideButton\", FIELD_OFFSET(XP_OPTIONS, GuideButton) },"
+      ],
+      "reason": "The setting's name, RdcUsb and the kind: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        101,
+        101
+      ],
+      "sha1": "4b41abccb97d18dfc1724f7bc18949416f6ac482",
+      "text": [
+        "        { L\"RdcUsbPadDeadzone\", FIELD_OFFSET(XP_OPTIONS, Deadzone) },"
+      ],
+      "reason": "The setting's name, RdcUsb and the kind: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        282,
+        282
+      ],
+      "sha1": "10ae9465b63462d418e5d41c5ccbb5d7321d3e2a",
+      "text": [
+        "        text = XpFamilyName(dev->Family);"
+      ],
+      "reason": "The product string programs show is the family's name and not the device table's, which names products: No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        284,
+        284
+      ],
+      "sha1": "8564810d09536d257be041e730c4caeedb8027be",
+      "text": [
+        "        text = \"Retro Driver Consortium\";"
+      ],
+      "reason": "The manufacturer string programs show, the provider's: AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupddt.c",
+      "source": "xpad98/devtab.c",
+      "kind": "replace",
+      "lines": [
+        364,
+        364
+      ],
+      "sha1": "7dc39a1f7fb431e982e6a1751a58c0693c113e4c",
+      "text": [
+        "    case XP_FAM_X360: return \"Game Pad (RDC)\";"
+      ],
+      "reason": "No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupddt.c",
+      "source": "xpad98/devtab.c",
+      "kind": "replace",
+      "lines": [
+        365,
+        365
+      ],
+      "sha1": "63ae473fb3ba859e5cec473cbdb67d60aa3840bf",
+      "text": [
+        "    case XP_FAM_X360W: return \"Wireless Game Pad (RDC)\";"
+      ],
+      "reason": "No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupddt.c",
+      "source": "xpad98/devtab.c",
+      "kind": "replace",
+      "lines": [
+        366,
+        366
+      ],
+      "sha1": "df444a14a993eb0ac0f8ce9d731296cf27e16ac3",
+      "text": [
+        "    case XP_FAM_GIP: return \"Game Pad (RDC)\";"
+      ],
+      "reason": "No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupddt.c",
+      "source": "xpad98/devtab.c",
+      "kind": "replace",
+      "lines": [
+        368,
+        368
+      ],
+      "sha1": "33a821798bf0f8b26f816f2074f125ec32bed07b",
+      "text": [
+        "    return \"Game Pad (RDC)\";"
+      ],
+      "reason": "No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "source": "xpad98/xpad98.rc",
+      "kind": "replace",
+      "lines": [
+        17,
+        17
+      ],
+      "sha1": "e6ac2dd9a1260b52f3c579523ab5c837326a74c1",
+      "text": [
+        "            VALUE \"CompanyName\", \"Retro Driver Consortium\\0\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "source": "xpad98/xpad98.rc",
+      "kind": "replace",
+      "lines": [
+        18,
+        18
+      ],
+      "sha1": "b362dc6fd1e58c477c6e2670a4521d4ccb427fba",
+      "text": [
+        "            VALUE \"FileDescription\", \"USB game pad driver (RDC)\\0\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
+      "source": "xpad98/xpad98.rc",
+      "kind": "replace",
+      "lines": [
+        23,
+        23
+      ],
+      "sha1": "68bfbff9636b86ae3a9efdff88c993d9a0765e1e",
+      "text": [
+        "            VALUE \"ProductName\", \"Retro Driver Consortium USB drivers\\0\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        14,
+        16
+      ],
+      "sha1": "6e1dced45433ef9b32a349501591dbee713f9351",
+      "text": [
+        "; come with the system's USB HID support."
+      ],
+      "reason": "Testing status, kept in docs/testing (AGENTS.md: user documents and installation files carry none)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        2,
+        10
+      ],
+      "sha1": "9a23c7b2b4eda8d1e52a4eea08a9d69a883af687",
+      "text": [
+        "; rdcupad - Windows XP and Vista, x86 and x64: Xbox One and Series (GIP) pads",
+        "; only. From usb-wdm-free's xpad98.",
+        ";",
+        "; The VID/PID lists below are the Xbox 360, receiver and Xbox One rows of",
+        "; xpad_device[] in Linux drivers/input/joystick/xpad.c, torvalds/linux",
+        "; commit a804c5742bff224d4cb4d25dd383554d598be32b (Copyright (c) 2002",
+        "; Marko Friedemann and the others named in that file), less the 25 ids of",
+        "; Masahiko Morii's x360c and the keyboards/keypads marked XP_F_NOINF in",
+        "; rdcupddt.c. scripts/check-padinf.ps1 holds them to rdcupddt.c."
+      ],
+      "reason": "The head comment: usb-wdm-free's documents and its check's name left out, the facts, the notice of Linux xpad.c and the two lines of the file's own notice kept (as the INF-only packages arrived)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        269,
+        269
+      ],
+      "sha1": "af847645b63f7a20e548fadd32763827497b8441",
+      "text": [
+        "HKR,,NTMPDriver,,rdcupad.sys",
+        "; The driver's settings, at their defaults, never over a value already",
+        "; there; 9x takes a DWORD as its four bytes. TriggerButtons at FFFFFFFF is",
+        "; the driver's own choice.",
+        "HKR,,RdcUsbPadLayout,0x00000003,00,00,00,00",
+        "HKR,,RdcUsbPadTriggerButtons,0x00000003,FF,FF,FF,FF",
+        "HKR,,RdcUsbPadTriggerThreshold,0x00000003,1E,00,00,00",
+        "HKR,,RdcUsbPadTopUsage,0x00000003,05,00,00,00",
+        "HKR,,RdcUsbPadGuideButton,0x00000003,01,00,00,00",
+        "HKR,,RdcUsbPadDeadzone,0x00000003,00,00,00,00"
+      ],
+      "reason": "The driver's settings written at their defaults, never over a value already there (AGENTS.md: every value a driver reads is written by its installation file; roadmap question 334)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        255,
+        258
+      ],
+      "sha1": "d7ccfaf81d7118296c171aacace10e904297a31c",
+      "text": [
+        "CopyFiles=RDCUPAD.Copy",
+        "AddReg=RDCUPAD.AddReg",
+        "",
+        "[RDCUPAD.Copy]",
+        "rdcupad.sys",
+        "",
+        "; The driver's settings, at their defaults, never over a value already",
+        "; there. TriggerButtons at FFFFFFFF is the driver's own choice.",
+        "[RDCUPAD.AddReg]",
+        "HKR,,RdcUsbPadLayout,0x00010003,0",
+        "HKR,,RdcUsbPadTriggerButtons,0x00010003,0xFFFFFFFF",
+        "HKR,,RdcUsbPadTriggerThreshold,0x00010003,30",
+        "HKR,,RdcUsbPadTopUsage,0x00010003,5",
+        "HKR,,RdcUsbPadGuideButton,0x00010003,1",
+        "HKR,,RdcUsbPadDeadzone,0x00010003,0"
+      ],
+      "reason": "The driver's settings written at their defaults, never over a value already there (AGENTS.md: every value a driver reads is written by its installation file; roadmap question 334)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        273,
+        273
+      ],
+      "sha1": "9402624b64c44d6db24ab313df730ffbe37a1269",
+      "text": [
+        "Service=\"USB game pad driver (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        200,
+        203
+      ],
+      "sha1": "d7ccfaf81d7118296c171aacace10e904297a31c",
+      "text": [
+        "CopyFiles=RDCUPAD.Copy",
+        "AddReg=RDCUPAD.AddReg",
+        "",
+        "[RDCUPAD.Copy]",
+        "rdcupad.sys",
+        "",
+        "; The driver's settings, at their defaults, never over a value already",
+        "; there. TriggerButtons at FFFFFFFF is the driver's own choice.",
+        "[RDCUPAD.AddReg]",
+        "HKR,,RdcUsbPadLayout,0x00010003,0",
+        "HKR,,RdcUsbPadTriggerButtons,0x00010003,0xFFFFFFFF",
+        "HKR,,RdcUsbPadTriggerThreshold,0x00010003,30",
+        "HKR,,RdcUsbPadTopUsage,0x00010003,5",
+        "HKR,,RdcUsbPadGuideButton,0x00010003,1",
+        "HKR,,RdcUsbPadDeadzone,0x00010003,0"
+      ],
+      "reason": "The driver's settings written at their defaults, never over a value already there (AGENTS.md: every value a driver reads is written by its installation file; roadmap question 334)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        218,
+        218
+      ],
+      "sha1": "9402624b64c44d6db24ab313df730ffbe37a1269",
+      "text": [
+        "Service=\"USB game pad driver (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        272,
+        272
+      ],
+      "sha1": "a7f0fce1681e222e64e212664e11ed4b8fbad79e",
+      "text": [
+        "Provider=\"Retro Driver Consortium\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        273,
+        273
+      ],
+      "sha1": "bd92b123791d28d15282ddbf120bdd5f79cc218c",
+      "text": [
+        "Disk=\"Retro Driver Consortium drivers\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        276,
+        276
+      ],
+      "sha1": "48002c55c2a4cab3887309baaa6d5df37fa18c7c",
+      "text": [
+        "GIP=\"Game Pad (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332. No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        274,
+        274
+      ],
+      "sha1": "a8ce95a3cfebfcd0f2da2156a07f51611f474666",
+      "text": [
+        "X360=\"Game Pad (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332. No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        271,
+        271
+      ],
+      "sha1": "a7f0fce1681e222e64e212664e11ed4b8fbad79e",
+      "text": [
+        "Provider=\"Retro Driver Consortium\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        272,
+        272
+      ],
+      "sha1": "bd92b123791d28d15282ddbf120bdd5f79cc218c",
+      "text": [
+        "Disk=\"Retro Driver Consortium drivers\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        275,
+        275
+      ],
+      "sha1": "48002c55c2a4cab3887309baaa6d5df37fa18c7c",
+      "text": [
+        "GIP=\"Game Pad (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332. No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        274,
+        274
+      ],
+      "sha1": "a8ce95a3cfebfcd0f2da2156a07f51611f474666",
+      "text": [
+        "X360=\"Game Pad (RDC)\"",
+        "X360W=\"Wireless Game Pad Receiver (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332. No trademark in a name a user sees (record 0018, section 4; roadmap question 333). Question 337 (b), answered by the maintainers: the wireless receiver on 2000 too (record 0018, section 1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        216,
+        216
+      ],
+      "sha1": "a7f0fce1681e222e64e212664e11ed4b8fbad79e",
+      "text": [
+        "Provider=\"Retro Driver Consortium\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        217,
+        217
+      ],
+      "sha1": "bd92b123791d28d15282ddbf120bdd5f79cc218c",
+      "text": [
+        "Disk=\"Retro Driver Consortium drivers\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        219,
+        219
+      ],
+      "sha1": "48002c55c2a4cab3887309baaa6d5df37fa18c7c",
+      "text": [
+        "GIP=\"Game Pad (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332. No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        275,
+        275
+      ],
+      "sha1": "7e2b3c9a096f389fa87425f40ae5022ec5fdfe57",
+      "text": [
+        "X360W=\"Wireless Game Pad Receiver (RDC)\""
+      ],
+      "reason": "AGENTS.md, Names; record 0018, section 4; roadmap question 332. No trademark in a name a user sees (record 0018, section 4; roadmap question 333)."
+    },
+    {
+      "dest": "tests/host/rdcupdts.c",
+      "source": "xpad98/xptest.c",
+      "kind": "replace",
+      "lines": [
+        18,
+        18
+      ],
+      "sha1": "58df1a12d671ea6e76022809b361c3548648c717",
+      "text": [
+        "#include \"../../src/manufacturer/gamepad/rdcupad/rdcupdco.h\""
+      ],
+      "reason": "The header's place here."
+    },
+    {
+      "dest": "tests/host/rdcupdts.c",
+      "source": "xpad98/xptest.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        5
+      ],
+      "sha1": "448b00253b4fc07915aee56b8d9940318821044e",
+      "text": [
+        " * Host tests of rdcupad's portable cores (rdcupdxu.c, rdcupdgi.c,",
+        " * rdcupddt.c, rdcupdcf.c, rdcupdrp.c). Built by scripts/test-pads.ps1."
+      ],
+      "reason": "The head comment: the files' names and the script's here."
+    },
+    {
+      "dest": "tests/pads/joytest.c",
+      "source": "xpad98/joytest.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        5
+      ],
+      "sha1": "c1cfe9834080edd441fe9c9ae6af9cc55274d881",
+      "text": [
+        " * JOYTEST.EXE - guest reading tool for the game pad driver (the dump tool",
+        " * of usb-wdm-free's gamepad.md, 11). Polls every WinMM joystick (ids 0-15)"
+      ],
+      "reason": "The head comment: usb-wdm-free's document, said whose it is."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        19,
+        19
+      ],
+      "sha1": "38caf7728b6ddc7eb5d50c44ccb53ff1c8cbc05a",
+      "text": [
+        "framing follows usb-wdm-free's acmemu.py. The descriptors have the"
+      ],
+      "reason": "The head comment: usb-wdm-free's file, said whose it is."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        67,
+        67
+      ],
+      "sha1": "c2fd1454ce552b2032226cd31e14d5fa85028c8f",
+      "text": [
+        "    $path = Join-Path (Join-Path $PSScriptRoot '..\\src\\manufacturer\\gamepad\\rdcupad') $file"
+      ],
+      "reason": "The place of the INFs here."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        76,
+        76
+      ],
+      "sha1": "4282330a421d3aef4fbea04110166e32aff90532",
+      "text": [
+        "    if (-not (($s['SourceDisksFiles'] -join ' ') -match '^rdcupad\\.sys=1$')) { $script:fail += \"${file}: SourceDisksFiles\" }"
+      ],
+      "reason": "The output file's name here."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        87,
+        87
+      ],
+      "sha1": "34d79559e809f461aac0acf0721598e89764090a",
+      "text": [
+        "Write-Output \"PASS check-padinf: rdcupad9 $($want.X360.Count)+$($want.X360W.Count)+$($want.GIP.Count), rdcupad2 the same, rdcupadx $($want.GIP.Count) x2 ids; x360c's 25 as rdcupddt.c has them, $($claimed.Count) claimed, $(25 - $claimed.Count) with no row in no INF\""
+      ],
+      "reason": "The check's and the INFs' names here; the ids as questions 337 and 338 have them."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        19,
+        19
+      ],
+      "sha1": "38b3c75201b8a4bcf945555a162c450c3a960920",
+      "text": [
+        "# The 25 ids x360c lists, as rdcupddt.c has them: those with a row there",
+        "# claimed in rdcupad9.inf and rdcupad2.inf, the six with none in no INF",
+        "# (questions 337 and 338)."
+      ],
+      "reason": "Names here; the ids as questions 337 and 338 have them."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
+      "source": "xpad98/xpad98.h",
+      "kind": "replace",
+      "lines": [
+        107,
+        107
+      ],
+      "sha1": "698e61c1e4b73ac45243ecd47c9ea41c720a6e23",
+      "text": [
+        "    BOOLEAN Parked;             /* stopped after errors; re-armed on D0 */",
+        "    BOOLEAN Cancelled;          /* cancelled by the driver itself */"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
+      "source": "xpad98/xpad98.h",
+      "kind": "replace",
+      "lines": [
+        133,
+        133
+      ],
+      "sha1": "d222fc2d0a6a056efaf849b942abfc6c94b79632",
+      "text": [
+        "    BOOLEAN Started, Stopping, PoweredDown;",
+        "    BOOLEAN Inactive;           /* hidclass deactivated the device */",
+        "    BOOLEAN Bias;               /* Outstanding holds the bias */",
+        "    BOOLEAN PowerWait;          /* PowerIdle is wanted */",
+        "    KEVENT PowerIdle;           /* signalled when no transfer is left */",
+        "    PIRP PowerIrp;              /* a power-down held until then */"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
+      "source": "xpad98/xpad98.h",
+      "kind": "replace",
+      "lines": [
+        161,
+        161
+      ],
+      "sha1": "074492d7c3996e8f9e3d765aace27b91c582b764",
+      "text": [
+        "VOID XpUsbResume(XP_DEV *dev);",
+        "NTSTATUS XpUsbPowerDown(XP_DEV *dev, PIRP irp);",
+        "VOID XpUsbActivate(XP_DEV *dev, BOOLEAN active);"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        27,
+        31
+      ],
+      "sha1": "316725b62a6b428de134c320f5bf750f41a29ca0",
+      "text": [
+        "static NTSTATUS SendPowerDown(PDEVICE_OBJECT lower, PIRP irp)",
+        "{",
+        "    PoStartNextPowerIrp(irp);",
+        "    IoSkipCurrentIrpStackLocation(irp);",
+        "    return PoCallDriver(lower, irp);",
+        "}",
+        "",
+        "/* Under the lock, so that whoever waited for an event set here and then",
+        " * takes the lock knows that this routine is done with the device. Only",
+        " * the bias left (or nothing): no transfer is in the USB stack. */",
+        "static VOID Drop(XP_DEV *dev)",
+        "{",
+        "    PDEVICE_OBJECT lower = dev->Lower;",
+        "    PIRP power = NULL;",
+        "    KIRQL irql;",
+        "    LONG left;",
+        "",
+        "    KeAcquireSpinLock(&dev->Lock, &irql);",
+        "    left = InterlockedDecrement(&dev->Outstanding);",
+        "    if (left <= (dev->Bias ? 1 : 0)) {",
+        "        power = dev->PowerIrp;",
+        "        dev->PowerIrp = NULL;",
+        "        if (dev->PowerWait) {",
+        "            dev->PowerWait = FALSE;",
+        "            KeSetEvent(&dev->PowerIdle, IO_NO_INCREMENT, FALSE);",
+        "        }",
+        "    }",
+        "    if (left == 0)",
+        "        KeSetEvent(&dev->IoIdle, IO_NO_INCREMENT, FALSE);",
+        "    KeReleaseSpinLock(&dev->Lock, irql);",
+        "    if (power)",
+        "        (void)SendPowerDown(lower, power);",
+        "}"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        188,
+        190
+      ],
+      "sha1": "1b15acaacebbd285bb7e8cca6cab9536151de866",
+      "text": [
+        "    x->Parked = FALSE;",
+        "    x->Cancelled = FALSE;",
+        "    x->Errors = 0;",
+        "    x->Irp = ExAllocatePoolWithTag(NonPagedPool, size, XP_TAG);"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        207,
+        209
+      ],
+      "sha1": "192a6b8cfa917810f96b9d25ff60d7b0f517f43f",
+      "text": [
+        "    PIRP irp = x->Irp;",
+        "    PIO_STACK_LOCATION s;",
+        "    XP_DEV *dev = x->Dev;",
+        "    CCHAR stack = dev->Lower->StackSize;",
+        "    KIRQL irql;",
+        "    BOOLEAN cancel;"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        216,
+        218
+      ],
+      "sha1": "ee0855b71b7810b3c5521f270b3469ba3ba0aa05",
+      "text": [
+        "    IoSetCompletionRoutine(irp, done, x, TRUE, TRUE, TRUE);",
+        "    /* A stop, power-down or deactivation that cancelled this IRP after the",
+        "     * transfer was decided and before it was set up above lost its cancel:",
+        "     * it is made again. The count keeps x and its IRP until then. */",
+        "    InterlockedIncrement(&dev->Outstanding);",
+        "    (void)IoCallDriver(dev->Lower, irp);",
+        "    KeAcquireSpinLock(&dev->Lock, &irql);",
+        "    cancel = (BOOLEAN)(x->Busy && (dev->Stopping || dev->PoweredDown ||",
+        "                                   (dev->Inactive && done == InComplete)));",
+        "    if (cancel)",
+        "        x->Cancelled = TRUE;",
+        "    KeReleaseSpinLock(&dev->Lock, irql);",
+        "    if (cancel)",
+        "        IoCancelIrp(irp);",
+        "    Drop(dev);",
+        "}",
+        "",
+        "/* Any IRQL up to DISPATCH_LEVEL, the lock not held: cancels the IN",
+        " * transfers the USB stack holds, or every transfer. They end in their",
+        " * completion routines. */",
+        "static VOID CancelTransfers(XP_DEV *dev, BOOLEAN all)",
+        "{",
+        "    PIRP irps[XP_MAX_CHAN * (XP_IN_PER_CHAN + 1) + 1];",
+        "    unsigned n = 0, c, i;",
+        "    KIRQL irql;",
+        "",
+        "    KeAcquireSpinLock(&dev->Lock, &irql);",
+        "    InterlockedIncrement(&dev->Outstanding);    /* keeps the IRPs */",
+        "    for (c = 0; c < dev->NumChan; c++) {",
+        "        XP_CHAN *ch = &dev->Chan[c];",
+        "        for (i = 0; i < XP_IN_PER_CHAN; i++)",
+        "            if (ch->In[i].Busy) {",
+        "                ch->In[i].Cancelled = TRUE;",
+        "                irps[n++] = ch->In[i].Irp;",
+        "            }",
+        "        if (all && ch->Out.Busy)",
+        "            irps[n++] = ch->Out.Irp;",
+        "    }",
+        "    if (all && dev->Ctl.Busy)",
+        "        irps[n++] = dev->Ctl.Irp;",
+        "    KeReleaseSpinLock(&dev->Lock, irql);",
+        "    for (i = 0; i < n; i++)",
+        "        IoCancelIrp(irps[i]);",
+        "    Drop(dev);",
+        "}"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        457,
+        461
+      ],
+      "sha1": "81b5bc395371fd46ba6b4f04caadc7983c524934",
+      "text": [
+        "    /* A transfer this driver cancelled goes on when its reason has passed. */",
+        "    resubmit = (BOOLEAN)(!dev->Stopping && !dev->PoweredDown && !dev->Inactive &&",
+        "                         (status != STATUS_CANCELLED || x->Cancelled) &&",
+        "                         x->Errors < XP_IN_ERROR_LIMIT);",
+        "    x->Cancelled = FALSE;",
+        "    if (!resubmit) {",
+        "        x->Busy = FALSE;",
+        "        x->Parked = (BOOLEAN)(!dev->Stopping && !dev->Inactive);"
+      ],
+      "reason": "HID deactivation stops the interrupt IN transfers and completes the queued reads, and activation resumes them (record 0018, section 8, change C3)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        600,
+        602
+      ],
+      "sha1": "8d599c6692a5d1821a3a37cda7eb3f732646d9b7",
+      "text": [
+        "    dev->Stopping = FALSE;",
+        "    dev->PoweredDown = FALSE;",
+        "    dev->Inactive = FALSE;",
+        "    dev->Bias = TRUE;",
+        "    dev->Started = TRUE;"
+      ],
+      "reason": "HID deactivation stops the interrupt IN transfers and completes the queued reads, and activation resumes them (record 0018, section 8, change C3)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        619,
+        621
+      ],
+      "sha1": "8cbc6c05a7b438f60e48bb39e20d058ec5c972c1",
+      "text": [
+        "    if (!NT_SUCCESS(status) && !dev->Started) {",
+        "        if (dev->ConfigHandle) {",
+        "            Unconfigure(dev);",
+        "            dev->ConfigHandle = NULL;",
+        "        }",
+        "        for (c = 0; c < dev->NumChan; c++) {",
+        "            dev->Chan[c].InPipe = NULL;",
+        "            dev->Chan[c].OutPipe = NULL;",
+        "        }",
+        "        XpUsbFree(dev);",
+        "    }",
+        "    return status;"
+      ],
+      "reason": "A start that fails after the configuration was selected takes the selection back (record 0018, section 8, change C2)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        689,
+        690
+      ],
+      "sha1": "32fa7930a76d567f67c6091c4e1cc6ed4a050785",
+      "text": [
+        "            if (!x->Busy && !dev->Inactive) {",
+        "                x->Busy = TRUE;"
+      ],
+      "reason": "HID deactivation stops the interrupt IN transfers and completes the queued reads, and activation resumes them (record 0018, section 8, change C3)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        713,
+        717
+      ],
+      "sha1": "769f63985b364bec51ffbda1e3587c9bbd89beb9",
+      "text": [
+        "    for (c = 0; c < dev->NumChan; c++)",
+        "        if (out[c])",
+        "            SendOut(&dev->Chan[c].Out, out[c]);",
+        "    FamilyInit(dev);",
+        "}",
+        "",
+        "/* The device leaves D0: no transfer starts from here, those the USB stack",
+        " * holds are cancelled, and the IRP goes down when none is left. At",
+        " * PASSIVE_LEVEL, where a device whose power code is paged is, the wait is",
+        " * made here; above it the IRP is held and the last completion sends it. */",
+        "NTSTATUS XpUsbPowerDown(XP_DEV *dev, PIRP irp)",
+        "{",
+        "    KIRQL irql;",
+        "",
+        "    if (KeGetCurrentIrql() == PASSIVE_LEVEL) {",
+        "        KeClearEvent(&dev->PowerIdle);",
+        "        KeAcquireSpinLock(&dev->Lock, &irql);",
+        "        dev->PoweredDown = TRUE;",
+        "        dev->PowerWait = TRUE;",
+        "        InterlockedIncrement(&dev->Outstanding);",
+        "        KeReleaseSpinLock(&dev->Lock, irql);",
+        "        CancelTransfers(dev, TRUE);",
+        "        Drop(dev);",
+        "        KeWaitForSingleObject(&dev->PowerIdle, Executive, KernelMode, FALSE, NULL);",
+        "        /* The setter holds the lock until it is done with the device. */",
+        "        KeAcquireSpinLock(&dev->Lock, &irql);",
+        "        KeReleaseSpinLock(&dev->Lock, irql);",
+        "        return SendPowerDown(dev->Lower, irp);",
+        "    }",
+        "    IoMarkIrpPending(irp);",
+        "    KeAcquireSpinLock(&dev->Lock, &irql);",
+        "    dev->PoweredDown = TRUE;",
+        "    dev->PowerIrp = irp;",
+        "    InterlockedIncrement(&dev->Outstanding);",
+        "    KeReleaseSpinLock(&dev->Lock, irql);",
+        "    CancelTransfers(dev, TRUE);",
+        "    Drop(dev);",
+        "    return STATUS_PENDING;",
+        "}",
+        "",
+        "/* Any IRQL up to DISPATCH_LEVEL: IOCTL_HID_DEACTIVATE_DEVICE and",
+        " * IOCTL_HID_ACTIVATE_DEVICE. A started device is active until told. */",
+        "VOID XpUsbActivate(XP_DEV *dev, BOOLEAN active)",
+        "{",
+        "    KIRQL irql;",
+        "    XP_XFER *arm[XP_MAX_CHAN * XP_IN_PER_CHAN];",
+        "    unsigned n = 0, c, i;",
+        "",
+        "    KeAcquireSpinLock(&dev->Lock, &irql);",
+        "    dev->Inactive = (BOOLEAN)!active;",
+        "    if (active && dev->Started && !dev->Stopping && !dev->PoweredDown)",
+        "        for (c = 0; c < dev->NumChan; c++)",
+        "            for (i = 0; i < XP_IN_PER_CHAN; i++) {",
+        "                XP_XFER *x = &dev->Chan[c].In[i];",
+        "                if (!x->Busy && !x->Parked) {",
+        "                    x->Busy = TRUE;",
+        "                    x->Errors = 0;",
+        "                    InterlockedIncrement(&dev->Outstanding);",
+        "                    arm[n++] = x;",
+        "                }",
+        "            }",
+        "    KeReleaseSpinLock(&dev->Lock, irql);",
+        "    for (i = 0; i < n; i++)",
+        "        SendIn(arm[i]);",
+        "    if (!active) {",
+        "        CancelTransfers(dev, FALSE);",
+        "        XpFailReads(dev, STATUS_CANCELLED);",
+        "    }",
+        "}"
+      ],
+      "reason": "HID deactivation stops the interrupt IN transfers and completes the queued reads, and activation resumes them (record 0018, section 8, change C3)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        365,
+        368
+      ],
+      "sha1": "6c077114c8726190a85743ce4af7643fae370888",
+      "text": [
+        "    case IOCTL_HID_ACTIVATE_DEVICE:",
+        "        XpUsbActivate(dev, TRUE);",
+        "        status = STATUS_SUCCESS;",
+        "        break;",
+        "",
+        "    case IOCTL_HID_DEACTIVATE_DEVICE:",
+        "        XpUsbActivate(dev, FALSE);",
+        "        status = STATUS_SUCCESS;",
+        "        break;"
+      ],
+      "reason": "HID deactivation stops the interrupt IN transfers and completes the queued reads, and activation resumes them (record 0018, section 8, change C3)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        247,
+        249
+      ],
+      "sha1": "49feec867580d6bf1ed5c0d8e68e82aaa1b55247",
+      "text": [
+        "    if (dev->Inactive) {",
+        "        KeReleaseSpinLock(&dev->Lock, irql);",
+        "        irp->IoStatus.Status = STATUS_DEVICE_NOT_READY;",
+        "        IoCompleteRequest(irp, IO_NO_INCREMENT);",
+        "        return STATUS_DEVICE_NOT_READY;",
+        "    }",
+        "    ch = DirtyChan(dev);",
+        "    if (ch) {",
+        "        NTSTATUS status;"
+      ],
+      "reason": "HID deactivation stops the interrupt IN transfers and completes the queued reads, and activation resumes them (record 0018, section 8, change C3)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        492,
+        499
+      ],
+      "sha1": "012686bf0facfb7d8354903924ffd569ff89a7fa",
+      "text": [
+        "        }",
+        "        return XpUsbPowerDown(dev, irp);",
+        "    }"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        518,
+        518
+      ],
+      "sha1": "2ff1c52220bac2f8130a3a2805722e944e43f005",
+      "text": [
+        "    KeInitializeEvent(&dev->IoIdle, NotificationEvent, FALSE);",
+        "    KeInitializeEvent(&dev->PowerIdle, NotificationEvent, FALSE);"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        10,
+        10
+      ],
+      "sha1": "5706f01dd869255c650912fa8290548da8bbdbb3",
+      "text": [
+        "#include \"rdcuplat.h\"",
+        "#include \"rdcupdmd.h\""
+      ],
+      "reason": "The platform answer, read once at DriverEntry, asked in place of the WDM version (design record 0021, section 2; record 0018, section 8)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        133,
+        134
+      ],
+      "sha1": "15a08fdfb7e0855b0bf32b9ba5934403e04f5431",
+      "text": [
+        "    /* Win9x: the kernel is VMM's (98 SE, ME), by the platform answer; unsure gives NT's usages. */",
+        "    dev->Options.Win9x = RdcuPlatIsVmm() ? 1 : 0;"
+      ],
+      "reason": "Whether 9x's joystick driver reads the report descriptor is asked of the platform, not of WDM 1.10 (design record 0021, section 2; record 0018, section 8)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.c",
+      "source": "xpad98/xpad98.c",
+      "kind": "replace",
+      "lines": [
+        533,
+        533
+      ],
+      "sha1": "09832fb8bd99b332602c68cdf05b7048aa999f26",
+      "text": [
+        "    RdcuPlatInit(registryPath ? registryPath->Buffer : NULL, registryPath ? registryPath->Length : 0);",
+        "    KeInitializeSpinLock(&PlayerLock);"
+      ],
+      "reason": "The platform answer is read first in DriverEntry, with the registry path given (design record 0021, section 3; record 0018, section 8)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        634,
+        635
+      ],
+      "sha1": "159771de20a714357f6f7b8d83a425ce27c94961",
+      "text": [
+        "    dev->Stopping = TRUE;",
+        "    dev->Bias = FALSE;      /* from here Outstanding counts it as a transfer */",
+        "    KeReleaseSpinLock(&dev->Lock, irql);"
+      ],
+      "reason": "Power-down waits for the transfers the driver owns: they are cancelled and drained before the IRP goes down (record 0018, section 8, change C1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        28,
+        165
+      ],
+      "sha1": "2868ac1657f33462f2425f8394704cf5c1abbb21",
+      "text": [
+        "%X360%=RDCUPAD,USB\\VID_0079&PID_18D4",
+        "%X360%=RDCUPAD,USB\\VID_0351&PID_1000",
+        "%X360%=RDCUPAD,USB\\VID_0351&PID_2000",
+        "%X360%=RDCUPAD,USB\\VID_03F0&PID_038D",
+        "%X360%=RDCUPAD,USB\\VID_03F0&PID_048D",
+        "%X360%=RDCUPAD,USB\\VID_044F&PID_B326",
+        "%X360%=RDCUPAD,USB\\VID_045E&PID_028E",
+        "%X360%=RDCUPAD,USB\\VID_045E&PID_028F",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C21D",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C21E",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C21F",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C242",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_CAA3",
+        "%X360%=RDCUPAD,USB\\VID_0502&PID_1305",
+        "%X360%=RDCUPAD,USB\\VID_056E&PID_2004",
+        "%X360%=RDCUPAD,USB\\VID_06A3&PID_F51A",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4716",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4718",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4726",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4728",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4736",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4738",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4740",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4758",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_9871",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_B726",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_B738",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_BEEF",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_CB02",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_CB03",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_CB29",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_F738",
+        "%X360%=RDCUPAD,USB\\VID_07FF&PID_FFFF",
+        "%X360%=RDCUPAD,USB\\VID_0B05&PID_1C91",
+        "%X360%=RDCUPAD,USB\\VID_0B05&PID_1C92",
+        "%X360%=RDCUPAD,USB\\VID_0DB0&PID_1901",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0105",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0113",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_011F",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0131",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0133",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0147",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0201",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0213",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_021F",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0301",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0401",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0413",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0501",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_F900",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_000A",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_000C",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_000D",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_0016",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_001B",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_00DC",
+        "%X360%=RDCUPAD,USB\\VID_1038&PID_1430",
+        "%X360%=RDCUPAD,USB\\VID_1038&PID_1431",
+        "%X360%=RDCUPAD,USB\\VID_11C9&PID_55F0",
+        "%X360%=RDCUPAD,USB\\VID_11FF&PID_0511",
+        "%X360%=RDCUPAD,USB\\VID_1209&PID_2882",
+        "%X360%=RDCUPAD,USB\\VID_12AB&PID_0004",
+        "%X360%=RDCUPAD,USB\\VID_12AB&PID_0301",
+        "%X360%=RDCUPAD,USB\\VID_12AB&PID_0303",
+        "%X360%=RDCUPAD,USB\\VID_1430&PID_4748",
+        "%X360%=RDCUPAD,USB\\VID_1430&PID_F801",
+        "%X360%=RDCUPAD,USB\\VID_146B&PID_0601",
+        "%X360%=RDCUPAD,USB\\VID_146B&PID_0604",
+        "%X360%=RDCUPAD,USB\\VID_1532&PID_0A57",
+        "%X360%=RDCUPAD,USB\\VID_1532&PID_0A59",
+        "%X360%=RDCUPAD,USB\\VID_15E4&PID_3F00",
+        "%X360%=RDCUPAD,USB\\VID_15E4&PID_3F0A",
+        "%X360%=RDCUPAD,USB\\VID_15E4&PID_3F10",
+        "%X360%=RDCUPAD,USB\\VID_162E&PID_BEEF",
+        "%X360%=RDCUPAD,USB\\VID_1689&PID_FD00",
+        "%X360%=RDCUPAD,USB\\VID_1689&PID_FD01",
+        "%X360%=RDCUPAD,USB\\VID_1689&PID_FE00",
+        "%X360%=RDCUPAD,USB\\VID_17EF&PID_6182",
+        "%X360%=RDCUPAD,USB\\VID_1949&PID_041A",
+        "%X360%=RDCUPAD,USB\\VID_1A86&PID_E310",
+        "%X360%=RDCUPAD,USB\\VID_1B1C&PID_2B1F",
+        "%X360%=RDCUPAD,USB\\VID_1B1C&PID_2B2B",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_0002",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_0003",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_0130",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F016",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F018",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F019",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F021",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F023",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F025",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F027",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F028",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F02E",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F030",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F036",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F038",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F039",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03A",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03D",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03E",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03F",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F042",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F080",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F501",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F502",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F503",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F504",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F505",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F506",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F900",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F901",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F903",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F904",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F906",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_FA01",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_FD00",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_FD01",
+        "%X360%=RDCUPAD,USB\\VID_1EE9&PID_1590",
+        "%X360%=RDCUPAD,USB\\VID_20BC&PID_5134",
+        "%X360%=RDCUPAD,USB\\VID_20BC&PID_514A",
+        "%X360%=RDCUPAD,USB\\VID_20D6&PID_281F",
+        "%X360%=RDCUPAD,USB\\VID_2345&PID_E00B",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5000",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5300",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5303",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_530A",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_531A",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5397",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5500",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5501",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5502",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5503",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5506",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_550D",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_550E",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5510",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5B00",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5B02",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5B03",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5D04",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_FAFE",
+        "%X360%=RDCUPAD,USB\\VID_2563&PID_058D",
+        "%X360%=RDCUPAD,USB\\VID_2993&PID_2001",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_3106",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_3109",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_310A",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_310B",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_6001",
+        "%X360%=RDCUPAD,USB\\VID_3285&PID_0607",
+        "%X360%=RDCUPAD,USB\\VID_3285&PID_0662",
+        "%X360%=RDCUPAD,USB\\VID_3507&PID_000B",
+        "%X360%=RDCUPAD,USB\\VID_3537&PID_1004",
+        "%X360%=RDCUPAD,USB\\VID_3537&PID_100F",
+        "%X360%=RDCUPAD,USB\\VID_3651&PID_1000",
+        "%X360%=RDCUPAD,USB\\VID_37D7&PID_2501",
+        "%X360%=RDCUPAD,USB\\VID_413D&PID_2104"
+      ],
+      "reason": "Question 337 (b), answered by the maintainers: the ids x360c lists that have a row in rdcupddt.c, claimed on 98 SE, ME and 2000 (record 0018, section 1; question 338 for the six with none)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        23,
+        160
+      ],
+      "sha1": "2868ac1657f33462f2425f8394704cf5c1abbb21",
+      "text": [
+        "%X360%=RDCUPAD,USB\\VID_0079&PID_18D4",
+        "%X360%=RDCUPAD,USB\\VID_0351&PID_1000",
+        "%X360%=RDCUPAD,USB\\VID_0351&PID_2000",
+        "%X360%=RDCUPAD,USB\\VID_03F0&PID_038D",
+        "%X360%=RDCUPAD,USB\\VID_03F0&PID_048D",
+        "%X360%=RDCUPAD,USB\\VID_044F&PID_B326",
+        "%X360%=RDCUPAD,USB\\VID_045E&PID_028E",
+        "%X360%=RDCUPAD,USB\\VID_045E&PID_028F",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C21D",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C21E",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C21F",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_C242",
+        "%X360%=RDCUPAD,USB\\VID_046D&PID_CAA3",
+        "%X360%=RDCUPAD,USB\\VID_0502&PID_1305",
+        "%X360%=RDCUPAD,USB\\VID_056E&PID_2004",
+        "%X360%=RDCUPAD,USB\\VID_06A3&PID_F51A",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4716",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4718",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4726",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4728",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4736",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4738",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4740",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_4758",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_9871",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_B726",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_B738",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_BEEF",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_CB02",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_CB03",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_CB29",
+        "%X360%=RDCUPAD,USB\\VID_0738&PID_F738",
+        "%X360%=RDCUPAD,USB\\VID_07FF&PID_FFFF",
+        "%X360%=RDCUPAD,USB\\VID_0B05&PID_1C91",
+        "%X360%=RDCUPAD,USB\\VID_0B05&PID_1C92",
+        "%X360%=RDCUPAD,USB\\VID_0DB0&PID_1901",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0105",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0113",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_011F",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0131",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0133",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0147",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0201",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0213",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_021F",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0301",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0401",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0413",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_0501",
+        "%X360%=RDCUPAD,USB\\VID_0E6F&PID_F900",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_000A",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_000C",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_000D",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_0016",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_001B",
+        "%X360%=RDCUPAD,USB\\VID_0F0D&PID_00DC",
+        "%X360%=RDCUPAD,USB\\VID_1038&PID_1430",
+        "%X360%=RDCUPAD,USB\\VID_1038&PID_1431",
+        "%X360%=RDCUPAD,USB\\VID_11C9&PID_55F0",
+        "%X360%=RDCUPAD,USB\\VID_11FF&PID_0511",
+        "%X360%=RDCUPAD,USB\\VID_1209&PID_2882",
+        "%X360%=RDCUPAD,USB\\VID_12AB&PID_0004",
+        "%X360%=RDCUPAD,USB\\VID_12AB&PID_0301",
+        "%X360%=RDCUPAD,USB\\VID_12AB&PID_0303",
+        "%X360%=RDCUPAD,USB\\VID_1430&PID_4748",
+        "%X360%=RDCUPAD,USB\\VID_1430&PID_F801",
+        "%X360%=RDCUPAD,USB\\VID_146B&PID_0601",
+        "%X360%=RDCUPAD,USB\\VID_146B&PID_0604",
+        "%X360%=RDCUPAD,USB\\VID_1532&PID_0A57",
+        "%X360%=RDCUPAD,USB\\VID_1532&PID_0A59",
+        "%X360%=RDCUPAD,USB\\VID_15E4&PID_3F00",
+        "%X360%=RDCUPAD,USB\\VID_15E4&PID_3F0A",
+        "%X360%=RDCUPAD,USB\\VID_15E4&PID_3F10",
+        "%X360%=RDCUPAD,USB\\VID_162E&PID_BEEF",
+        "%X360%=RDCUPAD,USB\\VID_1689&PID_FD00",
+        "%X360%=RDCUPAD,USB\\VID_1689&PID_FD01",
+        "%X360%=RDCUPAD,USB\\VID_1689&PID_FE00",
+        "%X360%=RDCUPAD,USB\\VID_17EF&PID_6182",
+        "%X360%=RDCUPAD,USB\\VID_1949&PID_041A",
+        "%X360%=RDCUPAD,USB\\VID_1A86&PID_E310",
+        "%X360%=RDCUPAD,USB\\VID_1B1C&PID_2B1F",
+        "%X360%=RDCUPAD,USB\\VID_1B1C&PID_2B2B",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_0002",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_0003",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_0130",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F016",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F018",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F019",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F021",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F023",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F025",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F027",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F028",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F02E",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F030",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F036",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F038",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F039",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03A",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03D",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03E",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F03F",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F042",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F080",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F501",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F502",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F503",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F504",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F505",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F506",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F900",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F901",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F903",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F904",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_F906",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_FA01",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_FD00",
+        "%X360%=RDCUPAD,USB\\VID_1BAD&PID_FD01",
+        "%X360%=RDCUPAD,USB\\VID_1EE9&PID_1590",
+        "%X360%=RDCUPAD,USB\\VID_20BC&PID_5134",
+        "%X360%=RDCUPAD,USB\\VID_20BC&PID_514A",
+        "%X360%=RDCUPAD,USB\\VID_20D6&PID_281F",
+        "%X360%=RDCUPAD,USB\\VID_2345&PID_E00B",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5000",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5300",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5303",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_530A",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_531A",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5397",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5500",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5501",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5502",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5503",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5506",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_550D",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_550E",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5510",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5B00",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5B02",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5B03",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_5D04",
+        "%X360%=RDCUPAD,USB\\VID_24C6&PID_FAFE",
+        "%X360%=RDCUPAD,USB\\VID_2563&PID_058D",
+        "%X360%=RDCUPAD,USB\\VID_2993&PID_2001",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_3106",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_3109",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_310A",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_310B",
+        "%X360%=RDCUPAD,USB\\VID_2DC8&PID_6001",
+        "%X360%=RDCUPAD,USB\\VID_3285&PID_0607",
+        "%X360%=RDCUPAD,USB\\VID_3285&PID_0662",
+        "%X360%=RDCUPAD,USB\\VID_3507&PID_000B",
+        "%X360%=RDCUPAD,USB\\VID_3537&PID_1004",
+        "%X360%=RDCUPAD,USB\\VID_3537&PID_100F",
+        "%X360%=RDCUPAD,USB\\VID_3651&PID_1000",
+        "%X360%=RDCUPAD,USB\\VID_37D7&PID_2501",
+        "%X360%=RDCUPAD,USB\\VID_413D&PID_2104",
+        "%X360W%=RDCUPAD,USB\\VID_045E&PID_0291",
+        "%X360W%=RDCUPAD,USB\\VID_045E&PID_02A9",
+        "%X360W%=RDCUPAD,USB\\VID_045E&PID_0719"
+      ],
+      "reason": "Question 337 (b), answered by the maintainers: the ids x360c lists that have a row in rdcupddt.c, claimed on 98 SE, ME and 2000 (record 0018, section 1; question 338 for the six with none). Question 337 (b), answered by the maintainers: the wireless receiver on 2000 too (record 0018, section 1)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        2,
+        10
+      ],
+      "sha1": "35202bb1f299825b498645358a6c1c1fd517f3df",
+      "text": [
+        "; rdcupad - Windows 98 SE and ME: Xbox 360-protocol wired pads, the 360",
+        "; wireless receiver, Xbox One and Series pads. From usb-wdm-free's xpad98.",
+        ";",
+        "; The VID/PID lists below are the Xbox 360, receiver and Xbox One rows of",
+        "; xpad_device[] in Linux drivers/input/joystick/xpad.c, torvalds/linux",
+        "; commit a804c5742bff224d4cb4d25dd383554d598be32b (Copyright (c) 2002",
+        "; Marko Friedemann and the others named in that file), less the",
+        "; keyboards/keypads marked XP_F_NOINF in rdcupddt.c. They include the ids",
+        "; of Masahiko Morii's x360c that have a row there; the six that have none",
+        "; are not listed. scripts/check-padinf.ps1 holds them to rdcupddt.c."
+      ],
+      "reason": "The head comment: usb-wdm-free's documents and its check's name left out, the facts, the notice of Linux xpad.c and the two lines of the file's own notice kept (as the INF-only packages arrived); the ids as question 337 (b) and question 338 have them."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        2,
+        10
+      ],
+      "sha1": "59cb652f9b41122b3bf8dc6d58bb60119ad27a7e",
+      "text": [
+        "; rdcupad - Windows 2000: Xbox 360-protocol wired pads, the 360 wireless",
+        "; receiver, Xbox One and Series pads. From usb-wdm-free's xpad98.",
+        ";",
+        "; The VID/PID lists below are the Xbox 360, receiver and Xbox One rows of",
+        "; xpad_device[] in Linux drivers/input/joystick/xpad.c, torvalds/linux",
+        "; commit a804c5742bff224d4cb4d25dd383554d598be32b (Copyright (c) 2002",
+        "; Marko Friedemann and the others named in that file), less the",
+        "; keyboards/keypads marked XP_F_NOINF in rdcupddt.c. They include the ids",
+        "; of Masahiko Morii's x360c that have a row there; the six that have none",
+        "; are not listed. scripts/check-padinf.ps1 holds them to rdcupddt.c."
+      ],
+      "reason": "The head comment: usb-wdm-free's documents and its check's name left out, the facts, the notice of Linux xpad.c and the two lines of the file's own notice kept (as the INF-only packages arrived); the ids as question 337 (b) and question 338 have them."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupddt.c",
+      "source": "xpad98/devtab.c",
+      "kind": "replace",
+      "lines": [
+        295,
+        295
+      ],
+      "sha1": "febb4ab2fabf91ff2f5d5832cb3e5d315ffc40e9",
+      "text": [
+        "/* Morii's x360c, final builds (design 5.1). Those with a row above are",
+        " * claimed here as well, on 98 SE, ME and 2000 (record 0018, question 337);",
+        " * the list is kept for the INF check. */"
+      ],
+      "reason": "The comment, as question 337 (b) has it: the ids are no longer left to that driver."
+    },
+    {
+      "dest": "tests/host/rdcupdts.c",
+      "source": "xpad98/xptest.c",
+      "kind": "replace",
+      "lines": [
+        795,
+        805
+      ],
+      "sha1": "641f9787e2296cdf68a8e2e62b5688f3167095a7",
+      "text": [
+        "static int PrintIds(const char *set)",
+        "{",
+        "    unsigned i, n = XpDeviceCount(), fam;",
+        "    if (!strcmp(set, \"x360c\")) {",
+        "        /* The ids x360c lists, for the INF check to hold its own list to. */",
+        "        for (i = 0; i < XpX360cCount(); i++) {",
+        "            XU16 v, p;",
+        "            XpX360cAt(i, &v, &p);",
+        "            printf(\"USB\\\\VID_%04X&PID_%04X\\n\", v, p);",
+        "        }",
+        "        return 0;",
+        "    }",
+        "    if (!strcmp(set, \"x360\")) fam = XP_FAM_X360;",
+        "    else if (!strcmp(set, \"x360w\")) fam = XP_FAM_X360W;",
+        "    else if (!strcmp(set, \"gip\")) fam = XP_FAM_GIP;",
+        "    else return 2;",
+        "    for (i = 0; i < n; i++) {",
+        "        const XP_DEVICE *d = XpDeviceAt(i);",
+        "        if (d->Family != fam || (d->Flags & XP_F_NOINF))",
+        "            continue;"
+      ],
+      "reason": "Question 337 (b): the INFs claim x360c's ids that have a row, so the ids printed no longer leave them out; the x360c list printed, for the INF check to compare its own with (record 0018, section 6)."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        4,
+        7
+      ],
+      "sha1": "ce7d1fa7e3025aeddc495a4bc8349ef76e1572ec",
+      "text": [
+        "# Checks the three rdcupad INFs against rdcupddt.c (through rdcupdts.exe ids):",
+        "# each model section lists exactly the ids its folder is meant to serve",
+        "# (design record 0018, section 1), the x360c list here is rdcupddt.c's and",
+        "# 19 of it are claimed, no id repeats, the files are ASCII and the install",
+        "# sections exist."
+      ],
+      "reason": "The head comment: names and the record here; the checks as question 337 (b) has them."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        51,
+        51
+      ],
+      "sha1": "a7a045ab227b81a0fb00d7fc41f0cc034271b694",
+      "text": [],
+      "reason": "Question 337 (b): an id x360c lists is no longer refused in an INF; each model section is held to its families' ids."
+    },
+    {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        80,
+        81
+      ],
+      "sha1": "4718bc8902ce67df3e344938ec45f505d8139173",
+      "text": [
+        "Expect 'rdcupad2.inf' @('Models') @('X360','X360W','GIP') @('RDCUPAD.NT','RDCUPAD.NT.Services','RDCUPAD.Service','RDCUPAD.Copy')",
+        "Expect 'rdcupadx.inf' @('Models.NTx86','Models.NTamd64') @('GIP') @('RDCUPAD.NT','RDCUPAD.NT.Services','RDCUPAD.Service','RDCUPAD.Copy')",
+        "",
+        "# The list here against rdcupddt.c's, one by one, and how many of it the",
+        "# 360 family's ids hold: a row added or taken away changes the claim.",
+        "Same (Ids 'x360c') $x360c 'x360c list against rdcupddt.c'",
+        "$claimed = @($x360c | Where-Object { $want.X360 -contains $_ })",
+        "if ($claimed.Count -ne 19) { $fail += \"x360c ids with a row in rdcupddt.c: $($claimed.Count), not 19\" }"
+      ],
+      "reason": "Question 337 (b): the receiver on 2000; the x360c list held to rdcupddt.c's and the 19 claimed counted (question 338)."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        355,
+        355
+      ],
+      "sha1": "fbd8e4703196729608b04d4c3aa3ce6199c69490",
+      "text": [
+        "        self.receiving = set()          # IN endpoints with interrupt receiving on",
+        "        self.held = {}                  # receiver: a status answer per endpoint, kept until receiving starts"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        417,
+        418
+      ],
+      "sha1": "6ed94310e7cb9226bf0c8561d22f5b2259b129c8",
+      "text": [
+        "    def interrupt_in(self, endpoint, data, hold=False):",
+        "        \"\"\"One interrupt IN packet; sent only while QEMU is receiving.",
+        "",
+        "        hold: a status answer is kept, the last per endpoint, and sent when",
+        "        receiving starts, as a device's endpoint keeps it until polled; input",
+        "        is not kept (the current state is sent again then).\"\"\""
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        420,
+        420
+      ],
+      "sha1": "0286316897c4bc972911aa0168af978e7fe2dd7d",
+      "text": [
+        "            if hold:",
+        "                self.held[endpoint] = data",
+        "                self.counts['held_in'] += 1",
+        "            else:",
+        "                self.counts['dropped_in'] += 1"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        473,
+        473
+      ],
+      "sha1": "40446b02fcf8814c56b6071a6707acc10648d2c5",
+      "text": [
+        "            sent = self.interrupt_in(0x81 + slot * 2, bytes([0x08, 0x80 if on else 0x00]), hold=True)"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        529,
+        529
+      ],
+      "sha1": "10e47e14474ba493b60c2582755ce56694c02a25",
+      "text": [
+        "                self.interrupt_in(0x81 + slot * 2, bytes([0x08, 0x80 if slot in self.present else 0x00]), hold=True)"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        614,
+        614
+      ],
+      "sha1": "9c004d9832c536ce9fcf8a2e1ff7171d572f928a",
+      "text": [
+        "            self.config, self.receiving, self.held = 0, set(), {}"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        625,
+        625
+      ],
+      "sha1": "8a7588f2a7410378598e893b1413b6ee739ada4e",
+      "text": [
+        "                self.alt, self.receiving, self.held = {}, set(), {}"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdem.py",
+      "source": "xpad98/xpademu.py",
+      "kind": "replace",
+      "lines": [
+        653,
+        653
+      ],
+      "sha1": "edce41c693b9a9c8b851f24de31b329ed1429493",
+      "text": [
+        "            self.log('interrupt_receiving', endpoint=endpoint, on=kind == START_INT, ok=bool(ok))",
+        "            if ok and kind == START_INT and endpoint in self.held:",
+        "                self.interrupt_in(endpoint, self.held.pop(endpoint))",
+        "                self.log('held_sent', endpoint=endpoint)"
+      ],
+      "reason": "The receiver's status answer (the presence inquiry's, a pad's join or leave) kept in its endpoint until QEMU starts receiving there, as a device keeps it until polled, not dropped: on 2000 the inquiry came before receiving started and slot 0's answer was lost."
+    },
+    {
+      "dest": "tests/pads/rdcupdsm.py",
+      "source": "xpad98/xpsimtest.py",
+      "kind": "replace",
+      "lines": [
+        312,
+        312
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": [
+        "",
+        "    def test_receiver_presence_answer_kept_until_receiving_starts(self):",
+        "        # The driver may send the inquiry before QEMU starts receiving on the",
+        "        # slot's IN endpoint; the answer waits there, as in a device's endpoint.",
+        "        m = self.model('receiver')",
+        "        presence = (U8 * 64)()",
+        "        n = LIB.XpX360wPresence(presence)",
+        "        self.assertEqual(self.out(m, 0x01, bytes(presence[:n])), [])",
+        "        self.assertEqual(m.counts['held_in'], 1)",
+        "        m.handle(xe.START_INT, 2, bytes([0x81]))",
+        "        replies = self.conn.take()",
+        "        self.assertEqual(replies[0], (xe.INT_STATUS, 2, bytes([0, 0x81])))",
+        "        data, = self.ins(replies[1:], 0x81)",
+        "        self.assertEqual(x360w_parse(data, Pad()), EV_CONNECT)",
+        "        self.assertEqual(m.counts['dropped_in'], 0)",
+        "        m.handle(xe.STOP_INT, 3, bytes([0x81]))",
+        "        self.conn.take()",
+        "        self.start(m, 0x81)                                  # sent once, not again",
+        ""
+      ],
+      "reason": "A test of the receiver's status answer kept until receiving starts, sent once."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad9.inf",
+      "source": "xpad98/xp98me.inf",
+      "kind": "replace",
+      "lines": [
+        22,
+        22
+      ],
+      "sha1": "b3da37b18b52940737b75a40986d94a5f792a591",
+      "text": [
+        "DriverVer=@DRIVERVER_DATE@,@RDCU_RELEASE_VERSION@"
+      ],
+      "reason": "The INF's DriverVer date is the placeholder @DRIVERVER_DATE@ in the tree and is stamped by the build (AGENTS.md, Commits and tracked text); the numeric version comes from the release version header."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupad2.inf",
+      "source": "xpad98/xp2k.inf",
+      "kind": "replace",
+      "lines": [
+        17,
+        17
+      ],
+      "sha1": "b3da37b18b52940737b75a40986d94a5f792a591",
+      "text": [
+        "DriverVer=@DRIVERVER_DATE@,@RDCU_RELEASE_VERSION@"
+      ],
+      "reason": "The INF's DriverVer date is the placeholder @DRIVERVER_DATE@ in the tree and is stamped by the build (AGENTS.md, Commits and tracked text); the numeric version comes from the release version header."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupadx.inf",
+      "source": "xpad98/xpxpv.inf",
+      "kind": "replace",
+      "lines": [
+        17,
+        17
+      ],
+      "sha1": "b3da37b18b52940737b75a40986d94a5f792a591",
+      "text": [
+        "DriverVer=@DRIVERVER_DATE@,@RDCU_RELEASE_VERSION@",
+        "CatalogFile.NTamd64=rdcupad.cat"
+      ],
+      "reason": "The INF's DriverVer date is the placeholder @DRIVERVER_DATE@ in the tree and is stamped by the build (AGENTS.md, Commits and tracked text); the numeric version comes from the release version header. The 64-bit package's catalog named for amd64 alone, so that rdc-usb-windows's make-packages.ps1 accepts the 64-bit package and its sign-test.ps1 makes rdcupad.cat; the x86 sections name none (that repository's question 44)."
+    },
+    {
+      "dest": "tests/host/rdcupdts.c",
+      "source": "xpad98/xptest.c",
+      "kind": "replace",
+      "lines": [
+        811,
+        811
+      ],
+      "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+      "text": [
+        "#include \"rdcunopt.h\"",
+        "RDCU_TEST_MAIN_ARGS(rdcupdtsBody)"
+      ],
+      "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
+      "source": "xpad98/xpad98.h",
+      "kind": "replace",
+      "lines": [
+        89,
+        89
+      ],
+      "sha1": "694f7eef38d688bf55d0a28b30e92c51fc9c21d5",
+      "text": [],
+      "reason": "Use the descriptor length in place of the fixed limit (record 0018, section 10)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        497,
+        497
+      ],
+      "sha1": "7c11a36d56e013d99bfea99b0f87ee3ef5ab6067",
+      "text": [
+        "    UCHAR header[9];",
+        "    PUCHAR cfg = NULL;"
+      ],
+      "reason": "Keep the first header for validation and comparison (record 0018, section 10)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
+        518,
+        537
+      ],
+      "sha1": "0101c54cc46ac244dec75f5f8301fe6e067618ce",
+      "text": [
+        "    /* USB 2.0 section 9.6.3: the fixed header carries the full length. */",
+        "    status = GetDescriptor(dev, USB_CONFIGURATION_DESCRIPTOR_TYPE, header, sizeof(header), &got);",
+        "    if (!NT_SUCCESS(status))",
+        "        goto done;",
+        "    if (got != sizeof(header) || header[0] < sizeof(header) ||",
+        "        header[1] != USB_CONFIGURATION_DESCRIPTOR_TYPE) {",
+        "        status = STATUS_DEVICE_CONFIGURATION_ERROR;",
+        "        goto done;",
+        "    }",
+        "    total = header[2] | ((unsigned)header[3] << 8);",
+        "    if (total < header[0]) {",
+        "        status = STATUS_DEVICE_CONFIGURATION_ERROR;",
+        "        goto done;",
+        "    }",
+        "    cfg = ExAllocatePoolWithTag(NonPagedPool, total, XP_TAG);",
+        "    if (!cfg) {",
+        "        status = STATUS_INSUFFICIENT_RESOURCES;",
+        "        goto done;",
+        "    }",
+        "    status = GetDescriptor(dev, USB_CONFIGURATION_DESCRIPTOR_TYPE, cfg, total, &got);",
+        "    if (!NT_SUCCESS(status))",
+        "        goto done;",
+        "    if (got != total) {",
+        "        status = STATUS_DEVICE_CONFIGURATION_ERROR;",
+        "        goto done;",
+        "    }",
+        "    for (i = 0; i < sizeof(header); i++) {",
+        "        if (cfg[i] != header[i]) {",
+        "            status = STATUS_DEVICE_CONFIGURATION_ERROR;",
+        "            goto done;",
+        "        }",
+        "    }",
+        "    XPTB(\"config\", cfg, got > 64 ? 64 : got);",
+        "    XPT(\"parse\", got, total, 0);",
+        "    k = ExAllocatePoolWithTag(NonPagedPool, sizeof(*k), XP_TAG);",
+        "    if (!k) {",
+        "        status = STATUS_INSUFFICIENT_RESOURCES;",
+        "        goto done;",
+        "    }",
+        "    if (XpParseConfig(cfg, got, k) != 0 || !k->AllVendor) {"
+      ],
+      "reason": "Read and validate the header before allocating, then require the full unchanged reply (record 0018, section 10)."
+    }
+  ]
+}

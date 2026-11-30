@@ -1,0 +1,82 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+;
+; rdcuser2.inf - Windows 2000 and XP, x86: rdcuser.sys, the USB serial
+; bridges as COM ports through its NT upper side (design record 0013,
+; section 7; record 0038, sections 3 to 5). The three settings are at their
+; defaults, never over a value already there (question 177;
+; docs/using/serial-ports.md).
+;
+; The manual model alone is listed: record 0013, section 7, and record 0038,
+; section 3, list no bridge id on Windows 2000 or XP until a reading of this
+; repository shows a maker's driver is absent there (question 27), so no
+; bridge is bound by an id. The model is for manual "Have Disk" selection
+; only; no device reports its id. scripts/check-serinf.py holds the file to
+; that.
+;
+; CDC-ACM devices are not listed: on Windows 2000 and later Windows' own
+; usbser.sys serves them through rdcucdc.inf (record 0013, section 7).
+;
+; x86 only: the NT upper side is linked into the x86 image alone, and the
+; amd64 image carries the log side (record 0038, question 708), so no
+; amd64 section offers it there. The undecorated [Models] is Windows 2000's;
+; [Models.NTx86] is XP's, x86. The INF is copy-only (question 27).
+;
+; Windows 98 first edition, Second Edition and ME use rdcuser9.inf; Windows
+; 95 and NT 3.1 to 4.0 are installed by rdc-winwdm and its installer, with
+; no INF of this repository.
+[Version]
+Signature="$Windows NT$"
+Class=Ports
+ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models,NTx86
+
+[Models]
+%Manual%=RDCUSER,RDCUSER\MANUAL_SERIAL
+
+[Models.NTx86]
+%Manual%=RDCUSER,RDCUSER\MANUAL_SERIAL
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuser.sys=1
+
+[DestinationDirs]
+RDCUSER.Copy=12
+
+[RDCUSER.NT]
+CopyFiles=RDCUSER.Copy
+AddReg=RDCUSER.AddReg
+
+[RDCUSER.Copy]
+rdcuser.sys
+
+; The driver's settings, at their defaults, never over a value already
+; there. RdcUsbSerialVcomm is the 9x side's switch and is not written here:
+; Windows NT ignores it (record 0013, section 7.1).
+[RDCUSER.AddReg]
+HKR,,RdcUsbSerialMinPort,0x00010003,3
+HKR,,RdcUsbSerialRxTransfers,0x00010003,8
+HKR,,RdcUsbSerialRxSize,0x00010003,4096
+
+[RDCUSER.NT.Services]
+AddService=rdcuser,0x00000002,RDCUSER.Service
+
+[RDCUSER.Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\rdcuser.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium drivers"
+Service="USB serial driver (RDC)"
+Manual="USB serial bridge (manual selection) (RDC)"

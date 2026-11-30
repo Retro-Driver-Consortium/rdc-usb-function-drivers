@@ -1,0 +1,153 @@
+{
+ "about": "The plan of the candidate candidate/winusb-1.4-pre/video (design record 0014, sections 4 and 8.1, and record 0041; roadmap task 8.1; questions 210, 212, 216 and 797): WINUSB 1.4-pre's USB Video Class core and what it needs, each file named by its path in WINUSB 1.4-pre and its SHA-256 (WINUSB 1.4-pre has no commit; question 214), with the line ranges that never enter the candidate, each by the SHA-1 of its text (LF line endings, the lines joined by LF) and the question that holds it. The check uses the tracked candidate.",
+ "source_snapshot": "WINUSB 1.4-pre",
+ "dest": "candidate/winusb-1.4-pre/video",
+ "manifest": "candidate/winusb-1.4-pre/video/ARRIVAL.tsv",
+ "held_list": "candidate/winusb-1.4-pre/video/HELD.tsv",
+ "count": 4,
+ "design_record": "record 0014, section 8.1; record 0041; roadmap task 8.1",
+ "files": [
+  {
+   "source": "src/nt/src/usbvideo.c",
+   "name": "usbvideo.c",
+   "lines": 1326,
+   "sha256": "c719df0d36da91bb19b897cf25e6a44f00764871d87d2808a58fc483cd26af78",
+   "notices": "none",
+   "held": [
+    {
+     "lines": [
+      49,
+      145
+     ],
+     "sha1": "140f93709a3332fa0ccd8906ae6075e4d91d3b9a",
+     "question": 212,
+     "what": "the non-UVC cameras' section: the de-frame families and their start-of-frame markers (taken from Linux's gspca drivers, question 210), the chip tables, the include of genids_table.h, the prototypes"
+    },
+    {
+     "lines": [
+      211,
+      216
+     ],
+     "sha1": "7522a679b5d037e35f6106559a2bc6a7f6f1dfdb",
+     "question": 212,
+     "what": "the camera's chip and de-framing state in UVC_DEV"
+    },
+    {
+     "lines": [
+      408,
+      507
+     ],
+     "sha1": "440e7f5a6452e95317569c1143d3645b7a3d5f62",
+     "question": 212,
+     "what": "VendorCamAttach"
+    },
+    {
+     "lines": [
+      650,
+      650
+     ],
+     "sha1": "5b25f881494a4c153bb6eaaa95b2f6c73a7b1264",
+     "question": 212,
+     "what": "the de-framer's call in the completion of an isochronous packet; the UVC payload's call after it loses its else by the range map's edit"
+    },
+    {
+     "lines": [
+      655,
+      655
+     ],
+     "sha1": "9af4560611c78918baab1dc42863d7a3298ea4bb",
+     "question": 212,
+     "what": "the de-framer's call in the completion of a bulk transfer; as above"
+    },
+    {
+     "lines": [
+      768,
+      768
+     ],
+     "sha1": "32fe13bbc193ff04a7ba57b7b969675e92695a61",
+     "question": 212,
+     "what": "the chip's stop requests in StopNow"
+    },
+    {
+     "lines": [
+      782,
+      851
+     ],
+     "sha1": "553b044e12351fb99de4f2182b9580b7f0ab19b0",
+     "question": 212,
+     "what": "GenSendReqs, GenPut and GenParse"
+    },
+    {
+     "lines": [
+      869,
+      875
+     ],
+     "sha1": "6ffe7c5c64c6525dcb2ccf64e2c09dcd614f14b2",
+     "question": 212,
+     "what": "the chip's start in StartNow, up to its goto"
+    },
+    {
+     "lines": [
+      913,
+      913
+     ],
+     "sha1": "151b1e98d66f9bbeaf0e9a4935649f20f9836786",
+     "question": 212,
+     "what": "the label of that goto"
+    },
+    {
+     "lines": [
+      1309,
+      1313
+     ],
+     "sha1": "a5774cf1de97c4a654aa69cc98d9d7d813f4e7c7",
+     "question": 212,
+     "what": "the vendor cameras' match"
+    },
+    {
+     "lines": [
+      1321,
+      1326
+     ],
+     "sha1": "541e49a08f3ee19fe621dee613df7ccb8472c8a7",
+     "question": 212,
+     "what": "the vendor cameras' class table"
+    }
+   ]
+  },
+  {
+   "source": "src/nt/src/usbvideo.h",
+   "name": "usbvideo.h",
+   "lines": 24,
+   "sha256": "77dbc112492a001acfd0020e27f1590a2745a1b13150fdcf1075a8b53bded7b0",
+   "notices": "none",
+   "held": []
+  },
+  {
+   "source": "src/nt/src/winusbioc.h",
+   "name": "winusbioc.h",
+   "lines": 317,
+   "sha256": "fcac1c5a4c93c1811df6339f53f27bacde21adf8751d50cd5aa110bb87d342a4",
+   "notices": "none",
+   "held": [
+    {
+     "lines": [
+      1,
+      212
+     ],
+     "sha1": "8d1de378196e50cd7ad130bd4c96d3966bda6f56",
+     "question": 797,
+     "what": "the control device's file head, guard, names and other requests' codes and structures, and the video requests' IOCTL codes: the requests are the control device's, which by question 4's answer is the upper side's, so only the video structures and constants enter (question 797)"
+    }
+   ]
+  },
+  {
+   "source": "src/core/uvc.c",
+   "name": "uvc.c",
+   "lines": 588,
+   "sha256": "620ff88afe03b44034c4977f587ffacc160280fab6f85bae2dceea18946c4731",
+   "notices": "none",
+   "held": []
+  }
+ ]
+}

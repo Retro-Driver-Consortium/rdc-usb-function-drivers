@@ -1,0 +1,45 @@
+# rdcuprmn.imports - what rdcuprmn.dll, the Windows 98 print spooler port
+# monitor (design record 0040, section 11.3; question 868), may import, read
+# by scripts\check-imports.ps1 -Dll -NoFloors from the image the build makes
+# in out\prnmon. The rows are the image's own imports and the trace build's
+# (GetLastError, GetWindowsDirectoryA, SetFilePointer); the list is a maximum,
+# so a row the shipped image does not need fails nothing.
+#
+# The modules are user-mode ones Windows 98 first edition and Second Edition
+# both carry: the monitor is no kernel image, so the two Windows 98 kernel
+# export lists of questions 25 and 26 do not apply, and this list is the
+# check, as usbndis5.measure is for the test miniport's (roadmap question 725).
+# No C run-time: kernel32, user32, advapi32 and winspool.drv only.
+#
+# Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+advapi32.dll!RegCloseKey
+advapi32.dll!RegCreateKeyExA
+advapi32.dll!RegEnumKeyA
+advapi32.dll!RegOpenKeyExA
+advapi32.dll!RegQueryValueExA
+advapi32.dll!RegSetValueExA
+kernel32.dll!CloseHandle
+kernel32.dll!CreateFileA
+kernel32.dll!DeviceIoControl
+kernel32.dll!DisableThreadLibraryCalls
+kernel32.dll!GetLastError
+kernel32.dll!GetWindowsDirectoryA
+kernel32.dll!LocalAlloc
+kernel32.dll!LocalFree
+kernel32.dll!ReadFile
+kernel32.dll!SetFilePointer
+kernel32.dll!SetLastError
+kernel32.dll!WriteFile
+kernel32.dll!lstrcmpiA
+kernel32.dll!lstrcpyA
+kernel32.dll!lstrcpynA
+kernel32.dll!lstrlenA
+user32.dll!MessageBoxA
+user32.dll!wsprintfA
+winspool.drv!AddMonitorA
+winspool.drv!ClosePrinter
+winspool.drv!GetJobA
+winspool.drv!GetPrinterA
+winspool.drv!OpenPrinterA
+winspool.drv!SetJobA

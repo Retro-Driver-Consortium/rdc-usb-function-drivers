@@ -1,0 +1,35 @@
+# rdcuclwk.amd64.imports - what rdcuclwk.sys (the link check of the URB
+# adapter's kernel part and the WDM host; design record 0031, section 12) may
+# import on amd64, for scripts/check-imports.ps1 -Amd64. Drafted from the image
+# scripts/build-urbad.ps1 builds, which imports exactly these rows.
+hal.dll!KeStallExecutionProcessor
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!KeAcquireSpinLockRaiseToDpc
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeReleaseSpinLock
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!MmAllocateContiguousMemory
+ntoskrnl.exe!MmFreeContiguousMemory
+ntoskrnl.exe!MmGetPhysicalAddress
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwWaitForSingleObject

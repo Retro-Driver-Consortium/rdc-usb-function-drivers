@@ -1,0 +1,62 @@
+# rdcuaud.imports - what rdcuaud.sys (the audio core's PortCls front end, src/class/audio/rdcuauwd.cpp
+# with its glue rdcuauwg.c, its pure part rdcuaufe.c, the audio core's class table and stream engine,
+# and the URB adapter and WDM host of src/adapt; design record 0043, section 12) may import on x86,
+# for scripts/check-imports.ps1. Drafted from the image scripts/build-aufe.ps1 builds, which imports
+# exactly these rows. Every row is in win98-first.exports and win98-second.exports beside this file
+# and is declared by the Windows 98 DDK's import libraries.
+hal.dll!KeGetCurrentIrql
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExQueueWorkItem
+ntoskrnl.exe!InterlockedCompareExchange
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedExchange
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IoOpenDeviceInterfaceRegistryKey
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoRegisterDeviceInterface
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeGetCurrentThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeMutex
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeReleaseMutex
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!ObfReferenceObject
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!RtlFreeUnicodeString
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwSetValueKey
+ntoskrnl.exe!ZwWaitForSingleObject
+portcls.sys!PcAddAdapterDevice
+portcls.sys!PcInitializeAdapterDriver
+portcls.sys!PcNewPort
+portcls.sys!PcNewServiceGroup
+portcls.sys!PcRegisterAdapterPowerManagement
+portcls.sys!PcRegisterPhysicalConnection
+portcls.sys!PcRegisterSubdevice
+portcls.sys!PcRequestNewPowerState

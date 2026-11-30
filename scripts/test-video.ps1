@@ -1,0 +1,503 @@
+# test-video.ps1 - the host test of the video core (src\class\video; design
+# record 0041, sections 5 and 7; roadmap task 8.1) built and run with the
+# project's compilers on the build host (Windows), as a console program with
+# each compiler's own C library (a host test is not driver code):
+#
+#   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
+#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-video.ps1
+#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
+#       [-NoMutants]
+#
+# The test, tests\host\rdcuvdtc.c, holds the core to its rules on the
+# class-driver contract, over the fake lower edge bound to the fake host
+# (tests\host\rdcuclfl.c, rdcuclfb.c, rdcuclfh.c, rdcuclfw.c), with a camera
+# of its own: the formats and frames of a configuration, the probe built from
+# the camera's GET_DEF defaults and set at 48, 34 and 26 bytes in turn, the
+# isochronous setting chosen for a payload and its transfers' packets, the
+# bulk transfers, the payloads put together into frames, the stream's
+# refused resubmits, a kept transfer, a reset's gate and a device reset.
+# Then the mutants: copies of the core each with one rule broken, among them
+# the two changes carried in from WINUSB 1.4-pre's uvc.c (record 0014,
+# section 4) and the rules of the move onto the contract (record 0041,
+# section 7), each built and run, and caught when the test fails.
+# The base types are in src/include/rdcutypes.h. Exit 0 when the test built without a warning and passed, and
+# every mutant was caught; 1 otherwise.
+#
+# Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[CmdletBinding()]
+param(
+    [ValidateSet("msvc6", "ow")]
+    [string[]]$Compiler = @("msvc6", "ow"),
+    [switch]$Rebuild,
+    [string]$Out = "",
+    [switch]$NoMutants,
+    [switch]$NoLegs,
+    [int]$AlterJobs = 0
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version 2.0
+$Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+# The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
+. (Join-Path $PSScriptRoot "altpar.ps1")
+$AltJobs = Get-AlterJobs $AlterJobs
+# Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
+if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
+if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
+# The compile-only legs' kits (record 0044, section 22; task 8.3): the NT 4.0 DDK
+# and WDK 7.1, as test-contract.ps1 finds them.
+if (-not $env:RDCU_NT4DDK) { $kitDir = Join-Path $Root "tools\nt4ddk"; if (Test-Path -LiteralPath (Join-Path $kitDir "inc\ntddk.h")) { $env:RDCU_NT4DDK = $kitDir } }
+if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
+. (Join-Path $PSScriptRoot "testcache.ps1")
+if ($Out -eq "") { $Out = Join-Path $Root "out\video-test" }
+# A full path: the altered copies run in working folders of their own (altpar.ps1).
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+
+$Video = "$Root\src\class\video"
+$Tests = @{
+    "rdcuvdtc" = @("$Root\tests\host\rdcuvdtc.c", "$Video\rdcuvdco.c", "$Video\rdcuvdfm.c", "$Root\src\common\rdcuclut.c",
+                   "$Root\tests\host\rdcuclfh.c", "$Root\tests\host\rdcuclfw.c", "$Root\tests\host\rdcuclfb.c",
+                   "$Root\tests\host\rdcuclfl.c")
+}
+$Inc = @("$Video", "$Root\src\include", "$Root\src\common", "$Root\src\include", "$Root\tests\host")
+
+$NL = "`r`n"
+# Each mutant: a name, the rule it breaks, and its edits (fragment,
+# replacement) of rdcuvdco.c.
+$Mutants = @(
+    @{ Name = "stop-busy-as-done"; Rule = "a stop that finds Work's recovery holding the stream once the resets have ended answers done, not busy";
+       Edits = @(, @("            if (u->Owned) r = RDCUCL_E_BUSY;", "            if (u->Owned) r = USB_OK;")) },
+    @{ Name = "stop-close-refused-done"; Rule = "a stop whose close a later reset's gate refused answered done with the pipe standing";
+       Edits = @(, @("    r = u->Pipe != NULL ? RDCUCL_E_BUSY : u->AltLast;", "    r = u->AltLast;")) },
+    @{ Name = "stop-kept-done"; Rule = "a stop with a kept transfer answered done while the streaming alternate stays selected";
+       Edits = @(, @("        else if (u->Kept) r = RDCUCL_E_KEPT;", "        else if (u->Kept) r = RDCUCL_OK;")) },
+    @{ Name = "stop-alt-refused-done"; Rule = "a stop whose selection of alternate 0 was refused answered done while the camera may still stream";
+       Edits = @(, @("    r = u->Pipe != NULL ? RDCUCL_E_BUSY : u->AltLast;", "    r = u->Pipe != NULL ? RDCUCL_E_BUSY : USB_OK;")) },
+    @{ Name = "stop-resets-not-awaited"; Rule = "a stop taken during a reset does not wait for every reset begun to end";
+       Edits = @(, @("        if (u->ResetsEnded == u->ResetGen) {", "        if (u->ResetGen != 0) {")) },
+    @{ Name = "format-21-byte-taken"; Rule = "an uncompressed format descriptor of 21 bytes taken (its bBitsPerPixel one byte past it), as the file arrived";
+       Edits = @(, @("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */", "            if (d[0] < 21) {                 /* a fixed part shorter than the checks need */")) },
+    @{ Name = "mjpeg-short-taken"; Rule = "an MJPEG format descriptor shorter than its 11-byte fixed part taken, as the file arrived";
+       Edits = @(, @("            if (d[0] < 11) {", "            if (0) {")) },
+    @{ Name = "get-cur-start"; Rule = "the probe starts from GET_CUR, as usbvideo.c did, not from the camera's defaults (uvc.c, record 0014 section 4)";
+       Edits = @(, @("VsCtl(u, GET_DEF, VS_PROBE_CONTROL, probe, plen, NULL) != USB_OK", "VsCtl(u, GET_CUR, VS_PROBE_CONTROL, probe, plen, NULL) != USB_OK")) },
+    @{ Name = "def-garbage-kept"; Rule = "what a refused GET_DEF left in the structure kept (against a camera that leaves garbage)";
+       Edits = @(, @("if (VsCtl(u, GET_DEF, VS_PROBE_CONTROL, probe, plen, NULL) != USB_OK) UsbMemSet(probe, 0, sizeof(probe));", "VsCtl(u, GET_DEF, VS_PROBE_CONTROL, probe, plen, NULL);")) },
+    @{ Name = "def-required"; Rule = "a refused GET_DEF ends the start";
+       Edits = @(, @("!= USB_OK) UsbMemSet(probe, 0, sizeof(probe));", "!= USB_OK) return RDCUCL_E_IO;")) },
+    @{ Name = "probe-one-length"; Rule = "the probe set at one length, no shorter form tried";
+       Edits = @(, @("    for (i = 0; i < 3; i++) {$NL        if (lens[i] > *Len) continue;", "    for (i = 0; i < 1; i++) {$NL        if (lens[i] > *Len) continue;")) },
+    @{ Name = "probe-longer-than-version"; Rule = "a form longer than the version names sent";
+       Edits = @(, @("        if (lens[i] > *Len) continue;", "        ;")) },
+    @{ Name = "probe-length-kept"; Rule = "the length taken not the one the rest of the negotiation uses";
+       Edits = @(, @("            *Len = lens[i];", "            ;")) },
+    @{ Name = "probe-order"; Rule = "the shortest form tried first";
+       Edits = @(, @("{ 48, 34, 26 }", "{ 26, 34, 48 }")) },
+    @{ Name = "probe-no-26"; Rule = "the shortest form never tried";
+       Edits = @(, @("{ 48, 34, 26 }", "{ 48, 34, 34 }")) },
+    @{ Name = "probe-none-taken"; Rule = "a probe no length of which was taken answered as taken";
+       Edits = @(, @("    return r;$NL}$NL${NL}/* Submit FALSE", "    return USB_OK;$NL}$NL${NL}/* Submit FALSE")) },
+    @{ Name = "commit-ignored"; Rule = "a refused commit taken as done";
+       Edits = @(, @("r = VsCtl(u, SET_CUR, VS_COMMIT_CONTROL, probe, plen, NULL);", "VsCtl(u, SET_CUR, VS_COMMIT_CONTROL, probe, plen, NULL); r = USB_OK;")) },
+    @{ Name = "chosen-format-ignored"; Rule = "the format the camera chose not taken";
+       Edits = @(, @("            if (u->FmtIdx[f] != probe[2]) continue;", "            if (f != (int)In->Format) continue;")) },
+    @{ Name = "alt-largest-fit"; Rule = "the largest setting that carries the payload, not the smallest";
+       Edits = @(, @("if (u->Alts[i].Bytes >= payload && u->Alts[i].Bytes < best)", "if (u->Alts[i].Bytes >= payload)")) },
+    @{ Name = "alt-fallback"; Rule = "the first setting when none carries the payload";
+       Edits = @(, @("if (u->Alts[i].Bytes == largest) a = (int)i;", "if (u->Alts[i].Bytes == largest) a = 0;")) },
+    @{ Name = "intervals-unsorted"; Rule = "a discrete interval list kept in the descriptor's order";
+       Edits = @(, @("for (j = n; j > 0 && R->Interval[j - 1] > v; j--)", "for (j = n; j > 0 && 0; j--)")) },
+    @{ Name = "eof-not-held"; Rule = "the end bit of a payload that goes on taken at once";
+       Edits = @(, @("        if (u->DeferEof) u->PendingEof = 1;", "        if (0) u->PendingEof = 1;")) },
+    @{ Name = "bulk-no-split"; Rule = "a bulk payload that spans transfers not followed";
+       Edits = @(, @("    if (len == size && u->BulkPayload > len && len >= 2 && p[0] >= 2 && p[0] <= len) {", "    if (0) {")) },
+    @{ Name = "fid-ignored"; Rule = "a new frame id not a new frame";
+       Edits = @(, @("    if (u->FidValid && (fl & 1) != u->Fid) FrameDone(u);", "    if (0) FrameDone(u);")) },
+    @{ Name = "error-bit-ignored"; Rule = "the header's error bit not carried to the frame";
+       Edits = @(, @("    if (fl & 0x40) u->FillErr = 1;", "    ;")) },
+    @{ Name = "size-ignored"; Rule = "a frame of the wrong size not flagged";
+       Edits = @(, @("    if (u->Expected && u->FillLen != u->Expected) u->FillErr = 1;", "    ;")) },
+    @{ Name = "lost-packet-ignored"; Rule = "a lost packet not flagged";
+       Edits = @(, @("} else if (x->Pkt[i].Status != USB_OK) u->FillErr = 1;", "}")) },
+    @{ Name = "overflow-ignored"; Rule = "a frame larger than the buffer not flagged";
+       Edits = @(, @("    if (u->FillOver) u->FillErr = 1;", "    ;")) },
+    @{ Name = "truncated-unflagged"; Rule = "a read cut short not flagged";
+       Edits = @(, @("        h->Flags |= 2;", "        ;")) },
+    @{ Name = "iso-not-asap"; Rule = "an isochronous transfer not started as soon as possible (question 833)";
+       Edits = @(, @("x->X.Flags = RDCUCL_XF_ISO_ASAP | RDCUCL_XF_SHORT_OK;", "x->X.Flags = RDCUCL_XF_SHORT_OK;")) },
+    @{ Name = "iso-packets-overlap"; Rule = "the packets not back to back (question 833)";
+       Edits = @(, @("x->Pkt[i].Offset = i * per;", "x->Pkt[i].Offset = 0;")) },
+    @{ Name = "iso-max-ignored"; Rule = "packets beyond the layer below's largest transfer (question 833)";
+       Edits = @(, @("if (maxXfer && npkt * u->Alts[a].Bytes > maxXfer)", "if (0)")) },
+    @{ Name = "bulk-max-ignored"; Rule = "a bulk transfer beyond the layer below's largest (question 834)";
+       Edits = @(, @("        if (maxXfer && size > maxXfer) {", "        if (0) {")) },
+    @{ Name = "bulk-short-error"; Rule = "a short bulk transfer an error (question 834)";
+       Edits = @(, @("    } else {$NL        x->X.Flags = RDCUCL_XF_SHORT_OK;$NL    }", "    } else {$NL        x->X.Flags = 0;$NL    }")) },
+    @{ Name = "bulk-one-transfer"; Rule = "the bulk pipe stated with one transfer, six given (question 834)";
+       Edits = @(, @("caps.Transfers = NXFER;$NL        caps.MaxLength = size;", "caps.Transfers = 1;$NL        caps.MaxLength = size;")) },
+    @{ Name = "retry-lost"; Rule = "a refused resubmit not given to Work (question 835)";
+       Edits = @(, @("        u->Retry = 1;                                   /* Work tries again */", "        ;")) },
+    @{ Name = "retry-not-again"; Rule = "Work not asked again while the resubmit is refused (question 835)";
+       Edits = @(, @("    *NotBefore = RdcuClClockMs() + RETRY_MS;$NL    return RDCUCL_WORK_PASS_DONE;", "    return RDCUCL_WORK_IDLE;")) },
+    @{ Name = "kept-freed"; Rule = "the buffers a kept transfer may hold freed at the stop (question 835)";
+       Edits = @(, @("    if (!u->Kept) FreeBuffers(u);", "    FreeBuffers(u);")) },
+    @{ Name = "kept-detach-frees"; Rule = "the instance that holds a kept transfer freed at the detach (question 835)";
+       Edits = @(, @("if (!u->Kept) RdcuClMemFree(u);", "RdcuClMemFree(u);")) },
+    @{ Name = "gate-frees"; Rule = "a close refused by a reset's gate taken as done (question 835)";
+       Edits = @(, @("            if (!Wait) return;", "            if (!Wait) break;")) },
+    @{ Name = "reset-gives-in-restore"; Rule = "the transfers given inside the reset's restore (question 836)";
+       Edits = @(, @("r = StartNow(u, &u->Request, &status, FALSE);", "r = StartNow(u, &u->Request, &status, TRUE);")) },
+    @{ Name = "reset-not-resumed"; Rule = "Work not asked to give the transfers after the reset (question 836)";
+       Edits = @(, @("u->Retry = u->Running;", "u->Retry = 0;")) },
+    @{ Name = "reset-controls-lost"; Rule = "the controls not set again after a reset";
+       Edits = @(, @("    r = RestoreControls(u, TRUE);", "    r = USB_OK;")) },
+    @{ Name = "frame-not-told"; Rule = "the host not told of a frame (question 832)";
+       Edits = @(, @("    RdcuVdFrameReady(u->Host);", "    ;")) },
+    @{ Name = "frame-told-locked"; Rule = "the host told of a frame with the lock held (question 832)";
+       Edits = @(, @("    u->ReadyTime = RdcuClClockMs();$NL    RdcuClUnlock(u->Host, tok);", "    u->ReadyTime = RdcuClClockMs();$NL    RdcuVdFrameReady(u->Host);$NL    RdcuClUnlock(u->Host, tok);")) },
+    @{ Name = "stream-if-not-given"; Rule = "a streaming interface not given to the core taken (question 831)";
+       Edits = @(, @(" && ((info.InterfaceMask[d[2] / 32] >> (d[2] % 32)) & 1)", "")) },
+    @{ Name = "frame-read-stopped"; Rule = "a frame read from a camera that does not stream (question 832)";
+       Edits = @(, @("    if (!u->Running || u->Stopping) return USB_ERR_PARAM;", "    if (0) return USB_ERR_PARAM;")) },
+    @{ Name = "order-ignored"; Rule = "completions put together in the order they come, not the order given (question 835)";
+       Edits = @(, @("if (u->X[k].Done && u->X[k].Order == u->NextDone) x = &u->X[k];", "if (u->X[k].Done) x = &u->X[k];")) },
+    @{ Name = "nested-assembles"; Rule = "a completion that comes while another is put together puts its own together at once (question 835)";
+       Edits = @(, @("    if (u->Assembling) {$NL        RdcuClUnlock(u->Host, tok);$NL        return;$NL    }", "    if (0) {$NL        RdcuClUnlock(u->Host, tok);$NL        return;$NL    }")) },
+    @{ Name = "kept-restart-reused"; Rule = "a restart whose stop found a kept transfer goes on (question 835)";
+       Edits = @(, @("    if (u->Kept) return RDCUCL_E_KEPT;             /* the stop found", "    if (0) return RDCUCL_E_KEPT;             /* the stop found")) },
+    @{ Name = "control-if-not-given"; Rule = "a control interface not given to the core taken (question 831)";
+       Edits = @(, @(" ||$NL        !((info.InterfaceMask[Number / 32] >> (Number % 32)) & 1)", "")) },
+    @{ Name = "stop-in-reset-lost"; Rule = "a stop taken during the reset not ended at its end (question 836)";
+       Edits = @(, @("            if (u->Running && !u->Want) {", "            if (0) {")) },
+    @{ Name = "detach-no-wait"; Rule = "the detach not waiting out a reset's gate (question 835)";
+       Edits = @(, @("    StopNow(u, TRUE, TRUE);", "    StopNow(u, TRUE, FALSE);")) },
+    @{ Name = "refused-place-kept"; Rule = "a refused submit's place in the order not given back (question 835)";
+       Edits = @(, @("            u->NextSeq--;                           /* the one giver", "            ;                           /* the one giver")) },
+    @{ Name = "held-not-recovered"; Rule = "the stream and controls a reset left owed under a call not recovered by Work (question 835)";
+       Edits = @(, @("    recover = (BOOLEAN)(u->RestoreOwed && !u->Resetting && !u->Gone && !u->Owned);", "    recover = FALSE;")) },
+    @{ Name = "held-controls-lost"; Rule = "the controls not set again by the recovery (question 835)";
+       Edits = @(, @("    RestoreControls(u, FALSE);$NL    StopNow(u, TRUE, FALSE);", "    StopNow(u, TRUE, FALSE);")) },
+    @{ Name = "short-pu"; Rule = "a processing unit's bitmap read past its length";
+       Edits = @(, @(" && 8 + k < d[0]", "")) },
+    @{ Name = "control-get-refused-read"; Rule = "a refused GET of a control's value, range, step or default read back as the camera's";
+       Edits = @(, @("    if (r != USB_OK) return r;$NL    if (got != Len) return USB_ERR_IO;", "    if (got != Len) return USB_ERR_IO;")) },
+    @{ Name = "control-get-short-read"; Rule = "a short GET of a control's value, range, step or default read back as the camera's";
+       Edits = @(, @("    if (got != Len) return USB_ERR_IO;", "")) },
+    @{ Name = "bitmap-bit18-any-version"; Rule = "contrast auto taken from a camera of UVC 1.1, which reserves the bit (question 1069)";
+       Edits = @(, @("            if (k == 18 && u->Bcd < 0x0150) continue;", "")) },
+    @{ Name = "bitmap-no-autos"; Rule = "the automatic controls' bits not taken as selectors";
+       Edits = @(, @("0x0C, 0, 4, 5, 0x10, 0x0B, 0x0D, 0, 0, 0, 0, 0x13 }", "0x0C, 0, 4, 5, 0, 0, 0, 0, 0, 0, 0, 0x13 }")) },
+    @{ Name = "auto-len-two"; Rule = "an automatic control sent and read as two bytes, not one";
+       Edits = @(, @("    if (Sel == WINUSB_VCTL_POWERLINE || IsAuto(Sel)) return 1;", "    if (Sel == WINUSB_VCTL_POWERLINE) return 1;")) },
+    @{ Name = "component-len-two"; Rule = "white balance component sent and read as two bytes, not four";
+       Edits = @(, @("    return (USHORT)(Sel == WINUSB_VCTL_WB_COMP ? 4 : 2);", "    return 2;")) },
+    @{ Name = "auto-range-asked"; Rule = "an automatic control asked GET_MIN, GET_MAX and GET_RES, which it need not answer (question 1064)";
+       Edits = @(@("    if (IsAuto(s)) {", "    if (0) {"), @("    if (!IsAuto(s) && s != WINUSB_VCTL_POWERLINE) {", "    if (s != WINUSB_VCTL_POWERLINE) {")) },
+    @{ Name = "powerline-top-any-version"; Rule = "power line frequency's value 3 taken from a camera of UVC 1.1";
+       Edits = @(, @("top = u->Bcd >= 0x0150 ? 3 : 2;", "top = 3;")) },
+    @{ Name = "powerline-reversed-taken"; Rule = "power line frequency's range taken with its minimum above its maximum";
+       Edits = @(, @(" || lo > hi || hi > top) {", " || hi > top) {")) },
+    @{ Name = "powerline-camera-ignored"; Rule = "power line frequency's range never the camera's";
+       Edits = @(, @("        if (CtlGet(u, s, GET_MIN, 1, &lo) != USB_OK ||", "        if (1 ||")) },
+    @{ Name = "info-refused-fails"; Rule = "a refused GET_INFO refusing the call (question 1065)";
+       Edits = @(, @("    c->Info = CtlGet(u, s, GET_INFO, 1, &info) == USB_OK ? ((ULONG)info & 0xFFUL) | WINUSB_VCTL_INFO_READ : 0;", "    r = CtlGet(u, s, GET_INFO, 1, &info);$NL    if (r != USB_OK) return r;$NL    c->Info = (ULONG)info | WINUSB_VCTL_INFO_READ;")) },
+    @{ Name = "info-no-read-bit"; Rule = "GET_INFO's answer given without its read bit";
+       Edits = @(, @("| WINUSB_VCTL_INFO_READ : 0;", ": 0;")) },
+    @{ Name = "info-wrong-request"; Rule = "GET_INFO asked by GET_LEN's code (0x85)";
+       Edits = @(, @("#define GET_INFO                0x86", "#define GET_INFO                0x85")) },
+    @{ Name = "manual-auto-not-off"; Rule = "a manual set made while its automatic control is on (question 1063)";
+       Edits = @(, @("            if (on != 0) {$NL                r = CtlSet(u, a, 0);", "            if (0) {$NL                r = CtlSet(u, a, 0);")) },
+    @{ Name = "manual-auto-always-set"; Rule = "the automatic control set off by every manual set, though it is off";
+       Edits = @(, @("            if (on != 0) {", "            if (1) {")) },
+    @{ Name = "manual-mode-not-kept"; Rule = "manual mode not kept for a reset where no set of the automatic control was needed (question 1066)";
+       Edits = @(, @("            u->ControlSet |= 1UL << a;$NL            u->ControlValue[a] = 0;", "            ;")) },
+    @{ Name = "restore-number-order"; Rule = "the controls set again in selector order, an automatic control after its manual one";
+       Edits = @(, @("            if (!(u->ControlSet & (1UL << k)) || (IsAuto(k) ? pass != 0 : pass != 1)) continue;", "            if (!(u->ControlSet & (1UL << k)) || pass != 0) continue;")) },
+    @{ Name = "restore-auto-on-not-left"; Rule = "a manual control set again while its automatic control was last set on";
+       Edits = @(, @("            if (a != 0 && (u->ControlSet & (1UL << a)) && u->ControlValue[a] != 0) continue;", "")) },
+    @{ Name = "restore-refusal-ignored"; Rule = "a refused set of the restore not answered by the reset's restore";
+       Edits = @(, @("            if (r != USB_OK && Stop) return r;", "")) },
+    # the merge's descriptor checks (record 0044, section 22; questions 1110 to 1118)
+    @{ Name = "even-sides-unchecked"; Rule = "a 12-bit frame of odd sides taken (question 1118)";
+       Edits = @(, @("        if ((w & 1) || (h & 1)) return 1;      /* the chroma planes halve the sides */", "        ;")) },
+    @{ Name = "frame-bound-unchecked"; Rule = "a frame above the size bound kept at the parse (question 1118)";
+       Edits = @(, @("        if (VdBytes(R->Width, R->Height, F->BitsPerPixel, &exact) || exact > MAX_FRAME_BYTES) {", "        if (VdBytes(R->Width, R->Height, F->BitsPerPixel, &exact)) {")) },
+    @{ Name = "discrete-full-list"; Rule = "a default past the public eight not sought in the whole list (question 1111)";
+       Edits = @(, @("        for (k = 0; k < type; k++) {", "        for (k = 0; k < type && k < WINUSB_VID_INTERVALS; k++) {")) },
+    @{ Name = "endpoint-reserved-address"; Rule = "an endpoint address with its reserved bits set taken (question 1113)";
+       Edits = @(, @("            if (d[2] & 0x70) continue;          /* bEndpointAddress's reserved bits 6 to 4 set (USB 2.0, Table 9-13) */", "            ;")) },
+    @{ Name = "endpoint-zero"; Rule = "an endpoint 0 taken (question 1113)";
+       Edits = @(, @("            if ((d[2] & 0x0F) == 0) continue;   /* no endpoint 0 */", "            ;")) },
+    @{ Name = "transaction-encoding"; Rule = "the reserved fourth transaction encoding taken (question 1113)";
+       Edits = @(, @("                if (((mp >> 11) & 3) == 3) continue;  /* the reserved fourth transaction encoding (USB 2.0, Table 9-13) */", "                ;")) },
+    @{ Name = "block-crossed"; Rule = "a class descriptor that runs past wTotalLength published (question 1113)";
+       Edits = @(, @("        if (d >= csEnd || (ULONG)(csEnd - d) < d[0]) break;   /* a class descriptor at or past the header's block ends the walk */", "        if (d >= csEnd) break;")) },
+    @{ Name = "block-beyond"; Rule = "a class descriptor starting beyond wTotalLength published (question 1113)";
+       Edits = @(, @("        if (d >= csEnd || (ULONG)(csEnd - d) < d[0]) break;   /* a class descriptor at or past the header's block ends the walk */", "        if ((ULONG)(csEnd - d) < d[0]) break;")) },
+    @{ Name = "mjpeg-flag-kept"; Rule = "a reused format slot keeps its MJPEG flag (question 1112)";
+       Edits = @(, @("            u->Mjpeg[f] = 0;                    /* a reused slot must not keep its MJPEG flag (question 1112) */", "            ;")) },
+    @{ Name = "mjpeg-bpp-kept"; Rule = "a reused format slot keeps an uncompressed format's bits per pixel for MJPEG (question 1112)";
+       Edits = @(, @("            u->Pub.Format[f].BitsPerPixel = 0;    /* MJPEG is compressed: 0 (question 1112) */", "            ;")) },
+    @{ Name = "still-bit-ignored"; Rule = "the payload header's still bit not set (question 1116)";
+       Edits = @(, @("    if (fl & 0x20) u->FillStill = 1;", "    ;")) },
+    @{ Name = "still-not-published"; Rule = "the still bit not published with the frame (question 1116)";
+       Edits = @(, @("    u->ReadyFlags = (u->FillErr ? 1 : 0) | (u->FillStill ? WINUSB_VID_FRAME_HDR_STILL : 0);", "    u->ReadyFlags = (u->FillErr ? 1 : 0);")) },
+    @{ Name = "still-not-cleared-empty"; Rule = "a header-only still payload marks the next frame (question 1116)";
+       Edits = @(, @("    if (u->FillLen == 0) { u->FillStill = 0; return; }", "    if (u->FillLen == 0) { return; }")) },
+    @{ Name = "signed-ignored"; Rule = "brightness and hue not signed (question 1117)";
+       Edits = @(, @("    if (s == WINUSB_VCTL_BRIGHTNESS || s == WINUSB_VCTL_HUE) {", "    if (0) {")) },
+    @{ Name = "getcur-short-ignored"; Rule = "a short GET_CUR of the probe taken as answered (question 1114)";
+       Edits = @(, @("        if (got < plen) {", "        if (0) {")) },
+    @{ Name = "payload-1-accepted"; Rule = "a probe payload below 2 taken (question 1114)";
+       Edits = @(, @("        if (payload < 2) {", "        if (0) {")) },
+    @{ Name = "frame-index-taken"; Rule = "a frame index 0 or above the count taken (question 1111)";
+       Edits = @(, @("    if (idx == 0 || idx > bNumFrames) {", "    if (0) {")) },
+    @{ Name = "frame-seen-taken"; Rule = "a frame index seen before taken again (question 1111)";
+       Edits = @(, @("    for (k = 0; k < F->NumFrames; k++) if (u->FrIdx[f][k] == idx) {", "    for (k = 0; k < F->NumFrames; k++) if (0) {")) },
+    @{ Name = "format-index-taken"; Rule = "a format index 0 taken (question 1112)";
+       Edits = @(, @("            if (d[3] == 0) {                    /* bFormatIndex 0 */", "            if (0) {                    /* bFormatIndex 0 */")) },
+    @{ Name = "format-seen-taken"; Rule = "a format index seen before taken again (question 1112)";
+       Edits = @(, @("            for (k = 0; k < (int)u->Pub.NumFormats; k++) if (u->FmtIdx[k] == d[3]) seen = 1;", "            for (k = 0; k < (int)u->Pub.NumFormats; k++) if (0) seen = 1;")) },
+    @{ Name = "frame-subtype-taken"; Rule = "a frame under a format of another subtype taken (question 1111)";
+       Edits = @(, @("            if ((d[2] == VS_FRAME_UNCOMPRESSED && fmtSub[f] != VS_FORMAT_UNCOMPRESSED) ||", "            if ((0) ||")) },
+    @{ Name = "frame-length-taken"; Rule = "a frame of a length other than 26 + 4n or 38 taken (question 1111)";
+       Edits = @(, @("    if (type == 0 ? d[0] != 38 : d[0] != 26 + 4 * type) {", "    if (0) {")) },
+    @{ Name = "frame-bitrate-taken"; Rule = "a frame whose minimum bit rate is above its maximum taken (question 1111)";
+       Edits = @(, @("    if (d[2] != VS_FRAME_FRAME_BASED && GET32(d + 9) > GET32(d + 13)) {", "    if (0) {")) },
+    @{ Name = "continuous-min-zero"; Rule = "a continuous range whose minimum is 0 taken (question 1111)";
+       Edits = @(, @("mn == 0 || ", "")) },
+    @{ Name = "continuous-zero-step"; Rule = "a continuous range whose step is 0 taken (question 1111)";
+       Edits = @(, @(" || step == 0 || ", " || ")) },
+    @{ Name = "continuous-default-outside"; Rule = "a continuous range whose default is outside it taken (question 1111)";
+       Edits = @(, @(" || def < mn || def > mx || ", " || ")) },
+    @{ Name = "continuous-off-step"; Rule = "a continuous range whose default is off its step taken (question 1111)";
+       Edits = @(, @(" || (def - mn) % step != 0) {", " || 0) {")) },
+    @{ Name = "discrete-zero-kept"; Rule = "a zero discrete value kept (question 1111)";
+       Edits = @(, @("            if (v == 0) continue;", "            ;")) },
+    @{ Name = "discrete-default-taken"; Rule = "a discrete frame whose default is not among its values taken (question 1111)";
+       Edits = @(, @("        if (!found) {", "        if (0) {")) },
+    @{ Name = "bpp-pairing-taken"; Rule = "a GUID whose bits per pixel do not match taken (question 1111)";
+       Edits = @(, @("            if (d[2] == VS_FORMAT_UNCOMPRESSED && GuidBpp(d + 5, &want) && d[21] != want) {", "            if (d[2] == VS_FORMAT_UNCOMPRESSED && GuidBpp(d + 5, &want) && 0) {")) },
+    @{ Name = "input-header-taken"; Rule = "a VS input header whose length does not match its counts taken (question 1113)";
+       Edits = @(, @("    if (hdr == NULL || hdr[0] < 13 || hdr[0] != 13 + hdr[3] * hdr[12]) {", "    if (hdr == NULL) {")) },
+    @{ Name = "two-byte-walk"; Rule = "a descriptor of two bytes not ending the walk (question 1113)";
+       Edits = @(, @("        if (d[0] < 3) break;                    /* a bLength below 3 ends the walk */", "        ;")) },
+    @{ Name = "iso-alt-zero-taken"; Rule = "an isochronous endpoint at alternate 0 taken (question 1113)";
+       Edits = @(, @("                if (alt == 0) continue;         /* no isochronous endpoint at alternate 0 */", "                ;")) },
+    @{ Name = "full-transactions-taken"; Rule = "a full-speed endpoint with more than one transaction taken (question 1113)";
+       Edits = @(, @("                if (u->Speed == RDCUCL_SPEED_FULL && ((mp >> 11) & 3) != 0) continue;", "                ;")) },
+    @{ Name = "hb-undersized-taken"; Rule = "an undersized high-bandwidth packet taken (question 1113)";
+       Edits = @(, @("                if (u->Speed == RDCUCL_SPEED_HIGH && ((mp >> 11) & 3) == 1 && (mp & 0x7FF) < 513) continue;", "                ;")) },
+    @{ Name = "bulk-alt-taken"; Rule = "a bulk endpoint at an alternate other than 0 taken (question 1113)";
+       Edits = @(, @("                if (alt == 0 && u->BulkEp == NULL) u->BulkEp = d;", "                u->BulkEp = d;")) },
+    @{ Name = "endpoint-named-taken"; Rule = "an endpoint the header does not name taken (question 1113)";
+       Edits = @(, @("            if (d[2] != vsEp) continue;         /* only the endpoint the header names */", "            ;")) },
+    @{ Name = "wmax-reserved-taken"; Rule = "wMaxPacketSize's reserved bits taken (question 1113)";
+       Edits = @(, @("            if (mp & 0xE000) continue;          /* wMaxPacketSize's reserved bits 15 to 13 set (USB 2.0, Table 9-13) */", "            ;")) },
+    @{ Name = "still-not-cleared-start"; Rule = "the still bit not cleared at the start (question 1116)";
+       Edits = @(, @("    u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0; u->FillStill = 0;", "    u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0;")) },
+    @{ Name = "probe-interval-taken"; Rule = "a negotiated interval not the frame's taken (question 1114)";
+       Edits = @(, @("        if (interval == 0 || !IntervalOk(u->IvPtr[fi][fr], u->IvCount[fi][fr], interval)) {", "        if ((void)sizeof(&IntervalOk), 0) {")) }
+)
+
+function Build-Test {
+    # Builds test $Name from $Srcs. Returns the exe path, or "" when the
+    # build failed; $script:Warn gets the warnings. The image's lock, taken
+    # by the reuse check, is kept for the caller, which lets it go
+    # (Exit-TestLock) once the test program has run, so the image built or
+    # checked is the one run; it is let go here on a failed build and on
+    # anything that throws.
+    param([string]$C, [string]$Dir, [string]$Name, [string[]]$Srcs)
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    $exe = Join-Path $Dir "$Name.exe"
+    $log = Join-Path $Dir "$Name.build.log"
+    $srcs = $Srcs
+    $inc = $Inc
+    $old = $ErrorActionPreference
+    $since = [DateTime]::UtcNow
+    $built = 0
+    $ok = $false
+    try {
+        $ErrorActionPreference = "Continue"
+        if ($C -eq "msvc6") {
+            $i = @($inc | ForEach-Object { "-I$_" })
+            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
+            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+        } else {
+            $i = @($inc | ForEach-Object { "-i=$_" })
+            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
+            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+        }
+        $ErrorActionPreference = $old
+        $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
+        # The stamp, written only when this build made the image. An image
+        # this build did not make (a failed build that could not replace an
+        # older one) is a failed build.
+        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+            Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
+            return ""
+        }
+        $ok = $true
+        return $exe
+    } finally {
+        $ErrorActionPreference = $old
+        if (-not $ok) { Exit-TestLock $exe }
+    }
+}
+
+$bad = $false
+$CoreText = [System.IO.File]::ReadAllText((Join-Path $Video "rdcuvdco.c"))
+foreach ($c in $Compiler) {
+    $dir = Join-Path $Out $c
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $oldPath = $env:PATH
+    $oldInc = $env:INCLUDE
+    $oldLib = $env:LIB
+    try {
+        if ($c -eq "msvc6") {
+            if (-not $env:RDCU_MSVC6) { Write-Host "$c`: RDCU_MSVC6 not set"; $bad = $true; continue }
+            $m = $env:RDCU_MSVC6
+            $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$oldPath"
+            $env:INCLUDE = "$m\VC98\INCLUDE"
+            $env:LIB = "$m\VC98\LIB"
+            $kitDirs = @("$m\VC98\BIN", "$m\Common\MSDev98\Bin")
+        } else {
+            if (-not $env:WATCOM) { Write-Host "$c`: WATCOM not set"; $bad = $true; continue }
+            $bin = Join-Path $env:WATCOM "binnt64"
+            if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
+            $env:PATH = "$bin;$oldPath"
+            $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+            $env:LIB = ""
+            $kitDirs = @($bin)
+        }
+        foreach ($t in $Tests.Keys) {
+            $exe = Build-Test $c $dir $t $Tests[$t]
+            if ($exe -eq "") {
+                Write-Host "$c $t`: BUILD FAILED"
+                $bad = $true
+                continue
+            }
+            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            $outText | ForEach-Object { Write-Host "   $_" }
+            Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
+            $script:Warn | ForEach-Object { Write-Host "   $_" }
+            if ($rc -ne 0 -or $script:Warn.Count -ne 0) { $bad = $true }
+        }
+        if ($NoMutants) { continue }
+        # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
+        $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $dir "altpar") -Body {
+            param($mu)
+            $text = $CoreText
+            $applies = $true
+            foreach ($e in $mu.Edits) {
+                $at = $text.IndexOf($e[0], [System.StringComparison]::Ordinal)
+                if ($at -lt 0) { $applies = $false; break }
+                $text = $text.Substring(0, $at) + $e[1] + $text.Substring($at + $e[0].Length)
+            }
+            if (-not $applies) {
+                Write-Host ("{0} mutant {1}: its fragment is not in rdcuvdco.c" -f $c, $mu.Name)
+                return "not applied"
+            }
+            $mdir = Join-Path $dir ("mutant-" + $mu.Name)
+            New-Item -ItemType Directory -Force -Path $mdir | Out-Null
+            $mfile = Join-Path $mdir "rdcuvdco.c"
+            [System.IO.File]::WriteAllText($mfile, $text, (New-Object System.Text.ASCIIEncoding))
+            $msrc = @($Tests["rdcuvdtc"] | ForEach-Object { if ($_ -eq "$Video\rdcuvdco.c") { $mfile } else { $_ } })
+            $mexe = Build-Test $c $mdir "rdcuvdtc" $msrc
+            if ($mexe -eq "") {
+                Write-Host ("{0} mutant {1}: BUILD FAILED" -f $c, $mu.Name)
+                return "build failed"
+            }
+            # a broken copy may fault, and its runtime's report on standard
+            # error must not stop this script
+            $ErrorActionPreference = "Continue"
+            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            $ErrorActionPreference = "Stop"
+            $summary = ($mout | Where-Object { $_ -match "^(rdcuvdtc:|FAIL)" } | Select-Object -Last 1)
+            if ($mrc -eq 0) {
+                Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
+                return "not caught"
+            }
+            Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
+            return "caught"
+        }
+        $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
+        if ($caught -ne $Mutants.Count) { $bad = $true }
+        Write-Host ("{0} mutants: {1} of {2} caught" -f $c, $caught, $Mutants.Count)
+    } finally {
+        $env:PATH = $oldPath
+        $env:INCLUDE = $oldInc
+        $env:LIB = $oldLib
+    }
+}
+# The compile-only legs (record 0044, section 22; task 8.3): rdcuvdco.c and
+# rdcuvdfm.c compiled with the NT 4.0 DDK (MSVC 6.0) and with WDK 7.1 for amd64,
+# warnings as errors, taking the flags from test-contract.ps1's legs. -NoLegs
+# skips them; a kit not found fails the run.
+if (-not $NoLegs) {
+    $LegFlags = @{
+        "nt4" = @("-nologo", "-c", "-W3", "-WX", "-Gz", "-Zp8", "-Gy", "-Oxs", "-Oy", "-GF", "-Zl", "-GX-",
+            "-D_X86_=1", "-Di386=1", "-DSTD_CALL", "-DCONDITION_HANDLING=1", "-DNT_UP=1", "-DNT_INST=0",
+            "-DWIN32=100", "-D_NT1X_=100", "-DWINNT=1", "-DDEVL=1", "-DFPO=1", "-DNDEBUG", "-D_WIN32_WINNT=0x0400");
+        "wdk71" = @("-nologo", "-c", "-W3", "-WX", "-Zl", "-GS-", "-D_AMD64_", "-D_WIN64", "-DNDEBUG")
+    }
+    foreach ($k in @("nt4", "wdk71")) {
+        $msvc = $env:RDCU_MSVC6
+        if ($k -eq "nt4") {
+            $d = $env:RDCU_NT4DDK
+            if (-not $msvc -or -not $d -or -not (Test-Path -LiteralPath "$d\inc\ntddk.h")) {
+                Write-Host "compile leg $k`: NOT FOUND (its kit)"; $bad = $true; continue
+            }
+            $cexe = "$msvc\VC98\BIN\CL.EXE"
+            $cpath = "$msvc\VC98\BIN;$msvc\Common\MSDev98\Bin"
+            $cargs = $LegFlags[$k] + @("-I$Video", "-I$Root\src\include", "-I$Root\src\common", "-I$Root\src\include", "-I$d\inc", "-I$msvc\VC98\INCLUDE")
+        } else {
+            $d = $env:RDCU_WDK71
+            if (-not $d -or -not (Test-Path -LiteralPath "$d\bin\x86\amd64\cl.exe")) {
+                Write-Host "compile leg $k`: NOT FOUND (its kit)"; $bad = $true; continue
+            }
+            $cexe = "$d\bin\x86\amd64\cl.exe"
+            $cpath = "$d\bin\x86\amd64;$d\bin\x86"
+            $cargs = $LegFlags[$k] + @("-I$Video", "-I$Root\src\include", "-I$Root\src\common", "-I$Root\src\include", "-I$d\inc\ddk", "-I$d\inc\api", "-I$d\inc\crt")
+        }
+        $legDir = Join-Path $Out "legs\$k"
+        New-Item -ItemType Directory -Force -Path $legDir | Out-Null
+        foreach ($src in @("$Video\rdcuvdco.c", "$Video\rdcuvdfm.c")) {
+            $name = [System.IO.Path]::GetFileNameWithoutExtension($src)
+            $obj = Join-Path $legDir "$name.obj"
+            $log = Join-Path $legDir "$name.log"
+            if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj -Force }
+            $oldPath = $env:PATH; $oldInc = $env:INCLUDE; $oldLib = $env:LIB
+            try {
+                $env:PATH = "$cpath;$oldPath"
+                $env:INCLUDE = ""; $env:LIB = ""
+                & $cexe @($cargs) "/Fo$obj" $src *> $log
+                if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) {
+                    Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log))
+                    & $cexe @($cargs) "/Fo$obj" $src *> $log
+                }
+                $rc = $LASTEXITCODE
+            } finally {
+                $env:PATH = $oldPath; $env:INCLUDE = $oldInc; $env:LIB = $oldLib
+            }
+            $text = @()
+            if (Test-Path -LiteralPath $log) { $text = @(Get-Content -LiteralPath $log) }
+            $warn = @($text | Where-Object { $_ -match "warning|Warning!|error|Error!" })
+            if ($rc -ne 0 -or -not (Test-Path -LiteralPath $obj) -or $warn.Count -gt 0) {
+                Write-Host "compile leg $k $name`: FAILED"
+                $warn | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
+                $bad = $true
+            } else {
+                Write-Host "compile leg $k $name`: ok"
+            }
+        }
+    }
+}
+if ($bad) { exit 1 }
+exit 0

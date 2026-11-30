@@ -1,0 +1,55 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Test only, never staged (tests/guests/winwdm/README.md, "The serial case"):
+; binds rdcuser.sys on Windows 98 first edition, 98 SE, ME, 2000 and XP to
+; QEMU's USB serial adapter (USB\VID_0403&PID_6001: usb-serial, an FTDI
+; FT232), a hardware id. The shipped INFs do not match that id by
+; themselves: rdcuser9.inf lists FTDI 6001 under its manual model only, and
+; rdcuser2.inf lists the manual model alone, so the rig binds it here, as
+; RDCUMST.INF does for the storage image. It carries no file: the rig's
+; first phase copies RDCUSER.SYS to the drivers folder and this INF to the
+; INF folder before the adapter is plugged. On 98 and ME it gives the ports
+; to VCOMM (RdcUsbSerialVcomm 1, as rdcuser9.inf does); the three other
+; settings are left at their defaults. The name Windows shows is approved by the
+; maintainers (roadmap question 1333).
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGuid={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Ser%=Ser,USB\VID_0403&PID_6001
+
+; --- Windows 98 first edition, 98 SE and ME -----------------------------------
+
+[Ser]
+AddReg=Ser.Loader
+
+[Ser.Loader]
+HKR,,DevLoader,,*NTKERN
+HKR,,NTMPDriver,,RDCUSER.SYS
+HKR,,RdcUsbSerialVcomm,0x00000003,01,00,00,00
+
+; --- Windows 2000 and XP -------------------------------------------------------
+
+[Ser.NT]
+; nothing to copy or write: the image is in place before the adapter is plugged
+
+[Ser.NT.Services]
+AddService=rdcuser,0x00000002,Ser.Service
+
+[Ser.Service]
+DisplayName=%SerSvc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\RDCUSER.SYS
+
+[Strings]
+Provider="Retro Driver Consortium"
+Ser="USB serial, class rig test only (RDC)"
+SerSvc="USB serial, class rig test only (RDC)"

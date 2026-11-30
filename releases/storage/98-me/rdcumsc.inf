@@ -1,0 +1,88 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; rdcumsc.inf - the storage WDM front end, rdcumsc.sys (design record 0029,
+; section 9; roadmap task 5.1).
+;
+; It binds the driver to the mass storage interfaces the front end is made
+; for: Bulk-Only, class 08h, protocol 50h, for subclasses 02h (SFF-8020i, CD
+; and DVD drives), 04h (UFI floppy drives), 05h (SFF-8070i) and 06h (SCSI
+; transparent); and CBI, protocols 00h (with a completion interrupt) and 01h
+; (without), for 06h and for 04h (UFI floppy drives). The class table matches
+; class 08h, and the unit core refuses a protocol other than Bulk-Only's and
+; CBI's (src/basic/storage/rdcumsco.c, RdcuMsMatch and MsClAttach; record
+; 0029, section 9.1); the subclasses are the ones the core pads the command
+; block for (MsClAttach's CdbPad12) and 06h, the one left to SCSI. Not
+; listed: UAS (06h/62h), which the UAS front end serves (rdcuas.inf); RBC
+; (01h) and QIC-157 tape (03h), which the upper sides do not present as a
+; disk or a CD or DVD drive.
+;
+; The systems are Windows 98 first edition and Second Edition, which have no
+; mass storage driver of their own. ME carries one, and 2000 and later carry
+; usbstor.sys, so the installer offers this file only where rdc-usb-windows's
+; task 11.21 finds no storage driver (record 0029, section 2). Windows 95 and
+; NT 3.1 to 4.0 are installed by rdc-winwdm's installer, with no INF of this
+; repository; no NT and no 64-bit section here, the image being installed on
+; x86 alone (scripts/build-msfe.ps1).
+;
+; The file loads the image through *NTKERN and NTMPDriver, with no upper
+; filter: the I/O Supervisor side is the driver's own upper path there
+; (record 0034), not NUSB's.
+;
+; It writes the one setting the front end reads, RdcUsbStorageMaxTransferKB,
+; at its default and never over a value already there (record 0029, section
+; 9.4); docs/using/storage.md documents it. The maintainers approved the
+; names (roadmap question 1333). ASCII only, CRLF line
+; endings.
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Bulk%=RdcuMsc,USB\Class_08&SubClass_02&Prot_50
+%Bulk%=RdcuMsc,USB\Class_08&SubClass_05&Prot_50
+%Bulk%=RdcuMsc,USB\Class_08&SubClass_06&Prot_50
+%Cbi%=RdcuMsc,USB\Class_08&SubClass_06&Prot_00
+%Cbi%=RdcuMsc,USB\Class_08&SubClass_06&Prot_01
+%Ufi%=RdcuMsc,USB\Class_08&SubClass_04&Prot_00
+%Ufi%=RdcuMsc,USB\Class_08&SubClass_04&Prot_01
+%Ufi%=RdcuMsc,USB\Class_08&SubClass_04&Prot_50
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcumsc.sys=1
+
+[DestinationDirs]
+RdcuMsc.Copy=10,system32\drivers
+
+[RdcuMsc]
+CopyFiles=RdcuMsc.Copy
+AddReg=RdcuMsc.AddReg
+
+[RdcuMsc.Copy]
+rdcumsc.sys
+
+; The unit core's one setting (RdcuMsClass.Settings). A 9x install file writes
+; a DWORD as its four bytes; 0 lets the core choose the transfer by the
+; device's speed. Never over a value already there. The Realtek card
+; readers' module reads no setting (RdcuRtsxClass has none, its largest
+; command a fixed 64 KB): on a reader the value is written and not read.
+[RdcuMsc.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,rdcumsc.sys
+HKR,,RdcUsbStorageMaxTransferKB,0x00000003,00,00,00,00
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium drivers"
+Bulk="USB mass storage (bulk-only) (RDC)"
+Cbi="USB mass storage (CBI) (RDC)"
+Ufi="USB floppy drive (UFI) (RDC)"

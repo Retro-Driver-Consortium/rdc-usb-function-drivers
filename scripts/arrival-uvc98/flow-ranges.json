@@ -1,0 +1,630 @@
+{
+ "about": "The range map of the webcam front end's request policy and ownership (design record 0044, sections 4, 9 step 3 and 14; roadmap task 8.2; questions 890 to 895): uvc98's uvcown.h, uvcflow.h, uvcown.c and uvcflow.c of the candidate candidate/usb-wdm-free/uvc98 into src/class/video/rdcuvdfl.h and rdcuvdfl.c, and its host tests owntest.c and flowtest.c into tests/host/rdcuvdto.c and rdcuvdtr.c; every line of the six files placed once, the edits each pinned by the SHA-1 of the candidate lines it replaces and with its reason. scripts/arrival-uvc98/uvc98_flow.py checks it with scripts/arrival-test-uac1/uac1_arrival.py's code.",
+ "files": [
+  "candidate/usb-wdm-free/uvc98/uvcown.h",
+  "candidate/usb-wdm-free/uvc98/uvcflow.h",
+  "candidate/usb-wdm-free/uvc98/uvcown.c",
+  "candidate/usb-wdm-free/uvc98/uvcflow.c",
+  "candidate/usb-wdm-free/uvc98/owntest.c",
+  "candidate/usb-wdm-free/uvc98/flowtest.c"
+ ],
+ "renames": [],
+ "ranges": [
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.h",
+   "lines": [
+    1,
+    70
+   ],
+   "sha1": "be5d684af63f254eb33c321cbb042bf9e9ab2601",
+   "class": "front end",
+   "dest": "src/class/video/rdcuvdfl.h"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.h",
+   "lines": [
+    1,
+    85
+   ],
+   "sha1": "9d699c6d9299407068ef822de28c6e18eb0dfb1e",
+   "class": "front end",
+   "dest": "src/class/video/rdcuvdfl.h"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.c",
+   "lines": [
+    1,
+    164
+   ],
+   "sha1": "1f5941170623ca6c3425b7f5b42491249ab37795",
+   "class": "front end",
+   "dest": "src/class/video/rdcuvdfl.c"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    1,
+    235
+   ],
+   "sha1": "4f967ce95d631d58f4ad601ced84b89f6cd1f7b6",
+   "class": "front end",
+   "dest": "src/class/video/rdcuvdfl.c"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/owntest.c",
+   "lines": [
+    1,
+    200
+   ],
+   "sha1": "1f68df3fafed6538c540fb798331dc19ef75de50",
+   "class": "test",
+   "dest": "tests/host/rdcuvdto.c"
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/flowtest.c",
+   "lines": [
+    1,
+    272
+   ],
+   "sha1": "61d00522eaecae4cdfa88827c9207408caed966a",
+   "class": "test",
+   "dest": "tests/host/rdcuvdtr.c"
+  }
+ ],
+ "edits": [
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.h",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "7b2a083a2ecb3950a6a1f7e682cfd68601dd78ee",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+    "/*",
+    " * rdcuvdfl.h - the request policy and ownership of the webcam front end",
+    " * (rdcuvdu.sys; design record 0044, sections 3 and 14): which requests of",
+    " * the stream class are held, in what order they are worked, who owns each",
+    " * request and a read's buffer at each point, cancellation, and the release",
+    " * of each request once, the last (SRB_UNINITIALIZE_DEVICE) only after the",
+    " * worker has ended.",
+    " *",
+    " * From usb-wdm-free's src/video/uvc98 (commit 8f8ad83), uvcown.h and then",
+    " * uvcflow.h, by the range map scripts/arrival-uvc98/flow-ranges.json; their",
+    " * notices and notes are kept below. Added here: the interval of the reads",
+    " * (UvFlowSetInterval, question 890), the Fill member of a work (question",
+    " * 891) and whether the work in hand was cancelled (UvFlowWorkCancelled,",
+    " * question 895).",
+    " *",
+    " * No system header and no C library; nothing here calls out. Context: every",
+    " * function is called under the one lock its caller keeps for the object (in",
+    " * the front end, the stream class's own serialization: its request",
+    " * callbacks and its timer), or before the object is published, and returns",
+    " * without waiting or allocating; so any level up to DISPATCH_LEVEL serves,",
+    " * from nonpaged code.",
+    " *",
+    " * Who owns what (record 0044, section 14):",
+    " *  - From a successful UvFlowRead or UvFlowControl to the UvFlowFinish or",
+    " *    UvFlowAfterJoin that retires it, a request, its header and a read's",
+    " *    buffer are the front end's; nothing gives one back to the class sooner,",
+    " *    a cancel included.",
+    " *  - A read admitted and not yet Ready: its mapper alone, outside the lock,",
+    " *    maps its buffer; no work names it until UvFlowReady, even cancelled.",
+    " *  - A read given by UvFlowNext with Fill set: the worker alone writes its",
+    " *    buffer, until UvFlowFinish. A cancel meanwhile only marks it",
+    " *    (UvFlowWorkCancelled tells the worker); Finish then completes it",
+    " *    cancelled, with no bytes.",
+    " *  - A read given with Fill clear (cancelled, or its mapping failed): its",
+    " *    buffer is not touched; the worker only finishes it.",
+    " *  - After UvFlowFinish: the completion is the caller's to give the class",
+    " *    once, after Finish has returned; the request is no longer in the",
+    " *    table and a late cancel finds nothing. The class's notification may",
+    " *    call in again (admit, cancel); until UvFlowReturned no further work is",
+    " *    given (UVFLOW_BUSY).",
+    " *  - SRB_UNINITIALIZE_DEVICE is held to the end and cannot be cancelled; its",
+    " *    completion comes from UvFlowAfterJoin only, given the worker's end and",
+    " *    the callbacks' rundown. On Windows 98 SE the front end takes the",
+    " *    worker's end from an event the thread sets as its last act, not from a",
+    " *    wait on the thread object (record 0044, section 13; question 894).",
+    " *  - A staging buffer the worker fills from the video core is the worker's",
+    " *    alone, never a request's.",
+    " */",
+    "/*"
+   ],
+   "reason": "This repository's head comment: what the file is, where it comes from, its context and who owns what at each point (record 0044, section 14); the source's first line closed and its notice and notes kept after it."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.h",
+   "lines": [
+    11,
+    12
+   ],
+   "sha1": "d084d477e39c6f9fe5da406cd11ea5e1f0067a33",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "#ifndef RDCUVDFL_H",
+    "#define RDCUVDFL_H"
+   ],
+   "reason": "One header for uvcown.h and uvcflow.h, its guard named as the file is."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.h",
+   "lines": [
+    70,
+    70
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "",
+    "/* From here, uvc98's uvcflow.h. */"
+   ],
+   "reason": "The two headers are one: uvcflow.h's #endif closes it; a comment marks where uvcflow.h's lines begin."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.h",
+   "lines": [
+    8,
+    10
+   ],
+   "sha1": "1c70f8e88966b592503f3a4209f036c9b8187ff2",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [],
+   "reason": "uvcflow.h's guard and its include of uvcown.h, whose lines are above in the same file."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.h",
+   "lines": [
+    32,
+    32
+   ],
+   "sha1": "3a3b2e748210911f9dc7c1f3d3398094849dd67e",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "    unsigned int Action, Command, State, Frame, Tick, Fill;"
+   ],
+   "reason": "Question 891: a work says whether the worker may write the read's buffer, so the front end need not read the ownership table for it as uvc98's timer did (uvcwork.c 551-553)."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.h",
+   "lines": [
+    46,
+    46
+   ],
+   "sha1": "80105604d75f7e9be1cbc107caf86049292085ae",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "    unsigned int Deadline, Frame, Interval;"
+   ],
+   "reason": "Question 890: the interval of the reads held per object, set by UvFlowSetInterval, in place of uvc98's fixed UVFLOW_INTERVAL_MS."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.h",
+   "lines": [
+    63,
+    63
+   ],
+   "sha1": "3f31fc8a39e691daded003d34ffbf71b7aca0780",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "int UvFlowCancel(UVFLOW *flow, const void *request);",
+    "/* 1 when the work given by Next and not yet finished has been cancelled",
+    " * since it was given (a cancel, a teardown's admission, the uninitialize),",
+    " * else 0; asked under the lock, so that a worker waiting for a frame for a",
+    " * read ends its wait and finishes it, which Finish completes cancelled. A",
+    " * read is held while it waits; it is not completed empty (question 895).",
+    " */",
+    "int UvFlowWorkCancelled(UVFLOW *flow);"
+   ],
+   "reason": "Question 895: UvFlowWorkCancelled declared and described."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.h",
+   "lines": [
+    69,
+    69
+   ],
+   "sha1": "c21f13ccd408994ac4cc7f911cce1fa48fdda1c7",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.h",
+   "text": [
+    "int UvFlowNext(UVFLOW *flow, unsigned int now, UVFLOW_WORK *work);",
+    "/* A READ work's Fill is 1 when the read was given uncancelled with its",
+    " * buffer mapped: only then may the worker write the buffer, up to Finish.",
+    " * Fill 0 (cancelled, mapping failed; every CONTROL and EXIT work): no",
+    " * buffer is touched, the work is only finished (question 891).",
+    " * The interval is the least time in milliseconds from one read given to the",
+    " * next, below 2^31: UVFLOW_INTERVAL_MS after UvFlowInitialize, as uvc98",
+    " * paced its synthetic frames; 0 gives each held read at once, the video",
+    " * core's wait for its next frame pacing the reads. A change counts from the",
+    " * next read given or the next change to RUN (question 890).",
+    " */",
+    "int UvFlowSetInterval(UVFLOW *flow, unsigned int interval);"
+   ],
+   "reason": "Questions 890 and 891: Fill and the interval described, and UvFlowSetInterval declared."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.c",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "46dc72a15d0d33307b8a5b5cdac142ebf7c48283",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+    "/*",
+    " * rdcuvdfl.c - the request policy and ownership of the webcam front end",
+    " * (design record 0044, sections 3 and 14); what each function does, its",
+    " * context and who owns what are in rdcuvdfl.h.",
+    " *",
+    " * From usb-wdm-free's src/video/uvc98 (commit 8f8ad83), uvcown.c and then",
+    " * uvcflow.c, by the range map scripts/arrival-uvc98/flow-ranges.json; their",
+    " * notices are kept. No system header and no C library: Zero does here what",
+    " * memset did there.",
+    " */"
+   ],
+   "reason": "This repository's head comment after the source's licence line (record 0044, section 14); the source's notice follows, kept."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcown.c",
+   "lines": [
+    3,
+    3
+   ],
+   "sha1": "22723cb5b339c8405d0c5019c7dc33198d72bbe9",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "#include \"rdcuvdfl.h\""
+   ],
+   "reason": "The header of the two files is rdcuvdfl.h."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "46dc72a15d0d33307b8a5b5cdac142ebf7c48283",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "",
+    "/* From here, uvc98's uvcflow.c. */",
+    "/* SPDX-License-Identifier: GPL-2.0-or-later */"
+   ],
+   "reason": "A comment marks where uvcflow.c's lines begin; its notice follows, kept."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    3,
+    4
+   ],
+   "sha1": "24639fda8f0d15a4c5668efa7d918fcb054a87be",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "#include \"rdcuvdfl.h\"",
+    "/* What memset did in uvc98: this file includes no system header and calls",
+    " * no C library (record 0044, section 14). */",
+    "static void Zero(void *p,unsigned int n)",
+    "{",
+    "    unsigned char *b=(unsigned char *)p;",
+    "    while(n) { *b++=0; n--; }",
+    "}"
+   ],
+   "reason": "No system header and no C library (record 0044, section 14): string.h and memset give way to Zero; the header is rdcuvdfl.h, already included above, kept so that this part reads as uvcflow.c did."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    28,
+    28
+   ],
+   "sha1": "fa4c2be7fe768d052bd4ad3c4ee69d390b24b6b1",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(f,sizeof(*f)); UvOwnInitialize(&f->Own); f->Interval=UVFLOW_INTERVAL_MS; Gate(f);"
+   ],
+   "reason": "Zero for memset; question 890: the interval starts as uvc98's fixed one."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    29,
+    29
+   ],
+   "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "}",
+    "int UvFlowSetInterval(UVFLOW *f,unsigned int interval)",
+    "{",
+    "    /* Below 2^31, so that the deadline's wrapped comparison in Next holds. */",
+    "    if(!f || interval>=0x80000000u) return UVFLOW_INVALID;",
+    "    f->Interval=interval; return UVFLOW_OK;",
+    "}"
+   ],
+   "reason": "Question 890: UvFlowSetInterval, written here."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    105,
+    105
+   ],
+   "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "}",
+    "int UvFlowWorkCancelled(UVFLOW *f)",
+    "{",
+    "    UVOWN_ENTRY entry;",
+    "    if(!f || !f->Busy || f->ExitIssued ||",
+    "       UvOwnSnapshot(&f->Own,f->Active,&entry)!=UVOWN_OK) return 0;",
+    "    return entry.Cancelled?1:0;",
+    "}"
+   ],
+   "reason": "Question 895: UvFlowWorkCancelled, written here."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    50,
+    50
+   ],
+   "sha1": "ef5091a3e658f45569be83dfcbdf5c9594039463",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(&f->Slot[token.Slot],sizeof(f->Slot[0]));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    79,
+    79
+   ],
+   "sha1": "9f4117a72c2409dc3953558384530110f8845dce",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(&f->Slot[token->Slot],sizeof(f->Slot[0]));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    118,
+    119
+   ],
+   "sha1": "1b08f8a52c0126db8ed02b7c2f0b906833256003",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "        work->Frame=++f->Frame; work->Fill=1;",
+    "        f->Deadline=now+f->Interval;"
+   ],
+   "reason": "Question 891: Fill set for a read given uncancelled (a failed mapping cancels it, UvFlowReady); question 890: the next read due after the object's interval."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    129,
+    129
+   ],
+   "sha1": "a853f8908dadced6e85a8944800b6e5bdd468d32",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(work,sizeof(*work));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    177,
+    177
+   ],
+   "sha1": "00d14b05aa05a51a9a4d890d788a883dec699d21",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "                f->Deadline=work.Tick+f->Interval;"
+   ],
+   "reason": "Question 890: the first read after a change to RUN due after the object's interval."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    189,
+    189
+   ],
+   "sha1": "028ea28c0d82f013bcb36c4d7a63e099f5ad85fc",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    if(done) Zero(done,sizeof(*done));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    209,
+    209
+   ],
+   "sha1": "20a1219ab5474194f9d39af91286b154c7c3450a",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(slot,sizeof(*slot)); Zero(&f->Running,sizeof(f->Running));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    222,
+    222
+   ],
+   "sha1": "028ea28c0d82f013bcb36c4d7a63e099f5ad85fc",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    if(done) Zero(done,sizeof(*done));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    228,
+    228
+   ],
+   "sha1": "ca1f504bf8361c6ef27ca68552a68fd396517e74",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(done,sizeof(*done)); done->Request=entry.Request;"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/uvcflow.c",
+   "lines": [
+    231,
+    231
+   ],
+   "sha1": "616e057b858994e2d317d082a17ba326edb41f60",
+   "kind": "replace",
+   "dest": "src/class/video/rdcuvdfl.c",
+   "text": [
+    "    Zero(&f->Running,sizeof(f->Running));"
+   ],
+   "reason": "Zero for memset."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/owntest.c",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "7b2a083a2ecb3950a6a1f7e682cfd68601dd78ee",
+   "kind": "replace",
+   "dest": "tests/host/rdcuvdto.c",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+    "/*",
+    " * rdcuvdto.c - uvc98's own cases of the ownership table, carried with it",
+    " * (design record 0044, section 14), run by tests/host/rdcuvdtl.c's main",
+    " * through scripts/test-videofl.ps1.",
+    " *",
+    " * From usb-wdm-free's src/video/uvc98 (commit 8f8ad83), owntest.c, by the range",
+    " * map scripts/arrival-uvc98/flow-ranges.json; its notice and notes follow,",
+    " * kept, and its main is a function of its own here.",
+    " */",
+    "/*"
+   ],
+   "reason": "This repository's head comment; the source's first line closed and its notice and notes kept after it."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/owntest.c",
+   "lines": [
+    8,
+    8
+   ],
+   "sha1": "22723cb5b339c8405d0c5019c7dc33198d72bbe9",
+   "kind": "replace",
+   "dest": "tests/host/rdcuvdto.c",
+   "text": [
+    "#include \"rdcuvdfl.h\""
+   ],
+   "reason": "The ownership table's header is rdcuvdfl.h."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/owntest.c",
+   "lines": [
+    194,
+    194
+   ],
+   "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+   "kind": "replace",
+   "dest": "tests/host/rdcuvdto.c",
+   "text": [
+    "int RdcuVdOwnCases(void)"
+   ],
+   "reason": "One program runs these cases beside the flow's and this repository's own (tests/host/rdcuvdtl.c), so its main is a function."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/flowtest.c",
+   "lines": [
+    1,
+    1
+   ],
+   "sha1": "7b2a083a2ecb3950a6a1f7e682cfd68601dd78ee",
+   "kind": "replace",
+   "dest": "tests/host/rdcuvdtr.c",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later */",
+    "/*",
+    " * rdcuvdtr.c - uvc98's own cases of the request policy, carried with it",
+    " * (design record 0044, section 14), run by tests/host/rdcuvdtl.c's main",
+    " * through scripts/test-videofl.ps1.",
+    " *",
+    " * From usb-wdm-free's src/video/uvc98 (commit 8f8ad83), flowtest.c, by the range",
+    " * map scripts/arrival-uvc98/flow-ranges.json; its notice and notes follow,",
+    " * kept, and its main is a function of its own here.",
+    " */",
+    "/*"
+   ],
+   "reason": "This repository's head comment; the source's first line closed and its notice and notes kept after it."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/flowtest.c",
+   "lines": [
+    10,
+    10
+   ],
+   "sha1": "8f49517a8794f5232b5851ca04a1244149aa1156",
+   "kind": "replace",
+   "dest": "tests/host/rdcuvdtr.c",
+   "text": [
+    "#include \"rdcuvdfl.h\""
+   ],
+   "reason": "The policy's header is rdcuvdfl.h."
+  },
+  {
+   "source": "candidate/usb-wdm-free/uvc98/flowtest.c",
+   "lines": [
+    264,
+    264
+   ],
+   "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+   "kind": "replace",
+   "dest": "tests/host/rdcuvdtr.c",
+   "text": [
+    "int RdcuVdFlowCases(void)"
+   ],
+   "reason": "One program runs these cases beside the ownership table's and this repository's own (tests/host/rdcuvdtl.c), so its main is a function."
+  }
+ ]
+}

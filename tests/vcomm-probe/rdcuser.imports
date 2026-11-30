@@ -1,0 +1,37 @@
+# rdcuser.imports - the imports the VCOMM probe build of rdcuser.sys may
+# have (tests/vcomm-probe; scripts/build-vcomm-probe.ps1 holds the image to
+# this list). Test code only. Every row is exported to WDM drivers by
+# Windows 98 first edition, Second Edition and ME (rdc-usb-windows
+# docs/gap-analysis/wdm9x.csv, its three columns) and by Windows 2000 and
+# XP SP3 (its docs/gap-analysis/wdm98se.csv); the VxD calls of rdcuvpx.c
+# are int 20h, no import. Rows marked "not in calls.tsv" are not supplied
+# by rdc-usb-windows's shim on NT 3.1 to 4.0 (its src/ntwdm/calls.tsv),
+# though NT exports them (docs/testing/serial-vcomm-probe.md).
+#
+hal.dll!KeGetCurrentIrql                    98 FE, 98 SE, ME, 2000, XP
+hal.dll!KfAcquireSpinLock                   98 FE, 98 SE, ME, 2000, XP
+hal.dll!KfReleaseSpinLock                   98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!ExAllocatePoolWithTag          98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!InterlockedExchange            98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IoAttachDeviceToDeviceStack    98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IoCreateDevice                 98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IoDeleteDevice                 98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IoDetachDevice                 98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IoIsWdmVersionAvailable        98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IoOpenDeviceRegistryKey        98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IofCallDriver                  98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!IofCompleteRequest             98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!KeInitializeEvent              98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!KeInitializeSpinLock           98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!KeSetEvent                     98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!KeWaitForSingleObject          98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!ObfReferenceObject             98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!PoCallDriver                   98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!PoStartNextPowerIrp            98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!RtlInitUnicodeString           98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!ZwClose                        98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!ZwOpenKey                      98 FE, 98 SE, ME, 2000, XP; not in calls.tsv
+ntoskrnl.exe!ZwQueryValueKey                98 FE, 98 SE, ME, 2000, XP; not in calls.tsv
+ntoskrnl.exe!ZwSetValueKey                  98 FE, 98 SE, ME, 2000, XP
+ntoskrnl.exe!memcpy                         98 FE, 98 SE, ME, 2000, XP; not in calls.tsv
+ntoskrnl.exe!memset                         98 FE, 98 SE, ME, 2000, XP; not in calls.tsv

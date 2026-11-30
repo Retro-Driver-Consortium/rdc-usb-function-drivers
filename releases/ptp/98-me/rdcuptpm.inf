@@ -1,0 +1,52 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Windows ME only: binds Windows' own PTP camera path to USB PTP camera class
+; interfaces. ME carries the path (its sti.inf has STI.PTPUSBSection:
+; ptpusd.dll, ptpusb.dll and usbscan.sys) but no INF that names it for the
+; class, only kdk2x0.inf for three Kodak models, so a PTP camera of another
+; make gets no driver. The model section is shaped as kdk2x0.inf's [DC15740]
+; and holds ME's own values; the INF carries no file of its own. The
+; interface class id alone: 06h still image, 01h still image capture, 01h
+; PTP. No .Services section: ME's sti.inf has no STI.USBSection.Services,
+; and Windows 9x loads usbscan.sys from the NTMPDriver value STI.USBSection
+; writes. Windows 98 first edition, 98 SE and 2000 have no PTP section in
+; their sti.inf; XP's own ptpusb.inf binds the class there.
+[Version]
+Signature="$CHICAGO$"
+LayoutFile=Layout.inf, Layout1.inf, Layout2.inf
+Class=Image
+ClassGUID={6bdd1fc6-810f-11d0-bec7-08002be2092f}
+Provider=%Provider%
+DriverVer=11/30/2026,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%PtpCamera%=RdcuPtpM,USB\Class_06&SubClass_01&Prot_01
+
+[RdcuPtpM]
+Include=sti.inf
+Needs=STI.PTPUSBSection
+DeviceData=RdcuPtpM.DeviceData
+SubClass=StillImage
+DeviceType=2
+Capabilities=0x35
+Events=RdcuPtpM.Events
+
+[RdcuPtpM.DeviceData]
+Model=PIMA15740
+Server=local
+UI DLL=sti.dll
+UI Class ID={4DB1AD10-3391-11D2-9A33-00C04FA36145}
+TransportCLSID={65aab96d-71b5-44d1-ab9e-488f730e7870}
+
+[RdcuPtpM.Events]
+Connected=%CameraConnected%,{A28BBADE-64B6-11d2-A231-00C04FA31809},*
+Disconnected=%CameraDisconnected%,{143E4E83-6497-11d2-A231-00C04FA31809},*
+
+[Strings]
+Provider="Retro Driver Consortium"
+PtpCamera="Digital still camera (PTP) (RDC)"
+CameraConnected="Digital still camera connected (RDC)"
+CameraDisconnected="Digital still camera disconnected (RDC)"

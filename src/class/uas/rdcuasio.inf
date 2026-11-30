@@ -1,0 +1,68 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+; Windows 98 first edition, Second Edition and ME: binds the child devnode
+; the UAS driver rdcuas.sys makes for each unit (RDCUUAS\IosDisk,
+; RDCUUAS\IosCdRom; design record 0047, section 7; roadmap question 1053)
+; to the I/O Supervisor, which loads the port driver file RDCUASIO.PDR for
+; it from SYSTEM\IOSUBSYS: the storage image's rdcumsio.inf in the UAS
+; image's names, an INF of its own since its devices' class is Storage and
+; rdcuas.inf's is USB. The class is Storage, as Windows ME's own
+; usbntmap.inf has its children's, with the class's install for a system
+; that has none. Staged by rdc-usb-windows's installer with RDCUASIO.PDR
+; beside it. The maintainers approved the names Windows shows (roadmap
+; question 1333); DriverVer carries the token of the date that packaging stamps
+; (src/class/inf/README.md). A CD's child is installed with no driver
+; (roadmap question 956): no port driver is loaded for it and no request
+; reaches the side, until a guest's CD leg passes through the port driver;
+; a disk's child is bound as above.
+[Version]
+Signature="$CHICAGO$"
+Class=Storage
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[ClassInstall]
+AddReg=Class.AddReg
+
+[Class.AddReg]
+HKR,,,,%ClassName%
+HKR,,Icon,,-9
+
+[SourceDisksNames]
+1=%Disk1%,,,
+
+[SourceDisksFiles]
+RDCUASIO.PDR=1
+
+[DestinationDirs]
+DefaultDestDir=12
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Disk%=Child,RDCUUAS\IosDisk
+%CdRom%=NoDriver,RDCUUAS\IosCdRom
+
+; No DevLoader, no PortDriver, no file: the device is installed and left
+; without a driver.
+[NoDriver]
+
+[Child]
+CopyFiles=Child.Copy
+AddReg=Child.AddReg
+
+[Child.Copy]
+RDCUASIO.PDR
+
+[Child.AddReg]
+HKR,,DevLoader,,*IOS
+HKR,,PortDriver,,RDCUASIO.PDR
+HKR,,PreloadDrivers,,""
+
+[Strings]
+Provider="Retro Driver Consortium"
+ClassName="Storage device"
+Disk1="RDC USB drivers"
+Disk="USB Attached SCSI disk (RDC)"
+CdRom="USB Attached SCSI CD or DVD drive (RDC)"

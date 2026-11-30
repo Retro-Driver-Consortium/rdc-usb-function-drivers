@@ -1,0 +1,215 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+;
+; rdcumidm.inf - the MIDI devices of the manufacturer set, bound to the
+; class set's rdcuaud.sys by their own ids (design record 0020, section
+; 9.2, amended by record 0050, section 10; roadmap questions 83, 1150 and
+; 1210). A class-compliant USB MIDI device has an audio control interface
+; before its MIDIStreaming one, and Windows' composite parent makes one
+; function of the two, named by the audio control interface:
+; USB\VID_v&PID_p&MI_nn, with that interface's compatible ids, which are
+; every USB speaker's too, so no class line of rdcumidi.inf can reach it
+; without taking speakers from Windows' own usbaudio.sys. rdcuaud.sys
+; serves the whole function, its MIDI included, so a listed device gets
+; its MIDI and its audio; rdcumidi.sys stays for a MIDIStreaming interface
+; with no audio control interface before it. Each row here names one
+; product's function by its &MI_nn id, and only a product whose function
+; holds MIDIStreaming and no audio streaming interface. The rows are in the
+; undecorated [Models], which Windows 98 SE, ME and 2000 read; the
+; decorated sections XP and later read are empty, Windows' own usbaudio.sys
+; serving USB MIDI there until rdcuaud.inf's class line is staged. The
+; sections after [Models] are rdcuaud.inf's own, the same text
+; (scripts/check-midinf.py), and rdcuaud.sys comes from the folder this
+; file is installed from, beside it. Offered by device name, unticked, and
+; not staged by default (question 84). Dropped when rdcuaud.inf's class
+; line is staged by default (record 0050, section 10). The strings are
+; approved (roadmap question 1333).
+;
+; The catalog (rdc-usb-windows's scripts\make-packages.ps1 and
+; scripts\sign-test.ps1): CatalogFile.NTamd64 alone, a catalog of its own,
+; rdcumidm.cat, since this file copies rdcuaud.sys as rdcuaud.inf does and
+; two files of one folder may not name one catalog; the x86 sections name
+; none (that repository's question 44). It is the one line of [Version]
+; that differs from rdcuaud.inf's.
+
+[Version]
+Signature="$CHICAGO$"
+Class=MEDIA
+ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+CatalogFile.NTamd64=rdcumidm.cat
+
+[Manufacturer]
+%Provider%=Models,NTx86.5.1,NTx86.6.0,NTamd64,NTamd64.6.0,NTx86.10.0,NTamd64.10.0
+
+; Each row: a class-compliant MIDI-only product's function, its ids read
+; from the device. Roland UM-ONE mk2 in its class-compliant mode (0582:0168;
+; its descriptors are the captured set umtab, tests/host/captured).
+; Windows 2000/XP observations name AC0+MS1 as MI_00, with no MI_01
+; child. Enumeration on 98 SE/ME remains unmeasured (record 0059).
+[Models]
+%UmOneTab%=RDCUAUD,USB\VID_0582&PID_0168&MI_00
+
+[Models.NTx86.5.1]
+
+[Models.NTx86.6.0]
+
+[Models.NTamd64]
+
+[Models.NTamd64.6.0]
+
+[Models.NTx86.10.0]
+
+[Models.NTamd64.10.0]
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuaud.sys=1
+
+[DestinationDirs]
+DefaultDestDir=10,system32\drivers
+Driver.Copy=10,system32\drivers
+Driver.Copy.NT=12
+
+[Driver.Copy]
+rdcuaud.sys
+
+[Driver.Copy.NT]
+rdcuaud.sys
+
+; Windows 98 SE and ME: AlsoInstall uses the inbox INF's own source.
+; KS.Registration installs KSProxy and WDMAUDIO.Registration queues
+; SysAudio for the kernel audio stack. The XP DDK AC97 OEM sample uses
+; AlsoInstall for 9x installations from a separate driver disk.
+[RDCUAUD]
+AlsoInstall=KS.Registration(ks.inf),WDMAUDIO.Registration(wdmaudio.inf)
+CopyFiles=Driver.Copy
+AddReg=Loader9x,AudioSupport,Settings9x
+
+[Loader9x]
+HKR,,DevLoader,,"*NTKERN,MMDEVLDR.VXD"
+HKR,,NTMPDriver,,rdcuaud.sys
+
+; WDMAud gives the wave, mixer and MIDI APIs; the midi subclass is
+; WDMAud's software synth rendered through KMixer to this device, as
+; Windows' own USB audio INF lists it (uac2wdm.inf). Windows makes the
+; device the preferred one when it installs it; 2 so that Vista, which
+; takes an odd value, keeps its own choice.
+[AudioSupport]
+HKR,,AssociatedFilters,,wdmaud
+HKR,,Driver,,rdcuaud.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%Device%
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Description,,%Device%
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Description,,%Device%
+HKR,,SetupPreferredAudioDevices,3,02,00,00,00
+
+; The class table's settings (docs/using/audio-driver.md), each at its
+; default, never over a value already there (no-clobber); 9x takes the
+; DWORD as its four bytes.
+[Settings9x]
+HKR,,RdcUsbMidiUmp,0x00000003,00,00,00,00
+HKR,,RdcUsbAudioQueueMs,0x00000003,20,00,00,00
+HKR,,RdcUsbAudioFeedbackLoss,0x00000003,00,00,00,00
+HKR,,RdcUsbAudioQueueGrow,0x00000003,00,00,00,00
+HKR,,RdcUsbAudioAltHoldMs,0x00000003,C8,00,00,00
+HKR,,RdcUsbAudioAltReleaseMs,0x00000003,D0,07,00,00
+
+[SettingsNT]
+HKR,,RdcUsbMidiUmp,0x00010003,0
+HKR,,RdcUsbAudioQueueMs,0x00010003,32
+HKR,,RdcUsbAudioFeedbackLoss,0x00010003,0
+HKR,,RdcUsbAudioQueueGrow,0x00010003,0
+HKR,,RdcUsbAudioAltHoldMs,0x00010003,200
+HKR,,RdcUsbAudioAltReleaseMs,0x00010003,2000
+
+; Windows 2000.
+[RDCUAUD.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy.NT
+AddReg=AudioSupport,SettingsNT
+Reboot
+
+; XP and later, x86.
+[RDCUAUDXP.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy.NT
+AddReg=AudioSupport,SettingsNT
+
+[RDCUAUD.NTamd64]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=Driver.Copy.NT
+AddReg=AudioSupport,SettingsNT
+
+[RDCUAUD.NT.Services]
+AddService=rdcuaud,0x00000002,Service
+
+[RDCUAUDXP.NT.Services]
+AddService=rdcuaud,0x00000002,Service
+
+[RDCUAUD.NTamd64.Services]
+AddService=rdcuaud,0x00000002,Service
+
+[Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\rdcuaud.sys
+
+; RENDER and CAPTURE come from the wave filter's own categories
+; (PcRegisterSubdevice registers those its descriptor lists): an INF line
+; would claim RENDER for a capture-only device too, which 98 SE's WDMAud
+; faulted on (uac2wdm.inf).
+[RDCUAUD.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[RDCUAUD.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[RDCUAUDXP.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[RDCUAUD.NTamd64.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,Wave,Wave.Interface
+AddInterface=%KSCATEGORY_AUDIO%,Topology,Topology.Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,Topology.Interface
+
+[Wave.Interface]
+AddReg=Wave.Interface.Reg
+
+[Topology.Interface]
+AddReg=Topology.Interface.Reg
+
+[Wave.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+
+[Topology.Interface.Reg]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,%Device%
+
+[Strings]
+Provider="Retro Driver Consortium"
+Device="USB Audio (RDC)"
+Service="USB Audio driver (RDC)"
+UmOneTab="Roland UM-ONE mk2, class compliant mode (RDC)"
+Disk="Retro Driver Consortium USB Audio disk"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+Proxy="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"

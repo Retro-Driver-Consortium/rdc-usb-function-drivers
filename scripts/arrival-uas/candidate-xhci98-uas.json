@@ -1,0 +1,22 @@
+{
+  "about": "xHCI98 3.6.0.0's UAS driver, brought in as it stands as the unadapted candidate candidate/xhci98/uas (design record 0006, section 3): its src/uas C files and headers, and its host test test/test_uas.c with the check helpers it includes, test/test_harness.h; nothing renamed, split or restructured; the only change on arrival is LF to CRLF. Not brought: the driver's build files (makefile, sources), its INFs and its resource script (xhciuas.inf, xhciuas-amd64.inf, xhciuas.rc), and the bus driver's headers the files include (../xhci_compat.h, ../xhci98_xfer.h, ../xhci98_streams.h, ../xhci_version.h), which rdc-usb-core and rdc-usb-windows carry (record 0006, section 3).",
+  "source_snapshot": "xHCI98 3.6.0.0",
+  "dest": "candidate/xhci98/uas",
+  "manifest": "candidate/xhci98/uas/ARRIVAL.tsv",
+  "design_record": "record 0006 (proposed); task 4.1",
+  "path_rules": [],
+  "files": [
+    {"source": "src/uas/uas.h", "dest": "uas.h"},
+    {"source": "src/uas/uas_entry.c", "dest": "uas_entry.c"},
+    {"source": "src/uas/uas_fdo.c", "dest": "uas_fdo.c"},
+    {"source": "src/uas/uas_iu.c", "dest": "uas_iu.c"},
+    {"source": "src/uas/uas_iu.h", "dest": "uas_iu.h"},
+    {"source": "src/uas/uas_mem.c", "dest": "uas_mem.c"},
+    {"source": "src/uas/uas_pdo.c", "dest": "uas_pdo.c"},
+    {"source": "src/uas/uas_streams.c", "dest": "uas_streams.c"},
+    {"source": "src/uas/uas_streams.h", "dest": "uas_streams.h"},
+    {"source": "src/uas/uas_xport.c", "dest": "uas_xport.c"},
+    {"source": "test/test_uas.c", "dest": "test/test_uas.c"},
+    {"source": "test/test_harness.h", "dest": "test/test_harness.h"}
+  ]
+}

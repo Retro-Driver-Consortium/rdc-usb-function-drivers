@@ -1,0 +1,10 @@
+{
+  "about": "The rename map of the serial arrival (design record 0013, section 2), in the format of rdc-usb-core's scripts/arrival/renames.json: empty. usbcom reads no setting by a name of its own, and the identifiers that arrive keep usb-wdm-free's names (question 178).",
+  "source": {
+    "project": "usb-wdm-free",
+    "version": "0.1.12",
+    "repository": "https://github.com/yeokm1/usb-wdm-free",
+    "commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b"
+  },
+  "rows": []
+}

@@ -1,0 +1,1466 @@
+{
+  "about": "The range map of uac1 (design record 0015, section 5.4; roadmap question 233): every line of every file of candidate/usb-wdm-free/audio once, in a file under src/test/audio or tests/host or left out with its class and its place; the renames, applied by word to every placed line no edit covers; and the edits, each a replacement pinned by the SHA-1 of the candidate lines it replaces, with its reason. uac1_arrival.py checks it.",
+  "candidate": "candidate/usb-wdm-free/audio",
+  "renames": [
+    {
+      "pattern": "\\bUac2(?=[A-Z])",
+      "new": "RdcUsbAudio",
+      "reason": "The settings' and diagnostics' names, RdcUsb and the kind (AGENTS.md, Names; record 0015, section 5.4; roadmap questions 233 and 252)."
+    },
+    {
+      "pattern": "\\buac1wdm(?=\\.sys\\b)",
+      "new": "rdcuuac1",
+      "reason": "The output file, rdcuuac1.sys (record 0015, section 5.4; roadmap question 233)."
+    }
+  ],
+  "ranges": [
+    {
+      "source": "common/uacwdm.cpp",
+      "lines": [
+        1,
+        2787
+      ],
+      "sha1": "7d72bc52ad47b5bf16dd66617bdc02c5485e4ef3",
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacusb.c",
+      "lines": [
+        1,
+        2539
+      ],
+      "sha1": "69fbce1e8dedef5d855aa213bed7c75c9ea3800c",
+      "dest": "src/test/audio/common/uacusb.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uaccap.c",
+      "lines": [
+        1,
+        665
+      ],
+      "sha1": "2c0f06cbb8184d4aabc55c2db2c05cf11581e6e8",
+      "dest": "src/test/audio/common/uaccap.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uaclevel.c",
+      "lines": [
+        1,
+        515
+      ],
+      "sha1": "272e9a5dc4e7c77b18096b39a3ff257c3ff2a299",
+      "dest": "src/test/audio/common/uaclevel.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacplan.c",
+      "lines": [
+        1,
+        491
+      ],
+      "sha1": "617d5738859830c7b1e537d8301a4f4360d66c2b",
+      "dest": "src/test/audio/common/uacplan.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacdesc.c",
+      "lines": [
+        1,
+        448
+      ],
+      "sha1": "463a2dac2277880972a93aa53b6e23622eed8105",
+      "dest": "src/test/audio/common/uacdesc.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacvol.c",
+      "lines": [
+        1,
+        400
+      ],
+      "sha1": "015b3d0c8865e27140c66c4295df927749a0c23d",
+      "dest": "src/test/audio/common/uacvol.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacconv.c",
+      "lines": [
+        1,
+        266
+      ],
+      "sha1": "671c6c79d41debeb982a0517a03455eff5f2fb62",
+      "dest": "src/test/audio/common/uacconv.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacctl.c",
+      "lines": [
+        1,
+        172
+      ],
+      "sha1": "db7de31755e1b3e889079e4e2dd4fe66a373c19f",
+      "dest": "src/test/audio/common/uacctl.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacrate.c",
+      "lines": [
+        1,
+        93
+      ],
+      "sha1": "fd70c54d099a77fe3874d6867ebd49dbc9deed26",
+      "dest": "src/test/audio/common/uacrate.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uactopo.c",
+      "lines": [
+        1,
+        93
+      ],
+      "sha1": "53f8581241838e5bbdc89f28c9cb22d86877c0f8",
+      "dest": "src/test/audio/common/uactopo.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacstream.h",
+      "lines": [
+        1,
+        525
+      ],
+      "sha1": "79927e5c8c244721836b921799cc611e50771d5a",
+      "dest": "src/test/audio/common/uacstream.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacplan.h",
+      "lines": [
+        1,
+        349
+      ],
+      "sha1": "e7612183e08413c3bb07a30cd31eb88909e25e5a",
+      "dest": "src/test/audio/common/uacplan.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uaccap.h",
+      "lines": [
+        1,
+        208
+      ],
+      "sha1": "9fa45f3809e483bcc3a5624bbdae57f20bc6784e",
+      "dest": "src/test/audio/common/uaccap.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacusb.h",
+      "lines": [
+        1,
+        182
+      ],
+      "sha1": "ef0c69215bd5ec1623454cf509d0a6ea9deaffcc",
+      "dest": "src/test/audio/common/uacusb.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacdesc.h",
+      "lines": [
+        1,
+        143
+      ],
+      "sha1": "ae81ba638385de006fc77767fe3f21d3e3671930",
+      "dest": "src/test/audio/common/uacdesc.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacvol.h",
+      "lines": [
+        1,
+        139
+      ],
+      "sha1": "6212427c910c9579dcb8fe41e26b3b56c7d695ea",
+      "dest": "src/test/audio/common/uacvol.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uaclevel.h",
+      "lines": [
+        1,
+        128
+      ],
+      "sha1": "70da5435d3dae94a8d9fc612a23a94b150fa518d",
+      "dest": "src/test/audio/common/uaclevel.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacgate.h",
+      "lines": [
+        1,
+        124
+      ],
+      "sha1": "83d589a893ba1aca640a7f52acf76c8b26376b4e",
+      "dest": "src/test/audio/common/uacgate.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacconv.h",
+      "lines": [
+        1,
+        93
+      ],
+      "sha1": "e61469b0e9e5f160bf01f89ea98e4a84512c3d79",
+      "dest": "src/test/audio/common/uacconv.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacwatch.h",
+      "lines": [
+        1,
+        93
+      ],
+      "sha1": "c4fb34c07161437ab51d1107e534ed61b8faec14",
+      "dest": "src/test/audio/common/uacwatch.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uactopo.h",
+      "lines": [
+        1,
+        80
+      ],
+      "sha1": "166e40b1b5bbc0d0edc2bb3a741f7cb24f1cc2f2",
+      "dest": "src/test/audio/common/uactopo.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacctl.h",
+      "lines": [
+        1,
+        76
+      ],
+      "sha1": "1040cffbe8ded24e888009e6d8668f81af9aff83",
+      "dest": "src/test/audio/common/uacctl.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/uacrate.h",
+      "lines": [
+        1,
+        71
+      ],
+      "sha1": "e42ebcfd2c6a8d8c89817b884bfa55bb425a3ee6",
+      "dest": "src/test/audio/common/uacrate.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "common/punknown.h",
+      "lines": [
+        1,
+        5
+      ],
+      "sha1": "7406006d8eac508aa4da873b94867464e64d1225",
+      "dest": "src/test/audio/common/punknown.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "uac1/uac1desc.c",
+      "lines": [
+        1,
+        614
+      ],
+      "sha1": "d8d77cbf293cc29e22943e45b1947e5643da14cd",
+      "dest": "src/test/audio/uac1/uac1desc.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "uac1/uac1desc.h",
+      "lines": [
+        1,
+        119
+      ],
+      "sha1": "b247991a6d8fbbe2d8d3df52eacdc11d48a5895a",
+      "dest": "src/test/audio/uac1/uac1desc.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "uac1/uac1model.c",
+      "lines": [
+        1,
+        113
+      ],
+      "sha1": "6e5fd5829120de8f9f61d3e9ac13b701851277a1",
+      "dest": "src/test/audio/uac1/uac1model.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "uac1/uacfmt.c",
+      "lines": [
+        1,
+        75
+      ],
+      "sha1": "c6e7f4c8e32aeccf3b90bd80db5ddfe29b09debd",
+      "dest": "src/test/audio/uac1/uacfmt.c",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "uac1/uacfmt.h",
+      "lines": [
+        1,
+        69
+      ],
+      "sha1": "7e232622febb22fecddc053d6b6f81c80128a5b6",
+      "dest": "src/test/audio/uac1/uacfmt.h",
+      "class": "driver",
+      "place": null
+    },
+    {
+      "source": "uac1/uac1wdm.rc",
+      "lines": [
+        1,
+        30
+      ],
+      "sha1": "ccaa1f34835d19b452cf35e05dfa47cb8168bbdf",
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "class": "resource",
+      "place": null
+    },
+    {
+      "source": "uac1/uac1wdm.inf",
+      "lines": [
+        1,
+        114
+      ],
+      "sha1": "46dc27b39ac769d6e2eafdd0fa78b7ea9e9f69b2",
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "class": "inf",
+      "place": null
+    },
+    {
+      "source": "uac1/uac1test.c",
+      "lines": [
+        1,
+        777
+      ],
+      "sha1": "e2b922a2927df4d3d512d37e0cd53e849ac078ad",
+      "dest": "tests/host/rdcuuac1t.c",
+      "class": "host test",
+      "place": null
+    },
+    {
+      "source": "uac1/test.cmd",
+      "lines": [
+        1,
+        51
+      ],
+      "sha1": "26c74ba22eca68a03656135eb738637dccf017fc",
+      "dest": null,
+      "class": "build",
+      "place": "not placed: the host test is scripts/test-uac1.ps1 (record 0015, section 5.6)"
+    },
+    {
+      "source": "uac1/build.cmd",
+      "lines": [
+        1,
+        168
+      ],
+      "sha1": "271ec0cf26c0b50853cbec1341bfd9c0b2b099fc",
+      "dest": null,
+      "class": "build",
+      "place": "not placed: the build is scripts/build-test.ps1, with its flags (record 0015, section 5.5)"
+    }
+  ],
+  "edits": [
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2536,
+        2537
+      ],
+      "sha1": "89d714270d19315c569ecfb8399cceb8261a5ed0",
+      "text": [
+        "    if (NT_SUCCESS(s)) { s = PcRegisterSubdevice(fdo, topoName[k], topo); Record(fdo, 10, s); }",
+        "    if (NT_SUCCESS(s)) { s = PcRegisterSubdevice(fdo, waveName[k], wave); Record(fdo, 9, s); }"
+      ],
+      "reason": "Publish Topology before Wave in each PortCls pair (record 0066)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        3,
+        5
+      ],
+      "sha1": "5f97ca61aee3bee94ce0e9015ed67ad5a1da717a",
+      "text": [
+        "#include \"../../../include/rdcuver.h\"",
+        "",
+        "1 VERSIONINFO",
+        "FILEVERSION RDCU_VERSION_TUPLE",
+        "PRODUCTVERSION RDCU_VERSION_TUPLE"
+      ],
+      "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        18,
+        18
+      ],
+      "sha1": "c29edf9ec9cf5c9e8131807519143761f2e4c0f9",
+      "text": [
+        "            VALUE \"FileVersion\", RDCU_VERSION_STRING"
+      ],
+      "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        23,
+        23
+      ],
+      "sha1": "0acd4b975b9968cc74397a8b49f0e787cd95d14b",
+      "text": [
+        "            VALUE \"ProductVersion\", RDCU_VERSION_STRING"
+      ],
+      "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/test/audio/common/uaccap.c",
+      "source": "common/uaccap.c",
+      "kind": "replace",
+      "lines": [
+        5,
+        5
+      ],
+      "sha1": "e6905e771fb440892f6f787bfbc0f68ab4b598a2",
+      "text": [
+        " * and usb-wdm-free's audio design sections 28.3 to 28.5 and 28.12."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacconv.c",
+      "source": "common/uacconv.c",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "011d43a83cfa75a0e95d82c8e4f3887077204f97",
+      "text": [
+        " * uac1 only (usb-wdm-free's audio design 26.12). Original code from the USB Audio"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uaclevel.c",
+      "source": "common/uaclevel.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        4
+      ],
+      "sha1": "2373ddd0a9f76027388a02ce94005edea32fd933",
+      "text": [
+        " * usb-wdm-free's audio design 28.15): every function below is the Wave method"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uaccap.h",
+      "source": "common/uaccap.h",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "79f6ae8fd8b1d3888a00606e8036be2b6f0ea809",
+      "text": [
+        " * The capture graph, read only (usb-wdm-free's audio design sections 28.3 to 28.5"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacconv.h",
+      "source": "common/uacconv.h",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "163e19f2103cdca36dbf51f7b28210d1eab549dd",
+      "text": [
+        " * uac1 only (usb-wdm-free's audio design 26.12): the USB Audio 1.0 Type I wire"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacgate.h",
+      "source": "common/uacgate.h",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "4c731d9adf8be536e1b364b461280dc9411ffd72",
+      "text": [
+        " * usb-wdm-free's audio design 29.5.7 and 29.9: the failed state's decisions that"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uaclevel.h",
+      "source": "common/uaclevel.h",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "8c831d87811edf3428ecab4bc2ea8829be96b81c",
+      "text": [
+        " * The playback level engine (usb-wdm-free's audio design sections 20 and 28.15):"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacstream.h",
+      "source": "common/uacstream.h",
+      "kind": "replace",
+      "lines": [
+        8,
+        8
+      ],
+      "sha1": "2df3564edf7b30ae4997220580c26a12b845ef1d",
+      "text": [
+        " * (usb-wdm-free's audio design section 17)."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1model.c",
+      "source": "uac1/uac1model.c",
+      "kind": "replace",
+      "lines": [
+        6,
+        6
+      ],
+      "sha1": "dead4444dd3faae975ad75c61c4ed86c40c380f0",
+      "text": [
+        " * usb-wdm-free's audio design section 26. No Windows types or allocation."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1desc.h",
+      "source": "uac1/uac1desc.h",
+      "kind": "replace",
+      "lines": [
+        5,
+        5
+      ],
+      "sha1": "93076aed253bd8b0531373e0adfbc0685afae0e4",
+      "text": [
+        " * usb-wdm-free's audio design section 26. No Windows types, allocation, packed"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uacfmt.c",
+      "source": "uac1/uacfmt.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        4
+      ],
+      "sha1": "1c88ec6f7c242c89c9170915bcaea39638640826",
+      "text": [
+        " * format descriptors (usb-wdm-free's audio design section 26)."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uacfmt.h",
+      "source": "uac1/uacfmt.h",
+      "kind": "replace",
+      "lines": [
+        5,
+        5
+      ],
+      "sha1": "e033b71b08db921c21a479514ddb409a43a4623f",
+      "text": [
+        " * the driver runs on (usb-wdm-free's audio design section 26)."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacdesc.c",
+      "source": "common/uacdesc.c",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "0cf7e50cfc806177abad00fd239d175e20cdbcfc",
+      "text": [
+        " * Original implementation. Sources and limitations: usb-wdm-free's"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacdesc.c",
+      "source": "common/uacdesc.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        4
+      ],
+      "sha1": "7c2996fbd51205f3a2990673428066b787aaf025",
+      "text": [
+        " * test records. No DDK samples or third-party code used."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacgate.h",
+      "source": "common/uacgate.h",
+      "kind": "replace",
+      "lines": [
+        5,
+        5
+      ],
+      "sha1": "ebacc5a13a70df7ac4859d3befbde480d81456f9",
+      "text": [
+        " * host test (failtest, of usb-wdm-free). Independent of Windows types."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        6,
+        6
+      ],
+      "sha1": "d40dccddc6897cc4d37891b4674359c683412cc9",
+      "text": [
+        " * Built in usb-wdm-free as uac2wdm.sys (USB Audio 2.0) and, with UAC_V1 defined, as"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the image built there, not here, named as that project's."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        7,
+        7
+      ],
+      "sha1": "95ff0d0afa414d3433064bbbd0adf23df50c58c6",
+      "text": [
+        " * rdcuuac1.sys here (USB Audio 1.0, usb-wdm-free's audio design section 26)."
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1model.c",
+      "source": "uac1/uac1model.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        4
+      ],
+      "sha1": "96fa234741a454ef8929a1a39aef043f5cfc0334",
+      "text": [
+        " * runs on (src/test/audio/common/uacdesc.h, built with UAC_V1). Original code"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uacfmt.h",
+      "source": "uac1/uacfmt.h",
+      "kind": "replace",
+      "lines": [
+        4,
+        4
+      ],
+      "sha1": "4d4a4c20874a36ea0aada32f5240b6a5491284d5",
+      "text": [
+        " * uac1model.c puts it in the shared model (src/test/audio/common/uacdesc.h)"
+      ],
+      "reason": "Head comment: the name of a usb-wdm-free document, test or folder left out or written as that project's; the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1956,
+        1956
+      ],
+      "sha1": "1a87871f092b1eae7a8b2eb7e4806f79c65ffad7",
+      "text": [
+        "    UNICODE_STRING stageName = { 36, 38, L\"RdcUsbAudioM0Stage\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1957,
+        1957
+      ],
+      "sha1": "2428ae3d7833382419b55c62860920a0cd1119f4",
+      "text": [
+        "    UNICODE_STRING statusName = { 38, 40, L\"RdcUsbAudioM0Status\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1958,
+        1958
+      ],
+      "sha1": "73845c3e1f1f840a0f207770d5a5fc8bd23fff73",
+      "text": [
+        "    UNICODE_STRING buildName = { 32, 34, L\"RdcUsbAudioBuild\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1978,
+        1978
+      ],
+      "sha1": "1de1e529263934fc08943b232313c7627e0e82fb",
+      "text": [
+        "    UNICODE_STRING configName = { 38, 40, L\"RdcUsbAudioM0Config\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1979,
+        1979
+      ],
+      "sha1": "6321599624fd292ab670367b0c9b69234ca2fd7b",
+      "text": [
+        "    UNICODE_STRING parseName = { 36, 38, L\"RdcUsbAudioM0Parse\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1991,
+        1991
+      ],
+      "sha1": "137bf01d011177196c0d5d8041122c3c124fce8e",
+      "text": [
+        "    UNICODE_STRING render = { 38, 40, L\"RdcUsbAudioUsbStats\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        1992,
+        1992
+      ],
+      "sha1": "244d7f1b89f42774ea15bbd9a9138b30fd0e0711",
+      "text": [
+        "    UNICODE_STRING input = { 42, 44, L\"RdcUsbAudioUsbStatsIn\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2005,
+        2005
+      ],
+      "sha1": "7b6eb45a892b0eab7e7f0bec1de3b9cb32fc0b67",
+      "text": [
+        "    UNICODE_STRING name = { 36, 38, L\"RdcUsbAudioStreams\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2020,
+        2020
+      ],
+      "sha1": "7165dba8211ba9aa6209f9689ef89bb00a51c1c1",
+      "text": [
+        "    UNICODE_STRING name = { 32, 34, L\"RdcUsbAudioWaits\" };"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the setting renamed, and the two lengths of its counted string, in bytes, with it."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        415,
+        415
+      ],
+      "sha1": "4cfff5596d842efef23440064b0c0079be9e0a8c",
+      "text": [
+        "    WCHAR levelName[24];        /* RdcUsbAudioLevel (pair 0), RdcUsbAudioLevelPxx */"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): room for the renamed value, 19 characters and the terminator at most (12 and the terminator before)."
+    },
+    {
+      "dest": "src/test/audio/common/uaccap.h",
+      "source": "common/uaccap.h",
+      "kind": "replace",
+      "lines": [
+        200,
+        200
+      ],
+      "sha1": "e2b722ac815eb2f10cca1e53d0a7147324a86ff4",
+      "text": [
+        " * for pair nn; UTF-16 code units, zero-terminated, at most 21 with the"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the renamed value is 7 characters longer, 20 and the terminator at most."
+    },
+    {
+      "dest": "src/test/audio/common/uaccap.h",
+      "source": "common/uaccap.h",
+      "kind": "replace",
+      "lines": [
+        202,
+        202
+      ],
+      "sha1": "04ad9bedd8efb445faf8731baefaf9cdafc87c95",
+      "text": [
+        "#define UAC_CAP_NAME_UNITS 21"
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): room for the renamed value, 20 characters and the terminator at most (13 and the terminator before)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2468,
+        2468
+      ],
+      "sha1": "afc54d3ea350238fec3f6a5393cbf39a43af5efa",
+      "text": [
+        "        DbgPrint(\"rdcuuac1: descriptor result %d, view %u, PCM alternates %u, skipped %u\\n\","
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the driver as its debug output names it."
+    },
+    {
+      "dest": "src/test/audio/common/uacdesc.h",
+      "source": "common/uacdesc.h",
+      "kind": "replace",
+      "lines": [
+        117,
+        117
+      ],
+      "sha1": "18b77f964a4c03e022cee33651c0cfd46ee87a8b",
+      "text": [
+        " * trimmed again): \"Sound Blaster X1 test (RDC) 2\", as the INF names a"
+      ],
+      "reason": "A name Windows shows (record 0015, sections 4 and 5.4; roadmap questions 230 and 251): the project's mark after a device's own name, with a word for testing, as long as the mark it replaces, so names are cut where they were."
+    },
+    {
+      "dest": "src/test/audio/common/uacdesc.h",
+      "source": "common/uacdesc.h",
+      "kind": "replace",
+      "lines": [
+        122,
+        124
+      ],
+      "sha1": "15eebb03cb89520f8465c3773a915af979c6f4b9",
+      "text": [
+        "/* The project's mark on every name, with a word for testing (record 0015,",
+        " * section 4; a draft). The INF's own name spells it out. */",
+        "#define UAC_NAME_MARK \" test (RDC)\""
+      ],
+      "reason": "A name Windows shows (record 0015, sections 4 and 5.4; roadmap questions 230 and 251): the project's mark after a device's own name, with a word for testing, as long as the mark it replaces, so names are cut where they were."
+    },
+    {
+      "dest": "src/test/audio/common/uacdesc.h",
+      "source": "common/uacdesc.h",
+      "kind": "replace",
+      "lines": [
+        131,
+        132
+      ],
+      "sha1": "e1e817f59e9b10ee5b54c2908831580004dd4c6a",
+      "text": [
+        " * and only then is the rest cut from the end (\"Creative Sound Blaster X4\"",
+        " * is \"Sound Blaster X4 test (RDC)\"). A name"
+      ],
+      "reason": "A name Windows shows (record 0015, sections 4 and 5.4; roadmap questions 230 and 251): the project's mark after a device's own name, with a word for testing, as long as the mark it replaces, so names are cut where they were."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2251,
+        2254
+      ],
+      "sha1": "4a20d936ecfa411fcbc6f63110ab48e78c37e7f2",
+      "text": [
+        "/* The INF's name less its words for testing and the suffix (its Device",
+        " * string is this and \" for testing (RDC)\"): what a device without a usable",
+        " * product string is named, with UAC_NAME_MARK, \"USB Audio 1.0 test (RDC)\",",
+        " * a later pair \" N\" after it. */"
+      ],
+      "reason": "A name Windows shows (record 0015, sections 4 and 5.4; roadmap questions 230 and 251): the project's mark after a device's own name, with a word for testing, as long as the mark it replaces, so names are cut where they were."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        3,
+        5
+      ],
+      "sha1": "a6b70af662865161d7b14c4a225c0d8193987788",
+      "text": [
+        "; uac1, the USB Audio Class 1.0 driver of usb-wdm-free, kept here for testing",
+        "; on Windows 98 SE only: playback and capture in the formats and rates the",
+        "; device describes. The installer copies it and does not install it."
+      ],
+      "reason": "The INF's comments: names of usb-wdm-free's documents and lists left out, the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        11,
+        11
+      ],
+      "sha1": "b3da37b18b52940737b75a40986d94a5f792a591",
+      "text": [
+        "DriverVer=@DRIVERVER_DATE@,@RDCU_RELEASE_VERSION@"
+      ],
+      "reason": "The INF's DriverVer date is the placeholder @DRIVERVER_DATE@ in the tree and is stamped by the build (AGENTS.md, Commits and tracked text); the numeric version comes from the release version header."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        16,
+        20
+      ],
+      "sha1": "a236794fe2bca92833640878bac69aee220e95a5",
+      "text": [
+        "; Windows 98 SE only. XP and later read the decorated model sections,",
+        "; which are empty here, so they never match. 2000 and ME read the",
+        "; undecorated [Models] like 98 SE; nothing stages this INF there, and it is",
+        "; copied on 98 SE only, so they meet it only if a user points Update Driver",
+        "; at it, which is not supported."
+      ],
+      "reason": "The INF's comments: names of usb-wdm-free's documents and lists left out, the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        44,
+        52
+      ],
+      "sha1": "307fe869c081413c6228d6340239999f0aaaf43c",
+      "text": [
+        "; AlsoInstall resolves KS and WDM audio files from Windows Setup's source.",
+        "; WDMAUDIO.Registration also queues the SysAudio install.",
+        "[UAC1]",
+        "AlsoInstall=KS.Registration(ks.inf),WDMAUDIO.Registration(wdmaudio.inf)",
+        "CopyFiles=Driver.Copy",
+        "AddReg=Loader,AudioSupport,Queue9x"
+      ],
+      "reason": "Install the inbox KS and WDM audio registrations through Windows 98 Setup (record 0066)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        84,
+        85
+      ],
+      "sha1": "6aff5fda8aa1440568725bf9d0445903ff9bfe08",
+      "text": [],
+      "reason": "Leave SysAudio registration to the inbox WDMAUDIO.INF (record 0066)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        111,
+        114
+      ],
+      "sha1": "ab0516f99957f0472259e3cb4137ed0dfb7545cd",
+      "text": [],
+      "reason": "The direct SysAudio registration no longer uses these strings (record 0066)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        72,
+        72
+      ],
+      "sha1": "a706014377c62bf4a0c2fe785d352203471a821e",
+      "text": [
+        "; Windows' own USB audio INF does."
+      ],
+      "reason": "The INF's comments: names of usb-wdm-free's documents and lists left out, the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        75,
+        78
+      ],
+      "sha1": "19842c9fefee5595082098d66fe5bae26bd31c78",
+      "text": [
+        "; The driver core's settings: the milliseconds of audio queued to the USB",
+        "; stack (16 to 128, default 32), the real-time worker, and the volume",
+        "; range's top at 0 dB. Written at the defaults, never over a value already there; 9x"
+      ],
+      "reason": "The INF's comments: names of usb-wdm-free's documents and lists left out, the facts kept (record 0015, section 5.4)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        105,
+        105
+      ],
+      "sha1": "a7f0fce1681e222e64e212664e11ed4b8fbad79e",
+      "text": [
+        "Provider=\"Retro Driver Consortium\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the provider decided for every driver here."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        106,
+        106
+      ],
+      "sha1": "5feb605d27ec350a014e92681ac3807d50e0ced4",
+      "text": [
+        "Device=\"USB Audio 1.0 for testing (RDC)\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the device's name, record 0015, section 4's draft (roadmap question 230)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.inf",
+      "source": "uac1/uac1wdm.inf",
+      "kind": "replace",
+      "lines": [
+        107,
+        107
+      ],
+      "sha1": "f61e93303d718db61af59df0c262c115a9f6fa2b",
+      "text": [
+        "Disk=\"Retro Driver Consortium test drivers\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the disk's name, a draft."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        16,
+        16
+      ],
+      "sha1": "e6ac2dd9a1260b52f3c579523ab5c837326a74c1",
+      "text": [
+        "            VALUE \"CompanyName\", \"Retro Driver Consortium\\0\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the version resource, a draft."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        17,
+        17
+      ],
+      "sha1": "fdb7074e11aa5e7d74bc209495f05076185504fc",
+      "text": [
+        "            VALUE \"FileDescription\", \"USB Audio 1.0 for testing (RDC), Windows 98 SE\\0\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the version resource, a draft."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        19,
+        19
+      ],
+      "sha1": "45659e2045872524686ad79db6820877cb447971",
+      "text": [
+        "            VALUE \"InternalName\", \"rdcuuac1\\0\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the version resource, a draft."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        22,
+        22
+      ],
+      "sha1": "68bfbff9636b86ae3a9efdff88c993d9a0765e1e",
+      "text": [
+        "            VALUE \"ProductName\", \"Retro Driver Consortium USB drivers\\0\""
+      ],
+      "reason": "A name (record 0015, section 5.4; roadmap question 233): the version resource, a draft."
+    },
+    {
+      "dest": "tests/host/rdcuuac1t.c",
+      "source": "uac1/uac1test.c",
+      "kind": "replace",
+      "lines": [
+        5,
+        5
+      ],
+      "sha1": "2ea150128f2ea80f27a57230610d9b30b6ee1fc7",
+      "text": [
+        " * that runs on it (src/test/audio/common: uacplan.c, uacvol.c, uacrate.c), on"
+      ],
+      "reason": "The host test's head comment and usage line: its folder, its document names and its name here (record 0015, sections 5.4 and 5.6)."
+    },
+    {
+      "dest": "tests/host/rdcuuac1t.c",
+      "source": "uac1/uac1test.c",
+      "kind": "replace",
+      "lines": [
+        10,
+        10
+      ],
+      "sha1": "4e192dbe548db7fce3fc20edc269e784f467b5d4",
+      "text": [
+        " * usb-wdm-free's audio design 26.12)."
+      ],
+      "reason": "The host test's head comment and usage line: its folder, its document names and its name here (record 0015, sections 5.4 and 5.6)."
+    },
+    {
+      "dest": "tests/host/rdcuuac1t.c",
+      "source": "uac1/uac1test.c",
+      "kind": "replace",
+      "lines": [
+        11,
+        11
+      ],
+      "sha1": "06b988caa1613ef08bd68ff1e0a6f6ed1553bd59",
+      "text": [
+        " * usage: rdcuuac1t [<brio100.bin> <logi0a64.bin> <play2.bin>]; with none,",
+        " * the built-in layouts only."
+      ],
+      "reason": "The host test's head comment and usage line: its folder, its document names and its name here (record 0015, sections 5.4 and 5.6)."
+    },
+    {
+      "dest": "tests/host/rdcuuac1t.c",
+      "source": "uac1/uac1test.c",
+      "kind": "replace",
+      "lines": [
+        767,
+        767
+      ],
+      "sha1": "27d4206f741296cbcfef31bfa3ee314c460655ef",
+      "text": [
+        "#include \"rdcunopt.h\"",
+        "RDCU_TEST_MAIN_ARGS(rdcuuac1tBody)"
+      ],
+      "reason": "Keep the host suite's existing entry wrapper that suppresses crash dialogs for altered copies."
+    },
+    {
+      "dest": "tests/host/rdcuuac1t.c",
+      "source": "uac1/uac1test.c",
+      "kind": "replace",
+      "lines": [
+        769,
+        774
+      ],
+      "sha1": "b8edbe4167ef1047ebf2ba31f0c1f9fbf1ed8910",
+      "text": [
+        "    if (argc != 1 && argc != 4) { printf(\"usage: rdcuuac1t [<brio100.bin> <logi0a64.bin> <play2.bin>]\\n\"); return 2; }",
+        "    if (argc == 4) {",
+        "        brioLen = Load(argv[1], brio, sizeof(brio));",
+        "        logiLen = Load(argv[2], logi, sizeof(logi));",
+        "        play2Len = Load(argv[3], play2, sizeof(play2));",
+        "        Brio(); Logi(); Play2(); Hostile();",
+        "    }",
+        "    Qemu(); Async(); Midi(); Mixed(); Selector(); ManyRates(); Adaptive(); SelectorCycle(); Formats();",
+        "    Conversions(); Mpo(); Offer();"
+      ],
+      "reason": "Record 0015, section 5.6: the built-in layouts run without the captures, which are read from a usb-wdm-free checkout and are not tracked here (roadmap question 235)."
+    },
+    {
+      "dest": "tests/host/rdcuuac1t.c",
+      "source": "uac1/uac1test.c",
+      "kind": "replace",
+      "lines": [
+        775,
+        775
+      ],
+      "sha1": "a6f74dbc926a8361ff146ff555c0476d4055b975",
+      "text": [
+        "    printf(\"PASS rdcuuac1t: %u checks%s (parser, model, plan, volume walk, feedback, conversions)\\n\", checks, argc == 4 ? \"\" : \", built-in layouts only\");"
+      ],
+      "reason": "Record 0015, section 5.6: the built-in layouts run without the captures, which are read from a usb-wdm-free checkout and are not tracked here (roadmap question 235)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        18,
+        18
+      ],
+      "sha1": "1b108c107c6a0d941b731e9b7ca844c4e42498ba",
+      "text": [
+        "#include \"rdcuplat.h\"",
+        "#include \"uacusb.h\""
+      ],
+      "reason": "The platform answer, read once at DriverEntry, asked in place of the WDM version (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        229,
+        229
+      ],
+      "sha1": "5ba8d7257e5291657d410e589589474be4db3aa5",
+      "text": [
+        "    BOOLEAN Stop, ActiveAlt, WaitThread; /* WaitThread: the NT kernel */"
+      ],
+      "reason": "Comment: what WaitThread says (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        2165,
+        2167
+      ],
+      "sha1": "a000dd72c73a76c6800a5c9e3811014161f99997",
+      "text": [
+        "    /* 2000: the device's PDO is its USB 1.1 hub driver's (usbhub; the USB 2.0",
+        "     * one is usbhub20). That the kernel is NT is the platform answer; WDM 1.20",
+        "     * is asked only to leave out XP and later, whose usbhub has USB 2.0 too. */",
+        "    if (RdcuPlatIsNt() && !IoIsWdmVersionAvailable(1, 0x20) &&"
+      ],
+      "reason": "That the kernel is NT is asked of the platform, not of WDM 1.10; not compiled in uac1 (UAC_V1) (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        2175,
+        2176
+      ],
+      "sha1": "34b0d2099dbe9c76229bf2684eaceacb65f85b7c",
+      "text": [
+        "     * answer fails otherwise) on VMM (98 SE, ME, and 95 under WINWDM.386):",
+        "     * Windows' own 9x stack, UHCI or OHCI without USB 2.0, where a device"
+      ],
+      "reason": "Comment: the platform, not the WDM version (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        2181,
+        2181
+      ],
+      "sha1": "3a4f2f0559ad0c9a599011bb2b066c9c45a793e7",
+      "text": [
+        "    if (status == STATUS_NOT_SUPPORTED && (RdcuPlatIsVmm() || usb11)) {"
+      ],
+      "reason": "Windows' own 9x stack is told by the platform; whatever WDM version is answered (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        2278,
+        2278
+      ],
+      "sha1": "bbdbf483275fd330dd8367337438425f7f3e74d1",
+      "text": [
+        "    s->WaitThread = (BOOLEAN)RdcuPlatIsNt();"
+      ],
+      "reason": "A wait on a thread object is made on the NT kernel alone, whatever WDM version is answered; unsure takes the event (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        23,
+        23
+      ],
+      "sha1": "1b108c107c6a0d941b731e9b7ca844c4e42498ba",
+      "text": [
+        "#include \"rdcuplat.h\"",
+        "#include \"uacusb.h\""
+      ],
+      "reason": "The platform answer, read once at DriverEntry, asked in place of the WDM version (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2657,
+        2658
+      ],
+      "sha1": "6d9d5133c7ebe47670d859eb3fb39ca277cd96c6",
+      "text": [
+        "    /* 29.9: the gate for this start. Active only on the NT kernel (2000 and",
+        "     * later) with RdcUsbAudioFailOnTimeout set to 1; in this step the"
+      ],
+      "reason": "Comment: the platform, not the WDM version (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2661,
+        2661
+      ],
+      "sha1": "f31cbac8efb95d9b93bafbcf55aa6fa73a5d2c4c",
+      "text": [
+        "    UacGateReset(&ext->Gate, RdcuPlatIsNt() &&"
+      ],
+      "reason": "The failed state is kept on the NT kernel alone, whatever WDM version is answered (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2740,
+        2740
+      ],
+      "sha1": "c1aeff833c307b21ba8c3b40f41e55d205a7ec96",
+      "text": [
+        "     * (VMM: 98 SE, ME) marks this thread for RemoveHold; the"
+      ],
+      "reason": "Comment: the platform, not the WDM version (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2743,
+        2743
+      ],
+      "sha1": "1e3bd3ea1fa0067987f3548083f6a9a982240275",
+      "text": [
+        "    BOOLEAN old = RdcuPlatIsVmm() != 0, surprised = Extension(fdo)->Surprised != 0;"
+      ],
+      "reason": "A remove with no surprise removal before it is what VMM sends; told by the platform, whatever WDM version is answered (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
+        2772,
+        2773
+      ],
+      "sha1": "c00af8f186bf47511109a356c37658d4d1265fbd",
+      "text": [
+        "extern \"C\" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)",
+        "{",
+        "    RdcuPlatInit(path ? path->Buffer : NULL, path ? path->Length : 0);"
+      ],
+      "reason": "The platform facts read once, first thing in DriverEntry (design record 0021, section 6)."
+    }
+  ]
+}

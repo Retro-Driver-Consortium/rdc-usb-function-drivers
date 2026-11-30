@@ -1,0 +1,229 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+; Windows 2000, x86: the whole-device bindings of rdcucdc.inf's
+; composite boards, offered by device name and not staged by default
+; (design record 0011, section 1.1). Bound whole, a composite board
+; loses its other functions to the drivers that serve them;
+; src/class/inf/rdcucdc.inf binds the same boards' CDC-ACM function
+; by its interface (&MI_00) where that function is at interface 0,
+; and needs no file of this repository to do it. Windows supplies
+; every binary. No catalog.
+;
+; The models list each manufacturer's composite boards by vendor and
+; product id, whole. The install sections are rdcucdc.inf's own: they
+; bind Windows' usbser.sys as a service and the in-box mdmcpq.inf
+; sections. The [Manufacturer] line names the undecorated [Models] first,
+; Windows 2000's list, and then the target-version decorations NTx86.5.1
+; and NTamd64, whose sections are empty; Windows uses [Models] where no
+; decoration matches, so the whole-device bindings are offered on Windows
+; 2000 alone, never on XP or later or x64 (the decorated-models rule of
+; Windows' INF format). This INF names no section a Windows 9x system
+; reads.
+[Version]
+Signature="$Windows NT$"
+Class=Ports
+ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models,NTx86.5.1,NTamd64
+
+[Models]
+; Raspberry Pi Pico SDK
+%PicoWhole%=ACM,USB\VID_2E8A&PID_000A
+
+; SparkFun boards
+%SparkFun%=ACM,USB\VID_1B4F&PID_0110
+%SparkFun%=ACM,USB\VID_1B4F&PID_2B75
+%SparkFun%=ACM,USB\VID_1B4F&PID_516D
+%SparkFun%=ACM,USB\VID_1B4F&PID_9204
+%SparkFun%=ACM,USB\VID_1B4F&PID_9206
+%SparkFun%=ACM,USB\VID_1B4F&PID_F101
+
+; Arduino Leonardo/Micro
+%Arduino%=ACM,USB\VID_2341&PID_8036
+%Arduino%=ACM,USB\VID_2341&PID_8037
+%Arduino%=ACM,USB\VID_2341&PID_8237
+%Arduino%=ACM,USB\VID_2A03&PID_8036
+%Arduino%=ACM,USB\VID_2A03&PID_8037
+
+; Adafruit boards
+%Adafruit%=ACM,USB\VID_239A&PID_0117
+%Adafruit%=ACM,USB\VID_239A&PID_800A
+%Adafruit%=ACM,USB\VID_239A&PID_800B
+%Adafruit%=ACM,USB\VID_239A&PID_800F
+%Adafruit%=ACM,USB\VID_239A&PID_8013
+%Adafruit%=ACM,USB\VID_239A&PID_8018
+%Adafruit%=ACM,USB\VID_239A&PID_801B
+%Adafruit%=ACM,USB\VID_239A&PID_801C
+%Adafruit%=ACM,USB\VID_239A&PID_801E
+%Adafruit%=ACM,USB\VID_239A&PID_8020
+%Adafruit%=ACM,USB\VID_239A&PID_8022
+%Adafruit%=ACM,USB\VID_239A&PID_8027
+%Adafruit%=ACM,USB\VID_239A&PID_8029
+%Adafruit%=ACM,USB\VID_239A&PID_802B
+%Adafruit%=ACM,USB\VID_239A&PID_802D
+%Adafruit%=ACM,USB\VID_239A&PID_802F
+%Adafruit%=ACM,USB\VID_239A&PID_8031
+%Adafruit%=ACM,USB\VID_239A&PID_8033
+%Adafruit%=ACM,USB\VID_239A&PID_8035
+%Adafruit%=ACM,USB\VID_239A&PID_8037
+%Adafruit%=ACM,USB\VID_239A&PID_803D
+%Adafruit%=ACM,USB\VID_239A&PID_803F
+%Adafruit%=ACM,USB\VID_239A&PID_8043
+%Adafruit%=ACM,USB\VID_239A&PID_8045
+%Adafruit%=ACM,USB\VID_239A&PID_8047
+%Adafruit%=ACM,USB\VID_239A&PID_8049
+%Adafruit%=ACM,USB\VID_239A&PID_8051
+%Adafruit%=ACM,USB\VID_239A&PID_8053
+%Adafruit%=ACM,USB\VID_239A&PID_8071
+%Adafruit%=ACM,USB\VID_239A&PID_8087
+%Adafruit%=ACM,USB\VID_239A&PID_80AB
+%Adafruit%=ACM,USB\VID_239A&PID_80BF
+%Adafruit%=ACM,USB\VID_239A&PID_80C5
+%Adafruit%=ACM,USB\VID_239A&PID_80C9
+%Adafruit%=ACM,USB\VID_239A&PID_80CB
+%Adafruit%=ACM,USB\VID_239A&PID_80CD
+%Adafruit%=ACM,USB\VID_239A&PID_80D8
+%Adafruit%=ACM,USB\VID_239A&PID_80DA
+%Adafruit%=ACM,USB\VID_239A&PID_80DF
+%Adafruit%=ACM,USB\VID_239A&PID_80E3
+%Adafruit%=ACM,USB\VID_239A&PID_80E5
+%Adafruit%=ACM,USB\VID_239A&PID_80EB
+%Adafruit%=ACM,USB\VID_239A&PID_80ED
+%Adafruit%=ACM,USB\VID_239A&PID_80EF
+%Adafruit%=ACM,USB\VID_239A&PID_80F1
+%Adafruit%=ACM,USB\VID_239A&PID_80F7
+%Adafruit%=ACM,USB\VID_239A&PID_80F9
+%Adafruit%=ACM,USB\VID_239A&PID_80FB
+%Adafruit%=ACM,USB\VID_239A&PID_80FD
+%Adafruit%=ACM,USB\VID_239A&PID_80FF
+%Adafruit%=ACM,USB\VID_239A&PID_8101
+%Adafruit%=ACM,USB\VID_239A&PID_8103
+%Adafruit%=ACM,USB\VID_239A&PID_8105
+%Adafruit%=ACM,USB\VID_239A&PID_8107
+%Adafruit%=ACM,USB\VID_239A&PID_8109
+%Adafruit%=ACM,USB\VID_239A&PID_810B
+%Adafruit%=ACM,USB\VID_239A&PID_810D
+%Adafruit%=ACM,USB\VID_239A&PID_810F
+%Adafruit%=ACM,USB\VID_239A&PID_8111
+%Adafruit%=ACM,USB\VID_239A&PID_8113
+%Adafruit%=ACM,USB\VID_239A&PID_8119
+%Adafruit%=ACM,USB\VID_239A&PID_811B
+%Adafruit%=ACM,USB\VID_239A&PID_811D
+%Adafruit%=ACM,USB\VID_239A&PID_8121
+%Adafruit%=ACM,USB\VID_239A&PID_8123
+%Adafruit%=ACM,USB\VID_239A&PID_8125
+%Adafruit%=ACM,USB\VID_239A&PID_8127
+%Adafruit%=ACM,USB\VID_239A&PID_8129
+%Adafruit%=ACM,USB\VID_239A&PID_812B
+%Adafruit%=ACM,USB\VID_239A&PID_812D
+%Adafruit%=ACM,USB\VID_239A&PID_812F
+%Adafruit%=ACM,USB\VID_239A&PID_8131
+%Adafruit%=ACM,USB\VID_239A&PID_813D
+%Adafruit%=ACM,USB\VID_239A&PID_8143
+%Adafruit%=ACM,USB\VID_239A&PID_8145
+%Adafruit%=ACM,USB\VID_239A&PID_8147
+%Adafruit%=ACM,USB\VID_239A&PID_814D
+%Adafruit%=ACM,USB\VID_239A&PID_814F
+%Adafruit%=ACM,USB\VID_239A&PID_8151
+%Adafruit%=ACM,USB\VID_239A&PID_8153
+%Adafruit%=ACM,USB\VID_239A&PID_8155
+%Adafruit%=ACM,USB\VID_239A&PID_8157
+%Adafruit%=ACM,USB\VID_239A&PID_8159
+%Adafruit%=ACM,USB\VID_239A&PID_815D
+%Adafruit%=ACM,USB\VID_239A&PID_816B
+%Adafruit%=ACM,USB\VID_239A&PID_816D
+%Adafruit%=ACM,USB\VID_239A&PID_DEAD
+
+; Espressif-VID boards
+%Espressif%=ACM,USB\VID_303A&PID_0002
+%Espressif%=ACM,USB\VID_303A&PID_0003
+%Espressif%=ACM,USB\VID_303A&PID_1001
+%Espressif%=ACM,USB\VID_303A&PID_8001
+%Espressif%=ACM,USB\VID_303A&PID_80A9
+%Espressif%=ACM,USB\VID_303A&PID_80B4
+%Espressif%=ACM,USB\VID_303A&PID_80C2
+%Espressif%=ACM,USB\VID_303A&PID_80C5
+%Espressif%=ACM,USB\VID_303A&PID_80D0
+%Espressif%=ACM,USB\VID_303A&PID_80D3
+%Espressif%=ACM,USB\VID_303A&PID_80D6
+%Espressif%=ACM,USB\VID_303A&PID_80DB
+%Espressif%=ACM,USB\VID_303A&PID_80DF
+%Espressif%=ACM,USB\VID_303A&PID_80F8
+%Espressif%=ACM,USB\VID_303A&PID_80FF
+%Espressif%=ACM,USB\VID_303A&PID_810D
+%Espressif%=ACM,USB\VID_303A&PID_8110
+%Espressif%=ACM,USB\VID_303A&PID_8113
+%Espressif%=ACM,USB\VID_303A&PID_8141
+%Espressif%=ACM,USB\VID_303A&PID_8144
+%Espressif%=ACM,USB\VID_303A&PID_8147
+%Espressif%=ACM,USB\VID_303A&PID_814A
+%Espressif%=ACM,USB\VID_303A&PID_815C
+%Espressif%=ACM,USB\VID_303A&PID_8161
+%Espressif%=ACM,USB\VID_303A&PID_8167
+%Espressif%=ACM,USB\VID_303A&PID_8179
+%Espressif%=ACM,USB\VID_303A&PID_817F
+%Espressif%=ACM,USB\VID_303A&PID_8192
+%Espressif%=ACM,USB\VID_303A&PID_8195
+%Espressif%=ACM,USB\VID_303A&PID_819B
+%Espressif%=ACM,USB\VID_303A&PID_81B8
+%Espressif%=ACM,USB\VID_303A&PID_81BB
+%Espressif%=ACM,USB\VID_303A&PID_81FB
+%Espressif%=ACM,USB\VID_303A&PID_8216
+%Espressif%=ACM,USB\VID_303A&PID_821E
+%Espressif%=ACM,USB\VID_303A&PID_8221
+%Espressif%=ACM,USB\VID_303A&PID_8224
+%Espressif%=ACM,USB\VID_303A&PID_822B
+%Espressif%=ACM,USB\VID_303A&PID_822E
+%Espressif%=ACM,USB\VID_303A&PID_8231
+%Espressif%=ACM,USB\VID_303A&PID_8234
+%Espressif%=ACM,USB\VID_303A&PID_8237
+%Espressif%=ACM,USB\VID_303A&PID_823A
+%Espressif%=ACM,USB\VID_303A&PID_823D
+%Espressif%=ACM,USB\VID_303A&PID_8242
+%Espressif%=ACM,USB\VID_303A&PID_8249
+%Espressif%=ACM,USB\VID_303A&PID_824A
+%Espressif%=ACM,USB\VID_303A&PID_824B
+%Espressif%=ACM,USB\VID_303A&PID_8255
+%Espressif%=ACM,USB\VID_303A&PID_8290
+%Espressif%=ACM,USB\VID_303A&PID_82C5
+%Espressif%=ACM,USB\VID_303A&PID_82D1
+%Espressif%=ACM,USB\VID_303A&PID_82DC
+%Espressif%=ACM,USB\VID_303A&PID_82DF
+%Espressif%=ACM,USB\VID_303A&PID_82E5
+%Espressif%=ACM,USB\VID_303A&PID_82EB
+%Espressif%=ACM,USB\VID_303A&PID_82F4
+%Espressif%=ACM,USB\VID_303A&PID_8372
+%Espressif%=ACM,USB\VID_303A&PID_8375
+%Espressif%=ACM,USB\VID_303A&PID_8388
+
+[Models.NTx86.5.1]
+; empty: no whole-device binding on Windows XP and later, x86
+
+[Models.NTamd64]
+; empty: no whole-device binding on x64
+
+[ACM.NT]
+Include=mdmcpq.inf
+CopyFiles=FakeModemCopyFileSection
+
+[ACM.NT.Services]
+AddService=usbser,0x00000002,SerialService
+
+[SerialService]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\usbser.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+Service="Windows USB serial driver"
+PicoWhole="Raspberry Pi Pico SDK serial (whole device; reset interface unavailable) (RDC)"
+Arduino="Arduino Leonardo/Micro (USB serial) (RDC)"
+SparkFun="SparkFun board (USB serial) (RDC)"
+Adafruit="Adafruit board (USB serial) (RDC)"
+Espressif="Espressif-VID board (USB serial) (RDC)"

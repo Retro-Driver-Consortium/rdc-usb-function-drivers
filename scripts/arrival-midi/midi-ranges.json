@@ -1,0 +1,629 @@
+{
+  "about": "The range map of the MIDI 1.0 core (design record 0020, section 2): every line of every file of candidate/usb-wdm-free/midi once, in a file under src/class/midi or tests/host or left out with its class and its place; the renames, applied to every placed line no edit covers; and the edits, each a replacement pinned by the SHA-1 of the candidate lines it replaces, with its reason. midi_arrival.py checks it.",
+  "candidate": "candidate/usb-wdm-free/midi",
+  "renames": [
+    {
+      "pattern": "\\bUm(?=[A-Z])",
+      "new": "RdcuMd",
+      "reason": "The public functions' prefix (AGENTS.md, Names; record 0020, section 2.2; roadmap question 390)."
+    },
+    {
+      "pattern": "\\bUM_",
+      "new": "RDCUMD_",
+      "reason": "The public types' and constants' prefix (as above)."
+    },
+    {
+      "pattern": "\"umcore\\.h\"",
+      "new": "\"rdcumdco.h\"",
+      "reason": "The header's name here."
+    },
+    {
+      "pattern": "\\bmemset\\(([^,]+), 0, ",
+      "new": "RdcuMdZero(\\1, ",
+      "reason": "No C runtime in a core (AGENTS.md, Coding style)."
+    }
+  ],
+  "ranges": [
+    {
+      "source": "umcore.h",
+      "lines": [
+        1,
+        108
+      ],
+      "sha1": "e2ebfd144bffc7f6684ee532203330568a51854f",
+      "dest": "src/class/midi/rdcumdco.h",
+      "class": "core",
+      "place": null
+    },
+    {
+      "source": "umpkt.c",
+      "lines": [
+        1,
+        99
+      ],
+      "sha1": "25d20d041692973bcede2989ce7ea7e3883894a4",
+      "dest": "src/class/midi/rdcumdpk.c",
+      "class": "core",
+      "place": null
+    },
+    {
+      "source": "msdesc.c",
+      "lines": [
+        1,
+        277
+      ],
+      "sha1": "653f4786675777737d769ca948653f3107107bb5",
+      "dest": "src/class/midi/rdcumdds.c",
+      "class": "core",
+      "place": null
+    },
+    {
+      "source": "umtest.c",
+      "lines": [
+        1,
+        390
+      ],
+      "sha1": "98b0ff560cb5f5f72f89531f57bc2a46bb68fa4b",
+      "dest": "tests/host/rdcumdtp.c",
+      "class": "host test",
+      "place": null
+    },
+    {
+      "source": "umusb.c",
+      "lines": [
+        1,
+        971
+      ],
+      "sha1": "62005af2a416bc830ca59964db5ef0274b0cc779",
+      "dest": null,
+      "class": "the WDM transport",
+      "place": "Not carried as a file: its rules are written over the lower edge in src/class/midi/rdcumden.c (record 0020, section 3), and its URB submission is the adapter's over URBs (task 1.4)"
+    },
+    {
+      "source": "umusb.h",
+      "lines": [
+        1,
+        44
+      ],
+      "sha1": "ca4129ab1c285dca570fc82f5ccb3f92ff83f47d",
+      "dest": null,
+      "class": "the WDM transport",
+      "place": "As umusb.c; the upward interface is src/class/midi/rdcumden.h"
+    },
+    {
+      "source": "usbmidi.cpp",
+      "lines": [
+        1,
+        632
+      ],
+      "sha1": "5b4c9c14b51e8de0047d2c35482184ac015343f7",
+      "dest": null,
+      "class": "the WDM front end",
+      "place": "Not carried as a file: src/class/midi/rdcumdwd.cpp is written after it (record 0020, section 7.1), its calls of umusb.h replaced by those of the glue rdcumdwg.c, its diagnostics left out"
+    },
+    {
+      "source": "usbmidi.rc",
+      "lines": [
+        1,
+        31
+      ],
+      "sha1": "7d3b9895dd30e6b79a806b372131fb761c6f91da",
+      "dest": null,
+      "class": "the WDM front end",
+      "place": "Not carried as a file: src/class/midi/rdcumidi.rc is written after it with the names of README.md (record 0020, section 7.1)"
+    },
+    {
+      "source": "usbmidi.inf",
+      "lines": [
+        1,
+        154
+      ],
+      "sha1": "a7cf96ab2b3768b45e0cd23fd315500329809c74",
+      "dest": null,
+      "class": "the WDM front end",
+      "place": "Not carried as a file: src/class/midi/rdcumidi.inf is written after it, one file in place of its template and mkinf.ps1, with the names of README.md and no listed device id (record 0020, section 7.1; question 83)"
+    }
+  ],
+  "edits": [
+    {
+      "dest": "src/class/midi/rdcumdco.h",
+      "source": "umcore.h",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "16bc55bc965f6120ebcb70bf40364910184e5b73",
+      "text": [
+        " * Original USB MIDI 1.0 codec/descriptor core; USB-IF MIDI 1.0 sections 4,6.",
+        " * rdcumdco.h, the MIDI 1.0 core's pure part (design record 0020, section 2)."
+      ],
+      "reason": "Head comment: the file named as it is here and its record; the facts and notices kept."
+    },
+    {
+      "dest": "src/class/midi/rdcumdco.h",
+      "source": "umcore.h",
+      "kind": "replace",
+      "lines": [
+        5,
+        5
+      ],
+      "sha1": "2f371469eafdb8376e811b3429661d16036184dc",
+      "text": [
+        "#ifndef RDCUMDCO_H"
+      ],
+      "reason": "The include guard, named after the file."
+    },
+    {
+      "dest": "src/class/midi/rdcumdco.h",
+      "source": "umcore.h",
+      "kind": "replace",
+      "lines": [
+        6,
+        6
+      ],
+      "sha1": "168f25f78a73a7b66eb5023b862a1443610ba796",
+      "text": [
+        "#define RDCUMDCO_H"
+      ],
+      "reason": "The include guard, named after the file."
+    },
+    {
+      "dest": "src/class/midi/rdcumdco.h",
+      "source": "umcore.h",
+      "kind": "replace",
+      "lines": [
+        80,
+        80
+      ],
+      "sha1": "d2a38432233f0499de78f52da1fda3bb55d19ca6",
+      "text": [
+        "/* Port name, UTF-16 code units, at most 31 plus NUL in out[32]."
+      ],
+      "reason": "Comment: a section of usb-wdm-free's own design document is not cited."
+    },
+    {
+      "dest": "src/class/midi/rdcumdco.h",
+      "source": "umcore.h",
+      "kind": "replace",
+      "lines": [
+        84,
+        91
+      ],
+      "sha1": "ad8af172cc3f3e182e73b39dee9c146a6d437c44",
+      "text": [
+        " * no product string \"USB MIDI\" stands in for it. Then RDCUMD_NAME_MARK: the",
+        " * name before it has 25 characters; one that does not fit first loses the",
+        " * maker's name (maker, iManufacturer) from the product's front, then the",
+        " * product is cut from its end, so the jack or \" MIDI n\" stays (\"UM-ONE",
+        " * (RDC)\", \"USB MIDI MIDI 4 (RDC)\").",
+        " * Returns the length.",
+        " */",
+        "#define RDCUMD_NAME_MARK \" (RDC)\"   /* the suffix of these drivers' names (AGENTS.md, Names) */"
+      ],
+      "reason": "The name's mark: the suffix decided for these drivers (AGENTS.md, Names), in place of usb-wdm-free's; the name before it has 25 characters, not 20 (roadmap question 391)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdpk.c",
+      "source": "umpkt.c",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "77b1ae99572947cefde3f306a59c121ac5e05ba8",
+      "text": [
+        " * Original implementation from USB-IF MIDI 1.0 section 4, tables 4-1/4-2.",
+        " * rdcumdpk.c, the MIDI 1.0 core's codec (design record 0020, section 2)."
+      ],
+      "reason": "Head comment: the file named as it is here and its record; the facts and notices kept."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        4,
+        5
+      ],
+      "sha1": "76b82493ef1fb858a244a5fa09985d292d40412e",
+      "text": [
+        " * (Tables 6-1..6-7). Tolerance rules follow the behaviour of Linux",
+        " * sound/usb/midi.c (skip, not fail); no Linux code is copied.",
+        " * rdcumdds.c, the MIDI 1.0 core's descriptor model (design record 0020, section 2)."
+      ],
+      "reason": "Head comment: the file named as it is here and its record; the facts and notices kept."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        8,
+        8
+      ],
+      "sha1": "54a9d755b3d8f1a1d53a35356016ee8e9690d545",
+      "text": [
+        "",
+        "/* No C runtime in a core (AGENTS.md, Coding style). */",
+        "/* Context: any; lock held or not. Never waits. */",
+        "static void RdcuMdZero(void *p, unsigned int n)",
+        "{",
+        "    unsigned char *b = (unsigned char *)p;",
+        "",
+        "    while (n--) *b++ = 0;",
+        "}"
+      ],
+      "reason": "No C runtime in a core: memset, the one routine of it used, replaced by a static one (AGENTS.md, Coding style); its calls by a rename."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        238,
+        238
+      ],
+      "sha1": "89d7adc3f4539fe081a04b5b3987a73715aac075",
+      "text": [
+        "     * (from usb-wdm-free), then the product is cut from its end; the part"
+      ],
+      "reason": "Comment: whose rule it is, named as that project's."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "f29704faac8de5597d522986394888766d704dad",
+      "text": [
+        " * Original USB MIDI codec/descriptor/port regression and guarded-buffer tests.",
+        " * rdcumdtp.c: the MIDI 1.0 core's pure part (design record 0020, section 5)."
+      ],
+      "reason": "Head comment: the file named as it is here and its record; the facts and notices kept."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        119,
+        119
+      ],
+      "sha1": "97e379ac3b29a50d4f15598f643b7c72d268a58b",
+      "text": [
+        "/* A program's byte stream in any chunking: the encoder state"
+      ],
+      "reason": "Comment: a section of usb-wdm-free's own design document is not cited."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        338,
+        365
+      ],
+      "sha1": "878f9f98b25447918c6690240a8fc5f877a45cce",
+      "text": [
+        "    Name(\"UM-ONE\",\"\",0,0,\"UM-ONE (RDC)\");",
+        "    Name(\"UM-ONE\",NULL,1,1,\"UM-ONE MIDI 2 (RDC)\");",
+        "    Name(\"Keystation \",\"\",1,9,\"Keystation MIDI 10 (RDC)\");",
+        "    Name(\"MIDI 2x2 SIM\",\"Port A\",1,0,\"MIDI 2x2 SIM Port A (RDC)\");",
+        "    Name(\"MIDI 2x2\",\"MIDI 2x2 Port B\",1,1,\"MIDI 2x2 Port B (RDC)\");",
+        "    Name(NULL,NULL,0,0,\"USB MIDI (RDC)\");",
+        "    Name(\"   \",NULL,0,0,\"USB MIDI (RDC)\");",
+        "    Name(\"\",NULL,1,3,\"USB MIDI MIDI 4 (RDC)\");",
+        "    Name(NULL,\"DIN 1\",1,0,\"USB MIDI DIN 1 (RDC)\");",
+        "    /* 25 characters before the mark: the product is cut first, so the",
+        "     * part that tells the ports apart (\" MIDI n\", the jack) stays. */",
+        "    Name(\"A very long product name string here\",\"\",1,15,\"A very long produ MIDI 16 (RDC)\");",
+        "    Name(\"A very long product name string here\",\"\",0,0,\"A very long product name (RDC)\");",
+        "    Name(\"Thirty-one characters exactly!!\",\"x\",0,0,\"Thirty-one characters e x (RDC)\");",
+        "    Name(\"Roland UM-ONE mk2\",\"Port A\",1,0,\"Roland UM-ONE mk2 Port A (RDC)\");",
+        "    Name(\"Product\",\"A jack name longer than twenty\",1,0,\"A jack name longer than t (RDC)\");",
+        "    Name(\"A jack\",\"A jack name longer than twenty\",1,0,\"A jack name longer than t (RDC)\");",
+        "    /* The maker's name off the product's front when the name does not fit",
+        "     * (from usb-wdm-free), before the cut; the jack and \" MIDI n\" stay. */",
+        "    NameM(\"Roland UM-ONE mk2 TAB\",\"Roland Corporation\",\"Port A\",1,0,\"UM-ONE mk2 TAB Port A (RDC)\");",
+        "    NameM(\"Roland UM-ONE\",\"Roland Corporation\",NULL,0,0,\"Roland UM-ONE (RDC)\");          /* fits */",
+        "    NameM(\"Roland UM-ONE mk2 TAB\",\"Roland Corporation\",NULL,1,1,\"UM-ONE mk2 TAB MIDI 2 (RDC)\");",
+        "    NameM(\"M-Audio Keystation 88 MkIII\",\"M-Audio\",NULL,1,1,\"Keystation 88 MkII MIDI 2 (RDC)\");",
+        "    NameM(\"Creative MIDI Hub\",\"Creative Labs\",\"Creative MIDI Hub Output 1\",1,0,\"MIDI Hub Output 1 (RDC)\");",
+        "    NameM(\"Yamaha Corporation\",\"Yamaha Corporation\",\"Port 10\",1,0,\"Yamaha Corporatio Port 10 (RDC)\"); /* the product is the maker */",
+        "    NameM(\"Roland UM-ONE mk2 TAB\",\"Korg Inc.\",\"Port A\",1,0,\"Roland UM-ONE mk2 Port A (RDC)\");   /* no common prefix */",
+        "    NameM(\"Roland UM-ONE mk2 TAB\",NULL,\"Port A\",1,0,\"Roland UM-ONE mk2 Port A (RDC)\");          /* no maker string */",
+        "    NameM(\"Edirol UA-25EX USB MIDI Interface\",\"EDIROL\",NULL,0,0,\"UA-25EX USB MIDI Interfac (RDC)\");"
+      ],
+      "reason": "The expected names with this project's mark, and where a name of 20 characters was the case tested one of 25 is (roadmap question 391)."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        241,
+        241
+      ],
+      "sha1": "d2282aa98d8e74ac97079ec3eb38adbe6514ae8f",
+      "text": [
+        "    i=sizeof(fixture); j=sizeof(multi); CHECK(i==83 && j==133);"
+      ],
+      "reason": "Open Watcom warns of unreachable code after a constant condition."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        315,
+        315
+      ],
+      "sha1": "bc39372ca310521e2bd82124193972c32e08a7a2",
+      "text": [
+        "    CHECK(success>0);",
+        "    /* A last descriptor that says it is longer than the blob. */",
+        "    memcpy(copy,multi,sizeof(multi)); copy[sizeof(multi)-6]=7;",
+        "    CHECK(!RdcuMdFindInterface(copy,sizeof(multi),&out)); CHECK(Zero(&out));"
+      ],
+      "reason": "A vector added here: the bound at the end of the blob, which no case of the source fails on when it is taken out."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        388,
+        388
+      ],
+      "sha1": "f0721bc182941a53d677ad9e99aa53bf3a82c1f1",
+      "text": [
+        "    printf(\"rdcumdtp: %u checks, 0 failures\\n\",checks);"
+      ],
+      "reason": "The last line in this repository's form."
+    },
+    {
+      "dest": "src/class/midi/rdcumdpk.c",
+      "source": "umpkt.c",
+      "kind": "replace",
+      "lines": [
+        7,
+        7
+      ],
+      "sha1": "4f97f105c8ab5402b4df1a41815276f37590812f",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static unsigned int MessageSize(unsigned char b)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdpk.c",
+      "source": "umpkt.c",
+      "kind": "replace",
+      "lines": [
+        14,
+        14
+      ],
+      "sha1": "a7d4bc6a09f1a253e78ba10f0abe42f74b5165a3",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static int Emit(RDCUMD_ENCODER *s, unsigned int cin, unsigned int n,"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdpk.c",
+      "source": "umpkt.c",
+      "kind": "replace",
+      "lines": [
+        22,
+        22
+      ],
+      "sha1": "b296ad63ee43e106061f867ae98c7f846afc58e7",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "int RdcuMdEncoderInit(RDCUMD_ENCODER *s, unsigned int cable)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdpk.c",
+      "source": "umpkt.c",
+      "kind": "replace",
+      "lines": [
+        31,
+        31
+      ],
+      "sha1": "891f935fdeda5d5fad6a7bff96275782d5b3a4ee",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "int RdcuMdEncodeByte(RDCUMD_ENCODER *s, unsigned char b, unsigned char out[4])"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdpk.c",
+      "source": "umpkt.c",
+      "kind": "replace",
+      "lines": [
+        73,
+        73
+      ],
+      "sha1": "a8c540a5a4e79f7e008cbf4c1fb49e3048e6cc26",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "unsigned int RdcuMdDecodePacket(const unsigned char *p,unsigned int length,"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        10,
+        10
+      ],
+      "sha1": "e012fdc739b87c709b223969bc81e7460d79c84b",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static unsigned int Word(const unsigned char *p)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        28,
+        28
+      ],
+      "sha1": "4aea468fd9e9f2992af29a5e6c0318418175d849",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "int RdcuMdParseInterface(const unsigned char *b, unsigned int length,"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        131,
+        131
+      ],
+      "sha1": "c9cb33d021b2524bb732831a5fca5ec1a01decc3",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "int RdcuMdFindInterface(const unsigned char *b, unsigned int length, RDCUMD_INTERFACE *out)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        155,
+        155
+      ],
+      "sha1": "79c1acd472076448b90bf6918702e51acd51ead5",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "unsigned int RdcuMdMapPorts(const RDCUMD_INTERFACE *iface, RDCUMD_PORTMAP *map)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        181,
+        181
+      ],
+      "sha1": "40ca9f9b5c5eba1c1fd456033bbed6ff94938bde",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static unsigned int Append(unsigned short out[32], unsigned int at,"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        189,
+        189
+      ],
+      "sha1": "f757e0d0c2f730442a7c3e37a943629f69a018fd",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static int Separator(unsigned int c)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        194,
+        194
+      ],
+      "sha1": "30c90c52079a7c0bf164c6891b193d5de1b9003a",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static unsigned int Fold(unsigned int c)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        199,
+        199
+      ],
+      "sha1": "9b61f54af2051ae005a7c8734f3299d846706723",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "unsigned int RdcuMdMakerPrefix(const unsigned short *p, unsigned int n,"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        216,
+        216
+      ],
+      "sha1": "5db66010433e7ef08176c507439d8e3da8c27bf0",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "unsigned int RdcuMdPortName(const unsigned short *product, unsigned int pn,"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "src/class/midi/rdcumdds.c",
+      "source": "msdesc.c",
+      "kind": "replace",
+      "lines": [
+        16,
+        16
+      ],
+      "sha1": "a1b8ec6d1a5634d28e3105349eebc24fc672c4da",
+      "text": [
+        "/* Context: any; lock held or not. Never waits. */",
+        "static int Bounded(const unsigned char *b, unsigned int length)"
+      ],
+      "reason": "The context of the function stated in the words of the contract (AGENTS.md, The rules that define this repository)."
+    },
+    {
+      "dest": "tests/host/rdcumdtp.c",
+      "source": "umtest.c",
+      "kind": "replace",
+      "lines": [
+        385,
+        385
+      ],
+      "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+      "text": [
+        "#include \"rdcunopt.h\"",
+        "RDCU_TEST_MAIN_VOID(rdcumdtpBody)"
+      ],
+      "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+    }
+  ]
+}

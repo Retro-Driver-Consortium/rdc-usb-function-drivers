@@ -1,0 +1,2648 @@
+/*
+ * rdcumsnp.c - the storage upper side on Windows NT 3.1 to 4.0: a virtual
+ * SCSI port (\Device\ScsiPortN) through which NT's disk.sys and cdrom.sys
+ * find and reach the USB mass storage slots (design record 0029,
+ * section 11; roadmap task 5.2). Hosted on those systems by rdc-winwdm's
+ * WDMHOST.SYS, in the storage front end's one image (rdcumsc.sys), whose
+ * DriverEntry chooses it under NT (rdcumswd.c). x86 alone.
+ *
+ * Carried from WINUSB 1.4-pre's src/nt/src/ntscsi.c (SHA-256
+ * c6b0ab4355135e5ef443f1e5fa49be530b368851db7a019911582b10e6d5fbea), its
+ * NT 3.1 to 4.0 branch (no USB_WDM), function by function: the port device
+ * and its name (NtScsiCreate), the class drivers' devices remembered and
+ * marked for verification at a media change (NoteClassDevice,
+ * ClassDevAlive, OsScsiMediaChange), the SRB's status as the IRP's
+ * (SrbToStatus), the log of failed and short commands (LogFailure), the
+ * SRB functions (SrbForSlot), its data's address (SrbData), the
+ * completion (SrbDone), the device controls (NtScsiDeviceControl,
+ * GetInquiryData, PassThrough). Changed, each in record 0029, section 11:
+ *
+ *   - the port's number is the first that no device has, as neither of
+ *     rdc-winwdm's loaders gives IoGetConfigurationInformation
+ *     (scripts/imports/winwdm-surface.exports), and the configuration's
+ *     count of SCSI ports is not raised (question 657);
+ *   - an EXECUTE_SCSI SRB goes through the one SRB part, rdcumsfs.c
+ *     (question 589), into the slot layer's request, and back (question
+ *     660);
+ *   - the slots run on one thread of the side's own, the slot layer's one
+ *     executor, each call of the unit core made on the executor of the
+ *     instance it names (rdcumsnp.h; question 656), and the inquiry data
+ *     read from a snapshot taken there, the slots frozen first with the
+ *     slot layer held (question 661);
+ *   - the pass-through's ranges are checked without a sum that wraps, and
+ *     its values used as checked (question 662);
+ *   - hosted disk discovery and lettering use the slot's media generation
+ *     and refresh the class geometry after synthetic capacity (section 11.3);
+ *   - not carried: the page lists (the unit core takes an address,
+ *     record 0016, section 19), the Windows 2000 and XP branches, the
+ *     control device's eject (NtCtlEject) (question 663).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ * The text carried keeps WINUSB 1.4-pre's ntscsi.c's own, which has no
+ * notice of its own (docs/legal-provenance.md).
+ */
+
+/* NT's own kit header, not wdm.h: this file runs on NT 3.1 to 4.0 alone,
+   and the volume parameter block a media change looks at (DEVICE_OBJECT's
+   Vpb, VPB_MOUNTED, DO_VERIFY_VOLUME) is in ntddk.h, which wdm.h hides
+   (record 0029, section 11.7). What it imports is held to both Windows 98 lists all
+   the same, since the image is one (scripts/imports/rdcumsc.imports). */
+#include <ntddk.h>
+#include <srb.h>
+#include <ntddscsi.h>
+#include <ntdddisk.h>
+#include "rdcumssc.h"
+#include "rdcumsfs.h"
+#include "rdcumsnp.h"
+#include "rdcumswd.h"
+#include "rdcuclsv.h"
+#include "rdcuclut.h"
+#if defined(RDCUMS_WD_UAS)
+#include "rdcuasbp.h"
+#endif
+
+#if defined(_WIN64)
+#error the NT side is built for x86 alone (rdcumswd.h)
+#endif
+
+/* The Windows 2000 kit used for this image does not declare this export. */
+NTSYSAPI NTSTATUS NTAPI ZwLoadDriver(IN PUNICODE_STRING DriverServiceName);
+
+#define NT_TAG          0x706E6D52UL    /* 'Rmnp' */
+#define NT_PORTS_MAX    64              /* port numbers tried for a free name */
+#define NT_DISKS_MAX    64              /* native partition-zero names to probe */
+#define NT_LETTERS      24              /* C through Z */
+#define NT_SENSE        18              /* SCSI_REQ's sense buffer */
+
+/* ------------------------------------------------------------------ */
+/* The instances, and the calls carried to their executors             */
+/* ------------------------------------------------------------------ */
+
+#define NT_CALL_INFO        1
+#define NT_CALL_EXECUTE     2
+#define NT_CALL_FLUSH       3
+#define NT_CALL_PREPARE     4
+#define NT_CALL_REMOVE      5
+#define NT_CALL_POLL        6
+#define NT_CALL_ATTENTION   7
+#define NT_CALL_SENSE       8
+#define NT_CALL_WORK        9
+
+/* A call of the unit core, made on its instance's executor. */
+typedef struct NtCall {
+    ULONG               Kind;
+    RDCUMS_UNIT        *Unit;
+    RDCUMS_INST        *Inst;
+    RDCUMS_REQ         *Req;
+    RDCUMS_UNIT_INFO   *Info;
+    const UCHAR        *Sense;
+    ULONG               Ms;
+    ULONG               Flags;
+    RDCUCL_STATUS       Result;
+    KEVENT              Done;           /* notification: the call was made */
+} NT_CALL;
+
+/* An instance bound by the side's class table: its host, its units while
+   they stand, the call carried to it. */
+typedef struct NtRec {
+    RDCUCL_HOST        *Host;
+    RDCUCL_INST        *Inst;           /* once the unit core's Attach has returned RDCUCL_OK */
+    UCHAR               Number;         /* the device's number in the slot layer's lines and its
+                                           slot information (RdcuMsSlDevice) */
+    ULONG               UasBytes;       /* negotiated by this UAS target, under NtRecLock */
+    UCHAR               UnitCount;
+    UCHAR               Pad[2];
+    RDCUMS_UNIT        *Units[RDCUMS_WD_UNITS];
+    NT_CALL            *Call;           /* under NtRecLock */
+    BOOLEAN             Held;           /* the slot layer held for this instance on its executor now:
+                                           in its attach or detach, a call made for it, or a notice
+                                           that took the gate; read and written by its executor alone */
+    KEVENT              CallReady;      /* synchronization: a call was given */
+    struct NtRec       *Next;
+} NT_REC;
+
+static KSPIN_LOCK NtRecLock;            /* the list of instances and each one's call */
+static NT_REC *NtRecs;
+static UCHAR NtNextNumber;
+
+/* The slot layer is entered by one at a time (record 0016, section 5,
+   question 307): the side's thread for its turns, an instance's executor
+   for its attach and its detach. NtGate is held by it (a synchronization
+   event, signalled when free); NtRunner is the instance the slot layer
+   runs for (NtSelf for the side's own turn), set and read only by whoever
+   holds the gate or makes a call for it. */
+static KEVENT NtGate;
+static NT_REC NtSelf;
+static NT_REC *volatile NtRunner;
+
+/* The slot layer's queue (its hooks), the side's wake, the class table. */
+static KSPIN_LOCK NtQueueLock;
+static KEVENT NtWake;
+static RDCUCL_CLASS NtClass;
+static RDCUCL_CLASS NtRtsxClass;
+#if defined(RDCUMS_WD_UAS)
+static RDCUCL_CLASS NtUasClass;
+#endif
+static BOOLEAN NtBegun;
+
+static NT_REC *NtRecOfUnit(RDCUMS_UNIT *Unit)
+{
+    NT_REC *r;
+    KIRQL irql;
+    ULONG i;
+
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    for (r = NtRecs; r != NULL; r = r->Next) {
+        for (i = 0; i < r->UnitCount && r->Units[i] != Unit; i++) {
+        }
+        if (i < r->UnitCount) {
+            break;
+        }
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    return r;
+}
+
+static NT_REC *NtRecOfHost(RDCUCL_HOST *Host)
+{
+    NT_REC *r;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    for (r = NtRecs; r != NULL && r->Host != Host; r = r->Next) {
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    return r;
+}
+
+static NT_REC *NtRecOfInst(RDCUCL_INST *Inst)
+{
+    NT_REC *r;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    for (r = NtRecs; r != NULL && (r->Inst == NULL || r->Inst != Inst); r = r->Next) {
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    return r;
+}
+
+/* The call made, on the executor it was carried to or by its caller. */
+static void NtDo(NT_CALL *c)
+{
+    switch (c->Kind) {
+    case NT_CALL_INFO:
+        RdcuMsUnitInfo(c->Unit, c->Info);
+        break;
+    case NT_CALL_EXECUTE:
+        RdcuMsExecute(c->Inst, c->Req);
+        break;
+    case NT_CALL_FLUSH:
+        c->Result = RdcuMsFlush(c->Unit);
+        break;
+    case NT_CALL_PREPARE:
+        c->Result = RdcuMsPrepare(c->Unit);
+        break;
+    case NT_CALL_REMOVE:
+        c->Result = RdcuMsRemove(c->Unit);
+        break;
+    case NT_CALL_POLL:
+        RdcuMsSetPoll(c->Unit, c->Ms, c->Flags);
+        break;
+    case NT_CALL_ATTENTION:
+        RdcuMsSetAttention(c->Unit);
+        break;
+    case NT_CALL_SENSE:
+        RdcuMsKeepSense(c->Unit, c->Sense);
+        break;
+    default:
+        RdcuMsUnitWork(c->Unit);
+        break;
+    }
+}
+
+/* The call given to r, if any, made: on r's executor, outside every entry
+   of the unit core (rdcumsun.h's "work"). */
+static void NtServe(NT_REC *r)
+{
+    NT_CALL *c;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    c = r->Call;
+    r->Call = NULL;
+    KeReleaseSpinLock(&NtRecLock, irql);
+    if (c != NULL) {
+        r->Held = TRUE;
+        NtDo(c);
+        r->Held = FALSE;
+        (void)KeSetEvent(&c->Done, IO_NO_INCREMENT, FALSE);
+    }
+}
+
+/* The call made on the executor of the instance whose unit it names:
+   directly when the slot layer runs for that instance now, else given to
+   its executor, which its Work, or its wait for the gate, makes it on,
+   and waited for. FALSE: the unit is no instance's (gone), nothing made. */
+static BOOLEAN NtCarry(NT_CALL *c)
+{
+    NT_REC *r = NtRecOfUnit(c->Unit);
+    NT_REC *was;
+    KIRQL irql;
+
+    if (r == NULL) {
+        return FALSE;
+    }
+    if (r == NtRunner) {
+        NtDo(c);
+        return TRUE;
+    }
+    was = NtRunner;
+    KeInitializeEvent(&c->Done, NotificationEvent, FALSE);
+    NtRunner = r;
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    r->Call = c;
+    KeReleaseSpinLock(&NtRecLock, irql);
+    (void)KeSetEvent(&r->CallReady, IO_NO_INCREMENT, FALSE);
+    RdcuClWakeWork(r->Host);
+    (void)KeWaitForSingleObject(&c->Done, Executive, KernelMode, FALSE, NULL);
+    NtRunner = was;
+    return TRUE;
+}
+
+/* The gate taken: by the side's thread and an attach with a plain wait;
+   by a detach (Serve, its instance) making each call given to it while it
+   waits, since the holder may be waiting for exactly that. */
+static void NtGateTake(NT_REC *Serve)
+{
+    PVOID objs[2];
+    NTSTATUS s;
+
+    if (Serve == NULL) {
+        (void)KeWaitForSingleObject(&NtGate, Executive, KernelMode, FALSE, NULL);
+        return;
+    }
+    objs[0] = &NtGate;
+    objs[1] = &Serve->CallReady;
+    for (;;) {
+        s = KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+        if (s == STATUS_WAIT_0) {
+            return;
+        }
+        NtServe(Serve);
+    }
+}
+
+static void NtGateGive(void)
+{
+    NtRunner = NULL;
+    (void)KeSetEvent(&NtGate, IO_NO_INCREMENT, FALSE);
+}
+
+/* ------------------------------------------------------------------ */
+/* The slot layer's calls of the unit core (rdcumsnp.h)                */
+/* ------------------------------------------------------------------ */
+
+void RdcuMsNtUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
+{
+    NT_CALL c;
+
+    c.Kind = NT_CALL_INFO;
+    c.Unit = Unit;
+    c.Info = Out;
+    if (!NtCarry(&c)) {
+        RdcuClUtSet(Out, 0, sizeof(*Out));
+        Out->Gone = 1;
+    }
+}
+
+void RdcuMsNtExecute(RDCUMS_INST *Inst, RDCUMS_REQ *Req)
+{
+    NT_CALL c;
+
+    c.Kind = NT_CALL_EXECUTE;
+    c.Unit = Req->Unit;
+    c.Inst = Inst;
+    c.Req = Req;
+    if (!NtCarry(&c)) {
+        Req->Status = RDCUMS_S_NO_DEVICE;
+        Req->ScsiStatus = 0;
+        Req->SenseLength = 0;
+        Req->Transferred = 0;
+    }
+}
+
+static RDCUCL_STATUS NtCarryStatus(ULONG Kind, RDCUMS_UNIT *Unit)
+{
+    NT_CALL c;
+
+    c.Kind = Kind;
+    c.Unit = Unit;
+    c.Result = RDCUCL_E_GONE;
+    if (!NtCarry(&c)) {
+        return RDCUCL_E_GONE;
+    }
+    return c.Result;
+}
+
+RDCUCL_STATUS RdcuMsNtFlush(RDCUMS_UNIT *Unit)
+{
+    return NtCarryStatus(NT_CALL_FLUSH, Unit);
+}
+
+RDCUCL_STATUS RdcuMsNtPrepare(RDCUMS_UNIT *Unit)
+{
+    return NtCarryStatus(NT_CALL_PREPARE, Unit);
+}
+
+RDCUCL_STATUS RdcuMsNtRemove(RDCUMS_UNIT *Unit)
+{
+    return NtCarryStatus(NT_CALL_REMOVE, Unit);
+}
+
+void RdcuMsNtSetPoll(RDCUMS_UNIT *Unit, ULONG Ms, ULONG Flags)
+{
+    NT_CALL c;
+
+    c.Kind = NT_CALL_POLL;
+    c.Unit = Unit;
+    c.Ms = Ms;
+    c.Flags = Flags;
+    (void)NtCarry(&c);
+}
+
+void RdcuMsNtSetAttention(RDCUMS_UNIT *Unit)
+{
+    NT_CALL c;
+
+    c.Kind = NT_CALL_ATTENTION;
+    c.Unit = Unit;
+    (void)NtCarry(&c);
+}
+
+void RdcuMsNtKeepSense(RDCUMS_UNIT *Unit, const UCHAR *Sense)
+{
+    NT_CALL c;
+
+    c.Kind = NT_CALL_SENSE;
+    c.Unit = Unit;
+    c.Sense = Sense;
+    (void)NtCarry(&c);
+}
+
+void RdcuMsNtUnitWork(RDCUMS_UNIT *Unit)
+{
+    NT_CALL c;
+
+    c.Kind = NT_CALL_WORK;
+    c.Unit = Unit;
+    (void)NtCarry(&c);
+}
+
+/* ------------------------------------------------------------------ */
+/* The slot layer's hooks (rdcumssc.h)                                 */
+/* ------------------------------------------------------------------ */
+
+void *RdcuMsSlLock(void)
+{
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtQueueLock, &irql);
+    return (void *)(ULONG_PTR)irql;
+}
+
+void RdcuMsSlUnlock(void *Token)
+{
+    KeReleaseSpinLock(&NtQueueLock, (KIRQL)(ULONG_PTR)Token);
+}
+
+void RdcuMsSlWake(void)
+{
+    (void)KeSetEvent(&NtWake, IO_NO_INCREMENT, FALSE);
+}
+
+UCHAR RdcuMsSlDevice(RDCUCL_HOST *Host)
+{
+    NT_REC *r = NtRecOfHost(Host);
+
+    return (UCHAR)((r != NULL) ? r->Number : 0xFF);
+}
+
+/* ------------------------------------------------------------------ */
+/* The class tables: the front end's, with the slot layer around them   */
+/* ------------------------------------------------------------------ */
+
+/* Each entry below is written once for the table it wraps, Base: the unit
+   core's RdcuMsClass, or the Realtek card readers' RdcuRtsxClass, whose
+   target unit is a unit of the same unit core, its notices made from its
+   Attach, Work and Detach as the unit core's are (rdcumswd.h; design
+   record 0022, section 15, question 1230). NtClass and NtRtsxClass hold
+   the entries for each. */
+
+/* The core attached with the slot layer held for the new instance, so
+   that the slots its units arrive in are filled and counted (the slot
+   layer's attach ends, RdcuMsSlAttachBegin and RdcuMsSlAttachEnd) with no
+   turn of the side's beside them. Context: the instance's executor. */
+static RDCUCL_STATUS NtAttachOf(const RDCUCL_CLASS *Base, RDCUCL_HOST *host, RDCUCL_DEV *dev,
+                                ULONG interface_number, RDCUCL_INST **inst)
+{
+    NT_REC *r;
+    NT_REC **at;
+    RDCUCL_STATUS s;
+    KIRQL irql;
+
+    r = (NT_REC *)ExAllocatePoolWithTag(NonPagedPool, sizeof(NT_REC), NT_TAG);
+    if (r == NULL) {
+        return RDCUCL_E_NOMEM;
+    }
+    RdcuClUtSet(r, 0, sizeof(*r));
+    r->Host = host;
+    KeInitializeEvent(&r->CallReady, SynchronizationEvent, FALSE);
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    r->Number = NtNextNumber;
+    NtNextNumber = (UCHAR)((NtNextNumber >= 0xFE) ? 0 : NtNextNumber + 1);
+    r->Next = NtRecs;
+    NtRecs = r;
+    KeReleaseSpinLock(&NtRecLock, irql);
+
+    NtGateTake(NULL);
+    NtRunner = r;
+    r->Held = TRUE;
+    RdcuMsSlAttachBegin();
+    s = Base->Attach(host, dev, interface_number, inst);
+    RdcuMsSlAttachEnd();
+    r->Held = FALSE;
+    NtGateGive();
+
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    if (s == RDCUCL_OK) {
+        r->Inst = *inst;
+    } else {
+        for (at = &NtRecs; *at != NULL && *at != r; at = &(*at)->Next) {
+        }
+        if (*at != NULL) {
+            *at = r->Next;
+        }
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    if (s != RDCUCL_OK) {
+        ExFreePool(r);
+    }
+    return s;
+}
+
+/* The core detached with the slot layer held for the instance, its slots
+   let go and told (RdcuMsSlDetachEnd); while it waits for the gate, the
+   calls the holder gives it are made. Context: the instance's executor. */
+static void NtDetachOf(const RDCUCL_CLASS *Base, RDCUCL_INST *inst)
+{
+    NT_REC *r = NtRecOfInst(inst);
+    NT_REC **at;
+    KIRQL irql;
+
+    if (r == NULL) {
+        Base->Detach(inst);
+        return;
+    }
+    NtGateTake(r);
+    NtRunner = r;
+    r->Held = TRUE;
+    Base->Detach(inst);
+    RdcuMsSlDetachEnd();
+    r->Held = FALSE;
+    NtGateGive();
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    for (at = &NtRecs; *at != NULL && *at != r; at = &(*at)->Next) {
+    }
+    if (*at != NULL) {
+        *at = r->Next;
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    ExFreePool(r);
+}
+
+/* The instance's work entry. A call given to it is made first and alone,
+   its giver waiting with the gate held, and the core's own Work is asked
+   for again at once (not_before now). Otherwise the core's Work runs with
+   the slot layer held for the instance (the gate taken, the calls given
+   while it waits made first), so that a notice the core makes from its
+   Work passes on with no wait, and no call is made for the slot layer
+   while the core is inside its entry (rdcumsun.h). Context: the
+   instance's executor. */
+static ULONG NtWorkOf(const RDCUCL_CLASS *Base, RDCUCL_INST *inst, ULONG *not_before)
+{
+    NT_REC *r = NtRecOfInst(inst);
+    BOOLEAN given;
+    ULONG next;
+    KIRQL irql;
+
+    if (r == NULL) {
+        return Base->Work(inst, not_before);
+    }
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    given = (BOOLEAN)(r->Call != NULL);
+    KeReleaseSpinLock(&NtRecLock, irql);
+    if (given) {
+        NtServe(r);
+        *not_before = RdcuClClockMs();
+        return RDCUCL_WORK_PASS_DONE;
+    }
+    NtGateTake(r);
+    NtRunner = r;
+    r->Held = TRUE;
+    next = Base->Work(inst, not_before);
+    r->Held = FALSE;
+    NtGateGive();
+    return next;
+}
+
+static RDCUCL_STATUS NtAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interface_number, RDCUCL_INST **inst)
+{
+    return NtAttachOf(&RdcuMsClass, host, dev, interface_number, inst);
+}
+
+static void NtDetach(RDCUCL_INST *inst)
+{
+    NtDetachOf(&RdcuMsClass, inst);
+}
+
+static ULONG NtWork(RDCUCL_INST *inst, ULONG *not_before)
+{
+    return NtWorkOf(&RdcuMsClass, inst, not_before);
+}
+
+static RDCUCL_STATUS NtAttachRtsx(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interface_number, RDCUCL_INST **inst)
+{
+    return NtAttachOf(&RdcuRtsxClass, host, dev, interface_number, inst);
+}
+
+static void NtDetachRtsx(RDCUCL_INST *inst)
+{
+    NtDetachOf(&RdcuRtsxClass, inst);
+}
+
+static ULONG NtWorkRtsx(RDCUCL_INST *inst, ULONG *not_before)
+{
+    return NtWorkOf(&RdcuRtsxClass, inst, not_before);
+}
+
+#if defined(RDCUMS_WD_UAS)
+static RDCUCL_STATUS NtAttachUas(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, RDCUCL_INST **inst)
+{
+    return NtAttachOf(&RdcuMsUwClass, host, dev, ifn, inst);
+}
+
+static void NtDetachUas(RDCUCL_INST *inst)
+{
+    NtDetachOf(&RdcuMsUwClass, inst);
+}
+
+static ULONG NtWorkUas(RDCUCL_INST *inst, ULONG *notBefore)
+{
+    return NtWorkOf(&RdcuMsUwClass, inst, notBefore);
+}
+#endif
+
+/* The side's table for Base (rdcumswd.h, RDCUMS_WD_SIDE.Class): the
+   wrapped unit core's or the wrapped card readers'; Base itself for a
+   table this side does not wrap. */
+static const RDCUCL_CLASS *NtClassOf(const RDCUCL_CLASS *Base)
+{
+    if (Base == &RdcuMsClass) {
+        return &NtClass;
+    }
+    if (Base == &RdcuRtsxClass) {
+        return &NtRtsxClass;
+    }
+#if defined(RDCUMS_WD_UAS)
+    if (Base == &RdcuMsUwClass) {
+        return &NtUasClass;
+    }
+#endif
+    return Base;
+}
+
+/* ------------------------------------------------------------------ */
+/* The notices, passed to the slot layer                              */
+/* ------------------------------------------------------------------ */
+
+/* The slot layer held for r while a notice is passed on: already so
+   inside the instance's attach, its detach and a call made for it (r's
+   Held, set on r's executor, where every notice of r is made); otherwise,
+   a notice from the unit core's own Work (rdcumsun.h allows one there),
+   taken, the calls given to r made while it waits. NtRunner is not asked:
+   a holder carrying a call to r sets it to r while it waits, and r's
+   executor may then be inside the core's Work, outside the hold. TRUE
+   when taken here. */
+static BOOLEAN NtNoticeHold(NT_REC *r)
+{
+    if (r->Held) {
+        return FALSE;
+    }
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: a notice of device %u outside its attach, detach and media work\n",
+                (unsigned)r->Number);
+    NtGateTake(r);
+    NtRunner = r;
+    r->Held = TRUE;
+    return TRUE;
+}
+
+enum NtScanState {
+    NtScanOff, NtScanReady, NtScanQueued, NtScanRunning, NtScanRunningAgain
+};
+static enum NtScanState NtScan;        /* under the slot gate after Begin */
+enum { NtScanDisk = 1, NtScanLoad = 2 };
+static ULONG NtScanWork;              /* pending reasons, under the slot gate */
+static UCHAR NtSkipLogged[NT_DISKS_MAX];
+#define NT_CLASS_ALIAS_LEAF L"RdcUsbDiskClassAlias"
+static ULONG NtAliasNumber;
+static BOOLEAN NtAliasLoaded;
+static WCHAR NtAliasOwner[48];
+static UCHAR NtAliasVacant[NT_DISKS_MAX];
+static ULONG NtScanErrors;            /* only the active attempt writes this */
+enum {
+    NtScanNoDisk = 1, NtScanNoIrp = 2, NtScanNoThread = 4,
+    NtScanVersionRead = 8, NtScanVersionMalformed = 16, NtScanVersionUnsupported = 32,
+    NtScanAliasNoDisk = 64
+};
+
+/* rdc-winwdm record 0056. Kept local so the storage image needs no
+ * WDMHOST header or import, and still loads under its other hosts. */
+#define WK_IOCTL_HOST_STORAGE_UNIT_V1 0x00222438UL
+typedef NTSTATUS (NTAPI *WK_HOST_STORAGE_UPDATE_V1)(PDEVICE_OBJECT Function,
+    PDEVICE_OBJECT Port, UCHAR Path, UCHAR Target, UCHAR Lun, BOOLEAN Publish);
+static WK_HOST_STORAGE_UPDATE_V1 NtStorageUpdate;
+static PDEVICE_OBJECT NtPort;
+
+static WK_HOST_STORAGE_UPDATE_V1 NtFindStorageService(void)
+{
+    UNICODE_STRING name;
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device;
+    WK_HOST_STORAGE_UPDATE_V1 update = NULL;
+    IO_STATUS_BLOCK serviceStatus;
+    KEVENT serviceReady;
+    PIRP irp;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&name, L"\\Device\\WdmHost");
+    st = IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, &file, &device);
+    if (!NT_SUCCESS(st)) return NULL;
+    KeInitializeEvent(&serviceReady, NotificationEvent, FALSE);
+    serviceStatus.Information = 0;
+    irp = IoBuildDeviceIoControlRequest(WK_IOCTL_HOST_STORAGE_UNIT_V1, device,
+        &NtPort, sizeof(NtPort), &update, sizeof(update), TRUE, &serviceReady, &serviceStatus);
+    st = STATUS_INSUFFICIENT_RESOURCES;
+    if (irp) {
+        IoGetNextIrpStackLocation(irp)->FileObject = file;
+        st = IoCallDriver(device, irp);
+        if (st == STATUS_PENDING) {
+            (void)KeWaitForSingleObject(&serviceReady, Executive, KernelMode, FALSE, NULL);
+            st = serviceStatus.Status;
+        }
+    }
+    ObDereferenceObject(file);
+    if (st != STATUS_SUCCESS || serviceStatus.Information != sizeof(update)) return NULL;
+    return update;
+}
+
+static void NtPublishSlot(PVOID Fe, RDCUMS_UNIT *Unit, BOOLEAN Publish)
+{
+    int slot;
+    if (!NtStorageUpdate) return;
+    slot = RdcuMsNsSlot(Unit);
+    if (slot >= 0)
+        (void)NtStorageUpdate((PDEVICE_OBJECT)RdcuMsWdFdo(Fe), NtPort, 0, (UCHAR)slot, 0, Publish);
+}
+
+static void NtQueueRescan(ULONG Work);
+static void NtStartRescan(ULONG Work);
+
+static void NtArrived(PVOID Fe, RDCUMS_UNIT *Unit)
+{
+    RDCUMS_UNIT_INFO ui;
+    NT_REC *r;
+    BOOLEAN took;
+    KIRQL irql;
+
+    RdcuMsUnitInfo(Unit, &ui);
+    r = NtRecOfHost(ui.Host);
+    if (r == NULL) {
+        return;
+    }
+    took = NtNoticeHold(r);
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    if (r->UnitCount < RDCUMS_WD_UNITS) {
+        r->Units[r->UnitCount++] = Unit;
+        if (ui.Protocol == RDCUMS_PROTOCOL_UAS) {
+            r->UasBytes = ui.MaxXfer;
+        }
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    RdcuMsNsArrived(ui.Host, Unit);
+    NtPublishSlot(Fe, Unit, TRUE);
+    if (ui.Type == 0) {
+        NtQueueRescan(NtScanDisk | NtScanLoad);
+    }
+    if (took) {
+        r->Held = FALSE;
+        NtGateGive();
+    }
+}
+
+static void NtLeft(PVOID Fe, RDCUMS_UNIT *Unit)
+{
+    NT_REC *r = NtRecOfUnit(Unit);
+    BOOLEAN took;
+    KIRQL irql;
+    ULONG i;
+
+    (void)Fe;
+    if (r == NULL) {
+        return;
+    }
+    took = NtNoticeHold(r);
+    NtPublishSlot(Fe, Unit, FALSE);
+    RdcuMsNsLeft(r->Host, Unit);
+    NtQueueRescan(0);
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    for (i = 0; i < r->UnitCount && r->Units[i] != Unit; i++) {
+    }
+    for (; i + 1 < r->UnitCount; i++) {
+        r->Units[i] = r->Units[i + 1];
+    }
+    if (i < r->UnitCount) {
+        r->Units[--r->UnitCount] = NULL;
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    if (took) {
+        r->Held = FALSE;
+        NtGateGive();
+    }
+}
+
+static void NtChanged(PVOID Fe, RDCUMS_UNIT *Unit)
+{
+    NT_REC *r = NtRecOfUnit(Unit);
+    BOOLEAN took;
+    RDCUMS_UNIT_INFO ui;
+
+    (void)Fe;
+    if (r == NULL) {
+        return;
+    }
+    took = NtNoticeHold(r);
+    RdcuMsNsChanged(r->Host, Unit);
+    RdcuMsUnitInfo(Unit, &ui);
+    if (ui.Type == 0) {
+        NtQueueRescan(NtScanDisk);
+    }
+    if (took) {
+        r->Held = FALSE;
+        NtGateGive();
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The side's executor                                                */
+/* ------------------------------------------------------------------ */
+
+void RdcuMsNtTurn(void)
+{
+    BOOLEAN queued;
+    ULONG work = 0;
+
+    NtGateTake(NULL);
+    NtRunner = &NtSelf;
+    RdcuMsSlService();
+    queued = (BOOLEAN)(NtScan == NtScanQueued);
+    if (queued) {
+        NtScan = NtScanRunning;
+        work = NtScanWork;
+        NtScanWork = 0;
+    }
+    NtGateGive();
+    if (queued) {
+        NtStartRescan(work);
+    }
+}
+
+static VOID NtThread(PVOID Ctx)
+{
+    LARGE_INTEGER t;
+
+    (void)Ctx;
+    for (;;) {
+        t.QuadPart = -(LONGLONG)(RDCUMS_NT_TURN_MS * 10000UL);
+        (void)KeWaitForSingleObject(&NtWake, Executive, KernelMode, FALSE, &t);
+        RdcuMsNtTurn();
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The port device                                                    */
+/* ------------------------------------------------------------------ */
+
+static WCHAR NtLink[64];
+static UNICODE_STRING NtLinkName;
+static BOOLEAN NtLinked;
+static ULONG NtPortNumber;
+static BOOLEAN Claimed[SCSI_MAX_SLOTS];      /* under ClaimLock */
+static KSPIN_LOCK ClaimLock;
+static IO_SCSI_CAPABILITIES Caps;
+
+#if defined(RDCUMS_WD_UAS)
+/* Old class drivers can keep the pointer returned by the port. Keep one
+   immutable answer per grid size even when the last drive of that size
+   leaves. The query carries no target, so it describes the whole port. */
+#define NT_UAS_CAPS_COUNT (1 + (UAS_BR_POLICY_MAX_BYTES - UAS_BR_POLICY_MIN_BYTES) / UAS_BR_POLICY_STEP_BYTES)
+static IO_SCSI_CAPABILITIES UasCaps[NT_UAS_CAPS_COUNT];
+
+static IO_SCSI_CAPABILITIES *NtCapabilities(void)
+{
+    IO_SCSI_CAPABILITIES *caps = &Caps;
+    NT_REC *r;
+    ULONG bytes = 0;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtRecLock, &irql);
+    for (r = NtRecs; r != NULL; r = r->Next) {
+        if (r->UnitCount != 0 && r->UasBytes > bytes) {
+            bytes = r->UasBytes;
+        }
+    }
+    if (bytes >= UAS_BR_POLICY_MIN_BYTES && bytes <= UAS_BR_POLICY_MAX_BYTES) {
+        caps = &UasCaps[(bytes - UAS_BR_POLICY_MIN_BYTES) / UAS_BR_POLICY_STEP_BYTES];
+        if (caps->Length == 0) {
+            *caps = Caps;
+            caps->MaximumTransferLength = bytes;
+            caps->MaximumPhysicalPages = bytes / PAGE_SIZE + 1;
+        }
+    }
+    KeReleaseSpinLock(&NtRecLock, irql);
+    return caps;
+}
+#else
+#define NtCapabilities() (&Caps)
+#endif
+
+static void MakeName(WCHAR *Buf, const WCHAR *Base, ULONG N)
+{
+    WCHAR digits[12];
+    int n = 0;
+    int i = 0;
+
+    while (*Base) {
+        Buf[i++] = *Base++;
+    }
+    do {
+        digits[n++] = (WCHAR)(L'0' + N % 10);
+        N /= 10;
+    } while (N != 0);
+    while (n > 0) {
+        Buf[i++] = digits[--n];
+    }
+    Buf[i] = 0;
+}
+
+/* The log formatter takes narrow strings. Use a question mark for
+   characters outside ASCII in service paths and driver names. */
+static const char *NtNarrowName(PUNICODE_STRING Name, char *Text, unsigned Size)
+{
+    unsigned i, n = Name->Buffer != NULL ? Name->Length / sizeof(WCHAR) : 0;
+
+    for (i = 0; i < n && i < Size - 1; i++) {
+        Text[i] = (char)(Name->Buffer[i] < 128 ? Name->Buffer[i] : '?');
+    }
+    Text[i] = 0;
+    return i < n ? "..." : "";
+}
+
+/* WDMHOST passes its own service key followed by \Drivers\<service>.
+   The host service's Start says whether Disk already ran. */
+static BOOLEAN NtLateHost(PUNICODE_STRING Path)
+{
+    static const WCHAR suffix[] = L"\\WDMHOST\\Drivers";
+    UNICODE_STRING host, tail, match, name;
+    OBJECT_ATTRIBUTES attrs;
+    HANDLE key;
+    ULONG end, got;
+    ULONG buf[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)) / sizeof(ULONG) + 1];
+    PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    ULONG start;
+    NTSTATUS st;
+    char path[128];
+    const char *suffixText;
+
+#if defined(RDCUMS_READ_ONLY_PROBE)
+    return FALSE;
+#endif
+    if (Path == NULL || Path->Buffer == NULL || Path->Length % sizeof(WCHAR) != 0) {
+        goto notHosted;
+    }
+    end = Path->Length / sizeof(WCHAR);
+    if (end == 0 || Path->Buffer[end - 1] == L'\\') {
+        goto notHosted;
+    }
+    while (end != 0 && Path->Buffer[end - 1] != L'\\') {
+        end--;
+    }
+    RtlInitUnicodeString(&match, suffix);
+    if (end <= match.Length / sizeof(WCHAR)) {
+        goto notHosted;
+    }
+    tail.Length = tail.MaximumLength = match.Length;
+    tail.Buffer = Path->Buffer + end - 1 - match.Length / sizeof(WCHAR);
+    if (!RtlEqualUnicodeString(&tail, &match, TRUE)) {
+        goto notHosted;
+    }
+    host.Buffer = Path->Buffer;
+    host.Length = host.MaximumLength = (USHORT)((end - 1) * sizeof(WCHAR) -
+                                                (sizeof(L"\\Drivers") - sizeof(WCHAR)));
+    suffixText = NtNarrowName(&host, path, sizeof(path));
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: host registry key %s%s\n", path, suffixText);
+    InitializeObjectAttributes(&attrs, &host, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwOpenKey(&key, KEY_QUERY_VALUE, &attrs);
+    if (NT_SUCCESS(st)) {
+        RtlInitUnicodeString(&name, L"Start");
+        st = ZwQueryValueKey(key, &name, KeyValuePartialInformation, value, sizeof(buf), &got);
+        (void)ZwClose(key);
+        if (st == STATUS_BUFFER_OVERFLOW) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: host Start is not a DWORD (value too large)\n");
+            return FALSE;
+        }
+        if (NT_SUCCESS(st)) {
+            if (value->Type != REG_DWORD || value->DataLength != sizeof(start)) {
+                RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: host Start is not a DWORD (type %u, bytes %u)\n",
+                            (unsigned)value->Type, (unsigned)value->DataLength);
+                return FALSE;
+            }
+            RdcuClUtCopy(&start, value->Data, sizeof(start));
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: host Start %u\n", (unsigned)start);
+            return (BOOLEAN)(start >= 1 && start <= 3);
+        }
+    }
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: cannot read the host start type (%x)\n", (unsigned)st);
+    return FALSE;
+
+notHosted:
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: no WDMHOST service in the storage registry path\n");
+    return FALSE;
+}
+
+static void NtQueueRescan(ULONG Work)
+{
+    if (NtScan == NtScanOff) {
+        return;
+    }
+    NtScanWork |= Work;
+    if (NtScan == NtScanReady) {
+        NtScan = NtScanQueued;
+        (void)KeSetEvent(&NtWake, IO_NO_INCREMENT, FALSE);
+    } else if (NtScan == NtScanRunning) {
+        NtScan = NtScanRunningAgain;
+    }
+}
+
+/* Only the port and a snapshot of slot readiness survive this check.
+   The slot gate must be free when Disk calls back into our dispatch. */
+static BOOLEAN NtScanReadyNow(void)
+{
+    SCSI_SLOT_INFO slot;
+    ULONG i;
+    BOOLEAN ready = FALSE;
+
+    NtGateTake(NULL);
+    NtRunner = &NtSelf;
+    if (NtBegun && NtPort != NULL) {
+        for (i = 0; i < UsbScsiSlotCount; i++) {
+            UsbScsiGetSlot((int)i, &slot);
+            if (slot.Present && slot.DevIndex != 0xFF && slot.DeviceType == 0) {
+                ready = TRUE;
+                break;
+            }
+        }
+    }
+    NtGateGive();
+    return ready;
+}
+
+static void NtPartitionName(WCHAR *Path, ULONG Disk, ULONG Part)
+{
+    WCHAR *end;
+
+    MakeName(Path, L"\\Device\\Harddisk", Disk);
+    for (end = Path; *end != 0; end++) {
+    }
+    MakeName(end, L"\\Partition", Part);
+}
+
+static NTSTATUS NtOpenPartition(ULONG N, ULONG Part, PFILE_OBJECT *File, PDEVICE_OBJECT *Device)
+{
+    WCHAR path[64];
+    UNICODE_STRING name;
+
+    NtPartitionName(path, N, Part);
+    RtlInitUnicodeString(&name, path);
+    return IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, File, Device);
+}
+
+static BOOLEAN NtIsClassDisk(PUNICODE_STRING Owner)
+{
+    UNICODE_STRING disk, scsidisk, alias;
+
+    RtlInitUnicodeString(&alias, NtAliasOwner);
+
+    RtlInitUnicodeString(&disk, L"\\Driver\\Disk");
+    RtlInitUnicodeString(&scsidisk, L"\\Driver\\Scsidisk");
+    return (BOOLEAN)(Owner->Buffer != NULL &&
+                     (RtlEqualUnicodeString(Owner, &disk, TRUE) ||
+                     RtlEqualUnicodeString(Owner, &scsidisk, TRUE) ||
+                      (NtAliasLoaded && NtAliasOwner[0] != 0 &&
+                       RtlEqualUnicodeString(Owner, &alias, TRUE))));
+}
+
+static BOOLEAN NtFirstScanError(ULONG Error)
+{
+    if (NtScanErrors & Error) {
+        return FALSE;
+    }
+    NtScanErrors |= Error;
+    return TRUE;
+}
+
+/* The native service is selected without adding an NT-only version import
+   to the shared x86 image. The value belongs to the installed system. */
+static NTSTATUS NtQueryNativeValue(HANDLE Key, const WCHAR *ValueName,
+                                   PKEY_VALUE_PARTIAL_INFORMATION Data, ULONG Size)
+{
+    UNICODE_STRING name;
+    ULONG got;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&name, ValueName);
+    st = ZwQueryValueKey(Key, &name, KeyValuePartialInformation, Data, Size, &got);
+    if (NT_SUCCESS(st) && (got < FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) ||
+                           got > Size || Data->DataLength > got -
+                           FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data))) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return st;
+}
+
+static NTSTATUS NtQueryNative(PUNICODE_STRING KeyName, const WCHAR *ValueName,
+                              PKEY_VALUE_PARTIAL_INFORMATION Data, ULONG Size)
+{
+    OBJECT_ATTRIBUTES attrs;
+    HANDLE key;
+    NTSTATUS st;
+
+    InitializeObjectAttributes(&attrs, KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwOpenKey(&key, KEY_QUERY_VALUE, &attrs);
+    if (NT_SUCCESS(st)) {
+        st = NtQueryNativeValue(key, ValueName, Data, Size);
+        (void)ZwClose(key);
+    }
+    return st;
+}
+
+static NTSTATUS NtClassServiceValue(PUNICODE_STRING Service, const WCHAR *Name, PULONG Result)
+{
+    ULONG buf[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)) / sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    NTSTATUS st;
+
+    st = NtQueryNative(Service, Name, value, sizeof(buf));
+    if (NT_SUCCESS(st)) {
+        if (value->Type != REG_DWORD || value->DataLength != sizeof(*Result)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        RdcuClUtCopy(Result, value->Data, sizeof(*Result));
+    }
+    return st;
+}
+
+typedef struct NtClassService {
+    const WCHAR *Key;
+    const WCHAR *Owner;
+    const WCHAR *Image;
+    const WCHAR *File;
+    BOOLEAN UseObjectName;
+    const char *Name;
+} NT_CLASS_SERVICE;
+
+#define NT_CLASS_DIRECTORY L"\\SystemRoot\\System32\\Drivers"
+#define NT_CLASS_ALIAS     L"\\Device\\RdcUsbDiskClassImage"
+
+static const NT_CLASS_SERVICE NtDiskService = {
+    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk",
+    L"\\Driver\\Disk", NT_CLASS_DIRECTORY L"\\disk.sys",
+    L"\\disk.sys", TRUE, "Disk"
+};
+static const NT_CLASS_SERVICE NtScsidiskService = {
+    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsidisk",
+    L"\\Driver\\Scsidisk", NT_CLASS_DIRECTORY L"\\scsidisk.sys",
+    L"\\scsidisk.sys", FALSE, "Scsidisk"
+};
+
+static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
+{
+    static const WCHAR versionKey[] =
+        L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion";
+    UNICODE_STRING key, version, match;
+    ULONG buf[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16 * sizeof(WCHAR)) / sizeof(ULONG) + 1];
+    PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    const NT_CLASS_SERVICE *service;
+    ULONG start, type;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&key, versionKey);
+    st = NtQueryNative(&key, L"CurrentVersion", value, sizeof(buf));
+    if (!NT_SUCCESS(st)) {
+        if (NtFirstScanError(NtScanVersionRead)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot read the NT version for disk class load (%x)\n",
+                        (unsigned)st);
+        }
+        return st;
+    }
+    if (value->Type != REG_SZ || value->DataLength < sizeof(WCHAR) ||
+        value->DataLength % sizeof(WCHAR) != 0) {
+        if (NtFirstScanError(NtScanVersionMalformed)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: malformed CurrentVersion for disk class load (type %u, bytes %u)\n",
+                        (unsigned)value->Type, (unsigned)value->DataLength);
+        }
+        return STATUS_INVALID_PARAMETER;
+    }
+    version.Buffer = (PWSTR)value->Data;
+    version.Length = version.MaximumLength = (USHORT)value->DataLength;
+    if (version.Length != 0 && version.Buffer[version.Length / sizeof(WCHAR) - 1] == 0) {
+        version.Length -= sizeof(WCHAR);
+    }
+    RtlInitUnicodeString(&match, L"4.0");
+    if (RtlEqualUnicodeString(&version, &match, FALSE)) {
+        service = &NtDiskService;
+    } else {
+        RtlInitUnicodeString(&match, L"3.51");
+        if (!RtlEqualUnicodeString(&version, &match, FALSE)) {
+            if (NtFirstScanError(NtScanVersionUnsupported)) {
+                char name[32];
+                const char *tail = NtNarrowName(&version, name, sizeof(name));
+
+                RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: unsupported NT version for disk class load: %s%s\n",
+                            name[0] ? name : "(empty)", tail);
+            }
+            return STATUS_NOT_SUPPORTED;
+        }
+        service = &NtScsidiskService;
+    }
+    RtlInitUnicodeString(&key, service->Key);
+    st = NtClassServiceValue(&key, L"Start", &start);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s service Start unavailable (%x)\n", service->Name, (unsigned)st);
+        return st;
+    }
+    if (start == 4) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s service disabled\n", service->Name);
+        return STATUS_INVALID_PARAMETER;
+    }
+    st = NtClassServiceValue(&key, L"Type", &type);
+    if (NT_SUCCESS(st) && (type != 1 || start > 3)) {
+        st = STATUS_INVALID_PARAMETER;
+    }
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s service unusable (%x)\n", service->Name, (unsigned)st);
+        return st;
+    }
+    if (!NtScanReadyNow()) {
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    *Selected = service;
+    st = ZwLoadDriver(&key);
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class %s load status %08lx\n", service->Name, (unsigned long)st);
+    return st;
+}
+
+/* A configured replacement belongs to its service. Only the inbox
+   image and driver name have been checked for this second load. */
+static BOOLEAN NtClassAliasDefault(HANDLE Key, const WCHAR *ValueName,
+                                   const WCHAR *Expected, BOOLEAN ImagePath)
+{
+    ULONG buf[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 128 * sizeof(WCHAR)) / sizeof(ULONG)];
+    PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
+    UNICODE_STRING have, expected;
+    NTSTATUS st;
+
+    st = NtQueryNativeValue(Key, ValueName, value, sizeof(buf));
+    if (st == STATUS_OBJECT_NAME_NOT_FOUND) {
+        return TRUE;
+    }
+    if (!NT_SUCCESS(st) || (value->Type != REG_SZ && !(ImagePath && value->Type == REG_EXPAND_SZ)) ||
+        value->DataLength == 0 || value->DataLength % sizeof(WCHAR) != 0) {
+        return FALSE;
+    }
+    have.Buffer = (PWSTR)value->Data;
+    have.Length = have.MaximumLength = (USHORT)value->DataLength;
+    if (have.Buffer[have.Length / sizeof(WCHAR) - 1] == 0) {
+        have.Length -= sizeof(WCHAR);
+    }
+    RtlInitUnicodeString(&expected, Expected);
+    if (RtlEqualUnicodeString(&have, &expected, TRUE)) {
+        return TRUE;
+    }
+    if (ImagePath) {
+        RtlInitUnicodeString(&expected, Expected + sizeof(L"\\SystemRoot\\") / sizeof(WCHAR) - 1);
+        return RtlEqualUnicodeString(&have, &expected, TRUE);
+    }
+    return FALSE;
+}
+
+static NTSTATUS NtClassAliasValue(HANDLE Key, const WCHAR *Name, ULONG Type, PVOID Data, ULONG Bytes)
+{
+    UNICODE_STRING name;
+    char value[16];
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&name, Name);
+    st = ZwSetValueKey(Key, &name, 0, Type, Data, Bytes);
+    (void)NtNarrowName(&name, value, sizeof(value));
+    RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                "rdcumsnp: disk class alias %s status %08lx\n", value, (unsigned long)st);
+    return st;
+}
+
+static NTSTATUS NtLoadClassAlias(const NT_CLASS_SERVICE *Service)
+{
+    WCHAR aliasKey[96], aliasLink[48], aliasImage[64];
+    WCHAR *end;
+    const WCHAR *file;
+    UNICODE_STRING key, link, dir, image, owner;
+    OBJECT_ATTRIBUTES attrs;
+    ULONG disposition, type = 1, start = 3, errorControl = 0;
+    HANDLE handle;
+    NTSTATUS st, cleanup;
+    BOOLEAN imageDefault, ownerDefault, retryName = FALSE;
+
+    RtlInitUnicodeString(&key, Service->Key);
+    InitializeObjectAttributes(&attrs, &key, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwOpenKey(&handle, KEY_QUERY_VALUE, &attrs);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s alias native key open status %08lx\n",
+                    Service->Name, (unsigned long)st);
+        return st;
+    }
+    imageDefault = NtClassAliasDefault(handle, L"ImagePath", Service->Image, TRUE);
+    ownerDefault = NtClassAliasDefault(handle, L"ObjectName", Service->Owner, FALSE);
+    (void)ZwClose(handle);
+    if (!imageDefault) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s alias refused by native ImagePath\n", Service->Name);
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (!ownerDefault) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s alias refused by native ObjectName\n", Service->Name);
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (!NtScanReadyNow()) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class %s alias deferred until a disk is present\n", Service->Name);
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    if (NtAliasNumber == 0) {
+        RtlInitUnicodeString(&key,
+            L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" NT_CLASS_ALIAS_LEAF);
+        RtlInitUnicodeString(&link, NT_CLASS_ALIAS);
+    } else {
+        MakeName(aliasKey,
+            L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" NT_CLASS_ALIAS_LEAF,
+            NtAliasNumber);
+        MakeName(aliasLink, NT_CLASS_ALIAS, NtAliasNumber);
+        RtlInitUnicodeString(&key, aliasKey);
+        RtlInitUnicodeString(&link, aliasLink);
+    }
+    end = aliasImage + link.Length / sizeof(WCHAR);
+    RdcuClUtCopy(aliasImage, link.Buffer, link.Length);
+    for (file = Service->File; (*end++ = *file++) != 0; ) {
+    }
+    InitializeObjectAttributes(&attrs, &key, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwCreateKey(&handle, KEY_SET_VALUE | DELETE, &attrs, 0, NULL, REG_OPTION_VOLATILE, &disposition);
+    RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                "rdcumsnp: disk class alias key create status %08lx\n", (unsigned long)st);
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+    if (disposition != REG_CREATED_NEW_KEY) {
+        NtAliasNumber++;
+        (void)ZwClose(handle);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class alias key already exists\n");
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    RtlInitUnicodeString(&image, aliasImage);
+    RtlInitUnicodeString(&owner, Service->Owner);
+    st = NtClassAliasValue(handle, L"Type", REG_DWORD, &type, sizeof(type));
+    if (NT_SUCCESS(st)) {
+        st = NtClassAliasValue(handle, L"Start", REG_DWORD, &start, sizeof(start));
+    }
+    if (NT_SUCCESS(st)) {
+        st = NtClassAliasValue(handle, L"ErrorControl", REG_DWORD, &errorControl, sizeof(errorControl));
+    }
+    if (NT_SUCCESS(st)) {
+        st = NtClassAliasValue(handle, L"ImagePath", REG_SZ, image.Buffer, image.MaximumLength);
+    }
+    if (NT_SUCCESS(st) && Service->UseObjectName) {
+        st = NtClassAliasValue(handle, L"ObjectName", REG_SZ, owner.Buffer, owner.MaximumLength);
+    }
+    RtlInitUnicodeString(&dir, NT_CLASS_DIRECTORY);
+    if (NT_SUCCESS(st)) {
+        st = IoCreateSymbolicLink(&link, &dir);
+        retryName = (BOOLEAN)(st == STATUS_OBJECT_NAME_COLLISION);
+        RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                    "rdcumsnp: disk class alias link create status %08lx\n", (unsigned long)st);
+        if (NT_SUCCESS(st)) {
+            st = STATUS_NO_SUCH_DEVICE;
+            if (NtScanReadyNow()) {
+                st = ZwLoadDriver(&key);
+            }
+            RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                        "rdcumsnp: disk class alias %s result %08lx\n", Service->Name, (unsigned long)st);
+            if (st == STATUS_SUCCESS) {
+                NtAliasLoaded = TRUE;
+                if (!Service->UseObjectName) {
+                    if (NtAliasNumber == 0) {
+                        RdcuClUtCopy(NtAliasOwner, L"\\Driver\\" NT_CLASS_ALIAS_LEAF,
+                                     sizeof(L"\\Driver\\" NT_CLASS_ALIAS_LEAF));
+                    } else {
+                        MakeName(NtAliasOwner, L"\\Driver\\" NT_CLASS_ALIAS_LEAF, NtAliasNumber);
+                    }
+                }
+                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class alias retained for this boot\n");
+                (void)ZwClose(handle);
+                return st;
+            }
+            cleanup = IoDeleteSymbolicLink(&link);
+            retryName = (BOOLEAN)!NT_SUCCESS(cleanup);
+            RdcuClUtLog(NT_SUCCESS(cleanup) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                        "rdcumsnp: disk class alias link delete status %08lx\n",
+                        (unsigned long)cleanup);
+        }
+    }
+    cleanup = ZwDeleteKey(handle);
+    RdcuClUtLog(NT_SUCCESS(cleanup) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                "rdcumsnp: disk class alias key delete status %08lx\n", (unsigned long)cleanup);
+    (void)ZwClose(handle);
+    if (!NT_SUCCESS(cleanup) || retryName) {
+        NtAliasNumber++;
+    }
+    return st;
+}
+
+static NTSTATUS NtDiskControl(PFILE_OBJECT File, PDEVICE_OBJECT Disk, ULONG Code,
+                              PVOID Out, ULONG Size, PULONG Bytes, BOOLEAN *Dispatched)
+{
+    IO_STATUS_BLOCK ios;
+    KEVENT done;
+    PIRP irp;
+    NTSTATUS st;
+
+    *Bytes = 0;
+    if (Dispatched != NULL) {
+        *Dispatched = FALSE;
+    }
+    ios.Information = 0;
+    KeInitializeEvent(&done, NotificationEvent, FALSE);
+    irp = IoBuildDeviceIoControlRequest(Code, Disk, NULL, 0, Out, Size, FALSE, &done, &ios);
+    if (irp == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    IoGetNextIrpStackLocation(irp)->FileObject = File;
+    if (Dispatched != NULL) {
+        *Dispatched = TRUE;
+    }
+    st = IoCallDriver(Disk, irp);
+    if (st == STATUS_PENDING) {
+        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        st = ios.Status;
+    }
+    *Bytes = (ULONG)ios.Information;
+    return st;
+}
+
+static UCHAR NtLateDisks[NT_DISKS_MAX]; /* only the scan thread writes these */
+typedef struct NtLetter {
+    ULONG Disk;
+    ULONG Part;
+    BOOLEAN Owned;
+    ULONG Slot;
+    ULONG MediaGen;
+} NT_LETTER;
+static NT_LETTER NtLetters[NT_LETTERS];
+
+static BOOLEAN NtSlotState(ULONG Slot, PULONG Gen, BOOLEAN *PlaceholderSeen)
+{
+    SCSI_SLOT_INFO info;
+    BOOLEAN live = FALSE;
+
+    NtGateTake(NULL);
+    NtRunner = &NtSelf;
+    if (NtBegun && NtPort != NULL && Slot < UsbScsiSlotCount) {
+        UsbScsiGetSlot((int)Slot, &info);
+        live = (BOOLEAN)(info.Present && info.DevIndex != 0xFF && info.DeviceType == 0 && info.MediaReady);
+        *Gen = info.MediaGen;
+        if (PlaceholderSeen != NULL) {
+            *PlaceholderSeen = info.PlaceholderSeen;
+        }
+    }
+    NtGateGive();
+    return live;
+}
+
+static BOOLEAN NtSlotMedium(ULONG Slot, PULONG Gen)
+{
+    return NtSlotState(Slot, Gen, NULL);
+}
+
+static void NtCleanLetters(void)
+{
+    WCHAR path[] = L"\\DosDevices\\C:";
+    UNICODE_STRING name;
+    ULONG i, gen;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&name, path);
+    for (i = 0; i < NT_LETTERS; i++) {
+        NT_LETTER *link = &NtLetters[i];
+
+        if (link->Owned && (!NtSlotMedium(link->Slot, &gen) || gen != link->MediaGen)) {
+            path[12] = (WCHAR)(L'C' + i);
+            st = IoDeleteSymbolicLink(&name);
+            if (NT_SUCCESS(st) || st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {
+                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: released from Harddisk%u Partition%u\n",
+                            (unsigned)path[12], (unsigned)link->Disk, (unsigned)link->Part);
+                link->Owned = FALSE;
+            } else {
+                RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot delete DOS letter %c: (%x)\n",
+                            (unsigned)path[12], (unsigned)st);
+            }
+        }
+    }
+}
+
+static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen)
+{
+    WCHAR path[] = L"\\DosDevices\\C:", part[64];
+    UNICODE_STRING name, target;
+    ULONG i, current;
+    NTSTATUS st;
+
+    for (i = 0; i < NT_LETTERS; i++) {
+        if (NtLetters[i].Owned && NtLetters[i].Part == Part && NtLetters[i].Disk == Disk) {
+            return;
+        }
+    }
+    NtPartitionName(part, Disk, Part);
+    RtlInitUnicodeString(&target, part);
+    RtlInitUnicodeString(&name, path);
+    for (i = 0; i < NT_LETTERS; i++) {
+        NT_LETTER *link = &NtLetters[i];
+
+        if (link->Owned) {
+            continue;
+        }
+        if (!NtSlotMedium(Slot, &current) || current != Gen) {
+            return;
+        }
+        path[12] = (WCHAR)(L'C' + i);
+        /* The object manager checks and claims the name in one operation. */
+        st = IoCreateSymbolicLink(&name, &target);
+        if (st == STATUS_OBJECT_NAME_COLLISION) {
+            continue;
+        }
+        if (st != STATUS_SUCCESS) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot create DOS letter %c: (%x)\n",
+                        (unsigned)path[12], (unsigned)st);
+            return;
+        }
+        link->Disk = Disk;
+        link->Part = Part;
+        link->Slot = Slot;
+        link->MediaGen = Gen;
+        link->Owned = TRUE;
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: assigned to Harddisk%u Partition%u\n",
+                    (unsigned)path[12], (unsigned)Disk, (unsigned)Part);
+        return;
+    }
+    RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no free DOS letter for Harddisk%u Partition%u\n",
+                (unsigned)Disk, (unsigned)Part);
+}
+
+static BOOLEAN NtLetterType(PPARTITION_INFORMATION Part)
+{
+    return (BOOLEAN)(Part->RecognizedPartition &&
+                     (Part->PartitionType == PARTITION_FAT_12 || Part->PartitionType == PARTITION_FAT_16 ||
+                      Part->PartitionType == PARTITION_HUGE || Part->PartitionType == PARTITION_IFS));
+}
+
+static BOOLEAN NtRefreshLetters(ULONG N, PDRIVER_OBJECT Owner, ULONG Slot, ULONG Gen,
+                                PDRIVE_LAYOUT_INFORMATION Layout, ULONG Missing)
+{
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device;
+    PARTITION_INFORMATION part;
+    ULONG n, i, bytes, current;
+    NTSTATUS st;
+    BOOLEAN matched = FALSE;
+
+    /* The layout reports a number only for an extent already known to Disk.
+       A numbered removable partition refreshes that extent on GET_PARTITION_INFO. */
+    for (n = 1; n <= RDCUMS_NT_PARTS && Missing != 0; n++) {
+        for (i = 0; i < Layout->PartitionCount; i++) {
+            if (Layout->PartitionEntry[i].PartitionNumber == n) {
+                break;
+            }
+        }
+        if (i != Layout->PartitionCount) {
+            continue;
+        }
+        if (!NtSlotMedium(Slot, &current) || current != Gen) {
+            break;
+        }
+        if (!NT_SUCCESS(NtOpenPartition(N, n, &file, &device))) {
+            continue;
+        }
+        if (file->DeviceObject->DriverObject != Owner) {
+            ObDereferenceObject(file);
+            continue;
+        }
+        RdcuClUtSet(&part, 0, sizeof(part));
+        st = NtDiskControl(file, device, IOCTL_DISK_GET_PARTITION_INFO, &part, sizeof(part), &bytes, NULL);
+        ObDereferenceObject(file);
+        if (!NT_SUCCESS(st) || bytes != sizeof(part) || part.PartitionNumber != n ||
+            part.StartingOffset.QuadPart <= 0 || part.PartitionLength.QuadPart <= 0 || !NtLetterType(&part)) {
+            continue;
+        }
+        for (i = 0; i < Layout->PartitionCount; i++) {
+            PPARTITION_INFORMATION entry = &Layout->PartitionEntry[i];
+
+            if (entry->PartitionNumber == 0 && NtLetterType(entry) && entry->PartitionType == part.PartitionType &&
+                entry->StartingOffset.QuadPart == part.StartingOffset.QuadPart &&
+                entry->PartitionLength.QuadPart == part.PartitionLength.QuadPart) {
+                entry->PartitionNumber = n;
+                Missing--;
+                matched = TRUE;
+                NtLinkPartition(N, n, Slot, Gen);
+                break;
+            }
+        }
+    }
+    return matched;
+}
+
+static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
+{
+    /* The drive layout includes unused entries and can include EBRs.
+       Bound the reply and validate the number that actually fits. */
+    const ULONG header = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry);
+    const ULONG size = header + 128 * sizeof(PARTITION_INFORMATION);
+    PDRIVE_LAYOUT_INFORMATION layout;
+    SCSI_ADDRESS addr;
+    ULONG bytes, gen, current, i, missing = 0;
+    int valid;
+    BOOLEAN eligible = FALSE, placeholderSeen = FALSE;
+    NTSTATUS st;
+
+    RdcuClUtSet(&addr, 0, sizeof(addr));
+    st = NtDiskControl(File, Disk, IOCTL_SCSI_GET_ADDRESS, &addr, sizeof(addr), &bytes, NULL);
+    valid = NT_SUCCESS(st) && bytes == sizeof(addr) && addr.Length == sizeof(addr);
+    if (!valid || addr.PortNumber != NtPortNumber || addr.PathId != 0 || addr.Lun != 0 ||
+        addr.TargetId >= UsbScsiSlotCount) {
+        RdcuClUtLog(valid && addr.PortNumber != NtPortNumber ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                    "rdcumsnp: Harddisk%u SCSI address rejected (%08lx), bytes %u length %u port %u (ours %u) path %u target %u lun %u\n",
+                    (unsigned)N, (unsigned long)st, (unsigned)bytes, (unsigned)addr.Length,
+                    (unsigned)addr.PortNumber, (unsigned)NtPortNumber, (unsigned)addr.PathId,
+                    (unsigned)addr.TargetId, (unsigned)addr.Lun);
+        return;
+    }
+    if (!NtSlotState(addr.TargetId, &gen, &placeholderSeen)) {
+        return;
+    }
+    if (placeholderSeen) {
+        UNICODE_STRING owner;
+
+        RtlInitUnicodeString(&owner, L"\\Driver\\Disk");
+        placeholderSeen = RtlEqualUnicodeString(&File->DeviceObject->DriverObject->DriverName, &owner, TRUE);
+    }
+    if (placeholderSeen) {
+        DISK_GEOMETRY geometry;
+
+        /* Disk rereads capacity for removable media on this control. Its
+           cached geometry from the placeholder can bound the layout read. */
+        st = NtDiskControl(File, Disk, IOCTL_DISK_GET_DRIVE_GEOMETRY,
+                           &geometry, sizeof(geometry), &bytes, NULL);
+        if (!NT_SUCCESS(st) || bytes != sizeof(geometry)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot refresh Harddisk%u geometry (%x), bytes %u\n",
+                        (unsigned)N, (unsigned)st, (unsigned)bytes);
+            return;
+        }
+        if (!NtSlotMedium(addr.TargetId, &current) || current != gen) {
+            return;
+        }
+    }
+    layout = (PDRIVE_LAYOUT_INFORMATION)ExAllocatePoolWithTag(NonPagedPool, size, NT_TAG);
+    if (layout == NULL) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot allocate Harddisk%u partition layout\n", (unsigned)N);
+        return;
+    }
+    st = NtDiskControl(File, Disk, IOCTL_DISK_GET_DRIVE_LAYOUT, layout, size, &bytes, NULL);
+    if (NT_SUCCESS(st) && bytes >= header && bytes <= size &&
+        layout->PartitionCount <= (bytes - header) / sizeof(PARTITION_INFORMATION)) {
+        PPARTITION_INFORMATION first = &layout->PartitionEntry[0];
+
+        /* The class can describe unpartitioned media as one volume at sector zero. */
+        if (layout->PartitionCount == 0 ||
+            (layout->PartitionCount == 1 && first->StartingOffset.QuadPart == 0 &&
+             first->PartitionLength.QuadPart > 0 && first->HiddenSectors == 0 && !first->BootIndicator &&
+             (first->PartitionType == PARTITION_ENTRY_UNUSED || first->PartitionType == PARTITION_FAT_16 ||
+              first->PartitionType == PARTITION_HUGE))) {
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: Harddisk%u has no partition table, trying Partition0\n",
+                        (unsigned)N);
+            NtLinkPartition(N, 0, addr.TargetId, gen);
+        } else {
+            for (i = 0; i < layout->PartitionCount; i++) {
+                PPARTITION_INFORMATION part = &layout->PartitionEntry[i];
+
+                if (NtLetterType(part)) {
+                    if (part->PartitionNumber == 0 && part->StartingOffset.QuadPart > 0 &&
+                        part->PartitionLength.QuadPart > 0) {
+                        missing++;
+                    } else if (part->PartitionNumber != 0 && part->PartitionNumber <= layout->PartitionCount) {
+                        eligible = TRUE;
+                        NtLinkPartition(N, part->PartitionNumber, addr.TargetId, gen);
+                    }
+                }
+            }
+            if (missing != 0 && NtRefreshLetters(N, File->DeviceObject->DriverObject, addr.TargetId, gen, layout, missing)) {
+                eligible = TRUE;
+            }
+            if (!eligible) {
+                RdcuClUtLog(RDCUCL_UT_ERR, missing != 0 ?
+                            "rdcumsnp: Harddisk%u has unnumbered extents with no matching partition device\n" :
+                            "rdcumsnp: Harddisk%u has no recognized partition\n", (unsigned)N);
+            }
+        }
+    } else {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot read Harddisk%u partition layout (%x), bytes %u\n",
+                    (unsigned)N, (unsigned)st, (unsigned)bytes);
+    }
+    ExFreePool(layout);
+}
+
+/* Mark only names known to be absent before this pass, and keep them
+   eligible on subsequent passes in case Disk reuses its device on replug. */
+static PFILE_OBJECT NtFindClassDisk(PDEVICE_OBJECT *Disk, UCHAR *Vacant, const char *After)
+{
+    PFILE_OBJECT file = NULL, probe;
+    PDEVICE_OBJECT other;
+    NTSTATUS st;
+    ULONG n;
+
+    for (n = 0; n < NT_DISKS_MAX; n++) {
+        st = NtOpenPartition(n, 0, &probe, &other);
+        if (NT_SUCCESS(st)) {
+            /* The device used for dispatch may be a filter above this owner. */
+            PUNICODE_STRING owner = &probe->DeviceObject->DriverObject->DriverName;
+            BOOLEAN classDisk = NtIsClassDisk(owner);
+
+            if (classDisk && Vacant[n] && After != NULL) {
+                NtLateDisks[n] = TRUE;
+                Vacant[n] = FALSE;
+                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: Harddisk%u Partition0 appeared after %s\n",
+                            (unsigned)n, After);
+            }
+            if (file == NULL && classDisk) {
+                file = probe;
+                *Disk = other;
+            } else {
+                if (!classDisk && !NtSkipLogged[n]) {
+                    char name[128];
+                    const char *tail = NtNarrowName(owner, name, sizeof(name));
+
+                    NtSkipLogged[n] = TRUE;
+                    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: Harddisk%u Partition0 skipped, owner %s%s\n",
+                                (unsigned)n, name[0] ? name : "(unnamed)", tail);
+                }
+                ObDereferenceObject(probe);
+            }
+        } else if (st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {
+            Vacant[n] = TRUE;
+            NtLateDisks[n] = FALSE;
+        }
+    }
+    return file;
+}
+
+static void NtRescan(ULONG Work)
+{
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT disk;
+    NTSTATUS st;
+    ULONG n, bytes;
+    UCHAR initiallyVacant[NT_DISKS_MAX];
+    UCHAR *vacant = initiallyVacant;
+    BOOLEAN dispatched;
+    const NT_CLASS_SERVICE *service = NULL;
+
+    if (!(Work & NtScanDisk) || !NtScanReadyNow()) {
+        return;
+    }
+    if (NtAliasLoaded) {
+        vacant = NtAliasVacant;
+        file = NtFindClassDisk(&disk, vacant, "retained disk class lookup");
+    } else {
+        RdcuClUtSet(vacant, 0, sizeof(initiallyVacant));
+        file = NtFindClassDisk(&disk, vacant, NULL);
+    }
+    if (file == NULL && !NtAliasLoaded) {
+        if (NtFirstScanError(NtScanNoDisk)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no SCSI class disk to rescan\n");
+        }
+        if (!(Work & NtScanLoad)) {
+            return;
+        }
+        st = NtLoadDiskClass(&service);
+        if (!(st == STATUS_SUCCESS || st == STATUS_IMAGE_ALREADY_LOADED)) {
+            return;
+        }
+        file = NtFindClassDisk(&disk, vacant, "disk class load");
+        if (file == NULL && st == STATUS_IMAGE_ALREADY_LOADED) {
+            RdcuClUtLog(RDCUCL_UT_ERR,
+                        "rdcumsnp: disk class image already loaded without a SCSI class disk\n");
+            if (NtLoadClassAlias(service) == STATUS_SUCCESS) {
+                RdcuClUtCopy(NtAliasVacant, vacant, sizeof(NtAliasVacant));
+                vacant = NtAliasVacant;
+            }
+            file = NtFindClassDisk(&disk, vacant, "disk class load");
+        }
+        if (file != NULL) {
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: SCSI class disk found after disk class load\n");
+        } else if (!NtAliasLoaded) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no SCSI class disk after disk class load\n");
+        }
+    }
+    if (file == NULL) {
+        if (NtAliasLoaded && NtFirstScanError(NtScanAliasNoDisk)) {
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk alias loaded, waiting for a class disk\n");
+        }
+        return;
+    }
+    /* A pull during the lookup may have removed every real disk unit. */
+    if (!NtScanReadyNow()) {
+        ObDereferenceObject(file);
+        return;
+    }
+    st = NtDiskControl(file, disk, IOCTL_DISK_FIND_NEW_DEVICES, NULL, 0, &bytes, &dispatched);
+    ObDereferenceObject(file);
+    if (dispatched) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk rescan issued for SCSI port %u, status %08lx\n",
+                    (unsigned)NtPortNumber, (unsigned long)st);
+    } else if (NtFirstScanError(NtScanNoIrp)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot allocate the disk rescan request\n");
+    }
+    if (NT_SUCCESS(st)) {
+        file = NtFindClassDisk(&disk, vacant, "disk rescan");
+        if (file != NULL) {
+            ObDereferenceObject(file);
+        }
+    }
+    for (n = 0; n < NT_DISKS_MAX; n++) {
+        if (NtLateDisks[n] && NT_SUCCESS(NtOpenPartition(n, 0, &file, &disk))) {
+            if (NtIsClassDisk(&file->DeviceObject->DriverObject->DriverName)) {
+                NtReadLetters(n, file, disk);
+            }
+            ObDereferenceObject(file);
+        }
+    }
+}
+
+static void NtFinishRescan(void)
+{
+    NtGateTake(NULL);
+    if (NtScan == NtScanRunningAgain) {
+        NtScan = NtScanQueued;
+        (void)KeSetEvent(&NtWake, IO_NO_INCREMENT, FALSE);
+    } else {
+        NtScan = NtScanReady;
+    }
+    NtGateGive();
+}
+
+static VOID NtScanThread(PVOID Context)
+{
+    NtCleanLetters();
+    NtRescan((ULONG)(ULONG_PTR)Context);
+    NtCleanLetters();
+    NtFinishRescan();
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Disk can ask the slot executor for I/O. Keep both that executor and
+   shared system workers free while the request waits for completion. */
+static void NtStartRescan(ULONG Work)
+{
+    HANDLE h;
+    NTSTATUS st;
+
+    st = PsCreateSystemThread(&h, 0, NULL, NULL, NULL, NtScanThread, (PVOID)(ULONG_PTR)Work);
+    if (!NT_SUCCESS(st)) {
+        if (NtFirstScanError(NtScanNoThread)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot start the disk rescan thread (%x)\n", (unsigned)st);
+        }
+        NtFinishRescan();
+        return;
+    }
+    (void)ZwClose(h);
+}
+
+/* \Device\ScsiPortN, N the first number no device has (question 657),
+   and \DosDevices\ScsiN: for it, as WINUSB 1.4 makes them. */
+static NTSTATUS NtPortCreate(PDRIVER_OBJECT Drv)
+{
+    WCHAR name[64];
+    UNICODE_STRING uname;
+    NTSTATUS st = STATUS_OBJECT_NAME_COLLISION;
+    ULONG n;
+    ULONG len;
+
+    for (n = 0; n < NT_PORTS_MAX && st == STATUS_OBJECT_NAME_COLLISION; n++) {
+        MakeName(name, L"\\Device\\ScsiPort", n);
+        RtlInitUnicodeString(&uname, name);
+        st = IoCreateDevice(Drv, 0, &uname, FILE_DEVICE_CONTROLLER, 0, FALSE, &NtPort);
+        if (NT_SUCCESS(st)) {
+            NtPortNumber = n;
+        }
+    }
+    if (!NT_SUCCESS(st)) {
+        NtPort = NULL;
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot create a SCSI port device (%x)\n", (unsigned)st);
+        return st;
+    }
+    NtPort->Flags |= DO_DIRECT_IO;
+    NtPort->AlignmentRequirement = FILE_WORD_ALIGNMENT;
+
+#if defined(RDCUMS_READ_ONLY_PROBE)
+    MakeName(NtLink, L"\\DosDevices\\RdcMsProbe", 0);
+#else
+    MakeName(NtLink, L"\\DosDevices\\Scsi", NtPortNumber);
+#endif
+    len = 0;
+    while (NtLink[len]) {
+        len++;
+    }
+    NtLink[len++] = L':';
+    NtLink[len] = 0;
+    RtlInitUnicodeString(&NtLinkName, NtLink);
+    NtLinked = (BOOLEAN)NT_SUCCESS(IoCreateSymbolicLink(&NtLinkName, &uname));
+
+    Caps.Length = sizeof(Caps);
+    Caps.MaximumTransferLength = 0x100000;
+    Caps.MaximumPhysicalPages = 0x100000 / PAGE_SIZE + 1;
+    Caps.SupportedAsynchronousEvents = 0;
+    Caps.AlignmentMask = 1;
+    Caps.TaggedQueuing = FALSE;
+    Caps.AdapterScansDown = FALSE;
+    Caps.AdapterUsesPio = TRUE;
+
+    NtPort->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
+}
+
+/* ------------------------------------------------------------------ */
+/* Media change: the class driver device objects (disk partitions) that  */
+/* talked to a slot are remembered; when the medium goes away or comes   */
+/* back every mounted one gets DO_VERIFY_VOLUME, so the file system      */
+/* re-verifies the volume (same stick: carries on; another stick or no   */
+/* stick: the old volume is dismounted) instead of serving its cache or  */
+/* reading the new medium through stale FAT/MFT data.                    */
+/* ------------------------------------------------------------------ */
+#define NT_CLASS_DEVS   26              /* partition 0 and up to 24 partitions (MaxPartitions) */
+
+typedef struct _CLASS_DEV {
+    PDEVICE_OBJECT Dev;
+    PDRIVER_OBJECT Drv;
+} CLASS_DEV;
+
+static CLASS_DEV ClassDevs[SCSI_MAX_SLOTS][NT_CLASS_DEVS];
+static KSPIN_LOCK ClassLock;
+
+static void NoteClassDevice(ULONG Slot, PIRP Irp)
+{
+    PIO_STACK_LOCATION up;
+    PDEVICE_OBJECT d;
+    KIRQL irql;
+    int i, free = -1;
+
+    if (Slot >= SCSI_MAX_SLOTS || Irp->CurrentLocation >= Irp->StackCount) {
+        return;
+    }
+    up = IoGetCurrentIrpStackLocation(Irp) + 1;
+    d = up->DeviceObject;
+    if (d == NULL || d == NtPort || d->DeviceType != FILE_DEVICE_DISK || d->DriverObject == NULL) {
+        return;
+    }
+    KeAcquireSpinLock(&ClassLock, &irql);
+    for (i = 0; i < NT_CLASS_DEVS; i++) {
+        if (ClassDevs[Slot][i].Dev == d) {
+            free = -2;
+            break;
+        }
+        if (ClassDevs[Slot][i].Dev == NULL && free == -1) {
+            free = i;
+        }
+    }
+    if (free >= 0) {
+        ClassDevs[Slot][free].Dev = d;
+        ClassDevs[Slot][free].Drv = d->DriverObject;
+    }
+    KeReleaseSpinLock(&ClassLock, irql);
+}
+
+/* the device object still exists: it is on its driver's list */
+static BOOLEAN ClassDevAlive(CLASS_DEV *c)
+{
+    PDEVICE_OBJECT d;
+
+    for (d = c->Drv->DeviceObject; d != NULL; d = d->NextDevice) {
+        if (d == c->Dev) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+void OsScsiMediaChange(int Slot)
+{
+    KIRQL irql;
+    int i, n = 0;
+
+    if (Slot < 0 || Slot >= SCSI_MAX_SLOTS || !NtBegun) {
+        return;
+    }
+    KeAcquireSpinLock(&ClassLock, &irql);
+    for (i = 0; i < NT_CLASS_DEVS; i++) {
+        CLASS_DEV *c = &ClassDevs[Slot][i];
+        if (c->Dev == NULL) {
+            continue;
+        }
+        if (!ClassDevAlive(c)) {
+            c->Dev = NULL;
+            continue;
+        }
+        if (c->Dev->Vpb != NULL && (c->Dev->Vpb->Flags & VPB_MOUNTED)) {
+            c->Dev->Flags |= DO_VERIFY_VOLUME;
+            n++;
+        }
+    }
+    KeReleaseSpinLock(&ClassLock, irql);
+    if (n != 0) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "slot %d: medium changed, %d mounted volume(s) marked for verification\n", Slot, n);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* SRBs                                                               */
+/* ------------------------------------------------------------------ */
+
+/* A request of the slot layer's, with what it was made of. */
+typedef struct _NT_SREQ {
+    SCSI_REQ                Req;
+    PIRP                    Irp;
+    PSCSI_REQUEST_BLOCK     Srb;
+    PKEVENT                 Event;          /* a waiter's: set at the completion, nothing else done */
+    RDCUMS_FS_SRB           Fs;
+    RDCUMS_FS_PLAN          Plan;
+} NT_SREQ;
+
+static NTSTATUS SrbToStatus(UCHAR SrbStatus)
+{
+    switch (SrbStatus & 0x3F) {
+    case SRB_STATUS_SUCCESS:
+    case SRB_STATUS_DATA_OVERRUN:
+        return STATUS_SUCCESS;
+    case SRB_STATUS_SELECTION_TIMEOUT:
+    case SRB_STATUS_NO_DEVICE:
+        return STATUS_DEVICE_DOES_NOT_EXIST;
+    case SRB_STATUS_INVALID_REQUEST:
+        return STATUS_INVALID_DEVICE_REQUEST;
+    default:
+        return STATUS_IO_DEVICE_ERROR;
+    }
+}
+
+/* failed or short commands of the disk driver and file systems go to the log:
+   what the disk saw is the first thing to know when a medium cannot be read.
+   No medium (02/3A) and the media change note (06/28) are normal and left
+   out. */
+static ULONG LoggedFailures;
+
+static void LogFailure(PSCSI_REQUEST_BLOCK Srb, SCSI_REQ *Req)
+{
+    UCHAR op = Srb->Cdb[0], key = 0, asc = 0, ascq = 0;
+    ULONG lba = 0, cnt = 0;
+    BOOLEAN failed = (BOOLEAN)((Req->SrbStatus & 0x3F) != SRB_STATUS_SUCCESS);
+    BOOLEAN shortRw = (BOOLEAN)(!failed && (op == 0x28 || op == 0x2A || op == 0x88 || op == 0x8A || op == 0xA8 ||
+                                            op == 0xAA) && Req->Transferred < Req->DataLength);
+
+    if ((!failed && !shortRw) || LoggedFailures >= 200) {
+        return;
+    }
+    if ((Req->SrbStatus & SRB_STATUS_AUTOSENSE_VALID) && Req->SenseLength >= 14) {
+        key = (UCHAR)(Req->Sense[2] & 0x0F);
+        asc = Req->Sense[12];
+        ascq = Req->Sense[13];
+    }
+    if ((key == 0x02 && asc == 0x3A) || (key == 0x06 && asc == 0x28) || op == 0x00) {
+        return;
+    }
+    if (op == 0x28 || op == 0x2A) {
+        lba = ((ULONG)Srb->Cdb[2] << 24) | ((ULONG)Srb->Cdb[3] << 16) | ((ULONG)Srb->Cdb[4] << 8) | Srb->Cdb[5];
+        cnt = ((ULONG)Srb->Cdb[7] << 8) | Srb->Cdb[8];
+    } else if (op == 0x88 || op == 0x8A) {
+        lba = ((ULONG)Srb->Cdb[6] << 24) | ((ULONG)Srb->Cdb[7] << 16) | ((ULONG)Srb->Cdb[8] << 8) | Srb->Cdb[9];
+        cnt = ((ULONG)Srb->Cdb[12] << 8) | Srb->Cdb[13];
+    }
+    LoggedFailures++;
+    RdcuClUtLog(RDCUCL_UT_INFO, "disk %u: command %02x lba %u count %u (%u bytes) %s: srb %02x scsi %02x sense %x/%02x/%02x, %u bytes done\n",
+                (unsigned)Srb->TargetId, (unsigned)op, (unsigned)lba, (unsigned)cnt, (unsigned)Req->DataLength,
+                failed ? "failed" : "short", (unsigned)Req->SrbStatus, (unsigned)Req->ScsiStatus, (unsigned)key,
+                (unsigned)asc, (unsigned)ascq, (unsigned)Req->Transferred);
+}
+
+/* The slot layer's completion, on the side's thread (PASSIVE_LEVEL): the
+   answer through the SRB part (question 660), the sense copied as far as
+   the SRB's buffer, the IRP completed. A waiter's request is only
+   signalled. */
+static void SrbDone(SCSI_REQ *Req)
+{
+    NT_SREQ *r = (NT_SREQ *)Req;
+    PSCSI_REQUEST_BLOCK srb = r->Srb;
+    PIRP irp = r->Irp;
+    RDCUMS_FS_ANSWER a;
+
+    if (r->Event != NULL) {
+        (void)KeSetEvent(r->Event, IO_NO_INCREMENT, FALSE);
+        return;
+    }
+    RdcuMsFsAnswer(&r->Fs, &r->Plan, Req->SrbStatus, Req->ScsiStatus, Req->SenseLength, Req->Transferred, 0, &a);
+    if (Req->Internal == 2) {
+        if (a.SrbStatus != SRB_STATUS_SUCCESS) {
+            ULONG level = (a.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT ||
+                           a.SrbStatus == SRB_STATUS_NO_DEVICE) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR;
+
+            RdcuClUtLog(level, "rdcumsnp: disk %u cache flush failed for SRB function %02x, status %02x\n",
+                        (unsigned)Req->Target, (unsigned)srb->Function, (unsigned)a.SrbStatus);
+        }
+    } else {
+        LogFailure(srb, Req);
+    }
+    srb->SrbStatus = a.SrbStatus;
+    srb->ScsiStatus = a.ScsiStatus;
+    srb->DataTransferLength = a.DataTransferLength;
+    if (a.SenseCopy != 0) {
+        RdcuClUtCopy(srb->SenseInfoBuffer, Req->Sense, a.SenseCopy);
+    }
+    srb->SenseInfoBufferLength = a.SenseInfoBufferLength;
+    irp->IoStatus.Status = SrbToStatus(srb->SrbStatus);
+    irp->IoStatus.Information = (r->Plan.Direction != RDCUMS_FS_DIR_NONE) ? a.DataTransferLength : 0;
+    ExFreePool(r);
+    IoCompleteRequest(irp, IO_DISK_INCREMENT);
+}
+
+static NTSTATUS CompleteSrb(PIRP Irp, PSCSI_REQUEST_BLOCK Srb, UCHAR SrbStatus, NTSTATUS Status)
+{
+    Srb->SrbStatus = SrbStatus;
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return Status;
+}
+
+#define NT_DATA_OK      0
+#define NT_DATA_NOMEM   1   /* the MDL could not be mapped */
+#define NT_DATA_BAD     2   /* no address, or data outside its MDL */
+
+/* The SRB's data's system address: in the IRP's MDL where it has one, the
+   SRB's own address otherwise (WINUSB 1.4's SrbData); data that does not
+   lie inside the MDL is refused, as its SrbPages refused a page list. */
+static int SrbData(PIRP Irp, PSCSI_REQUEST_BLOCK Srb, void **Out)
+{
+    PMDL mdl = Irp->MdlAddress;
+    UCHAR *sys;
+    UCHAR *base;
+    ULONG ofs;
+
+    *Out = NULL;
+    if (mdl != NULL) {
+        base = (UCHAR *)MmGetMdlVirtualAddress(mdl);
+        if ((UCHAR *)Srb->DataBuffer < base) {
+            return NT_DATA_BAD;
+        }
+        ofs = (ULONG)((UCHAR *)Srb->DataBuffer - base);
+        if (ofs > MmGetMdlByteCount(mdl) || Srb->DataTransferLength > MmGetMdlByteCount(mdl) - ofs) {
+            return NT_DATA_BAD;
+        }
+        sys = (UCHAR *)MmGetSystemAddressForMdl(mdl);
+        if (sys == NULL) {
+            return NT_DATA_NOMEM;
+        }
+        *Out = sys + ofs;
+        return NT_DATA_OK;
+    }
+    if (Srb->DataBuffer == NULL) {
+        return NT_DATA_BAD;
+    }
+    *Out = Srb->DataBuffer;
+    return NT_DATA_OK;
+}
+
+static NTSTATUS QueueSrb(NT_SREQ *r, PIRP Irp, PSCSI_REQUEST_BLOCK Srb, ULONG Target, UCHAR Internal)
+{
+    r->Irp = Irp;
+    r->Srb = Srb;
+    r->Req.Target = (UCHAR)Target;
+    r->Req.Lun = 0;
+    r->Req.Internal = Internal;
+    r->Req.Complete = SrbDone;
+    Srb->SrbStatus = SRB_STATUS_PENDING;
+    IoMarkIrpPending(Irp);
+    UsbScsiQueue(&r->Req);
+    return STATUS_PENDING;
+}
+
+#if !defined(RDCUMS_READ_ONLY_PROBE)
+static NTSTATUS QueueCacheSrb(PIRP Irp, PSCSI_REQUEST_BLOCK Srb, ULONG Target)
+{
+    NT_SREQ *r = (NT_SREQ *)ExAllocatePoolWithTag(NonPagedPool, sizeof(NT_SREQ), NT_TAG);
+
+    if (r == NULL) {
+        return CompleteSrb(Irp, Srb, SRB_STATUS_ERROR, STATUS_INSUFFICIENT_RESOURCES);
+    }
+    RdcuClUtSet(r, 0, sizeof(*r));
+    /* Use the same FIFO as writes, including writes arriving during shutdown. */
+    return QueueSrb(r, Irp, Srb, Target, 2);
+}
+#endif
+
+static NTSTATUS SrbForSlot(PDEVICE_OBJECT Dev, PIRP Irp, PSCSI_REQUEST_BLOCK srb, ULONG t)
+{
+    NT_SREQ *r;
+    void *data = NULL;
+    unsigned int plan;
+    BOOLEAN busy;
+    KIRQL irql;
+
+    switch (srb->Function) {
+    case SRB_FUNCTION_EXECUTE_SCSI:
+        break;
+    case SRB_FUNCTION_CLAIM_DEVICE:
+    case SRB_FUNCTION_ATTACH_DEVICE:
+        /* the look and the claim in one hold, so that of two claims at
+           once one is answered busy */
+        KeAcquireSpinLock(&ClaimLock, &irql);
+        busy = (BOOLEAN)(Claimed[t] && srb->Function == SRB_FUNCTION_CLAIM_DEVICE);
+        if (!busy) {
+            Claimed[t] = TRUE;
+        }
+        KeReleaseSpinLock(&ClaimLock, irql);
+        if (busy) {
+            return CompleteSrb(Irp, srb, SRB_STATUS_BUSY, STATUS_DEVICE_BUSY);
+        }
+        srb->DataBuffer = Dev;
+        return CompleteSrb(Irp, srb, SRB_STATUS_SUCCESS, STATUS_SUCCESS);
+    case SRB_FUNCTION_RELEASE_DEVICE:
+    case SRB_FUNCTION_REMOVE_DEVICE:
+        KeAcquireSpinLock(&ClaimLock, &irql);
+        Claimed[t] = FALSE;
+        KeReleaseSpinLock(&ClaimLock, irql);
+        return CompleteSrb(Irp, srb, SRB_STATUS_SUCCESS, STATUS_SUCCESS);
+    case SRB_FUNCTION_SHUTDOWN:
+    case SRB_FUNCTION_FLUSH:
+#if !defined(RDCUMS_READ_ONLY_PROBE)
+        return QueueCacheSrb(Irp, srb, t);
+#endif
+    case SRB_FUNCTION_RELEASE_QUEUE:
+    case SRB_FUNCTION_FLUSH_QUEUE:
+    case SRB_FUNCTION_ABORT_COMMAND:
+    case SRB_FUNCTION_RESET_BUS:
+    case SRB_FUNCTION_RESET_DEVICE:
+    case SRB_FUNCTION_RELEASE_RECOVERY:
+    case SRB_FUNCTION_TERMINATE_IO:
+        return CompleteSrb(Irp, srb, SRB_STATUS_SUCCESS, STATUS_SUCCESS);
+    default:
+        return CompleteSrb(Irp, srb, SRB_STATUS_INVALID_REQUEST, STATUS_INVALID_DEVICE_REQUEST);
+    }
+
+    if (srb->DataTransferLength != 0) {
+        int got = SrbData(Irp, srb, &data);
+        if (got == NT_DATA_NOMEM) {
+            return CompleteSrb(Irp, srb, SRB_STATUS_ERROR, STATUS_INSUFFICIENT_RESOURCES);
+        }
+    }
+    r = (NT_SREQ *)ExAllocatePoolWithTag(NonPagedPool, sizeof(NT_SREQ), NT_TAG);
+    if (r == NULL) {
+        return CompleteSrb(Irp, srb, SRB_STATUS_ERROR, STATUS_INSUFFICIENT_RESOURCES);
+    }
+    RdcuClUtSet(r, 0, sizeof(*r));
+    r->Fs.Function = srb->Function;
+    r->Fs.CdbLength = srb->CdbLength;
+    r->Fs.QueueAction = srb->QueueAction;
+    r->Fs.SenseInfoBufferLength = srb->SenseInfoBufferLength;
+    r->Fs.SrbFlags = srb->SrbFlags;
+    r->Fs.DataTransferLength = srb->DataTransferLength;
+    r->Fs.TimeOutValue = srb->TimeOutValue;
+    r->Fs.Cdb = srb->Cdb;
+    r->Fs.HasData = (data != NULL);
+    r->Fs.HasSense = (srb->SenseInfoBuffer != NULL);
+    /* no kind's direction function: data whose direction the flags do not
+       say is refused (question 591) */
+    plan = RdcuMsFsPlan(&r->Fs, NT_SENSE, NULL, &r->Plan);
+    if (plan != RDCUMS_FS_GO) {
+        ExFreePool(r);
+        return CompleteSrb(Irp, srb, (UCHAR)plan, SrbToStatus((UCHAR)plan));
+    }
+    NoteClassDevice(t, Irp);
+    r->Req.CdbLength = r->Plan.CdbLength;
+    RdcuClUtCopy(r->Req.Cdb, r->Plan.Cdb, 16);
+    r->Req.Direction = r->Plan.Direction;
+    r->Req.DataLength = r->Plan.DataLength;
+    r->Req.Data = (r->Plan.DataLength != 0) ? data : NULL;
+    return QueueSrb(r, Irp, srb, t, 0);
+}
+
+static NTSTATUS NtScsiSrb(PDEVICE_OBJECT Dev, PIRP Irp)
+{
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
+    PSCSI_REQUEST_BLOCK srb = sp->Parameters.Scsi.Srb;
+    ULONG t;
+
+    if (srb == NULL) {
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_PARAMETER;
+    }
+    t = srb->TargetId;
+    if (srb->PathId != 0 || t >= UsbScsiSlotCount || srb->Lun != 0) {
+        return CompleteSrb(Irp, srb, SRB_STATUS_SELECTION_TIMEOUT, STATUS_DEVICE_DOES_NOT_EXIST);
+    }
+    return SrbForSlot(Dev, Irp, srb, t);
+}
+
+/* ------------------------------------------------------------------ */
+/* Device controls                                                    */
+/* ------------------------------------------------------------------ */
+
+/* A request of the slot layer's run and waited for: PASSIVE_LEVEL. */
+static void RunAndWait(NT_SREQ *r)
+{
+    KEVENT ev;
+
+    KeInitializeEvent(&ev, NotificationEvent, FALSE);
+    r->Event = &ev;
+    r->Req.Complete = SrbDone;
+    UsbScsiQueue(&r->Req);
+    (void)KeWaitForSingleObject(&ev, Executive, KernelMode, FALSE, NULL);
+}
+
+/* The slots as the class drivers find them: each slot's INQUIRY data,
+   taken from a snapshot of the slots made on the side's thread, where the
+   slots are (the internal request 4, record 0004, section 11), not read
+   from this thread (question 661). The slots are frozen first, as WINUSB
+   1.4's GetInquiryData froze them (their types and placeholders held from
+   the first inquiry on), with the gate held, so that the freeze is made
+   before the snapshot is asked for and outside every turn; asked above
+   PASSIVE_LEVEL, where no wait is allowed, refused with nothing frozen. */
+static NTSTATUS GetInquiryData(PIRP Irp, ULONG OutLen)
+{
+    PSCSI_ADAPTER_BUS_INFO info = (PSCSI_ADAPTER_BUS_INFO)Irp->AssociatedIrp.SystemBuffer;
+    ULONG entry = (FIELD_OFFSET(SCSI_INQUIRY_DATA, InquiryData) + 36 + 3) & ~3UL;
+    ULONG first = (sizeof(SCSI_ADAPTER_BUS_INFO) + 3) & ~3UL;
+    ULONG need = first + entry * UsbScsiSlotCount;
+    SCSI_SLOT_INFO *slots;
+    BOOLEAN claimed[SCSI_MAX_SLOTS];
+    NT_SREQ *r;
+    KIRQL irql;
+    ULONG i;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+    NtGateTake(NULL);
+    NtRunner = &NtSelf;
+    UsbScsiFreeze();
+    NtGateGive();
+    if (OutLen < need) {
+        Irp->IoStatus.Information = 0;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    r = (NT_SREQ *)ExAllocatePoolWithTag(NonPagedPool, sizeof(NT_SREQ) + SCSI_MAX_SLOTS * sizeof(SCSI_SLOT_INFO), NT_TAG);
+    if (r == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RdcuClUtSet(r, 0, sizeof(NT_SREQ) + SCSI_MAX_SLOTS * sizeof(SCSI_SLOT_INFO));
+    slots = (SCSI_SLOT_INFO *)(r + 1);
+    r->Req.Internal = 4;
+    r->Req.Data = slots;
+    r->Req.DataLength = SCSI_MAX_SLOTS * sizeof(SCSI_SLOT_INFO);
+    RunAndWait(r);
+    if (r->Req.SrbStatus != SRBST_SUCCESS || r->Req.Transferred < UsbScsiSlotCount * sizeof(SCSI_SLOT_INFO)) {
+        ExFreePool(r);
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    KeAcquireSpinLock(&ClaimLock, &irql);
+    for (i = 0; i < SCSI_MAX_SLOTS; i++) {
+        claimed[i] = Claimed[i];
+    }
+    KeReleaseSpinLock(&ClaimLock, irql);
+    RdcuClUtSet(info, 0, need);
+    info->NumberOfBuses = 1;
+    info->BusData[0].NumberOfLogicalUnits = (UCHAR)UsbScsiSlotCount;
+    info->BusData[0].InitiatorBusId = 7;
+    info->BusData[0].InquiryDataOffset = first;
+    for (i = 0; i < UsbScsiSlotCount; i++) {
+        PSCSI_INQUIRY_DATA d = (PSCSI_INQUIRY_DATA)((UCHAR *)info + first + i * entry);
+        d->PathId = 0;
+        d->TargetId = (UCHAR)i;
+        d->Lun = 0;
+        d->DeviceClaimed = claimed[i];
+        d->InquiryDataLength = 36;
+        d->NextInquiryDataOffset = (i + 1 < UsbScsiSlotCount) ? first + (i + 1) * entry : 0;
+        RdcuClUtCopy(d->InquiryData, slots[i].Inquiry, 36);
+    }
+    ExFreePool(r);
+    Irp->IoStatus.Information = need;
+    return STATUS_SUCCESS;
+}
+
+/* A range of Len bytes at Off inside Size bytes, with no sum that wraps. */
+static BOOLEAN RangeInside(ULONG Off, ULONG Len, ULONG Size)
+{
+    return (BOOLEAN)(Off <= Size && Len <= Size - Off);
+}
+
+/* A program's SCSI command (WINUSB 1.4's PassThrough and PassThroughAt):
+   its data and sense inside the system buffer, checked without a sum
+   that wraps, and the values checked used from then on, since the sense
+   written back may lie over the structure (question 662). The buffer is
+   the I/O manager's copy (METHOD_BUFFERED): data sent out must lie in the
+   InLen bytes the program gave, data read in and the sense in the OutLen
+   bytes it takes back, and the bytes past InLen are cleared before the
+   command, so that no byte the program did not give or the device did
+   not write goes back to it. */
+static NTSTATUS PassThrough(PIRP Irp, ULONG InLen, ULONG OutLen)
+{
+    PSCSI_PASS_THROUGH pt = (PSCSI_PASS_THROUGH)Irp->AssociatedIrp.SystemBuffer;
+    NT_SREQ *r;
+    ULONG dataOff, dataLen, senseOff, senseLen, n, info;
+    UCHAR dataIn;
+
+    if (InLen < sizeof(SCSI_PASS_THROUGH) || pt->Length != sizeof(SCSI_PASS_THROUGH)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (pt->PathId != 0 || pt->Lun != 0 || pt->TargetId >= UsbScsiSlotCount) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (pt->CdbLength == 0 || pt->CdbLength > 16) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    dataOff = (ULONG)pt->DataBufferOffset;
+    dataLen = pt->DataTransferLength;
+    senseOff = pt->SenseInfoOffset;
+    senseLen = pt->SenseInfoLength;
+    dataIn = pt->DataIn;
+    if (dataLen != 0 && dataIn != SCSI_IOCTL_DATA_IN && dataIn != SCSI_IOCTL_DATA_OUT) {
+        /* data whose direction is not said (question 591) */
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (dataLen != 0 && (dataOff < sizeof(SCSI_PASS_THROUGH) ||
+                         !RangeInside(dataOff, dataLen, (dataIn == SCSI_IOCTL_DATA_IN) ? OutLen : InLen))) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (senseLen != 0 && !RangeInside(senseOff, senseLen, OutLen)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+    r = (NT_SREQ *)ExAllocatePoolWithTag(NonPagedPool, sizeof(NT_SREQ), NT_TAG);
+    if (r == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RdcuClUtSet(r, 0, sizeof(*r));
+    if (OutLen > InLen) {
+        RdcuClUtSet((UCHAR *)pt + InLen, 0, OutLen - InLen);
+    }
+    r->Req.Target = pt->TargetId;
+    r->Req.CdbLength = pt->CdbLength;
+    RdcuClUtCopy(r->Req.Cdb, pt->Cdb, pt->CdbLength);
+    r->Req.DataLength = dataLen;
+    r->Req.Data = (dataLen != 0) ? (UCHAR *)pt + dataOff : NULL;
+    r->Req.Direction = (UCHAR)((dataLen == 0) ? SCSI_DIR_NONE : (dataIn == SCSI_IOCTL_DATA_IN) ? SCSI_DIR_IN : SCSI_DIR_OUT);
+    RunAndWait(r);
+
+    if ((r->Req.SrbStatus & 0x3F) == SRB_STATUS_SELECTION_TIMEOUT) {
+        ExFreePool(r);
+        return STATUS_DEVICE_DOES_NOT_EXIST;
+    }
+    pt->ScsiStatus = r->Req.ScsiStatus;
+    pt->DataTransferLength = r->Req.Transferred;
+    n = 0;
+    if (senseLen != 0 && r->Req.SenseLength != 0) {
+        n = r->Req.SenseLength;
+        if (n > senseLen) {
+            n = senseLen;
+        }
+        RdcuClUtCopy((UCHAR *)pt + senseOff, r->Req.Sense, n);
+    }
+    pt->SenseInfoLength = (UCHAR)n;
+    info = (dataIn == SCSI_IOCTL_DATA_IN && r->Req.Transferred != 0) ? dataOff + r->Req.Transferred :
+           (ULONG)sizeof(SCSI_PASS_THROUGH);
+    ExFreePool(r);
+    if (n != 0 && senseOff + n > info) {
+        info = senseOff + n;
+    }
+    if (info > OutLen) {
+        info = OutLen;
+    }
+    Irp->IoStatus.Information = info;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NtScsiDeviceControl(PIRP Irp)
+{
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG code = sp->Parameters.DeviceIoControl.IoControlCode;
+    ULONG inLen = sp->Parameters.DeviceIoControl.InputBufferLength;
+    ULONG outLen = sp->Parameters.DeviceIoControl.OutputBufferLength;
+    NTSTATUS st;
+
+    Irp->IoStatus.Information = 0;
+    switch (code) {
+    case IOCTL_SCSI_GET_CAPABILITIES:
+        if (outLen == sizeof(PVOID)) {
+            *(PVOID *)Irp->AssociatedIrp.SystemBuffer = NtCapabilities();
+            Irp->IoStatus.Information = sizeof(PVOID);
+            st = STATUS_SUCCESS;
+        } else if (outLen >= sizeof(IO_SCSI_CAPABILITIES)) {
+            RdcuClUtCopy(Irp->AssociatedIrp.SystemBuffer, NtCapabilities(), sizeof(Caps));
+            Irp->IoStatus.Information = sizeof(Caps);
+            st = STATUS_SUCCESS;
+        } else {
+            st = STATUS_BUFFER_TOO_SMALL;
+        }
+        break;
+    case IOCTL_SCSI_GET_INQUIRY_DATA:
+        st = GetInquiryData(Irp, outLen);
+        break;
+    case IOCTL_SCSI_GET_ADDRESS:
+        /* Inquiry advertises one target per slot. Only the class
+         * device knows which target this metadata request names. */
+        if (NtStorageUpdate) {
+            st = STATUS_INVALID_DEVICE_REQUEST;
+        } else if (outLen < sizeof(SCSI_ADDRESS)) {
+            st = STATUS_BUFFER_TOO_SMALL;
+        } else {
+            PSCSI_ADDRESS a = (PSCSI_ADDRESS)Irp->AssociatedIrp.SystemBuffer;
+            a->Length = sizeof(SCSI_ADDRESS);
+            a->PortNumber = (UCHAR)NtPortNumber;
+            a->PathId = 0;
+            a->TargetId = 0;
+            a->Lun = 0;
+            Irp->IoStatus.Information = sizeof(SCSI_ADDRESS);
+            st = STATUS_SUCCESS;
+        }
+        break;
+    case IOCTL_SCSI_PASS_THROUGH:
+        st = PassThrough(Irp, inLen, outLen);
+        break;
+    case IOCTL_SCSI_RESCAN_BUS:
+        st = STATUS_SUCCESS;
+        break;
+    default:
+        st = STATUS_INVALID_DEVICE_REQUEST;
+        break;
+    }
+    Irp->IoStatus.Status = st;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return st;
+}
+
+/* ------------------------------------------------------------------ */
+/* The side's table                                                   */
+/* ------------------------------------------------------------------ */
+
+/* Every request on the port device (WINUSB 1.4's dispatch routines for
+   it, ntmain.c): opens, closes and cleanups succeed; device controls and
+   SRBs are the port's; anything else is refused. */
+static long NtRequest(PVOID Dev, PVOID Irp, int *Taken)
+{
+    PIRP irp = (PIRP)Irp;
+    PIO_STACK_LOCATION sp;
+
+    if (NtPort == NULL || (PDEVICE_OBJECT)Dev != NtPort) {
+        *Taken = 0;
+        return 0;
+    }
+    *Taken = 1;
+    sp = IoGetCurrentIrpStackLocation(irp);
+    switch (sp->MajorFunction) {
+    case IRP_MJ_CREATE:
+    case IRP_MJ_CLOSE:
+    case IRP_MJ_CLEANUP:
+        irp->IoStatus.Status = STATUS_SUCCESS;
+        irp->IoStatus.Information = 0;
+        IoCompleteRequest(irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    case IRP_MJ_DEVICE_CONTROL:
+        return NtScsiDeviceControl(irp);
+    case IRP_MJ_INTERNAL_DEVICE_CONTROL:
+        return NtScsiSrb(NtPort, irp);
+    default:
+        irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        irp->IoStatus.Information = 0;
+        IoCompleteRequest(irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+}
+
+/* At DriverEntry under NT: the slots (RdcUsbStorageMaxDisks, the
+   placeholder of RDCUMS_NT_PARTS partitions), the class table, the port
+   device and the side's thread, before any device starts, so that the
+   port and its slots are there when the class drivers look. They look at
+   their own start: the disk class is a boot start driver, so under
+   WDMHOST.SYS its startup scan finds the port in the boot case, the host
+   a boot start in "SCSI miniport" with the images from the boot piece (record
+   0029, section 11.3). A late host can request a class scan after a
+   disk notice. */
+static long NtBegin(PVOID Driver, PVOID Path)
+{
+    HANDLE h;
+    NTSTATUS st;
+
+    KeInitializeSpinLock(&NtRecLock);
+    KeInitializeSpinLock(&NtQueueLock);
+    KeInitializeSpinLock(&ClassLock);
+    KeInitializeSpinLock(&ClaimLock);
+    KeInitializeEvent(&NtGate, SynchronizationEvent, TRUE);
+    KeInitializeEvent(&NtWake, SynchronizationEvent, FALSE);
+    NtRecs = NULL;
+    NtRunner = NULL;
+    NtClass = RdcuMsClass;
+    NtClass.Attach = NtAttach;
+    NtClass.Detach = NtDetach;
+    NtClass.Work = NtWork;
+    NtRtsxClass = RdcuRtsxClass;
+    NtRtsxClass.Attach = NtAttachRtsx;
+    NtRtsxClass.Detach = NtDetachRtsx;
+    NtRtsxClass.Work = NtWorkRtsx;
+#if defined(RDCUMS_WD_UAS)
+    NtUasClass = RdcuMsUwClass;
+    NtUasClass.Attach = NtAttachUas;
+    NtUasClass.Detach = NtDetachUas;
+    NtUasClass.Work = NtWorkUas;
+#endif
+    UsbScsiInit();
+    UsbScsiPlaceholder(RDCUMS_NT_PARTS);
+    st = NtPortCreate((PDRIVER_OBJECT)Driver);
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+    NtStorageUpdate = NtFindStorageService();
+    RdcuClUtSet(NtSkipLogged, 0, sizeof(NtSkipLogged));
+    NtAliasNumber = 0;
+    NtAliasLoaded = FALSE;
+    NtAliasOwner[0] = 0;
+    NtScanErrors = 0;
+    NtScanWork = 0;
+    RdcuClUtSet(NtLateDisks, 0, sizeof(NtLateDisks));
+    RdcuClUtSet(NtLetters, 0, sizeof(NtLetters));
+    NtScan = NtLateHost((PUNICODE_STRING)Path) ? NtScanReady : NtScanOff;
+    NtBegun = TRUE;
+    st = PsCreateSystemThread(&h, 0, NULL, NULL, NULL, NtThread, NULL);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no thread for the slots (%x)\n", (unsigned)st);
+        NtBegun = FALSE;
+        if (NtLinked) {
+            (void)IoDeleteSymbolicLink(&NtLinkName);
+            NtLinked = FALSE;
+        }
+        IoDeleteDevice(NtPort);
+        NtPort = NULL;
+        return st;
+    }
+    (void)ZwClose(h);
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: SCSI port %u created, %u slot(s)\n", (unsigned)NtPortNumber,
+                (unsigned)UsbScsiSlotCount);
+    return STATUS_SUCCESS;
+}
+
+const RDCUMS_WD_SIDE RdcuMsNtSide = {
+    "nt", NtArrived, NtLeft, NtChanged, NtBegin, NtRequest, NtClassOf, 1
+};

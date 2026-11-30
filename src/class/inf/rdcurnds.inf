@@ -1,0 +1,88 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (C) 2026 Yeo Kheng Meng
+; Windows XP to 7, x86 and x64: binds Windows' own RNDIS driver to RNDIS
+; devices by their class ids. It installs no file of its own: the install
+; sections come from the in-box netrndis.inf by Include and Needs. The
+; section names were read from the target systems' own netrndis.inf (XP SP3
+; x86, XP x64 SP2, Vista SP2: usb_rndis.ndi) and Windows 7's rndiscmp.inf
+; (usbrndis6.ndi, the NDIS 6 driver, with the *IfType values that INF
+; sets). Windows 2000 finds no model here (only decorated models). On 7 the
+; class EF/04/01 is left to Windows' own rndiscmp.inf.
+; This INF is for Windows NT-family systems; it names no section a
+; Windows 9x system reads.
+[Version]
+Signature="$Windows NT$"
+Class=Net
+ClassGUID={4D36E972-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models,NTx86.5.1,NTx86.6.0,NTx86.6.1,NTamd64,NTamd64.6.0,NTamd64.6.1
+
+[Models.NTx86.5.1]
+%Rndis%=Rndis5,USB\Class_02&SubClass_02&Prot_FF
+%Rndis%=Rndis5,USB\Class_E0&SubClass_01&Prot_03
+%Rndis%=Rndis5,USB\Class_EF&SubClass_01&Prot_01
+%Rndis%=Rndis5,USB\Class_EF&SubClass_04&Prot_01
+
+[Models.NTx86.6.0]
+%Rndis%=Rndis5,USB\Class_02&SubClass_02&Prot_FF
+%Rndis%=Rndis5,USB\Class_E0&SubClass_01&Prot_03
+%Rndis%=Rndis5,USB\Class_EF&SubClass_01&Prot_01
+%Rndis%=Rndis5,USB\Class_EF&SubClass_04&Prot_01
+
+; 7: not EF/04/01, which Windows' own rndiscmp.inf matches.
+[Models.NTx86.6.1]
+%Rndis%=Rndis6,USB\Class_02&SubClass_02&Prot_FF
+%Rndis%=Rndis6,USB\Class_E0&SubClass_01&Prot_03
+%Rndis%=Rndis6,USB\Class_EF&SubClass_01&Prot_01
+
+[Models.NTamd64]
+%Rndis%=Rndis5,USB\Class_02&SubClass_02&Prot_FF
+%Rndis%=Rndis5,USB\Class_E0&SubClass_01&Prot_03
+%Rndis%=Rndis5,USB\Class_EF&SubClass_01&Prot_01
+%Rndis%=Rndis5,USB\Class_EF&SubClass_04&Prot_01
+
+[Models.NTamd64.6.0]
+%Rndis%=Rndis5,USB\Class_02&SubClass_02&Prot_FF
+%Rndis%=Rndis5,USB\Class_E0&SubClass_01&Prot_03
+%Rndis%=Rndis5,USB\Class_EF&SubClass_01&Prot_01
+%Rndis%=Rndis5,USB\Class_EF&SubClass_04&Prot_01
+
+[Models.NTamd64.6.1]
+%Rndis%=Rndis6,USB\Class_02&SubClass_02&Prot_FF
+%Rndis%=Rndis6,USB\Class_E0&SubClass_01&Prot_03
+%Rndis%=Rndis6,USB\Class_EF&SubClass_01&Prot_01
+
+[ControlFlags]
+ExcludeFromSelect=*
+
+; XP, XP x64 and Vista: the NDIS 5 RNDIS miniport.
+[Rndis5]
+Characteristics=0x84
+BusType=15
+Include=netrndis.inf
+Needs=usb_rndis.ndi
+
+[Rndis5.Services]
+Include=netrndis.inf
+Needs=usb_rndis.ndi.Services
+
+; 7: the NDIS 6 RNDIS miniport.
+[Rndis6]
+Characteristics=0x84
+BusType=15
+Include=netrndis.inf
+Needs=usbrndis6.ndi
+*IfType=6
+*MediaType=0
+*PhysicalMediaType=14
+
+[Rndis6.Services]
+Include=netrndis.inf
+Needs=usbrndis6.ndi.Services
+
+[Strings]
+Provider="Retro Driver Consortium"
+Rndis="USB Ethernet (RNDIS, Windows driver) (RDC)"

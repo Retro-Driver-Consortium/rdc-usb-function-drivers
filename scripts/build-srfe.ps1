@@ -1,0 +1,248 @@
+# build-srfe.ps1 - the WDM build of rdcuser.sys, the serial front end's
+# image (design record 0038, sections 2 and 7; question 716): the front end
+# src\class\serial\rdcusrwd.c with the serial core (rdcusrac.c,
+# rdcusrch.c, rdcusrpt.c, rdcusrcl.c), the bridges' modules of
+# src\manufacturer\serial and their list (rdcusrml.c), the helpers of
+# src\common it uses (rdcuclut.c, rdcuclsx.c, rdcuplat.c) and the URB
+# adapter and the WDM host of src\adapt (rdcuclaw.c, rdcuclwh.c,
+# rdcuclau.c, rdcuclwm.c), and in the x86 image the upper side on Windows
+# NT 3.1 to 4.0 (rdcusrnt.c with its part with no system header,
+# rdcusrnp.c; record 0038, sections 3 to 5) and the VCOMM side on Windows
+# 95, 98 and ME (rdcusrvw.c and rdcusrvp.c, and rdcusrvx.c, compiled apart
+# against the Windows 98 DDK's basedef.h, vmm.h and vcomm.h without /Gz;
+# record 0038, section 10), compiled with the
+# repository's WDM toolchains and linked into rdcuser.sys (the name the
+# maintainers decided, record 0013, question 176); its imports held to its
+# lists, to the Windows 98 first edition and Second Edition lists and, on
+# x86, to the names both of rdc-winwdm's loaders give. Not packaged by this
+# script. The form of scripts\build-msfe.ps1 as the storage NT side's
+# branch has it.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-srfe.ps1
+#       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Ddk98 <98 DDK>]
+#       [-Wdk <WDK 7.1>] [-Out <dir>]
+#
+# -Msvc defaults to RDCU_MSVC6; -Ddk to RDCU_W2KDDK, else tools\ntddk; -Ddk98
+# to RDCU_DDK98, else tools\win98ddk-extracted; -Wdk to RDCU_WDK71, else
+# tools\WinDDK71.
+#
+# The flags of scripts\build-msfe.ps1: x86 with MSVC 6.0 and the Windows
+# 2000 DDK's headers, wdm.lib and ntoskrnl.lib (/W3 /WX); amd64 with WDK
+# 7.1's compiler, headers and Windows Server 2003 libraries (/W3 /WX). The
+# amd64 image is built for the four toolchains' rule (AGENTS.md, "Coding
+# style"), with the log side alone (question 708).
+#
+# Checks: the URB adapter's number checks, the NT side's checks against
+# ntddser.h and the VCOMM side's against vcomm.h, in the compile; the PE
+# headers (x86, subsystem 4.00; amd64,
+# 5.02; both native); the x86 imports against scripts\imports\rdcuser.imports
+# and the Windows 98 first edition and Second Edition lists, against the
+# Windows 98 DDK's own import libraries, and against
+# scripts\imports\winwdm-surface.exports; the amd64 imports against
+# scripts\imports\rdcuser.amd64.imports.
+#
+# What it makes, in -Out (default out\srfe-wdm): x86\rdcuser.sys and
+# amd64\rdcuser.sys with their maps and build logs. Exit 0 when both are
+# built and every check passed; 1 otherwise.
+#
+# -CoreDir is accepted so that callers that still pass it are not refused;
+# nothing of it is read (record 0051).
+#
+# Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[CmdletBinding()]
+param(
+    [string]$Msvc = "",
+    [string]$Ddk = "",
+    [string]$Ddk98 = "",
+    [string]$Wdk = "",
+    [string]$CoreDir = "",
+    [string]$Out = ""
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version 2.0
+$Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+# Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
+if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
+if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
+# RDCU_WDK71 wins when set; else tools\WinDDK71.
+if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
+if ($Msvc -eq "") { $Msvc = $env:RDCU_MSVC6 }
+if ($Ddk -eq "") { $Ddk = $env:RDCU_W2KDDK }
+if (-not $Ddk) { $Ddk = Join-Path $Root "tools\ntddk" }
+if ($Ddk98 -eq "") { $Ddk98 = $env:RDCU_DDK98 }
+if (-not $Ddk98) { $Ddk98 = Join-Path $Root "tools\win98ddk-extracted" }
+if ($Wdk -eq "") { $Wdk = $env:RDCU_WDK71 }
+if (-not $Wdk) { $Wdk = Join-Path $Root "tools\WinDDK71" }
+if ($Out -eq "") { $Out = Join-Path $Root "out\srfe-wdm" }
+$Adapt = Join-Path $Root "src\adapt"
+$Common = Join-Path $Root "src\common"
+$Serial = Join-Path $Root "src\class\serial"
+$Maker = Join-Path $Root "src\manufacturer\serial"
+$Inc = Join-Path $Root "src\include"
+$Sources = @("$Serial\rdcusrwd.c", "$Serial\rdcusrac.c", "$Serial\rdcusrch.c", "$Serial\rdcusrpt.c", "$Serial\rdcusrcl.c",
+             "$Serial\rdcusrml.c", "$Maker\ftdi\rdcusrft.c", "$Maker\ftdi\rdcusrfb.c", "$Maker\pl2303\rdcusrpl.c",
+             "$Maker\cp210x\rdcusrcp.c", "$Maker\ch34x\rdcusrcx.c", "$Common\rdcuclut.c", "$Common\rdcuclsx.c", "$Common\rdcuplat.c",
+             "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
+$Sources86 = $Sources + @("$Serial\rdcusrnt.c", "$Serial\rdcusrnp.c", "$Serial\rdcusrvw.c", "$Serial\rdcusrvp.c")
+# The VCOMM side's int 20h part: VMM and VCOMM call it with the C
+# convention, and vmm.h does not mix with wdm.h in one file.
+$SourceVx = "$Serial\rdcusrvx.c"
+$Image = "rdcuser"
+
+function Fail([string]$m) { Write-Host "build-srfe.ps1: $m"; exit 1 }
+
+if (-not $Msvc) { Fail "no MSVC 6.0: -Msvc or RDCU_MSVC6" }
+$W98Lib = "$Ddk98\all\LIBS_DDK"
+$VxIncs = @("BASEDEF", "VMM", "VCOMM")
+$need = @("$Msvc\VC98\BIN\CL.EXE", "$Msvc\VC98\BIN\LINK.EXE", "$Msvc\Common\MSDev98\Bin\MSPDB60.DLL",
+          "$Ddk98\incs\INC_WIN98_BASEDEF.H", "$Ddk98\incs\INC_WIN98_VMM.H", "$Ddk98\incs\INC_WIN98_VCOMM.H",
+          "$Ddk\bin\rc.exe", "$Ddk\inc\wdm.h", "$Ddk\inc\usbdi.h", "$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib",
+          "$W98Lib\LIB_I386_FREE_WDM.LIB", "$W98Lib\LIB_I386_FREE_HAL.LIB", "$W98Lib\LIB_I386_FREE_NTOSKRNL.LIB",
+          "$Wdk\bin\x86\amd64\cl.exe", "$Wdk\bin\x86\rc.exe", "$Wdk\inc\ddk\wdm.h", "$Wdk\inc\ddk\usbbusif.h", "$Wdk\inc\api\usbdi.h",
+          "$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib", "$Inc\rdcutypes.h")
+foreach ($f in $need) { if (-not (Test-Path -LiteralPath $f)) { Fail "missing $f" } }
+$Msvc = (Resolve-Path -LiteralPath $Msvc).Path
+$Ddk = (Resolve-Path -LiteralPath $Ddk).Path
+$Wdk = (Resolve-Path -LiteralPath $Wdk).Path
+
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$Out = (Resolve-Path -LiteralPath $Out).Path
+$old = @{}
+foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
+$script:log = ""
+
+function Run([string]$Exe, [string[]]$Arguments) {
+    [System.IO.File]::AppendAllText($script:log, "$Exe " + ($Arguments -join " ") + "`r`n")
+    $e = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $text = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $e
+    [System.IO.File]::AppendAllText($script:log, ($text -join "`r`n") + "`r`n")
+    if ($code -ne 0) {
+        $text | Select-Object -First 30 | ForEach-Object { Write-Host "   $_" }
+        throw "$Exe exited $code (see $script:log)"
+    }
+    return $text
+}
+
+function Start-Dir([string]$Name) {
+    # A fresh output folder: nothing of an earlier build is taken for this one's.
+    $d = Join-Path $Out $Name
+    New-Item -ItemType Directory -Force -Path $d | Out-Null
+    Get-ChildItem -LiteralPath $d -File | Remove-Item -Force
+    $script:log = Join-Path $d "build.log"
+    [System.IO.File]::WriteAllText($script:log, "")
+    return $d
+}
+
+function Check-Headers([string]$Exe, [string[]]$Pre, [string]$Sys, [string[]]$Want) {
+    $headers = (Run $Exe ($Pre + @("/headers", $Sys))) -join "`n"
+    foreach ($w in $Want) { if ($headers -notmatch $w) { throw "${Sys}: its headers do not read $w" } }
+}
+
+function Declared-98([string]$Vc, [string]$List) {
+    # The Windows 98 DDK's own import libraries: what NTKERN and HAL declare
+    # for Windows 98 (a declaration; the export lists are the check); its
+    # NTOSKRNL library beside WDM, for the calls WDM's does not carry.
+    $declared = @{}
+    foreach ($l in @("WDM", "HAL", "NTOSKRNL")) {
+        foreach ($t in (Run "$Vc\DUMPBIN.EXE" @("/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
+            if ($t -match '^\s+[_@]?(\w+)(@\d+)?\s*$') { $declared[$Matches[1]] = 1 }
+        }
+    }
+    foreach ($l in [System.IO.File]::ReadAllLines($List)) {
+        if ($l -match '^[^#!]+!(\w+)$' -and -not $declared.ContainsKey($Matches[1])) { throw "${Image}.imports: $($Matches[1]) is in no Windows 98 DDK import library" }
+    }
+}
+
+function Surface([string]$List) {
+    # Every x86 import a name both of rdc-winwdm's loaders give a driver
+    # (scripts\imports\winwdm-surface.exports, the WDM 1.0 rows of its
+    # coverage; module names in lower case there and here), or a name
+    # beside those rows that both give, each read in rdc-winwdm's source at
+    # commit a88f8667e6ba1443215acfe495f215477589563e: ZwWaitForSingleObject
+    # (the WDM host's wait for a thread's end, src\adapt\rdcuclwh.c), the
+    # kernel's own export on NT 3.5 to 4.0 and the host's on NT 3.1
+    # (src/host/hkernel3.c, lines 1-4 and 225), WINWDM.386's own
+    # (src/kernel/vxd_sched.c, line 1089).
+    $surface = @{ "ntoskrnl.exe!zwwaitforsingleobject" = 1 }
+    foreach ($l in [System.IO.File]::ReadAllLines("$Root\scripts\imports\winwdm-surface.exports")) {
+        $t = $l.Trim()
+        if ($t -ne "" -and -not $t.StartsWith("#")) { $surface[$t.ToLowerInvariant()] = 1 }
+    }
+    foreach ($l in [System.IO.File]::ReadAllLines($List)) {
+        $t = $l.Trim()
+        if ($t -eq "" -or $t.StartsWith("#")) { continue }
+        if (-not $surface.ContainsKey($t.ToLowerInvariant())) { throw "${Image}.imports: $t is not in winwdm-surface.exports" }
+    }
+}
+
+$Dir86 = Start-Dir "x86"
+try {
+    foreach ($k in @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { [Environment]::SetEnvironmentVariable($k, $null) }
+    $vc = "$Msvc\VC98\BIN"
+    $env:PATH = "$vc;$Msvc\Common\MSDev98\Bin;$($old['PATH'])"
+    $cf86 = @("/nologo", "/c", "/W3", "/WX", "/Gz", "/Gy", "/GF", "/Zp8", "/Zl", "/D_X86_=1", "/Di386=1", "/DSTD_CALL",
+              "/DCONDITION_HANDLING=1", "/DNT_UP=1", "/DNT_INST=0", "/DWIN32=100", "/D_NT1X_=100", "/DWINNT=1",
+              "/D_WIN32_WINNT=0x0500", "/DWIN32_LEAN_AND_MEAN=1", "/DDEVL=1", "/Oxs", "/DDBG=0",
+              "/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include",
+              "/I$Serial", "/I$Adapt", "/I$Common", "/I$Inc")
+    $objs = @()
+    foreach ($s in $Sources86) {
+        $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
+        [void](Run "$vc\CL.EXE" ($cf86 + @("/Fo$o", $s)))
+        $objs += $o
+    }
+    # The 98 DDK keeps its VxD headers under flattened names (INC_WIN98_<NAME>.H).
+    $incvx = Join-Path $Dir86 "incvx"
+    New-Item -ItemType Directory -Force -Path $incvx | Out-Null
+    foreach ($n in $VxIncs) { Copy-Item -LiteralPath "$Ddk98\incs\INC_WIN98_$n.H" -Destination (Join-Path $incvx ($n.ToLowerInvariant() + ".h")) -Force }
+    $cfvx = @("/nologo", "/c", "/W3", "/WX", "/Gy", "/GF", "/Zp8", "/Zl", "/Gs99999", "/D_X86_=1", "/Di386=1", "/DSTD_CALL",
+              "/DNT_UP=1", "/DWIN32=100", "/DWINNT=1", "/Oxs", "/DDBG=0", "/I$incvx", "/I$Serial")
+    $o = "$Dir86\rdcusrvx.obj"
+    [void](Run "$vc\CL.EXE" ($cfvx + @("/Fo$o", $SourceVx)))
+    $objs += $o
+    [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Serial\$Image.rc"))
+    [void](Run "$vc\LINK.EXE" (@("/nologo", "/DRIVER", "/SUBSYSTEM:NATIVE,4.00", "/ENTRY:DriverEntry@8", "/BASE:0x10000",
+        "/ALIGN:0x20", "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
+        "/MACHINE:IX86", "/RELEASE", "/MAP:$Dir86\$Image.map", "/OUT:$Dir86\$Image.sys") + $objs + @("$Dir86\$Image.res") + @("$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib")))
+    Check-Headers "$vc\DUMPBIN.EXE" @() "$Dir86\$Image.sys" @("(?m)^\s*14C machine", "(?m)^\s*4\.00 subsystem version", "(?m)^\s*1 subsystem \(Native\)")
+    Declared-98 $vc "$Root\scripts\imports\$Image.imports"
+    Surface "$Root\scripts\imports\$Image.imports"
+
+    $Dir64 = Start-Dir "amd64"
+    $wb = "$Wdk\bin\x86\amd64"
+    $env:PATH = "$wb;$Wdk\bin\x86;$($old['PATH'])"
+    $cf64 = @("/nologo", "/c", "/W3", "/WX", "/GS-", "/Gy", "/GF", "/Zl", "/D_AMD64_=1", "/DAMD64=1", "/D_WIN64=1",
+              "/DNTDDI_VERSION=0x05020000", "/D_WIN32_WINNT=0x0502", "/DWINVER=0x0502", "/DWIN32_LEAN_AND_MEAN=1", "/Oxs", "/DDBG=0",
+              "/I$Wdk\inc\ddk", "/I$Wdk\inc\api", "/I$Wdk\inc\crt", "/I$Serial", "/I$Adapt", "/I$Common", "/I$Inc")
+    $objs = @()
+    foreach ($s in $Sources) {
+        $o = "$Dir64\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
+        [void](Run "$wb\cl.exe" ($cf64 + @("/Fo$o", $s)))
+        $objs += $o
+    }
+    [void](Run "$Wdk\bin\x86\rc.exe" @("/fo$Dir64\$Image.res", "$Serial\$Image.rc"))
+    [void](Run "$wb\link.exe" (@("/nologo", "/DRIVER", "/SUBSYSTEM:NATIVE,5.02", "/ENTRY:DriverEntry", "/BASE:0x10000",
+        "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
+        "/MACHINE:AMD64", "/RELEASE", "/MAP:$Dir64\$Image.map", "/OUT:$Dir64\$Image.sys") + $objs + @("$Dir64\$Image.res") +
+        @("$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib")))
+    Check-Headers "$wb\link.exe" @("/dump") "$Dir64\$Image.sys" @("(?m)^\s*8664 machine", "(?m)^\s*5\.02 subsystem version", "(?m)^\s*1 subsystem \(Native\)")
+} catch {
+    Write-Host "build-srfe.ps1: $($_.Exception.Message)"
+    exit 1
+} finally {
+    foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) }
+}
+$ps = (Get-Process -Id $PID).Path
+& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check-imports.ps1") -BinDir $Dir86
+if ($LASTEXITCODE -ne 0) { Fail "the import check failed" }
+& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check-imports.ps1") -BinDir $Dir64 -Amd64
+if ($LASTEXITCODE -ne 0) { Fail "the amd64 import check failed" }
+foreach ($p in @("$Dir86\$Image.sys", "$Dir64\$Image.sys")) {
+    Write-Host ("  {0} {1} bytes, SHA-256 {2}" -f $p.Substring($Out.Length + 1), (Get-Item -LiteralPath $p).Length, (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant())
+}
+exit 0

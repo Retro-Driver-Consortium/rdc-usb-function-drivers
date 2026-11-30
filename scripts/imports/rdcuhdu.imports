@@ -1,0 +1,44 @@
+# rdcuhdu.imports - what rdcuhdu.sys (this project's HID minidriver, src/basic/hid/rdcuhdmw.c with the
+# HID core, the helper of src/common and the URB adapter and WDM host of src/adapt; design record 0036,
+# section 2.6) may import on x86, for scripts/check-imports.ps1.
+# Drafted from the image scripts/build-hidmini.ps1 builds, which imports exactly these rows.
+# Every row is in win98-first.exports and win98-second.exports beside this file; every kernel and HAL
+# row is in winwdm-surface.exports but ntoskrnl.exe!ZwWaitForSingleObject, which both of rdc-winwdm's
+# loaders give beyond that list (record 0036, section 2.6); hidclass.sys!HidRegisterMinidriver is the
+# HID class stand-in's one export.
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfReleaseSpinLock
+hidclass.sys!HidRegisterMinidriver
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!InterlockedExchange
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoIsWdmVersionAvailable
+ntoskrnl.exe!IoReleaseCancelSpinLock
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimerEx
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeWaitForMultipleObjects
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!ObReferenceObjectByHandle
+ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!PoCallDriver
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!PsCreateSystemThread
+ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwWaitForSingleObject

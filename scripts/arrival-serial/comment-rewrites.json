@@ -1,0 +1,160 @@
+{
+  "about": "The lines the candidate candidate/usb-wdm-free/usbcom rewrites on arrival (design record 0013, section 2): comments and docstrings of usb-wdm-free's that carry a date, some in a test record's file name, and one that gives a list's version as a date, which no tracked file here may carry (AGENTS.md, Commits and tracked text). Each entry names the file here, the line (usb-wdm-free's numbering, no line being added or removed), the SHA-1 of the source line's text (the line itself is not repeated, since it carries what the rewrite removes), the line as it arrives and the reason. Only comment and docstring text changes. Not rewritten: two files name a path on drive A: in a string, `cdcprobe.c` 107 and `comtest.c` 55: the floppy of the guest the test tools run in, where they write their logs, no path of a development machine; code, so not rewritten.",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "entries": [
+    {
+      "file": "candidate/usb-wdm-free/usbcom/boardids.txt",
+      "line": 3,
+      "source_sha1": "e1058daf119d4356bdb7c73fe3f35d06dd856f0a",
+      "arrived": "# Pico (Owner: Leonardo/Micro and bootloaders, STM32 VCP,",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/boardids.txt",
+      "line": 23,
+      "source_sha1": "f8668b88106da023cf06e921ecd0291dd3053fee",
+      "arrived": "# Sources, as fetched (branch head at fetch time, file SHA-256):",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/boardids.txt",
+      "line": 30,
+      "source_sha1": "ed0e0460b4b224af6a6493ef029167223cb16145",
+      "arrived": "#   usb.ids         www.linux-usb.org/usb.ids (0483:5740 \"Virtual COM Port\") f5a48b0cc8dae1607c2f0bae6b8dc13f2ecef69dbeaeaf34b4be8e280d34dba4",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/ucio.c",
+      "line": 740,
+      "source_sha1": "0071189d51700d3593a012f11e4def554d36d861",
+      "arrived": " * (<d>-usbcom98-legs.md): this makes that path happen at a close",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcom.c",
+      "line": 973,
+      "source_sha1": "f52f3809c946986994b207ff8ccb60d59bec912e",
+      "arrived": "           (guest leg). The port runs from the FDO's start. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcom.c",
+      "line": 990,
+      "source_sha1": "daf9bab4c195dac372e293f718bfbf2916650469",
+      "arrived": "           and then no START (guest leg), so these do not stop",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcomv.c",
+      "line": 1076,
+      "source_sha1": "b633ff6d7deda87a09d44ddc61ef1f44cddabbc9",
+      "arrived": "       program as a failed write (98 SE guest leg; Microsoft's",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcomv.c",
+      "line": 1377,
+      "source_sha1": "d533220d8d5afb3a508ec807f6eed6943cc0b833",
+      "arrived": "       as read): add nothing. */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcomv.c",
+      "line": 1400,
+      "source_sha1": "a70d38e2e79677a1386ff7ad336cbb5970e0cbc0",
+      "arrived": "       every later open with error 2; 98 SE guest leg). */",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcomv.c",
+      "line": 1427,
+      "source_sha1": "45555599386959130f348fea6d818725965431d2",
+      "arrived": " * as read). Staying resident keeps every pointer VCOMM holds valid.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcom.h",
+      "line": 54,
+      "source_sha1": "dacf14998bf8273df7f27d07f95ce358c2ac76c7",
+      "arrived": " * in 35 of 70 runs: <d>-usbcom-nusb-echo.md). With one OUT",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/usbcomv.def",
+      "line": 8,
+      "source_sha1": "b36df784e2e871228fb917aaa8823bcd63a3d365",
+      "arrived": "; (98 SE guest leg).",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/acmemu.py",
+      "line": 221,
+      "source_sha1": "d3692985d29f35ddb6d679c38400e5da2c4d070e",
+      "arrived": "        as read, where the old resend-on-every-start flooded the guest",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/acmemu.py",
+      "line": 438,
+      "source_sha1": "d02824bc9ea4d60f3f42caa995d5a52c7f9ba765",
+      "arrived": "                # guest leg, x17). Raising on it dropped the",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chipemu.py",
+      "line": 17,
+      "source_sha1": "3c72481ebf3d54c481068df92786262dbce8ab4d",
+      "arrived": "for was added (docs/testing/<d>-serial-reference.md): the FTDI",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chipemu.py",
+      "line": 21,
+      "source_sha1": "2e1d872e352e3e640ee1d84ca1ea7f7ba5739690",
+      "arrived": "(docs/testing/<d>-linux-reference.md): the PL2303 now answers",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chipemu.py",
+      "line": 345,
+      "source_sha1": "6ff2b6fb9b0504485a553177eb8f8bfc4c5446f5",
+      "arrived": "        it every few milliseconds (docs/testing/<d>-usbcom-chips.md;",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chipemu.py",
+      "line": 347,
+      "source_sha1": "e5abf1ea0e674b7050d667ed2db6b276d82dc763",
+      "arrived": "        docs/testing/<d>-serial-reference.md).\"\"\"",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chipemu.py",
+      "line": 492,
+      "source_sha1": "2ac840605c91bf1d221928468a43121fc2b62938",
+      "arrived": "            # model, docs/testing/<d>-model-fixes-ref4.md): after",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chiptest.py",
+      "line": 231,
+      "source_sha1": "03eade94068f24065bab00a9cd137f32f8de0117",
+      "arrived": "        \"\"\"What Linux 6.12's pl2303 and cp210x sent (docs/testing/<d>-linux-reference.md).\"\"\"",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chiptest.py",
+      "line": 263,
+      "source_sha1": "2ba2968db36622619d2ac5a435149e237fa49742",
+      "arrived": "        \"\"\"Prolific 3.8.31.1/2.1.51 and Silicon Labs 4.20 (docs/testing/<d>-model-fixes-ref4.md).\"\"\"",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    },
+    {
+      "file": "candidate/usb-wdm-free/usbcom/chiptest.py",
+      "line": 283,
+      "source_sha1": "ef6454ea2c03112c4e006ae2b6c0b51f0557ae8a",
+      "arrived": "        # What the makers' own drivers sent in the reference runs.",
+      "reason": "AGENTS.md, Commits and tracked text: no tracked file carries a date but a copyright notice's year; the date is taken out, the statement kept."
+    }
+  ]
+}

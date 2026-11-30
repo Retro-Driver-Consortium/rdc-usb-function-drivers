@@ -1,0 +1,45 @@
+# hidclass.imports - what HIDCLASS.SYS (the HID class stand-in; design record 0023, section 10)
+# may import, for scripts/check-imports.ps1. Drafted from the image scripts/build-hidclass.ps1
+# builds, which imports exactly these rows. Every row is in win98-first.exports,
+# win98-second.exports and winwdm-surface.exports beside this file.
+hal.dll!KeStallExecutionProcessor
+hal.dll!KfAcquireSpinLock
+hal.dll!KfLowerIrql
+hal.dll!KfRaiseIrql
+hal.dll!KfReleaseSpinLock
+ntoskrnl.exe!DbgPrint
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExQueueWorkItem
+ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAllocateIrp
+ntoskrnl.exe!IoAttachDeviceToDeviceStack
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoDeleteDevice
+ntoskrnl.exe!IoDetachDevice
+ntoskrnl.exe!IoFreeIrp
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeCancelTimer
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeInitializeDpc
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeSpinLock
+ntoskrnl.exe!KeInitializeTimer
+ntoskrnl.exe!KeInsertQueueDpc
+ntoskrnl.exe!KeQueryTimeIncrement
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeTickCount
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!KefAcquireSpinLockAtDpcLevel
+ntoskrnl.exe!KefReleaseSpinLockFromDpcLevel
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!RtlWriteRegistryValue
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwOpenKey
+ntoskrnl.exe!ZwQueryValueKey

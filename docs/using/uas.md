@@ -1,0 +1,104 @@
+# USB Attached SCSI drives
+
+`rdcuas.sys`: the USB Attached SCSI (UAS) storage driver.
+
+UAS is the USB mass-storage transport of class 08h, subclass 06h and protocol 62h, in which a drive's SCSI commands and their answers travel in information units over four pipes: command, status, data-in and data-out. This driver binds that interface and carries every command and answer through the UAS core, written to the USB Attached SCSI Protocol 1.0 specification.
+
+## What it serves, and on which systems
+
+`rdcuas.inf` binds the driver to a USB device or function whose interface Windows is told is Mass Storage, SCSI, UAS: `USB\Class_08&SubClass_06&Prot_62`. In release 1 the driver serves drives on Windows 98 SE, Windows ME and Windows 2000 and later. Windows 98 first edition support is for release 2. The installer offers UAS on Windows 98 SE and ME and on Windows 2000 to 7.
+
+On Windows 2000 and later the driver makes a device for each logical unit, and the system's own `disk.inf` and `cdrom.inf` bind their class drivers to it.
+
+On Windows 98 SE and ME the INF loads the image through `*NTKERN` and `NTMPDriver` and the driver binds the interface. It gives each logical unit to the I/O Supervisor as a drive, with the drive letter the I/O Supervisor gives it, through the same upper side as the mass storage driver's (see [storage.md](storage.md)), built into `rdcuas.sys` under names of its own, and a port driver file beside it, `RDCUASIO.PDR`, that passes the I/O Supervisor's events to it. A removable disk is checked for a new medium once a second. A CD or DVD unit is installed with no driver in this release. Where the system gives the driver no way to the I/O Supervisor, the driver names each unit in its log only, and the drive is not available for storage.
+
+For a later release on Windows 95 and NT 3.1 to 4.0, `rdcumsc.sys` serves drives that the bus presents as UAS. See [USB storage](storage.md).
+
+## Starting a drive
+
+1. The driver walks the configuration descriptor and finds the interface's UAS alternate setting and its four pipes: command, status, data-in and data-out.
+2. It asks for the transfer policy and applies the device setting before configuration. It then selects the UAS alternate setting and opens the four pipes. The resulting limit bounds the data pipes.
+3. At SuperSpeed or faster it opens the device's streams (see below).
+4. It asks the drive for its logical units (see below).
+5. On Windows 2000 and later it makes a device for each logical unit; on Windows 98 SE and ME it gives the units to the I/O Supervisor.
+
+## Streams
+
+At SuperSpeed or faster the driver queries the streams of the status, data-in and data-out pipes and opens them. Each command's status read and data transfer then go on the stream of its tag, so several commands are in flight at once; one tag is kept for task management. A drive that offers fewer than 2 streams, or whose streamed open is acknowledged for some of the pipes and not all, does not start: the interface is left at alternate 0.
+
+Below SuperSpeed the driver runs without streams: no stream is opened, one command is in flight at a time, and a shared status read serves it. A READ READY or WRITE READY for the command's tag releases its data transfer.
+
+## A drive that offers UAS and Bulk-Only
+
+Most UAS drives offer Bulk-Only at alternate setting 0 and UAS at alternate setting 1. On this project's xHCI controller driver, the controller driver chooses the transport and tells Windows the interface is UAS where the drive can run it, so this driver binds the drive and selects its UAS alternate setting. On another USB stack (Windows' own controller drivers, or one that does not choose the transport), Windows sees only the Bulk-Only alternate setting, and the drive runs Bulk-Only under the Bulk-Only driver installed on that system (see [USB storage](storage.md)); this driver is not offered for it there. The INF names no Bulk-Only id, so no Bulk-Only drive is taken from the storage driver.
+
+Where the driver does not start on the interface (no UAS alternate, fewer than 2 streams at SuperSpeed, or acknowledgments that disagree), it leaves the interface at alternate 0, and a drive with a Bulk-Only alternate can run there under the storage driver. This driver arranges no other binding itself: the Bulk-Only service depends on a storage driver being installed for the drive.
+
+## Logical units
+
+The driver asks the drive for its logical units with REPORT LUNS, then asks each for its INQUIRY data, and keeps those whose peripheral qualifier is 0, up to 8.
+
+On Windows 98 SE and ME each unit is a child device under the enumerator `RDCUUAS\`: `RDCUUAS\IosDisk` for a disk, `RDCUUAS\IosCdRom` for a CD or DVD drive, which `rdcuasio.inf` binds.
+
+On Windows 2000 and later each unit is a device of its own. Its id is under the enumerator `RDCUUAS\` and ends in a generic id for its peripheral type (`GenDisk` for a disk, `GenCdRom` for a CD or DVD drive), which the system's own `disk.inf` or `cdrom.inf` binds.
+
+The driver reads the drive's USB serial number string at each start. A unit made while the drive gave one has an instance id of that serial and the unit's number and is reported as unique, so Windows keeps the same device for the drive on any port; a unit made without one has the unit's number alone, and Windows makes it unique under the port. A unit keeps the instance id it was made with for as long as it stands. The serial is also given in the unit's storage device property.
+
+## The drive's own settings
+
+Each drive has two settings of its own. Each is a number, 0 or 1, and 0 is the default.
+
+`rdcuas.inf` writes both, 0, in the drive's own hardware key: on Windows 98 and ME the device's key under `HKLM\Enum\USB`, as a four-byte binary value; on Windows 2000 and later its `Device Parameters` key under `HKLM\SYSTEM\CurrentControlSet\Enum\USB`, as a `REG_DWORD`. It writes neither over a value already there, so a value set by the user is kept when the driver is installed again. The driver reads both at every start of the drive, as a `REG_DWORD` or as a binary value of four bytes; a value that is absent, of another form, or outside 0 to 1 reads as 0. A changed value takes effect at the drive's next start (unplug and replug the drive, or disable and enable it in Device Manager).
+
+| Value | Default | Range | What it does |
+|---|---|---|---|
+| `RdcUsbUasNoAtaPassThrough` | 0 | 0 or 1 | 1: an ATA PASS-THROUGH (12) or (16) command, a program's ATA pass-through and the SMART requests among them, is answered by the driver with no contact with the drive, with CHECK CONDITION and the sense ILLEGAL REQUEST, INVALID FIELD IN CDB; an ATA pass-through request then returns the ATA registers Error 04h and Status 51h, a SMART command is answered as not supported, and the SMART version request itself is answered as not supported. For a drive that misbehaves when it is sent an ATA command |
+| `RdcUsbUasFastReset` | 0 | 0 or 1 | 1: an answered ABORT TASK arms the device reset for the next timeout before any command ends GOOD; a command whose final information unit is in waits at most 5 s for its data transfer's cancel, then the device reset |
+
+At each start the driver asks the bus for its transfer policy, then reads
+`MaximumTransferLength` under
+`HKLM\SYSTEM\CurrentControlSet\Control\usbstor\VVVVPPPP`, with the
+device's VID and PID as four uppercase hexadecimal digits each. A four-byte
+`REG_DWORD` from 65535 to 2097152 is used only with a valid bus answer.
+It is rounded to the nearest 4 KiB with ties upward and replaces the bus
+size. The effective size is the smallest of the policy result, the engine
+capacity and the adapter ceiling. Windows 2000 and later can use up to
+2 MiB per command. The I/O Supervisor side on Windows 95, 98 and ME
+uses 64 KiB. Windows NT 3.1 to 4.0 takes the same policy through the
+storage driver. Restart the device to apply a different value.
+
+The device's own key receives five `REG_DWORD` notes at each start; if the
+key cannot open, no notes are written:
+
+| Note | Meaning |
+|---|---|
+| `RdcUsbUasCommandBytes` | Effective command bytes after all bounds, including the 64 KiB limit on Windows 95, 98 and ME |
+| `RdcUsbUasCommandSource` | 1 bus, 2 unsupported bus, 3 malformed or refused policy, 4 failed request, 5 device limit. 0 means unasked. This records the policy result before the system and pipe limits. |
+| `RdcUsbUasCommandStatus` | The policy request's NTSTATUS, including timeout |
+| `RdcUsbUasDeviceLimit` | Raw device value, zero when absent or not four bytes |
+| `RdcUsbUasDeviceLimitWhy` | 0 absent, 1 used, 2 wrong type or length, 3 outside the range, 4 no valid bus answer |
+
+
+## Limits
+
+- A command's CDB is 1 to 16 bytes. A COMMAND information unit is 32 bytes with a CDB of up to 16, and sense data may be up to 252 bytes.
+- The driver starts with a 64 KiB command size and keeps it if it receives no valid policy answer. The class driver is told the effective size and commands above it are refused. The I/O Supervisor splits block I/O at 64 KiB.
+- When the drive is unplugged, the driver ends the units' requests as a device that is gone (NO_DEVICE) and closes the units. A request whose transfer the controller kept stays pending, with its buffer, until the end of the run.
+- A drive that answers ATA PASS-THROUGH with INVALID COMMAND OPERATION CODE has that refusal replayed for its unit, with no contact with the drive, until the unit is opened again (its device stopped and started).
+
+## Pass-through and SMART
+
+On Windows 2000 and later a unit's device takes a program's `IOCTL_SCSI_PASS_THROUGH`, `IOCTL_SCSI_PASS_THROUGH_DIRECT`, `IOCTL_ATA_PASS_THROUGH` and `IOCTL_ATA_PASS_THROUGH_DIRECT`, and the SMART requests the disk class driver sends as `IOCTL_SCSI_MINIPORT` (signature `SCSIDISK`): SMART's version, IDENTIFY DEVICE, reading the attributes, the thresholds and the logs, enabling and disabling SMART, the status, the autosave, the attributes saved and the off-line tests. SMART's version is answered by the driver itself. Each of the others is sent to the drive as a command of the unit, an ATA command as an ATA PASS-THROUGH (16) command, and its answer, the drive's ATA registers among it, is written back into the program's buffer. A 32-bit program's request is read in its own layout on 64-bit Windows.
+
+- The direct forms are taken at the program's own call (in its thread, at passive level); the driver locks the program's buffer for the command.
+- A command and its data are bounded by the drive's largest command (see "Limits"); a request for more is refused. A command that addresses other targets (COPY, COMPARE, COPY AND VERIFY, and every service action of 83h) is refused.
+- A unit's device has a name of its own, `\Device\RdcuUas` followed by a number, and an open of any name below it is checked against that device's security, as is the class driver's own. Where no name can be made the device is made with none, and the driver says so in its log.
+- For a drive set `RdcUsbUasNoAtaPassThrough` 1, see "The drive's own settings".
+
+## The INF and the enumerator
+
+The installation file is `rdcuas.inf`; it binds `USB\Class_08&SubClass_06&Prot_62` and installs `rdcuas.sys`. On Windows 2000 and later it installs the kernel service `rdcuas` at demand start. The devices made for the logical units are under the enumerator `RDCUUAS\`.
+
+On Windows 98 SE and ME a second installation file, `rdcuasio.inf`, of class Storage, binds the units' child devices: a disk's child to the I/O Supervisor with the port driver file `RDCUASIO.PDR`, copied to the system's `IOSUBSYS` folder; a CD or DVD drive's child is installed with no driver.
+
+See [README.md](README.md) for the other user documents.

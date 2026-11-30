@@ -1,0 +1,920 @@
+{
+  "about": "Historical source ranges, placements and edits retained as provenance by record 0073. The former source comparison is retired.",
+ "source_snapshot": "WINUSB 1.2",
+ "rename_map": "renames-cdrom.json",
+ "sources": [
+  "src/core/cdrom.c"
+ ],
+ "ranges": [
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    1,
+    6
+   ],
+   "sha1": "8b9ebe732414e18bf1e024747caef2ae0f7e4fe4",
+   "what": "head comment, the include, a blank line",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    7,
+    7
+   ],
+   "sha1": "108d2723f5417195ca1b9537dec44da32da1b569",
+   "what": "MAXCD: the number of DOS units of the CD-ROM device",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, section 7)"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    8,
+    8
+   ],
+   "sha1": "e2d9c8f62560e7f6d993ccdff50ef0493a35dfad",
+   "what": "RAWSECT: the raw sector's length",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    9,
+    34
+   ],
+   "sha1": "7e0fe1d704f9bcc1d10abebca0c150feadab821f",
+   "what": "the DOS request header, its status and error codes, the device status bits of IOCTL input 6",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, section 7)"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    35,
+    52
+   ],
+   "sha1": "f4377cc3deca1bb3870b0a10fcc65ab571ef7de4",
+   "what": "struct cdrom: the drive's medium state",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    53,
+    57
+   ],
+   "sha1": "98d25d589ca70a39b38b6ddf2dfcbb43cef8ac58",
+   "what": "the slot table: slot i is DOS unit i",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, section 7)"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    58,
+    70
+   ],
+   "sha1": "e85718cdae03d246ff6f27646f8d4320b9b82b2c",
+   "what": "be32, put_be32",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    71,
+    168
+   ],
+   "sha1": "f5f0fc9e8237442fc9c19e9edc1fd8f2ba818d62",
+   "what": "cmd (the sense fetch, unit attention), read_capacity, cd_ready (medium state), read_sectors (READ(10), READ CD)",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    169,
+    181
+   ],
+   "sha1": "d249b1ff7d95b4b32eefb0f3e4813fa0b43c1d95",
+   "what": "cd_rw: a read with its retries",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    182,
+    195
+   ],
+   "sha1": "151b8c82840b4d58443bc3b651ae3c2e6822b48d",
+   "what": "cd_flush, cd_ready_op, cd_ops: the block device's operations",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, section 7); the block layer's operations over RdcuCdReadBlocks and RdcuCdReady"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    196,
+    264
+   ],
+   "sha1": "d9c7a9cc44ea3f39d78ca6f1f8b6214cbd376653",
+   "what": "cd_register, cd_unregister, cd_count, cd_unit, cd_of: the DOS unit slots and the block device registration",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, section 7); what cd_register sets in the drive's state is RdcuCdInit of src/basic/cdrom/rdcucdmc.c, written here"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    265,
+    305
+   ],
+   "sha1": "4d5eb5bbbe374845765cf264975e04551b07daa8",
+   "what": "cd_media, cd_command: the medium and the pass-through of the Windows 9x port driver",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    306,
+    324
+   ],
+   "sha1": "2f132621c37640056030018a0816ac6ffb53fce6",
+   "what": "the DOS requests' banner, setst, sense_error (sense to DOS error codes)",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, section 7)"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    325,
+    336
+   ],
+   "sha1": "da9ad0631632fe61e34e853ac4bd76f329088a91",
+   "what": "rb2hsg, hsg2rb: Red Book (MSF) and logical block addresses",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    337,
+    370
+   ],
+   "sha1": "1a1deeb7ea4e415df7dbb19fe107f23dc44e8064",
+   "what": "start_stop (START STOP UNIT), lock_door (PREVENT ALLOW MEDIUM REMOVAL), read_toc (READ TOC, MSF)",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    371,
+    423
+   ],
+   "sha1": "1474d6ce5c6489926c6d27e2ddde2ee21f7b5717",
+   "what": "subq (READ SUB-CHANNEL), audio_busy, play (PLAY AUDIO MSF), pause_resume (PAUSE/RESUME), msf: the audio commands (record 0007, section 10; question 40 answered (a))",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    424,
+    668
+   ],
+   "sha1": "a533e85c31ce2a713a70d6ab8dd3d8db0043a2eb",
+   "what": "ioctl_in, ioctl_out, read_long, cd_dos_request up to the test of the stop request (667-668): the DOS CD-ROM device requests",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, sections 7 and 10)"
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    669,
+    674
+   ],
+   "sha1": "05fcd6030e3db8ab0fc257884e4d0e9d40822494",
+   "what": "STOP PLAY/SCAN inside the stop request, with the play state cleared after it: made RdcuCdStopPlay by edits (record 0007, section 10)",
+   "class": "core",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "place": null
+  },
+  {
+   "source": "src/core/cdrom.c",
+   "lines": [
+    675,
+    694
+   ],
+   "sha1": "89d5e9556ddf455f31e8487b737e3563e5e9d229",
+   "what": "the rest of the stop request (the pause), resume audio, the commands not supported: the DOS CD-ROM device requests",
+   "class": "host-dos",
+   "dest": null,
+   "place": "rdc-usb-dos: the body's side of the CD and DVD drives (its record 0001, section 4: the MSCDEX half of cdrom.c to its src/common), which calls this core (record 0007, sections 7 and 10)"
+  }
+ ],
+ "edits": [
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "before",
+    8
+   ],
+   "sha1": "e2d9c8f62560e7f6d993ccdff50ef0493a35dfad",
+   "text": "#ifndef RDCUCDIF_H\n#define RDCUCDIF_H\n\n#include \"rdcutypes.h\"\n\n#define RDCU_CD_SECTOR      2048",
+   "reason": "the header's guard, the base types and NULL by including rdc-usb-core's rdcutypes.h (roadmap question 37) in place of the private typedefs, the cooked sector's length; WINUSB declared the command set in core.h, which does not arrive (record 0007, section 3)"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    8
+   ],
+   "sha1": "e2d9c8f62560e7f6d993ccdff50ef0493a35dfad",
+   "text": "#define RDCU_CD_OUT         0x80000000UL\n\ntypedef int (*RDCU_CD_PACKET)(void *priv, const UCHAR *cdb, void *buf, ULONG len, ULONG ms, UCHAR *sense, ULONG *done);\ntypedef ULONG (*RDCU_CD_CLOCK)(void *priv);\ntypedef struct cdrom RDCU_CD;",
+   "reason": "the packet function (WINUSB's cd_packet_fn and CDP_OUT, core.h 205-206) with the sense a transport fetched itself, and the host's clock, in place of plat_ms (record 0007, section 3); the bytes the command moved given back in done, since a GOOD status says nothing of how many came (record 0007, section 4, change C3)"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    36,
+    36
+   ],
+   "sha1": "bf7d711fbebcf5d253c15233034b5eadc5b8c7bd",
+   "reason": "the block device is the DOS body's, not the command set's (record 0007, section 2)"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    38
+   ],
+   "sha1": "a8368314a17a172edc4d749585f52cf83b04e599",
+   "text": "    RDCU_CD_CLOCK clock;\n    ULONG got;",
+   "reason": "the host's millisecond clock in place of plat_ms, which is WINUSB's seam (record 0007, section 3); got, the bytes the last command moved, read by every parse of an answer (record 0007, section 4, change C3)"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    45,
+    45
+   ],
+   "sha1": "a9c03e141b11f8303eeccca67f1c132b73d8aab6",
+   "reason": "the head's position is a DOS request's (IOCTL input 1, seek), the body's state (record 0007, section 7)"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdif.h",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    52
+   ],
+   "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+   "text": "ULONG RdcuCdBe32(const UCHAR *p);\nvoid  RdcuCdPutBe32(UCHAR *p, ULONG v);\nint   RdcuCdCmd(RDCU_CD *cd, const UCHAR *cdb, void *buf, ULONG len, ULONG ms);\nint   RdcuCdReadCapacity(RDCU_CD *cd);\nint   RdcuCdReady(RDCU_CD *cd, int force);\nint   RdcuCdReadSectors(RDCU_CD *cd, ULONG lba, ULONG n, UCHAR *buf, int raw);\nint   RdcuCdReadBlocks(RDCU_CD *cd, ULONG lba, ULONG cnt, void *buf);\nint   RdcuCdMedia(RDCU_CD *cd);\nint   RdcuCdPassThrough(RDCU_CD *cd, const UCHAR *cdb, void *buf, ULONG len, UCHAR *sense);\nULONG RdcuCdMsfToLba(ULONG a);\nULONG RdcuCdLbaToMsf(ULONG l);\nint   RdcuCdStartStop(RDCU_CD *cd, UCHAR how);\nint   RdcuCdLockDoor(RDCU_CD *cd, int lock);\nint   RdcuCdReadTocMsf(RDCU_CD *cd, UCHAR track);\nint   RdcuCdSubQ(RDCU_CD *cd, UCHAR format);\nint   RdcuCdAudioBusy(RDCU_CD *cd);\nint   RdcuCdPlay(RDCU_CD *cd, ULONG start, ULONG n);\nint   RdcuCdPauseResume(RDCU_CD *cd, int resume);\nULONG RdcuCdMsf(const UCHAR *p);\nint   RdcuCdStopPlay(RDCU_CD *cd);\n\n#include \"rdcucdmc.h\"\n\n#endif",
+   "reason": "the core's entries declared, with the audio commands of the audio step (record 0007, section 10), and the header of the commands written here included (record 0007, section 3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    5,
+    5
+   ],
+   "sha1": "2ee2f49ecf190209ad1905d253152ed95b747c0c",
+   "text": "#include \"rdcucdif.h\"",
+   "reason": "the core's own header in place of WINUSB's core.h (record 0007, section 3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    58,
+    58
+   ],
+   "sha1": "525a622160835c3af8930251093bc6b0e54ab887",
+   "text": "u32 be32(const u8 *p)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    63,
+    63
+   ],
+   "sha1": "c19f2624a0ef3c0ccc37f462a5f810c0c91a0e22",
+   "text": "void put_be32(u8 *p, u32 v)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    72,
+    72
+   ],
+   "sha1": "3ca1d1556cd534f6731b704d3186529e40a80622",
+   "text": "int cmd(struct cdrom *cd, const u8 *cdb, void *buf, u32 len, u32 ms)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    75,
+    76
+   ],
+   "sha1": "57de218dbb09afa1680e7dbb10b7e189e3fc6a93",
+   "text": "    int r;\n    cd->got = 0;\n    r = cd->packet(cd->priv, cdb, buf, len, ms, cd->small, &cd->got);\n    if (r != 1 && r != 2) return r;",
+   "reason": "a transport that fetched the sense data itself (the storage core's autosense) answers 2 with it in cd->small, so that the command set does not ask again for sense data already taken (record 0007, section 4, change C1); the bytes moved kept in cd->got (record 0007, section 4, change C3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    80,
+    81
+   ],
+   "sha1": "831964f405d4d9672810ca81cb62516711d5e27d",
+   "text": "    if (r == 1) memset(cd->small, 0, 18);\n    if (r == 2 || (cd->packet(cd->priv, rs, cd->small, 18, 2000, NULL, &sg) == 0 && sg >= 3)) {",
+   "reason": "the same: REQUEST SENSE only when the transport has not given the sense (record 0007, section 4, change C1); REQUEST SENSE's own byte count in a local, so that cd->got stays the failed command's and sense data without its key (fewer than 3 bytes) taken as a failed REQUEST SENSE; an ASC or ASCQ not received reads as the 0 the buffer was filled with (record 0007, section 4, change C3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    97,
+    97
+   ],
+   "sha1": "95243817359eb007ad29e1a9776a78a4cb3ec955",
+   "text": "int read_capacity(struct cdrom *cd)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    108,
+    108
+   ],
+   "sha1": "2d299bd00ccf8dd378bab68a80b32a292cb2eef2",
+   "text": "int cd_ready(struct cdrom *cd, int force)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    112,
+    112
+   ],
+   "sha1": "3ce366d7daf17c5cb131db03da0b01e65b8eac00",
+   "text": "    u32 now = cd->clock(cd->priv);",
+   "reason": "the host's clock in place of plat_ms (record 0007, section 3)"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    135,
+    135
+   ],
+   "sha1": "9f6af28b911a91ae24c8f85a4672ae3046eae22b",
+   "reason": "the block device is the body's; it reads the medium from cd->media (record 0007, section 2)"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    142,
+    144
+   ],
+   "sha1": "c5a0a5262a737142924b79b4c9689c03f883233d",
+   "reason": "the block device and the log line are the body's; it reads cd->media and cd->blocks (record 0007, section 2)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    150,
+    150
+   ],
+   "sha1": "519581fd6a9b8e794321297ebc8245c36d765b03",
+   "text": "int read_sectors(struct cdrom *cd, u32 lba, u32 n, u8 *buf, int raw)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    170,
+    170
+   ],
+   "sha1": "e19e2a48b9bf69edd173f5706f928424f9e67912",
+   "text": "int cd_rw(struct cdrom *cd, u32 lba, u32 cnt, void *buf)",
+   "reason": "the read on the drive's state, not on the body's block device; writing is not a CD-ROM's (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    172,
+    172
+   ],
+   "sha1": "cb0f01e2a2fc643261f5f68f576861bca3ef2c83",
+   "reason": "the same: the drive is the argument"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    174,
+    174
+   ],
+   "sha1": "9d9afb488cb2f74f86709ac161a5c847a50b2822",
+   "reason": "the same: there is no write argument"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    267,
+    267
+   ],
+   "sha1": "eccc4ebff2488d337a47723a21f0676af872e4c3",
+   "text": "int cd_media(struct cdrom *cd)",
+   "reason": "the medium of the drive given, not of a block device looked up in the DOS slot table (record 0007, section 3)"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    269,
+    270
+   ],
+   "sha1": "0206503da4bb0f1a115dc165235d09c951ce1fc2",
+   "reason": "the same: the drive is the argument"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    278,
+    278
+   ],
+   "sha1": "bded5b0dd6d91b9a875d8b91cc7af9a416ec0b8a",
+   "text": "int cd_command(struct cdrom *cd, const u8 *cdb, void *buf, u32 len, u8 *sense)",
+   "reason": "the same, for the pass-through"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    280,
+    280
+   ],
+   "sha1": "f6ebc63e34d576aa9150f12304ecd59fb8028054",
+   "reason": "the same: the drive is the argument"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    284,
+    290
+   ],
+   "sha1": "6fa4b03aeabbcb98408adda09a5e5082d6d61c29",
+   "text": "    r = cmd(cd, cdb, len ? buf : NULL, len | out, 20000);",
+   "reason": "the bounce buffer is the DOS body's memory: the host's packet function reaches the caller's buffer itself (record 0007, section 3)"
+  },
+  {
+   "kind": "delete",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    301,
+    301
+   ],
+   "sha1": "9f6af28b911a91ae24c8f85a4672ae3046eae22b",
+   "reason": "the block device is the body's (record 0007, section 2)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    326,
+    326
+   ],
+   "sha1": "195c4ac2d6e0aa5123cab0162d50b9da8e205586",
+   "text": "u32 rb2hsg(u32 a)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    331,
+    331
+   ],
+   "sha1": "39f0c9ec978af8f88287d75a9996a963f064df9a",
+   "text": "u32 hsg2rb(u32 l)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    337,
+    337
+   ],
+   "sha1": "57dae3475ae4284622b8fd80079b5e478674d0fa",
+   "text": "int start_stop(struct cdrom *cd, u8 how)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    347,
+    347
+   ],
+   "sha1": "385ba9bae6cdb1001276da1b89c133523da1b8f8",
+   "text": "int lock_door(struct cdrom *cd, int lock)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    359,
+    359
+   ],
+   "sha1": "ef09dbbefe2bdd6c85abb7a20a1f21c4be83ecdc",
+   "text": "int read_toc(struct cdrom *cd, u8 track)",
+   "reason": "exported: the hosts call it, and the commands written here (rdcucdmc.c) build on it (record 0007, section 3)",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    361,
+    361
+   ],
+   "sha1": "623dbf6ad281dd8058d43defb2adeaf9e7f8ca9c",
+   "text": "    u8 c[12];\n    int n;",
+   "reason": "a variable for the clamp of 368 (record 0007, section 4, change C2)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    368,
+    368
+   ],
+   "sha1": "ee5d906dec46496b3c4762f955faa77f8f5f2beb",
+   "text": "    if (cd->got < 4) return -1;\n    n = ((cd->small[0] << 8) | cd->small[1]) + 2;\n    if (n < 4) return -1;\n    if (n > (int)cd->got) n = (int)cd->got;\n    return n < 252 ? n : 252;",
+   "reason": "the TOC's length as the drive gives it may pass the 252 bytes read into cd->small (a disc of 31 tracks or more), and a caller walking the descriptors up to it read past the 256-byte buffer; the length returned is that of the bytes read (record 0007, section 4, change C2); and no more than the bytes received, the 4-byte header required, received and within the answer's own length (record 0007, section 4, change C3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "lines": [
+    74,
+    74
+   ],
+   "text": "    u8 rs[12];\n    ULONG sg;",
+   "reason": "a variable for REQUEST SENSE's byte count (record 0007, section 4, change C3)",
+   "source": "src/core/cdrom.c",
+   "sha1": "ba21c6162108ed52c12b41887ea0a95592fba90e"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "lines": [
+    103,
+    103
+   ],
+   "text": "    if (cd->got < 8) return -1;\n    cd->blocks = be32(cd->small) + 1;",
+   "reason": "READ CAPACITY's 8 bytes all received before the capacity is taken from them; a shorter answer left the bytes of an earlier command in cd->small (record 0007, section 4, change C3)",
+   "source": "src/core/cdrom.c",
+   "sha1": "e2539636654104a940b5e654341770b7b27dda53"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "at": [
+    "after",
+    152
+   ],
+   "text": "    if (n == 0 || n > (raw ? 0x7FFFFFFFUL / RAWSECT : 0xFFFFUL)) return -1;",
+   "reason": "a count the command block cannot carry (READ(10) has 16 bits; READ CD's 24 bits pass the length's 31) was cut short in the block while the length asked for all of it, and a length reaching bit 31 read as RDCU_CD_OUT; such a count is refused, nothing sent (record 0007, section 4, change C4)",
+   "source": "src/core/cdrom.c",
+   "sha1": "623dbf6ad281dd8058d43defb2adeaf9e7f8ca9c"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "lines": [
+    167,
+    167
+   ],
+   "text": "    {\n        int r = cmd(cd, c, buf, n * (raw ? RAWSECT : 2048), 20000);\n        if (r == 0 && cd->got != n * (raw ? RAWSECT : 2048)) r = -1;\n        return r;\n    }",
+   "reason": "a read whose GOOD status came with fewer bytes than its sectors is a failed read, not data (record 0007, section 4, change C3)",
+   "source": "src/core/cdrom.c",
+   "sha1": "35307ca290f5a1375bcb8970f2734a6ec5330b1f"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "lines": [
+    366,
+    366
+   ],
+   "text": "    c[8] = 252;\n    memset(cd->small, 0, 252);",
+   "reason": "a short answer leaves no descriptor of an earlier command in cd->small (record 0007, section 4, change C3)",
+   "source": "src/core/cdrom.c",
+   "sha1": "23e86d0d9a28dc84667ae8d12efec1834f28ba8a"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    373,
+    373
+   ],
+   "sha1": "25329e0b87ca5a09eab9aba5c51dac3405c65c54",
+   "text": "int subq(struct cdrom *cd, u8 format)",
+   "reason": "exported: the hosts call it (rdc-usb-dos's MSCDEX requests, record 0007, section 10), and the commands written here (rdcucdmc.c) share the play state it keeps",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    375,
+    375
+   ],
+   "sha1": "623dbf6ad281dd8058d43defb2adeaf9e7f8ca9c",
+   "text": "    u8 c[12];\n    u32 n;",
+   "reason": "a variable for the bytes the answer's format needs (record 0007, section 10, C3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    383,
+    384
+   ],
+   "sha1": "995810c5bff5af5e10f26081624f719991c4dff4",
+   "text": "    if (cmd(cd, c, cd->small, 24, 5000)) return -1;\n    n = format == 1 ? 16 : format == 2 || format == 3 ? 24 : 4;\n    if (cd->got < n || (((u32)cd->small[2] << 8) | cd->small[3]) + 4 < n) return -1;\n    return cd->small[1];",
+   "reason": "the audio status only when the header and the data of the format asked came (16 bytes for the current position, 24 for the media catalog number and the ISRC) and lie within the answer's own sub-channel data length; a GOOD status with fewer bytes left zeros, or an earlier answer, for the DOS body to read from cd->small (record 0007, section 10, C3, as section 4, C3)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    388,
+    388
+   ],
+   "sha1": "e749bc9030e3be89b774f89827e9d8c58d9dae61",
+   "text": "int audio_busy(struct cdrom *cd)",
+   "reason": "exported: the hosts call it (rdc-usb-dos's MSCDEX requests, record 0007, section 10), and the commands written here (rdcucdmc.c) share the play state it keeps",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    394,
+    394
+   ],
+   "sha1": "01f421d98b679ffa9fb9e9caf366ee402f72ac8b",
+   "text": "int play(struct cdrom *cd, u32 start, u32 n)",
+   "reason": "exported: the hosts call it (rdc-usb-dos's MSCDEX requests, record 0007, section 10), and the commands written here (rdcucdmc.c) share the play state it keeps",
+   "linkage": true
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    397
+   ],
+   "sha1": "9428c9cc1b48cf9a00c4e814619cd47f96b062c9",
+   "text": "    if (n == 0 || start + n < start || start + n > 256UL * 4500 - 151) return -1;",
+   "reason": "a count of 0 is no play (WINUSB's DOS request took it as a seek and sent nothing, 650-654), and an end whose minute passes the one byte the command block carries (start + n past 255:59:74) or a start + n that wraps was cut in the block; such a play is refused, nothing sent (record 0007, section 10, C4, as section 4, C4; question 47)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    406,
+    406
+   ],
+   "sha1": "574c3e2e22a7013ae21959bfba1668b12944ef75",
+   "text": "    {\n        int r = cmd(cd, c, NULL, 0, 10000);\n        if (r == 0) {\n            cd->pstart = start;\n            cd->pend = start + n;\n            cd->paused = 0;\n        }\n        return r;\n    }",
+   "reason": "the play state set by the play the drive accepted, as WINUSB's DOS request set it after a play that succeeded (660-662); the state is the core's, since audio_busy reads it (record 0007, section 10, C5; question 46)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    410,
+    410
+   ],
+   "sha1": "054fcdf28fc296bc9b9f9af58c6179b3079be749",
+   "text": "int pause_resume(struct cdrom *cd, int resume)",
+   "reason": "exported: the hosts call it (rdc-usb-dos's MSCDEX requests, record 0007, section 10), and the commands written here (rdcucdmc.c) share the play state it keeps",
+   "linkage": true
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    416,
+    416
+   ],
+   "sha1": "82df4814a1dbb29bd16fc3dc338448c0f710e49e",
+   "text": "    {\n        int r = cmd(cd, c, NULL, 0, 5000);\n        if (r == 0) cd->paused = (u8)(resume ? 0 : 1);\n        return r;\n    }",
+   "reason": "paused set or cleared by the PAUSE or RESUME the drive accepted; WINUSB's DOS request set it after the command whatever its answer (677, 687), so that a pause the drive refused read as taken (record 0007, section 10, C5; question 46)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    419,
+    419
+   ],
+   "sha1": "9bc54ec4fb72234f492c31e9623541a6e0d96d86",
+   "text": "u32 msf(const u8 *p)",
+   "reason": "exported: the hosts call it, for the addresses of a TOC and of the sub-channel (rdc-usb-dos's IOCTL input 10 and 11, record 0007, section 10)",
+   "linkage": true
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "before",
+    669
+   ],
+   "sha1": "aba260c61aba47496e69556346128f579ece25f8",
+   "text": "/* STOP PLAY/SCAN; the play state cleared whatever the answer, as WINUSB's stop request did */\nint stop_play(struct cdrom *cd)\n{",
+   "reason": "STOP PLAY/SCAN, inside WINUSB's DOS stop request (667-680), made a function of the command set: the MMC command and the play state are the core's, MSCDEX's rule of the two stops the DOS body's (record 0007, section 10)"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    669,
+    669
+   ],
+   "sha1": "aba260c61aba47496e69556346128f579ece25f8",
+   "text": "    u8 c[12];\n    int r;",
+   "reason": "a variable for the command's answer, which the function returns"
+  },
+  {
+   "kind": "replace",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "lines": [
+    672,
+    672
+   ],
+   "sha1": "7d3f059bcd7907eb6bc3ba55f611ae9a515c65c4",
+   "text": "    r = cmd(cd, c, NULL, 0, 5000);",
+   "reason": "the answer kept for the caller; WINUSB's stop request did not read it"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    674
+   ],
+   "sha1": "d8d622113674b4bcc23f2d4b26cab79dc6ce2a00",
+   "text": "    return r;\n}",
+   "reason": "the end of the function made of 669-674"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    92
+   ],
+   "sha1": "04341e20a1b624e8313ae7c008dfee962046e9ce",
+   "text": "        cd->paused = 0;\n        cd->pstart = cd->pend = 0;",
+   "reason": "the play state cleared at a unit attention, which the core takes as a medium change (or a drive reset, which ends a play as well): a pause or a play range of the disc that was there does not belong to the one now in the drive, and neither a resume nor a play from the current position may be taken against it (roadmap question 48, answer (b); record 0007, section 10)"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    134
+   ],
+   "sha1": "04341e20a1b624e8313ae7c008dfee962046e9ce",
+   "text": "        cd->paused = 0;\n        cd->pstart = cd->pend = 0;",
+   "reason": "the play state cleared when the medium is found gone, as at a unit attention (roadmap question 48, answer (b); record 0007, section 10)"
+  },
+  {
+   "kind": "insert",
+   "dest": "src/basic/cdrom/rdcucdco.c",
+   "source": "src/core/cdrom.c",
+   "at": [
+    "after",
+    302
+   ],
+   "sha1": "1f412374dadf49dd060b9e0d73cc248019714f86",
+   "text": "        cd->paused = 0;\n        cd->pstart = cd->pend = 0;",
+   "reason": "the play state cleared when an eject passed through takes the medium away, as at a unit attention (roadmap question 48, answer (b); record 0007, section 10)"
+  }
+ ]
+}

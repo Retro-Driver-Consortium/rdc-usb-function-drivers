@@ -1,0 +1,1732 @@
+{
+ "about": "The range map of the Realtek USB card readers (design record 0022, sections 6 and 14; roadmap task 13.1): the candidate candidate/winusb-1.4-pre/rtsx (WINUSB 1.4-pre's rtsxusb.c, sdcard.c and sdcard.h) into src/manufacturer/storage/rtsxusb (rdcurtsx.c, rdcusdcd.c and rdcusdcd.h), every line of each candidate file placed once in its destination or left out with its class and its place, each range pinned by the SHA-1 of its lines (LF text); the renames, applied by pattern to every placed line no edit covers, each with its reason; the edits, each a replacement of candidate lines pinned the same way, with its reason. Each destination equals, line for line, the text the map builds; rtsx_arrival.py checks it with the method of scripts/arrival-prn.",
+ "candidate": "candidate/winusb-1.4-pre/rtsx",
+ "renames": [
+  {
+   "pattern": "\\bUsbMemSet\\b",
+   "new": "RdcuClUtSet",
+   "reason": "No C library and no WINUSB service in a module: src/common's own (rdcuclut.h; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bUsbMemCpy\\b",
+   "new": "RdcuClUtCopy",
+   "reason": "As above."
+  },
+  {
+   "pattern": "\\bOsTimeMs\\b",
+   "new": "RdcuClClockMs",
+   "reason": "The contract's clock (rdcuclsv.h; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bOsSleepMs\\(",
+   "new": "SdSleep(c, ",
+   "reason": "The contract's wait, on the reader instance's host, which the card keeps (SdSleep; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bOsStallUs\\b",
+   "new": "RdcuClStall",
+   "reason": "The contract's short busy wait (rdcuclsv.h; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bUsbLog\\b",
+   "new": "RdcuClUtLog",
+   "reason": "src/common's log (rdcuclut.h; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bLOG_ERR\\b",
+   "new": "RDCUCL_UT_ERR",
+   "reason": "Its levels."
+  },
+  {
+   "pattern": "\\bLOG_INFO\\b",
+   "new": "RDCUCL_UT_INFO",
+   "reason": "Its levels."
+  },
+  {
+   "pattern": "\\bBlkSense\\b",
+   "new": "RdcuMsTargetSense",
+   "reason": "usbblk.h's sense helper is the target unit's (rdcumsun.h; design record 0022, section 14; roadmap question 995)."
+  },
+  {
+   "pattern": "\\bBLK_OK\\b",
+   "new": "RDCUMS_TG_OK",
+   "reason": "usbblk.h's answers are the target unit's (rdcumsun.h; question 995)."
+  },
+  {
+   "pattern": "\\bBLK_FAILED\\b",
+   "new": "RDCUMS_TG_FAILED",
+   "reason": "As above."
+  },
+  {
+   "pattern": "\\bBLK_NODEV\\b",
+   "new": "RDCUMS_TG_NODEV",
+   "reason": "As above."
+  },
+  {
+   "pattern": "\\bBLK_TARGET_OPS\\b",
+   "new": "RDCUMS_TARGET_OPS",
+   "reason": "usbblk.h's target operations are the target unit's (question 995)."
+  },
+  {
+   "pattern": "\\bBLK_TARGET\\b",
+   "new": "RDCUMS_UNIT",
+   "reason": "usbblk.h's block target is the target unit (question 995)."
+  },
+  {
+   "pattern": "\\bOsAlloc\\b",
+   "new": "RdcuClMemAlloc",
+   "reason": "The contract's memory (rdcuclsv.h; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bOsFree\\b",
+   "new": "RdcuClMemFree",
+   "reason": "As above."
+  },
+  {
+   "pattern": "\\bMscVirtMediaChange\\b",
+   "new": "RdcuMsTargetChanged",
+   "reason": "WINUSB 1.4's block target change is the target unit's, which moves the unit's generation always (record 0022, section 2.2; questions 457 and 995)."
+  },
+  {
+   "pattern": "\\bMscVirtDetach\\b",
+   "new": "RdcuMsTargetDetach",
+   "reason": "WINUSB 1.4's block target detach is the target unit's (question 995)."
+  },
+  {
+   "pattern": "\\bErr\\(r\\)",
+   "new": "Err(u, r)",
+   "reason": "A transfer's status read with the reader's transfer context, whose detach and kept flags say the reader is gone (rdcuclsx.h; design record 0022, section 14)."
+  },
+  {
+   "pattern": "\\bUSB_OK\\b",
+   "new": "RDCUCL_OK",
+   "reason": "The contract's status (rdcuclle.h; design record 0022, section 14)."
+  }
+ ],
+ "ranges": [
+  {
+   "source": "sdcard.h",
+   "lines": [
+    1,
+    63
+   ],
+   "sha1": "927ffb2409613c0335455b53055cf9be45cc1311",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h"
+  },
+  {
+   "source": "sdcard.h",
+   "lines": [
+    64,
+    72
+   ],
+   "sha1": "e74b77c833917cc891f7146c1b053e10d150c9a2",
+   "class": "not USB",
+   "dest": null,
+   "place": "the card readers on PCI (sdhci.c, rtsxpci.c) and their helpers in usbcore.c: parts that are not USB are left out of the RDC USB repositories (AGENTS.md, The parent projects; record 0022, section 6)"
+  },
+  {
+   "source": "sdcard.h",
+   "lines": [
+    73,
+    82
+   ],
+   "sha1": "224b7bdc25693dae77afb3c10e9572705baf2905",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h"
+  },
+  {
+   "source": "sdcard.c",
+   "lines": [
+    1,
+    16
+   ],
+   "sha1": "1036635ba6b718f1b391d6060f09bdc417a80546",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c"
+  },
+  {
+   "source": "sdcard.c",
+   "lines": [
+    17,
+    17
+   ],
+   "sha1": "ab1e3bf79dbbc95c437294341ab32aa9eafc1805",
+   "class": "not USB",
+   "dest": null,
+   "place": "SdHostCount, the count of card readers on PCI: parts that are not USB are left out of the RDC USB repositories (record 0022, section 6)"
+  },
+  {
+   "source": "sdcard.c",
+   "lines": [
+    18,
+    573
+   ],
+   "sha1": "824a80f3975924db050a5e60a32ea40c48a79935",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    1,
+    216
+   ],
+   "sha1": "22c1868b1488eaa5a045df4506a82c93c718ed60",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    217,
+    218
+   ],
+   "sha1": "3a3a98342a95261c247be6bc0103c734a1bcdd87",
+   "class": "host",
+   "dest": null,
+   "place": "WINUSB 1.4-pre's table of readers: each reader is an instance of the class table RdcuRtsxClass, which its host binds and runs (rdcuclen.h; design record 0022, section 14)"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    219,
+    316
+   ],
+   "sha1": "41cf2f4d5a159a17301a19bb81404fbc1e81047a",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    317,
+    327
+   ],
+   "sha1": "b0524986f8a03d1c6758c55bf452f4de2f7da895",
+   "class": "unused",
+   "dest": null,
+   "place": "WritePpbuf, the ping-pong buffer's write, which no line of the source calls (its GCC attribute unused said so): left out rather than kept with its attribute edited, an unused static function failing the kits' builds at their warning levels (design record 0022, section 14)"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    328,
+    796
+   ],
+   "sha1": "e6fd0e382f729cdb0dfa11b4f26e839b7d3c1f0e",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    797,
+    807
+   ],
+   "sha1": "3c5bfd5d09a4f3768e3c9f8ca28f2a44c72b4f1d",
+   "class": "host",
+   "dest": null,
+   "place": "RtsxUsbResetInterfaces, the interfaces a device reset of WINUSB 1.4-pre's worker touched: the contract's device reset runs the reset entries of every instance on the device (rdcuclen.h; design record 0022, section 14)"
+  },
+  {
+   "source": "rtsxusb.c",
+   "lines": [
+    808,
+    868
+   ],
+   "sha1": "e3835c226bcba2317b26f04105eb135463752171",
+   "class": "card reader",
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c"
+  }
+ ],
+ "edits": [
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h",
+   "source": "sdcard.h",
+   "kind": "replace",
+   "lines": [
+    7,
+    8
+   ],
+   "sha1": "f3de65cee83ad4446a7644693ffc85bda8ece99b",
+   "text": [
+    "/*",
+    " * rdcusdcd.h (WINUSB 1.4-pre's sdcard.h): the SD card's host operations",
+    " * and calls, and the Realtek USB card reader's class table (design record",
+    " * 0022, sections 6 and 14; roadmap task 13.1). Every line of the source is",
+    " * placed by scripts/arrival-rtsx/rtsx-ranges.json; the card shows up as a",
+    " * target unit of the storage unit core (rdcumsun.h) in place of usbblk.h's",
+    " * block target, and the declarations of the card readers on PCI are left",
+    " * out (not USB). The context of each call is the reader's work context: its",
+    " * instance's work entries, one at a time.",
+    " */"
+   ],
+   "reason": "The file's own comment beside the source's, its guard named for its file, and the storage unit core's interface (rdcumsun.h) in place of winusbnt.h (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h",
+   "source": "sdcard.h",
+   "kind": "replace",
+   "lines": [
+    10,
+    10
+   ],
+   "sha1": "38a875759f34767a5e15c9c43692e2ee96580a7c",
+   "text": [
+    "#ifndef RDCUSDCD_H",
+    "#define RDCUSDCD_H",
+    "",
+    "#include \"rdcumsun.h\""
+   ],
+   "reason": "The file's own comment beside the source's, its guard named for its file, and the storage unit core's interface (rdcumsun.h) in place of winusbnt.h (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h",
+   "source": "sdcard.h",
+   "kind": "replace",
+   "lines": [
+    52,
+    54
+   ],
+   "sha1": "9fbc2fb6811689ca511025defaa08b51f93670f8",
+   "text": [
+    "/* worker context; Host is the reader instance's, for the card's waits and",
+    "   its target unit (design record 0022, section 14) */",
+    "SD_CARD *SdAttach(RDCUCL_HOST *Host, const char *Name, ULONG Identity, ULONG MaxBlocks, ULONG MaxClock,",
+    "                  const SD_HOST_OPS *Ops, void *Ctx);"
+   ],
+   "reason": "SdAttach given the reader instance's host, for the card's waits and its target unit; SdWork, the reader's work, declared (design record 0022, section 14; roadmap question 996)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h",
+   "source": "sdcard.h",
+   "kind": "replace",
+   "lines": [
+    62,
+    62
+   ],
+   "sha1": "523aa5459f9aadcf9370d8dc484f68ccd2b60114",
+   "text": [
+    "void     SdCardChanged(SD_CARD *Card);",
+    "/* the reader's work entry's part (worker): the switch polled, then the",
+    "   target unit's queue and media work; RDCUCL_WORK_PASS_DONE with the next",
+    "   poll's time at the latest */",
+    "ULONG    SdWork(SD_CARD *Card, ULONG *NotBefore);"
+   ],
+   "reason": "SdAttach given the reader instance's host, for the card's waits and its target unit; SdWork, the reader's work, declared (design record 0022, section 14; roadmap question 996)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.h",
+   "source": "sdcard.h",
+   "kind": "replace",
+   "lines": [
+    73,
+    80
+   ],
+   "sha1": "6cc2b70cc6a1ef72cd300d48ed7366017d53bfbd",
+   "text": [
+    "/* Realtek USB card readers (rdcurtsx.c): their class table, an instance a",
+    "   reader's vendor-specific interface */",
+    "extern const RDCUCL_CLASS RdcuRtsxClass;"
+   ],
+   "reason": "The Realtek USB reader's entries are its class table's (rdcuclen.h): RdcuRtsxClass declared in their place (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    12,
+    16
+   ],
+   "sha1": "ae1b9c7213b318d1bad6e52026629fb7bbd61180",
+   "text": [
+    "/*",
+    " * rdcusdcd.c (WINUSB 1.4-pre's sdcard.c): the SD card behind a Realtek USB",
+    " * card reader, a target unit of the storage unit core (design record 0022,",
+    " * sections 2.2, 6 and 14; roadmap task 13.1). Every line of the source is",
+    " * placed by scripts/arrival-rtsx/rtsx-ranges.json: the block target of",
+    " * usbblk.h made the target unit of rdcumsun.h, WINUSB 1.4-pre's services",
+    " * the class-driver contract's (rdcuclsv.h) and src/common's, the PCI-only",
+    " * count of readers left out (not USB), and these changes of behaviour, each",
+    " * an edit of the map with its reason:",
+    " *   - SdScsi's checks of a read or write by RdcuScbkCheck (src/common/",
+    " *     rdcuscbk.h), whose test of the buffer does not wrap at 2^23 blocks as",
+    " *     \"Len < cnt * 512\" did (record 0022, sections 8 and 9; roadmap",
+    " *     questions 354 and 459);",
+    " *   - every device reset's end, failed ones too, a change of the card",
+    " *     (roadmap questions 451 and 852), where SdEndReset told only a reset",
+    " *     that succeeded;",
+    " *   - SdWork, the reader's work: the card detect poll, then the target's",
+    " *     queue and media work (roadmap question 996).",
+    " */",
+    "",
+    "#include \"rdcuclut.h\"",
+    "#include \"rdcuscbk.h\"",
+    "#include \"rdcusdcd.h\""
+   ],
+   "reason": "The file's own comment beside the source's, and src/common's, the block check's and its own header in place of WINUSB 1.4-pre's (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    24,
+    24
+   ],
+   "sha1": "41733e6dddc1332739300c4974778186e830ac4f",
+   "text": [
+    "struct _SD_CARD {",
+    "    RDCUCL_HOST *Host;              /* the reader instance's: the waits, the target unit */"
+   ],
+   "reason": "The card keeps the reader instance's host, for its waits and its target unit; WINUSB 1.4-pre's OsSleepMs as SdSleep, a wait on that host (rdcuclsv.h; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    46,
+    46
+   ],
+   "sha1": "479fc7c06b96a0acf32bee5c77ee38370a6414c9",
+   "text": [
+    "};",
+    "",
+    "/* WINUSB 1.4-pre's OsSleepMs: a wait on the reader instance's host, which a",
+    "   detach that has begun cuts short (rdcuclsv.h) */",
+    "static void SdSleep(SD_CARD *c, ULONG ms)",
+    "{",
+    "    (void)RdcuClSleep(c->Host, ms);",
+    "}"
+   ],
+   "reason": "The card keeps the reader instance's host, for its waits and its target unit; WINUSB 1.4-pre's OsSleepMs as SdSleep, a wait on that host (rdcuclsv.h; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    414,
+    414
+   ],
+   "sha1": "5c3ac607fd1b5f050683d93116698f273dbeffa0",
+   "text": [
+    "        BOOLEAN write = (Cdb[0] & 0x02) != 0;",
+    "        RDCU_SCBK k;",
+    "        unsigned char sk[3];"
+   ],
+   "reason": "SdScsi's checks of a read or write by RdcuScbkCheck (src/common/rdcuscbk.h), in the source's order: the buffer against the count of whole blocks it holds, never the count times 512, which wraps at 2^23 blocks (Len < cnt * 512, line 421; record 0022, sections 8, 9 and 14; roadmap questions 354 and 459); a CDB shorter than its group refused, and a card of no block refused every block, as the source's lba >= c->Blocks did."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    416,
+    417
+   ],
+   "sha1": "19f486f526688c0f98c4c91e87fce61c8cd9bfb3",
+   "text": [
+    "        /* the checks in the source's order, by the shared check (design",
+    "           record 0022, section 9): the buffer against the count of whole",
+    "           blocks it holds, never the count times 512, which wraps at 2^23",
+    "           blocks (\"Len < cnt * 512\", WINUSB 1.4-pre's sdcard.c 421); a",
+    "           CDB shorter than its group refused, and a card of no block",
+    "           refused every block, as \"lba >= c->Blocks\" did */",
+    "        if (RdcuScbkDecode(Cdb, CdbLen, &k) == RDCU_SCBK_OTHER) {",
+    "            RdcuMsTargetSense(Sense, SENSE_ILLEGAL_REQUEST, 0x24, 0);",
+    "            return RDCUMS_TG_FAILED;",
+    "        }",
+    "        if (k.Count != 0 && c->Blocks == 0) {"
+   ],
+   "reason": "SdScsi's checks of a read or write by RdcuScbkCheck (src/common/rdcuscbk.h), in the source's order: the buffer against the count of whole blocks it holds, never the count times 512, which wraps at 2^23 blocks (Len < cnt * 512, line 421; record 0022, sections 8, 9 and 14; roadmap questions 354 and 459); a CDB shorter than its group refused, and a card of no block refused every block, as the source's lba >= c->Blocks did."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    421,
+    422
+   ],
+   "sha1": "58c8f816c41b109008dbabb3131723547f8f7e0d",
+   "text": [
+    "        switch (RdcuScbkCheck(&k, c->Blocks - 1, 0, 512, c->Wp, Data, Len, sk)) {",
+    "        case RDCU_SCBK_NOTHING:",
+    "            return RDCUMS_TG_OK;",
+    "        case RDCU_SCBK_REFUSED:",
+    "            RdcuMsTargetSense(Sense, sk[0], sk[1], sk[2]);"
+   ],
+   "reason": "SdScsi's checks of a read or write by RdcuScbkCheck (src/common/rdcuscbk.h), in the source's order: the buffer against the count of whole blocks it holds, never the count times 512, which wraps at 2^23 blocks (Len < cnt * 512, line 421; record 0022, sections 8, 9 and 14; roadmap questions 354 and 459); a CDB shorter than its group refused, and a card of no block refused every block, as the source's lba >= c->Blocks did."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    424,
+    427
+   ],
+   "sha1": "118c2d9ec2bba554d38dbe84e17b747abdbe0e00",
+   "text": [
+    "        default:",
+    "            break;"
+   ],
+   "reason": "SdScsi's checks of a read or write by RdcuScbkCheck (src/common/rdcuscbk.h), in the source's order: the buffer against the count of whole blocks it holds, never the count times 512, which wraps at 2^23 blocks (Len < cnt * 512, line 421; record 0022, sections 8, 9 and 14; roadmap questions 354 and 459); a CDB shorter than its group refused, and a card of no block refused every block, as the source's lba >= c->Blocks did."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    442,
+    442
+   ],
+   "sha1": "8567de9058b8d9f8692f6697a2ff7a2105ded3f9",
+   "text": [
+    "            RdcuMsTargetSense(Sense, SENSE_MEDIUM_ERROR, (UCHAR)(write ? 0x0C : 0x11), 0);"
+   ],
+   "reason": "A cast of an int conditional passed for a UCHAR, which MSVC 6.0 warns of at the images' level (C4761 at /W3 /WX; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    462,
+    463
+   ],
+   "sha1": "b215e710f05451590dfbe0d72c2db898e759322d",
+   "text": [
+    "SD_CARD *SdAttach(RDCUCL_HOST *Host, const char *Name, ULONG Identity, ULONG MaxBlocks, ULONG MaxClock,",
+    "                  const SD_HOST_OPS *Ops, void *Ctx)"
+   ],
+   "reason": "SdAttach given the reader instance's host; the card's target unit made by RdcuMsTargetAttach in place of WINUSB 1.4's block target (record 0022, sections 2.2 and 14; roadmap questions 457, 854 and 995)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    472,
+    472
+   ],
+   "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+   "text": [
+    "    }",
+    "    c->Host = Host;"
+   ],
+   "reason": "SdAttach given the reader instance's host; the card's target unit made by RdcuMsTargetAttach in place of WINUSB 1.4's block target (record 0022, sections 2.2 and 14; roadmap questions 457, 854 and 995)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    483,
+    483
+   ],
+   "sha1": "79d3d66d7eec7cb704c43d2a213be38384b94eb2",
+   "text": [
+    "    c->Target = RdcuMsTargetAttach(Host, c->Name, Identity, c->MaxBlocks * 512, &SdTargetOps, c);",
+    "    if (c->Target == NULL) {",
+    "        /* no unit for the card (memory short, or its INQUIRY failed): no",
+    "           card, so that the reader's attach fails and keeps nothing */",
+    "        Ops->SetIos(Ctx, FALSE, 0, SD_WIDTH_1, FALSE);",
+    "        RdcuClMemFree(c);",
+    "        return NULL;",
+    "    }"
+   ],
+   "reason": "SdAttach given the reader instance's host; the card's target unit made by RdcuMsTargetAttach in place of WINUSB 1.4's block target (record 0022, sections 2.2 and 14; roadmap questions 457, 854 and 995)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    569,
+    571
+   ],
+   "sha1": "a83ebf9b9d0138357a7104c085fcc3686be65bda",
+   "text": [
+    "    if (Result != SD_OK) c->Ready = FALSE;",
+    "    else c->Resetting = FALSE;",
+    "    /* A card may have been exchanged while the port was unavailable: every",
+    "       reset's end, a failed one too, is a change of the card (design record",
+    "       0022, sections 2 and 14; roadmap questions 451 and 852). */"
+   ],
+   "reason": "Every device reset's end, a failed one too, a change of the card (record 0022, sections 2 and 14; roadmap questions 451 and 852), where SdEndReset told a reset that succeeded alone; SdWork, the reader's work: the card detect switch polled, then the target unit's queue and media work, the next pass at the next poll's time at the latest (roadmap question 996)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcusdcd.c",
+   "source": "sdcard.c",
+   "kind": "replace",
+   "lines": [
+    573,
+    573
+   ],
+   "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+   "text": [
+    "}",
+    "",
+    "/* The reader's work (design record 0022, section 14; roadmap question",
+    "   996): the card detect switch polled, then the target unit's queued",
+    "   requests and media work, on the one executor of the reader's instance;",
+    "   the next pass at the next poll's time at the latest */",
+    "ULONG SdWork(SD_CARD *c, ULONG *NotBefore)",
+    "{",
+    "    ULONG next;",
+    "",
+    "    if (c == NULL) {",
+    "        return RDCUCL_WORK_IDLE;",
+    "    }",
+    "    (void)SdPoll(c);",
+    "    next = c->LastPoll + 500;",
+    "    /* a poll not made (the reader resetting, or after a failed reset)",
+    "       leaves LastPoll behind: the next pass a poll's time from now, so",
+    "       that the work is not asked for again at once */",
+    "    if ((LONG)(next - RdcuClClockMs()) <= 0) {",
+    "        next = RdcuClClockMs() + 500;",
+    "    }",
+    "    if (RdcuMsTargetWork(c->Target, NotBefore) != RDCUCL_WORK_PASS_DONE || (LONG)(next - *NotBefore) < 0) {",
+    "        *NotBefore = next;",
+    "    }",
+    "    return RDCUCL_WORK_PASS_DONE;",
+    "}"
+   ],
+   "reason": "Every device reset's end, a failed one too, a change of the card (record 0022, sections 2 and 14; roadmap questions 451 and 852), where SdEndReset told a reset that succeeded alone; SdWork, the reader's work: the card detect switch polled, then the target unit's queue and media work, the next pass at the next poll's time at the latest (roadmap question 996)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    14,
+    15
+   ],
+   "sha1": "0fcbf0568f34377be35106716c9fda9b5b7bfdac",
+   "text": [
+    "/*",
+    " * rdcurtsx.c (WINUSB 1.4-pre's rtsxusb.c): the Realtek USB card readers of",
+    " * the manufacturer set (design record 0022, sections 6 and 14; roadmap",
+    " * task 13.1), on the class-driver contract (src/include): a reader is an",
+    " * instance of the class table RdcuRtsxClass, bound by its vendor and",
+    " * product ids to its vendor-specific interface, and its card the target",
+    " * unit of rdcusdcd.c. Every line of the source is placed by",
+    " * scripts/arrival-rtsx/rtsx-ranges.json: the transfers waited for over the",
+    " * lower edge (rdcuclsx.h), the vendor requests by RdcuClDevControl, the",
+    " * buffers the contract's memory, WINUSB 1.4-pre's reader table, usbtree's",
+    " * function bit, its setting DisableSd (roadmap question 998) and the",
+    " * unused ping-pong buffer write left out, and one change of behaviour, an",
+    " * edit of the map with its reason: each SD request first reads whether a",
+    " * card is in the slot and answers SD_ENOMEDIUM when none is, as WINUSB",
+    " * 1.4-pre's PCI reader does (rtsxpci.c's HRequest), so that a card pulled",
+    " * during a transfer is seen at the next request of sdcard.c's tries",
+    " * (record 0022, section 11, risk 4; roadmap question 997). And, the",
+    " * contract's own rules: a device reset's restore opens the pipes alone,",
+    " * the work setting the chip and the card up again after the reset's end",
+    " * (its gate refuses transfers until then), and told to the card only for",
+    " * the reset still current; a register's answer shorter than its registers",
+    " * is refused, and the chip's set-up checks each read; and no buffer whose",
+    " * transfer the layer below keeps is written again (record 0022, section",
+    " * 14).",
+    " *",
+    " * Context: every entry in work context, one at a time on the instance's",
+    " * executor; the card's requests run there too, from the target unit's",
+    " * queue (rdcusdcd.c's SdWork).",
+    " */",
+    "",
+    "#include \"rdcuclut.h\"",
+    "#include \"rdcuclsx.h\"",
+    "#include \"rdcusdcd.h\""
+   ],
+   "reason": "The file's own comment beside the source's, and src/common's helpers, the transfer context (rdcuclsx.h) and the card's header in place of WINUSB 1.4-pre's (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    197,
+    199
+   ],
+   "sha1": "b9412e03a090b13f9c32d80220b7ccbc5c4719d5",
+   "text": [
+    "/* USB 2.0, 9.4 and 9.6 */",
+    "#define RTSX_DT_STRING      0x03",
+    "#define RTSX_DT_INTERFACE   0x04",
+    "#define RTSX_DT_ENDPOINT    0x05",
+    "#define RTSX_EP_BULK        2",
+    "",
+    "/* A reader: an instance of the class table (rdcuclen.h) */",
+    "typedef struct RdcuClInst RTSX_USB;",
+    "",
+    "struct RdcuClInst {",
+    "    RDCUCL_HOST *Host;",
+    "    RDCUCL_DEV *Dev;"
+   ],
+   "reason": "A reader is an instance of the class table (rdcuclen.h): the contract's host, device, pipes and a transfer context (rdcuclsx.h), its buffers the contract's memory with no device address (rdcuclle.h), the ids for the log and a transfer kept at a close noted; the descriptor numbers its own (USB 2.0, 9.4 and 9.6) (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    201,
+    201
+   ],
+   "sha1": "200b2908b41419dee7686f96777e14d2fefbcc0a",
+   "text": [
+    "    RDCUCL_PIPE *Out, *In;",
+    "    RDCUCL_SYNC Sync;               /* the bulk pipes' transfers, waited for (rdcuclsx.h) */"
+   ],
+   "reason": "A reader is an instance of the class table (rdcuclen.h): the contract's host, device, pipes and a transfer context (rdcuclsx.h), its buffers the contract's memory with no device address (rdcuclle.h), the ids for the log and a transfer kept at a close noted; the descriptor numbers its own (USB 2.0, 9.4 and 9.6) (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    203,
+    203
+   ],
+   "sha1": "95663e55b9d09524b0f0cc75717250af4ec1b051",
+   "text": [],
+   "reason": "A reader is an instance of the class table (rdcuclen.h): the contract's host, device, pipes and a transfer context (rdcuclsx.h), its buffers the contract's memory with no device address (rdcuclle.h), the ids for the log and a transfer kept at a close noted; the descriptor numbers its own (USB 2.0, 9.4 and 9.6) (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    205,
+    205
+   ],
+   "sha1": "f9a76e48d7cb256bd2e32110cd22672c2502b63d",
+   "text": [],
+   "reason": "A reader is an instance of the class table (rdcuclen.h): the contract's host, device, pipes and a transfer context (rdcuclsx.h), its buffers the contract's memory with no device address (rdcuclle.h), the ids for the log and a transfer kept at a close noted; the descriptor numbers its own (USB 2.0, 9.4 and 9.6) (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    207,
+    207
+   ],
+   "sha1": "97111941a3c2837a62dd2d0e15e18b8b08338d6a",
+   "text": [],
+   "reason": "A reader is an instance of the class table (rdcuclen.h): the contract's host, device, pipes and a transfer context (rdcuclsx.h), its buffers the contract's memory with no device address (rdcuclle.h), the ids for the log and a transfer kept at a close noted; the descriptor numbers its own (USB 2.0, 9.4 and 9.6) (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    215,
+    216
+   ],
+   "sha1": "14c120268bd11de46fb660349e314c4a58b3b722",
+   "text": [
+    "    USHORT      Vendor, Product;    /* for the log */",
+    "    UCHAR       Kept;               /* a transfer kept by the layer below at a close: the memory is its */",
+    "    UCHAR       Reinit;             /* a reset ended: the chip and the card to be set up again by the work,",
+    "                                       under the lock (the reset's restore may send no transfer) */",
+    "    ULONG       ResetGen;           /* resets begun, under the lock */",
+    "    ULONG       ReinitGen;          /* the reset whose end asked for Reinit, under the lock */",
+    "};"
+   ],
+   "reason": "A reader is an instance of the class table (rdcuclen.h): the contract's host, device, pipes and a transfer context (rdcuclsx.h), its buffers the contract's memory with no device address (rdcuclle.h), the ids for the log and a transfer kept at a close noted; the descriptor numbers its own (USB 2.0, 9.4 and 9.6) (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    223,
+    223
+   ],
+   "sha1": "1d3da18ee53a37870eb835896545daefe8afa277",
+   "text": [
+    "/* A transfer's status as an SD result: the reader gone when the device",
+    "   went, the instance is being detached or a transfer of it is kept (the",
+    "   lower edge's drain rule; rdcuclsx.h) */",
+    "static int Err(RTSX_USB *u, RDCUCL_STATUS r)"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    225,
+    225
+   ],
+   "sha1": "590d92d194dc1755b22d4d24b91ba1b218648f57",
+   "text": [
+    "    return (r == RDCUCL_E_GONE || r == RDCUCL_E_KEPT || u->Sync.Detached || u->Sync.Kept) ? SD_ENODEV :",
+    "           r == RDCUCL_E_TIMEOUT ? SD_ETIMEOUT : SD_EIO;",
+    "}",
+    "",
+    "/* A transfer of the reader kept by the layer below (rdcuclle.h, the drain",
+    "   rule): its buffers are the layer below's for the run, and no command is",
+    "   built in them again; every builder and sender below asks */",
+    "static BOOLEAN Held(RTSX_USB *u)",
+    "{",
+    "    return (BOOLEAN)(u->Sync.Kept || u->Kept);"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    229,
+    229
+   ],
+   "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+   "text": [
+    "{",
+    "    if (Held(u)) return;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    238,
+    238
+   ],
+   "sha1": "0a4a2f2fc5fd3238aa80c7c4f5646bb041f13d9b",
+   "text": [
+    "    if (Held(u) || u->CmdIdx >= (IOBUF_SIZE - CMD_OFFSET) / 4) return;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    252,
+    252
+   ],
+   "sha1": "6ec511447a2e9fbb6ce44a6fdb44bbc342328218",
+   "text": [
+    "    RDCUCL_STATUS r;",
+    "    if (Held(u)) return SD_ENODEV;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    256,
+    256
+   ],
+   "sha1": "11da8fd1cf15573a3190b2e02407f6d79e6756ea",
+   "text": [
+    "    r = RdcuClSyncTransfer(&u->Sync, u->Out, u->Cmd, u->CmdIdx * 4 + CMD_OFFSET, 0, ms < 600 ? 600 : ms, &got);"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    258,
+    258
+   ],
+   "sha1": "4dbc59801e30340aef8fbcc4dfb0231d0d51a8cf",
+   "text": [
+    "        if (Err(u, r) != SD_ENODEV) ClearFsmErr(u);"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    267,
+    268
+   ],
+   "sha1": "f8e9619a8a54d642b35230e267329eb1b0e71b61",
+   "text": [
+    "    RDCUCL_STATUS r = RdcuClSyncTransfer(&u->Sync, u->In, u->Rsp, (len + 3) & ~3UL, RDCUCL_XF_SHORT_OK,",
+    "                                         ms < 600 ? 600 : ms, &got);",
+    "    if (r != RDCUCL_OK) return Err(u, r);",
+    "    /* the answer may leave out the padding to four bytes, not a register */",
+    "    return got >= len ? SD_OK : SD_EIO;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    274,
+    275
+   ],
+   "sha1": "2735213b877028d7f4a4fd93ae8a125ef67f39e8",
+   "text": [
+    "    UCHAR setup[8];",
+    "    ULONG got = 0;",
+    "    RDCUCL_STATUS r;",
+    "    setup[0] = 0x40;                /* host to device, vendor, device (USB 2.0, 9.3.1) */",
+    "    setup[1] = 0x00;",
+    "    RdcuClUtPut16(setup + 2, (USHORT)((a >> 8) | (a << 8)));",
+    "    RdcuClUtPut16(setup + 4, (USHORT)(mask | (data << 8)));",
+    "    RdcuClUtPut16(setup + 6, 0);",
+    "    r = RdcuClDevControl(u->Dev, setup, NULL, 0, 200, &got);"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    305,
+    305
+   ],
+   "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+   "text": [
+    "{",
+    "    if (Held(u)) return 0;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    330,
+    331
+   ],
+   "sha1": "6d3dd5f15bb875c7b5d6d8112a79679a795699e4",
+   "text": [
+    "    ULONG got = 0, al = len & ~3UL, i;",
+    "    RDCUCL_STATUS x;",
+    "    int r;",
+    "    if (Held(u)) return SD_ENODEV;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    334,
+    337
+   ],
+   "sha1": "393937334d0baa5d62afa2ab6abfa94a1e7a01a2",
+   "text": [
+    "        x = RdcuClSyncTransfer(&u->Sync, u->Out, u->Cmd, 12, 0, 600, &got);",
+    "        if (x != RDCUCL_OK) return Err(u, x);",
+    "        x = RdcuClSyncTransfer(&u->Sync, u->In, u->Rsp, al, RDCUCL_XF_SHORT_OK, 600, &got);",
+    "        if (x != RDCUCL_OK) return Err(u, x);",
+    "        if (got != al) return SD_EIO;"
+   ],
+   "reason": "The transfers waited for over the lower edge (RdcuClSyncTransfer, rdcuclsx.h), a short IN not an error as WINUSB 1.4-pre's UsbTransfer took it (usbcore.c), the vendor request by RdcuClDevControl with its SETUP packet built (USB 2.0, 9.3), a status read with the transfer context, whose detach and kept flags say the reader is gone (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    409,
+    409
+   ],
+   "sha1": "77010c48462bfa7d27727a15ca59255098400c9a",
+   "text": [
+    "    r = ReadReg(u, CFG_MODE, &val);",
+    "    if (r != SD_OK) return r;"
+   ],
+   "reason": "On the class-driver contract (src/include; design record 0022, section 14): WINUSB 1.4-pre's services and USB calls made the contract's and src/common's."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    428,
+    428
+   ],
+   "sha1": "a71dc0a27364fcb0d492ccd058258973eb151605",
+   "text": [
+    "    r = ReadReg(u, CARD_SHARE_MODE, &val);",
+    "    if (r != SD_OK) return r;"
+   ],
+   "reason": "On the class-driver contract (src/include; design record 0022, section 14): WINUSB 1.4-pre's services and USB calls made the contract's and src/common's."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    430,
+    430
+   ],
+   "sha1": "e5d394f2d096fdcee0df8b7a74769d39f84712e0",
+   "text": [
+    "    r = ReadReg(u, CFG_MODE_1, &val);",
+    "    if (r != SD_OK) return r;"
+   ],
+   "reason": "On the class-driver contract (src/include; design record 0022, section 14): WINUSB 1.4-pre's services and USB calls made the contract's and src/common's."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    459,
+    459
+   ],
+   "sha1": "e15265fe99cd68eed8767202680730199c7827a7",
+   "text": [
+    "    (void)RdcuClSleep(u->Host, 1);"
+   ],
+   "reason": "The contract's wait, on the reader instance's host (rdcuclsv.h; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    483,
+    483
+   ],
+   "sha1": "d86114c833e641de04f9e9e9938a833b37066c5d",
+   "text": [
+    "    int r = WriteReg(u, SD_CFG1, SD_CLK_DIVIDE_MASK, (UCHAR)(initial ? SD_CLK_DIVIDE_128 : SD_CLK_DIVIDE_0));"
+   ],
+   "reason": "A cast of an int conditional passed for a UCHAR, which MSVC 6.0 warns of at the images' level (C4761 at /W3 /WX; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    521,
+    521
+   ],
+   "sha1": "3370fe7b53761ec6905940832909ba109e7fc21e",
+   "text": [
+    "    int r;",
+    "    if (u->Sync.Detached || u->Sync.Kept || u->Kept) return SD_ENODEV;",
+    "    r = CardStatus(u, &st);"
+   ],
+   "reason": "On the class-driver contract (src/include; design record 0022, section 14): WINUSB 1.4-pre's services and USB calls made the contract's and src/common's."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    531,
+    531
+   ],
+   "sha1": "10e15f0bcf619c8571fc83f914cbe6832fde819d",
+   "text": [
+    "    int r = SD_OK;",
+    "    /* a buffer kept by the layer below is not written again (rdcuclle.h) */",
+    "    if (u->Sync.Detached || u->Sync.Kept || u->Kept) return SD_ENODEV;"
+   ],
+   "reason": "On the class-driver contract (src/include; design record 0022, section 14): WINUSB 1.4-pre's services and USB calls made the contract's and src/common's."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    543,
+    543
+   ],
+   "sha1": "5eadc71c9b0151932f7d6b571ea55a13199c792c",
+   "text": [
+    "    r = WriteReg(u, SD_CFG1, 0x03, (UCHAR)(Width == SD_WIDTH_4 ? SD_BUS_WIDTH_4BIT : SD_BUS_WIDTH_1BIT));",
+    "    if (r != SD_OK) return r;"
+   ],
+   "reason": "A cast of an int conditional passed for a UCHAR, which MSVC 6.0 warns of at the images' level (C4761 at /W3 /WX; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    556,
+    556
+   ],
+   "sha1": "ba227124bd6cbf630b515c616cd592c658f26f41",
+   "text": [
+    "    return SwitchClock(u, Hz, SSC_DEPTH_512K, (BOOLEAN)(Hz <= 1000000));"
+   ],
+   "reason": "A cast of an int conditional passed for a UCHAR, which MSVC 6.0 warns of at the images' level (C4761 at /W3 /WX; design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    648,
+    648
+   ],
+   "sha1": "6fb3757cf026adf644f8ffe275fac49684295bb0",
+   "text": [
+    "    UCHAR cfg2, mode, flag;",
+    "    RDCUCL_STATUS x;"
+   ],
+   "reason": "The data stage waited for over the lower edge (RdcuClSyncTransfer), a short IN read by its count as before (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    654,
+    654
+   ],
+   "sha1": "7f52930d4b37fab0db5f44d434c972251cdd89b5",
+   "text": [
+    "        flag = MODE_CDOR;",
+    "        if (Held(u)) return SD_ENODEV;"
+   ],
+   "reason": "The data stage waited for over the lower edge (RdcuClSyncTransfer), a short IN read by its count as before (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    678,
+    679
+   ],
+   "sha1": "ce983721824644f083797f85b16cf27d66aa3bd7",
+   "text": [
+    "    x = RdcuClSyncTransfer(&u->Sync, q->Write ? u->Out : u->In, u->Data, len, q->Write ? 0 : RDCUCL_XF_SHORT_OK,",
+    "                           10000, &got);",
+    "    if (x != RDCUCL_OK || got != len) {"
+   ],
+   "reason": "The data stage waited for over the lower edge (RdcuClSyncTransfer), a short IN read by its count as before (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    681,
+    681
+   ],
+   "sha1": "d294f9eeea89f36b716b7b3ed0e70eddbe592a0c",
+   "text": [
+    "        return x != RDCUCL_OK ? Err(u, x) : SD_EIO;"
+   ],
+   "reason": "The data stage waited for over the lower edge (RdcuClSyncTransfer), a short IN read by its count as before (design record 0022, section 14)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    695,
+    695
+   ],
+   "sha1": "facf8d2297dfe8b90e6f16cd615a3a9709f394d2",
+   "text": [
+    "    RTSX_USB *u = (RTSX_USB *)Ctx;",
+    "    USHORT cs = 0;"
+   ],
+   "reason": "Each SD request first reads whether a card is in the slot (CardStatus) and answers SD_ENOMEDIUM when none is, as WINUSB 1.4-pre's PCI reader does (rtsxpci.c, HRequest), so that a card pulled during a transfer is seen at the next request of sdcard.c's tries (record 0022, section 11, risk 4, and section 14; roadmap question 997); the reader gone read from the transfer context."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    697,
+    697
+   ],
+   "sha1": "35efbd708e64779e56864dd9d7c2e6f2c6e25437",
+   "text": [
+    "    if (u->Sync.Detached || u->Sync.Kept || u->Kept) return SD_ENODEV;",
+    "    /* the card in the slot first, as WINUSB 1.4-pre's PCI reader reads it",
+    "       (rtsxpci.c, HRequest): a card pulled during a transfer is answered",
+    "       SD_ENOMEDIUM at the next request, which ends sdcard.c's tries (design",
+    "       record 0022, section 11, risk 4; roadmap question 997) */",
+    "    r = CardStatus(u, &cs);",
+    "    if (r != SD_OK) return r;",
+    "    if (!(cs & SD_CD)) return SD_ENOMEDIUM;"
+   ],
+   "reason": "Each SD request first reads whether a card is in the slot (CardStatus) and answers SD_ENOMEDIUM when none is, as WINUSB 1.4-pre's PCI reader does (rtsxpci.c, HRequest), so that a card pulled during a transfer is seen at the next request of sdcard.c's tries (record 0022, section 11, risk 4, and section 14; roadmap question 997); the reader gone read from the transfer context."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    705,
+    705
+   ],
+   "sha1": "8ace509019f4e5d231ad2e97f4813841b4096e8a",
+   "text": [
+    "    r = RwMulti(u, q);",
+    "    /* the reader gone, or a transfer kept: no stop is built in the buffers */",
+    "    if (r == SD_ENODEV || u->Sync.Kept || u->Kept) return r == SD_OK ? SD_ENODEV : r;"
+   ],
+   "reason": "Each SD request first reads whether a card is in the slot (CardStatus) and answers SD_ENOMEDIUM when none is, as WINUSB 1.4-pre's PCI reader does (rtsxpci.c, HRequest), so that a card pulled during a transfer is seen at the next request of sdcard.c's tries (record 0022, section 11, risk 4, and section 14; roadmap question 997); the reader gone read from the transfer context."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    711,
+    711
+   ],
+   "sha1": "f5ef4c687e97af045e1a754cb2d86c39a357fd2e",
+   "text": [
+    "        if (SendCmdGetRsp(u, &s) == SD_ENODEV) return SD_ENODEV;"
+   ],
+   "reason": "Each SD request first reads whether a card is in the slot (CardStatus) and answers SD_ENOMEDIUM when none is, as WINUSB 1.4-pre's PCI reader does (rtsxpci.c, HRequest), so that a card pulled during a transfer is seen at the next request of sdcard.c's tries (record 0022, section 11, risk 4, and section 14; roadmap question 997); the reader gone read from the transfer context."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    720,
+    720
+   ],
+   "sha1": "1290e04a569573d26fe485d2b2eaf3a676ff58b9",
+   "text": [
+    "/* The reader's interface at its alternate in the configuration, and its",
+    "   bulk pair, the first IN and the first OUT before the next interface */",
+    "static const UCHAR *RtsxFindIf(const RDCUCL_DEV_INFO *Info, ULONG Ifn, ULONG Alt, const UCHAR **EpOut,",
+    "                               const UCHAR **EpIn)"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    722,
+    725
+   ],
+   "sha1": "87f2b978f5473274fb82dcd848b726131575d657",
+   "text": [
+    "    const UCHAR *End = Info->Config + Info->ConfigLength;",
+    "    const UCHAR *If = NULL, *d, *epOut = NULL, *epIn = NULL;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    727,
+    732
+   ],
+   "sha1": "0ff7df21fa785467580c418bf062c2cf886d287e",
+   "text": [
+    "    *EpOut = NULL;",
+    "    *EpIn = NULL;",
+    "    if (Info->Config == NULL || Info->ConfigLength < 9 || Info->Config[0] < 2 || Info->Config[0] > Info->ConfigLength) {",
+    "        return NULL;",
+    "    }",
+    "    for (d = Info->Config; d != NULL; d = RdcuClUtNextDesc(d, End)) {",
+    "        if (d[0] >= 9 && d[1] == RTSX_DT_INTERFACE && d[2] == Ifn && d[3] == Alt) {",
+    "            If = d;",
+    "            break;",
+    "        }",
+    "    }",
+    "    if (If == NULL) {",
+    "        return NULL;",
+    "    }",
+    "    d = If;",
+    "    while ((d = RdcuClUtNextDesc(d, End)) != NULL && d[1] != RTSX_DT_INTERFACE) {",
+    "        if (d[1] == RTSX_DT_ENDPOINT && d[0] >= 7 && (d[3] & 3) == RTSX_EP_BULK) {"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    737,
+    737
+   ],
+   "sha1": "cec43b75300d39510c89f15eb5c9f5959f184ce2",
+   "text": [
+    "    *EpOut = epOut;",
+    "    *EpIn = epIn;",
+    "    return If;",
+    "}",
+    "",
+    "/* One of the bulk pair opened, a transfer of the bounce buffer at most */",
+    "static RDCUCL_STATUS RtsxOpen(RTSX_USB *u, const UCHAR *Ep, RDCUCL_PIPE **Pipe)",
+    "{",
+    "    RDCUCL_PIPE_CAPS caps;",
+    "",
+    "    caps.Transfers = 1;",
+    "    caps.MaxLength = XFER_MAX;",
+    "    caps.MaxPackets = 0;",
+    "    caps.Interval = 0;",
+    "    return RdcuClPipeOpen(u->Dev, Ep, &caps, Pipe);",
+    "}",
+    "",
+    "/* The bulk pair closed, each transfer on it ended first (rdcuclle.h); a",
+    "   transfer the layer below keeps keeps the reader's memory for the run */",
+    "static void RtsxClose(RTSX_USB *u)",
+    "{",
+    "    if (u->Out != NULL) {",
+    "        if (RdcuClPipeClose(u->Out) == RDCUCL_E_KEPT) u->Kept = 1;",
+    "        u->Out = NULL;",
+    "    }",
+    "    if (u->In != NULL) {",
+    "        if (RdcuClPipeClose(u->In) == RDCUCL_E_KEPT) u->Kept = 1;",
+    "        u->In = NULL;",
+    "    }",
+    "}",
+    "",
+    "/* The first character of the device's serial number, the part of the",
+    "   card's identity WINUSB 1.4-pre took from it (Dev->Serial[0]), or 0 */",
+    "static ULONG RtsxSerial0(RTSX_USB *u, const UCHAR *Dd)",
+    "{",
+    "    UCHAR setup[8], buf[4];",
+    "    ULONG got = 0;",
+    "",
+    "    if (Dd[16] == 0) {",
+    "        return 0;",
+    "    }",
+    "    setup[0] = 0x80;                /* device to host, standard, device */",
+    "    setup[1] = 6;                   /* GET_DESCRIPTOR */",
+    "    RdcuClUtPut16(setup + 2, (USHORT)((RTSX_DT_STRING << 8) | Dd[16]));",
+    "    RdcuClUtPut16(setup + 4, 0x0409);",
+    "    RdcuClUtPut16(setup + 6, (USHORT)sizeof(buf));",
+    "    if (RdcuClDevControl(u->Dev, setup, buf, sizeof(buf), 1000, &got) != RDCUCL_OK || got < 4) {",
+    "        return 0;",
+    "    }",
+    "    return buf[2];",
+    "}",
+    "",
+    "/* The class table's attach (rdcuclen.h) */",
+    "static RDCUCL_STATUS RtsxUsbAttach(RDCUCL_HOST *Host, RDCUCL_DEV *Dev, ULONG Ifn, RDCUCL_INST **Inst)",
+    "{",
+    "    RDCUCL_DEV_INFO info;",
+    "    USHORT vid, pid;",
+    "    const UCHAR *If, *epOut = NULL, *epIn = NULL;",
+    "    RTSX_USB *u;",
+    "    RDCUCL_STATUS st = RDCUCL_E_IO;",
+    "",
+    "    *Inst = NULL;",
+    "    if (RdcuClDevInfo(Dev, &info) != RDCUCL_OK || (If = RtsxFindIf(&info, Ifn, 0, &epOut, &epIn)) == NULL) {",
+    "        return RDCUCL_E_PARAM;",
+    "    }",
+    "    vid = RdcuClUtGet16(info.Device + 8);",
+    "    pid = RdcuClUtGet16(info.Device + 10);",
+    "    if (vid != 0x0BDA || (pid != 0x0129 && pid != 0x0139 && pid != 0x0140)) return RDCUCL_E_PARAM;",
+    "    if (!epIn || !epOut) return RDCUCL_E_PARAM;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    739,
+    739
+   ],
+   "sha1": "2e17616e2e2fb68c2ba55168a65b9e1ce5442c92",
+   "text": [
+    "    if (u == NULL) return RDCUCL_E_NOMEM;",
+    "    u->Host = Host;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    742,
+    747
+   ],
+   "sha1": "b4d979fc9230a8e7b978ff16d643c72f1a7eed08",
+   "text": [
+    "    u->Vendor = vid;",
+    "    u->Product = pid;",
+    "    RdcuClSyncInit(&u->Sync, Host, XFER_MAX);",
+    "    u->Cmd = (UCHAR *)RdcuClMemAlloc(IOBUF_SIZE);",
+    "    u->Rsp = (UCHAR *)RdcuClMemAlloc(IOBUF_SIZE);",
+    "    u->Data = (UCHAR *)RdcuClMemAlloc(XFER_MAX);",
+    "    if (!u->Cmd || !u->Rsp || !u->Data || RtsxOpen(u, epOut, &u->Out) != RDCUCL_OK ||",
+    "        RtsxOpen(u, epIn, &u->In) != RDCUCL_OK) {"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    751,
+    751
+   ],
+   "sha1": "fb8562bb0d5a77d829d4fe6cbd14a2084eb874e3",
+   "text": [
+    "        RdcuClUtLog(RDCUCL_UT_ERR, \"rtsx %04x:%04x: Realtek card reader does not answer\\n\", (ULONG)vid, (ULONG)pid);"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    754,
+    755
+   ],
+   "sha1": "39370c95eff4aa766e6ba1333d3fe491fb7398d6",
+   "text": [
+    "    RdcuClUtFormat(u->Name, sizeof(u->Name), \"Realtek RTS51%02u\", (ULONG)(pid == 0x0129 ? 29 : pid == 0x0139 ? 39 : 79));",
+    "    RdcuClUtLog(RDCUCL_UT_INFO, \"rtsx %04x:%04x: %s card reader (%s package)\\n\", (ULONG)vid, (ULONG)pid, u->Name,"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    757,
+    760
+   ],
+   "sha1": "1fd334bc2945e1153eb140d5d517facb3e39459a",
+   "text": [
+    "    u->Card = SdAttach(Host, u->Name, ((ULONG)pid << 12) ^ (RtsxSerial0(u, info.Device) << 20) ^ 0x0BDA,",
+    "                       XFER_MAX / 512, 50000000, &RtsxUsbOps, u);",
+    "    if (u->Card == NULL) {",
+    "        st = RDCUCL_E_NOMEM;            /* no card, or no unit for it: the interface not kept */",
+    "        goto fail;",
+    "    }",
+    "    /* the detach begun, or a transfer kept, during the card's set-up: the",
+    "       attach fails (rdcuclen.h), the card's unit shown leaving again */",
+    "    if (u->Sync.Detached || u->Sync.Kept) {",
+    "        SdDetach(u->Card);",
+    "        u->Card = NULL;",
+    "        st = u->Sync.Kept ? RDCUCL_E_FAILED : RDCUCL_E_GONE;",
+    "        goto fail;",
+    "    }",
+    "    *Inst = u;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    763,
+    767
+   ],
+   "sha1": "fb350d703820cb9c36055ec99fc35f39318b6595",
+   "text": [
+    "    RtsxClose(u);",
+    "    if (u->Kept || u->Sync.Kept) {",
+    "        return st;                  /* the memory is the layer below's for the run */",
+    "    }",
+    "    RdcuClMemFree(u->Cmd);",
+    "    RdcuClMemFree(u->Rsp);",
+    "    RdcuClMemFree(u->Data);"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    769,
+    769
+   ],
+   "sha1": "a0dcd78dbe29520608126aebc6fe8ed3aeb22c1f",
+   "text": [
+    "    return st;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    772,
+    772
+   ],
+   "sha1": "3b96a522080c7e54b9f1befe3114a8c1693984c3",
+   "text": [
+    "/* The class table's detach: the card's unit shown leaving, the pipes",
+    "   closed, the memory freed unless a transfer of it is kept */",
+    "static void RtsxUsbDetach(RDCUCL_INST *u)"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    774,
+    786
+   ],
+   "sha1": "96e4769bf64db93315c365a878ed8c418e8d3b63",
+   "text": [
+    "    SdDetach(u->Card);",
+    "    u->Card = NULL;",
+    "    RtsxClose(u);",
+    "    if (u->Kept || u->Sync.Kept) {",
+    "        return;",
+    "    }",
+    "    RdcuClMemFree(u->Cmd);",
+    "    RdcuClMemFree(u->Rsp);",
+    "    RdcuClMemFree(u->Data);",
+    "    RdcuClMemFree(u);"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    789,
+    789
+   ],
+   "sha1": "64a1e22beba9ee6c8f49c6ccd4d01a2534f598b8",
+   "text": [
+    "/* The class table's work: the card's (rdcusdcd.c, SdWork) */",
+    "static ULONG RtsxUsbService(RDCUCL_INST *u, ULONG *NotBefore)"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    791,
+    795
+   ],
+   "sha1": "6eb4e3a3392a249b74f907f666f5e5a9953cbaa1",
+   "text": [
+    "    RDCUCL_TOKEN tok = RdcuClLock(u->Host);",
+    "    UCHAR reinit = u->Reinit;",
+    "    ULONG gen = u->ReinitGen;",
+    "    BOOLEAN current;",
+    "    int r;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    808,
+    832
+   ],
+   "sha1": "a2fb84226d2f051963657798decba612d7bf6935",
+   "text": [
+    "    u->Reinit = 0;",
+    "    RdcuClUnlock(u->Host, tok);",
+    "    if (reinit) {",
+    "        /* after a reset, with the gate lifted: the chip set up again, the",
+    "           card powered down, then set up again; the card's requests are",
+    "           answered not ready until here (SdScsi, Resetting) */"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    836,
+    837
+   ],
+   "sha1": "c137691f9bbcbed879248487f05d0046c89d99b7",
+   "text": [
+    "        r = (InitChip(u) != SD_OK || RxPowerOff(u) != SD_OK) ? SD_EIO : SdRestoreReset(u->Card);",
+    "        /* told to the card only for the reset still current: a reset begun",
+    "           meanwhile (a peer's, beside this work; rdcuclen.h) has marked the",
+    "           card resetting again, and its own end asks for its own set-up */",
+    "        tok = RdcuClLock(u->Host);",
+    "        current = (BOOLEAN)(gen == u->ResetGen && !u->Resetting);",
+    "        if (current) {",
+    "            /* under the lock, so that no reset begins between the check and",
+    "               the card's end (SdEndReset sets flags, moves the target's",
+    "               generation and wakes the work, none of which waits) */",
+    "            SdEndReset(u->Card, r == SD_OK ? SD_OK : SD_EIO);",
+    "        }",
+    "        RdcuClUnlock(u->Host, tok);"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    839,
+    839
+   ],
+   "sha1": "893d2966be8362738420c78e66581864e74c73fa",
+   "text": [
+    "    return SdWork(u->Card, NotBefore);"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    842,
+    842
+   ],
+   "sha1": "de27a1cc82a3c4a046a7063e205d82d96b712bc5",
+   "text": [
+    "/* A device reset (rdcuclen.h), its three steps */",
+    "static void RtsxUsbBeginDeviceReset(RDCUCL_INST *u)"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    844,
+    853
+   ],
+   "sha1": "012923cb6b0d928b932d0d6c3d764abfdbfbfa9c",
+   "text": [
+    "    RDCUCL_TOKEN tok;",
+    "",
+    "    /* All card requests are synchronous and serialized by the USB worker. */",
+    "    tok = RdcuClLock(u->Host);",
+    "    u->Resetting = 1;",
+    "    u->Reinit = 0;",
+    "    u->ResetGen++;",
+    "    RdcuClUnlock(u->Host, tok);",
+    "    SdBeginReset(u->Card);",
+    "    RtsxClose(u);"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    856,
+    858
+   ],
+   "sha1": "64685e54dace6c5b314cf56e3ed362ea2a1c251c",
+   "text": [
+    "static RDCUCL_STATUS RtsxUsbRestoreDevice(RDCUCL_INST *u)"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    860,
+    861
+   ],
+   "sha1": "497bb34a05017036162c85274427c78d0525f929",
+   "text": [
+    "    RDCUCL_DEV_INFO info;",
+    "    const UCHAR *epOut = NULL, *epIn = NULL;",
+    "    RDCUCL_STATUS r;",
+    "",
+    "    if (u->Kept || u->Sync.Kept) return RDCUCL_E_KEPT;",
+    "    if (u->Sync.Detached || !u->Resetting) return RDCUCL_E_GONE;",
+    "    if (RdcuClDevInfo(u->Dev, &info) != RDCUCL_OK || RtsxFindIf(&info, u->Iface, u->Alt, &epOut, &epIn) == NULL ||",
+    "        !epOut || !epIn) return RDCUCL_E_GONE;",
+    "    if (u->Alt && RdcuClIfSelect(u->Dev, u->Iface, u->Alt) != RDCUCL_OK) return RDCUCL_E_IO;",
+    "    r = RtsxOpen(u, epOut, &u->Out);",
+    "    if (r == RDCUCL_OK) r = RtsxOpen(u, epIn, &u->In);",
+    "    /* the reset's gate refuses every transfer until its end (rdcuclle.h,",
+    "       RdcuClDevReset, step 2): the chip and the card are set up again by",
+    "       the work once it has ended */",
+    "    return r;"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  },
+  {
+   "dest": "src/manufacturer/storage/rtsxusb/rdcurtsx.c",
+   "source": "rtsxusb.c",
+   "kind": "replace",
+   "lines": [
+    864,
+    868
+   ],
+   "sha1": "2a68b94f8167c20bfd654dc0748964578d6c63be",
+   "text": [
+    "static void RtsxUsbEndDeviceReset(RDCUCL_INST *u, RDCUCL_STATUS Result)",
+    "{",
+    "    RDCUCL_TOKEN tok;",
+    "",
+    "    if (Result != RDCUCL_OK) {",
+    "        RtsxClose(u);",
+    "        SdEndReset(u->Card, SD_EIO);",
+    "        return;",
+    "    }",
+    "    tok = RdcuClLock(u->Host);",
+    "    u->Resetting = 0;",
+    "    u->Reinit = 1;",
+    "    u->ReinitGen = u->ResetGen;",
+    "    RdcuClWakeWork(u->Host);",
+    "    RdcuClUnlock(u->Host, tok);",
+    "}",
+    "",
+    "/* the class table (rdcuclen.h): the vendor specific interface of the Realtek USB2.0-CRW card",
+    "   readers, by their ids, as WINUSB 1.4-pre's RtsxMatch read the interface's class */",
+    "static const RDCUCL_MATCH RtsxMatch[3] = {",
+    "    { RDCUCL_MATCH_CLASS | RDCUCL_MATCH_VENDOR | RDCUCL_MATCH_PRODUCT, 0xFF, 0, 0, 0, 0x0BDA, 0x0129 },",
+    "    { RDCUCL_MATCH_CLASS | RDCUCL_MATCH_VENDOR | RDCUCL_MATCH_PRODUCT, 0xFF, 0, 0, 0, 0x0BDA, 0x0139 },",
+    "    { RDCUCL_MATCH_CLASS | RDCUCL_MATCH_VENDOR | RDCUCL_MATCH_PRODUCT, 0xFF, 0, 0, 0, 0x0BDA, 0x0140 }",
+    "};",
+    "",
+    "const RDCUCL_CLASS RdcuRtsxClass = {",
+    "    RDCUCL_CONTRACT_VERSION, \"card reader\", RtsxMatch, 3, NULL, 0,",
+    "    RtsxUsbAttach, RtsxUsbDetach, RtsxUsbService, NULL,",
+    "    RtsxUsbBeginDeviceReset, RtsxUsbRestoreDevice, RtsxUsbEndDeviceReset, NULL, NULL",
+    "};"
+   ],
+   "reason": "The reader's entries are the class table's (rdcuclen.h; design record 0022, section 14): the attach by the device's information (RDCUCL_DEV_INFO) and the pipes' opens (RDCUCL_PIPE_CAPS), the interface and its endpoints found again at a reset's restore, the detach freeing what the layer below keeps no transfer of, the work the card's (SdWork), the three steps of a device reset; WINUSB 1.4-pre's reader table, usbtree's function bit and its setting DisableSd left out (roadmap question 998); the identity's character of the serial number read by GET_DESCRIPTOR (USB 2.0, 9.4.3); the class row the three ids, vendor-specific (RDCUCL_MATCH)."
+  }
+ ]
+}

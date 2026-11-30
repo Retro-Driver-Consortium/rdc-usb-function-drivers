@@ -1,0 +1,214 @@
+{
+  "about": "The range map of the printer core (design record 0040, section 2): every line of every file of candidate/usb-wdm-free/usbprn once, in a file under src/class/printer or tests/host or left out with its class and its place; the renames, applied to every placed line no edit covers; and the edits, each a replacement pinned by the SHA-1 of the candidate lines it replaces, with its reason. prn_arrival.py checks it.",
+  "candidate": "candidate/usb-wdm-free/usbprn",
+  "renames": [
+    {
+      "pattern": "\\bPc(?=[A-Z])",
+      "new": "RdcuPr",
+      "reason": "The public functions' prefix (AGENTS.md, Names; record 0040, section 2.2)."
+    },
+    {
+      "pattern": "\\bPC_",
+      "new": "RDCUPR_",
+      "reason": "The public types' and constants' prefix (as above)."
+    },
+    {
+      "pattern": "\\bprncore\\.([ch])\\b",
+      "new": "rdcuprco.\\1",
+      "reason": "The files' names here."
+    },
+    {
+      "pattern": "\\bPRNCORE_H\\b",
+      "new": "RDCUPRCO_H",
+      "reason": "The include guard, named after the file."
+    }
+  ],
+  "ranges": [
+    {
+      "source": "prncore.h",
+      "lines": [
+        1,
+        139
+      ],
+      "sha1": "50338c330519dc05e2223483f7c2172debff93e9",
+      "dest": "src/class/printer/rdcuprco.h",
+      "class": "core",
+      "place": null
+    },
+    {
+      "source": "prncore.c",
+      "lines": [
+        1,
+        360
+      ],
+      "sha1": "29d21a3b8f185c8413257aa0e834836d5f352084",
+      "dest": "src/class/printer/rdcuprco.c",
+      "class": "core",
+      "place": null
+    },
+    {
+      "source": "hosttest.c",
+      "lines": [
+        1,
+        269
+      ],
+      "sha1": "3d8f24a56044e68b85ca820e5af868d61cf63840",
+      "dest": "tests/host/rdcuprtp.c",
+      "class": "host test",
+      "place": null
+    },
+    {
+      "source": "usbprn.h",
+      "lines": [
+        1,
+        57
+      ],
+      "sha1": "7145d437133afaf8e1e020e0a523fd817fc655ed",
+      "dest": null,
+      "class": "the Windows 98 SE driver's interface to its port monitor",
+      "place": "Not carried as a file: its IOCTL_USBPRINT_* codes and private controls are the Windows 98 front end's and its port monitor's (record 0040, section 4.2), written with them"
+    },
+    {
+      "source": "usbprn.c",
+      "lines": [
+        1,
+        1601
+      ],
+      "sha1": "9deb65a64c8a9bdf677c5071ed08db00279ee714",
+      "dest": null,
+      "class": "the WDM driver",
+      "place": "Not carried as a file: its device-kind rules (the class requests, the write in slices with the status read between them, the reset's two request types, the read on demand) go into the printer core's engine over the lower edge (record 0040, sections 3 and 6); its WDM part, the device objects, links and IRPs, is the Windows 98 front end's (record 0040, section 4.2); its URB submission is the adapter's over URBs (task 1.4)"
+    },
+    {
+      "source": "usbprnmn.c",
+      "lines": [
+        1,
+        698
+      ],
+      "sha1": "f4677267cfa13b77d4afc38400d22e9c0590bdca",
+      "dest": null,
+      "class": "the port monitor",
+      "place": "Not carried as a file: the spooler's port monitor is the Windows 98 upper side, a Win32 program of its own beside the front end (record 0040, section 4.2), written with it"
+    }
+  ],
+  "edits": [
+    {
+      "dest": "src/class/printer/rdcuprco.h",
+      "source": "prncore.h",
+      "kind": "replace",
+      "lines": [
+        3,
+        7
+      ],
+      "sha1": "0214eba776c2f3e73c8f50dbb12d8c9b6270c45e",
+      "text": [
+        " * rdcuprco.h - the printer core's pure part (design record 0040, section 2):",
+        " * the printer interface and alternate choice, IEEE 1284 device id parsing,",
+        " * port names, write chunking and the status-to-error mapping. No operating",
+        " * system's header and no C runtime: for every host of the printer core and",
+        " * the host tests alike. From usb-wdm-free's src/print/usbprn/prncore.h",
+        " * (commit 8f8ad83) by the range map scripts/arrival-prn/prn-ranges.json;",
+        " * section numbers of \"design\" are those of usb-wdm-free's",
+        " * docs/design/printing.md."
+      ],
+      "reason": "Head comment: the file named as it is here, with its record and source; the facts and notices kept."
+    },
+    {
+      "dest": "src/class/printer/rdcuprco.h",
+      "source": "prncore.h",
+      "kind": "replace",
+      "lines": [
+        12,
+        12
+      ],
+      "sha1": "c42e166e9f9f27da14ae804a5ae095f322d13f24",
+      "text": [
+        " * GPL-2.0+, as usb-wdm-free's NOTICE.md and docs/legal-provenance.md record."
+      ],
+      "reason": "Comment: NOTICE.md is usb-wdm-free's; this repository's record of the row is docs/legal-provenance.md."
+    },
+    {
+      "dest": "src/class/printer/rdcuprco.h",
+      "source": "prncore.h",
+      "kind": "replace",
+      "lines": [
+        24,
+        24
+      ],
+      "sha1": "b73aab3a5472682ad7c6e3b52edee2688721c77f",
+      "text": [
+        "#define RDCUPRCO_H",
+        "",
+        "/*",
+        " * Context (the class-driver contract's words, record 0002, section 4):",
+        " * every function declared here may be called in any context and never",
+        " * waits; none keeps state between calls or takes a lock.",
+        " */"
+      ],
+      "reason": "AGENTS.md, The rules that define this repository: a core states, for each function, the context it may be called in."
+    },
+    {
+      "dest": "src/class/printer/rdcuprco.c",
+      "source": "prncore.c",
+      "kind": "replace",
+      "lines": [
+        3,
+        3
+      ],
+      "sha1": "71907d24af2861e0397cd71fc67c1a9b157035d7",
+      "text": [
+        " * rdcuprco.c - the printer core's pure part (design record 0040, section 2);",
+        " * see rdcuprco.h."
+      ],
+      "reason": "Head comment: the file named as it is here and its record."
+    },
+    {
+      "dest": "src/class/printer/rdcuprco.c",
+      "source": "prncore.c",
+      "kind": "replace",
+      "lines": [
+        9,
+        9
+      ],
+      "sha1": "96af54b999e27ea4cbd4a1e54bb6063d0e41578f",
+      "text": [
+        " * SPDX-License-Identifier: GPL-2.0+; usb-wdm-free's NOTICE.md has the row,",
+        " * and docs/legal-provenance.md here."
+      ],
+      "reason": "Comment: NOTICE.md is usb-wdm-free's; this repository's record of the row is docs/legal-provenance.md."
+    },
+    {
+      "dest": "tests/host/rdcuprtp.c",
+      "source": "hosttest.c",
+      "kind": "replace",
+      "lines": [
+        3,
+        5
+      ],
+      "sha1": "76a8d075d75567fdd0b272e70c937d8dbf7ad335",
+      "text": [
+        " * rdcuprtp.c - host tests of rdcuprco.c (the printer core's pure part):",
+        " * alternate choice, 1284 id parsing, port names, write chunking, status",
+        " * mapping. Built and run by scripts/test-printer.ps1 with MSVC 6.0 and",
+        " * Open Watcom 2. From usb-wdm-free's src/print/usbprn/hosttest.c (design",
+        " * record 0040, section 2)."
+      ],
+      "reason": "Head comment: the file named as it is here, with its record, its source and the script that runs it here; the facts kept."
+    },
+    {
+      "dest": "tests/host/rdcuprtp.c",
+      "source": "hosttest.c",
+      "kind": "replace",
+      "lines": [
+        260,
+        260
+      ],
+      "sha1": "cf51d105d80da8bcee55efeb3b70011502abf9d0",
+      "text": [
+        "#include \"rdcunopt.h\"",
+        "RDCU_TEST_MAIN_VOID(rdcuprtpBody)"
+      ],
+      "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+    }
+  ]
+}

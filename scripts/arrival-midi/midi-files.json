@@ -1,0 +1,66 @@
+{
+  "about": "The plan of the candidate candidate/usb-wdm-free/midi (design record 0020, section 2): usb-wdm-free's files at the commit, each with its line count and the SHA-256 of its blob.",
+  "source_project": "usb-wdm-free",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_prefix": "src/audio/usbmidi/",
+  "dest": "candidate/usb-wdm-free/midi",
+  "manifest": "candidate/usb-wdm-free/midi/ARRIVAL.tsv",
+  "count": 9,
+  "design_record": "record 0020, section 2; roadmap task 7.9",
+  "files": [
+    {
+      "source": "umcore.h",
+      "lines": 108,
+      "sha256": "85311f4dad05b4a9a7000a51051e8462f9a3bde985c76a664bc451df64cdb0d8",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "umpkt.c",
+      "lines": 99,
+      "sha256": "7d99b87fdb50763bb3dcecb5dd2075ace58f172e929dd9013a790e43f286f330",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "msdesc.c",
+      "lines": 277,
+      "sha256": "3553f44bc274e0a06f7d03b65f665a132584851b13da075d2964655c91282aa2",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "umtest.c",
+      "lines": 390,
+      "sha256": "f23525fd0b79b11725c4c0c3b2504d8e1a5f75af36e2ff60a669fe586c9c11be",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "umusb.c",
+      "lines": 971,
+      "sha256": "58e6f7d10f6bbc038aeba25f47d4761806147db997781ffa5addf0647e0f74df",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "umusb.h",
+      "lines": 44,
+      "sha256": "dc2a567146300fcf0d3c2d7ab510bf19fb0d9dbaf3ada0decde7bee5308297c2",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbmidi.cpp",
+      "lines": 632,
+      "sha256": "fd114169da9c4b1b733298a57bb8a68616d8aa44770b925b56f291601c58b974",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbmidi.rc",
+      "lines": 31,
+      "sha256": "202170fdd8381807b5b1ecde5765d49415cd259801889227d85e711a57f20be5",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbmidi.inf",
+      "lines": 154,
+      "sha256": "f7753414843e48d0225db0b150d01375b78e40b731ec87ecf2c86b6ac28f443c",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    }
+  ]
+}

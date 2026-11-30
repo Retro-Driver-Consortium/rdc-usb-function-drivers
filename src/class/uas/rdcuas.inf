@@ -1,0 +1,130 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; rdcuas.inf - the UAS driver, rdcuas.sys (design record 0030, section 2.7;
+; record 0037, section 9; roadmap task 4.3).
+;
+; It binds the driver to a USB device or function whose interface is Mass
+; Storage, SCSI, UAS: the compatible id USB\Class_08&SubClass_06&Prot_62,
+; and to nothing else (design record 0052, section 2; the maintainers'
+; decision). A drive that offers Bulk-Only at alternate 0 and UAS at
+; alternate 1 is given that id by rdc-usb-windows's xHCI bus, which chooses
+; the transport (its task 5.3), as xHCI98's bus does; on another stack
+; Windows forms only the Bulk-Only ids and the drive runs Bulk-Only under the
+; system's storage driver.
+; The driver is the function device on that device and, on Windows 2000
+; and later, makes a device for each logical unit, which the system's own
+; storage INFs bind (disk.inf, cdrom.inf); nothing here installs those.
+;
+; Two install paths, as in xhciuas.inf from the xHCI98 3.6.0.0 snapshot.
+; Windows 98 and ME read the
+; undecorated sections and load the driver through *NTKERN and NTMPDriver,
+; with no upper filter (roadmap question 596: the units are this driver's own
+; upper path there, not NUSB's); an x86 NT system reads the .NTx86 sections
+; and an x64 one the .NTamd64 sections, each installing a kernel service of
+; the image built for it (scripts\build-uasfe.ps1), packaged by architecture.
+;
+; A drive's own settings (design record 0046, section 4; question 1019):
+; RdcUsbUasNoAtaPassThrough and RdcUsbUasFastReset, each 0, in the device's
+; hardware section, which the driver reads at each start of the drive through
+; PLUGPLAY_REGKEY_DEVICE (docs\using\uas.md); each written never over a value
+; already set, so that a value the user set survives a reinstall: on 98 and
+; ME as a REG_BINARY of four bytes, the form a Windows 98 INF writes for a
+; number, on NT as a REG_DWORD; the driver reads either.
+;
+; The catalog (rdc-usb-windows's scripts\make-packages.ps1 and
+; scripts\sign-test.ps1): CatalogFile.NTamd64 alone, so that the 64-bit
+; package's catalog rdcuas.cat is named for the image that 64-bit Windows
+; requires signed, and the x86 sections name none, no 32-bit catalog being
+; made (that repository's question 44).
+;
+; The maintainers approved the strings (roadmap question 1333).
+; ASCII only, CRLF line endings.
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+CatalogFile.NTamd64=rdcuas.cat
+
+[Manufacturer]
+%Provider%=UasModels,NTamd64
+
+[UasModels]
+%UasDesc%=Uas.Dev,USB\Class_08&SubClass_06&Prot_62
+
+[UasModels.NTamd64]
+%UasDesc%=Uas.Dev,USB\Class_08&SubClass_06&Prot_62
+
+[SourceDisksNames]
+1=%DiskName%,rdcuas.sys,,
+
+[SourceDisksFiles]
+rdcuas.sys=1
+
+[DestinationDirs]
+DefaultDestDir=10,System32\Drivers
+Uas.CopyFiles=10,System32\Drivers
+
+; --- Windows 98 and ME ------------------------------------------------------
+
+[Uas.Dev]
+AddReg=Uas.AddReg
+CopyFiles=Uas.CopyFiles
+
+[Uas.AddReg]
+HKR,,DevLoader,,*NTKERN
+HKR,,NTMPDriver,,rdcuas.sys
+
+; The device's hardware key (Enum\USB\...): the drive's settings, no filter.
+[Uas.Dev.HW]
+AddReg=Uas.Param98.AddReg
+
+[Uas.Param98.AddReg]
+HKR,,RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00
+HKR,,RdcUsbUasFastReset,0x00000003,00,00,00,00
+
+; --- Windows 2000 and every later NT system ---------------------------------
+
+[Uas.Dev.NTx86]
+CopyFiles=Uas.CopyFiles
+
+[Uas.Dev.NTx86.Services]
+AddService=rdcuas,0x00000002,Uas.AddService
+
+; The device's hardware key (its Device Parameters key): the same settings.
+[Uas.Dev.NTx86.HW]
+AddReg=Uas.ParamNt.AddReg
+
+[Uas.Dev.NTamd64]
+CopyFiles=Uas.CopyFiles
+
+[Uas.Dev.NTamd64.Services]
+AddService=rdcuas,0x00000002,Uas.AddService
+
+[Uas.Dev.NTamd64.HW]
+AddReg=Uas.ParamNt.AddReg
+
+[Uas.ParamNt.AddReg]
+HKR,,RdcUsbUasNoAtaPassThrough,0x00010003,0
+HKR,,RdcUsbUasFastReset,0x00010003,0
+
+[Uas.AddService]
+DisplayName=%UasSvcDesc%
+ServiceType=1                       ; SERVICE_KERNEL_DRIVER
+StartType=3                         ; SERVICE_DEMAND_START
+ErrorControl=1                      ; SERVICE_ERROR_NORMAL
+ServiceBinary=%12%\rdcuas.sys
+LoadOrderGroup=Base
+
+; --- Files ------------------------------------------------------------------
+
+[Uas.CopyFiles]
+rdcuas.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+DiskName="RDC USB Attached SCSI Driver Disk"
+UasDesc="USB Attached SCSI Storage (RDC)"
+UasSvcDesc="USB Attached SCSI Driver (RDC)"

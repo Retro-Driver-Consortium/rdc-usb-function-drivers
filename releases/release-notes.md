@@ -1,0 +1,157 @@
+These are the source repository's release notes, included for reference; their links point into the repository. For this package, see README.TXT.
+
+# Release notes
+
+The class drivers of the Retro Driver Consortium for Windows: what this release serves, on which systems, what it does not carry, and what is left for release 2. Its form follows rdc-usb-windows' release notes. What was read on which system belongs in the testing records, not here.
+
+## This release
+
+Release 1 (0.1.1.0), 2026-11-30
+
+Every INF carries the release date above in month/day/year format and the shared version `0.1.1.0` from `src/include/rdcuver.h` in its `DriverVer` field. The drivers' version resources also use `0.1.1.0`. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+
+## What this is
+
+The USB class drivers of this repository, installed with the USB host controller drivers of rdc-usb-windows: mass storage, UAS, HID, game pads, serial ports, audio, MIDI, printers, UVC webcams, and the INF-only packages that bind a driver Windows already has. Each driver is a thin WDM front end over a core that knows no operating system; the same cores build into rdc-usb-dos's drivers for DOS and Windows 1 to 3.
+
+## The systems
+
+The experimental USB audio driver is in `audio/`. Each driver kind has a folder with a subfolder for each OS family it supports: `98-me/` for Windows 98 SE and ME, `nt-x86/` for 32-bit Windows 2000 to 10, including Server 2003, and `nt-x64/` for x64 Windows XP to 10, including Server 2003 x64. Each driver's family subfolder is a complete Have Disk set for its systems, except under `video/`, which holds the webcam driver and uses the INF supplied by rdc-usb-windows' installer. The INF-only packages bind drivers Windows already has.
+
+Release 1 includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. Windows 98 first edition, Windows 95 retail and OSR2, Windows NT 3.1 to 4.0 and rdc-winwdm-based support are for release 2.
+
+| Driver | Systems |
+|---|---|
+| Mass storage, `rdcumsc.sys` | Windows 98 Second Edition without NUSB for mass storage class devices. Windows 98 Second Edition and ME for Realtek USB card readers 0BDA:0129, 0BDA:0139 and 0BDA:0140 through `rdcurtsm.inf` |
+| UAS, `rdcuas.sys` | On Windows 98 Second Edition and Windows ME, the driver exposes disk units through the I/O Supervisor. On Windows 2000 and later, x86 and x64, the system's own disk and CD drivers bind the units. Windows 8 and later have their own UAS driver |
+| Game pads, `rdcupad.sys` | Windows 98 Second Edition, ME and 2000, and XP and Vista in 32 and 64 bits |
+| Serial ports, `rdcuser.sys` | Windows 98 Second Edition and ME (VCOMM), and Windows 2000 and XP x86 |
+| Audio, `rdcuaud.sys` (experimental) | Windows 98 SE and ME, Windows 2000 to 10 x86, and Windows XP to 10 x64. Windows 10 uses the manual model. |
+| MIDI, `rdcumidi.sys` | Windows 98 Second Edition and later, x86 and x64 |
+| Printers, `rdcuprn.sys` and `rdcuprmn.dll` | Windows 98 Second Edition; Windows ME uses `rdcuprnm.inf` with its own `usbprint.sys` |
+| Webcams, `rdcuvdu.sys` with `tools/rdcucam.exe` | Windows 98 Second Edition, ME, 2000 and XP before SP2, x86 |
+| USB Audio 1.0 test driver, `rdcuuac1.sys` | Windows 98 Second Edition only |
+| INF-only packages | The floppy, printer, CDC (including `rdcucdcm.inf` for Windows 2000 x86), RNDIS and PTP camera INFs, each for the systems it names |
+
+The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
+
+## What's new
+
+### Release 0.1.1.0
+
+- **USB audio (EXPERIMENTAL).** `rdcuaud.sys` and `rdcuaud.inf` add USB Audio 1.0 and 2.0 playback and recording. The rdc-usb-windows 0.1.1.0 installer offers it in `USBDRV\audio` with the audio option unticked. The x64 driver and `rdcuaud.cat` are signed with the same test certificate as the other x64 drivers.
+- Every INF was restamped, all drivers were rebuilt at 0.1.1.0, and the x64 catalogs were re-signed. The existing drivers have no functional changes.
+
+### Release 0.1.0.0
+
+- **Mass storage of the project's own.** One driver for Bulk-Only, CBI and UFI drives, with reset recovery for each transport, medium changes, write protection, media past 2 TB, safe removal and a flush after a unit attention. Its upper side reaches the I/O Supervisor on Windows 98 Second Edition. Its installation file, `rdcumsc.inf`, is written; [storage.md](storage.md) says where the driver is installed.
+- **UAS.** `rdcuas.sys` serves USB Attached SCSI drives: streams at SuperSpeed and a streamless transport at High Speed, task management, reset recovery and timeouts. On Windows 2000 and later each unit is a device that the system's own disk and CD drivers bind. On Windows 98 Second Edition and Windows ME, `rdcuasio.inf` binds disk units to `rdcuasio.pdr`, which passes I/O Supervisor events to the upper side in `rdcuas.sys`. The front end calls the engine's suspend and resume routines on power transitions.
+
+  On Windows 98 SE and ME and on Windows 2000 to 7, rdc-usb-windows' installer offers UAS in the class set. The UAS box starts ticked when the user chooses USB 3.0 (xHCI) at the start of the installer and unticked otherwise (roadmap question 1331). The `/nouas` switch clears the selection. On Windows 8 to 10 the installer leaves UAS out. The RDC driver is available there by hand.
+- **Game pads.** `rdcupad.sys` serves Xbox-protocol USB pads: the Xbox 360 wired pad and wireless receiver on Windows 98 Second Edition, ME and 2000, and Xbox One and Series pads there and on XP and Vista. Six settings choose the pad's layout, its triggers, how Windows sees it and a dead zone.
+- **Serial ports.** `rdcuser.sys` serves CDC-ACM devices and FTDI, Prolific PL2303 and Silicon Labs CP210x bridges as COM ports. On Windows 98 SE and ME the ports are VCOMM's when the installation turns that side on; on Windows 2000 and XP x86 each port is a COM port with the name the system looks up. CDC-ACM devices on Windows 2000 and later stay with Windows' own `usbser.sys`, which `rdcucdc.inf` binds.
+- **MIDI.** `rdcumidi.sys` serves USB MIDI 1.0 devices as MIDI ports on Windows 98 Second Edition and later, x86 and x64. It is built from the MIDI core's codec, descriptor parser and engine.
+- **The USB Audio 1.0 test driver.** `rdcuuac1.sys` is usb-wdm-free's USB Audio 1.0 driver, kept for testing on Windows 98 Second Edition. The installer copies it and does not install it; its README says how to install it by hand and how to go back to Windows' own driver. It is not a sound driver for general use.
+- **INF-only packages.** INFs that bind a driver Windows already has: three for USB floppy drives (`rdcuflp9.inf`, `rdcuflpm.inf`, `rdcuflpn.inf`), one for USB printers on Windows ME (`rdcuprnm.inf`), one for CDC-ACM serial devices (`rdcucdc.inf`), one that binds listed CDC-ACM composite boards as whole devices to Windows 2000 x86's `usbser.sys` (`rdcucdcm.inf`), one for RNDIS network devices (`rdcurnds.inf`), and one for PTP cameras on Windows ME (`rdcuptpm.inf`, written here).
+
+## Known limitations
+
+These are the limits of the drivers as they stand in this release. What has not been seen working in a running system is listed in the testing records; this file carries no testing status of its own.
+
+### Mass storage
+
+- For mass storage class devices, the driver is for Windows 98 Second Edition without NUSB. Windows ME and Windows 2000 and later keep their own storage drivers, and on Windows 98 Second Edition with NUSB, NUSB's drivers keep the drives.
+- On Windows 98 SE the installer uses `rdcumsc.inf` to bind Bulk-Only and CBI where NUSB storage is absent. On Windows 98 Second Edition and later, `rdcuas.inf` supplies the separate RDC binding for UAS interfaces. A drive presented as Bulk-Only uses the mass storage driver installed for it. See [USB storage](storage.md).
+- A CD drive that refuses a lock or an eject is reported to the program; a disk's refusal is answered as success.
+- A failed SYNCHRONIZE CACHE is taken as "nothing to flush" only for ILLEGAL REQUEST 20h/00h and 24h/00h; any other ILLEGAL REQUEST is reported.
+
+### UAS
+
+- At SuperSpeed a device that grants fewer than two streams, or whose acknowledgments disagree, is refused.
+- On Windows 98 Second Edition and Windows ME, `rdcuasio.inf` installs CD and DVD units without a driver. If the system gives `rdcuas.sys` no way to reach the I/O Supervisor, it lists the units in its log and the disks are unavailable. See [USB Attached SCSI drives](uas.md).
+
+### Game pads
+
+- There is no rumble, no force feedback and no XInput.
+- The wireless receiver appears as four game controllers whether or not a pad is switched on.
+- An axis of an empty slot of the receiver reads 0, not its middle.
+- Elite paddles, the Share button and the profile button are not read.
+- On Windows 98 Second Edition under Windows' own UHCI driver a 360-protocol pad may show as "USB Composite Device" until the INF is chosen for it.
+- The 64-bit image carries a test signature. 64-bit Vista needs the bundled certificate and Test Mode.
+
+### Serial ports
+
+- On Windows 98 SE and ME the driver does not look at the computer's other COM ports, so a port can be given a number the computer already uses; set `RdcUsbSerialMinPort` above them.
+- Windows 98's HyperTerminal offers COM1 to COM4 only; a higher port is reached through a program that opens it by name.
+- A port is opened by one program at a time.
+- On Windows 98 SE and ME the name stays with the system until it restarts: after the adapter is removed, a program that has the port open sees its writes fail and its reads give what was left, and the name is refused until an adapter is given it again.
+- On Windows 2000 and XP x86 only the manual model is listed; no bridge is bound by an id.
+
+### Audio (experimental)
+
+- With a Creative Sound Blaster X4 passed through to a virtual Windows XP SP3 machine, recording can stall and time out on EHCI or xHCI when the USB passthrough stops delivering audio data (F6).
+- Through Windows XP SP3's EHCI driver in a virtual machine, the X4 can deliver audio to the application at half the expected rate. A five-second capture can take about ten seconds (F9).
+- Windows XP SP3 with RDC xHCI in a virtual machine can leave the X4 without a playback or recording device in Windows audio applications.
+- On Windows Vista through 8.1, USB Audio 1.0 devices require manual selection. On Windows 10, both USB Audio 1.0 and 2.0 devices require manual selection.
+
+### MIDI
+
+- On Windows XP and later Windows' own `usbaudio.sys` serves MIDIStreaming interfaces; only the by-hand model is listed there.
+- MIDI 2.0 is not scheduled.
+
+### Webcams
+
+- **Draft.** On Windows 2000 SP4's own USB stack, a camera whose first interface is VideoControl binds as one device and provides video. Its built-in microphone has no separate driver. The RDC USB host drivers expose the video and microphone separately so both work. [USB Video Class cameras](webcam.md)
+
+### The USB Audio 1.0 test driver
+
+- It is for Windows 98 Second Edition only, and it is for testing: the installer copies it and does not install it.
+- The first play after the install, before a restart, finds no sound device; after the restart every play works.
+- Each stream begins with a hole of silence, 10 to 18 ms long and 14 ms in most streams; the sound goes on after it with its phase moved by the hole's length.
+- The last 0 to 11 ms of a tone can be missing from a capture.
+
+### INF-only packages
+
+- `rdcuflp9.inf` installs on Windows 98 Second Edition even where the storage pack's files are absent, and the drive does not start until a storage pack supplies `USBSTOR.SYS`, `USBNTMAP.SYS` and `USBMPHLP.PDR`.
+
+## Still image
+
+- **USB Video Class cameras:** these are video capture cameras, not a still image path. [webcam.md](webcam.md) says what the webcam driver serves and on which systems.
+- **Scanners:** no driver and no installation file of this release serves a USB scanner. A scanner uses its maker's driver over Windows' own still image framework (`usbscan.sys` with the still image classes and WIA); install the scanner maker's driver.
+- **PTP cameras on Windows ME:** `rdcuptpm.inf` offers USB camera class interfaces (class 06h, subclass 01h, protocol 01h) to Windows ME's own PTP camera path, `ptpusd.dll` over `usbscan.sys`. The INF installs no file of its own and sets no value of its own.
+- **PTP cameras on Windows XP:** Windows' own `ptpusb.inf` binds them; this release adds nothing there.
+- **PTP cameras on Windows 98 Second Edition and Windows 2000:** not served in this release.
+
+## What this release does not carry
+
+- **The MIDI-only product INF.** `rdcumidm.inf` provides product-specific bindings to `rdcuaud.sys` and is outside this package.
+- **USB network drivers.** No production USB network driver is carried: they come from a separate pack. The CDC-ECM miniport `rdcutnet.sys` belongs to the test set and is never staged or bound.
+- **A still image core.** Windows ME's PTP camera INF is this release's only still image item (see "Still image").
+- **Windows 3.x.** It is release 2 (see "Release 2").
+
+## Untested parts
+
+The parts of the package not tried when the release was made are listed in `docs/testing/untested-release-1.md`; what was tried is in the test records under `docs/testing/`. This file carries no testing status of its own.
+
+## Release 2
+
+- **Booting Windows 95, Windows 98 and Windows ME from a USB disk** is for release 2, including the USB-boot handoff on Windows 98 Second Edition and ME.
+- **Windows 3.0 and 3.1 in 386 enhanced mode.** They are release 2. The keyboard and pointer there are rdc-usb-dos's own; the Windows 3.x upper sides this repository plans run on WINWDM installed by the user.
+- **A still image path of this repository's own**, if the maintainers want it: a PTP user-mode driver for Windows 98 and 2000, a `usbscan.sys` stand-in for Windows 95 and NT 3.1 to 4.0, and a core if one is written later, are left for a later release.
+
+## Other later-release support
+
+- On Windows 95 and Windows NT 3.1 to 4.0, rdc-winwdm loads the storage, HID and serial drivers. The storage driver also serves drives the bus presents as UAS. Serial uses VCOMM on Windows 95 and assigns the lowest free COM number on each arrival on Windows NT.
+- **A HID class for Windows 95 and NT 3.1 to 4.0.** `HIDCLASS.SYS` gives those systems the HID class they lack, and `rdcuhdu.sys` drives USB HID devices on it. On Windows NT 3.1 to 4.0 a USB keyboard and pointer reach the system's own keyboard and mouse class drivers; on Windows 95 keys go to VKD and pointer events to VMOUSE. See [HID class stand-in](hid-class-stand-in.md) for its settings and limits.
+- The rdc-winwdm stream class, NDIS host, WPA and WDM 1.20 supplements are for a later release.
+
+### HID class stand-in limitations
+
+- On Windows NT 3.1 to 4.0 buttons 4 and 5 are not given, and the wheel only on NT 4.0.
+- A device whose keyboard or pointer sits beside other collections has those collections' reports dropped; a device with no keyboard or pointer is started and not read, and no program can open such a collection yet.
+- The system's keyboard and mouse class drivers must serve more than one port: `ConnectMultiplePorts` 1 under their `Parameters` keys. The stand-in writes a log line for each that is not 1 and never writes them itself.
+- A SuperSpeed mouse opened with `RdcUsbHidMouseInterval` may be opened with no burst where its companion descriptor is outside the copy read.
+
+## Licensing
+
+The code is under the GNU General Public License version 2 or later, and the documents under Creative Commons Attribution 4.0; the statements are in `README.md`, "Licence", `LICENSE` and `LICENSE-docs.md`. Code that arrived from another project keeps its own notices, and its source and licence are recorded in the project's provenance record.

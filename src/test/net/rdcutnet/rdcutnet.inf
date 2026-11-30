@@ -1,0 +1,62 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; rdcutnet - the CDC-ECM test miniport of rdc-usb-function-drivers (design
+; record 0039, section 7): a test member, never staged or shipped. This INF
+; is for the control reading on Windows 2000 and binds only the hardware id
+; of QEMU's usb-net, USB\VID_0525&PID_A4A2 (QEMU hw/usb/dev-network.c lines
+; 51, 52, 295 and 296; roadmap question 724). Real RNDIS gadgets report
+; the same id (QEMU's comment, line 48), so it is installed only in the test
+; guests. It has
+; no DriverVer line: it would carry a date. On Windows NT 3.1 to 4.0 and
+; Windows 95 the miniport is installed for rdc-winwdm's NDIS 5 host by that
+; host's own procedure.
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+[Version]
+Signature="$Windows NT$"
+Class=Net
+ClassGUID={4d36e972-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%QemuNet%=RDCUTNET,USB\VID_0525&PID_A4A2
+
+[RDCUTNET.NT]
+Characteristics=0x4
+BusType=15
+AddReg=RDCUTNET.Reg
+CopyFiles=RDCUTNET.Files
+
+[RDCUTNET.NT.Services]
+AddService=rdcutnet,2,RDCUTNET.Service
+
+[RDCUTNET.Reg]
+HKR,Ndi,Service,0,"rdcutnet"
+HKR,Ndi\Interfaces,UpperRange,0,"ndis5"
+HKR,Ndi\Interfaces,LowerRange,0,"ethernet"
+
+[RDCUTNET.Service]
+DisplayName=%QemuNet%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\rdcutnet.sys
+LoadOrderGroup=NDIS
+
+[RDCUTNET.Files]
+rdcutnet.sys
+
+[DestinationDirs]
+RDCUTNET.Files=12
+
+[SourceDisksNames]
+1=%Disk%
+
+[SourceDisksFiles]
+rdcutnet.sys=1
+
+[Strings]
+Provider="Retro Driver Consortium"
+QemuNet="RDC USB Ethernet test miniport (RDC)"
+Disk="RDC USB Ethernet test miniport disk"

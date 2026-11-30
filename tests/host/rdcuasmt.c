@@ -1,0 +1,407 @@
+/*
+ * rdcuasmt.c - host test of the UAS engine as the storage unit core's
+ * transport, src/class/uas/rdcuasmu.c (design record 0047, sections 3, 5
+ * and 6; questions 1049, 1051 and 1052), on the fake host of the
+ * contract's services (rdcuclfh.c) with a fake engine of this test's own
+ * (RdcuUasSubmit, its completion run from the fake host's wait hook in
+ * deferred context, as the engine completes in its own context). It
+ * checks:
+ *
+ *   - the transport made from the engine's list: its units, its largest
+ *     command, the engine's number of each place;
+ *   - the request built: the engine's unit by place, the CDB and its
+ *     length, the data's address, length and direction (none with no
+ *     data), the attribute simple, the bound in whole seconds rounded up
+ *     (0 the engine's own), never past the hold, 18 bytes of sense room;
+ *   - the call counted across the submit alone: entered once, left before
+ *     the wait; no engine to enter, nothing submitted; a submit refused
+ *     gone or for a parameter; a unit not listed and a CDB length out of
+ *     bounds refused with nothing submitted; no memory;
+ *   - the answer: the status without its flags, KEPT renamed with or
+ *     without the autosense bit, the SCSI status, the bytes moved, the
+ *     sense told by its length and cut to 18;
+ *   - the wait: the completion waited for across more than one wait's
+ *     bound; a wait cancelled with the command held answered KEPT and the
+ *     block left to the completion, which frees it; a completion and the
+ *     cancel in the same step taking the answer; nothing left allocated
+ *     but the block an abandoned command holds until its completion;
+ *   - no service called against the contract's rules.
+ *
+ * Built and run by scripts/test-msxp.ps1, which also builds the altered
+ * copies of rdcuasmu.c into it. A host test's code: it uses the C library.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include "rdcuasmu.h"
+#include "rdcuclfh.h"
+
+static int Checks;
+static int Failures;
+
+static void Check(int ok, const char *what, int line)
+{
+    Checks++;
+    if (!ok) {
+        Failures++;
+        printf("FAIL line %d: %s\n", line, what);
+    }
+}
+#define CHECK(c, w) Check((c) ? 1 : 0, (w), __LINE__)
+
+/* ------------------------------------------------------------------ */
+/* The fake engine                                                    */
+/* ------------------------------------------------------------------ */
+
+static int EngineInst;                  /* its instance: an address of the test's */
+static RDCUUAS_REQ *Held;               /* the request submitted, not yet completed */
+static RDCUUAS_REQ Copy;                /* what was submitted */
+static int Submits;
+static RDCUCL_STATUS SubmitAnswer;
+static int Users;                       /* the host's count of calls */
+static int Enters;
+static int Leaves;
+static int NoEngine;
+static int UsersAtComplete;
+static int CtxAtComplete;
+
+/* What the completion answers, and when (virtual ms into the wait; -1 never). */
+static ULONG AnsStatus;
+static ULONG AnsScsi;
+static ULONG AnsSenseLength;
+static ULONG AnsMoved;
+static long CompleteAt;
+static long CancelAt;
+static long Step;
+
+RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
+{
+    Submits++;
+    if (inst != (RDCUCL_INST *)&EngineInst) {
+        return RDCUCL_E_PARAM;
+    }
+    Copy = *req;
+    if (SubmitAnswer != RDCUCL_OK) {
+        return SubmitAnswer;
+    }
+    Held = req;
+    return RDCUCL_OK;
+}
+
+static void Complete(void)
+{
+    RDCUUAS_REQ *r = Held;
+    ULONG i;
+
+    Held = NULL;
+    UsersAtComplete = Users;
+    CtxAtComplete = ClFhContext();
+    r->SrbStatus = AnsStatus;
+    r->ScsiStatus = AnsScsi;
+    r->Transferred = AnsMoved;
+    r->SenseLength = AnsSenseLength;
+    for (i = 0; i < AnsSenseLength && i < r->SenseRoom; i++) {
+        r->Sense[i] = (UCHAR)(0x70 + i);
+    }
+    r->Complete(r);
+}
+
+static void Hook(RDCUCL_HOST *host, PVOID context)
+{
+    (void)context;
+    Step++;
+    if (Held != NULL && CompleteAt >= 0 && Step >= CompleteAt) {
+        Complete();
+    }
+    if (CancelAt >= 0 && Step >= CancelAt && !host->Cancelled) {
+        ClFhDetachBegin(host);
+    }
+}
+
+static RDCUCL_INST *Enter(PVOID fe)
+{
+    Enters++;
+    if (fe != (PVOID)&Users || NoEngine) {
+        return NULL;
+    }
+    Users++;
+    return (RDCUCL_INST *)&EngineInst;
+}
+
+static void Leave(PVOID fe)
+{
+    (void)fe;
+    Leaves++;
+    Users--;
+}
+
+/* ------------------------------------------------------------------ */
+/* The host                                                           */
+/* ------------------------------------------------------------------ */
+
+static RDCUCL_HOST Host;
+static RDCUUAS_MU Mu;
+static RDCUMS_XPORT Xp;
+static RDCUMS_XCMD Cmd;
+static UCHAR Data[4096];
+
+static void Start(void)
+{
+    RDCUUAS_LUN_INFO info;
+
+    ClFhReset();
+    ClFhHostInit(&Host, NULL, 0);
+    Host.WaitHook = Hook;
+    ClFhSetContext(CLFH_CTX_WORK);
+    memset(&info, 0, sizeof(info));
+    info.Count = 2;
+    info.Lun[0] = 0;
+    info.Lun[1] = 5;
+    info.MaxTransfer = 0x20000;
+    RdcuUasMuInit(&Mu, &Host, Enter, Leave, (PVOID)&Users, &info, &Xp);
+    Held = NULL;
+    memset(&Copy, 0, sizeof(Copy));
+    Submits = 0;
+    SubmitAnswer = RDCUCL_OK;
+    Users = 0;
+    Enters = 0;
+    Leaves = 0;
+    NoEngine = 0;
+    UsersAtComplete = -1;
+    CtxAtComplete = -1;
+    AnsStatus = RDCUUAS_SRB_SUCCESS;
+    AnsScsi = 0;
+    AnsSenseLength = 0;
+    AnsMoved = 0;
+    CompleteAt = 3;
+    CancelAt = -1;
+    Step = 0;
+}
+
+static void Make(UCHAR unit, UCHAR op, UCHAR dir, ULONG length, ULONG timeoutMs)
+{
+    memset(&Cmd, 0, sizeof(Cmd));
+    Cmd.Unit = unit;
+    Cmd.Cdb[0] = op;
+    Cmd.Cdb[1] = 0x11;
+    Cmd.Cdb[9] = 0x99;
+    Cmd.CdbLength = 10;
+    Cmd.Direction = dir;
+    Cmd.Data = length != 0 ? Data : NULL;
+    Cmd.DataLength = length;
+    Cmd.TimeoutMs = timeoutMs;
+    Cmd.Status = 0xEE;
+}
+
+static void Go(void)
+{
+    Step = 0;
+    Xp.Command(Xp.Context, &Cmd);
+}
+
+static void Finish(int blocks, int line)
+{
+    Check(ClFhMemLive == blocks, blocks ? "the abandoned block left to the completion" : "nothing left allocated", line);
+    Check(Users == 0 && Enters - (NoEngine ? Enters : 0) == Leaves, "every call entered left", line);
+    Check(ClFhViolations() == 0, "no service called against its rules", line);
+}
+
+/* ------------------------------------------------------------------ */
+/* The cases                                                          */
+/* ------------------------------------------------------------------ */
+
+static void TestInit(void)
+{
+    Start();
+    CHECK(Xp.Command == RdcuUasMuCommand && Xp.Context == &Mu && Xp.Units == 2 && Xp.MaxXfer == 0x20000 &&
+          Xp.Vendor == 0 && Xp.Product == 0, "the transport made from the engine's list");
+    CHECK(Mu.Count == 2 && Mu.Lun[0] == 0 && Mu.Lun[1] == 5 && Mu.Host == &Host, "the engine's number of each place");
+    Finish(0, __LINE__);
+}
+
+static void TestRequest(void)
+{
+    Start();
+    Make(1, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsMoved = 512;
+    Go();
+    CHECK(Submits == 1 && Copy.Lun == 5 && Copy.CdbLength == 10 && Copy.Cdb[0] == 0x28 && Copy.Cdb[1] == 0x11 &&
+          Copy.Cdb[9] == 0x99 && Copy.Buffer == Data && Copy.Length == 512 && Copy.Direction == UAS_DIR_IN,
+          "the request: the engine's unit, the CDB, the data");
+    CHECK(Copy.Attribute == UAS_TASK_SIMPLE && Copy.TimeoutS == 20 && Copy.Flags == 0 && Copy.Sense != NULL &&
+          Copy.SenseRoom == 18 && Copy.Complete != NULL, "simple, 20 s, never past the hold, 18 bytes of sense room");
+    CHECK(Enters == 1 && Leaves == 1 && UsersAtComplete == 0, "entered once, left before the wait");
+    CHECK(CtxAtComplete == CLFH_CTX_DEFERRED, "the completion in the engine's own context");
+    CHECK(Cmd.Status == RDCUMS_S_SUCCESS && Cmd.Transferred == 512 && Cmd.SenseLength == 0, "the answer");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x2A, RDCUMS_DIR_OUT, 100, 1500);
+    Go();
+    CHECK(Copy.Lun == 0 && Copy.Direction == UAS_DIR_OUT && Copy.TimeoutS == 2, "out, 1.5 s given as 2");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x00, RDCUMS_DIR_NONE, 0, 0);
+    Go();
+    CHECK(Copy.Direction == UAS_DIR_NONE && Copy.Buffer == NULL && Copy.Length == 0 && Copy.TimeoutS == 0,
+          "no data: no direction, no address; no bound, the engine's own");
+    Finish(0, __LINE__);
+    /* bounds near the ULONG's top: rounded up with no overflow */
+    Start();
+    Make(0, 0x00, RDCUMS_DIR_NONE, 0, 4294967000UL);
+    Go();
+    CHECK(Copy.TimeoutS == 4294967UL, "4294967000 ms given as 4294967 s");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x00, RDCUMS_DIR_NONE, 0, 0xFFFFFFFFUL);
+    Go();
+    CHECK(Copy.TimeoutS == 4294968UL, "0xFFFFFFFF ms given as 4294968 s, not wrapped");
+    Finish(0, __LINE__);
+}
+
+static void TestAnswers(void)
+{
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_ERROR | RDCUUAS_SRB_AUTOSENSE_VALID;
+    AnsScsi = 0x02;
+    AnsSenseLength = 18;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_ERROR && Cmd.ScsiStatus == 0x02 && Cmd.SenseLength == 18 && Cmd.Sense[0] == 0x70 &&
+          Cmd.Sense[17] == 0x70 + 17, "CHECK CONDITION with sense: the flag off, the sense given");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_ERROR | RDCUUAS_SRB_AUTOSENSE_VALID;
+    AnsScsi = 0x02;
+    AnsSenseLength = 30;
+    Go();
+    CHECK(Cmd.SenseLength == 18, "more sense said than 18: 18 given");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_KEPT;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_KEPT, "KEPT renamed");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_KEPT | RDCUUAS_SRB_AUTOSENSE_VALID;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_KEPT, "KEPT with the autosense bit renamed");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_BUS_RESET | 0x40UL;
+    Go();
+    CHECK(Cmd.Status == RDCUUAS_SRB_BUS_RESET, "a frozen queue's flag off");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_DATA_OVERRUN;
+    AnsMoved = 100;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_XS_OVERRUN && Cmd.Transferred == 100, "a short transfer passed");
+    Finish(0, __LINE__);
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    AnsStatus = RDCUUAS_SRB_NO_DEVICE;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_NO_DEVICE, "NO_DEVICE passed");
+    Finish(0, __LINE__);
+}
+
+static void TestRefused(void)
+{
+    Start();
+    NoEngine = 1;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_NO_DEVICE && Submits == 0 && Leaves == 0, "no engine: no device, nothing submitted");
+    NoEngine = 0;
+    Enters = 0;
+    Finish(0, __LINE__);
+    Start();
+    SubmitAnswer = RDCUCL_E_GONE;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_NO_DEVICE && Submits == 1 && Leaves == 1, "a submit refused gone: no device");
+    Finish(0, __LINE__);
+    Start();
+    SubmitAnswer = RDCUCL_E_PARAM;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Leaves == 1, "a submit refused for a parameter: invalid");
+    Finish(0, __LINE__);
+    Start();
+    Make(2, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Submits == 0 && Enters == 0, "a unit not listed: nothing submitted");
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Cmd.CdbLength = 0;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Submits == 0, "a CDB of no byte refused");
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Cmd.CdbLength = 17;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Submits == 0, "a CDB past 16 bytes refused");
+    Finish(0, __LINE__);
+    Start();
+    ClFhMemFailAt = 1;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_ERROR && Submits == 0 && Enters == 0, "no memory: an error, nothing submitted");
+    ClFhMemFailAt = 0;
+    Finish(0, __LINE__);
+}
+
+static void TestWait(void)
+{
+    /* longer than one wait's bound */
+    Start();
+    CompleteAt = 2500;
+    AnsMoved = 512;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_SUCCESS && Cmd.Transferred == 512 && Step >= 2500, "waited for across three bounds");
+    Finish(0, __LINE__);
+    /* cancelled with the command held: KEPT, the block the completion's */
+    Start();
+    CompleteAt = -1;
+    CancelAt = 5;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_KEPT && Held != NULL, "cancelled with the command held: answered KEPT");
+    Finish(1, __LINE__);
+    if (Held != NULL) {
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        Complete();
+        ClFhSetContext(CLFH_CTX_WORK);
+    }
+    CHECK(ClFhMemLive == 0, "the completion frees the abandoned block");
+    CHECK(ClFhViolations() == 0, "no service called against its rules");
+    /* the completion and the cancel in one step: the answer taken */
+    Start();
+    CompleteAt = 4;
+    CancelAt = 4;
+    AnsStatus = RDCUUAS_SRB_SUCCESS;
+    AnsMoved = 64;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_SUCCESS && Cmd.Transferred == 64, "completed before the cancel was seen: the answer taken");
+    Finish(0, __LINE__);
+}
+
+#include "rdcunopt.h"
+RDCU_TEST_MAIN_VOID(rdcuasmtBody)
+{
+    TestInit();
+    TestRequest();
+    TestAnswers();
+    TestRefused();
+    TestWait();
+    printf("rdcuasmt: %d checks, %d failures\n", Checks, Failures);
+    return Failures != 0;
+}

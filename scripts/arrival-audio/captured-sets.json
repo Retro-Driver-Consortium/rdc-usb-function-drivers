@@ -1,0 +1,128 @@
+{
+  "about": "The captured descriptor sets that come in (design record 0017, section 5.1; roadmap question 356): each a device's own descriptors, as usb-wdm-free holds them at the commit, written here as hex text (16 bytes to a line), since every tracked file is ASCII text. The bytes hold no serial number; the text files beside them in usb-wdm-free do not come.",
+  "source_project": "usb-wdm-free",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "dest": "tests/host/captured",
+  "files": [
+    {
+      "set": "sbx4",
+      "file": "tests/host/captured/sbx4-config0.hex",
+      "source": "src/audio/uac2/testdata/sbx4/config0.bin",
+      "blob": "349fe7983b348083f66192e9fdf02562723bfc9e",
+      "bytes": 1143,
+      "sha256": "89f0b2b70a9be2ddfd9bacb587db7426b8ac5d14727f7e42b6b21111fdafa7e7"
+    },
+    {
+      "set": "sbx4",
+      "file": "tests/host/captured/sbx4-xpconf.hex",
+      "source": "src/audio/uac2/testdata/sbx4/xpconf.bin",
+      "blob": "c99d4bd9cbc962665262e00c95e7d64c98584098",
+      "bytes": 1044,
+      "sha256": "e5f04f1787dcc1a351480546f0fa9d7147caf9ffcf9c1feb893cb5ffbaa6cfdf"
+    },
+    {
+      "set": "sbx4",
+      "file": "tests/host/captured/sbx4-device.hex",
+      "source": "src/audio/uac2/testdata/sbx4/device.bin",
+      "blob": "b290ec98a5fe719546cddcbce57cb6a0bf2df4a9",
+      "bytes": 18,
+      "sha256": "6a340ec6e5a54666c2fdba954773e56eac4014561a89c2a21bd60c109ef2e884"
+    },
+    {
+      "set": "sbx4",
+      "file": "tests/host/captured/sbx4-qualifier.hex",
+      "source": "src/audio/uac2/testdata/sbx4/qualifier.bin",
+      "blob": "414d480fc2d53fe6aec4088afd54c54e8abdb91e",
+      "bytes": 10,
+      "sha256": "f5aaffc6b16cc1c7a37e76ca4a227f3fec59f1933c8b29385c2b7a6a89568ff4"
+    },
+    {
+      "set": "alc4080",
+      "file": "tests/host/captured/alc4080-config0.hex",
+      "source": "src/audio/uac2/testdata/alc4080/config0.bin",
+      "blob": "9bfbbd1d6db4946528db9fc8b4e9e97ad96b2714",
+      "bytes": 3619,
+      "sha256": "82528e02a5958defeb628ea35958ef674653824dba01abe5cd4b1fad6661b260"
+    },
+    {
+      "set": "alc4080",
+      "file": "tests/host/captured/alc4080-device.hex",
+      "source": "src/audio/uac2/testdata/alc4080/device.bin",
+      "blob": "477e71abecdec8ea082abbbc2cd260cf274f0477",
+      "bytes": 18,
+      "sha256": "2df7f0d03a63efd318e729afa9c076ad83c54bf8097620a3cefa3411e9ed783b"
+    },
+    {
+      "set": "play2",
+      "file": "tests/host/captured/play2-config0.hex",
+      "source": "src/audio/uac2/testdata/play2/config0.bin",
+      "blob": "38261b0ec4e94e42e0df2e700dd4a2171dcaad17",
+      "bytes": 273,
+      "sha256": "fbc200d75b2f552fdb3b34ae83cb4c739fee471d4fa6dae92f1924d6682c72df"
+    },
+    {
+      "set": "play2",
+      "file": "tests/host/captured/play2-device.hex",
+      "source": "src/audio/uac2/testdata/play2/device.bin",
+      "blob": "02082a963d3e5f0cc2630d50805f2016e66b08ef",
+      "bytes": 18,
+      "sha256": "319bd14a625b6059ec30625716734b83b4ce6c0808b632e0be5fd43f9c585f63"
+    },
+    {
+      "set": "play2",
+      "file": "tests/host/captured/play2-hidreport.hex",
+      "source": "src/audio/uac2/testdata/play2/hidreport.bin",
+      "blob": "bb5cd19f977c06bb565e9f91db4830947cdce4a1",
+      "bytes": 109,
+      "sha256": "660c7ba72de44df803fe8109da328691aafdac9c5d8015c6c23c4f83beb9178a"
+    },
+    {
+      "set": "umtab",
+      "file": "tests/host/captured/umtab-config0.hex",
+      "source": "src/audio/usbmidi/testdata/umtab/CONFIG.BIN",
+      "blob": "fb269a3a98798e735bd2dc38ba69f8a285a66315",
+      "bytes": 101,
+      "sha256": "0b56db383a01a7814a84778e104b2a19045bc6e69d79651f824ebd7391a1b8c9"
+    },
+    {
+      "set": "umtab",
+      "file": "tests/host/captured/umtab-device.hex",
+      "source": "src/audio/usbmidi/testdata/umtab/DEVICE.BIN",
+      "blob": "ff469c3e6c6f43c73eeaa601148f9f8421e38250",
+      "bytes": 18,
+      "sha256": "f6575633acdd26f261ea172d00c67ad2c6d9f29679db1be25346ec2bf922a329"
+    },
+    {
+      "set": "brio100",
+      "file": "tests/host/captured/brio100-config0.hex",
+      "source": "src/video/uvc98/testdata/brio100/CONFIG.BIN",
+      "blob": "80ba1cf09da524a81eb55bb25ed50c8df38528a1",
+      "bytes": 2453,
+      "sha256": "4c6975d2262f3267ccd639c23a0843c4c101f71ea99d6c3768d6eb8d14d7eeb7"
+    },
+    {
+      "set": "cx31993m",
+      "file": "tests/host/captured/cx31993m-config0.hex",
+      "source": "src/audio/uac2/testdata/cx31993m/config0.bin",
+      "blob": "dfa5ed2714ca0083a781f3e4f90832d4a1301ce9",
+      "bytes": 285,
+      "sha256": "9a0d314a5a47ee458ed16a73583d600c6a813380b48f312b29c01cd81ae90f69"
+    },
+    {
+      "set": "cx31993m",
+      "file": "tests/host/captured/cx31993m-device.hex",
+      "source": "src/audio/uac2/testdata/cx31993m/device.bin",
+      "blob": "85e35fb69a5b717e54d37ca1e2ddfab0e61aa083",
+      "bytes": 18,
+      "sha256": "073e30fef717c65e445f40bab95b5c924b22f1b063297bc23789c66052ef1e9a"
+    },
+    {
+      "set": "brio100",
+      "file": "tests/host/captured/brio100-device.hex",
+      "source": "src/video/uvc98/testdata/brio100/DEVICE.BIN",
+      "blob": "ef296a3589d1393b5ded4b8eb08e777e1d69ae34",
+      "bytes": 18,
+      "sha256": "89609e342a2db7ad8525ccc2db5ca03cab139b719480353ecb0978e52ac20289"
+    }
+  ]
+}

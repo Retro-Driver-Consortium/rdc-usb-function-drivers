@@ -1,0 +1,7 @@
+; hidclass.def - the one export of HIDCLASS.SYS, the HID class stand-in (design record 0023,
+; sections 2.1 and 10): HidRegisterMinidriver, as every system read exports it.
+;
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+EXPORTS
+    HidRegisterMinidriver

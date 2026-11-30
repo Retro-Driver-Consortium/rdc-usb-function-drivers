@@ -1,0 +1,26 @@
+# rdcupad.amd64.imports - what rdcupad.sys (the game pad driver; design record
+# 0018, section 5) may import on amd64, for scripts/check-imports.ps1 -Amd64.
+# Drafted from the image scripts/build-pads.ps1 builds, which imports exactly
+# these rows.
+hidclass.sys!HidRegisterMinidriver
+ntoskrnl.exe!ExAllocatePoolWithTag
+ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!IoAllocateIrp
+ntoskrnl.exe!IoCancelIrp
+ntoskrnl.exe!IoFreeIrp
+ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoReleaseCancelSpinLock
+ntoskrnl.exe!IofCallDriver
+ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!KeAcquireSpinLockRaiseToDpc
+ntoskrnl.exe!KeClearEvent
+ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeReleaseSpinLock
+ntoskrnl.exe!KeSetEvent
+ntoskrnl.exe!KeWaitForSingleObject
+ntoskrnl.exe!PoCallDriver
+ntoskrnl.exe!PoStartNextPowerIrp
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwQueryValueKey

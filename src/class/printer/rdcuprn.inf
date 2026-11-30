@@ -1,0 +1,75 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+;
+; rdcuprn.inf - Windows 98 first edition and Second Edition: the USB printer
+; class driver rdcuprn.sys for printer class interfaces (class 07, subclass
+; 01, protocols 02 and 01) and its spooler port monitor rdcuprmn.dll, which
+; gives the ports USB001, USB002, ... (design record 0040, section 4.2;
+; questions 790, 791 and 867).
+;
+; Windows 98 has no usbprint.sys (record 0001, section 3.2), so a USB printer
+; has no driver and no port without this INF. Windows ME and later have
+; usbprint.sys and usbmon.dll of Windows' own; rdcuprnm.inf binds ME's, and
+; this INF is not staged there (detect, do not assume).
+;
+; Protocol 03 (IEEE 1284.4 only) is not listed, as in rdcuprnm.inf: the
+; driver refuses data on such an interface.
+;
+; The port monitor is a Win32 DLL the spooler loads, so it is a file of its
+; own beside the driver: copied to the SYSTEM folder and registered under
+; Control\Print\Monitors, the key the 98 spooler reads at its start. The
+; installer runs RUNDLL32 RDCUPRMN.DLL,InstallMonitor after the install so
+; the ports appear without a restart; the key written here is for the next
+; start. RdcUsbPrinterResetOnCancel is the monitor's setting, read by
+; rdcuprmn.c and written here at its default (off), never over a value
+; already there.
+;
+; rdcuprn.sys is built by scripts/build-prn.ps1 and rdcuprmn.dll by
+; scripts/build-prnmon.ps1 (design record 0040, sections 10 and 11).
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.1.0
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%Bidi%=RDCUPRN,USB\Class_07&SubClass_01&Prot_02
+%Uni%=RDCUPRN,USB\Class_07&SubClass_01&Prot_01
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuprn.sys=1
+rdcuprmn.dll=1
+
+[DestinationDirs]
+RDCUPRN.Copy=10,system32\drivers
+RDCUPRN.Monitor=10,system
+
+[RDCUPRN]
+CopyFiles=RDCUPRN.Copy,RDCUPRN.Monitor
+AddReg=RDCUPRN.AddReg
+
+[RDCUPRN.Copy]
+rdcuprn.sys
+
+[RDCUPRN.Monitor]
+rdcuprmn.dll
+
+[RDCUPRN.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,rdcuprn.sys
+HKLM,"System\CurrentControlSet\Control\Print\Monitors\%Monitor%","Driver",0x00020000,"rdcuprmn.dll"
+HKLM,"System\CurrentControlSet\Control\Print\Monitors\%Monitor%","RdcUsbPrinterResetOnCancel",0x00010003,0
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium drivers"
+Monitor="USB Printer Port (RDC)"
+Bidi="USB printing support (bidirectional) (RDC)"
+Uni="USB printing support (RDC)"

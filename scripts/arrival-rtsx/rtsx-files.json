@@ -1,0 +1,31 @@
+{
+  "about": "The plan of the candidate candidate/winusb-1.4-pre/rtsx (design record 0022, sections 6 and 10, step 3; roadmap task 13.1): WINUSB 1.4-pre's Realtek USB card reader files as they stand, each named by its path in WINUSB 1.4-pre and its SHA-256 (WINUSB 1.4-pre has no commit; roadmap question 214), with its line count. The check uses the tracked candidate.",
+  "source_snapshot": "WINUSB 1.4-pre",
+  "dest": "candidate/winusb-1.4-pre/rtsx",
+  "manifest": "candidate/winusb-1.4-pre/rtsx/ARRIVAL.tsv",
+  "count": 3,
+  "design_record": "record 0022 (proposed), sections 6 and 10, step 3; task 13.1",
+  "files": [
+    {
+      "source": "src/nt/src/rtsxusb.c",
+      "name": "rtsxusb.c",
+      "lines": 868,
+      "sha256": "ba0c40406871d8094f86e239b8711d4f098c443c6de9ba099114c91d29709540",
+      "notices": "none"
+    },
+    {
+      "source": "src/nt/src/sdcard.c",
+      "name": "sdcard.c",
+      "lines": 573,
+      "sha256": "88e002e3ab6c4f5ddc9db997d10b08fad64d8e77e5f063a9c0833decbf28fa16",
+      "notices": "none"
+    },
+    {
+      "source": "src/nt/src/sdcard.h",
+      "name": "sdcard.h",
+      "lines": 82,
+      "sha256": "33aec753f9d8f289d5712a094570d0f1084ec30a649c2477e22688c48b86b0b5",
+      "notices": "none"
+    }
+  ]
+}

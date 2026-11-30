@@ -1,0 +1,48 @@
+{
+  "about": "The plan of the candidate candidate/usb-wdm-free/usbprn (design record 0040, section 2): usb-wdm-free's files at the commit, each with its line count, the SHA-256 of its blob and its notices.",
+  "source_project": "usb-wdm-free",
+  "source_commit": "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b",
+  "source_prefix": "src/print/usbprn/",
+  "dest": "candidate/usb-wdm-free/usbprn",
+  "manifest": "candidate/usb-wdm-free/usbprn/ARRIVAL.tsv",
+  "count": 6,
+  "design_record": "record 0040, section 2; roadmap task 11.1",
+  "files": [
+    {
+      "source": "prncore.h",
+      "lines": 139,
+      "sha256": "2b34212aa7cd9fd5730c087724f48f01b205715451c6de9e791f909dbb7a6e70",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; the copyright lines of Linux drivers/usb/class/usblp.c (Michael Gee, Pavel Machek, Randy Dunlap, Vojtech Pavlik, Pete Zaitcev, David Paschal, Oliver Neukum)"
+    },
+    {
+      "source": "prncore.c",
+      "lines": 360,
+      "sha256": "a53aafe6f1b80dfa19bf429c80763da450c6a432bd59e1e6f751030946c21739",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng; the copyright lines of Linux drivers/usb/class/usblp.c (Michael Gee, Pavel Machek, Randy Dunlap, Vojtech Pavlik, Pete Zaitcev, David Paschal, Oliver Neukum)"
+    },
+    {
+      "source": "hosttest.c",
+      "lines": 269,
+      "sha256": "bd3beff947c15ea1c2880f8d3adf0f5182791e17650528fb3dcdd39ac6c6f469",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbprn.h",
+      "lines": 57,
+      "sha256": "53fde2b360c23435d63a1068928565d973b66b60fd12d97fdbc8771faad65c2c",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbprn.c",
+      "lines": 1601,
+      "sha256": "8d530308dabecab509ba14e96d393c8cc2d2c391f8ec761266770c3b8496bee5",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    },
+    {
+      "source": "usbprnmn.c",
+      "lines": 698,
+      "sha256": "072c5196f6e3311c9509e136c0c456b8c93d14b34cfc9331811a40d90387faec",
+      "notices": "SPDX-License-Identifier: GPL-2.0-or-later; Copyright (C) 2026 Yeo Kheng Meng"
+    }
+  ]
+}

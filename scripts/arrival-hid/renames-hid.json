@@ -1,0 +1,31 @@
+{
+  "about": "Historical source ranges, placements and edits retained as provenance by record 0073. The former source comparison is retired.",
+  "source": {
+    "project": "USBNT",
+    "version": "1.3",
+    "repository": "https://github.com/ages2001/USBNT",
+    "snapshot": "WINUSB 1.4 NT line (1.3 snapshot)"
+  },
+  "rows": [
+    {
+      "kind": "setting",
+      "old": "UsbMouseInterval",
+      "new": "RdcUsbHidMouseInterval",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0005, question H2; proposed",
+      "here": "src/basic/hid/rdcuhdco.c (usbhid.c 583 and the log line of 596, HidAttach)",
+      "also_in": "src/ntos.c 112 (as \"UsbMouseInterval\" and L\"UsbMouseInterval\"; the NT host); README.md and CHANGELOG.md (USBNT's documents)"
+    },
+    {
+      "kind": "setting",
+      "old": "ReportWheel",
+      "new": "RdcUsbHidReportWheel",
+      "match": "word",
+      "contexts": ["c-string"],
+      "record": "0005, question H2; proposed",
+      "here": "src/basic/hid/rdcuhdco.c (usbhid.c 897, HidMouseHasWheel)",
+      "also_in": "src/ntos.c 60 (as \"ReportWheel\" and L\"ReportWheel\"; the NT host); README.md (USBNT's documents)"
+    }
+  ]
+}
