@@ -25,11 +25,12 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
-# Each file that installs a .sys on 64-bit Windows, with the catalog it
-# names. A file of src/ with an NTamd64 section that is not here must name
-# no catalog.
+# The templates that name a catalog for 64-bit Windows. The UAS lab twin
+# retains the shipped catalog directive and has no amd64 model.
+# Every other INF in src/ must name no catalog.
 CATALOGS = {
-    "src/class/uas/rdcuas.inf": "rdcuas.cat",
+    "src/basic/uas/rdcuas.inf": "rdcuas.cat",
+    "src/basic/uas/lab/rdcuasmp.inf": "rdcuas.cat",
     "src/class/audio/rdcuaud.inf": "rdcuaud.cat",
     "src/class/midi/rdcumidi.inf": "rdcumidi.cat",
     "src/manufacturer/gamepad/rdcupad/rdcupadx.inf": "rdcupad.cat",
@@ -81,7 +82,7 @@ def files():
 
 def altered(datas):
     """(name, rel, bytes) altered copies, each of which must be caught."""
-    uas = "src/class/uas/rdcuas.inf"
+    uas = "src/basic/uas/rdcuas.inf"
     aud = "src/class/audio/rdcuaud.inf"
     pad = "src/manufacturer/gamepad/rdcupad/rdcupadx.inf"
     cdc = "src/class/inf/rdcucdc.inf"

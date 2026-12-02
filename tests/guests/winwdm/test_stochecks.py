@@ -847,8 +847,13 @@ rdcumsnp: DOS letter D: assigned to Harddisk1 Partition1
     native["native_b3"] = True
     verdict = lambda t: verdicts(sc.w95_msc_checks("95osr2", t))
     expect(verdict(native)[("B3", "native-probe")] == "fail", "standard msc-stick passed with DOS-only evidence")
-    native["com"].insert(5, "ST B3 native")
-    expect(verdict(native)[("B3", "native-probe")] == "pass", "native B3 marker was refused")
+    for marker in ("ST B3 native", "ST B3 native ", "ST B3 native\t"):
+        native["com"].insert(5, marker)
+        expect(verdict(native)[("B3", "native-probe")] == "pass", "native B3 marker was refused: %r" % marker)
+        native["com"].pop(5)
+    native["com"].insert(5, "ST B3 native failed ")
+    expect(verdict(native)[("B3", "native-probe")] == "fail", "unexpected native B3 text was accepted")
+    native["com"][5] = "ST B3 native "
     expect(verdict(native)[("B3", "replugged")] == "fail", "native B3 passed without a QMP replug")
     expect(verdict(native)[("B3", "function-restarted")] == "fail", "native B3 passed without a new USB start")
     native["host"]["cut"]["replugged"] = True

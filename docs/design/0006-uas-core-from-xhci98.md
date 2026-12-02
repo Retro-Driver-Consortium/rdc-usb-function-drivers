@@ -77,7 +77,7 @@ Every line of `uas_iu.c`, `uas_iu.h`, `test_uas.c` and `test_harness.h` is place
 | 18-476 | `UasTagInit` to `UasTagsInUse`, `UasLunEncode`, `UasLunDecode`, `uasZero`, `uasPut16`, `uasGet16`, `UasIuBuildCommand`, `UasIuBuildTaskMgmt`, `UasIuParse`, `UasParseConfig`, `UasParseReportLuns`, `UasSrbStatus`, `UasCdbDirection`, `UasCdbDataDirection` | IU | `src/uas/uas_iu.c` |
 | 477-703 | `UasBuildId` and its helpers | W | left out |
 | 704-828 | `UasTeleBucket`, `UasTeleDepthBucket`, `UasTeleAdd64`, `UasPolicyValue`, `UasDeviceLimit` | B | left out |
-| 829-935 | `UasSenseClass`, `UasVpdListComplete`, `UasVpdListHas`, `UasIdMatch` | E | left out |
+| 829-935 | `UasSenseClass`, `UasVpdListComplete`, `UasVpdListHas`, `UasIdMatch` | E | The decisions arrived in record 0012. [Record 0078](0078-uas-removable-resume-identity.md) departs from xHCI98 record 20, B6/B7, by checking strong identity for removable media. |
 | 936-957 | `UasWakeDecide` | B | left out |
 | 958-1650 | `UasPtHeaderSize` to `UasSmartResult`, with their helpers | W | left out |
 | 1651-1734 | `UasNoAtaCdb`, `UasAtaBit`, `UasAtaRefusal`, `UasInvalidOpcodeSense`, `UasInvalidCdbSense` | D | left out |

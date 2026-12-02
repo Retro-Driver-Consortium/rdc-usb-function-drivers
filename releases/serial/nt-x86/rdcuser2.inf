@@ -30,7 +30,7 @@ Signature="$Windows NT$"
 Class=Ports
 ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=11/30/2026,0.1.1.0
+DriverVer=12/02/2026,0.1.2.0
 
 [Manufacturer]
 %Provider%=Models,NTx86

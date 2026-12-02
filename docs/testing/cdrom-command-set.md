@@ -1,5 +1,7 @@
 # The CD and DVD command set, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0007: the CD and DVD command set of `src/cdrom` (WINUSB 1.2's MMC commands and medium tracking, arrived, and the MMC commands written here), built and run on the build host against a fake drive, with two compilers; and the arrival's checks.
 
 ## What was run

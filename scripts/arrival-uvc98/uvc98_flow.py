@@ -57,13 +57,8 @@ EXPECTED = {
 
 
 def read_sources(m):
-    out = {}
-    for s in m["files"]:
-        p = os.path.join(REPO_ROOT, s)
-        if os.path.isfile(p):
-            with open(p, "rb") as f:
-                out[s] = base.lf_lines(f.read())
-    return out
+    return {name: base.lf_lines(base.candidate_bytes(name)) for name in m["files"]
+            if name in EXPECTED}
 
 
 def map_errors(m, sources):

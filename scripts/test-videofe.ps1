@@ -5,11 +5,11 @@
 # test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-videofe.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants]
+#       [-NoMutants] [-AlterJobs <n>]
 #
 # The test, tests\host\rdcuvdtf.c, holds the formats and the conversions to
 # RGB24 of src\class\video\rdcuvdfm.c (the formats' part; the controls'
@@ -38,6 +38,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -57,19 +58,24 @@ $Inc = @("$Video", "$Root\src\include", "$Root\tests\host")
 
 # Each mutant: a name, the rule it breaks, and its edits (fragment,
 # replacement) of rdcuvdfm.c.
+$NL = "`r`n"
 $Mutants = @(
     @{ Name = "odd-width"; Rule = "a YUY2, UYVY, NV12 or I420 frame of an odd width not offered";
        Edits = @(, @("if (Raw[k].EvenWidth && (fr->Width & 1)) return 0;", ";")) },
     @{ Name = "yuy2-size"; Rule = "a YUY2 frame's largest size equal to width times height times 2";
        Edits = @(, @("return fr->MaxFrameSize == bytes && bytes <= maxStage;", "return bytes <= maxStage;")) },
     @{ Name = "stage-bound"; Rule = "a frame past the staging buffer's bound left out";
-       Edits = @(, @("return fr->MaxFrameSize == bytes && bytes <= maxStage;", "return fr->MaxFrameSize == bytes;")) },
+       Edits = @(@("    ULONG bytes;$NL", "    ULONG bytes;$NL    (void)maxStage;$NL"),
+                 @("    return fr->MaxFrameSize == bytes && bytes <= maxStage;$NL", "    return fr->MaxFrameSize == bytes;$NL")) },
     @{ Name = "overflow"; Rule = "the products' overflow checked";
        Edits = @(, @("if (a != 0 && b > 0xFFFFFFFFUL / a) return 1;", ";")) },
     @{ Name = "convert-room"; Rule = "the conversion's read room checked";
-       Edits = @(, @("if (MulOverflow(stride, height, &dstNeed) || dstBytes < dstNeed) return 0;", "if (MulOverflow(stride, height, &dstNeed)) return 0;")) },
+       Edits = @(@("       is refused before the source or the read is touched */$NL", "       is refused before the source or the read is touched */$NL    (void)dstBytes;$NL"),
+                 @("    if (MulOverflow(stride, height, &dstNeed) || dstBytes < dstNeed) return 0;$NL", "    if (MulOverflow(stride, height, &dstNeed)) return 0;$NL")) },
     @{ Name = "convert-source"; Rule = "the conversion's source bytes checked";
-       Edits = @(, @("if (Yuy2Bytes(width, height, &srcNeed) || srcBytes < srcNeed) return 0;", "if (0) return 0;")) },
+       Edits = @(@("    ULONG stride, srcNeed, dstNeed, x, y;$NL", "    ULONG stride, dstNeed, x, y;$NL"),
+                 @("       is refused before the source or the read is touched */$NL", "       is refused before the source or the read is touched */$NL    (void)srcBytes;$NL"),
+                 @("    if (Yuy2Bytes(width, height, &srcNeed) || srcBytes < srcNeed) return 0;$NL", "")) },
     @{ Name = "stride-overflow"; Rule = "a width whose RGB24 row overflows refused";
        Edits = @(, @("if (width > (0xFFFFFFFFUL - 3u) / 3u) return 0;", "if (0) return 0;")) },
     @{ Name = "other-format"; Rule = "an H.264 format not offered";
@@ -81,11 +87,14 @@ $Mutants = @(
     @{ Name = "chroma-overflow"; Rule = "a 12-bit frame's chroma added with its overflow checked";
        Edits = @(, @("if (pixels > 0xFFFFFFFFUL - half) return 1;", ";")) },
     @{ Name = "rgb-once"; Rule = "one RGB24 entry for each size";
-       Edits = @(, @("if (!RgbTaken(table, fr->Width, fr->Height) &&", "if (")) },
+       Edits = @(@("ULONG RdcuVdFmBuild(const WINUSB_CAMERA *cam, ULONG maxStage, RDCUVDFM *table)$NL{$NL    ULONG fmt, frame;$NL", "ULONG RdcuVdFmBuild(const WINUSB_CAMERA *cam, ULONG maxStage, RDCUVDFM *table)$NL{$NL    ULONG fmt, frame;$NL    (void)RgbTaken;$NL"),
+                 @("                if (!RgbTaken(table, fr->Width, fr->Height) &&$NL", "                if ($NL")) },
     @{ Name = "grey-colour"; Rule = "Y800 makes no RGB24 entry of a size a colour format has";
-       Edits = @(, @("(Raw[k].Colour || !ColourHas(cam, fr->Width, fr->Height, maxStage)) &&", "1 &&")) },
+       Edits = @(@("ULONG RdcuVdFmBuild(const WINUSB_CAMERA *cam, ULONG maxStage, RDCUVDFM *table)$NL{$NL    ULONG fmt, frame;$NL", "ULONG RdcuVdFmBuild(const WINUSB_CAMERA *cam, ULONG maxStage, RDCUVDFM *table)$NL{$NL    ULONG fmt, frame;$NL    (void)ColourHas;$NL"),
+                 @("                    (Raw[k].Colour || !ColourHas(cam, fr->Width, fr->Height, maxStage)) &&$NL", "                    1 &&$NL")) },
     @{ Name = "colour-usable"; Rule = "only a colour frame offered keeps Y800 from a size";
-       Edits = @(, @("&& RawUsable(k, fr, maxStage)) return 1;", ") return 1;")) },
+       Edits = @(@("static int ColourHas(const WINUSB_CAMERA *cam, ULONG width, ULONG height, ULONG maxStage)$NL{$NL    ULONG fmt, frame;$NL", "static int ColourHas(const WINUSB_CAMERA *cam, ULONG width, ULONG height, ULONG maxStage)$NL{$NL    ULONG fmt, frame;$NL    (void)maxStage;$NL"),
+                 @("            if (fr->Width == width && fr->Height == height && RawUsable(k, fr, maxStage)) return 1;$NL", "            if (fr->Width == width && fr->Height == height ) return 1;$NL")) },
     @{ Name = "uyvy-order"; Rule = "UYVY's chroma taken as U, Y, V, Y";
        Edits = @(, @("int u = s[0] - 128, v = s[2] - 128;", "int u = s[2] - 128, v = s[0] - 128;")) },
     @{ Name = "nv12-rows"; Rule = "NV12's row of chroma pairs shared by two rows";
@@ -99,13 +108,15 @@ $Mutants = @(
     @{ Name = "conv-height"; Rule = "a conversion of an odd NV12 or I420 height refused";
        Edits = @(, @("if (Raw[k].EvenHeight && (height & 1)) return 1;", ";")) },
     @{ Name = "conv-source"; Rule = "the other conversions' source bytes checked";
-       Edits = @(, @("if (RawBytes(k, width, height, &srcNeed) || srcBytes < srcNeed) return 1;", "if (RawBytes(k, width, height, &srcNeed)) return 1;")) },
+       Edits = @(@("    /* as the YUY2 conversion: a row that would wrap is refused first */$NL", "    /* as the YUY2 conversion: a row that would wrap is refused first */$NL    (void)srcBytes;$NL"),
+                 @("    if (RawBytes(k, width, height, &srcNeed) || srcBytes < srcNeed) return 1;$NL", "    if (RawBytes(k, width, height, &srcNeed)) return 1;$NL")) },
     @{ Name = "conv-room"; Rule = "the other conversions' read room checked";
-       Edits = @(, @("if (MulOverflow(*stride, height, dstNeed) || dstBytes < *dstNeed) return 1;", "if (MulOverflow(*stride, height, dstNeed)) return 1;")) },
+       Edits = @(@("    /* as the YUY2 conversion: a row that would wrap is refused first */$NL", "    /* as the YUY2 conversion: a row that would wrap is refused first */$NL    (void)dstBytes;$NL"),
+                 @("    if (MulOverflow(*stride, height, dstNeed) || dstBytes < *dstNeed) return 1;$NL", "    if (MulOverflow(*stride, height, dstNeed)) return 1;$NL")) },
     @{ Name = "conv-stride"; Rule = "the other conversions refuse a width whose RGB24 row overflows";
        Edits = @(, @("if (width > (0xFFFFFFFFUL - 3u) / 3u) return 1;", "if (0) return 1;")) },
     @{ Name = "conv-pad"; Rule = "the other conversions write the row padding";
-       Edits = @(, @("    ULONG x;`r`n    for (x = width * 3u; x < stride; x++) d[x] = 0;", "    ;")) },
+       Edits = @(, @("    ULONG x;$NL    for (x = width * 3u; x < stride; x++) d[x] = 0;$NL", "    (void)d;$NL    (void)width;$NL    (void)stride;$NL    ;$NL")) },
     @{ Name = "dispatch"; Rule = "the conversion chosen by the source's code";
        Edits = @(, @("if (fourcc == WINUSB_FCC_GREY) return RdcuVdFmGreyToRgb24", "if (fourcc == WINUSB_FCC_GREY) return RdcuVdFmYuy2ToRgb24")) },
     @{ Name = "m420-not-offered"; Rule = "M420 not offered (record 0044, section 22)";
@@ -137,22 +148,23 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image
         # this build did not make (a failed build that could not replace an
         # older one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -196,7 +208,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -230,7 +242,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuvdtf:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

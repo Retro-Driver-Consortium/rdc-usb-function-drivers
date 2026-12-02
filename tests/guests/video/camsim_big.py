@@ -2,6 +2,7 @@
 """Large UVC configurations and an optional UAC 1.0 function for the viewer rig."""
 
 import argparse
+import importlib.machinery
 import importlib.util
 from pathlib import Path
 import struct
@@ -11,10 +12,12 @@ from types import SimpleNamespace
 # The rig starts this script with Python's isolated mode.
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from camsim_path import candidate_path
+from camsim_path import simulator_path
 
 
-spec = importlib.util.spec_from_file_location("candidate_uvcsim", candidate_path(__file__))
+model = str(simulator_path(__file__))
+loader = importlib.machinery.SourceFileLoader("candidate_uvcsim", model)
+spec = importlib.util.spec_from_file_location(loader.name, model, loader=loader)
 uvc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uvc)
 

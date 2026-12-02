@@ -55,6 +55,7 @@
 #include "rdcumssc.h"
 #include "rdcumsfs.h"
 #include "rdcumsnp.h"
+#include "rdcumsnl.h"
 #include "rdcumswd.h"
 #include "rdcuclsv.h"
 #include "rdcuclut.h"
@@ -1430,11 +1431,13 @@ static UCHAR NtLateDisks[NT_DISKS_MAX]; /* only the scan thread writes these */
 typedef struct NtLetter {
     ULONG Disk;
     ULONG Part;
-    BOOLEAN Owned;
+    PVOID Object;
     ULONG Slot;
     ULONG MediaGen;
 } NT_LETTER;
 static NT_LETTER NtLetters[NT_LETTERS];
+static NT_LINK_ROUTINES NtLinkRoutines;
+static BOOLEAN NtLinkDiscoveryLogged;
 
 static BOOLEAN NtSlotState(ULONG Slot, PULONG Gen, BOOLEAN *PlaceholderSeen)
 {
@@ -1460,62 +1463,143 @@ static BOOLEAN NtSlotMedium(ULONG Slot, PULONG Gen)
     return NtSlotState(Slot, Gen, NULL);
 }
 
+static void NtForgetLetter(NT_LETTER *Link)
+{
+    ObDereferenceObject(Link->Object);
+    Link->Object = NULL;
+}
+
 static void NtCleanLetters(void)
 {
     WCHAR path[] = L"\\DosDevices\\C:";
     UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attrs;
     ULONG i, gen;
     NTSTATUS st;
+    HANDLE handle;
+    PVOID object;
 
+    if (NtLinkRoutines.Open == NULL) {
+        return;
+    }
     RtlInitUnicodeString(&name, path);
+    InitializeObjectAttributes(&attrs, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
     for (i = 0; i < NT_LETTERS; i++) {
         NT_LETTER *link = &NtLetters[i];
 
-        if (link->Owned && (!NtSlotMedium(link->Slot, &gen) || gen != link->MediaGen)) {
-            path[12] = (WCHAR)(L'C' + i);
-            st = IoDeleteSymbolicLink(&name);
-            if (NT_SUCCESS(st) || st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {
-                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: released from Harddisk%u Partition%u\n",
-                            (unsigned)path[12], (unsigned)link->Disk, (unsigned)link->Part);
-                link->Owned = FALSE;
-            } else {
-                RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot delete DOS letter %c: (%x)\n",
-                            (unsigned)path[12], (unsigned)st);
-            }
+        if (link->Object == NULL || (NtSlotMedium(link->Slot, &gen) && gen == link->MediaGen)) {
+            continue;
         }
+        path[12] = (WCHAR)(L'C' + i);
+        st = NtLinkRoutines.Open(&handle, DELETE, &attrs);
+        if (st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {
+            NtForgetLetter(link);
+            continue;
+        }
+        if (st == STATUS_OBJECT_TYPE_MISMATCH) {
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: reassigned, left in place\n",
+                        (unsigned)path[12]);
+            NtForgetLetter(link);
+            continue;
+        }
+        if (NT_SUCCESS(st)) {
+            st = ObReferenceObjectByHandle(handle, 0, NULL, KernelMode, &object, NULL);
+            if (NT_SUCCESS(st)) {
+                ObDereferenceObject(object); /* The handle keeps it alive. */
+                if (object != link->Object) {
+                    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: reassigned, left in place\n",
+                                (unsigned)path[12]);
+                    (void)ZwClose(handle);
+                    NtForgetLetter(link);
+                    continue;
+                }
+                /* The handle still names this object if the DOS name changes. */
+                st = NtLinkRoutines.MakeTemporary(handle);
+                (void)ZwClose(handle);
+                if (NT_SUCCESS(st)) {
+                    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: released from Harddisk%u Partition%u\n",
+                                (unsigned)path[12], (unsigned)link->Disk, (unsigned)link->Part);
+                    NtForgetLetter(link);
+                } else {
+                    RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot delete DOS letter %c: (%x)\n",
+                                (unsigned)path[12], (unsigned)st);
+                }
+                continue;
+            }
+            (void)ZwClose(handle);
+        }
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot verify DOS letter %c: (%x)\n",
+                    (unsigned)path[12], (unsigned)st);
     }
 }
 
-static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen)
+static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIVER_OBJECT Owner)
 {
     WCHAR path[] = L"\\DosDevices\\C:", part[64];
     UNICODE_STRING name, target;
+    OBJECT_ATTRIBUTES attrs;
     ULONG i, current;
     NTSTATUS st;
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device, partition;
+    HANDLE handle;
+    PVOID object = NULL;
 
+    if (NtLinkRoutines.Create == NULL) {
+        return;
+    }
     for (i = 0; i < NT_LETTERS; i++) {
-        if (NtLetters[i].Owned && NtLetters[i].Part == Part && NtLetters[i].Disk == Disk) {
+        if (NtLetters[i].Object != NULL && NtLetters[i].Part == Part && NtLetters[i].Disk == Disk) {
             return;
         }
     }
+    if (!NtSlotMedium(Slot, &current) || current != Gen) {
+        return;
+    }
     NtPartitionName(part, Disk, Part);
     RtlInitUnicodeString(&target, part);
+    st = IoGetDeviceObjectPointer(&target, FILE_READ_ATTRIBUTES, &file, &device);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot open Harddisk%u Partition%u for a DOS letter (%x)\n",
+                    (unsigned)Disk, (unsigned)Part, (unsigned)st);
+        return;
+    }
+    partition = file->DeviceObject;
+    if (partition->DriverObject != Owner || file->FileName.Length != 0) {
+        ObDereferenceObject(file);
+        return;
+    }
     RtlInitUnicodeString(&name, path);
+    InitializeObjectAttributes(&attrs, &name, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
     for (i = 0; i < NT_LETTERS; i++) {
         NT_LETTER *link = &NtLetters[i];
 
-        if (link->Owned) {
+        if (link->Object != NULL) {
             continue;
         }
         if (!NtSlotMedium(Slot, &current) || current != Gen) {
+            ObDereferenceObject(file);
             return;
         }
         path[12] = (WCHAR)(L'C' + i);
-        /* The object manager checks and claims the name in one operation. */
-        st = IoCreateSymbolicLink(&name, &target);
+        /* The create both claims the name and identifies the object it created. */
+        st = NtLinkRoutines.Create(&handle, DELETE, &attrs, &target);
         if (st == STATUS_OBJECT_NAME_COLLISION) {
             continue;
         }
+        if (NT_SUCCESS(st)) {
+            st = ObReferenceObjectByHandle(handle, 0, NULL, KernelMode, &object, NULL);
+            if (!NT_SUCCESS(st)) {
+                NTSTATUS rollback = NtLinkRoutines.MakeTemporary(handle);
+
+                if (!NT_SUCCESS(rollback)) {
+                    RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot roll back DOS letter %c: (%x)\n",
+                                (unsigned)path[12], (unsigned)rollback);
+                }
+            }
+            (void)ZwClose(handle);
+        }
+        ObDereferenceObject(file);
         if (st != STATUS_SUCCESS) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot create DOS letter %c: (%x)\n",
                         (unsigned)path[12], (unsigned)st);
@@ -1525,11 +1609,12 @@ static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen)
         link->Part = Part;
         link->Slot = Slot;
         link->MediaGen = Gen;
-        link->Owned = TRUE;
+        link->Object = object;
         RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: assigned to Harddisk%u Partition%u\n",
                     (unsigned)path[12], (unsigned)Disk, (unsigned)Part);
         return;
     }
+    ObDereferenceObject(file);
     RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no free DOS letter for Harddisk%u Partition%u\n",
                 (unsigned)Disk, (unsigned)Part);
 }
@@ -1588,7 +1673,7 @@ static BOOLEAN NtRefreshLetters(ULONG N, PDRIVER_OBJECT Owner, ULONG Slot, ULONG
                 entry->PartitionNumber = n;
                 Missing--;
                 matched = TRUE;
-                NtLinkPartition(N, n, Slot, Gen);
+                NtLinkPartition(N, n, Slot, Gen, Owner);
                 break;
             }
         }
@@ -1664,7 +1749,7 @@ static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
               first->PartitionType == PARTITION_HUGE))) {
             RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: Harddisk%u has no partition table, trying Partition0\n",
                         (unsigned)N);
-            NtLinkPartition(N, 0, addr.TargetId, gen);
+            NtLinkPartition(N, 0, addr.TargetId, gen, File->DeviceObject->DriverObject);
         } else {
             for (i = 0; i < layout->PartitionCount; i++) {
                 PPARTITION_INFORMATION part = &layout->PartitionEntry[i];
@@ -1675,7 +1760,7 @@ static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
                         missing++;
                     } else if (part->PartitionNumber != 0 && part->PartitionNumber <= layout->PartitionCount) {
                         eligible = TRUE;
-                        NtLinkPartition(N, part->PartitionNumber, addr.TargetId, gen);
+                        NtLinkPartition(N, part->PartitionNumber, addr.TargetId, gen, File->DeviceObject->DriverObject);
                     }
                 }
             }
@@ -1836,8 +1921,15 @@ static void NtFinishRescan(void)
 
 static VOID NtScanThread(PVOID Context)
 {
+    ULONG work = (ULONG)(ULONG_PTR)Context;
+
+    if ((work & NtScanDisk) && NtLinkRoutines.Create == NULL &&
+        !RdcuMsNtLinkRoutines(&NtLinkRoutines) && !NtLinkDiscoveryLogged) {
+        NtLinkDiscoveryLogged = TRUE;
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: native DOS link routines unavailable\n");
+    }
     NtCleanLetters();
-    NtRescan((ULONG)(ULONG_PTR)Context);
+    NtRescan(work);
     NtCleanLetters();
     NtFinishRescan();
     (void)PsTerminateSystemThread(STATUS_SUCCESS);
@@ -2623,6 +2715,8 @@ static long NtBegin(PVOID Driver, PVOID Path)
     NtScanWork = 0;
     RdcuClUtSet(NtLateDisks, 0, sizeof(NtLateDisks));
     RdcuClUtSet(NtLetters, 0, sizeof(NtLetters));
+    RdcuClUtSet(&NtLinkRoutines, 0, sizeof(NtLinkRoutines));
+    NtLinkDiscoveryLogged = FALSE;
     NtScan = NtLateHost((PUNICODE_STRING)Path) ? NtScanReady : NtScanOff;
     NtBegun = TRUE;
     st = PsCreateSystemThread(&h, 0, NULL, NULL, NULL, NtThread, NULL);

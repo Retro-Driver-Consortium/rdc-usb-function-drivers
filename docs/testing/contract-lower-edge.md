@@ -1,5 +1,7 @@
 # The contract's lower edge, a draft, on the fake lower edge
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0002, section 10: the draft header of the class-driver contract's lower edge, `src/include/rdcuclle.h` (version 0.1, marked draft), built with a fake lower edge on the build host and checked by a host test, with two compilers.
 
 ## What was run

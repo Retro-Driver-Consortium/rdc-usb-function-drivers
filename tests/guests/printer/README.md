@@ -2,7 +2,7 @@
 
 Design record 0058. model.py is a simulated class 07/01/02 printer, with
 GET_DEVICE_ID, GET_PORT_STATUS and SOFT_RESET and a test-only bulk echo.
-It uses the existing serial candidate's redirect framing by import.
+It imports the serial simulator's redirect framing from local Git history.
 run_printer.py supplies that model to the hosted class guest rig and
 checks its printer outcomes. It is run only through the shared guest queue.
 Its --self-test runs without a guest, including missing-evidence cases.

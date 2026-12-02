@@ -1,5 +1,7 @@
 # The printer core, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0040, sections 7 and 9: the arrival of usb-wdm-free's `usbprn` pure parts (`src/class/printer`) and their host test; the engine (`rdcupren.c`), its host test and its altered copies. Host tests only: no controller, no system, no device; host-only, not visible in a guest.
 
 ## What was run

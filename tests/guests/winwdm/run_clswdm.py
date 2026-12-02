@@ -48,8 +48,8 @@ set-up start are rdc-usb-windows's: tests/guests/nt/ntvm.py and floppy.py
 and tests/guests/winwdm-usbd/run_wwusbd.py, imported from a checkout of
 that repository (--windows, else RDCU_WINDOWS, else the sibling
 ..\\rdc-usb-windows beside this repository) and only read. The PL2303 of
-case ser-pl2303 is candidate/usb-wdm-free/usbcom/chipemu.py of this
-repository, run by this script and exported to QEMU over usbredir.
+case ser-pl2303 uses usb-wdm-free chipemu.py from this repository's
+Git history, run by this script and exported to QEMU over usbredir.
 
 --pkg is a folder holding the case's files (package_names below); --base the
 installed system's disk, only read (the run works on a qcow2 overlay in
@@ -66,6 +66,7 @@ import argparse
 import hashlib
 import json
 import os
+from pathlib import Path
 import random
 import re
 import shutil
@@ -85,7 +86,7 @@ import stowdm  # noqa: E402
 
 SYSTEMS_WDM, CONTROLLERS_WDM, CASES_WDM = stowdm.SYSTEMS, stowdm.CONTROLLERS, stowdm.CASES
 REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
-CHIPEMU = os.path.join(REPO, "candidate", "usb-wdm-free", "usbcom", "chipemu.py")
+CHIPEMU = None
 
 XHCI = "PCI\\VEN_1B36&DEV_000D"
 ROOT_HUB = "USB\\RDCUXHCI_ROOT_HUB"
@@ -223,6 +224,9 @@ W95 = {
 # stochecks.w95_msc_checks, hid-kbd's and ser-ftdi's), names prefixed stick:, kbd: and ftdi:.
 W95["combo"] = {"kind": "combo", "parts": ("msc", "hid", "ser"), "device": "usb-kbd", "hwid": "USB\\VID_0403&PID_6001",
                 "gone": True}
+W95["msc-depth1"] = dict(W95["msc-stick"])
+W95["msc-r55-release"] = dict(W95["msc-stick"])
+W95["msc-r55-order"] = dict(W95["msc-stick"])
 W95["uas-sj"] = {"kind": "msc", "hwid": "USB\\VID_174C&PID_5106", "uas": True}
 W95_CASES = tuple(sorted(W95))
 # the cases the other controllers (--controller uhci, ohci, ehci) are read with
@@ -361,7 +365,8 @@ def package_names(kind, case):
     if c["kind"] == "msc":
         # the port driver file of the side, which the I/O Supervisor loads for
         # the child devnode (record 0034, sections 2.12 and 2.16)
-        return w95_dropped(["WINWDM.386", img, "rdcumsc.sys", "rdcumsio.pdr"]) + (
+        release = ["rdcumsio.inf"] if case == "msc-r55-release" else []
+        return w95_dropped(["WINWDM.386", img, "rdcumsc.sys", "rdcumsio.pdr"] + release) + (
             ["rdcumscw.inf", uas_controller_name(), "RST95.EXE"] if c.get("uas") else [])
     return ["WINWDM.386", img, "rdcuhdu.sys", "hidclass.sys"] + \
         (["rdcuhit.exe", "rdcuh16.com"] if c["kind"] == "hidin" else [])
@@ -400,7 +405,7 @@ def data_files(case, write_bytes=DATA_BYTES):
 
 
 def w95_data_files(case):
-    size = W95_STICK_WRITE_BYTES if case == "msc-stick" else DATA_BYTES
+    size = W95_STICK_WRITE_BYTES if case in ("msc-stick", "msc-depth1", "msc-r55-release", "msc-r55-order") else DATA_BYTES
     return data_files(case, write_bytes=size)
 
 
@@ -444,6 +449,9 @@ def crlf(text):
 
 
 STAGE2 = b"WINWDM: stage 2 started"
+DEPTH1_TRACE = (b"Register_Device_Driver enter devnode %lx",
+                b"config callback enter devnode %lx",
+                b"start deferred for uncached image")
 
 
 def first_stage(path):
@@ -464,6 +472,23 @@ def check_package(pkg, kind, case, system=None):
     missing = [n for n in names if not os.path.isfile(os.path.join(pkg, n))]
     if missing:
         return None, missing
+    if kind == "w95" and case == "msc-r55-release":
+        if any(b"msprobe: " in Path(pkg, name).read_bytes() for name in ("rdcumsc.sys", "rdcumsio.pdr")):
+            return None, ["shipping rdcumsc.sys and rdcumsio.pdr"]
+        if not re.search(r"^DriverVer=[0-9]{2}/[0-9]{2}/[0-9]{4},",
+                         read(os.path.join(pkg, "rdcumsio.inf")), re.M | re.I):
+            return None, ["release-stamped rdcumsio.inf"]
+    if kind == "w95" and case == "msc-depth1":
+        image = Path(pkg, "WINWDM.386").read_bytes()
+        if not all(marker in image for marker in DEPTH1_TRACE):
+            return None, ["WINWDM.386 with deferred start and CONFIGMG tracing"]
+    if kind == "w95" and case == "msc-r55-order":
+        if not probe_image(pkg) or b" unconfigured" not in Path(pkg, "rdcumsc.sys").read_bytes():
+            return None, ["rdcumsc.sys with the IOS DCB probe"]
+        if b"msprobe: " not in Path(pkg, "rdcumsio.pdr").read_bytes():
+            return None, ["rdcumsio.pdr with the IOS probe"]
+        if b"CM_Remove_SubTree devnode %lx result %lx" not in Path(pkg, "WINWDM.386").read_bytes():
+            return None, ["WINWDM.386 with the native removal result trace"]
     if (CASES if kind == "nt" else W95)[case].get("uas"):
         try:
             uas_controller_inf(read(os.path.join(pkg, uas_controller_name())))
@@ -689,14 +714,16 @@ def plugged_late(case):
     return CASES[case].get("device") == "usb-kbd"
 
 
-def stick_args(img, bus="x1.0", port=None):
+def stick_args(img, bus="x1.0", port=None, attached=True):
     """QEMU's usb-storage on the controller (qemu-xhci) over a -blockdev node, which a
     device_del leaves in place (a -drive would go with the device), so the
     replug can add the device again over the same node. The Windows 95 kind
     names the port, so that a device plugged again is on the one it left."""
-    return ["-blockdev", "driver=qcow2,node-name=stk,file.driver=file,file.filename=%s" % img,
-            "-device", "usb-storage,id=dev1,bus=%s%s,drive=stk,removable=on,serial=%s" %
-            (bus, "" if port is None else ",port=%d" % port, STICK_SERIAL)]
+    args = ["-blockdev", "driver=qcow2,node-name=stk,file.driver=file,file.filename=%s" % img]
+    if attached:
+        args += ["-device", "usb-storage,id=dev1,bus=%s%s,drive=stk,removable=on,serial=%s" %
+                 (bus, "" if port is None else ",port=%d" % port, STICK_SERIAL)]
+    return args
 
 
 def stick_image(qimg, case, work):
@@ -938,11 +965,22 @@ class Echo(threading.Thread):
             pass
 
 
+def chipemu_path():
+    if CHIPEMU is not None:
+        return CHIPEMU
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, os.path.join(REPO, "scripts", "arrival"))
+    from candidate_history import simulator_file
+    base = "candidate/usb-wdm-free/usbcom/"
+    simulator_file(base + "acmemu.py")
+    return str(simulator_file(base + "chipemu.py"))
+
+
 def start_chip(part, port, run, python):
     log = os.path.join(run, "chipemu.jsonl")
     out = open(os.path.join(run, "chipemu-out.log"), "wb")
     try:
-        p = subprocess.Popen([python, "-I", CHIPEMU, "--port", str(port), "--log", log, "--part", part],
+        p = subprocess.Popen([python, "-I", chipemu_path(), "--port", str(port), "--log", log, "--part", part],
                              stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     except BaseException:
         out.close()
@@ -1461,7 +1499,22 @@ def w95_seconds(case, controller):
     return 900
 
 
-def w95_strun(combo=False, uas=False, native_b3=False, copy_only=False):
+R55_ENUM = r"HKEY_LOCAL_MACHINE\Enum\RDCUMS\GenDisk"
+R55_CLASS = r"HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\Class\Storage"
+
+
+def w95_r55_exports():
+    lines = []
+    for name, key in (("ENUM", R55_ENUM), ("CLASS", R55_CLASS)):
+        path = r"C:\ST\R55" + name + ".REG"
+        lines += ["if exist %s del %s" % (path, path),
+                  r"C:\WINDOWS\COMMAND\START.EXE /W C:\WINDOWS\REGEDIT.EXE /E %s %s" % (path, key),
+                  "echo ST R55-%s-BEGIN >COM1" % name, "if exist %s type %s >COM1" % (path, path),
+                  "echo. >COM1", "echo ST R55-%s-END >COM1" % name]
+    return lines
+
+
+def w95_strun(combo=False, uas=False, native_b3=False, copy_only=False, release_r55=False):
     """STRUN.BAT: the storage case's guest side on Windows 95, run at logon
     in a DOS box (COMMAND.COM: no arithmetic; CHOICE for the waits; FC and
     FIND for the compares, as rdc-usb-windows's E0STICK.BAT does). Its lines
@@ -1507,6 +1560,8 @@ def w95_strun(combo=False, uas=False, native_b3=False, copy_only=False):
                 ":%sbad" % label, "echo ST %s fail >COM1" % word, ":%sdone" % label]
     lines = ["@echo off", "if exist C:\\ST\\DONE.TXT goto end", "echo x>C:\\ST\\DONE.TXT", "echo ST BEGIN >COM1"]
     lines += find("DRIVE", "f1")
+    if release_r55:
+        lines += w95_r55_exports()
     lines += ["dir %S%:\\ >C:\\ST\\DIR.TXT", "find \"TESTDATA\" C:\\ST\\DIR.TXT >NUL",
               "if errorlevel 1 goto dirbad", "echo ST DIR ok >COM1", "goto dirdone", ":dirbad",
               "echo ST DIR fail >COM1", ":dirdone"]
@@ -1580,6 +1635,7 @@ W95_PLACE = {"WINWDM.386": "WINWDM", "HIDCLASS.SYS": "WINWDM", "RDCUXHCI.SYS": "
              "RDCUH16.COM": "WINWDM", "RDCUSRSS.EXE": "WINWDM", "SRRUN.BAT": "WINWDM",
              "RDCUMSC.SYS": "SYSTEM32\\DRIVERS", "RDCUMSIO.PDR": "SYSTEM\\IOSUBSYS", "RDCUMSPC.INF": "INF",
              "WINUSB.VXD": "SYSTEM", "WIN4G.VXD": "SYSTEM", "WINDRVCI.DLL": "SYSTEM", "WINUSB.PDR": "SYSTEM\\IOSUBSYS"}
+W95_PLACE["RDCUMSIO.INF"] = r"INF\OTHER"
 W95_PLACE.update({n: "INF" for n in ("WINUSB.INF", "WINUSBD.INF", "WINUSBH.INF", "WINUSBA.INF", "WINUSBV.INF",
                                      "WINUSBS.INF", "WINKBD.INF", "WINMOU.INF")})
 # The child devnode's test INF (tests/guests/msprobe/RDCUMSPC.INF, which carries no file): in the INF folder, so
@@ -1624,7 +1680,7 @@ def w95_setup_reg_winusb(case):
 
 
 def w95_native_b3(case):
-    return case == "msc-stick" and not WINUSB95[0] and W95_CONTROL[0] == "none"
+    return case in ("msc-stick", "msc-r55-order") and not WINUSB95[0] and W95_CONTROL[0] == "none"
 
 
 def w95_files(case, no_winwdm=False, native_b3=False):
@@ -1634,7 +1690,7 @@ def w95_files(case, no_winwdm=False, native_b3=False):
         return []
     k = W95[case]["kind"]
     return [n.upper() for n in package_names("w95", case)] + (["SRRUN.BAT"] if k == "ser" else []) + \
-        w95_dropped(["RDCUMSPC.INF"] if k in ("msc", "combo") else []) + (["RST95.EXE"] if native_b3 else [])
+        w95_dropped(["RDCUMSPC.INF"] if k in ("msc", "combo") and case != "msc-r55-release" else []) + (["RST95.EXE"] if native_b3 else [])
 
 
 W95_APPROX_INI = b"\r\n[WINWDM]\r\nWdmApproximate=1\r\n"
@@ -1643,6 +1699,8 @@ W95_APPROX_INI = b"\r\n[WINWDM]\r\nWdmApproximate=1\r\n"
 def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approximate=False):
     lines = ["@ECHO OFF", "C:", "ECHO ##SETUP %s## > COM1" % case, "MD C:\\WINDOWS\\SYSTEM32",
              "MD C:\\WINDOWS\\SYSTEM32\\DRIVERS", "MD C:\\WINDOWS\\WINWDM"]
+    if case == "msc-r55-release":
+        lines += [r"MD C:\WINDOWS\INF\OTHER"]
     lines += ["COPY B:\\%s C:\\WINDOWS\\%s\\%s" % (n, W95_PLACE[n], n) for n in w95_files(case, no_winwdm, native_b3)]
     if W95[case]["kind"] in ("msc", "combo"):
         lines += ["MD C:\\ST",
@@ -1675,7 +1733,8 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
     fs = ww.Fat12(open(boot, "rb").read())
     for n in BOOT_DROP:
         fs.delete(n)
-    copy_only = W95_CONTROL[0] == "copy-only"
+    release_r55 = case == "msc-r55-release"
+    copy_only = release_r55 or case == "msc-depth1" or W95_CONTROL[0] == "copy-only"
     # usbboot-xhci reuses this setup with packages that need no native probe.
     native_b3 = (not no_winwdm and w95_native_b3(case) and
                  os.path.isfile(os.path.join(pkg, "RST95.EXE")))
@@ -1713,8 +1772,8 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
             made["STRUN.BAT"] = hubtopo.guest_lines(sys.modules[__name__], topology, nt=False)
         else:
             made["STRUN.BAT"] = w95_strun(W95[case]["kind"] == "combo", W95[case].get("uas", False),
-                                         native_b3, copy_only=copy_only)
-        if not no_winwdm and not WINUSB95[0] and w95_dropped(["RDCUMSPC.INF"]):
+                                         native_b3, copy_only=copy_only, release_r55=release_r55)
+        if "RDCUMSPC.INF" in w95_files(case, no_winwdm, native_b3):
             shutil.copyfile(CHILD_INF, os.path.join(stage, "RDCUMSPC.INF"))
             files.append(os.path.join(stage, "RDCUMSPC.INF"))
         for n, b in w95_data_files(case).items():
@@ -2264,7 +2323,8 @@ def w95_sto_args(ww, case, run, drive, stick):
         if W95[case].get("uas") and CONTROLLER[0] == "xhci":
             d += ",p2=0,p3=4"
         args += ["-device", d]
-    args += (uas_args(stick) if W95[case].get("uas") else stick_args(stick, mbus, mport))
+    args += (uas_args(stick) if W95[case].get("uas") else
+             stick_args(stick, mbus, mport, attached=case != "msc-depth1"))
     if W95[case].get("uas"):
         args += uas_trace(run)
     args += ["-serial", "file:" + serial, "-debugcon", "file:" + debug]
@@ -2305,6 +2365,18 @@ def w95_sj_status(raw):
     return dict(files, outcome=outcome)
 
 
+def depth1_hub_ready(log):
+    hub = r"^WINWDM PnP: USB\\RDCUXHCI_ROOT_HUB\\\S+: "
+    return (re.search(hub + r"START_DEVICE 00000000$", log, re.M) is not None and
+            re.search(hub + r"Register_Device_Driver leave devnode [0-9a-f]+ result 0$", log, re.M | re.I)
+            is not None)
+
+
+def w95_plug_stick(cmd, bus, port):
+    cmd("device_add", driver="usb-storage", id="dev1", bus=bus, drive="stk", removable=True,
+        serial=STICK_SERIAL, **({} if port is None else {"port": str(port)}))
+
+
 def w95_sto_run(ww, a, run, drive, disk):
     """The storage case's run start on Windows 95: the stick on qemu-xhci
     from power-on; STRUN.BAT's lines read from COM1 every 3 s; the stick
@@ -2322,6 +2394,8 @@ def w95_sto_run(ww, a, run, drive, disk):
     g = ww.Guest(a.qemu, args, run, a.port, "run")
     t0, state, finished, cut = time.time(), 0, False, None
     tick, ticks = None, 0
+    late_plug = a.case == "msc-depth1"
+    plugged = False
     try:
         while time.time() - t0 < a.seconds:
             time.sleep(3)
@@ -2347,22 +2421,34 @@ def w95_sto_run(ww, a, run, drive, disk):
                                                        beats[-1] if beats else None,
                                                        clock[-1].strip() if clock else None, len(com),
                                                        os.path.getsize(debug) if os.path.exists(debug) else -1))
+            if late_plug and not plugged and "ST BEGIN" in com and depth1_hub_ready(read(debug)):
+                try:
+                    w95_plug_stick(g.q.cmd, mbus, mport)
+                except Exception as e:
+                    ww.say(run, "late stick insertion failed: %s" % e)
+                    break
+                plugged = True
+                ww.say(run, "depth-one stick plugged after the root hub started and registered")
             if state == 0 and "ST PULL-WAIT" in com and W95_CONTROL[0] == "nopull":
                 ww.say(run, "control nopull: the stick left in place at ST PULL-WAIT")
                 cut, state = {"pulled": False, "control": "nopull"}, 3
             if state == 0 and "ST PULL-WAIT" in com:
+                pull_line = read(debug).count("\n") if a.case == "msc-r55-order" else None
                 try:
                     g.q.cmd("device_del", id="dev1")
                     time.sleep(5)
                     cut = {"pulled": "dev1" not in g.q.cmd("human-monitor-command", **{"command-line": "info usb"})}
                 except Exception as e:
                     cut = {"pulled": False, "error": str(e)}
+                if pull_line is not None:
+                    cut["pull_line"] = pull_line
                 ww.say(run, "cut: %s" % cut)
                 state = 1
             elif state == 1 and "ST PLUG-WAIT" in com:
+                if a.case == "msc-r55-order":
+                    cut["replug_line"] = read(debug).count("\n")
                 try:
-                    g.q.cmd("device_add", driver="usb-storage", id="dev1", bus=mbus, drive="stk", removable=True,
-                            serial=STICK_SERIAL, **({} if mport is None else {"port": str(mport)}))
+                    w95_plug_stick(g.q.cmd, mbus, mport)
                     cut["replugged"] = True
                     ww.say(run, "stick plugged again")
                 except Exception as e:
@@ -2384,7 +2470,10 @@ def w95_sto_run(ww, a, run, drive, disk):
     except Exception as e:
         rb = {"equal": None, "error": str(e)}
     with open(os.path.join(run, "readback.json"), "w") as f:
-        json.dump({"readback": rb, "cut": cut, "copy_only": W95_CONTROL[0] == "copy-only"}, f, indent=1)
+        result = {"readback": rb, "cut": cut, "copy_only": late_plug or a.case == "msc-r55-release" or W95_CONTROL[0] == "copy-only"}
+        if late_plug:
+            result["late_plug"] = plugged
+        json.dump(result, f, indent=1)
     if W95[a.case].get("uas"):
         raw = os.path.join(run, "w95-status.raw")
         try:
@@ -3852,6 +3941,167 @@ def texts(run):
     return t
 
 
+def w95_r55_binding(system, log, com, storage):
+    def exported(name):
+        blocks = re.findall(r"^ST R55-%s-BEGIN\s*$\n(.*?)^ST R55-%s-END\s*$" % (name, name),
+                            com, re.M | re.S)
+        if len(blocks) != 1 or not blocks[0].lstrip().startswith("REGEDIT4"):
+            return {}
+        return {key.lower(): {name.lower(): value.lower() for name, value in values.items()}
+                for key, values in parse_reg(blocks[0]).items()}
+
+    # Tie the Enum instance to WINWDM's live child, rather than a key left on disk.
+    devices = set(re.findall(r"^WINWDM PnP: (RDCUMS\\GENDISK\\[^:\s]+): Create_DevNode 0, devnode [0-9a-f]+$",
+                             log.lower(), re.I | re.M))
+    enum = exported("ENUM")
+    key = enum.get("hkey_local_machine\\enum\\" + next(iter(devices), ""), {}).get("driver")
+    classes = exported("CLASS")
+    prefix = R55_CLASS.lower() + "\\"
+    bound = [("storage\\" + path[len(prefix):], values) for path, values in classes.items()
+             if path.startswith(prefix) and re.fullmatch(r"[0-9]+", path[len(prefix):])
+             and values.get("infsection") == "child" and values.get("devloader") == "*ios"
+             and values.get("portdriver") == "rdcumsio.pdr"
+             and values.get("infpath", "").rsplit("\\", 1)[-1] == "rdcumsio.inf"]
+    class_key = bound[0][0] if len(bound) == 1 else None
+    return [
+        stochecks.yes("V8", "release-copy", system == "95osr2" and storage["copy_only"] and
+                      not storage["probe"] and not stochecks.probe(stochecks.image_lines(log)),
+                      "OSR2 copy with shipping storage images"),
+        stochecks.yes("V8", "release-child-inf", class_key is not None,
+                      "Storage class entries bound by rdcumsio.inf [Child]: %s" % [name for name, _ in bound]),
+        stochecks.yes("V8", "driver-key-match", len(devices) == 1 and key is not None and key == class_key,
+                      "GenDisk %s: Enum Driver %r, release class key %r" % (sorted(devices), key, class_key)),
+    ]
+
+
+def depth1_start_line(log):
+    """Return the depth-one callback line after a deferred start publishes its disk."""
+    prefix = "WINWDM PnP: "
+    instance = w95_instance("msc-depth1")
+    node = prefix + instance + ": "
+    load = r"WINWDM PnP: loading .*\\rdcumsc\.sys"
+    entry = "WINWDM PnP: rdcumsc.sys: DriverEntry "
+    disk = r"WINWDM PnP: RDCUMS\\GENDISK\\[^:]+: "
+    registrations = set()
+    target = start = None
+    step = 0
+    for index, line in enumerate(log.splitlines(), 1):
+        reg = re.fullmatch(r"WINWDM PnP: (.+): Register_Device_Driver (enter|leave) devnode "
+                           r"([0-9a-f]+)(?: result ([0-9a-f]+))?", line, re.I)
+        if reg:
+            _, action, handle, _ = reg.groups()
+            if action == "enter":
+                if handle in registrations:
+                    return None
+                registrations.add(handle)
+                if line.startswith(node):
+                    if len(registrations) != 1 or target is not None:
+                        return None
+                    target = handle
+            elif handle not in registrations:
+                return None
+            else:
+                registrations.remove(handle)
+
+        if start is None:
+            if re.fullmatch(load, line, re.I) or line.startswith(entry) or line.startswith(node + "START_DEVICE"):
+                return None
+            callback = re.fullmatch(r"WINWDM PnP: config callback enter devnode ([0-9a-f]+) "
+                                    r"function 1 subfunction [0-9a-f]+ flags [0-9a-f]+ pass 0 thread 0", line)
+            if not callback or callback[1] != target:
+                continue
+            if registrations != {target}:
+                return None
+            start = index
+            required = [
+                re.escape(node) + r"start deferred for uncached image rdcumsc\.sys",
+                re.escape(node) + "start request queue enter",
+                re.escape(node) + "start request queue leave",
+                prefix + "config callback leave devnode " + target + " function 1 result 0",
+                re.escape(node) + "Register_Device_Driver leave devnode " + target + " result 0",
+                load,
+                r"WINWDM PnP: rdcumsc\.sys: map status 00000000, .* 0 missing",
+                re.escape(entry) + r"with .+",
+                re.escape(entry) + r"returned 00000000",
+                re.escape(node) + "AddDevice 00000000",
+                re.escape(node) + "START_DEVICE 00000000",
+                re.escape(node) + "Reenumerate_DevNode enter parent " + target + " flags 0 pass 0 thread 0 irql 0",
+                prefix + "enum callback parent " + target + ": owner " + re.escape(instance),
+                "(" + disk + ")Create_DevNode enter parent " + target,
+            ]
+            continue
+        elif match := re.fullmatch(required[step], line, re.I):
+            if match.lastindex:
+                required.append(re.escape(match[1]) + r"Create_DevNode returned 0, devnode [1-9a-f][0-9a-f]*")
+            step += 1
+            if step == len(required):
+                return start
+        elif (re.fullmatch(load, line, re.I) or line.startswith(entry) or
+              re.match(re.escape(node) + r"sync request [19] ", line) or
+              line.startswith(node + "START_DEVICE") or line.startswith(node + "AddDevice") or
+              line.startswith(node + "Register_Device_Driver leave") or
+              line.startswith(prefix + "config callback leave devnode " + target + " function 1 ")):
+            return None
+    return None
+
+
+def w95_r55_order(log, storage):
+    """Read the three teardown events for the same disk during the pull."""
+    def verdict(ok, why):
+        return stochecks.yes("V8", "pull-order", ok, why)
+
+    cut = storage["host"]["cut"] or {}
+    lines = log.split("\n")
+    start, end = cut.get("pull_line"), cut.get("replug_line")
+    if (storage["copy_only"] or not storage["native_b3"] or cut.get("pulled") is not True
+            or cut.get("replugged") is not True or type(start) is not int or type(end) is not int
+            or not 0 < start < end <= len(lines) - 1):
+        return verdict(False, "missing the native pull and replug window in debugcon")
+
+    before = "\n".join(lines[:start]).lower()
+    parent = re.escape(w95_instance("msc-r55-order").lower())
+    children = set(re.findall(r"^winwdm pnp: child (rdcums\\gendisk\\[^:\s]+) of " + parent +
+                              r"(?:: hardware ids .+)?$", before, re.M))
+    created = [(child, int(devnode, 16)) for child, devnode in re.findall(
+        r"^winwdm pnp: (rdcums\\gendisk\\[^:\s]+): create_devnode 0, devnode ([0-9a-f]+)$", before, re.M)
+               if child in children and int(devnode, 16)]
+    if len(created) != 1:
+        return verdict(False, "expected one live GenDisk devnode for the stick before the pull")
+    child, devnode = created[0]
+    probe = stochecks.probe(stochecks.image_lines(before))
+    ddbs = {v["ptr"] for k, v in probe if k == "isp" and v.get("what") == "create-ddb"
+            and v.get("result") == "0" and v.get("devnode") == "%08x" % devnode
+            and v.get("ptr") not in (None, "00000000")}
+    dcbs = {v["dcb"] for k, v in probe if k == "isp" and v.get("what") == "insert-calldown"
+            and v.get("result") == "0" and v.get("ddb") in ddbs and v.get("dcb")}
+    if not dcbs:
+        return verdict(False, "no IOS DCB linked to the stick's GenDisk devnode before the pull")
+
+    unconfigured, removed, subtree = [], [], []
+    prefix = "winwdm pnp: " + child + ": "
+    for number, line in enumerate(lines[start:end], start + 1):
+        line = line.lower().strip()
+        match = re.fullmatch(r"rdcumsis: unit \d+: its dcb ([0-9a-f]{8}) unconfigured", line)
+        if match and match[1] in dcbs:
+            unconfigured.append(number)
+        if line == prefix + "remove_device 00000000":
+            removed.append(number)
+        match = re.fullmatch(re.escape(prefix) + r"cm_remove_subtree devnode ([0-9a-f]+) result 0", line)
+        if match and int(match[1], 16) == devnode:
+            subtree.append(number)
+
+    if not len(unconfigured) == len(removed) == len(subtree) == 1:
+        return verdict(False, "expected one completion per event for %s, devnode %x; debugcon lines "
+                       "DCB unconfiguration %s, REMOVE_DEVICE %s, CM_Remove_SubTree success %s"
+                       % (child, devnode, unconfigured, removed, subtree))
+    # V8 reads the IOS event's position. Section 2.12 allows the
+    # DCB and child ends to arrive in either order.
+    events = sorted(zip((unconfigured[0], removed[0], subtree[0]),
+                        ("DCB unconfiguration", "REMOVE_DEVICE", "CM_Remove_SubTree success")))
+    return verdict(removed[0] < subtree[0], "%s, devnode %x: %s" %
+                   (child, devnode, " -> ".join("%s (line %d)" % (event, n) for n, event in events)))
+
+
 def sto_evaluate(kind, case, system, rc, t):
     """A storage case's checks (stochecks.py) over the run's texts."""
     if kind == "nt":
@@ -3881,6 +4131,18 @@ def sto_evaluate(kind, case, system, rc, t):
                 outcome = "invalid-status-report"
             checks.append(stochecks.yes("uas-sj", "probe-outcome", outcome == "ok", outcome))
         log, com = t["run-debugcon"], t["run-serial"]
+        if case == "msc-r55-release":
+            checks += w95_r55_binding(system, log, com, s)
+        if case == "msc-r55-order":
+            checks.append(w95_r55_order(log, s))
+        if case == "msc-depth1":
+            line = depth1_start_line(log)
+            checks += [
+                stochecks.yes("depth1", "late-plug", rb.get("late_plug") is True and depth1_hub_ready(log),
+                              "QMP inserted the stick after the root hub started and registered"),
+                stochecks.yes("depth1", "deferred-fresh-start", line is not None,
+                              "depth-one START deferred the first rdcumsc.sys load and published its disk, debugcon line %s" % line),
+            ]
     keep = stochecks.image_lines(log) + [l for l in log.splitlines() if l.startswith("host: ") or "WINWDM PnP" in l]
     keep += [l.strip() for l in com.splitlines() if l.startswith("ST ")]
     return {"checks": [{"what": "%s %s: %s" % (c["job"], c["check"], c["why"]), "passed": c["verdict"] == "pass"}
@@ -3924,7 +4186,8 @@ def evaluate(kind, case, t, system=None, rc=0):
         return out
     if case == "combo-parts":
         case = "combo"
-    if case in CASES and CASES[case]["kind"] == "msc":
+    if (kind == "w95" and case in ("msc-depth1", "msc-r55-release", "msc-r55-order")) or (
+            case in CASES and CASES[case]["kind"] == "msc"):
         return sto_evaluate(kind, case, system or ("nt40" if kind == "nt" else "95rtm"), rc, t)
     t = dict({k: "" for k in ("debugcon", "com1", "qtrace", "echo", "chip", "run-debugcon", "run-serial", "shots",
                               "ltrace", "offsets")}, **t)
@@ -4496,6 +4759,232 @@ def made_sj(kind, controller):
             "host": {"readback": {"equal": True}}, "rc": 0}
 
 
+def made_depth1():
+    from test_stochecks import w95
+
+    storage = w95("95osr2")
+    hub = "WINWDM PnP: " + root_hub_ids()[1] + ": "
+    stick = "WINWDM PnP: " + w95_instance("msc-depth1") + ": "
+    disk = r"WINWDM PnP: RDCUMS\GENDISK\C5B40EA4&0: "
+    trace = [
+        hub + "Register_Device_Driver enter devnode c1187ae4",
+        hub + "START_DEVICE 00000000",
+        hub + "Register_Device_Driver leave devnode c1187ae4 result 0",
+        stick + "Register_Device_Driver enter devnode c1187ba4",
+        "WINWDM PnP: config callback enter devnode c1187ba4 function 1 subfunction 1 flags 0 pass 0 thread 0",
+        stick + "start deferred for uncached image rdcumsc.sys",
+        stick + "start request queue enter",
+        stick + "start request queue leave",
+        "WINWDM PnP: config callback leave devnode c1187ba4 function 1 result 0",
+        stick + "Register_Device_Driver leave devnode c1187ba4 result 0",
+        r"WINWDM PnP: loading C:\WINDOWS\SYSTEM32\DRIVERS\rdcumsc.sys",
+        "WINWDM PnP: rdcumsc.sys: map status 00000000, 155648 bytes at C0F1B000, 56 imports, 0 missing",
+        r"WINWDM PnP: rdcumsc.sys: DriverEntry with System\CurrentControlSet\Services\Class\USB\0002",
+        "WINWDM PnP: rdcumsc.sys: DriverEntry returned 00000000",
+        stick + "AddDevice 00000000",
+        stick + "START_DEVICE 00000000",
+        stick + "Reenumerate_DevNode enter parent c1187ba4 flags 0 pass 0 thread 0 irql 0",
+        "WINWDM PnP: enum callback parent c1187ba4: owner " + w95_instance("msc-depth1"),
+        disk + "Create_DevNode enter parent c1187ba4",
+        disk + "Create_DevNode returned 0, devnode c11e182c",
+    ]
+    # The successful function start occurs in the trace above.
+    trace += [l for l in storage["debugcon"].splitlines() if l != stick + "START_DEVICE 00000000"]
+    com = storage["com"][:5] + ["ST COPY ok", "ST READBACK ok", "ST END"]
+    rb = dict(storage["host"], copy_only=True, late_plug=True)
+    return {"run-debugcon": "\n".join(trace) + "\n", "run-serial": "\n".join(com) + "\n",
+            "readback": json.dumps(rb)}
+
+
+def made_r55():
+    child = r"RDCUMS\GENDISK\C5B40EA4&0"
+    enum = ['[%s\\C5B40EA4&0]' % R55_ENUM, r'"Driver"="Storage\\0004"']
+    cls = ['[%s\\0004]' % R55_CLASS, r'"InfPath"="OTHER\\RDCUMSIO.INF"', '"InfSection"="Child"',
+           '"DevLoader"="*IOS"', '"PortDriver"="RDCUMSIO.PDR"']
+    com = ["ST DRIVE D ok", "ST R55-ENUM-BEGIN", "REGEDIT4"] + enum + ["ST R55-ENUM-END",
+           "ST R55-CLASS-BEGIN", "REGEDIT4"] + cls + ["ST R55-CLASS-END", "ST DIR ok", "ST READ ok",
+           "ST COPY ok", "ST READBACK ok", "ST WRITE ok", "ST END"]
+    log = ["rdcumswd: platform facts 00000095, upper side ios",
+           "WINWDM PnP: %s: START_DEVICE 00000000" % w95_instance("msc-r55-release"),
+           "WINWDM PnP: %s: Create_DevNode 0, devnode c1189b5c" % child]
+    rb = {"readback": {"equal": True, "bytes": W95_STICK_WRITE_BYTES}, "copy_only": True}
+    return {"run-debugcon": "\n".join(log) + "\n", "run-serial": "\n".join(com) + "\n",
+            "readback": json.dumps(rb), "probe": False}
+
+
+def selftest_r55_order(ok, ww, fl, a, work):
+    import test_stochecks
+
+    case = "msc-r55-order"
+    fixture = test_stochecks.w95("95osr2")
+    usb = "WINWDM PnP: " + w95_instance(case) + ": "
+    child = r"RDCUMS\GENDISK\C5B40EA4&0"
+    prefix = "WINWDM PnP: " + child + ": "
+    before = fixture["debugcon"].splitlines()[:-2] + [
+        "WINWDM PnP: child %s of %s: hardware ids RDCUMS\\GenDisk" % (child, w95_instance(case)),
+        prefix + "Create_DevNode 0, devnode c1882c60",
+    ]
+    unconfig = "rdcumsis: unit 0: its DCB c1600000 unconfigured"
+    remove = prefix + "REMOVE_DEVICE 00000000"
+    cm = prefix + "CM_Remove_SubTree devnode c1882c60 result 0"
+    during = fixture["debugcon"].splitlines()[-2:] + [unconfig, remove, cm, usb + "REMOVE_DEVICE 00000000"]
+    after = [usb + "START_DEVICE 00000000"]
+    com = "\n".join(["ST B3 native" + " "] + fixture["com"]) + "\n"
+
+    def evaluate_order(events, prior=before, later=after, **cut):
+        host = dict(fixture["host"], cut=dict(
+            {"pulled": True, "replugged": True, "pull_line": len(prior),
+             "replug_line": len(prior) + len(events)}, **cut))
+        t = {"run-debugcon": "\n".join(prior + events + later) + "\n",
+             "run-serial": com, "readback": json.dumps(host), "probe": True, "native_b3": True}
+        return evaluate("w95", case, t, "95osr2")
+
+    def order_check(result):
+        return next(c for c in result["checks"] if c["what"].startswith("V8 pull-order:"))
+
+    good = evaluate_order(during)
+    ok("V8 pull order passes and reports debugcon line numbers",
+       good["passed"] and "DCB unconfiguration (line %d) -> REMOVE_DEVICE (line %d) -> "
+       "CM_Remove_SubTree success (line %d)" % tuple(len(before) + n for n in (3, 4, 5))
+       in order_check(good)["what"])
+    ok("V8 pull order accepts DCB unconfiguration between child removal and CONFIGMG return",
+       evaluate_order([remove if line == unconfig else unconfig if line == remove else line
+                       for line in during])["passed"])
+    ok("V8 pull order accepts DCB unconfiguration after CONFIGMG returns",
+       evaluate_order([line for line in during if line != unconfig] + [unconfig])["passed"])
+    for label, changed in (
+            ("missing DCB", [line for line in during if line != unconfig]),
+            ("missing child removal", [line for line in during if line != remove]),
+            ("missing native removal", [line for line in during if line != cm]),
+            ("failed native removal", [line.replace("result 0", "result 17") if line == cm else line
+                                       for line in during]),
+            ("wrong devnode", [line.replace("c1882c60", "c1882c61") for line in during]),
+            ("wrong child", [line.replace(child, child + "1") if line == cm else line for line in during]),
+            ("wrong DCB", [line.replace("c1600000", "c1600001") if line == unconfig else line for line in during]),
+            ("native removal before child removal", [cm if line == remove else remove if line == cm else line
+                                                     for line in during]),
+            ("ambiguous native removal", during + [cm])):
+        ok("V8 pull order rejects " + label, not order_check(evaluate_order(changed))["passed"])
+    ok("V8 pull order rejects a native removal before pull",
+       not order_check(evaluate_order([line for line in during if line != cm], prior=before + [cm]))["passed"])
+    ok("V8 pull order rejects a native removal after replug",
+       not order_check(evaluate_order([line for line in during if line != cm], later=[cm] + after))["passed"])
+    ok("V8 pull order rejects a missing replug boundary",
+       not order_check(evaluate_order(during, replug_line=None))["passed"])
+    ok("V8 pull order rejects a DDB belonging to a different devnode",
+       not order_check(evaluate_order(during, prior=[line.replace("devnode=c1882c60", "devnode=c1882c61")
+                                                     for line in before]))["passed"])
+
+    null_ddb = [line.replace("c1700000", "00000000") for line in before]
+    ok("V8 pull order rejects a null DDB",
+       not order_check(evaluate_order(during, prior=null_ddb))["passed"])
+
+    if a.boot and a.pkg and not check_package(a.pkg, "w95", case)[1]:
+        fa, fb = w95_media(ww, fl, a.pkg, a.boot, case, os.path.join(work, "r55-order-media"))
+        boot_files = ww.Fat12(Path(fa).read_bytes())
+        ok("V8 pull order setup copies the native pull program",
+           b"COPY B:\\RST95.EXE C:\\WINDOWS\\WINWDM\\RST95.EXE" in boot_files.read("AUTOEXEC.BAT"))
+        ok("V8 pull order media carry the exact probe INF and native pull program",
+           fl.get(fb, "RDCUMSPC.INF") == Path(CHILD_INF).read_bytes()
+           and fl.get(fb, "RST95.EXE") == Path(a.pkg, "RST95.EXE").read_bytes()
+           and fl.get(fb, "STRUN.BAT") == crlf(w95_strun(native_b3=True))
+           and fl.get(fb, "RAND.BIN") == w95_data_files(case)["RAND.BIN"])
+
+
+def selftest_r55(ok, ww, fl, a, work):
+    case = "msc-r55-release"
+    good = made_r55()
+    ok("V8 release binding and matching keys pass", evaluate("w95", case, good, "95osr2")["passed"])
+    for channel, before, after, check in (
+            ("run-serial", "RDCUMSIO.INF", "RDCUMSPC.INF", "release-child-inf"),
+            ("run-serial", r"Storage\\0004", r"Storage\\0005", "driver-key-match"),
+            ("run-serial", "ST R55-ENUM-END", "missing end", "driver-key-match"),
+            ("run-serial", '"DevLoader"="*IOS"', '"DevLoader"="*WDMKIT"', "release-child-inf"),
+            ("run-debugcon", "Create_DevNode 0,", "Create_DevNode 1,", "driver-key-match")):
+        bad = dict(good, **{channel: good[channel].replace(before, after)})
+        checks = evaluate("w95", case, bad, "95osr2")["checks"]
+        ok("V8 %s rejects %r" % (check, after),
+           any(c["what"].startswith("V8 " + check + ":") and not c["passed"] for c in checks))
+    ok("V8 release evaluation rejects a probe image",
+       not evaluate("w95", case, dict(good, probe=True), "95osr2")["passed"])
+    if a.boot:
+        pkg = Path(work, "r55-media-pkg")
+        pkg.mkdir(exist_ok=True)
+        for name in package_names("w95", case):
+            (pkg / name).write_bytes(STAGE2 if name == "WINWDM.386" else name.encode("ascii"))
+        (pkg / "rdcumsio.inf").write_bytes(crlf(time.strftime("DriverVer=%m/%d/%Y,0.1.0.0\n")))
+        fa, fb = w95_media(ww, fl, pkg, a.boot, case, os.path.join(work, "r55-media"))
+        names = {n for n, _, _, _ in fl.entries(fb)[1]}
+        auto = ww.Fat12(Path(fa).read_bytes()).read("AUTOEXEC.BAT")
+        bat = fl.get(fb, "STRUN.BAT")
+        ok("V8 release media use the shipping INF and Windows destinations",
+           "RDCUMSIO.INF" in names and "RDCUMSPC.INF" not in names and "RST95.EXE" not in names
+           and rb"COPY B:\RDCUMSIO.INF C:\WINDOWS\INF\OTHER\RDCUMSIO.INF" in auto
+           and rb"COPY B:\RDCUMSIO.PDR C:\WINDOWS\SYSTEM\IOSUBSYS\RDCUMSIO.PDR" in auto)
+        ok("V8 release media export Enum and Class from the mounted guest before ending",
+           _order(bat.decode("ascii").splitlines(), ["echo ST DRIVE %S% ok >COM1"] + w95_r55_exports() +
+                  ["echo ST END >COM1"]) and b"ST PULL-WAIT" not in bat)
+        ok("V8 package preflight accepts shipping media", not check_package(pkg, "w95", case)[1])
+        for image in ("rdcumsc.sys", "rdcumsio.pdr"):
+            path = pkg / image
+            original = path.read_bytes()
+            path.write_bytes(b"msprobe: ")
+            ok("V8 package preflight refuses a probe %s" % image, bool(check_package(pkg, "w95", case)[1]))
+            path.write_bytes(original)
+
+
+def selftest_depth1(ok, ww, work):
+    case = "msc-depth1"
+    package = Path(work, "depth1-preflight")
+    package.mkdir(exist_ok=True)
+    for name in package_names("w95", case):
+        (package / name).write_bytes(b"")
+    image = package / "WINWDM.386"
+    image.write_bytes(STAGE2)
+    ok("w95 depth1: package requires the deferred start trace",
+       check_package(package, "w95", case)[1] == ["WINWDM.386 with deferred start and CONFIGMG tracing"])
+    image.write_bytes(b"\0".join((STAGE2,) + DEPTH1_TRACE))
+    ok("w95 depth1: package with the required trace passes preflight",
+       not check_package(package, "w95", case)[1])
+    args = w95_sto_args(ww, case, ".", [], "stick.qcow2")
+    ok("w95 depth1: xHCI and the backing node present at boot, without a USB device",
+       w95_devs(case)[0] in args and any("node-name=stk," in x for x in args)
+       and not any(x.startswith("usb-storage,") for x in args))
+    requests = []
+    bus, port, _, _ = w95_at(case, "msc")
+    w95_plug_stick(lambda command, **args: requests.append((command, args)), bus, port)
+    ok("w95 depth1: QMP asks xHCI to choose the port and attaches the named backing node and serial",
+       requests == [("device_add", {"driver": "usb-storage", "id": "dev1", "bus": "x1.0",
+                                    "drive": "stk", "removable": True, "serial": STICK_SERIAL})])
+    t = made_depth1()
+
+    def passed(sample):
+        return evaluate("w95", case, sample, "95osr2")["passed"]
+
+    ok("w95 depth1: complete synthetic trace and data compares pass", passed(t))
+    lines = t["run-debugcon"].splitlines()
+    for i, line in enumerate(lines[:20]):
+        ok("w95 depth1: rejects missing trace line " + line,
+           not passed(dict(t, **{"run-debugcon": "\n".join(lines[:i] + lines[i + 1:])})))
+    for name, changed in (
+            ("nested registration", lines[:2] + lines[3:10] + lines[2:3] + lines[10:]),
+            ("image already loaded", [lines[10]] + lines),
+            ("image load before registration returns", lines[:9] + [lines[10], lines[9]] + lines[11:]),
+            ("callback inside scheduler pass", [l.replace("pass 0", "pass 1") for l in lines]),
+            ("callback failure", [l.replace("function 1 result 0", "function 1 result 13") for l in lines]),
+            ("synchronous wait", lines[:8] + [lines[5].split("start deferred")[0] + "sync request 9 wait enter"] + lines[8:]),
+            ("immediate enumeration", [l.replace("flags 0 pass", "flags 1 pass") for l in lines]),
+            ("unrelated child", [l.replace("Create_DevNode enter parent c1187ba4",
+                                            "Create_DevNode enter parent c1187ae4") for l in lines])):
+        ok("w95 depth1: rejects " + name, not passed(dict(t, **{"run-debugcon": "\n".join(changed)})))
+    ok("w95 depth1: rejects missing QMP insertion",
+       not passed(dict(t, readback=t["readback"].replace('"late_plug": true', '"late_plug": false'))))
+    ok("w95 depth1: rejects failed read compare",
+       not passed(dict(t, **{"run-serial": t["run-serial"].replace("ST READ ok", "ST READ fail")})))
+    ok("w95 depth1: rejects failed host compare",
+       not passed(dict(t, readback=t["readback"].replace('"equal": true', '"equal": false'))))
+
+
 def selftest_sj(ok, fl, ntvm, ww, work):
     import ntboot
     saved = CONTROLLER[0]
@@ -5019,10 +5508,15 @@ def selftest(a):
     fl, ntvm, ww = load_windows(a.windows)
     work = os.path.abspath(a.work)
     os.makedirs(work, exist_ok=True)
-    ok("chipemu.py present: %s" % CHIPEMU, os.path.isfile(CHIPEMU))
+    model = chipemu_path()
+    ok("chipemu.py present: %s" % model, os.path.isfile(model))
+    selftest_depth1(ok, ww, work)
+    selftest_r55(ok, ww, fl, a, work)
+    selftest_r55_order(ok, ww, fl, a, work)
     for kind, cases in (("nt", NT_CASES), ("w95", W95_CASES)):
         for case in cases:
-            if case in CASES and CASES[case]["kind"] in ("msc", "combo"):
+            if case in ("msc-depth1", "msc-r55-release", "msc-r55-order") or (
+                    case in CASES and CASES[case]["kind"] in ("msc", "combo")):
                 continue          # the storage checks' own test: test_stochecks.py; the combined case below
             t = made_up(kind, case)
             ev = evaluate(kind, case, t)
@@ -5264,8 +5758,9 @@ def selftest(a):
               r"C:\WINDOWS\COMMAND\START.EXE /W /M C:\WINDOWS\WINWDM\RST95.EXE G %S%",
               "echo ST PLUG-WAIT >COM1",
               r"C:\WINDOWS\COMMAND\START.EXE /W /M C:\WINDOWS\WINWDM\RST95.EXE R %S%", "echo ST END >COM1"]))
-    missing_helper = check_package(work, "w95", "msc-stick")[1]
-    ok("w95 msc-stick requires the native B3 helper in its package", "RST95.EXE" in missing_helper)
+    for case in ("msc-stick", "msc-r55-order"):
+        missing_helper = check_package(work, "w95", case)[1]
+        ok("w95 %s requires the native B3 helper in its package" % case, "RST95.EXE" in missing_helper)
     ok("w95 native B3 boot setup installs the helper",
        r"COPY B:\RST95.EXE C:\WINDOWS\WINWDM\RST95.EXE" in w95_autoexec("msc-stick", native_b3=True))
     selftest_w95_controllers(ok, ww, fl, work, a)
@@ -5335,10 +5830,10 @@ def selftest(a):
         more = ["STRUN.BAT", "TESTDATA.BIN", "RAND.BIN", "RDCUMSPC.INF"] if W95[case]["kind"] in ("msc", "combo") else []
         ok("%s: the data floppy holds SETUP.REG and every file the set-up start copies" % tag,
            "SETUP.REG" in names and all(n in names for n in w95_files(case, native_b3=native_b3) + more))
-        if case == "msc-stick":
+        if case in ("msc-stick", "msc-depth1"):
             ok("%s: the floppy holds the full 256 KiB write payload and its batch" % tag,
-               fl.get(fb, "RAND.BIN") == w95_data["RAND.BIN"]
-               and fl.get(fb, "STRUN.BAT") == crlf(w95_strun(native_b3=native_b3)))
+               fl.get(fb, "RAND.BIN") == w95_data_files(case)["RAND.BIN"]
+               and fl.get(fb, "STRUN.BAT") == crlf(w95_strun(native_b3=native_b3, copy_only=case == "msc-depth1")))
             if native_b3:
                 with open(os.path.join(a.pkg, "RST95.EXE"), "rb") as helper:
                     ok("%s: native B3 helper is on the floppy" % tag, fl.get(fb, "RST95.EXE") == helper.read())
@@ -5362,7 +5857,8 @@ def selftest(a):
 
     if a.pkg:
         for kind, case in (("nt", "hid-kbd"), ("nt", "hid-absent"), ("nt", "ser-ftdi"), ("nt", "msc-stick"),
-                           ("w95", "hid-kbd"), ("w95", "hid-keys"), ("w95", "ser-ftdi"), ("w95", "msc-stick")):
+                           ("w95", "hid-kbd"), ("w95", "hid-keys"), ("w95", "ser-ftdi"), ("w95", "msc-stick"),
+                           ("w95", "msc-depth1")):
             hashes, missing = check_package(a.pkg, kind, case)
             if missing:
                 print("SKIP  %s %s media: the package lacks %s" % (kind, case, ", ".join(missing)))
@@ -5828,6 +6324,11 @@ def main():
     w.add_argument("--device", choices=sorted(stowdm.REAL_DEVICES),
                    help="real StoreJet (2000, XP and 7 x86, EHCI or xHCI) or "
                         "real read-only Bulk-Only storage for msc")
+    w.add_argument("--leg", choices=sorted(stowdm.uasburn.LEGS), help="optical writer reading for uasburn")
+    w.add_argument("--qemu-bios", help="firmware directory of the writer-enabled emulator")
+    w.add_argument("--qemu-source-id", help="source commit of the writer-enabled emulator")
+    w.add_argument("--dry-run", action="store_true", help="print the uasburn plan and commands without starting anything")
+    w.add_argument("--fail-before", action="store_true", help="check for the shipped driver's CLOSE timeout or blocked sibling during High Speed BLANK")
     w.add_argument("--expect-bytes", type=int, help="expected RdcUsbUasCommandBytes for case uasbig")
     w.add_argument("--uas-bus-kb", type=int, help="set and read back RdcUsbMaxTransferKB on the RDC xHCI controller")
     w.add_argument("--uas-device-bytes", type=int, help="set MaximumTransferLength on the emulated UAS device")
@@ -5913,11 +6414,21 @@ def main():
             return 4
     if not a.port:
         a.port = int(os.environ.get("GUESTQ_PORTBASE") or 0) or 47200
+    if a.cmd == "w95" and a.case == "msc-r55-order" and (
+            a.system != "95osr2" or a.controller != "xhci" or a.control != "none"
+            or a.msbv or a.wdm_approximate or a.winusb):
+        ap.error("msc-r55-order requires hosted OSR2 on xHCI with the IOS probe package")
+    if a.cmd == "w95" and a.case == "msc-r55-release" and (
+            a.system != "95osr2" or a.controller != "xhci" or a.control != "none" or a.msbv or a.wdm_approximate):
+        ap.error("msc-r55-release requires hosted OSR2 on xHCI with the shipping storage package")
     if a.cmd == "w95" and (a.wdm_approximate or a.control == "copy-only"):
         if a.case != "msc-stick" or a.winusb or a.msbv or a.control not in ("none", "nopull", "copy-only"):
             ap.error("--wdm-approximate and --control copy-only require hosted msc-stick with its storage driver")
     if a.cmd == "w95" and a.seconds is None:
         a.seconds = w95_seconds(a.case, a.controller)
+    if a.cmd == "w95" and a.case == "msc-depth1" and (
+            a.system != "95osr2" or a.controller != "xhci" or a.control != "none"):
+        ap.error("msc-depth1 requires hosted OSR2 on xHCI with CONFIGMG tracing")
     if a.cmd == "w95" and a.case in W95 and W95[a.case]["kind"] in ("msc", "combo") and not a.system:
         print("the storage and combined cases on Windows 95 need --system 95rtm or 95osr2")
         return 4

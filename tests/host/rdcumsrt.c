@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "rdcumsbr.h"
@@ -88,6 +89,37 @@ static ULONG RDCU_MSBV_CALL Reverse(const RDCU_MSBV_MATCH *M, RDCU_MSBV_SERVICE 
     *P = &Reverses;
     return ReverseReply;
 }
+/* This publication has only the original prefix of the Ops table. */
+static const ULONG LegacyOps[9] = {36, 1};
+
+static ULONG RDCU_MSBV_CALL ReverseLegacy(const RDCU_MSBV_MATCH *M, RDCU_MSBV_SERVICE *S, void **P)
+{
+    if (LegacyOps[0] == RDCU_MSBV_OPS_SIZE_V1) {
+        return RDCU_MSBV_REFUSED;
+    }
+    return Reverse(M, S, P);
+}
+
+static void TestLegacyReverse(const RDCU_MSBV_LINK *Link)
+{
+    RDCU_MSBV_LINK link = *Link;
+    RDCUMS_BR route;
+    RDCU_MSBV_SERVICE service = NULL;
+    void *context = NULL;
+    unsigned int reverses = Reverses;
+
+    memset(&route, 0, sizeof(route));
+    route.Match = Match;
+    route.State = RDCUMS_BR_DRAINING;
+    route.Flushed = 1;
+    link.Capabilities |= RDCU_MSBV_CAP_RESIDENT;
+    link.Reverse = ReverseLegacy;
+    CHECK(RdcuMsBrLink(&link, sizeof(link)) == &link);
+    CHECK(!RdcuMsBrReverse(&route, &link, &service, &context));
+    CHECK(route.State == RDCUMS_BR_ACTIVE && service == NULL && context == NULL);
+    CHECK(Reverses == reverses);
+}
+
 static ULONG RDCU_MSBV_CALL Flush(void *P, const RDCU_MSBV_REQUEST *R)
 {
     (void)P;
@@ -211,6 +243,16 @@ static void TestCalldown(void)
     CHECK(RdcuMsBrRequest(&route, Transfer, &Pieces, &io, 1536) == RDCUMS_IP_S_SUCCESS);
     CHECK(Pieces == 2 && Transfers[0].Bytes == 512 && Transfers[0].Buffer == a &&
           Transfers[1].Bytes == 1024 && Transfers[1].Buffer == b);
+
+    Pieces = 0;
+    sg[0].Address = NULL;
+    CHECK(RdcuMsBrRequest(&route, Transfer, &Pieces, &io, 1536) == RDCUMS_IP_S_MEDIA_ERROR);
+    CHECK(Pieces == 0 && route.Pending == 0 && route.Failed);
+    sg[0].Address = a;
+    sg[1].Count = 0;
+    CHECK(RdcuMsBrRequest(&route, Transfer, &Pieces, &io, 1536) == RDCUMS_IP_S_MEDIA_ERROR);
+    CHECK(Pieces == 1 && route.Pending == 0 && route.Failed);
+    sg[1].Count = 1024;
 }
 
 static void TestExit(const RDCU_MSBV_LINK *Link)
@@ -251,14 +293,26 @@ int main(void)
     void *context = NULL;
     ULONG bit;
 
-    CHECK(SysDescriptor.Bridge == 0 && SysDescriptor.Handoff == 0);
-    CHECK(PdrDescriptor.Bridge == 0 && PdrDescriptor.Handoff == 0);
+    CHECK(SysDescriptor.Bridge == 1 && SysDescriptor.Handoff == 1);
+    CHECK(PdrDescriptor.Bridge == 1 && PdrDescriptor.Handoff == 1);
     CHECK(RDCU_MSBV_BRIDGE_MIN == 1 && RDCU_MSBV_HANDOFF_MIN == 1);
+    CHECK(RDCU_MSBV_VERSION == 1 && RDCU_MSBV_LINK_SIZE == 52);
+    CHECK(RDCU_MSBV_BOOT_CAPS == 0x7F && RDCU_MSBV_CAP_RESIDENT == 0x80);
+    CHECK(RDCU_MSBV_OPS_SIZE_V1 == sizeof(LegacyOps) && RDCU_MSBV_OPS_SIZE_RESIDENT == 44);
+    CHECK(sizeof(RDCU_MSBV_OPS) == 44 && offsetof(RDCU_MSBV_OPS, Acknowledge) == 32);
+    CHECK(offsetof(RDCU_MSBV_OPS, Resident) == 36 && offsetof(RDCU_MSBV_OPS, Poll) == 40);
+    TestLegacyReverse(&link);
     TestBind(&link, &pdo);
     TestCalldown();
     CHECK(RdcuMsBrLink(NULL, 0) == NULL);
     CHECK(RdcuMsBrLink(&link, 7) == NULL);
     CHECK(RdcuMsBrLink(&link, sizeof(link) - 1) == NULL);
+    CHECK(RdcuMsBrLink(&link, sizeof(link)) == &link);
+    link.Capabilities |= RDCU_MSBV_CAP_RESIDENT;
+    CHECK(link.Capabilities == 0xFF && RdcuMsBrLink(&link, sizeof(link)) == &link);
+    link.Capabilities |= 0x80000100UL;
+    CHECK(RdcuMsBrLink(&link, sizeof(link)) == &link);
+    link.Capabilities &= ~RDCU_MSBV_CAP_RESIDENT;
     CHECK(RdcuMsBrLink(&link, sizeof(link)) == &link);
     link.Version = 2;
     CHECK(RdcuMsBrLink(&link, sizeof(link)) == NULL);
@@ -268,6 +322,8 @@ int main(void)
     link.Size = sizeof(link);
     for (bit = 1; bit <= 0x40; bit <<= 1) {
         link.Capabilities = 0x7F & ~bit;
+        CHECK(RdcuMsBrLink(&link, sizeof(link)) == NULL);
+        link.Capabilities |= RDCU_MSBV_CAP_RESIDENT | 0x80000100UL;
         CHECK(RdcuMsBrLink(&link, sizeof(link)) == NULL);
     }
     link.Capabilities = 0x7F;

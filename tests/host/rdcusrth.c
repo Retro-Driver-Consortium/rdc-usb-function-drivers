@@ -265,6 +265,7 @@ static void TestQueueHigh(void)
     AC_DCB dcb;
     AC_FLOW fl;
     AC_U8 out[8], ch = 0;
+    size_t pointerSize = sizeof(void *);
     unsigned char *mem = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN,
                                                        PAGE_READWRITE);
 
@@ -274,7 +275,7 @@ static void TestQueueHigh(void)
 #if defined(_WIN64)
     CHECK((AC_UPTR)mem > 0xFFFFFFFFUL);
 #endif
-    CHECK(sizeof(AC_UPTR) == sizeof(void *) && sizeof(*q.Addr) == sizeof(void *));
+    CHECK(sizeof(AC_UPTR) == pointerSize && sizeof(*q.Addr) == pointerSize);
     addr = (AC_UPTR)mem;
     q.Addr = &addr; q.Size = &size; q.Count = &count; q.Get = &get; q.Put = &put;
     AcDefaultDcb(&dcb, 8);

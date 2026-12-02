@@ -9,18 +9,16 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-audio.ps1
 #       [-Compiler msvc6-Od,msvc6-O2,ow] [-Part base,core,tests,plan,codegen,mutants]
 #       [-WdmFreeDir <usb-wdm-free clone>]
+#       [-Out <dir>] [-Rebuild] [-AlterJobs <n>]
 #
-#       [-Out <dir>] [-Rebuild]
+# The parts (with only ow, a full part list omits codegen):
 #
-# The parts:
-#
-#   base     the vectors on usb-wdm-free's shared files as they arrived
-#            (tests\host\rdcuaubt.c on src\test\audio), for USB Audio 2.0 and
-#            with UAC_V1 for 1.0; and the clock vectors on its clock walk
-#            (tests\host\rdcuaubc.c): the walk's lines of
-#            src\test\audio\common\uacusb.c, a kernel file, written unchanged
-#            into one unit after tests\host\rdcuaubk.h, the file held to its
-#            SHA-256
+#   base     the vectors on usb-wdm-free's shared files in src\test\audio
+#            (tests\host\rdcuaubt.c), for USB Audio 2.0 and with UAC_V1 for 1.0.
+#            The clock vectors (tests\host\rdcuaubc.c) on the walk's lines
+#            copied unchanged from the repository's src\test\audio\common\uacusb.c
+#            after tests\host\rdcuaubk.h. The SHA-256 pin covers the file with
+#            the two BOOLEAN casts recorded in the uac1 arrival map.
 #   core     the vectors on the merged core (tests\host\rdcuauvt.c), held to
 #            the expected results in record 0017, and those of the modules
 #            written here (tests\host\rdcuauvn.c, rdcuauvm.c, rdcuauv3.c); and
@@ -43,11 +41,12 @@
 #            read for an unsigned compare whose answer is constant, the fault
 #            this compiler makes in a loop of tests\host\rdcuautk.c (the
 #            control: the check must find it there), and the fault reproduced by
-#            tests\host\rdcuauto.c, which must pass at /Od and fail at /O2
+#            tests\host\rdcuauto.c, which must pass at /Od and fail at /O2.
+#            A smaller part list containing codegen requires an MSVC 6.0 compiler.
 #
 #   mutants  each deliberately broken copy of audio-mutants.ps1 built with the
-#            first compiler asked for and run by the program it names, which
-#            must fail
+#            first compiler asked for (/WX or -we) and run by the program it
+#            names, which must fail. A warning fails the build and earns no catch.
 #
 # Exit 0 when every program asked for built with no warning and passed; 1
 # otherwise.
@@ -74,9 +73,19 @@ $Part = @($Part | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
 foreach ($x in $Compiler) { if ($AllCompilers -cnotcontains $x) { Write-Host "test-audio.ps1: no compiler '$x' ($($AllCompilers -join ', '))"; exit 1 } }
 foreach ($x in $Part) { if ($AllParts -cnotcontains $x) { Write-Host "test-audio.ps1: no part '$x' ($($AllParts -join ', '))"; exit 1 } }
 if ($Compiler.Count -eq 0 -or $Part.Count -eq 0) { Write-Host "test-audio.ps1: no compiler or no part"; exit 1 }
+if ($Part -contains "codegen" -and -not ($Compiler -like "msvc6*")) {
+    $missingParts = @($AllParts | Where-Object { $Part -notcontains $_ })
+    if ($missingParts.Count -gt 0) {
+        Write-Host "test-audio.ps1: codegen requires MSVC 6.0 when selecting a subset of parts"
+        exit 1
+    }
+    Write-Host "codegen: skipped (Open Watcom only)"
+    $Part = @($Part | Where-Object { $_ -ne "codegen" })
+}
 $Ran = @{}
 foreach ($x in $Part) { $Ran[$x] = 0 }
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -104,17 +113,17 @@ function Add-Program {
 }
 
 $UCommon = @("uacdesc.c", "uacplan.c", "uacrate.c", "uacvol.c", "uacctl.c", "uacconv.c" | ForEach-Object { "$C\$_" })
-Add-Program "rdcuaubt-2" "base" (@("$H\rdcuaubt.c") + $UCommon) @($C, $U1, $H) @() @($Captured)
-Add-Program "rdcuaubt-1" "base" (@("$H\rdcuaubt.c", "$U1\uac1desc.c", "$U1\uacfmt.c", "$U1\uac1model.c") + $UCommon) `
+Add-Program "rdcuaubt-2" "base" (@("$H\rdcuaubt.c", "$H\rdcuauvx.c") + $UCommon) @($C, $U1, $H) @() @($Captured)
+Add-Program "rdcuaubt-1" "base" (@("$H\rdcuaubt.c", "$H\rdcuauvx.c", "$U1\uac1desc.c", "$U1\uacfmt.c", "$U1\uac1model.c") + $UCommon) `
     @($C, $U1, $H) @("UAC_V1=1") @($Captured)
 
-# The clock walk of uacusb.c as it arrived (task 7.6): its lines for USB Audio
-# 2.0 (the UAC_V1 branches left out), each range under a #line of the file's
-# own numbering, nothing in them changed. The ranges: CLAIMS and WALK_VISITS,
+# Copy the USB Audio 2.0 clock walk from the repository's uacusb.c (task 7.6)
+# with the two BOOLEAN casts recorded in the uac1 arrival map. Each range
+# keeps the file's line numbers through #line. The ranges: CLAIMS and WALK_VISITS,
 # CLAIM, UAC_DEV, Word32 to TerminalClock, UacUsbRates, PathClaims to
 # ReleasePath, SetClock.
 $WalkFile = "$C\uacusb.c"
-$WalkHash = "676581b2bd794884cd0c87daf59744c5250b3df1a5e9917b5a755f2bcd0262f0"
+$WalkHash = "c637912aba2a5a0a2a795df9fa7d88b08841a82fb14fd4d81607b535aa5f8894"
 $WalkRanges = @(@(32, 33), @(182, 182), @(197, 212), @(578, 789), @(812, 843), @(938, 1038), @(1093, 1162))
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $WalkFile).Hash.ToLowerInvariant() -ne $WalkHash) {
     Write-Host "test-audio.ps1: src\test\audio\common\uacusb.c is not the file its clock ranges were read from"
@@ -131,7 +140,7 @@ foreach ($r in $WalkRanges) {
 }
 $WalkUnit = Join-Path $WalkDir "rdcuaucl.c"
 [System.IO.File]::WriteAllText($WalkUnit, $walk.ToString(), (New-Object System.Text.ASCIIEncoding))
-Add-Program "rdcuaubc" "base" @("$H\rdcuaubc.c", "$C\uacdesc.c") @($C, $H, $WalkDir) @() @($Captured)
+Add-Program "rdcuaubc" "base" @("$H\rdcuaubc.c", "$H\rdcuauvx.c", "$C\uacdesc.c") @($C, $H, $WalkDir) @() @($Captured)
 
 # The core's sources (src\class\audio) and the tests carried from usb-wdm-free.
 $S = "$Root\src\class\audio"
@@ -192,13 +201,13 @@ $Engine = @("rdcuauen.c", "rdcuausy.c")
 Add-Program "rdcuaute" "core" (@("$H\rdcuaute.c") + (Core $Engine)) $T
 Add-Program "rdcuauts" "core" (@("$H\rdcuauts.c") + (Core $Engine)) $T
 Add-Program "rdcuautg" "core" (@("$H\rdcuautg.c") + (Core (@("rdcuaugl.c") + $Engine))) $T
-Add-Program "rdcuauvt" "core" (@("$H\rdcuauvt.c") + (Core (@("rdcuauck.c", "rdcuaudv.c", "rdcuaucp.c", "rdcuaura.c") + $Model + $One))) $T @() @($Captured)
-Add-Program "rdcuauvn" "core" (@("$H\rdcuauvn.c") + (Core (@("rdcuaudv.c", "rdcuaura.c", "rdcuaufb.c", "rdcuauim.c") + $Model + $One))) $T @() @($Captured)
-Add-Program "rdcuauvm" "core" (@("$H\rdcuauvm.c") + (Core (@("rdcuauvq.c", "rdcuauca.c", "rdcuaupc.c", "rdcuaucp.c") + $Model))) $T @() @($Captured)
-Add-Program "rdcuauv3" "core" (@("$H\rdcuauv3.c") + (Core (@("rdcuaud3.c", "rdcuauck.c", "rdcuaudv.c", "rdcuauim.c", "rdcuaucp.c", "rdcuaura.c") + $Model + $One))) $T @() @($Captured)
+Add-Program "rdcuauvt" "core" (@("$H\rdcuauvt.c", "$H\rdcuauvx.c") + (Core (@("rdcuauck.c", "rdcuaudv.c", "rdcuaucp.c", "rdcuaura.c") + $Model + $One))) $T @() @($Captured)
+Add-Program "rdcuauvn" "core" (@("$H\rdcuauvn.c", "$H\rdcuauvx.c") + (Core (@("rdcuaudv.c", "rdcuaura.c", "rdcuaufb.c", "rdcuauim.c") + $Model + $One))) $T @() @($Captured)
+Add-Program "rdcuauvm" "core" (@("$H\rdcuauvm.c", "$H\rdcuauvx.c") + (Core (@("rdcuauvq.c", "rdcuauca.c", "rdcuaupc.c", "rdcuaucp.c") + $Model))) $T @() @($Captured)
+Add-Program "rdcuauv3" "core" (@("$H\rdcuauv3.c", "$H\rdcuauvx.c") + (Core (@("rdcuaud3.c", "rdcuauck.c", "rdcuaudv.c", "rdcuauim.c", "rdcuaucp.c", "rdcuaura.c") + $Model + $One))) $T @() @($Captured)
 Add-Program "rdcuautd" "tests" (@("$H\rdcuautd.c") + (Core $Model)) $T @() @("$Bytes\sbx4-config0.bin", "$Bytes\sbx4-xpconf.bin")
 Add-Program "rdcuautv" "tests" (@("$H\rdcuautv.c") + (Core $Model)) $T @() @("$Bytes\sbx4-config0.bin")
-Add-Program "rdcuautr" "tests" (@("$H\rdcuautr.c") + (Core @("rdcuaura.c"))) $T
+Add-Program "rdcuautr" "tests" (@("$H\rdcuautr.c", "$H\rdcuauwk.c") + (Core @("rdcuaura.c"))) $T
 Add-Program "rdcuautw" "tests" @("$H\rdcuautw.c") $T @() @() "" "PASS"
 Add-Program "rdcuautk" "tests" (@("$H\rdcuautk.c") + (Core @("rdcuauct.c"))) $T @() @() "" "PASS"
 Add-Program "rdcuautl-2" "tests" (@("$H\rdcuautl.c") + (Core (@("rdcuaulv.c") + $Model))) $T @() $Lvl
@@ -209,7 +218,7 @@ Add-Program "rdcuautc-1" "tests" (@("$H\rdcuautc.c") + (Core (@("rdcuaucp.c") + 
 Add-Program "rdcuaut1" "tests" (@("$H\rdcuaut1.c") + (Core ($Model + $One + @("rdcuaura.c")))) $T @("UAC_V1=1") `
     @("$Bytes\brio100-config0.bin", $Logi, "$Bytes\play2-config0.bin")
 # Task 7.1's list read against the 7.8 and 7.9 suites: the cases they do not run.
-Add-Program "rdcuautq" "plan" (@("$H\rdcuautq.c") + (Core (@("rdcuauck.c", "rdcuaudv.c", "rdcuaura.c") + $Model + $One))) `
+Add-Program "rdcuautq" "plan" (@("$H\rdcuautq.c", "$H\rdcuauvx.c") + (Core (@("rdcuauck.c", "rdcuaudv.c", "rdcuaura.c") + $Model + $One))) `
     $T @() @($Captured)
 
 $bad = $false
@@ -231,21 +240,23 @@ function Invoke-Program {
         $ErrorActionPreference = "Continue"
         if ($Cc -like "msvc6*") {
             $opt = "/" + $Cc.Substring(6)
-            $cli = @("/nologo", "/W4", $(if ($P.ContainsKey("Mutant")) { "/W4" } else { "/WX" }), "/MD", $opt) + @($P.Defines | ForEach-Object { "/D$_" }) +
+            $cli = @("/nologo", "/W4", "/WX", "/MD", $opt) + @($P.Defines | ForEach-Object { "/D$_" }) +
                    @($P.Includes | ForEach-Object { "/I$_" }) + @("/Fe$exe", "/Fo$obj\")
-            $stamp = Get-TestStamp "cl.exe" $P.Sources $P.Includes ($cli -join " ") -ToolDirs $script:KitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($P.Sources) + $HostTestManifestInputs) $P.Includes ($cli -join " ") -ToolDirs $script:KitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe @cli @($P.Sources) *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe @cli @($P.Sources) *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe @cli @($P.Sources) *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe @cli @($P.Sources) *> $log }; $built = $LASTEXITCODE }
         } else {
-            $cli = @("-zq", "-w3", "-bt=nt") + @($P.Defines | ForEach-Object { "-d$_" }) +
+            $cli = @("-zq", "-w3", "-we", "-bt=nt") + @($P.Defines | ForEach-Object { "-d$_" }) +
                    @($P.Includes | ForEach-Object { "-i=$_" }) + @("-fe=$exe", "-fo=$obj\")
-            $stamp = Get-TestStamp "wcl386.exe" $P.Sources $P.Includes ($cli -join " ") -ToolDirs $script:KitDirs -ForcedInclude $WatchRefs
+            $stamp = Get-TestStamp "wcl386.exe" (@($P.Sources) + $HostTestManifestInputs) $P.Includes ($cli -join " ") -ToolDirs $script:KitDirs -ForcedInclude $WatchRefs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe "-fi=$WatchRefs" @cli @($P.Sources) *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe "-fi=$WatchRefs" @cli @($P.Sources) *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = "Stop"
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
+        if ($warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             if (-not $Quiet) {
                 Write-Host "$Cc $($P.Name): BUILD FAILED"
                 Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
@@ -253,6 +264,7 @@ function Invoke-Program {
             return $null
         }
         $ErrorActionPreference = "Continue"
+        Assert-HostTestManifest $exe
         $global:LASTEXITCODE = $null
         $script:Said = @(& $exe @($P.Arguments) 2>&1 | ForEach-Object { "$_" })
         $rc = $global:LASTEXITCODE
@@ -261,18 +273,15 @@ function Invoke-Program {
         $ErrorActionPreference = "Stop"
         Exit-TestLock $exe
     }
-    $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
     if (-not $Quiet) {
         $script:Said | ForEach-Object { Write-Host "   $_" }
         Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $Cc, $P.Name, $rc, $warn.Count)
         $warn | Select-Object -First 8 | ForEach-Object { Write-Host "   $_" }
     }
-    if ($warn.Count -gt 0) { $script:Warned = $true }
     if ($rc -eq 0 -and ($script:Said -join "`n") -notmatch $P.Pass) { return 1 }
     return $rc
 }
 
-$script:Warned = $false
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 foreach ($cc in $Compiler) {
@@ -338,13 +347,10 @@ if ($Part -contains "mutants") {
                 (New-Object System.Text.ASCIIEncoding))
             $of = @($Programs | Where-Object { $_.Name -eq $mu[2] })[0]
             $mp = @{} + $of
-            $mp.Mutant = $true
             $mp.Sources = @($of.Sources | ForEach-Object { if ($_ -eq $source) { Join-Path $mdir $mu[1] } else { $_ } })
             if ($source -eq $WalkUnit -and $mu[2] -eq "rdcuaubc") { $mp.Includes = @($mdir) + @($of.Includes) }
             elseif (($mp.Sources -join ";") -eq ($of.Sources -join ";")) { Write-Host "mutant $($mu[0]): $($mu[2]) does not use $($mu[1])"; return "not used" }
-            $keptWarned = $script:Warned
             $rc = Invoke-Program $mp $cc $mdir -Quiet
-            $script:Warned = $keptWarned
             if ($null -eq $rc) {
                 Write-Host "mutant $($mu[0]): BUILD FAILED"
                 Get-Content -LiteralPath (Join-Path $mdir "$($mu[2]).build.log") | Where-Object { $_ -match "error|Error|warning" } | Select-Object -First 3 | ForEach-Object { Write-Host "   $_" }
@@ -391,24 +397,25 @@ if ($Part -contains "codegen" -and @($Compiler | Where-Object { $_ -like "msvc6*
                 }
                 $asm = Join-Path $dir ($f.BaseName + $opt.Substring(1) + ".asm")
                 [System.IO.File]::WriteAllText($asm, "")
-                & cl.exe /nologo /c /W4 $opt /FAs @fInc "/Fa$asm" "/Fo$dir\x.obj" @CodegenDefines $f.FullName *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /c /W4 $opt /FAs @fInc "/Fa$asm" "/Fo$dir\x.obj" @CodegenDefines $f.FullName *> "$dir\x.log" }
-                if ($LASTEXITCODE -ne 0) { Write-Host "codegen $($f.Name) $opt`: BUILD FAILED"; $bad = $true; continue }
+                & cl.exe /nologo /c /W4 /WX $opt /FAs @fInc "/Fa$asm" "/Fo$dir\x.obj" @CodegenDefines $f.FullName *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /c /W4 /WX $opt /FAs @fInc "/Fa$asm" "/Fo$dir\x.obj" @CodegenDefines $f.FullName *> "$dir\x.log" }
+                if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen $($f.Name) $opt`: BUILD FAILED"; $bad = $true; continue }
                 $read++
                 foreach ($h1 in @(Find-ConstantCompares $asm)) { $hits++; Write-Host "codegen $($f.Name) $opt`: $h1" }
             }
         }
         $t1 = [System.IO.File]::ReadAllText("$H\rdcuautk.c").Replace('#pragma optimize("", off)', "")
         [System.IO.File]::WriteAllText("$dir\control.c", $t1, (New-Object System.Text.ASCIIEncoding))
-        & cl.exe /nologo /c /O2 /FAs "/I$S" "/I$H" "/Fa$dir\control.asm" "/Fo$dir\x.obj" "$dir\control.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /c /O2 /FAs "/I$S" "/I$H" "/Fa$dir\control.asm" "/Fo$dir\x.obj" "$dir\control.c" *> "$dir\x.log" }
+        & cl.exe /nologo /c /WX /O2 /FAs "/I$S" "/I$H" "/Fa$dir\control.asm" "/Fo$dir\x.obj" "$dir\control.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /c /WX /O2 /FAs "/I$S" "/I$H" "/Fa$dir\control.asm" "/Fo$dir\x.obj" "$dir\control.c" *> "$dir\x.log" }
+        if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen control: BUILD FAILED"; $bad = $true }
         $control = @(Find-ConstantCompares "$dir\control.asm").Count
         Write-Host "codegen: $read listings read, $hits constant compares; the control: $control"
         if ($read -eq 0 -or $hits -ne 0 -or $control -eq 0) { $bad = $true }
         $env:LIB = "$m\VC98\LIB"
         foreach ($want in @(@("/Od", 0), @("/O2", 1))) {
             $exe = Join-Path $dir ("rdcuauto" + $want[0].Substring(1) + ".exe")
-            & cl.exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log" }
-            if ($LASTEXITCODE -ne 0) { Write-Host "codegen rdcuauto $($want[0]): BUILD FAILED"; $bad = $true; continue }
-            $said = @(& $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+            Invoke-HostTestCl $exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); Invoke-HostTestCl $exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log" }
+            if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen rdcuauto $($want[0]): BUILD FAILED"; $bad = $true; continue }
+            $said = @(Invoke-HostTestImage $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
             Write-Host "codegen rdcuauto $($want[0]): exit $rc (expected $($want[1])), $($said[-1])"
             if ($rc -ne $want[1]) { $bad = $true }
         }
@@ -423,5 +430,5 @@ foreach ($x in $Part) {
     Write-Host "NOT RUN: the $x part ran nothing"
     $bad = $true
 }
-if ($bad -or $script:Warned) { exit 1 }
+if ($bad) { exit 1 }
 exit 0

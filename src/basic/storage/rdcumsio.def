@@ -5,14 +5,14 @@
 ; as the Windows 98 DDK's "Building a Virtual Device" has it. The I/O
 ; Supervisor loads it dynamically; every section is locked, since its
 ; event routine is called in any context the I/O Supervisor has.
+; Separate the COFF section attributes into three locked LE objects
+; so LINK does not merge incompatible sections (record 0080).
 VXD RDCUMSIO DYNAMIC
 DESCRIPTION 'RDC USB storage port driver'
 SEGMENTS
-    _LTEXT  CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    _LDATA  CLASS 'LCODE' PRELOAD NONDISCARDABLE
     _TEXT   CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    _DATA   CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    CONST   CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    _BSS    CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _DATA   CLASS 'LDATA' PRELOAD NONDISCARDABLE
+    _BSS    CLASS 'LDATA' PRELOAD NONDISCARDABLE
+    CONST   CLASS 'LCONST' PRELOAD NONDISCARDABLE
 EXPORTS
     _RDCUMSIO_DDB @1

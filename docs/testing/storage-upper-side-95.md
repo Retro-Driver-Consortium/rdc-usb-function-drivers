@@ -248,10 +248,52 @@ trigger, and those runs exited 2. In fix12 the native probe waited for
 the old letter's bit to clear in `GetLogicalDrives`, then looked for
 the matching volume after the host replugged the stick.
 
-Task 5.5-R remains open for a reading with the release child INF
-(`rdcumsio.inf`), explicit confirmation of the matching driver key
-names, and the order of DCB unconfiguration, child removal and
-`CM_Remove_SubTree` on the same pull.
+Task 5.5-R remains open. The `msc-r55-release` xHCI leg uses the
+shipping `rdcumsc.sys`, `rdcumsio.pdr` and `rdcumsio.inf` in their
+Windows 95 installation locations. While the drive is mounted it
+exports the GenDisk Enum and Storage Class keys. It requires the Enum
+instance WINWDM just created to name the Storage class key whose
+`InfPath` is `rdcumsio.inf`, whose `InfSection` is `Child` and whose
+IOS port driver is `rdcumsio.pdr`. WINWDM derives the PDO's driver key
+property from the Enum `Driver` value, which the storage side matches
+before accepting the IOS devnode. The mounted volume must pass the
+known-file read and a 262,144-byte write and host readback compare.
+
+The single Windows 95 OSR2 xHCI emulator reading
+`fdstor-95-osr2-r55-release` passed with the shipping storage images.
+The GenDisk instance's Enum `Driver` value and the Storage class key
+bound by `rdcumsio.inf` section `Child` were both `Storage\0000`.
+D: mounted, the known-file read and write readback passed, and the
+host compared all 262,144 bytes equal. The run exited 0.
+
+The `msc-r55-order` xHCI probe leg reads the pull sequence. It uses the
+IOS probe images and child INF, the native letter check and a shipping
+WINWDM image that logs the native `CM_Remove_SubTree` result. The
+evaluator links the stick's GenDisk devnode to its IOS DDB and DCB and
+reports the debug console line numbers of DCB unconfiguration, successful
+`REMOVE_DEVICE` and successful `CM_Remove_SubTree` for that child. All
+three must occur between the host's pull and replug. WINWDM must finish
+the child's WDM removal before CONFIGMG returns. Record 0034's V8
+asks where IOS unconfiguration falls in that sequence. Section 2.12
+allows the DCB and child ends to arrive in either order.
+
+The single Windows 95 OSR2 xHCI emulator reading
+`fdstor-95-osr2-r55-order` observed successful `REMOVE_DEVICE`
+at debug console line 4329, DCB unconfiguration at line 4386 and
+successful `CM_Remove_SubTree` at line 4401 for the same disk
+between pull and replug. The known-file read and the 262,144-byte
+host compare passed. The native helper reported `ST GONE ok` and
+`ST DRIVE2 D ok` and the USB function restarted. The run reached
+`ST END` and its pull-order check passed. The evaluator failed the
+native-probe check because the batch echoed `ST B3 native` with
+a trailing space before the COM1 redirection. The evaluator now
+accepts that trailing space, with a host fixture for the serial line.
+
+The host fixtures cover each placement of the IOS event. They reject
+a missing event, a mismatched DCB, child ID or devnode, a failed or
+ambiguous CONFIGMG result, a native return before WDM child removal,
+and events outside the pull window. An OSR2 xHCI rerun of
+`msc-r55-order` with the corrected native-probe check is owed.
 
 ### Hosted EHCI copy with approximate WDM
 
@@ -312,3 +354,110 @@ altered copies, including `legacy-command-cap-ignored`. Its 192-block
 write splits into WRITE(10) commands of 128 and 64 blocks.
 The native probe host test (`tests/guests/winwdm/test_st95.c`) passed
 13 scenarios with zero failures.
+
+## Late insertion at registration depth one
+
+The single Windows 95 OSR2 emulator reading fdstor-95-osr2-depth1-trace
+inserted the stick after the xHCI root hub started and registered. The
+storage function was the only active driver registration. WINWDM timed
+out in CONFIG_START, then loaded rdcumsc.sys and started the function
+after registration had returned. The trace did not reach IOS_Register
+or a drive letter (run-debugcon.log lines 283-316 and 418-455).
+
+WINWDM record 0059 describes the fix. The late-insertion rig checks that
+CONFIG_START queues startup and succeeds, registration returns before
+the first image load, and normal reenumeration creates the disk devnode
+under the storage function. The rig also checks IOS attachment and the
+guest and host data compares. Its host self-test passed 6,428 checks,
+including 34 for late insertion, with no failures. The late-insertion
+trace and the ordinary shipping stick reading are owed.
+
+## IOS surprise removal during a copy
+
+Record 0084's host reading used fake IOS, a fake clock and a fake
+IFSMgr query. The pending notice answered given, waiting and
+ingress IOPs once with 17h, including a retry still in its pause.
+Late transport completion returned the private blocks alone.
+Re-entrant IOP timeout AEPs claimed a given IOP and a waiter without
+re-arming. Requests arriving during the hold and one crossing the
+ingress gate returned 17h. Another unit kept its queued request and
+served it normally. The present-device retry matrix still passed,
+including the immediate 17h on NO_DEVICE and KEPT.
+
+The no-letter and all-free cases returned without a pause. A busy
+letter became free after 62 fake one-second waits. The free letter
+was queried once. The event routine answered a timer event and an
+IOP calldown during the wait, logged the 60 s note once, traced the
+changed query results and counted both direct drain and re-entrant
+answers. The boot disk was exempt. Pending, unconfigure,
+uninitialize, child removal and unit departure freed the record
+and blocks once.
+
+| Script | Host reading |
+|---|---|
+| test-msis.ps1 | 1,255 checks on the non-boot MSVC 6.0 x86 and WDK 7.1 amd64 legs, 1,306 on each of the three boot x86 legs. 208 of 208 altered copies caught. |
+| test-mswd.ps1 | 4,188 checks on the non-boot x86 leg, 9,977 on each boot x86 leg, 1,248 on amd64. 112 WDM, eight bridge and six PDR altered copies caught. |
+| test-msfe.ps1 | 68 checks on each of five SRB legs and all 30 altered copies caught. Its WDM and source checks returned the same counts as test-mswd.ps1. |
+| test-msnt.ps1 | 212,814 checks each on the two ordinary MSVC 6.0 legs and Open Watcom, 281 on the read-only probe leg. 235 of 235 altered copies caught. The NT link export check passed 34 checks and caught nine altered copies. |
+| test-msxp.ps1 | 269 storage route, 93 UAS route, 11 storage names, 11 UAS names and 136 read-only route checks on each of two compiler legs. 50 of 50 altered copies caught. |
+| test-uasfe.ps1 | 406 WDM layout, 112 SRB and 81 transport snapshot checks per leg. The WDM front-end suite passed 12,216 checks on each of three x86 legs and 11,754 on amd64. 290 of 290 altered copies caught. |
+| test-uas.ps1 | IU, WDM layout, decisions and engine passed 142, 406, 186 and 3,595 checks, respectively, on each of two compiler legs. Each caught 36 decision and 133 engine altered copies. The nested mapper run caught all 65 altered copies. |
+
+The ordinary storage and separate E9 images built for x86 and
+amd64, as did the UAS images sharing this IOS side. Both Windows
+98 import floors and the amd64 import lists passed. Both storage
+builds also passed the WINWDM.386 import check. The PDR link for
+each build had zero warnings and three locked LE objects. Each x86
+SYS contains the IFSMgr query call at service 0040004Fh.
+
+After integration with record 0079, the fake IOS tests ran the
+watchdog before the pending mark and between the mark and the
+drain. The first claim kept its timeout answer. The second
+answered 17h without fencing. A transport timeout arriving in
+the same gap answered 17h without recovery. A drain that won
+closed the unlaunched request's dispatch gate, answered both
+the given IOP and registered follower, and left late transport
+handback private. A stale watchdog and a new timeout AEP could
+not reclaim the drained IOPs. Four altered copies failed the
+corresponding race checks.
+
+This is a host and build reading. Task 5.9-R holds the Windows 98 SE
+and ME guest comparison, including the thread and Plug and Play
+effects of the IOS wait and the replug reading.
+
+## The surprise removal reading on Windows 98 Second Edition (task 5.9-R, part)
+
+One 0.1.1.0 control and one candidate leg, each the plain pull-during-copy
+reading on Windows 98 Second Edition over QEMU xHCI: six cycles asked for, a 96 MiB
+copy to the stick, the stick removed (QMP device_del) after the first 64 KiB
+reached its backing image, a replug and a hashed copy of 4 MiB. A cycle whose
+copy ended before the removal was acknowledged is a rig stop, not a result.
+Both legs started from the same 98 SE base (w98se-nonusb.qcow2, SHA-256
+4fe54dfbb5df04cf8f3968e4a68a8279a503840b9df7f5c424ef1513d6e1c3c9) and the
+same helper (E0HELP.EXE 6997cc438f4a3b484c64a92d85576e2eb092344ba2adfc0d8d6da7a53bce873f).
+
+| Leg | Package SHA-256 | rdcumsc.sys | rdcumsio.pdr | Result |
+|---|---|---|---|---|
+| Control 0.1.1.0 | 0eb34916d63ac771760bbc887beb4ae937c661ec022339acaea21bd6ec4b2d6d | 848310c18240de27f0fd9050d270fa3a30cc5a877aeab33ea271b18b701cd5ad | 05a3441b1ab9ba097deb7324e63c7136c76f8bb9baa8a5291829b2b8ddc3cf7e | Five counted cuts, no exception, no stall, heartbeat alive; Disk Write Error prompts keyed in every cut; stick readback matched |
+| Candidate | f9cd8aaf3e4ee029e066fa478f0378a2730939650bd4bce867101518f0d0d9ff | 8691c8eb10d4ef14d1a908c4beb9f943f27762b65fe55b200892b4143c85ba9c | 9971c2e9531090ed81f052633d8c6677b2fcc01d0b333dac36029d5b122a7dc4 | Five counted cuts, no exception, no stall, heartbeat alive; stick readback matched |
+
+The first cycle of each leg ended without a cut (the copy returned success
+around the removal); it is not counted as a result and the rig retried it
+within the leg, the five cycles after it being the counted cuts. The installed drivers
+read back from the guest disk matched the package in both legs. The
+candidate is the branch built at its head before the last tests-only commit;
+the driver sources did not change after.
+
+What it shows and what it does not. The candidate went through five
+mid-copy removals with no exception and no hang. The control did the same in
+this leg: it showed the Windows write-error prompts but no exception, though
+an earlier control leg of the same rig froze on a garbled screen after the
+cut, so the control's fault is not reproduced every time and this pair does
+not prove the old fault is gone. The later whole-leg reruns of this pair ended at the rig's
+setup step (the Run box) before any pull and give no reading.
+
+Not read yet, and left to the release candidate by the maintainers' decision:
+the hold readings (Explorer and another drive during the hold, a second USB
+arrival delayed then delivered, shutdown with the copy program open, release
+on close) and every Windows ME reading. The open-ended hold stays provisional
+until the hold readings show that it blocks nothing beyond Plug and Play.

@@ -168,17 +168,19 @@ typedef struct RdcuClClass {
     ULONG                   SettingCount;
 
     /* cls_attach: claims the interface (the first of a function's, with
-       the others in RDCUCL_DEV_INFO) and starts. RDCUCL_OK with *inst;
-       any other status leaves nothing: no pipe open, no memory held (a
-       timer it asked is dropped by the host, above). host and dev are valid until Detach returns.
-       Required. */
+       the others in RDCUCL_DEV_INFO) and starts. RDCUCL_OK with *inst.
+       On failure the pipes close, and the host drops the timer. Kept
+       transfers follow the ownership rules in rdcuclle.h. The host and
+       device are valid until Detach returns. Required. */
     RDCUCL_STATUS (*Attach)(RDCUCL_HOST *host, RDCUCL_DEV *dev,
                             ULONG interface_number, RDCUCL_INST **inst);
 
     /* cls_detach: the device is gone or the driver stops. Every transfer
        of the instance has completed and every pipe is closed when it
-       returns; its waits answer RDCUCL_WAIT_CANCELLED, and no Deferred is
-       entered, from the moment the host began it (above). Required. */
+       returns. A binding that opted in may still deliver final handback
+       for provisional keeps (rdcuclle.h). Its waits answer
+       RDCUCL_WAIT_CANCELLED, and no Deferred is entered, from the moment
+       the host began the detach (above). Required. */
     void (*Detach)(RDCUCL_INST *inst);
 
     /* cls_work: everything that waits. RDCUCL_WORK_*. Required. */

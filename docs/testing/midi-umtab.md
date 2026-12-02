@@ -1,5 +1,7 @@
 # The MIDI 1.0 core on the captured set umtab, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0020, section 5.1: the MIDI 1.0 core (`src/class/midi`) on the captured set `umtab`, a Roland UM-ONE mk2's own descriptors (`tests/host/captured`; record 0017, section 5.1), over the contract's fake lower edge bound to the fake host. Host tests only: no controller, no system, no device. Host-only; not visible in a guest: no code a guest runs is changed, only a host test, the fake lower edge of the host tests, a test script and documents.
 
 ## What was run

@@ -20,6 +20,10 @@ Update both values with any change to a file they list. The per-file arrival
 evidence records the original arrived bytes using local Git blobs. The
 snapshot checker also checks the historical row count for each source
 snapshot. Update the inventory count when adding historical rows.
+After a release squash, verify each recorded arrival path and blob in
+the ancestry of the retained candidate snapshot. The build guide lists
+the required Git objects. Check a squashed checkout with and without
+the retained history.
 The live range and correspondence checks use local candidates. The storage, HID, touchpad and
 CD/DVD source comparisons are retired. Third-party pins and arrival
 checks follow dev. Record 0051 still governs repository independence.

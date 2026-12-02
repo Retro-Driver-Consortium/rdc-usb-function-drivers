@@ -6,11 +6,13 @@ Readings of design record 0017, section 10 (roadmap tasks 7.1, 7.3 and 7.4): WIN
 
 Record 0073 retired the WINUSB source comparison and source-only audio replay described below.
 
-- **This repository:** branch `wt/lanea2`.
+- **Earlier readings** used branch `wt/lanea2`.
 - **WINUSB 1.4-pre:** `src/core/aeng.c`, `synth.c`, `synthtab.h`, `srctab.h` and `audio.h`, each held to the SHA-256 of `scripts/arrival-audio/engine-files.json`, from a copy of it named by `RDCU_WINUSB14PRE`; and eight files for the former `winusb` replay in `scripts/test-audio.ps1`.
 - **usb-wdm-free:** commit `8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b`, a clone named by `RDCU_WDMFREE`, for the other parts of the script.
-- **Compilers:** MSVC 6.0 `/W4 /WX /MD`, `/Od` and `/O2`; Open Watcom 2 `wcl386 -w3`. While iterating, gcc in WSL (`-m32 -Wall -Wextra`), not a reading of record.
-- **The run:** `scripts/test-audio.ps1 -Rebuild`, every part, every compiler.
+- **Compilers** were MSVC 6.0 `/W4 /WX /MD` at `/Od` and `/O2`, and Open Watcom 2 `wcl386 -w3 -we`. The earlier work also used gcc in WSL (`-m32 -Wall -Wextra`) while iterating.
+- **The run** used the default compiler and part lists of `scripts/test-audio.ps1`.
+
+The host programs use each selected compiler. The altered copies use the first compiler in the list, MSVC 6.0 `/Od` by default. A warning fails the build, and only a failing test of a successfully built copy counts as a catch.
 
 ## The arrival
 
@@ -51,10 +53,10 @@ A test-side observation, single and not read further: with a stream's values wri
 
 ## Results
 
-`scripts/test-audio.ps1 -Rebuild`, every part: exit 0. `rdcuaute` 226 checks, `rdcuauts` 24, `rdcuautg` 75, 0 failures and no build warning with each of MSVC 6.0 `/Od`, MSVC 6.0 `/O2` and Open Watcom 2; the checksums the same on all three. Every other program of the script passed with no warning, 61 runs exit 0 in all; the `codegen` part read 66 listings, including listings of `rdcuauen.c`, `rdcuausy.c` and `rdcuaugl.c`, with no constant compare (its control found one, and `rdcuauto` failed at `/O2` as it must).
+`scripts/test-audio.ps1` with the default compiler and part lists exited 0. All 21 host programs passed without build warnings on each of MSVC 6.0 `/Od`, MSVC 6.0 `/O2` and Open Watcom 2. `rdcuaute` ran 226 checks, `rdcuauts` 24 and `rdcuautg` 75, with identical checksums across the three builds. The `codegen` part read 75 listings, including `rdcuauen.c`, `rdcuausy.c` and `rdcuaugl.c`, and found zero constant compares. Its control found one, and `rdcuauto` passed at `/Od` and failed at `/O2` as expected.
 
 ## Altered copies
 
 Thirty-two, in `scripts/audio-mutants.ps1`, each built with MSVC 6.0 `/Od` and run by its program, which must fail: in the engine the limit's knee, the taps' scale, the stream's gain, the mono mean, the overrun's bound, the idle stop's bound, the underrun flag, the float scale, the lowest rate, the attenuation's factor, the source given to a device that is gone, the synthesizer's device kept across a shutdown, a start and a reset on a direction that is gone, a DirectSound start, a DirectSound format and a real-time rate on a device with no playback side, a direction started with no ring or rate, the rate left out of the test of a direction, a real-time stream opened on a device with no playback side; in the synthesizer the pan, running status, the low pass's coefficient, the off switch, the busy time; in the glue the silence when not running, the capture position, a refused start, the master volume, the recording side, a function attached again taken as new, the master given to a function without one.
 
-MSVC 6.0 `/Od`, in the same run: 179 of 179 altered copies caught, the thirty-two new ones among them. In an earlier whole run one altered copy not of this change (`detect-packet-bounds`, of `rdcuaufb.c`) did not build, the compiler stopping with error C1900 (a mismatch between its passes' versions), and that invocation exited 1; it built and was caught in every other run. Single; the cause not read.
+MSVC 6.0 `/Od` caught 184 of 184 altered copies in the same run, including the thirty-two listed above. In one earlier run, MSVC stopped with error C1900 (a mismatch between its passes' versions) when building `detect-packet-bounds` from `rdcuaufb.c`, and the script exited 1. The copy built and was caught in every other recorded run.

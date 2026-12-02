@@ -5,11 +5,11 @@
 # library (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-videosm.ps1
 #       [-Compiler msvc6,ow] [-Ddk <Windows 2000 DDK>]
-#       [-Ddk98 <Windows 98 DDK>] [-Out <dir>] [-Rebuild] [-NoMutants] [-NoKit]
+#       [-Ddk98 <Windows 98 DDK>] [-Out <dir>] [-Rebuild] [-NoMutants] [-AlterJobs <n>] [-NoKit]
 #
 # First, with MSVC 6.0, the WDM file compiled against the Windows 2000 DDK's
 # headers as a driver is (-Ddk, else RDCU_W2KDDK, else tools\ntddk), with no
@@ -52,6 +52,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -79,13 +80,28 @@ $NL = "`r`n"
 # fragment that begins with a line break ($NL) fixes the line's indent.
 $Mutants = @(
     @{ Name = "failed-start-join-once"; Rule = "a failed start answered after one join that did not take the thread's end";
-       Edits = @(, @("            while (!d->JoinOk) {", "            while (0) {")) },
+       Edits = @(, @(("            while (!d->JoinOk) {",
+                 "                LARGE_INTEGER t;",
+                 "                t.QuadPart = -10 * 10000;",
+                 "                (void)KeDelayExecutionThread(KernelMode, FALSE, &t);",
+                 "                VsJoinAsk(d);",
+                 "            }",
+                 "" -join $NL), "")) },
     @{ Name = "timer-before-start"; Rule = "the class timer armed before the start has its result (question 838)";
        Edits = @(, @("        /* the device's queue stays not ready while the start is held */", "        d->TimerArmed = TRUE; StreamClassScheduleTimer(NULL, d, VS_TIMER_US, VsTimer, d);")) },
     @{ Name = "start-completed-at-low"; Rule = "the start completed from the Low callback, not by the LowToHigh step";
        Edits = @(, @("    StreamClassCallAtNewPriority(NULL, d, LowToHigh, VsHigh, d);", "    VsHigh(d);")) },
     @{ Name = "failed-start-not-joined"; Rule = "a failed start completed before its thread has ended";
-       Edits = @(, @("        if (!NT_SUCCESS(d->BootStatus)) {", "        if (0) {")) },
+       Edits = @(, @(("        if (!NT_SUCCESS(d->BootStatus)) {",
+                 "            VsJoinAsk(d);",
+                 "            while (!d->JoinOk) {",
+                 "                LARGE_INTEGER t;",
+                 "                t.QuadPart = -10 * 10000;",
+                 "                (void)KeDelayExecutionThread(KernelMode, FALSE, &t);",
+                 "                VsJoinAsk(d);",
+                 "            }",
+                 "        }",
+                 "" -join $NL), "")) },
     @{ Name = "thread-object-on-98"; Rule = "the thread object referenced and waited on where WDM 1.10 is not available (question 894)";
        Edits = @(, @("        if (d->WaitThread &&", "        if (1 &&")) },
     @{ Name = "thread-object-not-waited"; Rule = "the thread object not waited on where WDM 1.10 is available (question 894)";
@@ -97,7 +113,12 @@ $Mutants = @(
     @{ Name = "wait-not-ended"; Rule = "the fill's wait not ended for a cancel or a property request (questions 895, 921)";
        Edits = @(, @("            InterlockedExchange(&d->StopWait, 1);", "            ;")) },
     @{ Name = "error-frames-given"; Rule = "a frame with an error or cut short given to a read";
-       Edits = @(, @("            if (h->Flags & 3) {", "            if (0) {")) },
+       Edits = @(, @(("            if (h->Flags & 3) {",
+                 "                /* an error in it (bit 0) or cut short (bit 1): not given */",
+                 "                d->FillDrops++;",
+                 "                continue;",
+                 "            }",
+                 "" -join $NL), "")) },
     @{ Name = "missed-frames-uncounted"; Rule = "frames no read took not counted as drops";
        Edits = @(, @("            if (d->HaveSeq && h->Sequence > d->LastSeq + 1) d->FillDrops += h->Sequence - d->LastSeq - 1;", "            ;")) },
     @{ Name = "drops-not-kept"; Rule = "a fill's drops not added to the stream's";
@@ -107,7 +128,7 @@ $Mutants = @(
     @{ Name = "power-down-keeps-camera"; Rule = "a power-down that leaves the camera streaming";
        Edits = @(, @("        if (w.Command == UVFLOW_CLOSE || w.Command == UVFLOW_POWER_DOWN ||", "        if (w.Command == UVFLOW_CLOSE ||")) },
     @{ Name = "host-kept-at-removal"; Rule = "the WDM host not stopped by a surprise removal";
-       Edits = @(, @("    if (d->Removed && d->HostRunning) {", "    if (0) {")) },
+       Edits = @(, @("    if (d->Removed && d->HostRunning) {$NL        RdcuClWhStop(d->Host);$NL        d->HostRunning = FALSE;$NL        d->Inst = NULL;$NL    }$NL", "")) },
     @{ Name = "timer-after-last"; Rule = "a class timer armed after SRB_UNINITIALIZE_DEVICE is completed";
        Edits = @(, @("$NL        VsDone(s, STATUS_SUCCESS);  /* the last access */", "$NL        VsDone(s, STATUS_SUCCESS); d->TimerArmed = TRUE; StreamClassScheduleTimer(NULL, d, VS_TIMER_US, VsTimer, d);")) },
     @{ Name = "write-after-last"; Rule = "the device's storage written after SRB_UNINITIALIZE_DEVICE is completed";
@@ -133,11 +154,15 @@ $Mutants = @(
     @{ Name = "map-cancel-dropped"; Rule = "a read whose IRP was cancelled at its mapping made ready uncancelled";
        Edits = @(, @("        if (d->MapCancel) (void)UvFlowCancel(&d->Flow, rd->Srb);", "        ;")) },
     @{ Name = "mapped-mdl-remapped"; Rule = "an MDL mapped already mapped again";
-       Edits = @(, @("    if (mdl->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL))", "    if (0)")) },
+       Edits = @(, @(("    if (mdl->MdlFlags & (MDL_MAPPED_TO_SYSTEM_VA | MDL_SOURCE_IS_NONPAGED_POOL))",
+                 "        rd->Data = (PUCHAR)mdl->MappedSystemVa;",
+                 "    else",
+                 "        rd->Data = (PUCHAR)MmMapLockedPages(mdl, KernelMode);",
+                 "" -join $NL), "    rd->Data = (PUCHAR)MmMapLockedPages(mdl, KernelMode);$NL")) },
     @{ Name = "mdl-bound-unchecked"; Rule = "a read whose extent passes its MDL mapped";
        Edits = @(, @("        h->FrameExtent < need || h->FrameExtent > MmGetMdlByteCount(mdl)) return;", "        h->FrameExtent < need) return;")) },
     @{ Name = "stop-word-late"; Rule = "the timer's word heard only when the core has no frame";
-       Edits = @(, @("        if (InterlockedCompareExchange(&d->StopWait, 0, 0)) {", "        if (0) {")) },
+       Edits = @(, @("        if (InterlockedCompareExchange(&d->StopWait, 0, 0)) {$NL            d->FillOutcome = VS_FILL_NONE;$NL            return;$NL        }$NL", "")) },
     @{ Name = "frame-failure-held"; Rule = "a read whose frame call failed held for another wait (question 924)";
        Edits = @(, @("            d->FillOutcome = VS_FILL_FAILED;", "            d->FillOutcome = VS_FILL_NONE;")) },
     @{ Name = "mjpeg-any-size"; Rule = "an MJPEG frame of another size given";
@@ -155,13 +180,13 @@ $Mutants = @(
     @{ Name = "start-retried"; Rule = "a failed camera start tried again by every read of the open (question 924)";
        Edits = @(, @("            /* kept until a stop: later reads of this open fail too (question 924) */$NL            d->StartFailed = TRUE;", "            /* kept until a stop: later reads of this open fail too (question 924) */$NL            ;")) },
     @{ Name = "removed-read-taken"; Rule = "a read after a surprise removal not failed STATUS_DEVICE_REMOVED";
-       Edits = @(, @("       a client stops reading (uvcm1.c 118-122) */", "       a client stops reading (uvcm1.c 118-122) */ if (0)")) },
+       Edits = @(, @("       a client stops reading (uvcm1.c 118-122) */$NL    if (d->Removed) {$NL        VsDone(s, STATUS_DEVICE_REMOVED);$NL        return;$NL    }$NL", "       a client stops reading (uvcm1.c 118-122) */ $NL")) },
     @{ Name = "join-inside-class"; Rule = "the private thread's end waited for inside the serialization";
        Edits = @(, @("    KeSetEvent(&d->JobReady, IO_NO_INCREMENT, FALSE);$NL    StreamClassCallAtNewPriority(NULL, d, Low, VsEndLow, d);", "    KeSetEvent(&d->JobReady, IO_NO_INCREMENT, FALSE);$NL    VsJoinAsk(d); StreamClassCallAtNewPriority(NULL, d, Low, VsEndLow, d);")) },
     @{ Name = "start-not-cleared"; Rule = "a start after an uninitialize begun from what the last one left";
        Edits = @(, @("        VsZero(d, sizeof(*d));", "        ;")) },
     @{ Name = "close-after-uninit-refused"; Rule = "the client's close after the uninitialize not succeeding";
-       Edits = @(, @("           (uvcm1.c 281-287) */", "           (uvcm1.c 281-287) */ if (0)")) },
+       Edits = @(, @("           (uvcm1.c 281-287) */$NL        if (!d->Ready) {$NL            VsDone(s, STATUS_SUCCESS);$NL            return;$NL        }$NL", "           (uvcm1.c 281-287) */ ;$NL")) },
     @{ Name = "cancel-ignored"; Rule = "a cancel not passed to the policy";
        Edits = @(, @("    if (d->Ready) (void)UvFlowCancel(&d->Flow, s);", "    ;")) },
     @{ Name = "mapped-in-class"; Rule = "a read's buffer mapped inside the serialization, not on the private thread";
@@ -171,7 +196,8 @@ $Mutants = @(
     @{ Name = "image-not-held"; Rule = "the driver object given to the URB adapter for the image's hold (record 0031, section 14)";
        Edits = @(, @("    RdcuClAwImage(Driver);", "    ;")) },
     @{ Name = "frames-not-told"; Rule = "the device not in the image's list, so the core's word of a frame is lost (question 920)";
-       Edits = @(, @("    VsListAdd(d);", "    ;")) },
+       Edits = @(@("    ULONG i, n;$NL", "    ULONG i, n;$NL    (void)VsListAdd;$NL"),
+                 @("    VsListAdd(d);$NL", "    ;$NL")) },
     @{ Name = "s2-size-unchecked"; Rule = "white balance component's request taken at KSPROPERTY_VIDEOPROCAMP_S's size, short of its Value2";
        Edits = @(, @("    if ((set ? p->PropertyInputSize : p->PropertyOutputSize) < VsProcAmpSize(c)) {", "    if ((set ? p->PropertyInputSize : p->PropertyOutputSize) < sizeof(KSPROPERTY_VIDEOPROCAMP_S)) {")) },
     @{ Name = "s2-value2-not-answered"; Rule = "white balance component's blue not answered in Value2";
@@ -181,7 +207,7 @@ $Mutants = @(
     @{ Name = "set-offered-read-only"; Rule = "a set offered in the tables for a control the map gives no mode";
        Edits = @(, @("        if (c->Capabilities == 0) d->PcItem[i].SetPropertyHandler = NULL;", "")) },
     @{ Name = "set-read-only-taken"; Rule = "a set of a control the map gives no mode passed to the map";
-       Edits = @(, @("    if (set && c->Capabilities == 0) {", "    if (0) {")) },
+       Edits = @(, @("    if (set && c->Capabilities == 0) {$NL        VsDone(s, STATUS_NOT_SUPPORTED);             /* its item offers no set (question 1065) */$NL        return;$NL    }$NL", "")) },
     @{ Name = "component-one-range"; Rule = "white balance component given one range and one default";
        Edits = @(, @("        ULONG n = c->Values == 2 ? 2 : 1;", "        ULONG n = 1;")) },
     @{ Name = "component-data-size"; Rule = "white balance component's data given KSPROPERTY_VIDEOPROCAMP_S's size";
@@ -189,7 +215,13 @@ $Mutants = @(
     @{ Name = "blue-step-from-red"; Rule = "white balance component's blue step taken from red's";
        Edits = @(, @("        d->PcStep[i][1].SteppingDelta = c->Step2;", "        d->PcStep[i][1].SteppingDelta = c->Step;")) },
     @{ Name = "mismatch-not-detected"; Rule = "the camera's differing start answer not caught (question 1119)";
-       Edits = @(, @("        if (out.FourCC != e->SourceFourCC || out.Width != e->Width || out.Height != e->Height) {", "        if (0) {")) }
+       Edits = @(, @(("        if (out.FourCC != e->SourceFourCC || out.Width != e->Width || out.Height != e->Height) {",
+                 "            RDCUCL_STATUS sr = VsStopCore(d);",
+                 "            if (sr == RDCUCL_OK || sr == RDCUCL_E_GONE) d->Streaming = FALSE;",
+                 "            d->StartFailed = TRUE;",
+                 "            return;",
+                 "        }",
+                 "" -join $NL), "")) }
 )
 
 function Build-Test {
@@ -212,19 +244,20 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 -MT $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX -MT $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt -bm $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt -bm $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt -bm @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -bm @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -282,13 +315,14 @@ function Test-Kit {
         $env:INCLUDE = $savedInc
         $ErrorActionPreference = $old
     }
-    if ($rc -ne 0 -or -not (Test-Path -LiteralPath $obj)) {
+    if ($rc -ne 0 -or -not (Test-Path -LiteralPath $obj) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Write-Host "kit: rdcuvdsm.c did not compile against the 2000 DDK with no warning:"
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return $false
     }
     $ErrorActionPreference = "Continue"
-    $sym = @(& "$vc\DUMPBIN.EXE" /nologo /symbols $obj 2>&1 | ForEach-Object { "$_" })
+    $sym = @(& "$vc\DUMPBIN.EXE" /symbols $obj 2>&1 | ForEach-Object { "$_" })
     $dumpRc = $LASTEXITCODE
     $ErrorActionPreference = $old
     if ($dumpRc -ne 0) { Write-Host "kit: DUMPBIN failed, exit $dumpRc"; return $false }
@@ -379,7 +413,7 @@ foreach ($c in $Compiler) {
             $bad = $true
             continue
         }
-        try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+        try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
         $outText | ForEach-Object { Write-Host "   $_" }
         Write-Host ("{0} rdcuvdtw: exit {1}, {2} build warnings" -f $c, $rc, $script:Warn.Count)
         $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -412,7 +446,7 @@ foreach ($c in $Compiler) {
             # a broken copy may crash the test; its report on standard error
             # must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuvdtw:|FAIL|FATAL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

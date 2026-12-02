@@ -42,6 +42,7 @@
 #include "rdcumswd.h"
 #if defined(RDCUMS_WD_IOS)
 #include "rdcumsbl.h"
+extern const RDCU_MSBV_DESCRIPTOR RdcuMsBootSys;
 #endif
 #if defined(RDCUMS_WD_BOOT)
 #include <usbdi.h>
@@ -162,6 +163,7 @@ static ULONG bootMaxXfer;
 static const UCHAR *bootWriteBuffer;
 static int bootQuery, bootNullSelect, bootExposed, bootPauses, bootIoBusy;
 static int bootMatchUnit, bootIdleMode, bootWaits;
+static int bootUrbHeld;
 
 void KeClearEvent(PKEVENT e) { e->Signalled = 0; }
 KIRQL KeGetCurrentIrql(void) { return PASSIVE_LEVEL; }
@@ -2019,11 +2021,20 @@ static ULONG RDCU_MSBV_CALL BootResident(void *cookie, const RDCU_MSBV_REQUEST *
     return RDCU_MSBV_ACCEPTED;
 }
 
+RDCUCL_STATUS RdcuClAwHandoff(RDCUCL_DEV *dev, int hold)
+{
+    check(dev != NULL && !heldLocks, "adapter handoff uses the bound device outside the list lock");
+    check(bootFlushes == 1 && bootUrbHeld != hold && bootNullSelect == 0,
+          "adapter handoff follows flush and retains the pipes");
+    bootUrbHeld = hold;
+    return RDCUCL_OK;
+}
+
 static ULONG RDCU_MSBV_CALL BootReverse(const RDCU_MSBV_MATCH *match,
                                       RDCU_MSBV_SERVICE *service, void **cookie)
 {
     (void)match;
-    check(bootHeld && !bootIoBusy && bootFlushes == 1 && heldLocks == 0,
+    check(bootHeld && bootUrbHeld && !bootIoBusy && bootFlushes == 1 && heldLocks == 0,
           "Reverse runs only after ingress closes, both counters drain and flush succeeds");
     bootReverses++;
     *service = BootResident;
@@ -2118,7 +2129,7 @@ static void BootSetup(void)
     Reset();
     bootReserves = bootRestores = bootFlushes = bootReverses = bootPublishes = 0;
     bootQuery = bootNullSelect = bootPauses = bootIoBusy = bootIdleCalls = bootEvents = bootHeld = 0;
-    bootInterleave = 0;
+    bootInterleave = bootUrbHeld = 0;
     bootExposed = bootMatchUnit = bootCommit = 1;
     bootIdleMode = 0;
     bootPdoStatus = STATUS_SUCCESS;
@@ -2325,13 +2336,17 @@ static void TestBoot(void)
             request.Blocks = 1;
             request.Bytes = 512;
             bootStatus = RDCUMS_S_SUCCESS;
-            check(bootService(bootCookie, &request) == RDCU_MSBV_ACCEPTED,
+            check(!bootUrbHeld && bootService(bootCookie, &request) == RDCU_MSBV_ACCEPTED,
                   "abandoned S5 leaves the WDM service open with its owner intact");
             BootCheckServing();
         } else if (n != 0) {
             check(!RdcuMsWdBootKeep(&bootRecord), "lost ownership or removal releases the exclusion");
+            check(bootUrbHeld == (n == 5), "unknown Reverse ownership keeps lower admission closed");
         } else {
-            check(Pnp(IRP_MN_SURPRISE_REMOVAL) == STATUS_SUCCESS, "surprise removal after Reverse detaches");
+            check(bootUrbHeld && bootService(bootCookie, &request) == RDCU_MSBV_REFUSED,
+                  "committed Reverse keeps both WDM gates closed");
+            check(Pnp(IRP_MN_SURPRISE_REMOVAL) == STATUS_SUCCESS && bootUrbHeld && bootNullSelect == 0,
+                  "surprise removal after Reverse detaches with lower admission closed");
         }
         waits = bootWaits;
         Removed();
@@ -3130,6 +3145,8 @@ RDCU_TEST_MAIN_VOID(rdcumswtBody)
     TestSide();
 #endif
 #if defined(RDCUMS_WD_IOS) && !defined(_WIN64)
+    check(RdcuMsBootSys.Bridge == 1, "storage SYS publishes bridge version 1");
+    check(RdcuMsBootSys.Handoff == 1, "storage SYS publishes handoff version 1");
     TestIosSide();
     TestBootPdo();
 #if defined(RDCUMS_WD_BOOT)

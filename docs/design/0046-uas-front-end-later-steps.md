@@ -1,6 +1,6 @@
 # 0046 - The UAS WDM front end's later steps: the engine's queue hold, a drive's own settings, the serial, pass-through and SMART, and the units on Windows 98 and ME
 
-Roadmap task 0.11 later moved the UAS folder to `src/class/uas`; the `src/basic/uas` paths below name that folder in the earlier layout. See `docs/testing/layout-move.md` for the path-only move and its readings.
+Roadmap task 0.11 later moved the UAS folder to `src/basic/uas`; the `src/basic/uas` paths below name that folder in the earlier layout. See `docs/testing/layout-move.md` for the path-only move and its readings.
 
 **Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). The independent review asked for by that decision checked the design and agrees. The record was written before its code; sections 2 to 6 made, built and read on the build host. Guest readings under task 4.7-R cover section 4's bus policy answer, the device limit and all five registry notes. Section 7 is made by record 0047.** Nine questions, roadmap 1018 to 1026, each decided under the maintainers' standing instruction by its recommended option, recorded as delegated and not as the maintainers' pick; an independent review read the record and its fixes are written in (the kept lifetime of a pass-through, the INF's forms for 98 and NT, the serial kept by each unit's device, the needs of section 7's step). Sections 2 to 6 are made with this record (section 1 lists the files); section 7 (task 4.6) is designed here and made in record 0047.
 

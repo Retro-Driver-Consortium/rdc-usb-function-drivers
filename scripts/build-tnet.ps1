@@ -120,14 +120,14 @@ try {
         "/ALIGN:0x20", "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
         "/MACHINE:IX86", "/RELEASE", "/MAP:$Out\rdcutnet.map", "/OUT:$sys") + $objs +
         @("$Ddk\libfre\i386\ndis.lib", "$Ddk\libfre\i386\ntoskrnl.lib", "$Ddk\libfre\i386\hal.lib")))
-    $headers = (Run "$vc\DUMPBIN.EXE" @("/nologo", "/headers", $sys)) -join "`n"
+    $headers = (Run "$vc\DUMPBIN.EXE" @("/headers", $sys)) -join "`n"
     foreach ($w in @("(?m)^\s*14C machine", "(?m)^\s*4\.00 subsystem version", "(?m)^\s*1 subsystem \(Native\)")) {
         if ($headers -notmatch $w) { throw "rdcutnet.sys: its headers do not read $w" }
     }
     # The imports as DUMPBIN lists them: a module line, then "hint name" lines.
     $got = New-Object System.Collections.Generic.HashSet[string]
     $mod = ""
-    foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/nologo", "/imports", $sys))) {
+    foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/imports", $sys))) {
         if ($t -match '^\s*Summary\s*$') { break }
         if ($t -match '^\s{4}(\S+\.(dll|sys|exe))\s*$') { $mod = $Matches[1].ToLowerInvariant(); continue }
         if ($mod -ne "" -and $t -match '^\s+Ordinal\s') { throw "rdcutnet.sys: imports by ordinal from ${mod}: $($t.Trim())" }

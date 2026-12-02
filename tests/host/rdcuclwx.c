@@ -1911,17 +1911,17 @@ static UCHAR SjTag[2];
 static int SjPower;
 static UCHAR SjSerial;
 
-/* One streamless unit, with standard inquiry, one VPD serial and capacity. */
+/* One streamless unit, with standard inquiry, one VPD serial, capacity and LBA 0. */
 static int SjPump(void)
 {
     static const UCHAR ep[] = { 0x04, 0x83, 0x81, 0x83 };
-    static const UCHAR op[] = { 0xA0, 0x12, 0x12, 0x12, 0x12, 0x25, 0x35 };
-    static const ULONG len[] = { 16, RDCUUAS_INQUIRY_LENGTH, 36, 5, 5, 8 };
+    static const UCHAR op[] = { 0xA0, 0x12, 0x35, 0x12, 0x12, 0x12, 0x25, 0x28 };
+    static const ULONG len[] = { 16, RDCUUAS_INQUIRY_LENGTH, 0, 36, 5, 5, 8, 512 };
     UCHAR *buf;
     ULONG bytes, reply;
     int cmd, phase, i;
 
-    if (SjStage < 0 || SjStage >= (SjPower ? 28 : 8)) {
+    if (SjStage < 0 || SjStage >= (SjPower ? 32 : 8)) {
         return 0;
     }
     cmd = SjStage / 4;
@@ -1935,13 +1935,15 @@ static int SjPump(void)
     switch (phase) {
     case 0:
         CHECK(bytes >= UAS_IU_COMMAND_LENGTH && buf[0] == UAS_IU_COMMAND &&
-              buf[16] == op[cmd] && (cmd != 3 || (buf[17] == 1 && buf[18] == 0)) &&
-              (cmd != 4 || (buf[17] == 1 && buf[18] == 0x80)),
+              buf[16] == op[cmd] && (cmd != 4 || (buf[17] == 1 && buf[18] == 0)) &&
+              (cmd != 5 || (buf[17] == 1 && buf[18] == 0x80)) &&
+              (cmd != 7 || (buf[18] == 0 && buf[19] == 0 && buf[20] == 0 &&
+                            buf[21] == 0 && buf[23] == 0 && buf[24] == 1)),
               "StoreJet: discovery, identity and flush commands on the command pipe");
         SjTag[0] = buf[2];
         SjTag[1] = buf[3];
         reply = bytes;
-        if (cmd == 6) {
+        if (cmd == 2) {
             SjStage += 2;       /* SYNCHRONIZE CACHE has no data phase */
         }
         break;
@@ -1953,14 +1955,16 @@ static int SjPump(void)
         memset(buf, 0, reply);
         if (cmd == 0) {
             buf[3] = 8;         /* one eight-byte LUN address */
-        } else if (cmd == 3) {
+        } else if (cmd == 1 || cmd == 3) {
+            buf[1] = 0x80;      /* removable medium */
+        } else if (cmd == 4) {
             buf[3] = 1;
             buf[4] = 0x80;
-        } else if (cmd == 4) {
+        } else if (cmd == 5) {
             buf[1] = 0x80;
             buf[3] = 1;
             buf[4] = SjSerial;
-        } else if (cmd == 5) {
+        } else if (cmd == 6) {
             buf[3] = 0xFF;      /* last block */
             buf[6] = 2;         /* 512 bytes per block */
         }
@@ -2762,6 +2766,51 @@ static RDCUCL_STATUS Ctl(RDCUCL_DEV *dev, UCHAR bm, UCHAR rq, USHORT wv, USHORT 
     s[6] = (UCHAR)wl;
     s[7] = (UCHAR)(wl >> 8);
     return RdcuClDevControl(dev, s, buf, len, 1000, bytes);
+}
+
+static void TestHandoff(void)
+{
+    RDCUCL_DEV *dev = BindHigh();
+    RDCUCL_PIPE *pipe = Open(dev, 0, 0, 0x81, 1, 512);
+    TX t;
+    UCHAR buf[8];
+    ULONG got;
+    ULONG calls;
+    ULONG pass;
+
+    TxInit(&t, pipe, 512, 0);
+    CHECK(Submit(&t) == RDCUCL_OK, "handoff: current bulk transfer sent");
+    CHECK(RdcuClAwHandoff(dev, 1) == RDCUCL_E_BUSY, "handoff: refuses with a transfer owed");
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
+    RunDpcs();
+    for (pass = 0; pass < 2; pass++) {
+        CHECK(RdcuClAwHandoff(dev, 1) == RDCUCL_OK, "handoff: idle adapter closes admission");
+        calls = IrpsCalled;
+        TxInit(&t, pipe, 512, 0);
+        CHECK(RdcuClXferSubmit(&t.X) == RDCUCL_E_REFUSED && t.Done == 0,
+              "handoff: bulk attempt refuses without callback");
+        CHECK(Ctl(dev, 0x80, 6, 0x0300, 0x0409, 8, buf, 8, &got) == RDCUCL_E_GONE,
+              "handoff: synchronous request refuses locally");
+        CHECK(IrpsCalled == calls, "handoff: no request reaches the lower stack");
+        if (Bus.PendCount != 0) {
+            BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
+            RunDpcs();
+        }
+        if (pass == 0) {
+            CHECK(RdcuClAwHandoff(dev, 0) == RDCUCL_OK, "handoff: rollback reopens admission");
+            TxInit(&t, pipe, 512, 0);
+            calls = IrpsCalled;
+            if (Submit(&t) == RDCUCL_OK) {
+                BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
+                RunDpcs();
+            }
+            CHECK(t.Done == 1 && t.St == RDCUCL_OK && IrpsCalled == calls + 1,
+                  "handoff: rollback sends on the same pipe");
+        }
+    }
+    calls = IrpsCalled;
+    RdcuClAwUnbind(dev);
+    CHECK(IrpsCalled == calls, "handoff: teardown sends no lower request");
 }
 
 static void TestControl(void)
@@ -4569,10 +4618,10 @@ static void TestStoreJetPower(RDCUCL_HOST *host)
         RBus.Epoch = (ULONG)wake;
         SjStage = 8;
         CHECK(RdcuClWhSuspend(host, &flags) == RDCUCL_OK &&
-              flags == (RDCUCL_SUSPEND_QUIET | RDCUCL_SUSPEND_KEEP) && SjStage == 28,
-              "StoreJet: the real engine reads identity, flushes, and promises KEEP");
+              flags == (RDCUCL_SUSPEND_QUIET | RDCUCL_SUSPEND_KEEP) && SjStage == 32,
+              "StoreJet: the real engine flushes, reads identity, and promises KEEP");
         RdcuClWhPowerDeclare(host, &power, flags);
-        SjStage = 8;
+        SjStage = 12;
         if (wake != 0) {
             RBus.Epoch++;
         }
@@ -4581,7 +4630,7 @@ static void TestStoreJetPower(RDCUCL_HOST *host)
         }
         CHECK(RdcuClWhPowerWake(host, &power) == (wake == 2 ? RDCUCL_E_GONE : RDCUCL_OK),
               "StoreJet: the wake answers from the engine");
-        CHECK(SjStage == (wake == 0 ? 8 : 24) && RBus.Report == (ULONG)(wake + 2),
+        CHECK(SjStage == (wake == 0 ? 12 : 32) && RBus.Report == (ULONG)(wake + 2),
               "StoreJet: only changed epochs read identity, and a changed serial fails");
     }
     CHECK(Bus.Cycles == 1, "StoreJet: an identity mismatch cycles the port");
@@ -4760,6 +4809,63 @@ static void TestHostJoin98(void)
 /* Blocks the adapter keeps for the run, by design (question 932): the
    whole run's count of memory left allows them. */
 static long KeptAllocs;
+
+static int HandbackInside;
+
+static void HandbackDuringKeep(RDCUCL_XFER *x)
+{
+    TX *t = (TX *)x;
+
+    TDone(x);
+    if (x->Status == RDCUCL_E_KEPT_PENDING && HandbackInside) {
+        BusEnd(0, USBD_STATUS_SUCCESS, STATUS_DEVICE_NOT_CONNECTED, 0);
+        RunDpcs();
+        CHECK(t->Done == 1, "handback: the provisional callback must return first");
+    }
+}
+
+static void HandbackRelease(PVOID context)
+{
+    int *released = (int *)context;
+
+    ++*released;
+}
+
+static void TestHandback(void)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *p;
+    TX t;
+    long base = Allocs;
+    int released;
+    int early;
+
+    for (early = 0; early != 2; ++early) {
+        released = 0;
+        HandbackInside = early;
+        dev = BindHigh();
+        RdcuClAwKeepHandbacks(dev, HandbackRelease, &released);
+        p = Open(dev, 0, 0, 0x81, 1, 512);
+        TxInit(&t, p, 512, RDCUCL_XF_SHORT_OK);
+        t.X.Complete = HandbackDuringKeep;
+        CHECK(Submit(&t) == RDCUCL_OK && Bus.PendCount == 1, "handback: lower IRP accepted");
+        Bus.Deaf = 1;
+        CHECK(RdcuClPipeCancel(p) == RDCUCL_E_KEPT, "handback: bounded drain reports kept");
+        RdcuClAwUnbind(dev);
+        if (!early) {
+            CHECK(t.Done == 1 && t.St == RDCUCL_E_KEPT_PENDING && released == 0,
+                  "handback: unbind retains a transfer the stack still owns");
+            BusEnd(0, USBD_STATUS_SUCCESS, STATUS_DEVICE_NOT_CONNECTED, 0);
+        }
+        while (Bus.PendCount != 0) {
+            BusEnd(0, USBD_STATUS_CANCELED, STATUS_CANCELLED, 0);
+        }
+        RunDpcs();
+        CHECK(t.Done == 2 && t.St == RDCUCL_E_HANDBACK_GONE && t.Actual == 0 &&
+              ContextBad == 0, "handback: exactly one ownership return, no data, outside locks");
+        CHECK(released == 1 && Allocs == base, "handback: all adapter storage and binding released");
+    }
+}
 
 static void TestDeaf(void)
 {
@@ -5141,6 +5247,7 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestDrains();
     TestSelect();
     TestControl();
+    TestHandoff();
     TestReset();
     TestIso();
     TestIsoCaptureCadence();
@@ -5148,6 +5255,7 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestStreamsAndValues();
     TestStreamsBus();
     TestUnbind();
+    TestHandback();
     TestDeaf();
     TestHold();
     TestHost();

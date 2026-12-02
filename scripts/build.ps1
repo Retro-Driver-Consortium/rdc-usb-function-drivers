@@ -16,12 +16,14 @@
 #                                   checks build-input pin provenance
 #      the kit fallback check       scripts\check-kits.ps1: every script that reads
 #                                   RDCU_MSVC6, WATCOM or RDCU_WDK71 has its tools\ fallback
+#      the serial INF check         scripts\check-serinf.py and its self-test
 #      the DriverVer check          scripts\check-driverver.ps1: every tracked INF
 #                                   writes its date as @DRIVERVER_DATE@; after the
 #                                   images are collected, the staged INFs carry one
 #                                   date and none the token (RDCU_DRIVERVER_DATE)
 #      the suites check             scripts\check-suites.py: every
-#                                   scripts\test-*.ps1 is a step of this build or
+#                                   PowerShell host suite in scripts or tests/host
+#                                   is a step of this build or
 #                                   named with its reason, and every test script
 #                                   this build runs is there; its self-test
 #   4. the host suites              scripts\test-hid.ps1,
@@ -39,7 +41,9 @@
 #                                   test-hidmini.ps1, test-uasfe.ps1, test-msxp.ps1, test-srnt.ps1, test-pads.ps1,
 #                                   test-printer.ps1, test-prnmon.ps1, test-rtsx.ps1,
 #                                   test-95port.ps1, test-tnet.ps1,
-#                                   every test built again
+#                                   tests\host\test_vxd_version.py and
+#                                   tests\host\test-vxd-link.ps1;
+#                                   every compiled test built again
 #                                   (RDCU_REBUILD=1 for every step)
 #   5. the arrival checks           own-lineage snapshot evidence, UAS, uac1, serial,
 #                                   audio core, MIDI, video core, usb-wdm-free's
@@ -58,11 +62,12 @@
 #                                   build-hidmini.ps1, build-srfe.ps1, build-msfe.ps1,
 #                                   build-pads.ps1, build-viewer.ps1 (rdcucam.exe)
 #                                   and build-uasfe.ps1 (rdcuas.sys and
-#                                   src\class\uas\rdcuas.inf), with the x86 INFs of
+#                                   src\basic\uas\rdcuas.inf), with the x86 INFs of
 #                                   Windows 98 and ME beside rdcumsc.sys and rdcuas.sys
 #                                   (rdcumsc.inf, rdcumsio.inf, rdcuasio.inf), each into out\images-work\<name>,
 #                                   then tests\guests\winwdm\build-rdcusrss.cmd when the
 #                                   file is in this tree, and build-rdcuhit.cmd likewise;
+#                                   the storage and UAS image versions are checked, then
 #                                   the images (.sys, .inf, .pdr, .com and .exe)
 #                                   are collected into out\images\<arch>
 #                                   with out\images\manifest.txt (arch, name, size,
@@ -94,7 +99,7 @@
 #
 # -ListSuites runs nothing: the build goes through its steps as it does, but
 # Invoke-Native, the one place a program is started, starts none and prints
-# "suite: <script>" instead for a script of scripts\ it would start as
+# "suite: <script>" instead for a script of scripts\ or tests\host\ it would start as
 # -NoProfile -ExecutionPolicy Bypass -File <path> (a step that is not reached,
 # asks for help with -? or starts a program another way, prints nothing), which
 # scripts\check-suites.py reads, with and without -NoImages. It is refused with -SelfTest (exit 2).
@@ -155,7 +160,7 @@ function Invoke-Native {
     param([string]$Exe, [string[]]$Arguments)
     if ($ListSuites) {
         # -ListSuites: the one place the build starts a program. Nothing is
-        # started. A script of this folder that this PowerShell would run as
+        # started. A script of scripts or tests/host that PowerShell would run as
         # -NoProfile -ExecutionPolicy Bypass -File <path> is listed, one
         # "suite: <name>" line each; any other way of starting a program is
         # listed as nothing, so a suite run another way is not a step.
@@ -166,7 +171,13 @@ function Invoke-Native {
         if ($listed) {
             $full = [System.IO.Path]::GetFullPath($Arguments[4])
             $here = [System.IO.Path]::GetFullPath($PSScriptRoot).TrimEnd("\", "/")
-            if ([System.IO.Path]::GetDirectoryName($full) -eq $here) { Write-Host ("suite: " + [System.IO.Path]::GetFileName($full)) }
+            $directory = [System.IO.Path]::GetDirectoryName($full)
+            $name = [System.IO.Path]::GetFileName($full)
+            if ($directory -eq $here) {
+                Write-Host "suite: $name"
+            } elseif ($directory -eq (Join-Path (Split-Path -Parent $here) "tests\host")) {
+                Write-Host "suite: tests/host/$name"
+            }
         }
         return 0
     }
@@ -212,7 +223,8 @@ function Get-SetupMissing {
     foreach ($program in @("python", "git")) {
         if (-not (Get-Command $program -ErrorAction SilentlyContinue)) { $missing += "$program on PATH" }
     }
-    $missing += @(Get-MissingFiles $env:RDCU_MSVC6 @("VC98\BIN\CL.EXE", "VC98\BIN\LINK.EXE", "VC98\BIN\DUMPBIN.EXE",
+    $missing += @(Get-MissingFiles $env:RDCU_MSVC6 @("VC98\BIN\CL.EXE", "VC98\BIN\LINK.EXE", "VC98\BIN\DUMPBIN.EXE", "VC98\BIN\CVTRES.EXE",
+        "Common\MSDev98\Bin\RC.EXE",
         "VC98\BIN\C1.DLL", "VC98\BIN\C1XX.DLL", "VC98\BIN\C2.DLL",
         "VC98\INCLUDE\stdio.h", "VC98\LIB\libc.lib", "VC98\LIB\libcmt.lib", "VC98\LIB\msvcrt.lib", "Common\MSDev98\Bin\MSPDB60.DLL") "host suites: RDCU_MSVC6, tools\MSVC600 or tools\msvc6")
     $watcom = $env:WATCOM
@@ -220,15 +232,22 @@ function Get-SetupMissing {
     if (-not $bin -or -not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) {
         $bin = if ($watcom) { Join-Path $watcom "binnt" } else { "" }
     }
-    $missing += @(Get-MissingFiles $bin @("wcl386.exe", "wcc386.exe", "wlink.exe") "host suites: WATCOM or tools\watcom")
+    $missing += @(Get-MissingFiles $bin @("wcl386.exe", "wcc386.exe", "wlink.exe", "wrc.exe") "host suites: WATCOM or tools\watcom")
     $w2k = if ($env:RDCU_W2KDDK) { $env:RDCU_W2KDDK } else { Join-Path $Root "tools\ntddk" }
     $nt4 = if ($env:RDCU_NT4DDK) { $env:RDCU_NT4DDK } else { Join-Path $Root "tools\nt4ddk" }
     $missing += @(Get-MissingFiles $w2k @("inc\ddk\ntddk.h") "test-contract.ps1: RDCU_W2KDDK or tools\ntddk")
     $missing += @(Get-MissingFiles $nt4 @("inc\ntddk.h") "test-contract.ps1: RDCU_NT4DDK or tools\nt4ddk")
-    $missing += @(Get-MissingFiles $env:RDCU_WDK71 @("bin\x86\amd64\cl.exe", "bin\x86\amd64\link.exe", "bin\x86\x86\cl.exe", "inc\ddk\ntddk.h",
+    $missing += @(Get-MissingFiles $env:RDCU_WDK71 @("bin\x86\amd64\cl.exe", "bin\x86\amd64\link.exe", "bin\x86\x86\cl.exe",
+        "bin\x86\rc.exe", "bin\x86\amd64\cvtres.exe", "inc\ddk\ntddk.h",
         "inc\api\windef.h", "inc\crt\stddef.h") "test-contract.ps1: RDCU_WDK71 or tools\WinDDK71")
+    # The snapshot in arrival/candidate_history.py and a blob used by check-serinf.py.
+    $candidateCommit = "39f5a0cf1a979ec1a4601d70a5a31a2d3022bd1e"
     $repos = @(
-        @{ Path = $WdmFreeDir; Commit = "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b"; Name = "-WdmFreeDir, RDCU_WDMFREE or ..\usb-wdm-free" }
+        @{ Path = $Root; Commit = $candidateCommit; Name = "candidate history (use a checkout with the retained Git objects)"
+           Refs = @("${candidateCommit}^{tree}", "${candidateCommit}:candidate/usb-wdm-free/usbcom/boardids.txt")
+           GitOptions = @("--no-lazy-fetch") }
+        @{ Path = $WdmFreeDir; Commit = "8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b"; Name = "-WdmFreeDir, RDCU_WDMFREE or ..\usb-wdm-free"
+           Refs = @(); GitOptions = @() }
     )
     # Arrival checks read git blobs, not the checkout's working files. Read
     # their plans so a newly used file is part of setup too.
@@ -241,7 +260,7 @@ function Get-SetupMissing {
             continue
         }
         if (-not (Get-Command git -ErrorAction SilentlyContinue)) { continue }
-        $refs = @($repo.Commit + "^{commit}")
+        $refs = @($repo.Commit + "^{commit}") + $repo.Refs
         foreach ($plan in $plans) {
             if ($plan.PSObject.Properties["source_commit"] -and $plan.source_commit -eq $repo.Commit) {
                 if ($plan.PSObject.Properties["sources"]) {
@@ -259,7 +278,8 @@ function Get-SetupMissing {
         try {
             $ErrorActionPreference = "Continue"
             foreach ($ref in @($refs | Sort-Object -Unique)) {
-                & git -C $repo.Path cat-file -e $ref 2>$null
+                $gitOptions = $repo.GitOptions
+                & git @gitOptions -C $repo.Path cat-file -e $ref 2>$null
                 if ($LASTEXITCODE -ne 0) { $missing += "$($repo.Name): missing git object $ref" }
             }
         } finally { $ErrorActionPreference = $old }
@@ -268,8 +288,7 @@ function Get-SetupMissing {
         "src\audio\uac1\testdata\logi0a64.bin", "src\audio\uac1\testdata\play2.bin") "test-uac1.ps1: -WdmFreeDir or RDCU_WDMFREE")
     if (-not $NoImages) {
         $ddk98 = if ($env:RDCU_DDK98) { $env:RDCU_DDK98 } else { Join-Path $Root "tools\win98ddk-extracted" }
-        $missing += @(Get-MissingFiles $env:RDCU_MSVC6 @("Common\MSDev98\Bin\RC.EXE",
-            "VC98\LIB\kernel32.lib", "VC98\LIB\user32.lib") "images and rig programs: RDCU_MSVC6, tools\MSVC600 or tools\msvc6")
+        $missing += @(Get-MissingFiles $env:RDCU_MSVC6 @("VC98\LIB\kernel32.lib", "VC98\LIB\user32.lib") "images and rig programs: RDCU_MSVC6, tools\MSVC600 or tools\msvc6")
         $missing += @(Get-MissingFiles $w2k @("inc\wdm.h", "inc\usbdi.h", "inc\hidclass.h",
             "libfre\i386\wdm.lib", "libfre\i386\ntoskrnl.lib", "libfre\i386\hidclass.lib") "image builders: RDCU_W2KDDK or tools\ntddk")
         $missing += @(Get-MissingFiles $ddk98 @("all\LIBS_DDK\LIB_I386_FREE_WDM.LIB", "all\LIBS_DDK\LIB_I386_FREE_HAL.LIB",
@@ -290,8 +309,9 @@ function Get-SetupMissing {
 # A name must be assigned explicitly: an arriving image must not silently
 # inherit its builder's set (the rig tools and manufacturer INFs differ).
 $ImageSets = @{}
-foreach ($name in @("hidclass.sys", "rdcuhdu.sys", "rdcumsc.sys", "rdcumsc.inf", "rdcumsio.pdr", "rdcumsio.inf")) { $ImageSets[$name] = "basic" }
-foreach ($name in @("rdcuas.sys", "rdcuas.inf", "rdcuasio.pdr", "rdcuasio.inf", "rdcuser.sys", "rdcuser9.inf", "rdcuser2.inf",
+foreach ($name in @("hidclass.sys", "rdcuhdu.sys", "rdcumsc.sys", "rdcumsc.inf", "rdcumsio.pdr", "rdcumsio.inf",
+    "rdcuas.sys", "rdcuas.inf", "rdcuasio.pdr", "rdcuasio.inf")) { $ImageSets[$name] = "basic" }
+foreach ($name in @("rdcuser.sys", "rdcuser9.inf", "rdcuser2.inf",
     "rdcuaud.sys", "rdcuaud.inf", "rdcumidi.sys", "rdcumidi.inf", "rdcuvdu.sys", "rdcuvdu.inf", "rdcucam.exe", "rdcuprn.sys", "rdcuprn.inf", "rdcuprmn.dll",
     "rdcuflp9.inf", "rdcuflpm.inf", "rdcuflpn.inf", "rdcuprnm.inf", "rdcuptpm.inf", "rdcucdc.inf", "rdcurnds.inf")) { $ImageSets[$name] = "class" }
 foreach ($name in @("rdcupad.sys", "rdcupad9.inf", "rdcupad2.inf", "rdcupadx.inf", "rdcucdcm.inf", "rdcumidm.inf", "rdcurtsm.inf")) { $ImageSets[$name] = "manufacturer" }
@@ -382,7 +402,7 @@ if ($SelfTest) {
         $collected = Collect-Images $imageWork $imageDest
         $manifest = @(Get-Content -LiteralPath (Join-Path $imageDest "manifest.txt"))
         if ($collected -ne 0 -or $manifest[0] -cne "# arch name bytes sha256 set" -or
-            $manifest[1] -notmatch '^x86 rdcuas[.]sys 5 [0-9a-f]{64} class$' -or
+            $manifest[1] -notmatch '^x86 rdcuas[.]sys 5 [0-9a-f]{64} basic$' -or
             $manifest[2] -notmatch '^x86 rdcucam[.]exe 6 [0-9a-f]{64} class$' -or
             -not (Test-Path -LiteralPath (Join-Path $imageDest "x86\rdcucam.exe"))) { $failures++ }
         [System.IO.File]::WriteAllText((Join-Path $imageWork "uasfe\x86\unknown.sys"), "image")
@@ -394,8 +414,10 @@ if ($SelfTest) {
     # E: a missing prerequisite is named with its configuration source.
     $miss = @(Get-MissingFiles $base @("missing-kit.exe") "planted kit: RDCU_TEST_KIT")
     if ($miss.Count -ne 1 -or $miss[0] -notmatch "RDCU_TEST_KIT.*missing-kit.exe") { $failures++ }
-    # F: basic, UAS, manufacturer and rig images have distinct sets.
-    if ((Get-ImageSet "RDCUMSC.SYS") -ne "basic" -or (Get-ImageSet "rdcuas.sys") -ne "class" -or
+    # F: storage and UAS are basic, the reader INF is manufacturer, and the rig is test.
+    if ((Get-ImageSet "RDCUMSC.SYS") -ne "basic" -or (Get-ImageSet "rdcuas.sys") -ne "basic" -or
+        (Get-ImageSet "rdcuas.inf") -ne "basic" -or (Get-ImageSet "rdcuasio.pdr") -ne "basic" -or
+        (Get-ImageSet "rdcuasio.inf") -ne "basic" -or
         (Get-ImageSet "rdcurtsm.inf") -ne "manufacturer" -or (Get-ImageSet "rdcuh16.com") -ne "test") { $failures++ }
     # G: an unknown image must name itself and fail.
     $caught = $false
@@ -451,9 +473,11 @@ $steps = @(
     @{ Name = "release version check, its self-test"; Run = (Python-Step "release_version.py" @("--self-test")) },
     @{ Name = "packaged image version check, its self-test"; Run = (Python-Step "check-image-version.py" @("--self-test")) },
     @{ Name = "kit fallback check"; Run = (Script-Step "check-kits.ps1") },
+    @{ Name = "serial INF check"; Run = (Python-Step "check-serinf.py" @()) },
+    @{ Name = "serial INF check, its self-test"; Run = (Python-Step "check-serinf.py" @("--selftest")) },
     @{ Name = "suites check"; Run = (Python-Step "check-suites.py" @()) },
     @{ Name = "suites check, its self-test"; Run = (Python-Step "check-suites.py" @("--self-test")) },
-    @{ Name = "lists lint (warnings only)"; Run = (Script-Step "check-lists.ps1" @("-Lint")) },
+    @{ Name = "lists lint (strict)"; Run = (Script-Step "check-lists.ps1" @("-Lint", "-Strict")) },
     @{ Name = "host suite: HID"; Run = (Script-Step "test-hid.ps1" @()) },
     @{ Name = "host suite: UAS"; Run = (Script-Step "test-uas.ps1" @()) },
     @{ Name = "host suite: contract"; Run = (Script-Step "test-contract.ps1" @()) },
@@ -461,6 +485,8 @@ $steps = @(
     @{ Name = "host suite: CD and DVD"; Run = (Script-Step "test-cdrom.ps1" @()) },
     @{ Name = "host suite: MIDI"; Run = (Script-Step "test-midi.ps1" @()) },
     @{ Name = "host suite: video"; Run = (Script-Step "test-video.ps1" @()) },
+    @{ Name = "host suite: port driver version converter"; Run = (Python-Step "..\tests\host\test_vxd_version.py" @()) },
+    @{ Name = "host suite: VxD link checks"; Run = (Script-Step "..\tests\host\test-vxd-link.ps1" @()) },
     @{ Name = "host suite: camera viewer rig"; Run = (Python-Step "..\tests\guests\video\run_view.py" @("selftest")) },
     @{ Name = "host suite: camera viewer snapshots, JPEG handling and rendering, and BMP saves"; Run = (Script-Step "test-viewer.ps1") },
     @{ Name = "host suite: the webcam front end's request policy"; Run = (Script-Step "test-videofl.ps1") },
@@ -546,9 +572,9 @@ if (-not $NoImages) {
             if ($code -ne 0) { return $code }
             if ($ListSuites) { return 0 }
             foreach ($arch in @("x86", "amd64")) {
-                Copy-InfStamped (Join-Path $Root "src\class\uas\rdcuas.inf") (Join-Path $uas "$arch\rdcuas.inf")
+                Copy-InfStamped (Join-Path $Root "src\basic\uas\rdcuas.inf") (Join-Path $uas "$arch\rdcuas.inf")
             }
-            Copy-InfStamped (Join-Path $Root "src\class\uas\rdcuasio.inf") (Join-Path $uas "x86\rdcuasio.inf")
+            Copy-InfStamped (Join-Path $Root "src\basic\uas\rdcuasio.inf") (Join-Path $uas "x86\rdcuasio.inf")
             return 0 }.GetNewClosure() }
     )
     $srss = Join-Path $Root "tests\guests\winwdm\build-rdcusrss.cmd"
@@ -572,6 +598,10 @@ if (-not $NoImages) {
     } else {
         Write-Host "note: tests\guests\winwdm\build-rdcuhit.cmd is not in this tree (it arrives with the HID and serial input cases); rdcuhit.exe and rdcuh16.com are not built"
     }
+    $steps += @(
+        @{ Name = "image version check: storage front end and port driver"; Run = (Python-Step "check-image-version.py" @((Join-Path $work "msfe"))) },
+        @{ Name = "image version check: UAS front end and port driver"; Run = (Python-Step "check-image-version.py" @((Join-Path $work "uasfe"))) }
+    )
     $steps += @{ Name = "collect the images and write the manifest"; Run = { Collect-Images } }
     $steps += @{ Name = "DriverVer check: the staged INFs carry the build date and release version"; Run = { & (Script-Step "check-driverver.ps1" @("-Root", $Root, "-Date", $env:RDCU_DRIVERVER_DATE)) } }
 }

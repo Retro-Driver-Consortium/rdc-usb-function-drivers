@@ -308,6 +308,7 @@ extern int ClFhLogLines;                    /* kept */
 extern int ClFhLogDropped;
 extern BOOLEAN ClFhLogDrop;                 /* drop every line from now */
 extern char ClFhLogLast[256];
+extern void (*ClFhLogHook)(const char *text);
 
 /* The locks, as the fake tracks them: how many are held now (more than 1
    only after a nesting the fake recorded), and the instance that took the

@@ -32,6 +32,7 @@
 #define RDCU_MSBV_CAP_IOS                 0x10UL
 #define RDCU_MSBV_CAP_REVERSE             0x20UL
 #define RDCU_MSBV_CAP_FINAL               0x40UL
+#define RDCU_MSBV_CAP_RESIDENT            0x80UL
 #define RDCU_MSBV_BOOT_CAPS               0x7FUL
 
 #define RDCU_MSBV_WORK_OPEN               1UL
@@ -78,8 +79,13 @@ typedef struct RdcuMsbvWork {
     void *Context;
 } RDCU_MSBV_WORK;
 
+#define RDCU_MSBV_OPS_SIZE_V1             36UL
+#define RDCU_MSBV_OPS_SIZE_RESIDENT       44UL
+
 /* Direct core entry points in this table must use x86 cdecl, as must
-   the host callbacks. A core with another default needs cdecl wrappers. */
+   the host callbacks. A core with another default needs cdecl wrappers.
+   Publish Size 44 only with CAP_RESIDENT and both entries implemented.
+   Otherwise publish Size 36, even when built with this declaration. */
 typedef struct RdcuMsbvOps {
     ULONG Size, CoreVersion;
     LONG (RDCU_MSBV_CALL *DevInfo)(struct RdcuDev *, struct RdcuDevInfo *);
@@ -89,6 +95,23 @@ typedef struct RdcuMsbvOps {
     ULONG (RDCU_MSBV_CALL *CancelOne)(struct RdcuPipe *, struct RdcuXfer *);
     LONG (RDCU_MSBV_CALL *QueueWork)(void *Host, struct RdcuDev *, const RDCU_MSBV_WORK *);
     void (RDCU_MSBV_CALL *Acknowledge)(void *Host, ULONG Ticket);
+    /* Access these entries only with CAP_RESIDENT and Size 44. A Size 36
+       table on the WDM-owned boot controller means Reverse must refuse.
+       Resident(1) switches host services only in Reverse preparation
+       after the WDM drain and flush. Resident(0) restores them on rollback
+       before System_Exit. Both are idempotent and return ACCEPTED or
+       REFUSED, with the WDM owner unchanged on refusal.
+       QueueWork open, close, select and reset run before entry, in normal
+       mode. Reverse borrows existing bulk handles after WDM drains and
+       flushes with its pipes open. WDM resumes on REFUSED and stops pipe
+       submissions on commit.
+       Resident mode takes Submit, Poll and the registered Stop. QueueWork
+       refuses without a callback. CancelRequest and CancelOne refuse.
+       Poll delivers completions inline, may run with interrupts disabled
+       and refuses outside resident mode. Hardware waits in Poll and Stop
+       use bounded polled spins. */
+    ULONG (RDCU_MSBV_CALL *Resident)(void *Host, ULONG Enter);
+    ULONG (RDCU_MSBV_CALL *Poll)(void *Host);
 } RDCU_MSBV_OPS;
 
 typedef struct RdcuMsbvDevice {
@@ -130,12 +153,13 @@ typedef struct RdcuMsbvLink {
 #define RDCU_MSBV_ROLE_SYS                1UL
 #define RDCU_MSBV_ROLE_PDR                2UL
 #define RDCU_MSBV_DESCRIPTOR_MAGIC       {'R','D','C','U','9','X','F','D'}
-/* These are this build's claims. Zero is unavailable. A providing
-   version 1 build publishes the corresponding minimum below. */
+/* Zero is unavailable. Version 1 is the implemented FD capability
+   checked on the host. Record 0049, section 14.5, lists the readings
+   owed under task 5.6-R. */
 #define RDCU_MSBV_BRIDGE_MIN             1UL
 #define RDCU_MSBV_HANDOFF_MIN            1UL
-#define RDCU_MSBV_BRIDGE_VERSION         0UL
-#define RDCU_MSBV_HANDOFF_VERSION        0UL
+#define RDCU_MSBV_BRIDGE_VERSION         1UL
+#define RDCU_MSBV_HANDOFF_VERSION        1UL
 #define RDCU_MSBV_DESCRIPTOR_INIT(role)  {RDCU_MSBV_DESCRIPTOR_MAGIC, \
     RDCU_MSBV_DESCRIPTOR_SIZE, RDCU_MSBV_DESCRIPTOR_VERSION, role, \
     RDCU_MSBV_BRIDGE_VERSION, RDCU_MSBV_HANDOFF_VERSION}
@@ -153,7 +177,15 @@ RDCU_TYPES_ASSERT(MsbvLink, sizeof(RDCU_MSBV_LINK) == RDCU_MSBV_LINK_SIZE);
 RDCU_TYPES_ASSERT(MsbvPdo, sizeof(RDCU_MSBV_PDO) == 20);
 RDCU_TYPES_ASSERT(MsbvWork, sizeof(RDCU_MSBV_WORK) == 48);
 RDCU_TYPES_ASSERT(MsbvDevice, sizeof(RDCU_MSBV_DEVICE) == 28);
-RDCU_TYPES_ASSERT(MsbvOps, sizeof(RDCU_MSBV_OPS) == 36);
+#if defined(__GNUC__)
+#define RDCU_MSBV_OFFSET(type, field) __builtin_offsetof(type, field)
+#else
+#define RDCU_MSBV_OFFSET(type, field) ((ULONG)&(((type *)0)->field))
+#endif
+RDCU_TYPES_ASSERT(MsbvOps, sizeof(RDCU_MSBV_OPS) == RDCU_MSBV_OPS_SIZE_RESIDENT);
+RDCU_TYPES_ASSERT(MsbvOpsResident, RDCU_MSBV_OFFSET(RDCU_MSBV_OPS, Resident) == RDCU_MSBV_OPS_SIZE_V1);
+RDCU_TYPES_ASSERT(MsbvOpsPoll, RDCU_MSBV_OFFSET(RDCU_MSBV_OPS, Poll) == 40);
+#undef RDCU_MSBV_OFFSET
 RDCU_TYPES_ASSERT(MsbvRequest, sizeof(RDCU_MSBV_REQUEST) == 24);
 #endif
 

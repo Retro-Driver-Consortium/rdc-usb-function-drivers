@@ -3,12 +3,11 @@
    in a VxD, where the FPU belongs to the virtual machines. */
 #include "rdcuauen.h"
 #include "rdcuausr.h"
-#ifdef _MSC_VER
-/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of a constant
-   condition (SB_ON), of int narrowed by assignment and of assignment in a condition */
-#pragma warning(disable: 4127 4244 4706)
-#endif
-#define SB_ON() 0
+/* The host of this engine does not provide Sound Blaster emulation. */
+static int sb_on(void)
+{
+    return 0;
+}
 
 #define MAXSTREAM   32
 #define CHUNK       256             /* output frames per mixing step */
@@ -323,7 +322,7 @@ static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
         u8 *f = d + off;
         s16 l = dec1(f, s->bits, s->flt);
         dst[i * 2] = l;
-        dst[i * 2 + 1] = s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l;
+        dst[i * 2 + 1] = (s16)(s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l);
         off += s->fsz;
         if (off >= r->size) off = 0;
     }
@@ -391,7 +390,8 @@ static void mix(struct adev *a, s16 *dst, int frames, u32 fill)
         struct astream *s = &streams[i];
         struct winring *r;
         if (!s->used || !s->running || s->dir || s->dev != a->index) continue;
-        if (!(r = ringp(s))) continue;
+        r = ringp(s);
+        if (!r) continue;
         render(a, s, r, frames, fill);
         live++;
     }
@@ -413,7 +413,9 @@ static void out_positions(struct adev *a)
         struct winring *r;
         s32 ahead;
         u32 back, pos;
-        if (!s->used || s->dir || s->dev != a->index || !(r = ringp(s))) continue;
+        if (!s->used || s->dir || s->dev != a->index) continue;
+        r = ringp(s);
+        if (!r) continue;
         ahead = (s32)(s->lastfill - h->hwtotal) / 4;
         if (ahead < 0) ahead = 0;
         back = (u32)(((u64)(u32)ahead * s->rs.step) >> 16) * s->fsz;
@@ -442,7 +444,9 @@ static u32 stream_limit(struct adev *a)
         struct astream *s = &streams[i];
         struct winring *r;
         u32 in, outf;
-        if (!s->used || !s->running || s->dir || s->dev != a->index || s->rt || s->ds || !(r = ringp(s))) continue;
+        if (!s->used || !s->running || s->dir || s->dev != a->index || s->rt || s->ds) continue;
+        r = ringp(s);
+        if (!r) continue;
         in = (r->wr - r->rd) / s->fsz;
         outf = s->rs.pass ? in : (u32)(((u64)in << 16) / s->rs.step);
         outf = outf > 2 ? outf - 2 : 0;
@@ -483,7 +487,9 @@ static void rt_pad(struct adev *a, u32 ms)
         struct astream *s = &streams[i];
         struct winring *r;
         u32 n, off;
-        if (!s->used || !s->rt || s->dev != a->index || !(r = ringp(s))) continue;
+        if (!s->used || !s->rt || s->dev != a->index) continue;
+        r = ringp(s);
+        if (!r) continue;
         n = s->rate * ms / 1000 * s->fsz;
         if (n > r->size - (r->wr - r->rd)) n = r->size - (r->wr - r->rd);
         n -= n % s->fsz;
@@ -593,7 +599,9 @@ static void in_service(struct adev *a)
         for (i = 0; i < MAXSTREAM; i++) {
             struct astream *s = &streams[i];
             struct winring *r;
-            if (!s->used || !s->running || !s->dir || s->dev != a->index || !(r = ringp(s))) continue;
+            if (!s->used || !s->running || !s->dir || s->dev != a->index) continue;
+            r = ringp(s);
+            if (!r) continue;
             capture(s, r, (const s16 *)(h->buf + off), (int)(n / 4));
         }
         h->fill += n;
@@ -644,7 +652,7 @@ static void hw_stop(struct adev *a, int dir)
 int aeng_busy(struct adev *a, int dir)
 {
     return dev_busy(a, dir) || (!dir && a->index == synth_dev && synth_busy()) ||
-           (!dir && a->index == rt_dev && SB_ON());
+           (!dir && a->index == rt_dev && sb_on());
 }
 
 /* a direction nobody used for 2 s is stopped (the last sound has been heard) */
@@ -654,7 +662,7 @@ static void idle_stop(struct adev *a, int dir)
     int busy;
     if (!h->running) return;
     busy = dev_busy(a, dir) || (!dir && a->index == synth_dev && synth_busy()) ||
-           (!dir && a->index == rt_dev && SB_ON());
+           (!dir && a->index == rt_dev && sb_on());
     if (busy) {
         h->idle = 0;
         return;
@@ -672,7 +680,7 @@ void aeng_poll(void)
         if (!a || a->gone) continue;
         if (a->ops->poll) a->ops->poll(a);
         if (a->index == synth_dev && synth_busy() && !a->out.running) hw_start(a, 0);
-        if (a->index == rt_dev && SB_ON() && !a->out.running) hw_start(a, 0);
+        if (a->index == rt_dev && sb_on() && !a->out.running) hw_start(a, 0);
         out_service(a);
         in_service(a);
         idle_stop(a, 0);
@@ -874,7 +882,9 @@ int aeng_ds_format(int id, u32 rate, u32 bits, u32 ch)
 {
     struct astream *s = ds_get(id);
     struct adev *a;
-    if (!s || !(a = adev_get(s->dev)) || a->gone || !AE_HAS(a, 0)) return -1;
+    if (!s) return -1;
+    a = adev_get(s->dev);
+    if (!a || a->gone || !AE_HAS(a, 0)) return -1;
     if ((bits != 8 && bits != 16) || (ch != 1 && ch != 2) || rate < 100 || rate > 192000) return -1;
     if (s->direct->size % (bits / 8 * ch)) return -1;
     s->rate = rate;
@@ -959,7 +969,9 @@ void aeng_ds_play(int id, int loop)
     struct winring *r;
     struct adev *a;
     u32 off;
-    if (!s || s->ds != DS_SECONDARY || !(a = adev_get(s->dev)) || a->gone) return;
+    if (!s || s->ds != DS_SECONDARY) return;
+    a = adev_get(s->dev);
+    if (!a || a->gone) return;
     r = s->direct;
     if (s->running && !ds_done(s)) {
         if (!loop && s->loop) {
@@ -1007,7 +1019,9 @@ void aeng_ds_rate(int id, u32 rate)
 {
     struct astream *s = ds_get(id);
     struct adev *a;
-    if (!s || !(a = adev_get(s->dev)) || s->rate == rate) return;
+    if (!s) return;
+    a = adev_get(s->dev);
+    if (!a || s->rate == rate) return;
     s->rate = rate;
     if (AE_HAS(a, 0)) rs_rate(&s->rs, rate, a->out.rate);
 }
@@ -1071,11 +1085,11 @@ void aeng_tick(void)
     /* devices whose hardware ring is too small for the timer tick (AMD ACP 2.x: 8 KB, 42 ms) */
     for (i = 0; i < MAXADEV; i++) {
         struct adev *f = adevs[i];
-        if (!f || f->gone || !f->fastpoll || (f == a && SB_ON())) continue;
+        if (!f || f->gone || !f->fastpoll || (f == a && sb_on())) continue;
         if (f->out.running) out_service(f);
         if (f->in.running) in_service(f);
     }
-    if (!a || a->gone || !SB_ON()) return;
+    if (!a || a->gone || !sb_on()) return;
     if (!a->out.running) hw_start(a, 0);
     out_service(a);
 }
@@ -1188,7 +1202,7 @@ int aeng_mix(int dev, u32 ctl, int set, u32 val, u32 *ret)
     }
     if (ctl == MX_MUTE) {
         if (set) {
-            a->mute = val != 0;
+            a->mute = (u8)(val != 0);
             if (a->ops->set_vol && !a->gone) a->ops->set_vol(a, MX_MASTER, hwval(a, MX_MASTER));
         }
         *ret = a->mute;

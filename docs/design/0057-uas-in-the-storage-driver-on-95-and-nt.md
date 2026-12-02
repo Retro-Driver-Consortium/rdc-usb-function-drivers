@@ -1,6 +1,6 @@
 # 0057 - UAS in the storage driver on Windows 95 and Windows NT 3.1 to 4.0: the UAS engine as `rdcumsc.sys`'s third transport
 
-Roadmap task 0.11 later moved the UAS folder to `src/class/uas`; the `src/basic/uas` paths below name that folder in the earlier layout. See `docs/testing/layout-move.md` for the path-only move and its readings.
+Roadmap task 0.11 later moved the UAS folder to `src/basic/uas`; the `src/basic/uas` paths below name that folder in the earlier layout. See `docs/testing/layout-move.md` for the path-only move and its readings.
 
 **Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). The independent review asked for by that decision checked the design and agrees. The record was written before its code.** Six questions, roadmap 1255 to 1260, each decided under the maintainers' standing instruction by its recommended option, recorded as delegated and not as the maintainers' pick.
 

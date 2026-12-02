@@ -1,5 +1,7 @@
 # The HID core's signed values, with plain char signed and unsigned
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of the change of design record 0005, section 9: the HID core of `src/hid` takes a signed byte through `signed char` where WINUSB 1.4's code took it through `CHAR`, plain `char`. A host test on the build host, with two compilers each in both modes, before and after the change; and one configuration of the bare-metal harness built with plain `char` unsigned, before and after, single emulator readings.
 
 ## What was run

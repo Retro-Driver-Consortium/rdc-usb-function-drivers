@@ -1,5 +1,7 @@
 # The storage core's capacity at attach, write protection for each medium, flush after a unit attention, removable units polled, safe removal and media past 2 TB
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of the changes S2, S3 and S5 of design record 0009, section 4, for rdc-usb-dos's parity with WINUSB 1.2's `msc.c`: READ CAPACITY at attach sent once more after a unit attention, a medium whose capacity cannot be read left not ready; the write protection read by MODE SENSE(10) and, where that is refused, MODE SENSE(6), at attach and for each new medium; SYNCHRONIZE CACHE sent once more after a unit attention. A host test on the build host, before and after the changes. No guest and no emulator was used. Single readings.
 
 ## What was run

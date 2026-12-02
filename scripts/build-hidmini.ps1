@@ -142,7 +142,7 @@ try {
         "/ALIGN:0x20", "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
         "/MACHINE:IX86", "/RELEASE", "/MAP:$Dir\$Image.map", "/OUT:$Sys") + $objs +
         @("$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib", "$Ddk\libfre\i386\hidclass.lib")))
-    $headers = (Run "$vc\DUMPBIN.EXE" @("/nologo", "/headers", $Sys)) -join "`n"
+    $headers = (Run "$vc\DUMPBIN.EXE" @("/headers", $Sys)) -join "`n"
     foreach ($w in @("(?m)^\s*14C machine", "(?m)^\s*4\.00 subsystem version", "(?m)^\s*1 subsystem \(Native\)")) {
         if ($headers -notmatch $w) { throw "${Image}.sys: its headers do not read $w" }
     }
@@ -151,7 +151,7 @@ try {
     # hidclass.sys imports: the stand-in's one export alone.
     $declared = @{}
     foreach ($l in @("WDM", "HAL", "NTOSKRNL")) {
-        foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/nologo", "/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
+        foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
             if ($t -match '^\s+[_@]?(\w+)(@\d+)?\s*$') { $declared[$Matches[1].ToLowerInvariant()] = 1 }
         }
     }

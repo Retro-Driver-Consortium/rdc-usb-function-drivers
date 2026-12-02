@@ -1,5 +1,7 @@
 # The MIDI 1.0 core, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0020: the MIDI 1.0 core (`src/class/midi`), its arrival and its host tests. Host tests only: no controller, no system, no device.
 
 ## What was run

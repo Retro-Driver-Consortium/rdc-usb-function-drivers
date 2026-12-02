@@ -1,5 +1,7 @@
 # The fake host with no thread, and the two fakes as one host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0002, section 12 (roadmap task 2.1): an executor of the fake host that parks a work entry at a wait, and the fake lower edge bound to the fake host, checked by `tests/host/rdcuclnt.c`. Build-host readings; no emulator and no machine.
 
 ## What was run

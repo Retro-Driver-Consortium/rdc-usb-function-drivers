@@ -6,12 +6,12 @@
 # modules they call, and the URB adapter and WDM host of src\adapt, built
 # as scripts\test-urbad.ps1 builds the MIDI glue's test (rdcumdwt.c): the
 # test's kernel headers (tests\host\urbwdm) before any kit's, /W3 /WX, legs
-# w-msvc6-c (/Za /Od), w-msvc6-o2 (/Za /O2) and w-ow (Open Watcom 2); then
+# w-msvc6-c (/Za /Od), w-msvc6-o2 (/Za /O2) and w-ow (Open Watcom 2, -we); then
 # the altered copies of rdcuauwg.c, each of which the glue's own cases must
 # catch. Also run the PortCls registration sequence on fake ports.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-aufw.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-Rebuild] [-Out <dir>]
 #
 # The base types are in src/include/rdcutypes.h. Exit 0 when each leg built
 # with no warning, passed, and every altered copy was caught; 1 otherwise.
@@ -22,6 +22,7 @@
 [CmdletBinding()]
 param(
     [switch]$NoMutants,
+    [switch]$Rebuild, # This suite always rebuilds.
     [string]$Out = ""
 )
 
@@ -29,6 +30,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # RDCU_WDK71 wins when set; else tools\WinDDK71.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
@@ -100,13 +102,12 @@ function Build-W {
     # the test's kernel before any kit's
     $incs = @($KFake, $Adapt, $Inc, $Midi, $Audio, $H)
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -bt=nt "-fi=$WatchRefs" @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
-        $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if ($warn.Count -gt 0) { $code = 1 }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt "-fi=$WatchRefs" @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -115,7 +116,7 @@ function Build-W {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { & $Exe 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -142,11 +143,17 @@ try {
     $publishDir = Join-Path $Out "portcls-publication"
     New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
     $publishExe = Join-Path $publishDir "rdcuaups.exe"
-    & cl.exe /nologo /MD /W3 /WX "/I$Audio" "/Fe$publishExe" "/Fo$publishDir\" "$H\rdcuaups.cpp"
-    if ($LASTEXITCODE -ne 0) {
+    $publishLog = Join-Path $publishDir "rdcuaups.build.log"
+    $publishCode = Invoke-Quiet {
+        Invoke-HostTestCl $publishExe /nologo /MD /W3 /WX "/I$Audio" "/Fe$publishExe" "/Fo$publishDir\" "$H\rdcuaups.cpp" *> $publishLog
+        $LASTEXITCODE
+    }
+    if ($publishCode -ne 0 -or -not (Test-Path -LiteralPath $publishExe) -or
+        (Select-String -LiteralPath $publishLog -Pattern "warning|Warning!" -Quiet)) {
+        Get-Content -LiteralPath $publishLog | Select-Object -First 15 | Write-Host
         $bad = $true
     } else {
-        & $publishExe
+        Invoke-HostTestImage $publishExe
         if ($LASTEXITCODE -ne 0) { $bad = $true }
     }
     $wlegs = @(@{ Name = "w-msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "w-msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })

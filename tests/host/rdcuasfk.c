@@ -188,7 +188,12 @@ static void FkSense(FK_TASK *t, UCHAR status, BOOLEAN withSense)
 
 /* CHECK CONDITION, UNIT ATTENTION, POWER ON, RESET, OR BUS DEVICE RESET
    OCCURRED (fixed format, sense key 6, ASC 29h). */
-static void FkAttention(FK_TASK *t)
+#define FK_ACT_PROBE_ATTENTION 11UL
+#define FK_ACT_NO_MEDIUM       12UL
+#define FK_ACT_NOT_READY       13UL
+#define FK_ACT_CLEAN_REFUSAL   14UL
+
+static void FkSpecialSense(FK_TASK *t, UCHAR key, UCHAR asc, UCHAR ascq)
 {
     UCHAR iu[40];
 
@@ -197,9 +202,10 @@ static void FkAttention(FK_TASK *t)
     Put16(iu + 2, t->Tag);
     iu[6] = 0x02;
     iu[16] = 0x70;
-    iu[18] = 0x06;
+    iu[18] = key;
     iu[23] = 10;
-    iu[28] = 0x29;
+    iu[28] = asc;
+    iu[29] = ascq;
     Put16(iu + 14, 18);
     FkQueue(iu, 16 + 18, t->Tag);
     t->Phase = 2;
@@ -258,8 +264,19 @@ static void FkDataOf(FK_TASK *t)
     t->Length = 0;
     t->In = FALSE;
     switch (c[0]) {
+    case 0x04:                      /* MMC FORMAT UNIT with one format descriptor */
+        if ((c[1] & 0x1F) == 0x11)
+            t->Length = sizeof(Fk.FormatData);
+        break;
     case 0x12:                      /* INQUIRY */
         t->Length = ((ULONG)c[3] << 8) | c[4];
+        t->In = TRUE;
+        break;
+    case 0x23:                      /* MMC READ FORMAT CAPACITIES */
+    case 0x46:                      /* MMC GET CONFIGURATION */
+    case 0x4A:                      /* MMC GET EVENT STATUS NOTIFICATION */
+    case 0x51:                      /* MMC READ DISC INFORMATION */
+        t->Length = Get16(c + 7);
         t->In = TRUE;
         break;
     case 0x25:                      /* READ CAPACITY (10) */
@@ -271,7 +288,7 @@ static void FkDataOf(FK_TASK *t)
         t->In = TRUE;
         break;
     case 0x28:                      /* READ (10), 512-byte blocks */
-        t->Length = Get16(c + 7) * 512UL;
+        t->Length = Get16(c + 7) * (Fk.BlockLength ? Fk.BlockLength : 512UL);
         t->In = TRUE;
         break;
     case 0x2A:                      /* WRITE (10) */
@@ -299,11 +316,12 @@ static ULONG FkFill(FK_TASK *t, UCHAR *buf, ULONG room)
             memset(page, 0, sizeof(page));
             page[1] = t->Cdb[2];
             if (t->Cdb[2] == 0x00) {
-                page[3] = 3;
-                page[4] = 0x00;
-                page[5] = 0x80;
-                page[6] = 0x83;
-                len = 7;
+                len = 5;
+                if (!Fk.NoPage80)
+                    page[len++] = 0x80;
+                if (!Fk.NoPage83)
+                    page[len++] = 0x83;
+                page[3] = (UCHAR)(len - 4);
             } else if (t->Cdb[2] == 0x80) {
                 memcpy(page + 4, "FKSER-L?-G????", 14);
                 page[11] = (UCHAR)('0' + t->Lun);
@@ -311,6 +329,9 @@ static ULONG FkFill(FK_TASK *t, UCHAR *buf, ULONG room)
                 page[15] = (UCHAR)('0' + ((Fk.IdGen >> 8) & 0xF));
                 page[16] = (UCHAR)('0' + ((Fk.IdGen >> 4) & 0xF));
                 page[17] = (UCHAR)('0' + (Fk.IdGen & 0xF));
+                if (Fk.Blank80)
+                    memset(page + 4, ' ', 14);
+                page[2] = Fk.Page80Reserved;
                 page[3] = 14;
                 len = 18;
             } else {
@@ -323,6 +344,15 @@ static ULONG FkFill(FK_TASK *t, UCHAR *buf, ULONG room)
                 page[14] = (UCHAR)Fk.IdGen;
                 page[15] = (UCHAR)t->Lun;
                 len = 16;
+                if (Fk.EmptyDesignator) {
+                    /* A zero-length designator can precede a usable NAA. */
+                    memmove(page + 8, page + 4, 12);
+                    memset(page + 4, 0, 4);
+                    page[4] = 1;
+                    page[5] = 3;
+                    page[3] += 4;
+                    len += 4;
+                }
             }
             n = room < len ? room : len;
             memcpy(buf, page, n);
@@ -334,7 +364,8 @@ static ULONG FkFill(FK_TASK *t, UCHAR *buf, ULONG room)
         memset(inq, 0, sizeof(inq));
         for (k = 0; k < Fk.LunCount; k++)
             if (Fk.LunList[k] == t->Lun)
-                inq[0] = (UCHAR)(Fk.Qualifier[k] << 5);
+                inq[0] = (UCHAR)((Fk.Qualifier[k] << 5) | Fk.Pdt[k]);
+        inq[1] = Fk.Removable ? 0x80 : 0;
         inq[2] = 6;
         inq[4] = 31;
         memcpy(inq + 8, "RDC     FAKE UAS        0001", 28);
@@ -342,18 +373,51 @@ static ULONG FkFill(FK_TASK *t, UCHAR *buf, ULONG room)
         memcpy(buf, inq, n);
         break;
         }
+    case 0x23: {
+        UCHAR data[12] = { 0, 0, 0, 8 };
+
+        data[8] = Fk.DiscStatus;
+        n = room < sizeof(data) ? room : sizeof(data);
+        memcpy(buf, data, n);
+        break;
+    }
+    case 0x46: {
+        UCHAR data[8] = { 0, 0, 0, 4, 0, 0, 0, 0 };
+
+        data[7] = Fk.CurrentProfile;
+        n = room < sizeof(data) ? room : sizeof(data);
+        memcpy(buf, data, n);
+        break;
+    }
+    case 0x4A: {
+        UCHAR data[8] = { 0, 6, 1, 2 };
+
+        data[4] = Fk.PersistenceEvent;
+        n = room < sizeof(data) ? room : sizeof(data);
+        memcpy(buf, data, n);
+        break;
+    }
+    case 0x51: {
+        UCHAR data[4] = { 0, 2, 0, 0 };
+
+        data[2] = Fk.DiscStatus;
+        n = room < sizeof(data) ? room : sizeof(data);
+        memcpy(buf, data, n);
+        break;
+    }
     case 0x25: {                    /* SBC-3 5.15: the last LBA, the block length */
         UCHAR cap[8];
         ULONG last = Fk.LastLba + t->Lun;
+        ULONG block = Fk.BlockLength ? Fk.BlockLength : 512UL;
 
         cap[0] = (UCHAR)(last >> 24);
         cap[1] = (UCHAR)(last >> 16);
         cap[2] = (UCHAR)(last >> 8);
         cap[3] = (UCHAR)last;
-        cap[4] = 0;
-        cap[5] = 0;
-        cap[6] = 0x02;
-        cap[7] = 0x00;
+        cap[4] = (UCHAR)(block >> 24);
+        cap[5] = (UCHAR)(block >> 16);
+        cap[6] = (UCHAR)(block >> 8);
+        cap[7] = (UCHAR)block;
         n = room < 8 ? room : 8;
         memcpy(buf, cap, n);
         break;
@@ -376,6 +440,8 @@ static ULONG FkFill(FK_TASK *t, UCHAR *buf, ULONG room)
         n = room;
         for (i = 0; i < n; i++)
             buf[i] = (UCHAR)(i ^ (t->Lun * 0x11));
+        if (n && t->Cdb[0] == 0x28 && Fk.ChangedLun == t->Lun + 1)
+            buf[n - 1] ^= 1;
         break;
     }
     return n;
@@ -395,6 +461,18 @@ static FK_TASK *FkTaskOf(ULONG tag)
    attribute at 4, LUN at 8 (peripheral form: byte 9), CDB from 16. TASK
    MANAGEMENT IU (6.2.3): id 05h, tag, function at 4, the task's tag at 6,
    LUN at 8. */
+/* The fake can read its elapsed clock outside driver code. */
+static ULONG FkNow(void)
+{
+    int context = ClFhContext();
+    ULONG now;
+
+    ClFhSetContext(CLFH_CTX_WORK);
+    now = RdcuClClockMs();
+    ClFhSetContext(context);
+    return now;
+}
+
 static void FkTakeIu(const UCHAR *iu, ULONG length)
 {
     FK_TASK *t = NULL, *v;
@@ -423,7 +501,11 @@ static void FkTakeIu(const UCHAR *iu, ULONG length)
     Fk.LastTag = tag;
     if (iu[0] == 0x01 && length >= 32) {
         memcpy(t->Cdb, iu + 16, 16);
+        memcpy(Fk.LastCdb, t->Cdb, sizeof(Fk.LastCdb));
         Fk.LastCdb0 = t->Cdb[0];
+        if (Fk.DelayMs != 0 && Fk.DelayOpcode == t->Cdb[0]) {
+            t->Due = FkNow() + Fk.DelayMs;
+        }
         Fk.Commands++;
         t->Live = TRUE;
         t->Act = FK_ACT_NORMAL;
@@ -442,19 +524,40 @@ static void FkTakeIu(const UCHAR *iu, ULONG length)
             t->Act = FK_ACT_SILENT;
         } else if (t->Cdb[0] == 0x12 && (t->Cdb[1] & 0x01) != 0) {
             Fk.VpdReads++;
-            if (Fk.NoVpd || (t->Cdb[2] != 0x00 && t->Cdb[2] != 0x80 &&
+            if (Fk.NoVpd || (Fk.FailVpd && Fk.FailVpd == t->Cdb[2]) ||
+                (t->Cdb[2] != 0x00 && t->Cdb[2] != 0x80 &&
                              t->Cdb[2] != 0x83))
                 t->Act = FK_ACT_CHECK;  /* ILLEGAL REQUEST, INVALID FIELD IN CDB */
+        } else if (t->Cdb[0] == 0 && t->Lun == 1 && Fk.RefuseStatus != 0 &&
+                   (LONG)(Fk.RefuseUntil - FkNow()) > 0) {
+            t->Act = FK_ACT_CLEAN_REFUSAL;
         } else if (t->Cdb[0] == 0x35) {
             Fk.Syncs++;
+            if (!Fk.FirstSync)
+                Fk.FirstSync = Fk.Commands;
             t->Act = Fk.SyncAct;
         } else if (t->Cdb[0] == 0x25) {
             Fk.CapReads++;
+            if (Fk.NotReadyAscq)
+                t->Act = FK_ACT_NOT_READY;
+            else if (Fk.NoMedium)
+                t->Act = FK_ACT_NO_MEDIUM;
+        } else if (t->Cdb[0] == 0x28 && Fk.ReadAct) {
+            t->Act = Fk.ReadAct;
         } else if (t->Cdb[0] == 0x1B) {
-            /* START STOP UNIT: answered GOOD */
+            if (t->Cdb[4] == 0x01) {
+                Fk.Starts++;
+                Fk.NotReadyAscq = 0;
+            }
         } else if (t->Cdb[0] != 0xA0 && t->Cdb[0] != 0x12 &&
                    Fk.ScriptAt < Fk.ScriptLength) {
             t->Act = Fk.Script[Fk.ScriptAt++];
+        }
+        if (t->Cdb[0] == 0x28 && !Fk.FirstRead)
+            Fk.FirstRead = Fk.Commands;
+        if (Fk.AttentionOp && Fk.AttentionOp == t->Cdb[0]) {
+            Fk.AttentionOp = 0;
+            t->Act = FK_ACT_PROBE_ATTENTION;
         }
         FkDataOf(t);
         for (i = 0, live = 0; i < FK_TASKS; i++)
@@ -502,8 +605,45 @@ static void FkTakeIu(const UCHAR *iu, ULONG length)
 /* A task's next step of its own, before its data. */
 static BOOLEAN FkAdvance(FK_TASK *t)
 {
-    if (!t->Live || t->Tmf || t->Phase != 0)
+    if (!t->Live || t->Tmf)
         return FALSE;
+    if (t->Phase == 3 && (LONG)(FkNow() - t->Due) >= 0) {
+        FkSense(t, 0, FALSE);
+        return TRUE;
+    }
+    if (t->Phase != 0)
+        return FALSE;
+    if (!Fk.DelayFinalOnly && Fk.DelayMs != 0 && Fk.DelayOpcode == t->Cdb[0] &&
+        !(t->Cdb[0] == 0xA1 && (t->Cdb[1] & 0x10) != 0) &&
+        !(t->Cdb[0] == 0x5B && (t->Cdb[1] & 0x01) != 0) &&
+        !(t->Cdb[0] == 0x35 && (t->Cdb[1] & 0x02) != 0) &&
+        (LONG)(FkNow() - t->Due) < 0)
+        return FALSE;
+    if ((t->Cdb[0] == 0xA1 && (t->Cdb[1] & 0x10) != 0 && Fk.RejectBlankImmed) ||
+        (t->Cdb[0] == 0 && t->Lun == 0 && Fk.DeferredCode != 0)) {
+        FK_IU *q;
+
+        FkSense(t, 2, TRUE);
+        q = &Fk.StatQ[Fk.StatCount - 1];
+        if (t->Cdb[0] == 0xA1) {
+            q->Bytes[31] = 0xCC; /* SKSV, C/D, BPV, bit 4 of CDB byte 1 */
+            q->Bytes[33] = 1;
+        } else {
+            q->Bytes[16] = Fk.DeferredCode;
+            if (Fk.DeferredCode == 0x73) {
+                q->Length = 24;
+                Put16(q->Bytes + 14, 8);
+                memset(q->Bytes + 17, 0, 7);
+                q->Bytes[17] = 3;
+                q->Bytes[18] = 0x0C;
+            }
+        }
+        return TRUE;
+    }
+    if (t->Cdb[0] == 0 && Fk.ProgressAscq != 0) {
+        FkSpecialSense(t, 2, 4, Fk.ProgressAscq);
+        return TRUE;
+    }
     switch (t->Act) {
     case FK_ACT_SILENT:
         return FALSE;
@@ -511,8 +651,20 @@ static BOOLEAN FkAdvance(FK_TASK *t)
         FkSense(t, 0x02, TRUE);
         return TRUE;
     case FK_ACT_ATTENTION:
-        FkAttention(t);
+        FkSpecialSense(t, 6, 0x29, 0);
         return TRUE;
+    case FK_ACT_PROBE_ATTENTION:
+        FkSpecialSense(t, 6, Fk.AttentionAsc, 0);
+        return TRUE;
+    case FK_ACT_NO_MEDIUM:
+        FkSpecialSense(t, 2, 0x3A, 0);
+        return TRUE;
+    case FK_ACT_NOT_READY:
+        FkSpecialSense(t, 2, 0x04, Fk.NotReadyAscq);
+        return TRUE;
+    case FK_ACT_CLEAN_REFUSAL:
+        FkSense(t, Fk.RefuseStatus, FALSE);
+        return 1;
     case FK_ACT_BAD_OPCODE:
         FkBadOpcode(t);
         return TRUE;
@@ -552,7 +704,7 @@ static BOOLEAN FkData(FK_TASK *t)
         FkSense(t, 0x02, TRUE);
         return TRUE;
     }
-    if (t->Act == FK_ACT_DATA_HANG)
+    if (t->Act == FK_ACT_DATA_HANG || (!t->In && Fk.HoldDataOut))
         return FALSE;
     p = FkPipe(t->In ? Fk.EpIn : Fk.EpOut);
     if (p == NULL || p->Held)
@@ -574,10 +726,17 @@ static BOOLEAN FkData(FK_TASK *t)
         n = x->Length;
         Fk.WriteLength = n < sizeof(Fk.WriteData) ? n : sizeof(Fk.WriteData);
         memcpy(Fk.WriteData, x->Buffer, Fk.WriteLength);
+        if (t->Cdb[0] == 0x04 && n >= sizeof(Fk.FormatData))
+            memcpy(Fk.FormatData, x->Buffer, sizeof(Fk.FormatData));
     }
     t->Phase = 2;
     FakeLeCompleteStream(p, Fk.Streamed ? t->Tag : 0, RDCUCL_OK, n);
-    FkSense(t, 0x00, FALSE);
+    if (Fk.DelayFinalOnly && Fk.DelayMs != 0 && Fk.DelayOpcode == t->Cdb[0] &&
+        (LONG)(FkNow() - t->Due) < 0) {
+        t->Phase = 3;
+    } else {
+        FkSense(t, 0x00, FALSE);
+    }
     return TRUE;
 }
 

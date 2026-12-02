@@ -1,5 +1,7 @@
 # The serial core's pure part, its hook and the bridges' modules, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0013, section 15: usb-wdm-free's `usbcom` arrived as the candidate `candidate/usb-wdm-free/usbcom`, its pure part and modules in `src/class/serial` and `src/manufacturer/serial`, built and run on the build host with three compilers; and the arrival's checks. No device, no guest and no driver: every reading is the build host's and single; the tests are deterministic.
 
 ## What was run
@@ -9,6 +11,9 @@ Readings of design record 0013, section 15: usb-wdm-free's `usbcom` arrived as t
 - **rdc-usb-core:** for the arrival check only, `scripts/arrival-usbnt/ranges.py` and `scripts/arrival/strip_compare.py`; the tests read nothing of it.
 - **Compilers:** MSVC 6.0 (`-W3`; the core and modules alone `-W4`), Open Watcom 2 (`wcl386 -w3 -bt=nt`; alone `wcc386 -wx`), x86; WDK 7.1's amd64 compiler (`-W3`; alone `-W4`), the Windows Server 2003 library, amd64.
 - **The tests:** `scripts/test-serial.ps1 -Compiler msvc6,ow,wdk64 -Rebuild`: `rdcusrtv` (usb-wdm-free's `acmhost.c` less the vectors of `AcFormat`), `rdcusrth` (the hook with modules of the test's own, a queue at pointer width, refused settings) and `rdcusrtn` (the same file with no module built in) and `rdcusrto` (with the FTDI module alone: its framing given no room for a state, section 15.4, S9).
+
+The current serial suite uses `-w3 -we` for the combined build and
+`-wx -we` for standalone source checks. See [the strict host readings](host-warnings.md).
 
 ## The host tests
 

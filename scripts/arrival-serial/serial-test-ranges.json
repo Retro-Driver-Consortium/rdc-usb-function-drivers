@@ -60,6 +60,30 @@
     {
       "dest": "tests/host/rdcusrtv.c",
       "source": "src/serial/usbcom/acmhost.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        283
+      ],
+      "sha1": "011e75b6568aee592be3fcbaa5271f999f6850a2",
+      "text": "    size_t dcbSize = sizeof(d);",
+      "reason": "Store the DCB size for the host test's layout check without a constant condition."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        296,
+        296
+      ],
+      "sha1": "9a5103a216cc02f47cc973b84edacb3c9ea75e6d",
+      "text": "    CHECK(dcbSize == 48);",
+      "reason": "Check the same 48-byte DCB layout without a constant-condition warning."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
       "kind": "replace",
       "lines": [
         375,

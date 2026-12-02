@@ -15,6 +15,7 @@
 #include <string.h>
 #include "rdcuclfb.h"
 #include "rdcuaues.h"
+#include "rdcuauwa.h"
 
 static int Checks;
 static int Failures;

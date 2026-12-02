@@ -13,6 +13,7 @@ The merged audio core (design record 0017, sections 4 and 10; roadmap tasks 7.1,
 | `rdcuauli.h` | What the core runs, as numbers a host can ask for | Written here |
 | `rdcuaura.c`, `.h` | Packet cadence and feedback arithmetic | `uacrate` |
 | `rdcuauwa.h` | Feedback deadlines | `uacwatch.h` |
+| `rdcuauwt.h` | Clock type for feedback deadlines | `uacwatch.h` |
 | `rdcuaufb.c`, `.h` | Feedback lost, and feedback in another format (off) | Written here over `rdcuauwa.h` and `rdcuaura` |
 | `rdcuauim.c`, `.h` | Implicit feedback: untested, off | Written here |
 | `rdcuaucv.c`, `.h` | Type I formats converted to and from 16-bit PCM | `uacconv` |

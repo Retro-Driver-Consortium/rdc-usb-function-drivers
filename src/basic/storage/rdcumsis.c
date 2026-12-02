@@ -15,10 +15,15 @@
 
 /* The poll of a removable disk (section 2.6). */
 #define IS_POLL_MS          1000UL
+#define IS_PIECE_MS         90000UL
+#define IS_ACTIVE_MS        20000UL
+#define IS_WAKE_MS          55000UL
+#define IS_CACHE_MS         60000UL
+#define IS_ADMISSION_MS     2000UL
 
 /* The largest transfer the side bounces. */
 #define IS_BOUNCE_MAX       0x10000UL
-#define IS_BOUNCE_RETRY     4096UL
+#define IS_RESERVE          2U
 
 /* SRB statuses the side answers itself (srb.h). */
 #define IS_SRB_ERROR        0x04U
@@ -27,7 +32,17 @@
 
 static const RDCUMS_IS_ENV *Env;
 static RDCUMS_IS_REC *IsRecs;           /* under the side's lock */
+static RDCUMS_IS_REC *IsIngressNext;    /* DPC's next unit, under the lock */
+static int IsDiskRetry;                /* fixed before the first arrival */
+static int IsWorkQueued;               /* under the side's lock */
 static long IsKeptBlocks;               /* blocks kept for the session */
+static void (*IsTimer)(unsigned long DelayMs); /* selected before arrival */
+static RDCUMS_IS_IO *IsIngressHead;     /* registered timed IOPs, side lock */
+static RDCUMS_IS_IO *IsIngressTail;
+static unsigned long IsTimingId;
+static int IsRegistering;
+static ULONG IsFenceSerial;    /* allocated under the side lock */
+static RDCUMS_IS_BLK *IsHandbackHead;   /* pins to release in work, side lock */
 
 static void IsComplete(RDCUMS_REQ *Req);
 
@@ -76,11 +91,25 @@ static void IsBootRelease(RDCUMS_IS_REC *Rec, int Kept)
 }
 #endif
 
-void RdcuMsIsInit(const RDCUMS_IS_ENV *E)
+void RdcuMsIsInit(const RDCUMS_IS_ENV *E, int DiskRetry)
 {
     Env = E;
     IsRecs = 0;
+    IsIngressNext = 0;
     IsKeptBlocks = 0;
+    IsWorkQueued = 0;
+    IsDiskRetry = DiskRetry;
+    IsTimer = 0;
+    IsIngressHead = IsIngressTail = 0;
+    IsTimingId = 0;
+    IsRegistering = 0;
+    IsHandbackHead = 0;
+}
+
+/* Before arrival, lock not held. The legacy route has no timer. */
+void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs))
+{
+    IsTimer = Program;
 }
 
 unsigned long RdcuMsIsKept(void)
@@ -130,47 +159,315 @@ static void IsCopy(void *To, const void *From, unsigned long n)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Answers                                                            */
-/* ------------------------------------------------------------------ */
+/* Any context, either lock state. A storm should leave room in the log ring. */
+static int IsLogCount(unsigned long n)
+{
+    return n != 0 && (n <= 4UL || (n & (n - 1UL)) == 0);
+}
 
-/* The IOP's answer written and its callback called; then, outside the IOP,
-   the CHANGED it carried published (section 2.6) and its count lowered.
-   Nothing of Io is read after Done: the IOP is the I/O Supervisor's
-   again. Any context; the lock not held. */
-static void IsFinish(RDCUMS_IS_IO *Io)
+/* DPC, work or IOS timeout event. The lock is held and the IOP is owned. */
+static void IsRearm(RDCUMS_IS_IO *Io)
+{
+    Env->Rearm(Io->Iop);
+    (void)Env->Inc(&Io->Rec->Counts.TimerRearms);
+}
+
+/* DISPATCH_LEVEL or below, the lock not held. Count before IOS reuses Io. */
+static void IsCountAnswer(RDCUMS_IS_IO *Io)
 {
     RDCUMS_IS_REC *r = Io->Rec;
-    unsigned long seq = Io->ToldSeq;
-    unsigned long gen = Io->ToldGen;
+    unsigned int st = Io->IorStatus;
 
-    if (Io->Bounce != 0) {
-        Env->Free(Io->Bounce);
-        Io->Bounce = 0;
-    }
-    if (Io->Blk != 0) {
-        Env->Free(Io->Blk);
-        Io->Blk = 0;
-    }
-    Env->Done(Io);
-    if (seq != 0) {
-        Env->Lock();
-        /* only a later CHANGED moves the snapshot */
-        if ((long)(seq - r->PublishedSeq) > 0) {
-            r->PublishedSeq = seq;
-            r->Snapshot = gen;
+    if (st == RDCUMS_IP_S_RETRIED) {
+        (void)Env->Inc(&r->Counts.Recovered);
+    } else if (st != RDCUMS_IP_S_SUCCESS) {
+        if (st == RDCUMS_IP_S_TIME_OUT) {
+            (void)Env->Inc(&r->Counts.Timeouts);
         }
-        Env->Unlock();
+        if (st < RDCUMS_IS_IOR_STATUSES && IsLogCount((unsigned long)Env->Inc(&r->Counts.Errors[st]))) {
+            Env->Log("rdcumsis: unit %lu: IOP answered %02lx\n", r->Number, st);
+        }
+    } else if (Io->HasSrb && (Io->Answer.SrbStatus & 0x3FU) != RDCUMS_IS_SRB_SUCCESS) {
+        if (IsLogCount((unsigned long)Env->Inc(&r->Counts.SrbErrors))) {
+            Env->Log("rdcumsis: unit %lu: CD SRB answered %02lx\n", r->Number, Io->Answer.SrbStatus);
+        }
     }
-    /* nothing of r read after the count is lowered: at 0 the sweep may free
-       a closed record at once, so the DPC is asked whatever r says */
-    if (Env->Dec(&r->Outstanding) == 0) {
+}
+
+/* DISPATCH_LEVEL or below, side lock held. The worker can run after
+   the transport or the last terminal callback drops its reference. */
+static void IsQueueWork(void)
+{
+    if (!IsWorkQueued) {
+        IsWorkQueued = 1;
+        Env->QueueWork();
+    }
+}
+
+/* DISPATCH_LEVEL or below, the lock held. Queueing cannot wait for work. */
+static void IsRefill(RDCUMS_IS_REC *r, int Ack)
+{
+    if (Ack) {
+        r->AckRefill = 1;
+    } else if (r->Blocks < IS_RESERVE) {
+        r->Refill = 1;
+    } else {
+        return;
+    }
+    IsQueueWork();
+}
+
+/* Work context, the lock not held. A header with zero data capacity
+   is reserved for CD acknowledgements. */
+static RDCUMS_IS_BLK *IsAllocBlock(RDCUMS_IS_REC *r, unsigned long Room)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Env->Alloc((unsigned long)sizeof(*b) + Room);
+
+    if (b != 0) {
+        b->Record = r;
+        b->DispatchClaim = 0;
+        b->LadderClaims = 0;
+        b->Launched = 0;
+        b->DispatchClosed = 0;
+        b->Refs = 1;
+        b->ReturnKept = 0;
+        b->ReserveRetired = 0;
+        b->TransportKept = 0;
+        b->HandbackNext = 0;
+        b->Room = Room;
+    }
+    return b;
+}
+
+/* DPC or work, the lock held. The record stays until even an orphan returns. */
+static void IsBorrow(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io)
+{
+    RDCUMS_IS_BLK *b = r->FreeBlocks;
+
+    r->FreeBlocks = b->Next;
+    r->InUse++;
+    b->Io = Io;
+    Io->Blk = b;
+}
+
+/* DISPATCH_LEVEL or below, takes the lock. A kept block stays with
+   the lower layer. */
+static void IsRecycle(RDCUMS_IS_BLK *b, int Kept)
+{
+    RDCUMS_IS_REC *r = b->Record;
+    int closed;
+    int kick;
+    int surplus = 0;
+
+    Env->Lock();
+    Kept |= b->TransportKept;
+    closed = r->Closed;
+    kick = closed || r->WaitHead != 0;
+    b->Refs = 1;
+    b->DispatchClaim = 0;
+    b->LadderClaims = 0;
+    b->Launched = 0;
+    b->DispatchClosed = 0;
+    if (Kept) {
+        (void)Env->Inc(&r->Counts.KeptBlocks);
+    }
+    if (b->Room == 0) {
+        r->AckInUse--;
+        if (!b->ReserveRetired) {
+            r->AckBusy = 0;
+        }
+        b->ReserveRetired = 0;
+        if (!closed && !r->AckBusy && r->AckBlock == 0) {
+            if (Kept) {
+                IsRefill(r, 1);
+            } else {
+                r->AckBlock = b;
+                r->AckRefill = 0;
+            }
+        } else if (!closed) {
+            surplus = 1;
+        }
+    } else {
+        r->InUse--;
+        if (b->ReserveRetired) {
+            b->ReserveRetired = 0;
+            if (!closed && !Kept && r->Blocks < IS_RESERVE) {
+                r->Blocks++;
+                b->Next = r->FreeBlocks;
+                r->FreeBlocks = b;
+            } else {
+                surplus = 1;
+            }
+        } else if (closed || Kept) {
+            r->Blocks--;
+            if (Kept && !closed) {
+                IsRefill(r, 0);
+            }
+        } else {
+            b->Next = r->FreeBlocks;
+            r->FreeBlocks = b;
+        }
+    }
+    if (!closed && r->FenceGen != 0) {
+        r->FenceUnsafe |= Kept;
+        IsQueueWork();
+    }
+    Env->Unlock();
+    if ((closed || surplus) && !Kept) {
+        Env->Free(b);
+    }
+    if (kick) {
         Env->Kick();
     }
 }
 
+/* Deferred or work, side lock not held. The notice and unit worker
+   can finish in either order without reusing a still-referenced block. */
+static void IsDrop(PVOID Context)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+
+    if (Env->Dec(&b->Refs) == 0) {
+        IsRecycle(b, b->ReturnKept);
+    }
+}
+
+/* Deferred or work, side lock not held. Record true KEPT before
+   transferring the unit's reference to the last owner. */
+static void IsReturn(RDCUMS_IS_BLK *b, int Kept)
+{
+    b->ReturnKept = Kept;
+    IsDrop(b);
+}
+
+static int IsStopped(const RDCUMS_IS_REC *r)
+{
+    return r->Closed || r->Draining;
+}
+
+/* Deferred or work, with or without the engine lock. The worker has
+   one launch claimant, and the watchdog has one unsent claimant.
+   Interlocked increment gives exactly one the initial claim. */
+static BOOLEAN IsTryDispatch(PVOID Context)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+
+    if (b->DispatchClosed != 0 || IsStopped(b->Record) ||
+        RDCUST_LEFT(Env->Now(), b->Req.Timing.DeadlineMs) <
+            (LONG)(RDCUST_RESERVE(&b->Req.Timing) + RDCUST_MIN_ACTIVE_MS)) {
+        return FALSE;
+    }
+    if (b->Launched == 0) {
+        if (Env->Inc(&b->DispatchClaim) != 1) {
+            return FALSE;
+        }
+        b->Launched = 1;
+    }
+    return (BOOLEAN)(b->DispatchClosed == 0 && !IsStopped(b->Record));
+}
+
+/* Deferred or work, with or without the engine lock. Only the
+   current IOP's recovery turn changes the nonzero claim. */
+static BOOLEAN IsLadderSpent(PVOID Context)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+
+    return (BOOLEAN)(*(volatile long *)&b->LadderClaims != 0);
+}
+
+/* Work, engine lock may be held. All pieces and replays keep the
+   same private block until the IOP has been answered. */
+static BOOLEAN IsClaimLadder(PVOID Context)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+
+    return (BOOLEAN)(Env->Inc(&b->LadderClaims) == 1);
+}
+
+/* Deferred or work, any engine lock state. A still-owned request pins
+   its block while the engine takes this interlocked notice reference. */
+static void IsHold(PVOID Context)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+
+    (void)Env->Inc(&b->Refs);
+}
+
+/* Deferred or work, no engine or bridge lock held. Use the current block link under
+   the side lock so a stale event cannot act on a recycled IOP. */
+static void IsPortCutoff(PVOID Context, ULONG Id, ULONG Attempt, ULONG Until)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+    RDCUMS_IS_IO *io;
+    int kick = 0;
+    unsigned long id = 0;
+
+    Env->Lock();
+    io = b->Io;
+    if (io != 0 && io->TimingId == Id && io->Attempt == Attempt &&
+        (!io->PortWait || RDCUST_LEFT(Until, io->PortUntil) > 0)) {
+        io->PortWait = 1;
+        io->PortUntil = Until;
+        id = io->TimingId;
+        kick = 1;
+    }
+    Env->Unlock();
+    if (kick) {
+        Env->Log("rdcumsis: IOP %lu recovery cutoff %lu ms\n", id, Until);
+        Env->Kick();
+    }
+}
+
+/* Work, no side lock held. Consult the live private link before a
+   bridge wait, so the worker also respects a published port cutoff. */
+static ULONG IsBridgeLeft(PVOID Context, ULONG Now)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+    RDCUMS_IS_IO *io;
+    LONG left;
+
+    Env->Lock();
+    io = b->Io;
+    if (io == 0 && b->Room != 0) {
+        left = 0;
+    } else {
+        left = RDCUST_LEFT(Now, b->Req.Timing.DeadlineMs);
+        if (io != 0 && io->PortWait && RDCUST_LEFT(io->PortUntil, b->Req.Timing.DeadlineMs) > 0) {
+            left = RDCUST_LEFT(Now, io->PortUntil);
+        }
+    }
+    Env->Unlock();
+    return left > 0 ? (ULONG)left : 0UL;
+}
+
+/* Deferred or work, no engine or bridge lock held. Separate the late
+   notice from IOP completion and leave retirement to passive work. */
+static void IsHandback(PVOID Context, ULONG Flags)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+
+    Env->Lock();
+    IsHold(b);
+    if ((Flags & RDCUST_HANDBACK) == 0) {
+        b->TransportKept = 1;
+    }
+    b->HandbackNext = IsHandbackHead;
+    IsHandbackHead = b;
+    if (!IsWorkQueued) {
+        IsWorkQueued = 1;
+        Env->QueueWork();
+    }
+    Env->Unlock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Answers                                                            */
+/* ------------------------------------------------------------------ */
+
+static void IsRegrantWake(RDCUMS_IS_IO *Io);
+
 /* An IOR status, and for an SRB the SRB status beside it. */
-static void IsAnswer(RDCUMS_IS_IO *Io, unsigned int Status)
+static void IsSetStatus(RDCUMS_IS_IO *Io, unsigned int Status)
 {
     Io->IorStatus = Status;
     if (Io->HasSrb) {
@@ -185,6 +482,81 @@ static void IsAnswer(RDCUMS_IS_IO *Io, unsigned int Status)
             Io->Answer.SrbStatus = IS_SRB_ERROR;
         }
     }
+}
+
+/* The IOP's answer written and its callback called; then, outside the IOP,
+   the CHANGED it carried published (section 2.6) and its count lowered.
+   Nothing of Io is read after Done: the IOP is the I/O Supervisor's
+   again. Any context; the lock not held. */
+static void IsFinish(RDCUMS_IS_IO *Io)
+{
+    RDCUMS_IS_REC *r = Io->Rec;
+    unsigned long seq = Io->ToldSeq;
+    unsigned long gen = Io->ToldGen;
+    unsigned long id = Io->TimingId;
+    unsigned long wake = 0;
+
+    if (id != 0) {
+        Env->Lock();
+        IsRegrantWake(Io);
+        wake = Io->WakeGeneration;
+        if (Io->Blk != 0) {
+            Io->Blk->Io = 0;
+        }
+        Env->Unlock();
+    }
+    if (Io->Blk != 0) {
+        IsReturn(Io->Blk, 0);
+        Io->Blk = 0;
+    }
+    if (Io->IorStatus == RDCUMS_IP_S_SUCCESS && Io->Recovered) {
+        Io->IorStatus = RDCUMS_IP_S_RETRIED;
+    }
+    if (IsStopped(r) &&
+        (id == 0 || Io->IorStatus != RDCUMS_IP_S_TIME_OUT)) {
+        IsSetStatus(Io, RDCUMS_IP_S_NO_DEVICE);
+        seq = 0;
+        if (r->Draining) {
+            (void)Env->Inc(&r->DrainAnswers);
+        }
+    }
+    IsCountAnswer(Io);
+    if (id != 0) {
+        Env->Log("rdcumsis: IOP %lu callback age %lu ms\n",
+                 id, Env->Now() - Io->AcceptedMs);
+        Env->Log("rdcumsis: IOP %lu callback IOR/SRB %04lx\n", id,
+                 ((unsigned long)Io->IorStatus << 8) |
+                 (Io->HasSrb ? Io->Answer.SrbStatus : 0UL));
+    }
+    Env->Done(Io);
+    if (seq != 0 || id != 0) {
+        Env->Lock();
+        /* only a later CHANGED moves the snapshot */
+        if (seq != 0 && (long)(seq - r->PublishedSeq) > 0) {
+            r->PublishedSeq = seq;
+            r->Snapshot = gen;
+        }
+        if (wake != 0 && r->WakeReserved == wake) {
+            r->WakeReserved = 0;
+        }
+        if (id != 0 && r->HoldingIo == id) {
+            r->HoldingIo = 0;
+            if (r->FenceGen != 0) {
+                IsQueueWork();
+            }
+        }
+        Env->Unlock();
+    }
+    /* nothing of r read after the count is lowered: at 0 the sweep may free
+       a closed record at once, so the DPC is asked whatever r says */
+    if (Env->Dec(&r->Outstanding) == 0 || id != 0) {
+        Env->Kick();
+    }
+}
+
+static void IsAnswer(RDCUMS_IS_IO *Io, unsigned int Status)
+{
+    IsSetStatus(Io, Status);
     IsFinish(Io);
 }
 
@@ -192,6 +564,8 @@ static void IsAnswer(RDCUMS_IS_IO *Io, unsigned int Status)
 /* The request routine                                                */
 /* ------------------------------------------------------------------ */
 
+/* IOS ingress context. Only interlocked publication and the clock are
+   allowed here. Neither the side lock nor the timer is used. */
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
 {
     RDCUMS_IS_REC *r = Io->Rec;
@@ -199,14 +573,28 @@ void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
     /* both counts before the closed flag is read (section 2.4) */
     Env->Inc(&r->Calls);
     Env->Inc(&r->Outstanding);
+    (void)Env->Inc(&r->Counts.Iops);
     Io->Next = 0;
     Io->Stamp = r->Snapshot;
     Io->ToldGen = 0;
     Io->ToldSeq = 0;
-    Io->Bounce = 0;
+    Io->SrbScatter = 0;
     Io->Blk = 0;
     Io->PieceBytes = 0;
-    if (r->Closed) {
+    Io->Recovered = 0;
+    Io->TimingId = 0;
+    Io->Attempt = 0;
+    Io->GivenOnce = 0;
+    Io->Replayed = 0;
+    Io->Retries = 0;
+    Io->RetryCredit = IS_ADMISSION_MS;
+    Io->ReserveWait = 0;
+    Io->WakeGeneration = 0;
+    Io->PortWait = 0;
+    if (IsTimer != 0) {
+        Io->AcceptedMs = Env->Now();
+    }
+    if (IsStopped(r)) {
         IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
     } else {
         Env->Push(Io);
@@ -246,6 +634,7 @@ static int IsAsk(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io, unsigned int Kind)
     return 1;
 }
 
+/* DPC or work, with exclusive ownership of the IOP. */
 static void IsReq(RDCUMS_IS_IO *Io, RDCUMS_UNIT *Unit, const unsigned char *Cdb,
                   unsigned int CdbLength, unsigned int Direction, void *Data,
                   unsigned long Bytes, unsigned long TimeoutMs)
@@ -253,6 +642,11 @@ static void IsReq(RDCUMS_IS_IO *Io, RDCUMS_UNIT *Unit, const unsigned char *Cdb,
     RDCUMS_REQ *q = &Io->Req;
     unsigned int i;
 
+    if (Io->TimingId == 0) {
+        Io->Retries = 0;
+        Io->MediumRetried = 0;
+    }
+    Io->PieceRetried = 0;
     IsZero(q, sizeof(*q));
     q->Unit = Unit;
     for (i = 0; i < CdbLength && i < sizeof(q->Cdb); i++) {
@@ -277,141 +671,312 @@ static void IsReq(RDCUMS_IS_IO *Io, RDCUMS_UNIT *Unit, const unsigned char *Cdb,
         q->Flags = RDCUMS_RQ_STAMPED;
         q->Stamp = Io->Stamp;
     }
+    if (Io->TimingId != 0) {
+        q->Flags |= RDCUMS_RQ_TIMED;
+        q->Timing.Id = Io->TimingId;
+        q->Timing.WakeGeneration = Io->WakeGeneration;
+        q->Timing.AcceptedMs = Io->AcceptedMs;
+        q->Timing.DeadlineMs = Io->DeadlineMs;
+        q->Timing.ActiveMs = Io->ActiveMs;
+        q->Timing.AdmissionMs = Io->RetryCredit;
+    }
 }
 
-/* The lock held: Io off its record's list of IOPs given to the unit core;
-   1 when it was on it, 0 when the side had answered it meanwhile (at its
-   time-out or its unit's leaving), its block then left to the core. */
-static int IsUngive(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io)
+/* The lock held. Unlink or interlocked pop transfers sole callback
+   ownership. A forced claim also leaves pending handback private. */
+static RDCUMS_IS_IO *IsClaim(RDCUMS_IS_IO **Link, RDCUMS_IS_IO **Tail,
+                            RDCUMS_IS_IO *Prev, RDCUMS_IS_REC *Raw,
+                            int LeaveBlock)
+{
+    RDCUMS_IS_IO *io;
+
+    if (Raw != 0) {
+        return Env->Pop(Raw);
+    }
+    io = *Link;
+    if (Tail == 0) {
+        if (io->Blk != 0) {
+            if (LeaveBlock) {
+                io->Blk->DispatchClosed = 1;
+            }
+            io->Blk->Io = 0;
+            if (LeaveBlock) {
+                io->Blk = 0;
+            }
+        }
+        *Link = io->GivenNext;
+        io->GivenNext = 0;
+    } else {
+        *Link = io->Next;
+        if (*Tail == io) {
+            *Tail = Prev;
+        }
+        io->Next = 0;
+    }
+    return io;
+}
+
+/* The lock held. Find the given entry before claiming its callback. */
+static int IsUngive(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io, int LeaveBlock)
 {
     RDCUMS_IS_IO **pp;
 
     for (pp = &r->Given; *pp != 0; pp = &(*pp)->GivenNext) {
         if (*pp == Io) {
-            *pp = Io->GivenNext;
-            Io->GivenNext = 0;
+            (void)IsClaim(pp, 0, 0, 0, LeaveBlock);
             return 1;
         }
     }
     return 0;
 }
 
-/* The lock held: Io's block left to the unit core, which answers it later
-   into nothing of the IOP's (IsComplete frees or keeps it then). */
-static void IsLeaveBlock(RDCUMS_IS_IO *Io)
+/* DPC or work, the lock held or the caller owning the IOP. A
+   wholly unsent IOP can use the last instant with one active tick. */
+static long IsTimedLeft(const RDCUMS_IS_IO *Io, unsigned long Now)
 {
-    if (Io->Blk != 0) {
-        Io->Blk->Io = 0;
-        Io->Blk = 0;
+    unsigned long cutoff = Io->DeadlineMs;
+
+    if (!Io->GivenOnce && (Io->Blk == 0 || Io->Blk->Launched == 0)) {
+        cutoff -= RDCUST_RESERVED_MS + RDCUST_MIN_ACTIVE_MS - 1UL;
+    }
+    if (Io->ReserveWait &&
+        RDCUST_LEFT(Io->ReserveSince + Io->RetryCredit, cutoff) > 0) {
+        cutoff = Io->ReserveSince + Io->RetryCredit;
+    }
+    if (Io->PortWait && RDCUST_LEFT(Io->PortUntil, cutoff) > 0) {
+        cutoff = Io->PortUntil;
+    }
+    return RDCUST_LEFT(Now, cutoff);
+}
+
+/* DPC or work, side lock held. A native or port reset used for
+   qualification can affect peers even when only one LUN is uncertain. */
+static void IsFence(RDCUMS_IS_REC *r)
+{
+    RDCUMS_IS_REC *p;
+
+    if (r->FenceGen != 0) {
+        return;
+    }
+    if (++IsFenceSerial == 0) {
+        IsFenceSerial++;
+    }
+    for (p = IsRecs; p != 0; p = p->Next) {
+        if (p->Inst == r->Inst && !p->Closed) {
+            p->FenceGen = IsFenceSerial;
+            p->FenceStamp = p->Gen;
+            p->FenceStarted = 0;
+            p->FenceUnsafe = 0;
+        }
+    }
+    IsQueueWork();
+}
+
+/* DPC or work, side lock held. An isolated block pins its record
+   until handback while refill can replace the missing data reserve. */
+static void IsRetireReserve(RDCUMS_IS_BLK *b)
+{
+    RDCUMS_IS_REC *r = b->Record;
+
+    if (b->ReserveRetired || r->Closed) {
+        return;
+    }
+    b->ReserveRetired = 1;
+    if (b->Room == 0) {
+        r->AckBusy = 0;
+        IsRefill(r, 1);
+    } else {
+        r->Blocks--;
+        IsRefill(r, 0);
     }
 }
 
+/* DPC or work, with exclusive ownership of the IOP. */
 static int IsScatterPiece(const RDCUMS_IS_IO *Io)
 {
     return Io->PieceBytes != 0 && (Io->Ior.Flags & RDCUMS_IP_F_SCATTER) != 0;
 }
 
-/* The request submitted as a copy in the side's block, its data out copied
-   into the block (question 706); a refusal answered by the side (section
-   2.4), and no block an IORS_MEMORY_ERROR. Unless acknowledged, the IOP
-   is listed as given to the core until it is answered (questions 934 and
-   935). FromDpc: the record's count of submissions
-   in progress was raised. Acknowledge: this zero-data request returns
-   its IOP once queued. The submitted copy must never refer to the IOP. */
+/* DPC or work, the lock not held. Submit the request and any data out in
+   the side's private block (question 706), or wait for a data block in the
+   FIFO. The side answers a refused submission (record 0034, section 2.4).
+   Unless acknowledged, the IOP is listed as given to the core until it
+   is answered (questions 934 and 935). FromDpc means Submitting was
+   raised and this call must lower it. Acknowledge is for a zero-data CD
+   recovery request. It uses the dedicated header when available and always
+   returns its IOP immediately. Its copy never refers to the IOP. */
 static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Acknowledge)
 {
     RDCUMS_IS_REC *r = Io->Rec;
-    RDCUMS_IS_BLK *b = Io->Blk;
+    RDCUMS_IS_BLK *b;
     int scatter = IsScatterPiece(Io);
-    unsigned long bytes = scatter || Io->Req.Data != 0 ? Io->Req.DataLength : 0UL;
-    RDCUCL_STATUS st = RDCUCL_OK;
-    int nomem = 0;
+    unsigned long bytes = scatter || Io->SrbScatter || Io->Req.Data != 0 ? Io->Req.DataLength : 0UL;
+    int tooLarge = bytes > (Acknowledge ? 0UL : IS_BOUNCE_MAX);
+    int timed = Io->TimingId != 0;
+    RDCUCL_STATUS st;
     int taken = 1;
 
-    if (b != 0 && b->Room < bytes) {
-        Env->Free(b);
-        b = 0;
-        Io->Blk = 0;
-    }
-    if (b == 0 && bytes <= IS_BOUNCE_MAX) {
-        b = (RDCUMS_IS_BLK *)Env->Alloc((unsigned long)sizeof(*b) + bytes);
-        if (b == 0 && scatter && bytes > IS_BOUNCE_RETRY) {
-            RDCUMS_IP_PIECE p;
-            unsigned long block = RdcuMsIpBlockOf(r->Kind);
-
-            /* NTKERN may be unable to grow nonpaged pool in the DPC.
-               Retry a page-sized piece from the same cursor. The
-               planned piece is nonempty, so this smaller plan also
-               has data. If replanning fails, the allocation error stands. */
-            if (RdcuMsIpNext(&Io->Ior, block, IS_BOUNCE_RETRY, &Io->Cur, &p) == RDCUMS_IP_GO) {
-                bytes = p.Bytes;
-                b = (RDCUMS_IS_BLK *)Env->Alloc((unsigned long)sizeof(*b) + bytes);
-                if (b != 0) {
-                    Io->PieceBytes = bytes;
-                    IsReq(Io, Io->Req.Unit, p.Cdb, p.CdbLength, p.Direction, p.Data, p.Bytes, 0);
-                }
-            }
-        }
-        if (b != 0) {
-            b->Io = Io;
-            b->Room = bytes;
-            Io->Blk = b;
-        }
-    }
-    if (b == 0) {
-        nomem = 1;
-    } else {
-        b->Req = Io->Req;
-        if (!FromDpc && r->Kind == RDCUMS_IP_DISK && Io->Cur.Total <= r->Fields.MaxXfer) {
-            b->Req.Flags |= RDCUMS_RQ_CONTINUE_IO;
-        }
-        b->Req.Data = bytes != 0 ? (void *)(b + 1) : 0;
-        b->Req.DataLength = bytes;
-        b->Req.Sense = b->Sense;
-        b->Req.SenseRoom = (UCHAR)sizeof(b->Sense);
-        b->Req.Context = b;
-        if (bytes != 0 && Io->Req.Direction == RDCUMS_DIR_OUT) {
-            if (scatter) {
-                RdcuMsIpCopyPiece(&Io->Ior, RdcuMsIpBlockOf(r->Kind), &Io->Cur, b + 1, bytes, 1);
-            } else {
-                IsCopy(b + 1, Io->Req.Data, bytes);
-            }
-        }
-        /* Account for the copy before the core can complete it. IOS can
-           time out only while its IOP is on Given. */
-        Env->Lock();
-#if defined(RDCUMS_WD_BOOT)
-        b->Record = NULL;
-        if (r->BootPin) {
-            b->Record = r;
-            r->Transport++;
-        }
-#endif
-        if (Acknowledge) {
-            b->Io = 0;
-            Io->Blk = 0;
-        } else {
-            Io->GivenNext = r->Given;
-            r->Given = Io;
+    Env->Lock();
+    if (IsStopped(r) || tooLarge ||
+        (timed && (r->FenceGen || IsTimedLeft(Io, Env->Now()) <= 0))) {
+        unsigned int status = IsStopped(r) ? RDCUMS_IP_S_NO_DEVICE :
+                              tooLarge ? RDCUMS_IP_S_INVALID_COMMAND : RDCUMS_IP_S_TIME_OUT;
+        if (FromDpc) {
+            r->Submitting--;
         }
         Env->Unlock();
-        st = RdcuMsSubmit(Inst, &b->Req);
-        if (st != RDCUCL_OK) {
-#if defined(RDCUMS_WD_BOOT)
-            RDCUMS_IS_REC *record = b->Record;
-#endif
-            if (!Acknowledge) {
-                /* Refused: the block is ours even if IOS timed out. */
-                Env->Lock();
-                taken = IsUngive(r, Io);
-                Env->Unlock();
+        IsAnswer(Io, status);
+        return;
+    }
+    if (Acknowledge) {
+        b = r->AckBlock;
+        if (b == 0) {
+            if (!r->AckBusy) {
+                IsRefill(r, 1);
             }
-            if (Acknowledge || !taken) {
-                Env->Free(b);
+            if (FromDpc) {
+                r->Submitting--;
             }
+            Env->Unlock();
+            /* A busy header clears sense for the reads ahead of it. If the
+               header is missing, acknowledge without data and refill only
+               for future clears: a delayed clear could consume newer sense. */
+            IsAnswer(Io, RDCUMS_IP_S_SUCCESS);
+            return;
+        }
+        r->AckBlock = 0;
+        r->AckBusy = 1;
+        r->AckInUse++;
+        Io->Blk = b;
+    } else if (Io->Blk == 0) {
+        if (r->FreeBlocks == 0 || r->WaitHead != 0) {
+            Io->PieceStarted = Env->Now();
+            if (timed && r->Blocks < IS_RESERVE) {
+                Io->ReserveWait = 1;
+                Io->ReserveSince = Io->PieceStarted;
+            }
+            Io->Next = 0;
+            if (r->WaitTail == 0) {
+                r->WaitHead = Io;
+            } else {
+                r->WaitTail->Next = Io;
+            }
+            r->WaitTail = Io;
+            (void)Env->Inc(&r->Counts.BlockWaits);
+            IsRefill(r, 0);
+            if (FromDpc) {
+                r->Submitting--;
+            }
+            Env->Unlock();
+            return;
+        }
+        IsBorrow(r, Io);
+    }
+    if (timed && Io->ReserveWait) {
+        unsigned long spent = Env->Now() - Io->ReserveSince;
+
+        if (spent >= Io->RetryCredit) {
+            if (FromDpc) {
+                r->Submitting--;
+            }
+            Env->Unlock();
+            IsAnswer(Io, RDCUMS_IP_S_TIME_OUT);
+            return;
+        }
+        Io->RetryCredit -= spent;
+        Io->Req.Timing.AdmissionMs = Io->RetryCredit;
+        Io->ReserveWait = 0;
+    }
+    b = Io->Blk;
+    if (!timed) {
+        Env->Unlock();
+    }
+
+    b->Req = Io->Req;
+    if (!FromDpc && r->Kind == RDCUMS_IP_DISK && Io->Cur.Total <= r->Fields.MaxXfer) {
+        b->Req.Flags |= RDCUMS_RQ_CONTINUE_IO;
+    }
+    b->Req.Data = bytes != 0 ? (void *)(b + 1) : 0;
+    b->Req.DataLength = bytes;
+    b->Req.Sense = b->Sense;
+    b->Req.SenseRoom = (UCHAR)sizeof(b->Sense);
+    b->Req.Context = b;
+    if (timed) {
+        b->Req.Timing.Attempt = ++Io->Attempt;
+        Io->PortWait = 0;
+        b->Req.Timing.TryDispatch = IsTryDispatch;
+        b->Req.Timing.LadderSpent = IsLadderSpent;
+        b->Req.Timing.ClaimLadder = IsClaimLadder;
+        b->Req.Timing.Hold = IsHold;
+        b->Req.Timing.Cutoff = IsPortCutoff;
+        b->Req.Timing.Drop = IsDrop;
+        b->Req.Timing.Left = IsBridgeLeft;
+        b->Req.Timing.Handback = IsHandback;
+        b->Req.Timing.Context = b;
+    }
+    if (bytes != 0 && Io->Req.Direction == RDCUMS_DIR_OUT) {
+        if (scatter) {
+            RdcuMsIpCopyPiece(&Io->Ior, RdcuMsIpBlockOf(r->Kind), &Io->Cur, b + 1, bytes, 1);
+        } else if (Io->SrbScatter) {
+            RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL, (unsigned char *)(b + 1), bytes, bytes, 1);
+        } else {
+            IsCopy(b + 1, Io->Req.Data, bytes);
+        }
+    }
+
+    if (!timed) {
+        Env->Lock();
+    }
+    if (IsStopped(r) || (timed && IsTimedLeft(Io, Env->Now()) <= 0)) {
+        unsigned int status = IsStopped(r) ? RDCUMS_IP_S_NO_DEVICE : RDCUMS_IP_S_TIME_OUT;
+
+        if (FromDpc) {
+            r->Submitting--;
+        }
+        Env->Unlock();
+        IsAnswer(Io, status);
+        return;
+    }
 #if defined(RDCUMS_WD_BOOT)
-            IsBootRelease(record, 0);
+    b->BootTracked = r->BootPin;
+    if (b->BootTracked) {
+        r->Transport++;
+    }
 #endif
+    if (Acknowledge) {
+        b->Io = 0;
+        Io->Blk = 0;
+    } else {
+        b->Io = Io;
+        Io->GivenNext = r->Given;
+        r->Given = Io;
+        Io->PieceStarted = Env->Now();
+        IsRearm(Io);
+    }
+    Env->Unlock();
+
+    if (timed) {
+        /* The watchdog can disarm between the old and new Given entries. */
+        if (!FromDpc) {
+            Env->Kick();
+        }
+        Env->Log("rdcumsis: IOP %lu submit active cap %lu ms\n",
+                 b->Req.Timing.Id, b->Req.Timing.ActiveMs);
+        Env->Log("rdcumsis: IOP %lu deadline %lu ms\n",
+                 b->Req.Timing.Id, b->Req.Timing.DeadlineMs);
+    }
+    st = RdcuMsSubmit(Inst, &b->Req);
+    if (st != RDCUCL_OK) {
+#if defined(RDCUMS_WD_BOOT)
+        IsBootRelease(b->BootTracked ? r : 0, 0);
+#endif
+        if (!Acknowledge) {
+            Env->Lock();
+            taken = b->Io != 0 && IsUngive(r, Io, 0);
+            Env->Unlock();
+        }
+        if (Acknowledge || !taken) {
+            IsReturn(b, 0);
         }
     }
     if (FromDpc) {
@@ -419,12 +984,58 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
         r->Submitting--;
         Env->Unlock();
     }
-    if (nomem) {
-        IsAnswer(Io, RDCUMS_IP_S_MEMORY_ERROR);
-    } else if (st != RDCUCL_OK && taken) {
+    if (st != RDCUCL_OK && taken) {
         IsAnswer(Io, st == RDCUCL_E_REFUSED ? RDCUMS_IP_S_NO_DEVICE : RDCUMS_IP_S_INVALID_COMMAND);
     } else if (Acknowledge) {
         IsAnswer(Io, RDCUMS_IP_S_SUCCESS);
+    }
+}
+
+/* DPC, side lock held. A timed acknowledgement can fit the ordinary
+   budget. A synchronous command could leave an optical operation
+   unfinished when active recovery begins. MMC-4 table 233 gives
+   the FORMAT UNIT IMMED field. */
+static int IsOpticalAllowed(const RDCUMS_IS_IO *Io)
+{
+    const RDCUMS_FS_PLAN *p = &Io->Plan;
+    const unsigned char *data = Io->SrbData;
+    unsigned char header[4];
+
+    switch (p->Cdb[0]) {
+    case 0x04:                  /* FORMAT UNIT */
+        if (p->CdbLength != 6 || (p->Cdb[1] & 0x10U) == 0 ||
+            p->Direction != RDCUMS_FS_DIR_OUT || p->DataLength < sizeof(header)) {
+            return 0;
+        }
+        if ((Io->Ior.Flags & RDCUMS_IP_F_SCATTER) != 0 &&
+            (data == 0 || data == Io->Ior.Buffer)) {
+            IsZero(header, sizeof(header));
+            RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL,
+                             header, sizeof(header), sizeof(header), 0);
+            data = header;
+        } else if (data == 0) {
+            data = (const unsigned char *)Io->Ior.Buffer;
+        }
+        return data != 0 && (data[1] & 0x02U) != 0;
+    default:
+        return 1;
+    }
+}
+
+/* DPC, side lock held. Check the command-specific IMMED fields
+   (MMC-4 tables 218, 223, 227 and 467) before own-IOS submission. */
+static int IsLongOpticalAllowed(const RDCUMS_FS_PLAN *p)
+{
+    switch (p->Cdb[0]) {
+    case 0xA1:                  /* BLANK */
+        return p->CdbLength == 12 && (p->Cdb[1] & 0x10U) != 0;
+    case 0x5B:                  /* CLOSE TRACK/SESSION */
+    case 0x58:                  /* REPAIR TRACK */
+        return p->CdbLength == 10 && (p->Cdb[1] & 0x01U) != 0;
+    case 0x2C:                  /* ERASE (10) */
+        return p->CdbLength == 10 && (p->Cdb[1] & 0x02U) != 0;
+    default:
+        return 1;
     }
 }
 
@@ -452,6 +1063,16 @@ static void IsSrb(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io)
         IsFinish(Io);
         return;
     }
+    if (Io->TimingId != 0 && !IsOpticalAllowed(Io)) {
+        Env->Unlock();
+        IsAnswer(Io, RDCUMS_IP_S_INVALID_COMMAND);
+        return;
+    }
+    if (Io->TimingId != 0 && !IsLongOpticalAllowed(&Io->Plan)) {
+        Env->Unlock();
+        IsAnswer(Io, RDCUMS_IP_S_INVALID_COMMAND);
+        return;
+    }
     kind = RdcuMsCwKindOf(Io->Plan.Cdb[0]);
     if (IsAsk(r, Io, kind)) {
         Env->Unlock();
@@ -465,23 +1086,10 @@ static void IsSrb(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io)
     r->Submitting++;
     Env->Unlock();
     data = Io->SrbData;
-    if (Io->Plan.DataLength != 0 && (Io->Ior.Flags & RDCUMS_IP_F_SCATTER) != 0 &&
-        (data == 0 || data == Io->Ior.Buffer)) {
-        /* the IOR's list (98 puts its address into the SRB too): bounced */
-        if (Io->Plan.DataLength > IS_BOUNCE_MAX ||
-            (Io->Bounce = (unsigned char *)Env->Alloc(Io->Plan.DataLength)) == 0) {
-            Env->Lock();
-            r->Submitting--;
-            Env->Unlock();
-            IsAnswer(Io, RDCUMS_IP_S_INVALID_COMMAND);
-            return;
-        }
-        if (Io->Plan.Direction == RDCUMS_FS_DIR_OUT) {
-            RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL, Io->Bounce,
-                             Io->Plan.DataLength, Io->Plan.DataLength, 1);
-        }
-        data = Io->Bounce;
-    } else if (data == 0 && Io->Plan.DataLength != 0) {
+    Io->SrbScatter = (unsigned char)(Io->Plan.DataLength != 0 &&
+                     (Io->Ior.Flags & RDCUMS_IP_F_SCATTER) != 0 &&
+                     (data == 0 || data == Io->Ior.Buffer));
+    if (!Io->SrbScatter && data == 0 && Io->Plan.DataLength != 0) {
         data = Io->Ior.Buffer;
     }
     IsReq(Io, unit, Io->Plan.Cdb, Io->Plan.CdbLength, Io->Plan.Direction, data,
@@ -498,13 +1106,6 @@ static void IsSrbDone(RDCUMS_IS_IO *Io)
     RDCUMS_REQ *q = &Io->Req;
     unsigned int n = q->Status & 0x3FU;
 
-    /* no more than the read brought (the bounce is not cleared) */
-    if (Io->Bounce != 0 && Io->Plan.Direction == RDCUMS_FS_DIR_IN && n != RDCUMS_S_KEPT) {
-        RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL, Io->Bounce,
-                         Io->Plan.DataLength, q->Transferred, 0);
-    }
-    /* a kept transfer's memory is the side's block, kept in IsComplete;
-       the bounce is not reached by the controller and goes with the IOP */
     RdcuMsFsAnswer(&Io->Srb, &Io->Plan, q->Status, q->ScsiStatus, q->SenseLength,
                    q->Transferred, RDCUMS_S_KEPT, &Io->Answer);
     Io->IorStatus = (n == RDCUMS_S_NO_DEVICE || n == RDCUMS_S_KEPT) ?
@@ -550,9 +1151,14 @@ static void IsTake(RDCUMS_IS_IO *Io)
     int changed;
 
     Env->Lock();
-    if (r->Closed || r->Unit == 0) {
+    if (IsStopped(r) || r->Unit == 0) {
         Env->Unlock();
         IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
+        return;
+    }
+    if (Io->TimingId != 0 && (r->FenceGen || IsTimedLeft(Io, Env->Now()) <= 0)) {
+        Env->Unlock();
+        IsAnswer(Io, RDCUMS_IP_S_TIME_OUT);
         return;
     }
     if (r->Kind == RDCUMS_IP_CD && Io->Ior.Func == RDCUMS_IP_RESTART_QUEUE && !Io->HasSrb) {
@@ -654,9 +1260,12 @@ static void IsSweep(void)
 #if defined(RDCUMS_WD_BOOT)
             r->Transport == 0 && !r->BootPin &&
 #endif
-            r->Submitting == 0) {
+            r->Submitting == 0 && r->InUse == 0 && r->AckInUse == 0) {
             if (r->State == RDCUMS_IS_ST_ENDED) {
                 *pp = r->Next;
+                if (IsIngressNext == r) {
+                    IsIngressNext = r->Next;
+                }
                 r->Next = gone;
                 gone = r;
                 continue;
@@ -676,24 +1285,730 @@ static void IsSweep(void)
     while (gone != 0) {
         r = gone;
         gone = r->Next;
+        if (r->AckBlock != 0) {
+            Env->Free(r->AckBlock);
+        }
+        while (r->FreeBlocks != 0) {
+            RDCUMS_IS_BLK *b = r->FreeBlocks;
+            r->FreeBlocks = b->Next;
+            Env->Free(b);
+        }
         Env->Free(r);
     }
 }
 
+/* DPC, the lock held. Reserving a block here prevents new ingress from
+   taking it ahead of an older waiter. */
+static RDCUMS_IS_IO *IsPopWait(RDCUMS_IS_REC *r)
+{
+    RDCUMS_IS_IO *io = r->WaitHead;
+
+    r->WaitHead = io->Next;
+    if (r->WaitHead == 0) {
+        r->WaitTail = 0;
+    }
+    io->Next = 0;
+    return io;
+}
+
+/* The lock held. Give each unit with ingress a turn. The queue stays
+   FIFO within each unit, and a pending notice can drain its own queue. */
+static RDCUMS_IS_IO *IsPopRawIngress(void)
+{
+    RDCUMS_IS_REC *first = IsIngressNext != 0 ? IsIngressNext : IsRecs;
+    RDCUMS_IS_REC *r = first;
+    RDCUMS_IS_IO *io;
+
+    if (r != 0) {
+        do {
+            io = Env->Pop(r);
+            if (io != 0) {
+                IsIngressNext = r->Next;
+                return io;
+            }
+            r = r->Next != 0 ? r->Next : IsRecs;
+        } while (r != first);
+    }
+    return 0;
+}
+
+/* DPC, side lock held. The dedicated zero-data sense acknowledgement
+   must still be able to clear sense in the worker queue. */
+static int IsTimedAck(const RDCUMS_IS_IO *Io)
+{
+    return Io->HasSrb && Io->Ior.Func == RDCUMS_IP_REQUEST_SENSE &&
+           Io->Srb.Function == RDCUMS_FS_FN_EXECUTE_SCSI &&
+           Io->Srb.CdbLength == 6 && Io->Srb.Cdb != 0 &&
+           Io->Srb.Cdb[0] == 0x03 && Io->Srb.DataTransferLength == 0;
+}
+
+/* DPC or AEP, side lock held. Choose from immutable ingress fields so
+   watchdog registration need not obtain a transfer block or run I/O. */
+static void IsClassify(RDCUMS_IS_IO *Io)
+{
+    unsigned long active = IS_ACTIVE_MS;
+    unsigned long caller = 0;
+    unsigned int op = 0;
+
+    if (Io->HasSrb && Io->Srb.Function == RDCUMS_FS_FN_EXECUTE_SCSI &&
+        Io->Srb.Cdb != 0 && Io->Srb.CdbLength != 0) {
+        op = Io->Srb.Cdb[0];
+        /* The selected active cap is at most 60 s. Avoid overflow on a
+           larger timeout, which cannot tighten it. */
+        if (Io->Srb.TimeOutValue <= IS_CACHE_MS / 1000UL) {
+            caller = Io->Srb.TimeOutValue * 1000UL;
+        }
+    } else if (Io->Ior.Func == RDCUMS_IP_FLUSH || Io->Ior.Func == RDCUMS_IP_FLUSH_DISCARD) {
+        op = 0x35;
+    } else if (Io->Ior.Func == RDCUMS_IP_EJECT_MEDIA) {
+        op = 0x1B;
+    }
+    if (op == 0x35 || op == 0x91) {
+        active = IS_CACHE_MS;
+    } else if (op == 0x1B || Io->WakeGeneration != 0) {
+        active = IS_WAKE_MS;
+    }
+    if (caller != 0 && caller < active) {
+        active = caller;
+    }
+    Io->ActiveMs = active;
+    Io->DeadlineMs = Io->AcceptedMs + active + RDCUST_RESERVED_MS + IS_ADMISSION_MS;
+}
+
+/* DPC or work, side lock held. An unsent request still owns the
+   unconsumed wake generation. Transfer it to the oldest eligible
+   registered follower before its ordinary first-send limit is read. */
+static void IsRegrantWake(RDCUMS_IS_IO *Io)
+{
+    RDCUMS_IS_REC *r = Io->Rec;
+    RDCUMS_IS_IO *next;
+
+    if (Io->WakeGeneration == 0 || r->WakeReserved != Io->WakeGeneration ||
+        IsStopped(r) || Io->GivenOnce || (Io->Blk != 0 && Io->Blk->Launched)) {
+        return;
+    }
+    r->WakeReserved = 0;
+    for (next = IsIngressHead; next != 0; next = next->Next) {
+        if (next != Io && next->Rec == r && !IsTimedAck(next)) {
+            next->WakeGeneration = r->WakeReserved = Io->WakeGeneration;
+            IsClassify(next);
+            break;
+        }
+    }
+    Io->WakeGeneration = 0;
+}
+
+/* DPC only, side lock held. Each interlocked pop transfers ingress
+   ownership once, independent of which of the two DPCs runs first. */
+static void IsRegister(void)
+{
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_REC *r;
+    RDCUMS_UNIT *unit;
+    ULONG generation;
+
+    if (IsRegistering) {
+        return;
+    }
+    IsRegistering = 1;
+    while ((io = IsPopRawIngress()) != 0) {
+        if (++IsTimingId == 0) {
+            IsTimingId++;
+        }
+        io->TimingId = IsTimingId;
+        r = io->Rec;
+        if (!IsStopped(r) && r->Unit != 0 && r->WakeReserved == 0 &&
+            r->HoldingIo == 0 && !IsTimedAck(io)) {
+            /* IsLeft waits for Submitting to fall before letting Unit go.
+               The interlocked pop owns the IOP until this append, so no
+               claimant can return it during the nonwaiting query. */
+            unit = r->Unit;
+            r->Submitting++;
+            Env->Unlock();
+            generation = RdcuMsUnitWakeGeneration(unit);
+            Env->Lock();
+            r->Submitting--;
+            if (!IsStopped(r) && r->WakeReserved == 0 && r->HoldingIo == 0 && generation != 0) {
+                io->WakeGeneration = generation;
+                r->WakeReserved = generation;
+            }
+        }
+        IsClassify(io);
+        io->Next = 0;
+        if (IsIngressTail != 0) {
+            IsIngressTail->Next = io;
+        } else {
+            IsIngressHead = io;
+        }
+        IsIngressTail = io;
+    }
+    IsRegistering = 0;
+}
+
+/* DPC or IOS timeout event, side lock held. Taking a linked IOP gives
+   this caller sole ownership of its callback. A private block that has
+   already reached the worker is left with that worker. */
+static void IsWatchList(RDCUMS_IS_IO **Head, RDCUMS_IS_IO **Tail,
+                         unsigned long Now, void *Iop, int *Match,
+                         unsigned long *Delay, RDCUMS_IS_IO **Finished)
+{
+    RDCUMS_IS_IO **pp = Head;
+    RDCUMS_IS_IO *prev = 0;
+    RDCUMS_IS_IO *io;
+
+    while ((io = *pp) != 0) {
+        RDCUMS_IS_IO **next = Tail == 0 ? &io->GivenNext : &io->Next;
+        long left = IsTimedLeft(io, Now);
+        int unsent = 0;
+        int stopped = IsStopped(io->Rec);
+
+        if (Iop != 0 && io->Iop != Iop) {
+            prev = io;
+            pp = next;
+            continue;
+        }
+        *Match = 1;
+        if (left <= 0 && Tail == 0 && io->Blk != 0 && !io->GivenOnce &&
+            io->Blk->Launched == 0 && !stopped) {
+            unsent = Env->Inc(&io->Blk->DispatchClaim) == 1;
+            if (!unsent) {
+                /* The unit or engine won the launch gate concurrently. */
+                io->GivenOnce = 1;
+                left = IsTimedLeft(io, Now);
+            }
+        }
+        if (left > 0 && !stopped) {
+            if (Iop != 0) {
+                IsRearm(io);
+                (void)Env->Inc(&io->Rec->Counts.TimeoutRearms);
+                return;
+            }
+            if (*Delay == 0 || (unsigned long)left < *Delay) {
+                *Delay = (unsigned long)left;
+            }
+            prev = io;
+            pp = next;
+            continue;
+        }
+        if (Tail == 0 && !unsent) {
+            io->GivenOnce = 1;
+        }
+        IsRegrantWake(io);
+        if (Tail == 0) {
+            if (!stopped && !unsent) {
+                IsFence(io->Rec);
+                if (io->Blk != 0) {
+                    IsRetireReserve(io->Blk);
+                }
+            }
+        }
+        (void)IsClaim(pp, Tail, prev, 0, 1);
+        io->IorStatus = stopped ? RDCUMS_IP_S_NO_DEVICE : RDCUMS_IP_S_TIME_OUT;
+        io->Next = *Finished;
+        *Finished = io;
+        if (Iop != 0) {
+            return;
+        }
+    }
+}
+
+/* DPC or IOS timeout event, no lock held. Timer expiry and AEP use the
+   same claims. Only DPC context registers ingress or sets the timer. */
+static int IsWatchScan(void *Iop, int Kick)
+{
+    RDCUMS_IS_IO *finished = 0;
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_REC *r;
+    unsigned long now;
+    unsigned long delay = 0;
+    int match = 0;
+    int ready = 0;
+
+    Env->Lock();
+    if (Iop == 0) {
+        IsRegister();
+    }
+    now = Env->Now();
+    for (r = IsRecs; r != 0 && (Iop == 0 || !match); r = r->Next) {
+        IsWatchList(&r->WaitHead, &r->WaitTail, now, Iop, &match, &delay, &finished);
+        if (Iop == 0 || !match) {
+            IsWatchList(&r->Given, 0, now, Iop, &match, &delay, &finished);
+        }
+    }
+    if (Iop == 0 || !match) {
+        IsWatchList(&IsIngressHead, &IsIngressTail, now, Iop, &match, &delay, &finished);
+    }
+    if (Iop == 0) {
+        IsTimer(delay);
+        if (Kick) {
+            for (io = IsIngressHead; io != 0; io = io->Next) {
+                if (io->Rec->HoldingIo == 0 || IsTimedAck(io) || io->Rec->FenceGen || IsStopped(io->Rec)) {
+                    ready = 1;
+                    break;
+                }
+            }
+        }
+    }
+    Env->Unlock();
+    while (finished != 0) {
+        io = finished;
+        finished = io->Next;
+        IsAnswer(io, io->IorStatus);
+    }
+    if (ready) {
+        Env->Kick();
+    }
+    return match;
+}
+
+/* Timer DPC, no lock held. A stale DPC can only rescan the current lists. */
+void RdcuMsIsWatchdog(void)
+{
+    if (IsTimer != 0) {
+        (void)IsWatchScan(0, 1);
+    }
+}
+
+/* Calldown DPC, side lock held. Keep each unit's earlier IOP ahead of
+   followers until its callback has returned, including across pieces. */
+static RDCUMS_IS_IO *IsPopIngress(void)
+{
+    RDCUMS_IS_IO *prev = 0;
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_REC *r;
+
+    for (io = IsIngressHead; io != 0; prev = io, io = io->Next) {
+        r = io->Rec;
+        if (r->HoldingIo == 0 || IsTimedAck(io) || r->FenceGen || IsStopped(r)) {
+            if (prev == 0) {
+                IsIngressHead = io->Next;
+            } else {
+                prev->Next = io->Next;
+            }
+            if (IsIngressTail == io) {
+                IsIngressTail = prev;
+            }
+            if (r->HoldingIo == 0) {
+                r->HoldingIo = io->TimingId;
+            }
+            return io;
+        }
+    }
+    return 0;
+}
+
+/* Calldown DPC, no lock held. The watchdog can register new work but
+   this DPC alone takes an IOP from registration to submission. */
 void RdcuMsIsDpc(void)
 {
     RDCUMS_IS_IO *io;
+    RDCUMS_IS_REC *r;
 
-    while ((io = Env->Pop()) != 0) {
-        IsTake(io);
+    if (IsTimer != 0) {
+        (void)IsWatchScan(0, 0);
+    }
+    for (;;) {
+        Env->Lock();
+        for (r = IsRecs; r != 0; r = r->Next) {
+            if (!IsStopped(r) && r->WaitHead != 0 && r->FreeBlocks != 0) {
+                break;
+            }
+        }
+        if (r != 0) {
+            RDCUMS_INST *inst = r->Inst;
+            io = IsPopWait(r);
+            IsBorrow(r, io);
+            r->Submitting++;
+            Env->Unlock();
+            IsSubmit(io, inst, 1, 0);
+        } else {
+            if (IsTimer != 0) {
+                IsRegister();
+                io = IsPopIngress();
+            } else {
+                io = IsPopRawIngress();
+            }
+            Env->Unlock();
+            if (io == 0) {
+                break;
+            }
+            IsTake(io);
+        }
+    }
+    if (IsTimer != 0) {
+        (void)IsWatchScan(0, 1);
     }
     IsSweep();
+}
+
+/* Serialized unit work, no lower lock held. Match the instance and
+   generation by identity so removal and reuse cannot open a newer fence. */
+static void IsQualified(RDCUMS_INST *Inst, ULONG Generation)
+{
+    RDCUMS_IS_REC *r;
+    int current = 1;
+    int released = 0;
+
+    Env->Lock();
+    for (r = IsRecs; r != 0; r = r->Next) {
+        if (r->Inst == Inst && r->FenceGen == Generation &&
+            (r->Closed || r->FenceUnsafe || r->Gen != r->FenceStamp)) {
+            current = 0;
+        }
+    }
+    if (current) {
+        for (r = IsRecs; r != 0; r = r->Next) {
+            if (r->Inst == Inst && r->FenceGen == Generation) {
+                r->FenceGen = 0;
+                released = 1;
+            }
+        }
+    }
+    Env->Unlock();
+    if (released) {
+        Env->Log("rdcumsis: qualified recovery generation %lu\n", Generation, 0);
+        Env->Kick();
+    }
+}
+
+/* Side work, side lock held. All outstanding private owners and
+   terminal publications of this device must be accounted for first. */
+static RDCUMS_IS_REC *IsFindQualification(void)
+{
+    RDCUMS_IS_REC *r;
+    RDCUMS_IS_REC *peer;
+
+    for (r = IsRecs; r != 0; r = r->Next) {
+        if (r->Closed || r->FenceGen == 0 || r->FenceStarted || r->Unit == 0) {
+            continue;
+        }
+        for (peer = IsRecs; peer != 0; peer = peer->Next) {
+            if (peer->Inst == r->Inst && peer->FenceGen == r->FenceGen &&
+                (peer->Closed || peer->FenceUnsafe || peer->Gen != peer->FenceStamp ||
+                 peer->HoldingIo != 0 ||
+                 peer->InUse != 0 || peer->AckInUse != 0)) {
+                break;
+            }
+        }
+        if (peer == 0) {
+            return r;
+        }
+    }
+    return 0;
+}
+
+void RdcuMsIsWork(void)
+{
+    RDCUMS_IS_REC *r;
+    RDCUMS_IS_BLK *b;
+    RDCUMS_IS_IO *failed;
+    RDCUMS_IS_IO *io;
+    int ack;
+    ULONG gen;
+    RDCUMS_INST *inst;
+    RDCUMS_IS_REC *peer;
+
+    for (;;) {
+        Env->Lock();
+        b = IsHandbackHead;
+        if (b != 0) {
+            IsHandbackHead = b->HandbackNext;
+            b->HandbackNext = 0;
+            Env->Unlock();
+            Env->Log("rdcumsis: IOP %lu late handback attempt %lu\n",
+                     b->Req.Timing.Id, b->Req.Timing.Attempt);
+            Env->Log("rdcumsis: unit %lu late transport handback, retained %lu\n",
+                     b->Record->Number, (unsigned long)b->TransportKept);
+            IsDrop(b);
+            continue;
+        }
+        r = IsFindQualification();
+        if (r != 0) {
+            gen = r->FenceGen;
+            inst = r->Inst;
+            for (peer = IsRecs; peer != 0; peer = peer->Next) {
+                if (peer->Inst == inst && peer->FenceGen == gen) {
+                    peer->FenceStarted = 1;
+                }
+            }
+            r->Submitting++;
+            Env->Unlock();
+            (void)RdcuMsStartQualification(inst, gen, IsQualified);
+            Env->Lock();
+            r->Submitting--;
+            Env->Unlock();
+            continue;
+        }
+        for (r = IsRecs; r != 0; r = r->Next) {
+            if (!r->Closed && (r->AckRefill || (r->Refill && r->Blocks < IS_RESERVE))) {
+                break;
+            }
+        }
+        if (r == 0) {
+            IsWorkQueued = 0;
+            Env->Unlock();
+            return;
+        }
+        ack = r->AckRefill;
+        if (ack) {
+            r->AckRefill = 0;
+        } else {
+            r->Refill = 0;
+        }
+        Env->Inc(&r->Calls);
+        Env->Unlock();
+        b = IsAllocBlock(r, ack ? 0UL : IS_BOUNCE_MAX);
+        failed = 0;
+        Env->Lock();
+        if (!r->Closed) {
+            if (ack) {
+                if (b != 0 && !r->AckBusy && r->AckBlock == 0) {
+                    r->AckBlock = b;
+                    r->AckRefill = 0;
+                    b = 0;
+                }
+            } else if (b != 0) {
+                b->Next = r->FreeBlocks;
+                r->FreeBlocks = b;
+                r->Blocks++;
+                r->Refill = r->Blocks < IS_RESERVE;
+                b = 0;
+            } else if (r->Blocks == 0) {
+                failed = r->WaitHead;
+                r->WaitHead = r->WaitTail = 0;
+            }
+        }
+        Env->Unlock();
+        if (b != 0) {
+            Env->Free(b);
+        }
+        while (failed != 0) {
+            io = failed;
+            failed = io->Next;
+            IsAnswer(io, RDCUMS_IP_S_MEMORY_ERROR);
+        }
+        (void)Env->Dec(&r->Calls);
+        Env->Kick();
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* The completion (work context)                                      */
 /* ------------------------------------------------------------------ */
 
+/* Completion in work context, the lock held. The unit core can fold
+   BUSY, TASK SET FULL and short GOOD into an unsensed error. Permanent
+   sense takes precedence over an unsensed error. */
+static int IsRetryable(const RDCUMS_IS_IO *Io, const RDCUMS_REQ *Done)
+{
+    RDCU_SCMD_SENSE sense;
+    unsigned int st = Done->Status & 0x3FU;
+
+    if (Io->HasSrb || (Io->Ior.Func != RDCUMS_IP_READ && Io->Ior.Func != RDCUMS_IP_WRITE &&
+        Io->Ior.Func != RDCUMS_IP_FLUSH && Io->Ior.Func != RDCUMS_IP_FLUSH_DISCARD)) {
+        return 0;
+    }
+    if (st == RDCUMS_S_SUCCESS) {
+        return Done->Transferred < Done->DataLength;
+    }
+    if (st != RDCUMS_S_ERROR) {
+        return 0;
+    }
+    if (!(Done->Status & RDCUMS_S_SENSE_VALID) ||
+        RdcuScmdSense(Done->Sense, Done->SenseLength, &sense) == RDCU_SCMD_SENSE_NONE) {
+        return 1;
+    }
+    if (sense.Key == 3U) {
+        return Io->MediumRetried ? 0 : 2;
+    }
+    return (sense.Key == 6U && sense.Asc != 0x28U) ||
+           (sense.Key == 2U && sense.Asc == 4U && sense.Ascq == 1U) ||
+           sense.Key == 0x0BU;
+}
+
+/* Serialized completion work. A failed write with clean task end
+   still needs a confirmed refusal to establish its disposition. */
+static int IsDispositionKnown(const RDCUMS_REQ *Done, int Write)
+{
+    unsigned long proof = Done->Proof.Flags;
+    RDCU_SCMD_SENSE sense;
+
+    if ((proof & RDCUST_HANDBACK) == 0) {
+        return 0;
+    }
+    if ((proof & RDCUST_NEVER_STARTED) != 0) {
+        return 1;
+    }
+    if ((Done->Status & 0x3FU) != RDCUMS_S_ERROR || Done->ScsiStatus != 0x02 ||
+        (proof & (RDCUST_TASK_ENDED | RDCUST_PROGRESS | RDCUST_UNCERTAIN)) !=
+                  RDCUST_TASK_ENDED) {
+        return 0;
+    }
+    if (!Write) {
+        return 1;
+    }
+    /* Preserve final media-change and write-protection refusals. */
+    return Done->Transferred == 0 && (Done->Status & RDCUMS_S_SENSE_VALID) != 0 &&
+           RdcuScmdSense(Done->Sense, Done->SenseLength, &sense) != RDCU_SCMD_SENSE_NONE &&
+           !sense.Deferred && (sense.Given & RDCU_SCMD_GIVEN_ASC) != 0 &&
+           ((sense.Key == 6U && sense.Asc == 0x28U) ||
+            (sense.Key == 7U && sense.Asc == 0x27U));
+}
+
+/* Serialized completion work, side lock held. Recovery eligibility
+   is not proof to replay, and IOS has not yet received failed data. */
+static int IsTimedRetryable(const RDCUMS_IS_IO *Io, const RDCUMS_REQ *Done)
+{
+    RDCU_SCMD_SENSE sense;
+    unsigned int st = Done->Status & 0x3FU;
+    unsigned long proof = Done->Proof.Flags;
+    int sensed;
+    int read = Io->Ior.Func == RDCUMS_IP_READ;
+
+    if (Io->HasSrb || (!read && Io->Ior.Func != RDCUMS_IP_WRITE &&
+        Io->Ior.Func != RDCUMS_IP_FLUSH && Io->Ior.Func != RDCUMS_IP_FLUSH_DISCARD) ||
+        (proof & RDCUST_HANDBACK) == 0 || Io->Stamp != Io->Rec->Gen ||
+        Io->Rec->FenceGen) {
+        return 0;
+    }
+    IsZero(&sense, sizeof(sense));
+    sensed = (Done->Status & RDCUMS_S_SENSE_VALID) != 0 &&
+             RdcuScmdSense(Done->Sense, Done->SenseLength, &sense) != RDCU_SCMD_SENSE_NONE;
+    if (st == RDCUMS_S_ERROR && (proof & RDCUST_NEVER_STARTED) != 0 &&
+        ((!sensed && (Done->ScsiStatus == 0x08 || Done->ScsiStatus == 0x28)) ||
+         (sensed && ((sense.Key == 6U && sense.Asc != 0x28U) ||
+                     (sense.Key == 2U && sense.Asc == 4U && sense.Ascq == 1U))))) {
+        return Io->Retries < 3 ? 1 : 0;
+    }
+    if (Io->Replayed) {
+        return 0;
+    }
+    if (Io->Ior.Func == RDCUMS_IP_WRITE) {
+        return st == RDCUMS_S_ERROR && sensed && sense.Key == 0x0BU &&
+               (proof & RDCUST_NEVER_STARTED) != 0 ? 3 : 0;
+    }
+    if ((proof & (RDCUST_TASK_ENDED | RDCUST_REPLAY_SAFE)) !=
+                 (RDCUST_TASK_ENDED | RDCUST_REPLAY_SAFE)) {
+        return 0;
+    }
+    if (st == RDCUMS_S_SUCCESS && Done->Transferred < Done->DataLength) {
+        return read ? 3 : 0;
+    }
+    if (st != RDCUMS_S_ERROR) {
+        return 0;
+    }
+    if (sensed && sense.Key == 0x0BU) {
+        return 3;
+    }
+    return read && (!sensed || sense.Key == 3U) ? 3 : 0;
+}
+
+/* Completion in work context, the lock held on entry. Leave the IOP
+   visible to IOS and removal during the pause. Its block survives even
+   if they answer it. */
+static int IsRetry(RDCUMS_IS_BLK *b, int Kind)
+{
+    static const unsigned long delays[] = { 100UL, 500UL, 1000UL };
+    RDCUMS_IS_REC *r = b->Record;
+    RDCUMS_IS_IO *io = b->Io;
+    int timed = io->TimingId != 0;
+    int replay = timed && Kind == 3;
+    unsigned long delay = replay ? 0UL : delays[io->Retries];
+    unsigned long now;
+    unsigned long active;
+    unsigned long elapsed;
+    unsigned long reason = ((unsigned long)b->Req.Status << 8) | b->Req.ScsiStatus;
+    unsigned long count;
+    RDCUCL_STATUS st;
+    int taken;
+
+    if (timed) {
+        now = Env->Now();
+        if (delay > io->RetryCredit ||
+            RDCUST_LEFT(now + delay, io->DeadlineMs) <
+                (LONG)(RDCUST_RESERVE(&b->Req.Timing) + RDCUST_MIN_ACTIVE_MS)) {
+            return 0;
+        }
+        if (replay && (b->Req.Proof.Flags & RDCUST_DISPATCHED) != 0) {
+            active = b->Req.Proof.ActiveMs;
+            elapsed = now - b->Req.Proof.DispatchMs;
+            if (elapsed >= active || active - elapsed < RDCUST_MIN_ACTIVE_MS) {
+                return 0;
+            }
+            b->Req.Timing.ActiveMs = active - elapsed;
+        } else if (replay && (io->Ior.Func != RDCUMS_IP_WRITE ||
+                              (b->Req.Proof.Flags & RDCUST_NEVER_STARTED) == 0)) {
+            return 0;
+        }
+        if (replay) {
+            io->Replayed = 1;
+        } else {
+            io->RetryCredit -= delay;
+        }
+        b->Req.Timing.AdmissionMs = io->RetryCredit;
+    }
+    if (!replay) {
+        io->Retries++;
+    }
+    if (Kind == 2) {
+        io->MediumRetried = 1;
+    }
+    if (delay != 0) {
+        Env->Unlock();
+        Env->RetryPause(delay);
+        Env->Lock();
+    }
+    io = b->Io;
+    if (io == 0 || IsStopped(r)) {
+        return 0;
+    }
+    if (timed && (io->Stamp != r->Gen || r->FenceGen ||
+        RDCUST_LEFT(Env->Now(), io->DeadlineMs) <
+            (LONG)(RDCUST_RESERVE(&b->Req.Timing) + RDCUST_MIN_ACTIVE_MS))) {
+        return 0;
+    }
+    io->PieceRetried = 1;
+    if (timed) {
+        b->Req.Timing.Attempt = ++io->Attempt;
+        io->PortWait = 0;
+    }
+    /* The cursor and private write bytes still belong to this piece.
+       Put its retry ahead of later requests so writes keep their order. */
+    b->Req.Flags |= RDCUMS_RQ_CONTINUE_IO;
+    b->Req.Status = 0;
+    b->Req.ScsiStatus = 0;
+    b->Req.SenseLength = 0;
+    b->Req.Transferred = 0;
+    r->Submitting++;
+    IsRearm(io);
+    count = (unsigned long)Env->Inc(&r->Counts.Retries);
+    Env->Unlock();
+    if (IsLogCount(count)) {
+        Env->Log("rdcumsis: unit %lu: retrying IOP piece, status/scsi %04lx\n", r->Number, reason);
+    }
+    st = RdcuMsSubmit(r->Inst, &b->Req);
+    Env->Lock();
+    r->Submitting--;
+    if (st == RDCUCL_OK) {
+        Env->Unlock();
+        return 1;
+    }
+    taken = b->Io != 0 && IsUngive(r, io, 0);
+    Env->Unlock();
+#if defined(RDCUMS_WD_BOOT)
+    IsBootRelease(b->BootTracked ? r : 0, 0);
+#endif
+    if (taken) {
+        IsAnswer(io, st == RDCUCL_E_REFUSED ? RDCUMS_IP_S_NO_DEVICE : RDCUMS_IP_S_INVALID_COMMAND);
+    } else {
+        IsReturn(b, 0);
+    }
+    return 1;
+}
+
+/* Serialized unit work, no lock held on entry. Expiry can detach the
+   block while it is held by the worker, but cannot claim the IOP once
+   the completion has removed it under the side lock. */
 static void IsComplete(RDCUMS_REQ *Done)
 {
     RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Done->Context;
@@ -707,8 +2022,11 @@ static void IsComplete(RDCUMS_REQ *Done)
     unsigned int n;
     RDCUMS_UNIT *unit;
     RDCUMS_INST *inst;
+    int retry;
+    int timed;
+    int write;
 #if defined(RDCUMS_WD_BOOT)
-    RDCUMS_IS_REC *record = b->Record;
+    RDCUMS_IS_REC *record = b->BootTracked ? b->Record : 0;
 #endif
 
     /* the IOP taken back from the list of those given, unless the side has
@@ -716,48 +2034,122 @@ static void IsComplete(RDCUMS_REQ *Done)
        left, nothing of the IOP read */
     Env->Lock();
     Io = b->Io;
+    /* Data-out alone also describes pass-through commands such as
+       MODE SELECT. Apply the block-write rule to media writes. */
+    write = Io != 0 && !Io->HasSrb ? Io->Ior.Func == RDCUMS_IP_WRITE :
+            Done->Cdb[0] == 0x0A || /* WRITE (6) */
+            Done->Cdb[0] == RDCU_SCMD_OP_WRITE10 ||
+            Done->Cdb[0] == RDCU_SCMD_OP_WRITE12 ||
+            Done->Cdb[0] == RDCU_SCMD_OP_WRITE16 ||
+            Done->Cdb[0] == 0x2E || Done->Cdb[0] == 0xAE || /* WRITE AND VERIFY */
+            Done->Cdb[0] == 0x8E;
+    if (Io != 0 && b->Launched != 0) {
+        Io->GivenOnce = 1;
+    }
+    if (Io != 0 && !IsStopped(Io->Rec) && Io->TimingId != 0 &&
+        (IsTimedLeft(Io, Env->Now()) <= 0 || (Done->Status & 0x3FU) == RDCUMS_S_TIMEOUT ||
+         (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED)) {
+        if (!IsDispositionKnown(Done, write)) {
+            IsFence(Io->Rec);
+            IsRetireReserve(b);
+        }
+        if ((Done->Proof.Flags & RDCUST_NEVER_STARTED) == 0) {
+            Io->GivenOnce = 1;
+        }
+        IsRegrantWake(Io);
+        if (IsUngive(Io->Rec, Io, 1)) {
+            Env->Unlock();
+            IsAnswer(Io, RDCUMS_IP_S_TIME_OUT);
+            Env->Lock();
+        }
+        Io = 0;
+    }
+    if (IsDiskRetry && Io != 0 && !IsStopped(Io->Rec) && Io->TimingId != 0) {
+        Io->RetryCredit -= Done->Proof.AdmissionMs < Io->RetryCredit ?
+                           Done->Proof.AdmissionMs : Io->RetryCredit;
+        retry = IsTimedRetryable(Io, Done);
+        if (retry != 0 && IsRetry(b, retry)) {
+            return;
+        }
+        Io = b->Io;
+    }
+    if (IsDiskRetry && Io != 0 && !IsStopped(Io->Rec) &&
+        Io->TimingId == 0 && Io->Retries < 3 && (retry = IsRetryable(Io, Done)) != 0) {
+        if (IsRetry(b, retry)) {
+            return;
+        }
+        Io = b->Io;
+    }
+    if (Io != 0 && IsStopped(Io->Rec)) {
+        if (IsUngive(Io->Rec, Io, 1)) {
+            Env->Unlock();
+            IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
+            Env->Lock();
+        }
+        Io = 0;
+    }
     if (Io != 0) {
-        (void)IsUngive(Io->Rec, Io);
+        /* Fence before letting a follower reach the unit. */
+        if (Io->TimingId != 0 &&
+            ((Done->Status & 0x3FU) == RDCUMS_S_KEPT ||
+             ((write || Done->Direction == RDCUMS_DIR_OUT ||
+               Done->Cdb[0] == 0x35 || Done->Cdb[0] == 0x91) &&
+              ((Done->Status & 0x3FU) != RDCUMS_S_SUCCESS || Done->Transferred < Done->DataLength) &&
+              !IsDispositionKnown(Done, write)))) {
+            IsFence(Io->Rec);
+        }
+        if (!IsUngive(Io->Rec, Io, 0)) {
+            Io = 0;
+        }
+    } else if (b->Room == 0 && (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED) {
+        IsRetireReserve(b);
     }
     Env->Unlock();
     if (Io == 0) {
-#if defined(RDCUMS_WD_BOOT)
         int kept = (Done->Status & 0x3F) == RDCUMS_S_KEPT;
-#endif
-        if ((Done->Status & 0x3F) == RDCUMS_S_KEPT) {
+
+        if (kept) {
             (void)Env->Inc(&IsKeptBlocks);
             Env->Log("rdcumsis: a transfer kept by the layer below after its IOP was answered; its %lu bytes kept\n",
                      b->Room, 0);
-        } else {
-            Env->Free(b);
         }
 #if defined(RDCUMS_WD_BOOT)
         IsBootRelease(record, kept);
 #endif
+        IsReturn(b, kept);
         return;
     }
 #if defined(RDCUMS_WD_BOOT)
-    /* Outstanding covers the IOP and its remaining data and callback. */
     IsBootRelease(record, (Done->Status & 0x3F) == RDCUMS_S_KEPT);
 #endif
     Req = &Io->Req;
     r = Io->Rec;
-    /* the answer back from the side's block (question 706) */
+    timed = Io->TimingId != 0;
     Req->Status = Done->Status;
     Req->ScsiStatus = Done->ScsiStatus;
     Req->SenseLength = Done->SenseLength;
     Req->Transferred = Done->Transferred;
     if ((Done->Status & 0x3FU) == RDCUMS_S_KEPT) {
-        /* the controller may still reach the block: kept for the session,
-           nothing read from it, the IOP answered no device */
+        if (timed) {
+            Env->Lock();
+            b->Io = 0;
+            Env->Unlock();
+        }
         Io->Blk = 0;
         Env->Inc(&IsKeptBlocks);
         Env->Log("rdcumsis: unit %lu: a transfer kept by the layer below; its %lu bytes kept\n",
                  (unsigned long)r->Number, b->Room);
+        IsReturn(b, 1);
         Req->SenseLength = 0;
         Req->Status &= (UCHAR)~RDCUMS_S_SENSE_VALID;
         Req->Transferred = 0;
+    } else if ((Done->Status & 0x3FU) == RDCUMS_S_NO_DEVICE || IsStopped(r)) {
+        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
+        return;
     } else {
+        if (timed) {
+            Env->Lock();
+        }
         if (Req->SenseLength > sizeof(Io->Sense)) {
             Req->SenseLength = (UCHAR)sizeof(Io->Sense);
         }
@@ -767,16 +2159,29 @@ static void IsComplete(RDCUMS_REQ *Done)
         if (got != 0 && Req->Direction == RDCUMS_DIR_IN) {
             if (IsScatterPiece(Io)) {
                 RdcuMsIpCopyPiece(&Io->Ior, RdcuMsIpBlockOf(r->Kind), &Io->Cur, b + 1, got, 0);
+            } else if (Io->SrbScatter) {
+                RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL, (unsigned char *)(b + 1), Req->DataLength, got, 0);
             } else {
                 IsCopy(Req->Data, b + 1, got);
             }
         }
+        if (timed) {
+            Env->Unlock();
+        }
+    }
+    if (IsStopped(r)) {
+        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
+        return;
     }
     if (Io->HasSrb && r->Kind == RDCUMS_IP_CD) {
         IsSrbDone(Io);
         return;
     }
     status = RdcuMsIpStatus(Req->Status, Io->Sense, Req->SenseLength);
+    if (status == RDCUMS_IP_S_SUCCESS && Req->Transferred == Req->DataLength &&
+        (Io->TimingId != 0 ? Io->PieceRetried != 0 : Io->Retries != 0)) {
+        Io->Recovered = 1;
+    }
     if (Io->Ior.Func != RDCUMS_IP_READ && Io->Ior.Func != RDCUMS_IP_WRITE) {
         IsAnswer(Io, status);
         return;
@@ -793,7 +2198,7 @@ static void IsComplete(RDCUMS_REQ *Done)
     block = RdcuMsIpBlockOf(r->Kind);
     RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes);
     Env->Lock();
-    unit = r->Closed ? 0 : r->Unit;
+    unit = IsStopped(r) ? 0 : r->Unit;
     inst = r->Inst;
     Env->Unlock();
     if (unit == 0) {
@@ -860,6 +2265,7 @@ static unsigned int IsInit(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
     Env->Lock();
     if (ddb != 0) {
         r->Ddb = ddb;
+        r->Draining = 0;
     } else if (r->State == RDCUMS_IS_ST_BOUND) {
         r->State = RDCUMS_IS_ST_NEW;
     }
@@ -945,6 +2351,10 @@ static unsigned int IsConfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
     unsigned int st;
 
     Env->Lock();
+    if (r->Closed) {
+        Env->Unlock();
+        return RDCUMS_IS_AEP_FAILURE;
+    }
     st = r->State;
     Env->Unlock();
     if (st != RDCUMS_IS_ST_ASKED && st != RDCUMS_IS_ST_LIVE) {
@@ -956,6 +2366,8 @@ static unsigned int IsConfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
         return RDCUMS_IS_AEP_FAILURE;
     }
     Env->Lock();
+    /* Once IOS accepted an insert, track its DCB through unconfiguration
+       even if the unit closed while the service ran. */
     if (r->State == RDCUMS_IS_ST_ASKED) {
         r->Dcb = A->Dcb != r->InqDcb ? A->Dcb : 0;
         r->State = RDCUMS_IS_ST_LIVE;
@@ -965,6 +2377,111 @@ static unsigned int IsConfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
     return RDCUMS_IS_AEP_SUCCESS;
 }
 
+/* IOS keeps the physical DCB alive through its pending notice. */
+static int IsDcbMatch(const RDCUMS_IS_AEP *A, const RDCUMS_IS_REC *r)
+{
+    return A->Dcb != 0 && r->State == RDCUMS_IS_ST_LIVE &&
+           A->Dcb == (r->Dcb != 0 ? r->Dcb : r->InqDcb);
+}
+
+/* One locked claim per IOP. Invoke each callback after unlocking so another
+   AEP, calldown or late handback can run while IOS processes the answer. */
+static unsigned long IsDrain(RDCUMS_IS_REC *r, int Ingress)
+{
+    RDCUMS_IS_IO *io;
+    unsigned long given = 0;
+    unsigned long total = 0;
+
+    for (;;) {
+        Env->Lock();
+        if (r->WaitHead != 0) {
+            io = IsClaim(&r->WaitHead, &r->WaitTail, 0, 0, 1);
+        } else if (r->Given != 0) {
+            io = IsClaim(&r->Given, 0, 0, 0, 1);
+            given++;
+        } else {
+            RDCUMS_IS_IO **pp = &IsIngressHead;
+            RDCUMS_IS_IO *prev = 0;
+
+            while (*pp != 0 && (*pp)->Rec != r) {
+                prev = *pp;
+                pp = &prev->Next;
+            }
+            if (*pp != 0) {
+                io = IsClaim(pp, &IsIngressTail, prev, 0, 1);
+            } else {
+                io = Ingress ? IsClaim(0, 0, 0, r, 1) : 0;
+            }
+        }
+        Env->Unlock();
+        if (io == 0) {
+            return Ingress ? total : given;
+        }
+        IsAnswer(io, RDCUMS_IP_S_NO_DEVICE);
+        total++;
+    }
+}
+
+/* The only wait in the pending notice is outside the side's lock. IOS
+   can issue timer events and voltrack can call down again in the gap. */
+static void IsPendUnconfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
+{
+    unsigned long drives, pending, seen = 0;
+    unsigned long start, now, drained, base, total;
+    unsigned int drive;
+    int noted = 0;
+    long result;
+    long last[26];
+
+    Env->Lock();
+    if (!IsDcbMatch(A, r)) {
+        Env->Unlock();
+        return;
+    }
+    base = (unsigned long)*(volatile long *)&r->DrainAnswers;
+    r->Draining = 1;
+    start = Env->Now();
+    Env->Unlock();
+
+    drives = Env->Drives(A->Dcb);
+    Env->Trace("rdcumsis: unit %lu: hold start, DCB %08lx\n", r->Number, IsWord(A->Dcb));
+    Env->Trace("rdcumsis: unit %lu: hold drive mask %08lx\n", r->Number, drives);
+    drained = IsDrain(r, 1);
+    for (pending = drives; pending != 0;) {
+        for (drive = 0; drive < 26U; drive++) {
+            unsigned long bit = 1UL << drive;
+
+            if ((pending & bit) == 0) {
+                continue;
+            }
+            result = Env->QueryVolume(drive);
+            if ((seen & bit) == 0 || result != last[drive]) {
+                Env->Trace("rdcumsis: hold drive %lu query %08lx\n", drive, (unsigned long)result);
+                last[drive] = result;
+                seen |= bit;
+            }
+            if (result == 0) {
+                pending &= ~bit;
+            }
+        }
+        if (pending == 0) {
+            break;
+        }
+        Env->Lock();
+        now = Env->Now();
+        Env->Unlock();
+        if (!noted && now - start >= 60000UL) {
+            noted = 1;
+            /* The diagnostic build also sends this log line to port E9. */
+            Env->Log("rdcumsis: unit %lu: removal still held after 60 s, drives %08lx\n", r->Number, pending);
+        }
+        Env->RetryPause(1000UL);
+    }
+    total = (unsigned long)*(volatile long *)&r->DrainAnswers - base;
+    Env->Trace("rdcumsis: hold 17h answers: drained %lu, other %lu\n", drained, total - drained);
+    Env->Trace("rdcumsis: unit %lu: hold released, DCB %08lx\n", r->Number, IsWord(A->Dcb));
+}
+
 /* A DCB of the side's at AEP_UNCONFIG_DCB: the I/O Supervisor ends it
    (section 2.12); nothing of it is written after. */
 static void IsUnconfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
@@ -972,8 +2489,7 @@ static void IsUnconfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
     int ended = 0;
 
     Env->Lock();
-    if (r->State == RDCUMS_IS_ST_LIVE &&
-        (A->Dcb == r->Dcb || (r->Dcb == 0 && A->Dcb == r->InqDcb))) {
+    if (IsDcbMatch(A, r)) {
         r->Dcb = 0;
         r->State = RDCUMS_IS_ST_ENDED;
         ended = 1;
@@ -985,39 +2501,71 @@ static void IsUnconfig(RDCUMS_IS_AEP *A, RDCUMS_IS_REC *r)
     }
 }
 
-/* AEP_IOP_TIMEOUT (question 934): the I/O Supervisor names an IOP it has
-   waited on for 15 seconds (the 98 DDK's AEP.H 234-248) and asks each
-   layer whether it is its own. One the side gave the unit core and has not
-   had back is answered now, IORS_TIME_OUT, or IORS_NO_DEVICE once its unit
-   has left, and AEP_SUCCESS returned, as the 98 DDK's sample port driver
-   is to do for an IOP of its own (PORTAER.ASM, Port_iop_timeout: "call
-   back the request with error" and "return AEP_SUCCESS if the IOP was
-   ours"); its block stays the core's until the core answers it
-   (IsComplete). Any other IOP, AEP_FAILURE. */
+/* IOS timeout event, the lock held on entry so completion cannot give
+   IOS its IOP back before the timer write. Log with scalar snapshots. */
+static unsigned int IsTimeoutRearm(RDCUMS_IS_IO *Io)
+{
+    RDCUMS_IS_REC *r = Io->Rec;
+    unsigned long number = r->Number;
+    unsigned long age = Env->Now() - Io->PieceStarted;
+    unsigned long count;
+
+    IsRearm(Io);
+    count = (unsigned long)Env->Inc(&r->Counts.TimeoutRearms);
+    Env->Unlock();
+    if (IsLogCount(count)) {
+        Env->Log("rdcumsis: unit %lu: IOS timeout re-armed at %lu ms\n", number, age);
+    }
+    return RDCUMS_IS_AEP_SUCCESS;
+}
+
+/* IOS timeout event, takes the lock. Claim our IOP while the core has a
+   chance to finish its piece. IOS may notify us before a single core
+   stage can finish (record 0079). */
 static unsigned int IsTimeout(RDCUMS_IS_AEP *A)
 {
     RDCUMS_IS_REC *r;
     RDCUMS_IS_IO *Io = 0;
     RDCUMS_IS_IO **pp;
+    RDCUMS_IS_IO *prev;
     unsigned int status = RDCUMS_IP_S_TIME_OUT;
-    unsigned long number = 0;
 
     if (A->Iop == 0) {
         return RDCUMS_IS_AEP_FAILURE;
+    }
+    if (IsTimer != 0) {
+        return IsWatchScan(A->Iop, 0) ? RDCUMS_IS_AEP_SUCCESS : RDCUMS_IS_AEP_FAILURE;
     }
     Env->Lock();
     for (r = IsRecs; r != 0 && Io == 0; r = r->Next) {
         for (pp = &r->Given; *pp != 0; pp = &(*pp)->GivenNext) {
             if ((*pp)->Iop == A->Iop) {
                 Io = *pp;
-                *pp = Io->GivenNext;
-                Io->GivenNext = 0;
-                IsLeaveBlock(Io);
-                if (r->Closed != 0) {
+                if (!IsStopped(r) && Env->Now() - Io->PieceStarted < IS_PIECE_MS) {
+                    return IsTimeoutRearm(Io);
+                }
+                (void)IsClaim(pp, 0, 0, 0, 1);
+                if (IsStopped(r)) {
                     status = RDCUMS_IP_S_NO_DEVICE;
                 }
-                number = r->Number;
                 break;
+            }
+        }
+        if (Io == 0) {
+            prev = 0;
+            for (pp = &r->WaitHead; *pp != 0; pp = &(*pp)->Next) {
+                if ((*pp)->Iop == A->Iop) {
+                    Io = *pp;
+                    if (!IsStopped(r) && Env->Now() - Io->PieceStarted < IS_PIECE_MS) {
+                        return IsTimeoutRearm(Io);
+                    }
+                    (void)IsClaim(pp, &r->WaitTail, prev, 0, 1);
+                    if (IsStopped(r)) {
+                        status = RDCUMS_IP_S_NO_DEVICE;
+                    }
+                    break;
+                }
+                prev = *pp;
             }
         }
     }
@@ -1025,8 +2573,6 @@ static unsigned int IsTimeout(RDCUMS_IS_AEP *A)
     if (Io == 0) {
         return RDCUMS_IS_AEP_FAILURE;
     }
-    Env->Log("rdcumsis: unit %lu: an IOP timed out in the unit core, answered %02lx\n", number,
-             (unsigned long)status);
     IsAnswer(Io, status);
     return RDCUMS_IS_AEP_SUCCESS;
 }
@@ -1088,13 +2634,18 @@ unsigned int RdcuMsIsAer(RDCUMS_IS_AEP *A)
         /* another's DCB not taken, as the DDK's sample VSD leaves one */
         result = rec != 0 ? IsConfig(A, rec) : RDCUMS_IS_AEP_SUCCESS;
         break;
+    case RDCUMS_IS_AEP_PEND_UNCONFIG_DCB:
     case RDCUMS_IS_AEP_UNCONFIG_DCB:
         if (rec != 0
 #if defined(RDCUMS_WD_BOOT)
             && !RdcuMsWdBootKeep(rec)
 #endif
             ) {
-            IsUnconfig(A, rec);
+            if (A->Func == RDCUMS_IS_AEP_PEND_UNCONFIG_DCB) {
+                IsPendUnconfig(A, rec);
+            } else {
+                IsUnconfig(A, rec);
+            }
         }
         result = RDCUMS_IS_AEP_SUCCESS;
         break;
@@ -1120,7 +2671,6 @@ unsigned int RdcuMsIsAer(RDCUMS_IS_AEP *A)
     case RDCUMS_IS_AEP_CREATE_VRP:
     case RDCUMS_IS_AEP_DESTROY_VRP:
     case RDCUMS_IS_AEP_REFRESH_DRIVE:
-    case RDCUMS_IS_AEP_PEND_UNCONFIG_DCB:
     case RDCUMS_IS_AEP_1E_VEC_UPDATE:
     case RDCUMS_IS_AEP_SYSTEM_REBOOT:
     case RDCUMS_IS_AEP_POWER_MESSAGE:
@@ -1179,6 +2729,7 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
     RDCUMS_UNIT_INFO info;
     RDCUMS_IS_REC *r;
     unsigned int kind;
+    RDCUMS_IS_BLK *b;
 
     RdcuMsUnitInfo(Unit, &info);
     kind = RdcuMsIpKindOf(info.Type);
@@ -1213,6 +2764,25 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
     }
     r->State = RDCUMS_IS_ST_NEW;
     r->Child = 1;
+    r->Ingress[0] = r->Ingress[1] = r->Ingress;
+    if (kind == RDCUMS_IP_CD) {
+        r->AckBlock = IsAllocBlock(r, 0);
+        if (r->AckBlock == 0) {
+            Env->Log("rdcumsis: unit %lu: no sense acknowledgement header at arrival\n",
+                     r->Number, 0);
+        }
+    }
+    while (r->Blocks < IS_RESERVE) {
+        b = IsAllocBlock(r, IS_BOUNCE_MAX);
+        if (b == 0) {
+            Env->Log("rdcumsis: unit %lu: allocated %lu reserve blocks at arrival\n",
+                     r->Number, r->Blocks);
+            break;
+        }
+        b->Next = r->FreeBlocks;
+        r->FreeBlocks = b;
+        r->Blocks++;
+    }
     /* polled without RDCUMS_POLL_ATTENTION: a change the poll finds moves
        the medium's generation, which the watch tells (section 2.6); the
        attention kept as well came back to the first request the watch let
@@ -1241,13 +2811,12 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
 static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
 {
     RDCUMS_IS_REC *r;
-    RDCUMS_IS_IO *given = 0;
-    RDCUMS_IS_IO *Io;
+    RDCUMS_IS_BLK *blocks = 0;
     long busy;
     unsigned long number = 0;
     unsigned long state = 0;
     unsigned long left = 0;
-    unsigned long answered = 0;
+    unsigned long answered;
 
     (void)Fe;
     Env->Lock();
@@ -1264,10 +2833,15 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
         /* the IOPs given to the core and not come back: answered here, no
            device, their blocks left to the core, which answers them as it
            lets the unit go (question 935) */
-        given = r->Given;
-        r->Given = 0;
-        for (Io = given; Io != 0; Io = Io->GivenNext) {
-            IsLeaveBlock(Io);
+        blocks = r->FreeBlocks;
+        while (r->FreeBlocks != 0) {
+            r->FreeBlocks = r->FreeBlocks->Next;
+            r->Blocks--;
+        }
+        if (r->AckBlock != 0) {
+            r->AckBlock->Next = blocks;
+            blocks = r->AckBlock;
+            r->AckBlock = 0;
         }
     }
     Env->Unlock();
@@ -1275,15 +2849,12 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
         return;
     }
     Env->Trace("rdcumsis: unit %lu left, state %lu\n", number, state);
-    /* r stands while its unit is not let go (below), whatever these
-       answers lower its count to */
-    while (given != 0) {
-        Io = given;
-        given = Io->GivenNext;
-        Io->GivenNext = 0;
-        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
-        answered++;
+    while (blocks != 0) {
+        RDCUMS_IS_BLK *b = blocks;
+        blocks = b->Next;
+        Env->Free(b);
     }
+    answered = IsDrain(r, 0);
     if (answered != 0) {
         Env->Log("rdcumsis: unit %lu left: %lu IOPs in the unit core answered as no device\n", number, answered);
     }

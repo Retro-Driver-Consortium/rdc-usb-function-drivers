@@ -54,6 +54,7 @@
 #define RDCUMSUN_H
 
 #include "rdcuclen.h"
+#include "rdcustim.h"
 
 typedef struct RdcuClInst RDCUMS_INST;      /* an instance: one interface (RDCUCL_INST) */
 typedef struct _RDCUMS_UNIT RDCUMS_UNIT;    /* a logical unit of an instance */
@@ -63,7 +64,9 @@ typedef struct _RDCUMS_UNIT RDCUMS_UNIT;    /* a logical unit of an instance */
 #define RDCUMS_S_SUCCESS            0x01
 #define RDCUMS_S_ERROR              0x04
 #define RDCUMS_S_INVALID_REQUEST    0x06
+#define RDCUMS_S_TIMEOUT            0x09    /* a scoped command or send gate expired */
 #define RDCUMS_S_NO_DEVICE          0x08    /* the device went, or is going */
+#define RDCUMS_S_ISOLATED           0x3E    /* scoped work returned with private ownership outstanding */
 #define RDCUMS_S_KEPT               0x3F    /* the layer below kept a transfer of the instance for
                                                the rest of the run (rdcuclle.h, the drain rule):
                                                the request's buffer may be one of them, and the
@@ -88,6 +91,7 @@ typedef struct _RDCUMS_UNIT RDCUMS_UNIT;    /* a logical unit of an instance */
                                                the host had delivered to its system when the
                                                request was made */
 #define RDCUMS_RQ_CONTINUE_IO       0x04    /* a later piece of an I/O already run by Work */
+#define RDCUMS_RQ_TIMED             0x08    /* Timing is supplied by the own-IOS side */
 
 /* RdcuMsSetPoll's flags. */
 #define RDCUMS_POLL_FIXED           0x01    /* the system was shown the medium as fixed: a
@@ -154,6 +158,8 @@ struct _RDCUMS_REQ {
     ULONG       DataLength;
     ULONG       TimeoutMs;      /* 0: the core's own; else the bound of each transfer of the data and
                                    status stages, in place of 20 s */
+    RDCUST_TIMING Timing;       /* with RDCUMS_RQ_TIMED */
+    RDCUST_PROOF Proof;         /* answered for a scoped request */
     UCHAR      *Sense;          /* the host's buffer; 18 bytes filled */
     void      (*Complete)(RDCUMS_REQ *Req);     /* RdcuMsSubmit: called once, in work context */
     void       *Context;        /* the host's */
@@ -194,6 +200,11 @@ typedef struct _RDCUMS_XCMD {
     void       *Data;           /* an address, NULL with DataLength 0 */
     ULONG       DataLength;
     ULONG       TimeoutMs;      /* the command's bound, as RDCUMS_REQ's */
+    ULONG       ProbeGeneration; /* private qualification, zero for ordinary commands */
+    ULONG       ProbeUntil;
+    BOOLEAN     Timed;          /* explicit opt-in */
+    RDCUST_TIMING Timing;
+    RDCUST_PROOF Proof;
     UCHAR       ScsiStatus;
     UCHAR       SenseLength;
     UCHAR       Pad[2];
@@ -214,6 +225,11 @@ typedef struct _RDCUMS_XPORT {
     ULONG       MaxXfer;        /* bytes of data in one command at most, not 0 */
     USHORT      Vendor;         /* the device's, for the log */
     USHORT      Product;
+    /* Deferred or work, no lock held. Zero means readiness is known. */
+    ULONG     (*WakeGeneration)(void *Context, ULONG Unit);
+    /* Serialized work, no lock held. Prove device-wide recovery, or
+       release its admission gate for precisely this generation. */
+    BOOLEAN   (*Qualification)(void *Context, ULONG Generation, BOOLEAN Release);
 } RDCUMS_XPORT;
 
 /* Work: the attach of an instance over a transport, from inside the Attach
@@ -241,11 +257,20 @@ void    RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out);
    completed. A request RdcuMsExecute would answer as invalid is answered
    so and completed */
 RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *Inst, RDCUMS_REQ *Req);
+
+/* Work, no side lock held. The caller has accounted for the prior
+   owners and pins Inst across this call. On release the callback
+   carries an identity only; it never dereferences a removed side. */
+BOOLEAN RdcuMsStartQualification(RDCUMS_INST *Inst, ULONG Generation,
+                                 void (*Released)(RDCUMS_INST *, ULONG));
 /* Work. Run and answered before it returns; the completion is not called.
    A request with no unit, whose unit is not the instance's or does not
    stand, with a sense buffer of fewer than 18 bytes, or with data to move
    and no address, is answered RDCUMS_S_INVALID_REQUEST and sent nowhere */
 void    RdcuMsExecute(RDCUMS_INST *Inst, RDCUMS_REQ *Req);
+
+/* Deferred or work, no lock held. The caller pins Unit for the query. */
+ULONG   RdcuMsUnitWakeGeneration(RDCUMS_UNIT *Unit);
 /* Work. SYNCHRONIZE CACHE, and its answer (today's UsbScsiSync):
    RDCUCL_OK, RDCUCL_E_GONE (the device went, or a transfer of the instance
    is kept) or RDCUCL_E_IO */

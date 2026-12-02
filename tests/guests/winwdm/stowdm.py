@@ -18,6 +18,7 @@ boot wait. Once COM1 lines appear, the watchdog allows 300 seconds of
 silence on physical Bulk-Only storage boots and 1200 on other boots.
 """
 
+from pathlib import Path
 import json
 import os
 import re
@@ -33,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import stochecks as sc   # noqa: E402
 import realmsc
+import uasburn
 
 TEST_INF = os.path.join(HERE, "RDCUMST.INF")
 CHILD_INF = os.path.join(HERE, "..", "msprobe", "RDCUMSPC.INF")
@@ -53,6 +55,7 @@ CASES = {"rtsx": ("RDCUMSC.SYS", "RDCUMST.INF", "cold", 1),
          "uas2rm": ("RDCUAS.SYS", "RDCUAS.INF", "cold", 2),
          "uas": ("RDCUAS.SYS", "RDCUAS.INF", "cold", 1),
          "uasbig": ("RDCUAS.SYS", "RDCUAS.INF", "cold", 1),
+         "uasburn": ("RDCUAS.SYS", "RDCUAS.INF", "cold", 0),
          "uas2": ("RDCUAS.SYS", "RDCUAS.INF", "cold", 2),
          # record 0046 F2: one unit, RdcUsbUasNoAtaPassThrough set to 1, the pass-through probe (rdcuspt.c)
          "uasf2": ("RDCUAS.SYS", "RDCUAS.INF", "cold", 1),
@@ -554,6 +557,15 @@ DISK_BASE_NT = r"""if exist %SystemRoot%\system32\diskpart.exe call :diskbase
 PROBE_NT_CALL = r"""if not defined XS call :probe st1
 """
 
+DISK_ASSIGN_NT = r""">%XL%\DP2.TXT echo select disk %XDISK%
+>>%XL%\DP2.TXT echo select partition 1
+>>%XL%\DP2.TXT echo assign letter=S
+>>%XL%\DP2.TXT echo list volume
+diskpart /s %XL%\DP2.TXT >%XL%\DPA.TXT 2>&1
+call :send diskpart-assign %XL%\DPA.TXT
+find /i "successfully assigned" %XL%\DPA.TXT >NUL 2>&1
+"""
+
 PROBE_NT_SUB = r""":probe
 reg query HKLM\SYSTEM\CurrentControlSet\Enum\RDCUUAS /s >%XL%\REGU.TXT 2>&1
 call :send reg-units %XL%\REGU.TXT
@@ -581,14 +593,7 @@ set "XDISKS="
 for /f %%d in (%XL%\DPN1.TXT) do call :newdisk %%d
 if not defined XDISK (>COM1 echo E0 CHECK %1-content FAIL no new disk& goto :eof)
 if defined XDISKS (>COM1 echo E0 CHECK %1-content FAIL multiple new disks& goto :eof)
->%XL%\DP2.TXT echo select disk %XDISK%
->>%XL%\DP2.TXT echo select partition 1
->>%XL%\DP2.TXT echo assign letter=S
->>%XL%\DP2.TXT echo list volume
-diskpart /s %XL%\DP2.TXT >%XL%\DPA.TXT 2>&1
-call :send diskpart-assign %XL%\DPA.TXT
-find /i "successfully assigned" %XL%\DPA.TXT >NUL 2>&1
-if errorlevel 1 (>COM1 echo E0 CHECK %1-content FAIL diskpart assignment failed for disk %XDISK%& goto :eof)
+""" + DISK_ASSIGN_NT + r"""if errorlevel 1 (>COM1 echo E0 CHECK %1-content FAIL diskpart assignment failed for disk %XDISK%& goto :eof)
 dir S:\ >%XL%\DIRS.TXT 2>&1
 call :send dir-s %XL%\DIRS.TXT
 fc /b %XC%:\E0DATA\TESTDATA.BIN S:\TESTDATA.BIN >%XL%\FC3.TXT 2>&1
@@ -1056,6 +1061,9 @@ def leg_text(family, case, system, winpkg=False, real=False, winusb=None, winusb
         v["install_note"] = "%s and %s to C:\\E0\\%s, named in DevicePath" % (sysname, inf, PATH_FOLDER)
         v["install"] = INSTALL_NT_PATH.format(**v)
         v["probent"], v["probesub"], v["diskbase"] = PROBE_NT_CALL, PROBE_NT_SUB, DISK_BASE_NT
+        if case == "uasburn":
+            # The writer batch replaces the disk probe call and reads binding itself.
+            v["probesub"], v["diskbase"] = "", ""
     else:
         v["probent"], v["probesub"], v["diskbase"] = "", "", ""
         v["install_note"] = "%s to system32\\drivers and %s to the INF folder" % (sysname, inf)
@@ -1305,6 +1313,7 @@ def make_reading(run_e0, q):
         def __init__(self, a):
             run_e0.Reading.__init__(self, a)
             self.case = a.case
+            self.cleanup_proc = None
             self.controller = a.controller
             self.cut = None
             self.silent = None
@@ -1334,7 +1343,13 @@ def make_reading(run_e0, q):
             self.ser_replug_wait = 10       # after the removal, before the adapter is given back
 
         def prepare(self):
-            run_e0.Reading.prepare(self)
+            try:
+                run_e0.Reading.prepare(self)
+            except SystemExit as exc:
+                # The parent reports its initial directory collision as SystemExit.
+                if exc.code == "%s exists already: a reading starts from a new folder" % self.dir:
+                    raise FileExistsError(str(exc)) from exc
+                raise
             m = self.medium
             fam = self.p["family"]
             winpkg = winpkg_kind(getattr(self.a, "winpkg", None))
@@ -1355,16 +1370,7 @@ def make_reading(run_e0, q):
             if self.storejet_setup() and not self.real_bot:
                 shutil.copyfile(self.a.rdcudev, os.path.join(m, "RDCUDEV.EXE"))
             real = self.device == "storejet"
-            leg = leg_text(fam, self.case, self.a.guest, winpkg, real,
-                           getattr(self.a, "winusb_options", "") if getattr(self.a, "winusb", None) else None,
-                           getattr(self.a, "winusb_dword", "") or "",
-                           msbv=bool(getattr(self.a, "msbv", None)),
-                           real_hcd=realmsc.HCD[self.a.guest][self.controller] if self.real_storage else None,
-                           real_bot=self.real_bot,
-                           uas_request=sc.uasbig_request_bytes(getattr(self.a, "expect_bytes", None),
-                                                              getattr(self.a, "uas_bus_kb", None)),
-                           uas_bus_kb=getattr(self.a, "uas_bus_kb", None),
-                           uas_device_bytes=getattr(self.a, "uas_device_bytes", None))
+            leg = self.leg_batch()
             if self.real_bot:
                 with open(os.path.join(m, "E0BOT.REG"), "wb") as f:
                     f.write(crlf(real_bot_registry()))
@@ -1395,6 +1401,11 @@ def make_reading(run_e0, q):
                           % (self.device, ", ".join(infs) or "INF (none found)", vid, pid))
             with open(os.path.join(m, "STSNAP.BAT"), "wb") as f:
                 f.write(crlf(SNAP9X))
+            if self.case == "uasburn":
+                uasburn.prepare(self.dir)
+                uasburn.stage(m)
+                if self.a.leg in uasburn.SIBLING_LEGS:
+                    set_disk_signature(self.qimg, self.stick, LUN_SIGNATURE + 1)
             if self.case == "rtsx":
                 stage_rtsx(m)
             if path_install(fam, self.case) and not self.real_bot:
@@ -1447,6 +1458,24 @@ def make_reading(run_e0, q):
                       % (self.case, self.a.guest, self.controller, luns, ", WINPKG (%s)" % winpkg if winpkg else "",
                          ", ".join("%08X" % (LUN_SIGNATURE + i) for i in range(luns)) or "none"))
 
+        def leg_batch(self):
+            """The guest's leg batch for this reading (E0LEG.BAT or E0LEG.CMD),
+            before the StoreJet policy steps; the uasburn dry run prints it."""
+            leg = leg_text(self.p["family"], self.case, self.a.guest,
+                           winpkg_kind(getattr(self.a, "winpkg", None)), self.device == "storejet",
+                           getattr(self.a, "winusb_options", "") if getattr(self.a, "winusb", None) else None,
+                           getattr(self.a, "winusb_dword", "") or "",
+                           msbv=bool(getattr(self.a, "msbv", None)),
+                           real_hcd=realmsc.HCD[self.a.guest][self.controller] if self.real_storage else None,
+                           real_bot=self.real_bot,
+                           uas_request=sc.uasbig_request_bytes(getattr(self.a, "expect_bytes", None),
+                                                              getattr(self.a, "uas_bus_kb", None)),
+                           uas_bus_kb=getattr(self.a, "uas_bus_kb", None),
+                           uas_device_bytes=getattr(self.a, "uas_device_bytes", None))
+            if self.case == "uasburn":
+                leg = uasburn.guest_leg(leg, self.a.guest, self.a.leg, sub_once, DISK_ASSIGN_NT)
+            return leg
+
         def storejet_setup(self):
             return self.a.guest == "7" and self.device == "storejet"
 
@@ -1486,7 +1515,8 @@ def make_reading(run_e0, q):
             rdc-usb-windows's serial_lines keeps the E0 lines alone, so without this the SR lines reached
             neither the checks nor on_line."""
             return [l for l in q.serial_lines(path, "")
-                    if l.startswith("E0 ") or (self.case == "ser" and l.startswith("SR "))]
+                    if l.startswith("E0 ") or (self.case == "ser" and l.startswith("SR "))
+                    or (self.case == "uasburn" and l.startswith(("BR ", "IM ")))]
 
         def all_lines(self):
             out = []
@@ -1562,6 +1592,12 @@ def make_reading(run_e0, q):
             if self.policy:
                 a += ["-trace", "usb_xhci_xfer_start"]
             a += ["-D", os.path.join(self.dir, "trace-%s.log" % tag)]
+            if self.case == "uasburn":
+                a = uasburn.firmware(a, self.a.qemu_bios, self.a.guest)
+                a += ["-trace", "scsi_req_parsed"]
+                if self.a.leg in uasburn.HS_LEGS:
+                    for event in uasburn.HS_TRACES:
+                        a += ["-trace", event]
             self.ser_cold = False
             if not self.policy and CASES[self.case][2] == "cold" and tag not in ("setup", "<tag>") and self.installed():
                 a += self.cold_devices(tag)
@@ -1572,6 +1608,8 @@ def make_reading(run_e0, q):
             usb-uas, each LUN a scsi-hd over its own image; with --device the
             real device by usb-host on a root port, its capture beside; case
             ser: usb-serial (FTDI) on port 1 over a socket the echo answers."""
+            if self.case == "uasburn":
+                return uasburn.devices(self.dir, self.a.leg, self.stick, tag, fail_before=self.a.fail_before)
             if self.case == "rtsx":
                 return ["-device", "usb-rtsx,id=crw,bus=xh.0,port=1,pid=0x0129",
                         "-blockdev", json.dumps({"driver": "raw", "node-name": "sdmedia",
@@ -1604,6 +1642,7 @@ def make_reading(run_e0, q):
                 if not sc.com_check(lines, "ehci-usbd"):
                     raise RuntimeError("refusing to present EHCI without setup's ehci-usbd PASS")
             p = run_e0.Reading.start(self, tag)
+            self.cleanup_proc = p
             if self.ser_cold and tag != "setup":
                 self.echo = Echo(self.qmp + 2, os.path.join(self.dir, "echo.log"))
                 self.echo.start()
@@ -1884,7 +1923,19 @@ def make_reading(run_e0, q):
                 self.ser_give()
             elif l.startswith("E0 WANT cut uas"):
                 self.note("guest: " + l)
-                self.cut_uas()
+                if self.case == "uasburn":
+                    deadline = time.monotonic() + 15
+                    writer = uasburn.paths(self.dir)[0]
+                    while time.monotonic() < deadline:
+                        starts = uasburn.model_events(uasburn.read(writer))
+                        if any(e["event"] == "busy-start" and e.get("opcode") == 0x5b and
+                               e.get("duration_ms") == 200000 for e in starts):
+                            self.cut_uas()
+                            return
+                        time.sleep(0.25)
+                    self.note("writer never began the long CLOSE")
+                else:
+                    self.cut_uas()
             elif l.startswith("E0 WANT cut "):
                 self.note("guest: " + l)
                 self.unplug("stick")
@@ -2059,6 +2110,33 @@ def cmd_leg(a):
     if a.case == "ser":
         files = [CASES[a.case][0], SER_PROGRAM]
     need = [a.base, a.pkg, a.e0cm] + [os.path.join(a.pkg, f) for f in files]
+    if a.case == "uasburn":
+        if (not getattr(a, "leg", None) or a.system not in ("xp", "7", "2000")
+                or not getattr(a, "qemu_bios", None) or device != "model" or a.winusb
+                or getattr(a, "msbv", None)):
+            print("uasburn needs --leg, Windows 2000, XP or 7 x86, the writer model and --qemu-bios")
+            return 4
+        high_speed = a.leg in uasburn.HS_LEGS
+        if high_speed and (a.controller != "ehci" or a.winpkg):
+            print("uasburn High Speed legs require --controller ehci with the inbox driver")
+            return 4
+        if not high_speed and a.controller != "xhci":
+            print("uasburn legs without -hs require --controller xhci and RDC --winpkg")
+            return 4
+        if (not uasburn.compatible(a.system, a.leg)
+                or (a.fail_before and a.leg not in uasburn.FAIL_BEFORE_LEGS)):
+            print("uasburn: incompatible system, leg or --fail-before")
+            return 4
+        a.qemu = os.path.abspath(a.qemu)
+        a.qemu_bios = os.path.abspath(a.qemu_bios)
+        a.base = os.path.abspath(a.base)
+        need += [a.qemu, os.path.join(os.path.dirname(a.qemu), "qemu-img.exe"), a.qemu_bios,
+                 os.path.join(a.pkg, uasburn.PROGRAM)]
+        if uasburn.needs_v1(a.system, a.leg):
+            need.append(os.path.join(a.pkg, uasburn.IMAPI1))
+    elif any(getattr(a, name, None) for name in ("leg", "qemu_bios", "qemu_source_id", "fail_before", "dry_run")):
+        print("optical writer options require --case uasburn")
+        return 4
     if a.case == "ser":
         need.append(SER_INF)
     if a.case == "rtsx":
@@ -2074,7 +2152,14 @@ def cmd_leg(a):
                               "nt-x64" if a.system == "xp64" else "nt-x86", "rdcuxhci.sys")]
         if a.system == "xp64":
             need.append(os.path.join(a.winpkg, "tools", "rdcuinst", "RDCUIN64.EXE"))
+    if a.case == "uasburn" and getattr(a, "dry_run", False):
+        absent = [p for p in need if not os.path.exists(p)]
+        for path in absent:
+            print("Dry run, input still needed:", path)
+        need = []
     missing = [p for p in need if not os.path.exists(p)]
+    if a.case == "uasburn" and a.controller == "xhci" and kind != "rdcu":
+        missing.append("uasburn requires an RDCUINST controller package")
     bus_kb = getattr(a, "uas_bus_kb", None)
     device_bytes = getattr(a, "uas_device_bytes", None)
     if bus_kb is not None or device_bytes is not None:
@@ -2156,65 +2241,320 @@ def cmd_leg(a):
     if missing:
         print("missing: " + ", ".join(missing))
         return 4
+    a.guest, a.work, a.package, a.layout = a.system, a.run, a.pkg, None
+    if getattr(a, "dry_run", False):
+        reading = make_reading(run_e0, q)(a)
+        uasburn.dry_plan(reading, reading.leg_batch())
+        return 0
     if os.path.exists(a.run) and os.listdir(a.run):
         print("--run %s is not empty" % a.run)
         return 4
+    if a.case == "uasburn":
+        # Keep the accelerator selected by uasburn.firmware. This setting
+        # tells qemuguest.accel_args to leave that command line alone.
+        os.environ["RDCU_QEMU_ACCEL"] = "tcg"
     os.makedirs(a.run, exist_ok=True)
-    a.guest, a.work, a.package, a.layout = a.system, a.run, a.pkg, None
     r = make_reading(run_e0, q)(a)
-    try:
-        r.prepare()
-    except ValueError as exc:
-        print("Cannot prepare the guest leg: %s" % exc)
+    # The common prepare creates the guest directory and refuses an existing one.
+    owned = not os.path.lexists(r.dir)
+    if not owned:
+        print("Guest folder already exists: %s" % r.dir)
         return 4
-    ended = False
     try:
-        r.setup_boot()
-        ended = r.leg()
-    except Exception as e:
-        r.note("stopped: %s" % e)
-    finally:
-        r.finish()
-    t = r.texts()
-    t["log_e9"] = bool(getattr(a, "log_e9", False))
-    t.update(expect_bytes=a.expect_bytes, uas_bus_kb=bus_kb, uas_device_bytes=device_bytes)
-    p = os.path.join(r.dir, "result.json")
-    rec = {}
-    if os.path.exists(p):
-        with open(p) as f:
-            rec = json.load(f)
-    rec.update({"boots": list(r.boots), "system": a.system})
-    if policy:
-        rec["storejet_policy"] = policy
-        rec["policy_boots"] = r.policy_boots
-        rec["controller_sha256"] = sc_sha(os.path.join(a.winpkg, "nt-x86", "rdcuxhci.sys"))
-        if real_bot:
-            rec["transport"] = "bot"
-            rec.pop("stick_readback_sha256", None)
-        checks = storejet_checks(rec, t, r.dir)
-    else:
-        checks = evaluate(a.system, a.controller, a.case, t)
-    code = sc.verdict(checks, ended)
-    rec.update({"rig": "tests/guests/winwdm/run_clswdm.py wdm", "case": a.case, "controller": a.controller,
-                "device": device,
-                "system": a.system, "log_e9": t["log_e9"], "checks": checks, "ended": ended, "exit": code,
-                "host": t["host"],
-                "package_sha256": {f: sc_sha(os.path.join(a.pkg, f)) for f in sorted(os.listdir(a.pkg))
-                                   if os.path.isfile(os.path.join(a.pkg, f))}})
-    if a.case == "uasbig":
-        rec.update(expect_bytes=a.expect_bytes, uas_bus_kb=bus_kb, uas_device_bytes=device_bytes)
-        if a.system in NINE_X:
-            rec["uas_ios_log"] = [line for line in sc.image_lines(t["debugcon"]) if line.startswith("rdcuasfv:")]
-    rec.update(msbv_result(a, t))
-    with open(p, "w") as f:
-        json.dump(rec, f, indent=1)
-    report(checks, code)
-    for f in ["disk.qcow2", "stick.qcow2", "sd.img", "g.ppm"] + ["lun%d.qcow2" % i for i in range(1, 4)]:
         try:
-            os.remove(os.path.join(r.dir, f))
-        except OSError:
-            pass
-    return code
+            r.prepare()
+        except FileExistsError:
+            owned = False
+            raise
+        except ValueError as exc:
+            print("Cannot prepare the guest leg: %s" % exc)
+            return 4
+        if a.case == "uasburn":
+            save_writer_hashes(a, r.qimg, r.dir)
+        ended = False
+        try:
+            r.setup_boot()
+            ended = r.leg()
+        except Exception as e:
+            r.note("stopped: %s" % e)
+        finally:
+            r.finish()
+        t = r.texts()
+        t["log_e9"] = bool(getattr(a, "log_e9", False))
+        t.update(expect_bytes=a.expect_bytes, uas_bus_kb=bus_kb, uas_device_bytes=device_bytes)
+        p = os.path.join(r.dir, "result.json")
+        rec = {}
+        if os.path.exists(p):
+            with open(p) as f:
+                rec = json.load(f)
+        rec.update({"boots": list(r.boots), "system": a.system})
+        if policy:
+            rec["storejet_policy"] = policy
+            rec["policy_boots"] = r.policy_boots
+            rec["controller_sha256"] = sc_sha(os.path.join(a.winpkg, "nt-x86", "rdcuxhci.sys"))
+            if real_bot:
+                rec["transport"] = "bot"
+                rec.pop("stick_readback_sha256", None)
+            checks = storejet_checks(rec, t, r.dir)
+        elif a.case == "uasburn":
+            reading = uasburn.guest_reading(r.dir, r.boots)
+            rec.update(leg=a.leg, fail_before=a.fail_before, qemu_source_id=a.qemu_source_id,
+                       binaries_sha256=read_writer_hashes(r.dir),
+                       writer_boot=reading[0],
+                       guest_stack_sha256=uasburn.guest_hashes(reading[2].get("writer-hashes", "")))
+            checks = writer_checks(rec, t, r.dir, reading)
+            prefix = "function-package/"
+            package_hashes = {key[len(prefix):]: value for key, value in rec["binaries_sha256"].items()
+                              if key.startswith(prefix) and "/" not in key[len(prefix):]}
+        else:
+            checks = evaluate(a.system, a.controller, a.case, t)
+        if a.case != "uasburn":
+            package_hashes = {f: sc_sha(os.path.join(a.pkg, f)) for f in sorted(os.listdir(a.pkg))
+                              if os.path.isfile(os.path.join(a.pkg, f))}
+        code = sc.verdict(checks, ended)
+        rec.update({"rig": "tests/guests/winwdm/run_clswdm.py wdm", "case": a.case, "controller": a.controller,
+                    "device": device,
+                    "system": a.system, "log_e9": t["log_e9"], "checks": checks, "ended": ended, "exit": code,
+                    "host": t["host"], "package_sha256": package_hashes})
+        if a.case == "uasbig":
+            rec.update(expect_bytes=a.expect_bytes, uas_bus_kb=bus_kb, uas_device_bytes=device_bytes)
+            if a.system in NINE_X:
+                rec["uas_ios_log"] = [line for line in sc.image_lines(t["debugcon"]) if line.startswith("rdcuasfv:")]
+        rec.update(msbv_result(a, t))
+        with open(p, "w") as f:
+            json.dump(rec, f, indent=1)
+        report(checks, code)
+        return code
+    finally:
+        if owned:
+            if r.cleanup_proc is not None and r.cleanup_proc.poll() is None:
+                try:
+                    q.stop_qemu(r.cleanup_proc, r.qmp)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                    print("Could not stop the guest during cleanup: %s" % exc)
+            remove_reading_images(r.dir)
+
+
+def remove_reading_images(directory):
+    names = ("disk.qcow2", "stick.qcow2", "sd.img", "g.ppm", "disc.raw",
+             "lun1.qcow2", "lun2.qcow2", "lun3.qcow2")
+    for name in names:
+        path = os.path.join(directory, name)
+        for attempt in range(3):
+            try:
+                os.remove(path)
+                break
+            except FileNotFoundError:
+                break
+            except OSError as exc:
+                print("Could not remove %s: %s" % (path, exc))
+                if attempt < 2:
+                    time.sleep(0.2)
+
+
+WRITER_HASH_SNAPSHOT = "binaries-sha256.json"
+
+
+def save_writer_hashes(a, qimg, folder):
+    with (Path(folder) / WRITER_HASH_SNAPSHOT).open("w", encoding="ascii") as f:
+        json.dump(writer_hashes(a, qimg), f, indent=1)
+
+
+def read_writer_hashes(folder):
+    try:
+        with (Path(folder) / WRITER_HASH_SNAPSHOT).open(encoding="ascii") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def writer_hashes(a, qimg):
+    qimg = shutil.which(qimg) or qimg
+    hashes = {}
+    for label, directory in (("function-package", a.pkg), ("controller-package", a.winpkg),
+                             ("firmware", a.qemu_bios)):
+        if directory is None:
+            continue
+        for root, _, files in os.walk(directory):
+            for name in sorted(files):
+                path = os.path.join(root, name)
+                hashes[label + "/" + os.path.relpath(path, directory).replace(os.sep, "/")] = sc_sha(path)
+    for label, path in (("qemu", a.qemu), ("qemu-img", qimg), ("E0CM.EXE", a.e0cm),
+                        (uasburn.IMAPI2, os.path.join(HERE, uasburn.IMAPI2.lower()))):
+        hashes[label] = sc_sha(path)
+    hashes.update(static_dlls((a.qemu, qimg)))
+    return hashes
+
+
+def pe_imports(data):
+    """The DLL names of a PE image's import table (data directory 1), in
+    table order. ValueError for bytes that are not a PE image or whose table
+    points outside the file or its sections."""
+    try:
+        pe = struct.unpack_from("<I", data, 0x3c)[0]
+        if data[:2] != b"MZ" or data[pe:pe + 4] != b"PE\0\0":
+            raise ValueError("no PE signature")
+        count, opt_size = struct.unpack_from("<2xH12xH", data, pe + 4)
+        opt = pe + 24
+        opt_end = opt + opt_size
+        if opt_size < 2 or opt_end > len(data):
+            raise ValueError("truncated optional header")
+        magic = struct.unpack_from("<H", data, opt)[0]
+        if magic not in (0x10b, 0x20b):
+            raise ValueError("optional header magic 0x%x" % magic)
+        dirs = opt + (96 if magic == 0x10b else 112)
+        if dirs > opt_end:
+            raise ValueError("missing directory count")
+        if struct.unpack_from("<I", data, dirs - 4)[0] < 2:
+            return []
+        if dirs + 16 > opt_end:
+            raise ValueError("missing import directory")
+        rva, size = struct.unpack_from("<II", data, dirs + 8)
+        if not rva and not size:
+            return []
+        if not rva or size < 20 or opt_end + 40 * count > len(data):
+            raise ValueError("invalid import directory or section table")
+        sections = [struct.unpack_from("<12xIII", data, opt_end + 40 * i) for i in range(count)]
+
+        def span(at):
+            for start, raw, pointer in sections:
+                delta = at - start
+                if 0 <= delta < raw and pointer + delta < len(data):
+                    return pointer + delta, min(pointer + raw, len(data))
+            raise ValueError("RVA 0x%x is in no section's file bytes" % at)
+
+        at, bound = span(rva)
+        if size > bound - at:
+            raise ValueError("import directory exceeds its section's file bytes")
+        names = []
+        for offset in range(at, at + size - 19, 20):
+            entry = struct.unpack_from("<5I", data, offset)
+            if not any(entry):
+                return names
+            start, bound = span(entry[3])
+            end = data.find(b"\0", start, bound)
+            if end <= start:
+                raise ValueError("missing or unterminated import name")
+            names.append(data[start:end].decode("ascii"))
+        raise ValueError("import table without an end")
+    except struct.error as e:
+        raise ValueError("truncated PE image: %s" % e)
+
+
+def static_dlls(executables, path=None, system=None):
+    """Static inventory of non-system DLL imports from both executable roots."""
+    path = os.environ.get("PATH", "") if path is None else path
+    system = system or os.environ.get("SystemRoot") or r"C:\Windows"
+    sysroot = os.path.normcase(os.path.abspath(system))
+
+    def under_system(d):
+        d = os.path.normcase(os.path.abspath(d))
+        try:
+            return os.path.commonpath([d, sysroot]) == sysroot
+        except ValueError:   # another drive
+            return False
+
+    path_dirs = [d.strip() for d in path.split(os.pathsep) if d.strip() and not under_system(d.strip())]
+    system32 = os.path.join(system, "System32")
+    out, seen = {}, set()
+    queue = [(os.path.dirname(os.path.abspath(exe)), os.path.basename(exe).lower(), exe) for exe in executables]
+    while queue:
+        directory, name, file = queue.pop(0)
+        visit = (os.path.normcase(directory), os.path.normcase(os.path.abspath(file)))
+        if visit in seen:
+            continue
+        seen.add(visit)
+        try:
+            with open(file, "rb") as f:
+                imports = pe_imports(f.read())
+        except (OSError, ValueError) as e:
+            out["qemu-dll-error/" + name] = "%s: %s" % (type(e).__name__, e)
+            continue
+        for dll in imports:
+            key = dll.lower()
+            if key.startswith(("api-ms-", "ext-ms-")):
+                continue
+            found = os.path.join(directory, dll)
+            if not os.path.isfile(found):
+                if os.path.isfile(os.path.join(system32, dll)):
+                    continue
+                found = next((os.path.join(d, dll) for d in path_dirs if os.path.isfile(os.path.join(d, dll))), None)
+                if not found:
+                    out["qemu-dll-unresolved/" + key] = "imported by " + name
+                    continue
+            if (os.path.normcase(directory), os.path.normcase(os.path.abspath(found))) in seen:
+                continue
+            try:
+                digest = sc_sha(found)
+            except OSError as e:
+                out["qemu-dll-error/" + key] = "%s: %s" % (type(e).__name__, e)
+                continue
+            existing = out.setdefault("qemu-dll/" + key, digest)
+            if existing != digest:
+                out["qemu-dll-error/" + key] = "different files found from the executable roots"
+            queue.append((directory, key, found))
+    return dict(sorted(out.items()))
+
+
+def writer_checks(rec, t, folder, reading):
+    boot, com, logs = reading
+    binding = logs.get("writer-binding-before", "") + "\n" + logs.get("writer-binding", "")
+    legacy_tree = "tree-st1" if rec["leg"] == "unplug-mid-close" else "tree-afterburn"
+    started = sc.device_rows(logs.get("tree-beforeburn", logs.get(legacy_tree, "")), sc.UAS_IDS)
+    high_speed = rec["leg"] in uasburn.HS_LEGS
+    checks = [] if high_speed else [sc.xhci_package(t["com"])]
+    if high_speed and rec["system"] == "2000":
+        checks.append(sc.ehci_usbd_check(t["com"]))
+    checks += [sc.yes("4.12-R", name, sc.com_check(t["com"], name), sc.com_line(t["com"], name))
+               for name in ("install-sys", "install-inf")]
+    crashes = uasburn.qemu_crashes(folder, rec["boots"])
+    system = rec["system"]
+    accel = uasburn.accelerator(system)
+    checks += [
+        sc.yes("4.12-R", "qemu-crash", not crashes, "; ".join(crashes) or "no QEMU crash recorded"),
+        sc.yes("4.12-R", "uas-started", any(sc.started(row) for row in started), str(started)),
+        sc.yes("4.12-R", "optical-class", bool(re.search(r"(?im)^\s*Service\s+REG_SZ\s+cdrom\s*$", binding)),
+               "optical PDO service from the guest"),
+        sc.yes("4.12-R", accel, bool(rec["boots"]) and all(
+            re.findall(r"-accel (\S+)", uasburn.read(os.path.join(folder, "cmdline-" + boot + ".txt")))
+            == [accel] and
+            uasburn.read(os.path.join(folder, "accel-" + boot + ".txt")).split(" ", 1)[0] == accel
+            for boot in rec["boots"]), "%s alone on every boot's command line and in QEMU's answer" % accel),
+    ]
+    installed = uasburn.guest_hashes(logs.get("writer-hashes", ""))
+    staged = {key.lower(): value for key, value in rec.get("binaries_sha256", {}).items()}
+    expected = {"rdcuas.sys": "function-package/rdcuas.sys"}
+    required = ["cdrom.sys"]
+    if high_speed:
+        required.append("usbehci.sys")
+        detail = "installed UAS matches the snapshot and inbox usbehci.sys and cdrom.sys were hashed"
+    else:
+        expected["rdcuxhci.sys"] = "controller-package/nt-x86/rdcuxhci.sys"
+        detail = "installed UAS and xHCI match the snapshot and cdrom.sys was hashed"
+    missing_snapshot = [name for name, key in expected.items() if not staged.get(key)]
+    missing_guest = [name for name in (*expected, *required) if not installed.get(name)]
+    mismatch = [name for name, key in expected.items()
+                if staged.get(key) and installed.get(name) and staged[key] != installed[name]]
+    failures = []
+    if missing_snapshot:
+        failures.append("snapshot hash missing for " + ", ".join(missing_snapshot))
+    if missing_guest:
+        failures.append("guest hash missing for " + ", ".join(missing_guest))
+    if mismatch:
+        failures.append("guest hash mismatch for " + ", ".join(mismatch))
+    checks.append(sc.yes("4.12-R", "driver-hashes", not failures, ". ".join(failures) or detail))
+    log, _, state = uasburn.paths(folder)
+    wire, trace = [], ""
+    if boot:
+        capture = uasburn.capture_path(folder, boot)
+        # An old run's shared capture belongs to the last boot that opened it.
+        if not capture.exists() and boot == rec["boots"][-1] and uasburn.PROBE_BEGIN not in com:
+            capture = Path(folder) / "writer.pcap"
+        wire = uasburn.wire_requests(capture)
+        trace = uasburn.read(Path(folder) / f"trace-{boot}.log")
+    return checks + [sc.yes(*row) for row in uasburn.evaluate(
+        rec["leg"], rec["fail_before"], com, uasburn.read(log), uasburn.read(state), t["host"]["cut"], trace, wire,
+        system=system)]
 
 
 def sc_sha(path):
@@ -2243,7 +2583,7 @@ def selftest(windows, work, ok):
             "RTSXGON.BAT", "UASBIG.BAT", "E0CM.EXE", PT_PROGRAM, REAL_BOT_VOLUME}
     for system in SYSTEMS:
         fam = "9x" if system in NINE_X else "nt"
-        for case in CASES:
+        for case in (c for c in CASES if c != "uasburn"):
             if case == "rtsx" and system not in ("98se", "me"):
                 continue
             packages = (False, True, "rdcu") if fam == "nt" else (False, "rdcu") if case == "uasbig" else (False,)
@@ -2618,7 +2958,7 @@ def selftest(windows, work, ok):
     os.mkdir(folder)
     package = os.path.join(folder, "pkg")
     os.mkdir(package)
-    source_inf = os.path.join(rig.REPO, "src", "class", "uas", "rdcuas.inf")
+    source_inf = os.path.join(rig.REPO, "src", "basic", "uas", "rdcuas.inf")
     shutil.copyfile(source_inf, os.path.join(package, "rdcuas.inf"))
     helper = os.path.join(folder, "rdcudev.exe")
     with open(helper, "wb") as f:
@@ -2712,7 +3052,7 @@ def selftest(windows, work, ok):
     try:
         for system in SYSTEMS:
             for ctl in CONTROLLERS:
-                for case in CASES:
+                for case in (c for c in CASES if c != "uasburn"):
                     if case == "rtsx" and (system not in ("98se", "me") or ctl == "xhci"):
                         continue
                     ns = argparse.Namespace(guest=system, work=work, port=49190, qemu="qemu-system-i386", layout=None,
@@ -3092,8 +3432,12 @@ def cmd_check(a):
     t["host"] = h
     t["log_e9"] = bool(rec.get("log_e9"))
     t.update({key: rec.get(key) for key in ("expect_bytes", "uas_bus_kb", "uas_device_bytes")})
-    checks = (storejet_checks(rec, t, a.dir) if rec.get("storejet_policy")
-              else evaluate(rec["system"], rec["controller"], rec["case"], t))
+    if rec["case"] == "uasburn":
+        checks = writer_checks(rec, t, a.dir, uasburn.guest_reading(a.dir, rec["boots"]))
+    elif rec.get("storejet_policy"):
+        checks = storejet_checks(rec, t, a.dir)
+    else:
+        checks = evaluate(rec["system"], rec["controller"], rec["case"], t)
     code = sc.verdict(checks, rec.get("ended", False))
     report(checks, code)
     return code

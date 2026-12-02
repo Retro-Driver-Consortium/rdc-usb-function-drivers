@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""check-suites.py - every host test script scripts/test-*.ps1 is run by the
-build: it is a step of scripts/build.ps1, or it is named with its reason in
+"""check-suites.py - every test-*.ps1 in scripts/ and tests/host/ is run by
+the build: it is a step of scripts/build.ps1 or is named with its reason in
 NOT_A_BUILD_STEP below (roadmap tasks 2.3, 6.4 and 10.2; docs/build-and-test.md,
 "Building").
 
@@ -17,11 +17,11 @@ before it is run, or a closure replaced in a pipeline is not run, so it is not
 listed and not a step. Names are compared as the file system compares them (case-insensitively on
 Windows). The check fails when
 
-  (a) a scripts/test-*.ps1 is neither a step nor named in NOT_A_BUILD_STEP;
+  (a) a host test script is neither a step nor named in NOT_A_BUILD_STEP;
   (b) a name in NOT_A_BUILD_STEP has no reason;
-  (c) a name in NOT_A_BUILD_STEP is not a scripts/test-*.ps1 (a stale row);
+  (c) a name in NOT_A_BUILD_STEP does not name a host test script (a stale row);
   (d) a name in NOT_A_BUILD_STEP is also a step (the reason is stale);
-  (e) build.ps1 runs a scripts/test-*.ps1 that does not exist;
+  (e) build.ps1 runs a host test script that does not exist;
   (f) build.ps1 -ListSuites does not run (PowerShell is missing or the
       script fails).
 
@@ -55,10 +55,26 @@ import tempfile
 # Test scripts that are not steps of scripts/build.ps1, each with its reason.
 # A script named here must exist and must not also be a step: the check
 # reports either as a stale row.
-NOT_A_BUILD_STEP = {}
+NOT_A_BUILD_STEP = {
+    "test-msnl.ps1": "Run by test-msnt.ps1 after the NT storage host tests.",
+}
 
 _SUITE_LINE = re.compile(r"suite: (\S+)\s*\Z")
-_TEST_NAME = re.compile(r"test-[^\\/]+\.ps1\Z", re.IGNORECASE)
+_TEST_NAME = re.compile(r"(?:tests/host/)?test-[^\\/]+\.ps1\Z", re.IGNORECASE)
+
+
+def _suite_path(name):
+    return name if name.lower().startswith("tests/host/") else "scripts/" + name
+
+
+def _present_suites(root):
+    for folder, prefix in (("scripts", ""), ("tests/host", "tests/host/")):
+        directory = os.path.join(root, folder)
+        if os.path.isdir(directory):
+            for name in os.listdir(directory):
+                if (os.path.isfile(os.path.join(directory, name))
+                        and fnmatch.fnmatch(name, "test-*.ps1")):
+                    yield prefix + name
 
 
 def _find_powershell():
@@ -110,11 +126,7 @@ def check_tree(root, reasons=None):
     errors = []
     if not os.path.isfile(build):
         return ["scripts/build.ps1 is missing"]
-    present = {}
-    for name in sorted(os.listdir(scripts)):
-        path = os.path.join(scripts, name)
-        if os.path.isfile(path) and fnmatch.fnmatch(name, "test-*.ps1"):
-            present[os.path.normcase(name)] = name
+    present = {os.path.normcase(name): name for name in _present_suites(root)}
     try:
         listed, named_by_build = steps_of(build)
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
@@ -132,15 +144,15 @@ def check_tree(root, reasons=None):
             ever[os.path.normcase(name)] = name
     for key in sorted(present):
         if key not in steps and key not in named:
-            errors.append("scripts/%s is not a step of scripts/build.ps1 and "
+            errors.append("%s is not a step of scripts/build.ps1 and "
                           "has no reason: add the step, or name it in "
-                          "check-suites.py with its reason" % present[key])
+                          "check-suites.py with its reason" % _suite_path(present[key]))
     for key in sorted(named):
         name = named[key]
         reason = reasons[name]
         if key not in present:
             errors.append("check-suites.py names %s, which is not a "
-                          "scripts/test-*.ps1" % name)
+                          "host test script" % name)
         elif key in ever:
             errors.append("check-suites.py names %s, which is a step of "
                           "scripts/build.ps1: the reason is stale" % name)
@@ -148,8 +160,8 @@ def check_tree(root, reasons=None):
             errors.append("check-suites.py names %s with no reason" % name)
     for key in sorted(ever):
         if key not in present:
-            errors.append("scripts/build.ps1 runs scripts/%s, which does not "
-                          "exist" % ever[key])
+            errors.append("scripts/build.ps1 runs %s, which does not exist"
+                          % _suite_path(ever[key]))
     return errors
 
 
@@ -184,10 +196,12 @@ def run_self_test(real_root):
         return 1, 1
     tests = [n for n in base_names if _TEST_NAME.match(n)]
     victim = "test-tnet.ps1"
-    if victim not in tests:
-        sys.stdout.write("self-test: %s is not a step of the real build.ps1\n"
-                         % victim)
-        return 1, 1
+    host_fixture = "tests/host/test-vxd-link.ps1"
+    for name in (victim, host_fixture):
+        if name not in tests:
+            sys.stdout.write("self-test: %s is not a step of the real build.ps1\n"
+                             % name)
+            return 1, 1
     # The one text of the victim's step, the same wherever it is written.
     m = re.search(r'^[ \t]*@\{ Name = "[^"\r\n]*"; Run = \(Script-Step "%s"'
                   r'[^\r\n]*\r?\n' % re.escape(victim), real_build,
@@ -210,7 +224,7 @@ def run_self_test(real_root):
             _write(os.path.join(root, "scripts", "build.ps1"), text)
             _copy_build_scripts(root, real_root)
             for n in set(tests) | set(extra):
-                _write(os.path.join(root, "scripts", n), "")
+                _write(os.path.join(root, _suite_path(n)), "")
             got = check_tree(root, reasons)
         finally:
             shutil.rmtree(root, ignore_errors=True)
@@ -339,7 +353,7 @@ def run_self_test(real_root):
         lambda t: t.replace(row, ""), {victim: "   "}, "with no reason")
     run("a reason naming a script that is not there",
         lambda t: t, {"test-gone.ps1": "a script that has moved"},
-        "test-gone.ps1, which is not a scripts/test-*.ps1")
+        "test-gone.ps1, which is not a host test script")
     run("a reasoned script that is not a step",
         lambda t: t.replace(row, ""), {victim: "run by hand"}, None)
     run("a step naming a script that is not there",
@@ -349,6 +363,12 @@ def run_self_test(real_root):
     run("a script with no step and no reason",
         lambda t: t, {}, "scripts/test-extra.ps1 is not a step",
         extra=["test-extra.ps1"])
+    # The VxD link fixture lives in tests/host, outside scripts.
+    run("a tests/host step skipped",
+        lambda t: t.replace(runs, '        if ($s.Name -eq '
+                            '"host suite: VxD link checks") { continue }\r\n'
+                            + runs, 1),
+        {}, host_fixture + " is not a step")
     # The listing runs nothing and touches nothing: an image work folder
     # that is there stays, and the switch is refused with the self-test.
     cases += 1
@@ -424,11 +444,9 @@ def main(argv):
         sys.stdout.write("FAIL: " + e + "\n")
     if errors:
         return 1
-    scripts = os.path.join(root, "scripts")
-    count = len([n for n in os.listdir(scripts)
-                 if os.path.isfile(os.path.join(scripts, n))
-                 and fnmatch.fnmatch(n, "test-*.ps1")])
-    sys.stdout.write("check-suites: every scripts/test-*.ps1 is a step of "
+    count = sum(1 for name in _present_suites(root))
+    sys.stdout.write("check-suites: every test-*.ps1 in scripts/ and "
+                     "tests/host/ is a step of "
                      "scripts/build.ps1 or has its reason (%d scripts, %d "
                      "reasoned)\n" % (count, len(NOT_A_BUILD_STEP)))
     return 0

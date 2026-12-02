@@ -31,12 +31,12 @@ def function(text, name):
 
 def check(altered=None):
     m = json.loads((Path(__file__).parent / 'ump-ranges.json').read_text())
-    src = {f: (ROOT / m['candidate'] / f).read_text().splitlines()
+    src = {f: arrival.candidate_bytes(m["candidate"] + "/" + f).decode("ascii").splitlines()
            for f in ('uavnd.h', 'usbaudio.c')}
     mp = arrival.Map(m, src)
     errors = mp.source_errors()
     for row in m['source_files']:
-        raw = (ROOT / row['candidate']).read_bytes()
+        raw = arrival.candidate_bytes(row['candidate'])
         errors += arrival.text_rule_errors(row['candidate'], raw)
         if hashlib.sha256(raw).hexdigest() != row['candidate_sha256']:
             errors.append('candidate hash: ' + row['candidate'])

@@ -1,6 +1,6 @@
 /*
  * rdcuastx.c - the host suite of the UAS core's transport engine
- * (src/class/uas/rdcuasxp.c; design record 0012, section 12) on the fake
+ * (src/basic/uas/rdcuasxp.c; design record 0012, section 12) on the fake
  * UAS device (rdcuasfk.c), over the fake lower edge (rdcuclfl.c) bound to
  * the fake host (rdcuclfh.c). The five sub-steps' (record 0012, section
  * 14, step 4): the streamless transport, then the streamed transport and
@@ -29,12 +29,17 @@
 #include <stdio.h>
 #include <string.h>
 #include "rdcuasfk.h"
+#include "rdcuomc.h"
+#include "rdcuasrp.h"
 #include "../../src/adapt/rdcuclwm.h"
 #include "rdcusjcf.h"
 #include "rdcuasif.h"
 
 /* The engine's test translation unit, rdcuasxt.c. */
 void UasTestPostSharedStatus(RDCUCL_INST *u);
+BOOLEAN UasTestSharedLimitTag(RDCUCL_INST *u, ULONG tag, ULONG lun);
+BOOLEAN UasTestSkipAbortTag(RDCUCL_INST *u, ULONG tag);
+RDCUCL_STATUS UasTestInternalSync(RDCUCL_INST *u, ULONG lun, ULONG ms);
 
 static int checks;
 static int failures;
@@ -70,7 +75,7 @@ typedef struct TReq {
     RDCUUAS_REQ R;
     int Done;
     int Order;                      /* DoneSeq at its completion */
-    UCHAR Buf[2048];
+    UCHAR Buf[4096];
     UCHAR Sense[UAS_SENSE_MAX];
 } TREQ;
 
@@ -286,7 +291,8 @@ static void Done(int line)
     Check(DoneInSubmit == 0, "no completion inside the submit", line);
     Check(Fk.Overlaps == 0, "no tag reused while the device held its task", line);
     if (!StreamedRun)
-        Check(Fk.LiveMax <= 1, "streamless: one command in the device at once", line);
+        Check(Fk.LiveMax <= (Fk.Pdt[0] == 5 ? 2UL : 1UL),
+              "streamless: command depth respects the optical reserve", line);
     Check(FakeLe.Violations == 0, "no lower-edge operation in a wrong context", line);
     Check(ClFhViolations() == 0, "no violation of the beside edge", line);
     Check(PipesOpen() == 0, "every pipe closed", line);
@@ -861,6 +867,433 @@ static void TestResponse(void)
 /* Timeouts and task management                                       */
 /* ------------------------------------------------------------------ */
 
+#if defined(RDCUUAS_RF_TIMED)
+static ULONG ScopeEpoch;
+static ULONG ScopeUntil;
+static ULONG ScopeCutoffs;
+static ULONG ScopePins;
+
+static void ScopeHold(PVOID context)
+{
+    (void)context;
+    ScopePins++;
+}
+
+static void ScopeDrop(PVOID context)
+{
+    (void)context;
+    ScopePins--;
+}
+
+static void ScopeCutoff(PVOID context, ULONG id, ULONG attempt, ULONG until)
+{
+    (void)context;
+    CHECK(id == 19 && attempt == 2 && ScopePins == 1 && Fk.PortResets == 0);
+    ScopeUntil = until;
+    ScopeCutoffs++;
+}
+
+static void TestScopedRecovery(void)
+{
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.Script[0] = FK_ACT_SILENT;
+    Fk.ScriptLength = 1;
+    Fk.TmfAbort = FK_TMF_SILENT;
+    ScopeEpoch = Now();
+    ScopeUntil = 0;
+    ScopeCutoffs = ScopePins = 0;
+    ReqInit(0, 0, 0x28, 1);
+    Req[0].R.TimeoutS = 20;
+    Req[0].R.Flags = RDCUUAS_RF_TIMED;
+    Req[0].R.Timing.Id = 19;
+    Req[0].R.Timing.Attempt = 2;
+    Req[0].R.Timing.AcceptedMs = ScopeEpoch;
+    Req[0].R.Timing.DeadlineMs = ScopeEpoch + 40000UL;
+    Req[0].R.Timing.ActiveMs = 20000UL;
+    Req[0].R.Timing.AdmissionMs = 2000UL;
+    Req[0].R.Timing.Hold = ScopeHold;
+    Req[0].R.Timing.Cutoff = ScopeCutoff;
+    Req[0].R.Timing.Drop = ScopeDrop;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    /* The late tick leaves a single second for ABORT; its silent tag
+       remains quarantined, so there is no tag for a LUN reset. */
+    DeferIn(24000UL);
+    CHECK(ScopeCutoffs == 1 && ScopeUntil - ScopeEpoch == 35000UL && ScopePins == 0);
+    CHECK(Fk.AbortTasks == 1 && Fk.LunResets == 0 && Fk.PortResets == 1);
+    CHECK(Req[0].Done == 1);
+    Done(__LINE__);
+}
+
+static BOOLEAN ScopeSpent(PVOID context)
+{
+    return (BOOLEAN)(*(ULONG *)context != 0);
+}
+
+static BOOLEAN ScopeClaim(PVOID context)
+{
+    ULONG *claims = (ULONG *)context;
+
+    return (BOOLEAN)(++*claims == 1);
+}
+
+static void TestScopedLadder(void)
+{
+    ULONG claims = 0;
+    int i;
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.Script[0] = FK_ACT_SILENT;
+    Fk.Script[1] = FK_ACT_SILENT;
+    Fk.ScriptLength = 2;
+    ScopeEpoch = Now();
+    ScopeCutoffs = ScopePins = 0;
+    for (i = 0; i < 2; i++) {
+        if (i != 0) {
+            ClFhSetClock(ScopeEpoch + 30000UL);
+        }
+        ReqInit(i, 0, 0x28, 1);
+        Req[i].R.TimeoutS = 2;
+        Req[i].R.Flags = RDCUUAS_RF_TIMED;
+        Req[i].R.Timing.Id = 19;
+        Req[i].R.Timing.Attempt = (ULONG)i + 1;
+        Req[i].R.Timing.AcceptedMs = ScopeEpoch;
+        Req[i].R.Timing.DeadlineMs = ScopeEpoch + 40000UL;
+        Req[i].R.Timing.ActiveMs = 2000UL;
+        Req[i].R.Timing.AdmissionMs = 2000UL;
+        Req[i].R.Timing.LadderSpent = ScopeSpent;
+        Req[i].R.Timing.ClaimLadder = ScopeClaim;
+        Req[i].R.Timing.Context = &claims;
+        Req[i].R.Timing.Hold = ScopeHold;
+        Req[i].R.Timing.Cutoff = ScopeCutoff;
+        Req[i].R.Timing.Drop = ScopeDrop;
+        CHECK(Submit(i) == RDCUCL_OK);
+        Settle();
+        CHECK(ScopeCutoffs == (ULONG)i);
+        DeferIn(2000UL);
+        CHECK(Req[i].Done == 1);
+        CHECK(claims == (ULONG)i + 1);
+        CHECK(ScopeCutoffs == (ULONG)i);
+    }
+    CHECK(Fk.AbortTasks == 2 && Fk.PortResets == 0);
+    CHECK(ScopePins == 0 && ScopeUntil ==
+          Req[1].R.Proof.DispatchMs + Req[1].R.Proof.ActiveMs);
+    Done(__LINE__);
+}
+
+static void TestScopedStreamCutoff(void)
+{
+    ULONG claims = 1;
+    ULONG before;
+
+    Start(TRUE);
+    FakeLe.HcFlagged = TRUE;
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    Fk.Script[0] = FK_ACT_CHECK_READY;
+    Fk.ScriptLength = 1;
+    Fk.NoCancelWork = TRUE;
+    ScopeEpoch = Now();
+    ScopeCutoffs = ScopePins = 0;
+    ReqInit(0, 0, 0x28, 1);
+    Req[0].R.Flags = RDCUUAS_RF_TIMED;
+    Req[0].R.Timing.Id = 19;
+    Req[0].R.Timing.Attempt = 2;
+    Req[0].R.Timing.AcceptedMs = ScopeEpoch;
+    Req[0].R.Timing.DeadlineMs = ScopeEpoch + 40000UL;
+    Req[0].R.Timing.ActiveMs = 20000UL;
+    Req[0].R.Timing.AdmissionMs = 2000UL;
+    Req[0].R.Timing.ClaimLadder = ScopeClaim;
+    Req[0].R.Timing.Context = &claims;
+    Req[0].R.Timing.Hold = ScopeHold;
+    Req[0].R.Timing.Cutoff = ScopeCutoff;
+    Req[0].R.Timing.Drop = ScopeDrop;
+    CHECK(Submit(0) == RDCUCL_OK);
+    before = Now();
+    Settle();
+    CHECK(ScopeCutoffs == 1 && ScopePins == 0 && ScopeUntil - before < 1000UL);
+    CHECK(Now() - before >= 5000UL && Fk.PortResets == 1);
+    Fk.NoCancelWork = FALSE;
+    Done(__LINE__);
+}
+
+static void EndBeforeAbort(const char *line)
+{
+    RDCUCL_PIPE *pipe;
+    UCHAR *iu;
+
+    if (strstr(line, " phase 01 ") == NULL) {
+        return;
+    }
+    ClFhLogHook = NULL;
+    pipe = FkPipe(Fk.EpStatus);
+    CHECK(pipe != NULL && pipe->Head != NULL);
+    if (pipe != NULL && pipe->Head != NULL) {
+        iu = (UCHAR *)pipe->Head->Buffer;
+        memset(iu, 0, UAS_IU_SENSE_HEADER);
+        iu[0] = UAS_IU_SENSE;
+        iu[2] = (UCHAR)(Fk.LastTag >> 8);
+        iu[3] = (UCHAR)Fk.LastTag;
+        CHECK(FakeLeComplete(pipe, RDCUCL_OK, UAS_IU_SENSE_HEADER));
+    }
+}
+
+static void TestScopedAbortSkip(void)
+{
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.Script[0] = FK_ACT_SILENT;
+    Fk.ScriptLength = 1;
+    ReqInit(0, 0, 0, 0);
+    Req[0].R.Flags = RDCUUAS_RF_TIMED;
+    Req[0].R.Timing.Id = 19;
+    Req[0].R.Timing.AcceptedMs = Now();
+    Req[0].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[0].R.Timing.ActiveMs = 2000UL;
+    Req[0].R.Timing.AdmissionMs = 2000UL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    ClFhLogHook = EndBeforeAbort;
+    DeferIn(2000UL);
+    CHECK(ClFhLogHook == NULL);
+    ClFhLogHook = NULL;
+    CHECK(Req[0].Done == 1);
+    CHECK(Fk.AbortTasks == 0 && Fk.LunResets == 0 && Fk.PortResets == 0);
+    Done(__LINE__);
+}
+
+static BOOLEAN TestDispatch(PVOID context)
+{
+    return *(BOOLEAN *)context;
+}
+
+static void TestScopedPump(void)
+{
+    BOOLEAN dispatch[2];
+    ULONG now;
+    int pass;
+    int i;
+
+    for (pass = 0; pass < 2; pass++) {
+        Start(FALSE);
+        CHECK(Attach(FALSE) == RDCUCL_OK);
+        now = Now();
+        dispatch[0] = FALSE;
+        dispatch[1] = (BOOLEAN)(pass == 0);
+        for (i = 0; i < 2; i++) {
+            ReqInit(i, (ULONG)i, 0, 0);
+            Req[i].R.Flags = RDCUUAS_RF_TIMED;
+            Req[i].R.Timing.AcceptedMs = now;
+            Req[i].R.Timing.DeadlineMs = now + 40000UL;
+            Req[i].R.Timing.ActiveMs = 20000UL;
+            Req[i].R.Timing.AdmissionMs = i == 0 ? 1000UL : 2000UL;
+            Req[i].R.Timing.TryDispatch = TestDispatch;
+            Req[i].R.Timing.Context = &dispatch[i];
+            CHECK(Submit(i) == RDCUCL_OK);
+        }
+        Settle();
+        CHECK(Req[0].Done == 0 && Req[1].Done == (pass == 0));
+        dispatch[1] = TRUE;
+        DeferIn(1000UL);
+        CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+        CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        Done(__LINE__);
+    }
+}
+
+static RDCUCL_STATUS PeerDevReset(void);
+
+static void TestScopedProbeGate(void)
+{
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    ReqInit(2, 0, 0, 0);
+    Req[2].R.Flags = RDCUUAS_RF_TIMED | RDCUUAS_RF_PROBE;
+    Req[2].R.Timing.ProbeGeneration = 88;
+    Req[2].R.Proof.Flags = RDCUST_DISPATCHED;
+    Req[2].R.Core[0] = &Req[0];
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(RdcuUasQualification(Inst, 89, &Req[2].R) == RDCUCL_OK);
+    CHECK(Req[2].R.Flags == 0 && Req[2].R.Timing.ProbeGeneration == 0 &&
+          Req[2].R.Proof.Flags == 0 && Req[2].R.Core[0] == NULL);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Settle();
+    CHECK(Fk.PortResets == 1 && Req[2].Done == 1 &&
+          Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    ReqInit(0, 1, 0x00, 0);
+    CHECK(Submit(0) == RDCUCL_E_BUSY);
+    CHECK(Req[0].Done == 0);
+    ReqInit(0, 0, 0x00, 0);
+    Req[0].R.Flags = RDCUUAS_RF_PROBE;
+    Req[0].R.Timing.ProbeGeneration = 88;
+    Req[0].R.Timing.DeadlineMs = Now() + 5000UL;
+    CHECK(Submit(0) != RDCUCL_OK);
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(RdcuUasQualification(Inst, 88, NULL) != RDCUCL_OK);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Req[0].R.Timing.ProbeGeneration = 89;
+    Req[0].R.Timing.DeadlineMs = Now();
+    CHECK(Submit(0) == RDCUCL_E_TIMEOUT);
+    Req[0].R.Timing.DeadlineMs = Now() + 5000UL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 1 && (Req[0].R.Proof.Flags & RDCUST_HANDBACK) != 0);
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(RdcuUasQualification(Inst, 89, NULL) == RDCUCL_OK);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    ReqInit(1, 0, 0x00, 0);
+    CHECK(Submit(1) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[1].Done == 1);
+    Done(__LINE__);
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    ReqInit(2, 0, 0, 0);
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(RdcuUasQualification(Inst, 90, &Req[2].R) == RDCUCL_OK);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Settle();
+    CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    CHECK(PeerDevReset() == RDCUCL_OK);
+    ReqInit(0, 0, 0, 0);
+    Req[0].R.Flags = RDCUUAS_RF_PROBE;
+    Req[0].R.Timing.ProbeGeneration = 90;
+    Req[0].R.Timing.DeadlineMs = Now() + 5000UL;
+    CHECK(Submit(0) == RDCUCL_E_BUSY);
+    CHECK(Req[0].Done == 0);
+    Done(__LINE__);
+}
+
+static ULONG ScopedWakeGeneration(ULONG lun)
+{
+    ULONG gen;
+
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    gen = RdcuUasWakeGeneration(Inst, lun);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    return gen;
+}
+
+static void TestScopedWakeGeneration(void)
+{
+    ULONG gen;
+    int i;
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    CHECK(ScopedWakeGeneration(0) == 0);
+    ReqInit(0, 0, 0x1B, 0);
+    Req[0].R.CdbLength = 6;
+    Req[0].R.Cdb[4] = 0x30;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    gen = ScopedWakeGeneration(0);
+    CHECK(Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS && gen != 0 &&
+          ScopedWakeGeneration(1) == 0);
+    for (i = 1; i <= 2; i++) {
+        ReqInit(i, 0, 0, 0);
+        Req[i].R.Flags = RDCUUAS_RF_TIMED;
+        Req[i].R.Timing.WakeGeneration = i == 1 ? gen + 1 : gen;
+        Req[i].R.Timing.DeadlineMs = Now() + 75000UL;
+        Req[i].R.Timing.ActiveMs = 55000UL;
+        Req[i].R.Timing.AdmissionMs = 2000UL;
+        CHECK(Submit(i) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[i].Done == 1 && ScopedWakeGeneration(0) == (i == 1 ? gen : 0));
+    }
+    Done(__LINE__);
+}
+
+static ULONG MixedCutoffMask;
+
+static void MixedCutoff(PVOID context, ULONG id, ULONG attempt, ULONG until)
+{
+    (void)context;
+    CHECK((id == 81 || id == 83) && attempt == 2 && ScopePins == 1);
+    CHECK(until - ScopeEpoch == 25000UL && Fk.PortResets == 0);
+    MixedCutoffMask |= 1UL << (id - 81);
+}
+
+static void TestScopedMixedVictims(void)
+{
+    int i;
+
+    Start(TRUE);
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    Fk.Script[0] = FK_ACT_SILENT;
+    Fk.Script[1] = FK_ACT_SILENT;
+    Fk.Script[2] = FK_ACT_SILENT;
+    Fk.ScriptLength = 3;
+    ScopeEpoch = Now();
+    ScopePins = MixedCutoffMask = 0;
+    for (i = 0; i < 3; i++) {
+        ReqInit(i, 0, 0x28, 1);
+        Req[i].R.TimeoutS = 120;
+        if (i != 1) {
+            Req[i].R.Flags = RDCUUAS_RF_TIMED;
+            Req[i].R.Timing.Id = (ULONG)i + 81UL;
+            Req[i].R.Timing.Attempt = 2;
+            Req[i].R.Timing.AcceptedMs = ScopeEpoch;
+            Req[i].R.Timing.DeadlineMs = ScopeEpoch + (i == 0 ? 27000UL : 40000UL);
+            Req[i].R.Timing.ActiveMs = 25000UL;
+            Req[i].R.Timing.AdmissionMs = 2000UL;
+            Req[i].R.Timing.Hold = ScopeHold;
+            Req[i].R.Timing.Cutoff = MixedCutoff;
+            Req[i].R.Timing.Drop = ScopeDrop;
+        }
+        CHECK(Submit(i) == RDCUCL_OK);
+        Settle();
+    }
+    DeferIn(20000UL);
+    CHECK(MixedCutoffMask == 5 && ScopePins == 0 && Fk.PortResets == 1);
+    CHECK(Req[0].Done == 1 && Req[1].Done == 1 && Req[2].Done == 1);
+    Done(__LINE__);
+}
+
+static void TestScopedExpiry(void)
+{
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.Script[0] = FK_ACT_SILENT;
+    Fk.ScriptLength = 1;
+
+    ReqInit(0, 0, 0x00, 0);
+    Req[0].R.TimeoutS = 20;
+    Req[0].R.Flags = RDCUUAS_RF_TIMED;
+    Req[0].R.Timing.AcceptedMs = Now();
+    Req[0].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[0].R.Timing.ActiveMs = 1500UL;
+    Req[0].R.Timing.AdmissionMs = 2000UL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+
+    ReqInit(1, 0, 0x00, 0);
+    Req[1].R.TimeoutS = 20;
+    Req[1].R.Flags = RDCUUAS_RF_TIMED;
+    Req[1].R.Timing.AcceptedMs = Now();
+    Req[1].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[1].R.Timing.ActiveMs = 20000UL;
+    Req[1].R.Timing.AdmissionMs = 1000UL;
+    CHECK(Submit(1) == RDCUCL_OK);
+    CHECK(Req[0].Done == 0 && Req[1].Done == 0);
+
+    Tick(1);
+    CHECK(Req[0].Done == 0 && Fk.AbortTasks == 0);
+    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+    CHECK(Req[1].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK));
+
+    DeferIn(500);
+    CHECK(Fk.AbortTasks == 1);
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+    CHECK((Req[0].R.Proof.Flags & (RDCUST_DISPATCHED | RDCUST_HANDBACK)) ==
+          (RDCUST_DISPATCHED | RDCUST_HANDBACK));
+    CHECK((Req[0].R.Proof.Flags & RDCUST_NEVER_STARTED) == 0);
+    Done(__LINE__);
+}
+#endif
+
 static void TestTimeout(void)
 {
     RDCUUAS_STATS s;
@@ -1005,6 +1438,24 @@ static void TestRefused(void)
     CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_BUS_RESET);
     Stats(&s);
     CHECK(!s.Dead && s.Counters[RDCUUAS_CTR_PORT_RESETS] == 1 && Fk.PortResets == 1);
+    Done(__LINE__);
+
+    /* A scoped write must not reach the target after its status post fails. */
+    Start(TRUE);
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    {
+        ULONG commands = Fk.Commands;
+
+        FakeLe.RefuseNext = RDCUCL_E_REFUSED;
+        ReqInit(0, 0, 0x2A, 1);
+        Req[0].R.Flags = RDCUUAS_RF_TIMED;
+        Req[0].R.Timing.AcceptedMs = Now();
+        Req[0].R.Timing.DeadlineMs = Now() + 40000UL;
+        Req[0].R.Timing.ActiveMs = 20000UL;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 1 && Fk.Commands == commands);
+    }
     Done(__LINE__);
 
     /* A refused submit reporting removal ends the command before detach. */
@@ -1158,6 +1609,54 @@ static void TestKept(void)
     ReqInit(2, 0, 0x00, 0);
     CHECK(Submit(2) == RDCUCL_E_GONE);
     ExpectKept = 1;
+    Done(__LINE__);
+}
+
+static void TestLateHandback(BOOLEAN write, BOOLEAN removeFirst, BOOLEAN returns)
+{
+    RDCUCL_PIPE *pipe;
+    RDCUCL_XFER *xfer;
+    RDCUUAS_STATS s;
+    BOOLEAN streamed = (BOOLEAN)(write || removeFirst);
+
+    Start(streamed);
+    CHECK(Attach(streamed) == RDCUCL_OK);
+    FakeLe.LateKeep = TRUE;
+    Fk.Script[0] = FK_ACT_CHECK_READY;
+    Fk.ScriptLength = 1;
+    Fk.NoCancelWork = TRUE;
+    ReqInit(0, 0, (UCHAR)(write ? 0x2A : 0x28), 1);
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    pipe = FkPipe(write ? Fk.EpOut : Fk.EpIn);
+    xfer = pipe != NULL ? pipe->Head : NULL;
+    CHECK(xfer != NULL && FakeLeKeep(pipe));
+    Fk.NoCancelWork = FALSE;
+    Settle();
+    Stats(&s);
+    CHECK(Req[0].Done == 0 && Req[0].R.SrbStatus == RDCUUAS_SRB_KEPT);
+    CHECK(s.Active == 0 && s.TagsInUse == 1 && s.Quarantined != 0);
+    if (xfer != NULL && Req[0].Done == 0) {
+        FakeLeNotify(xfer, RDCUCL_E_KEPT_PENDING);
+        CHECK(Req[0].Done == 0);
+        if (removeFirst) {
+            Detach();
+            CHECK(Req[0].Done == 0 && ClFhMemLive == 1);
+        }
+        if (returns && (!removeFirst || ClFhMemLive == 1)) {
+            FakeLeNotify(xfer, write ? RDCUCL_E_HANDBACK_GONE : RDCUCL_E_HANDBACK);
+            CHECK(Req[0].Done == 1 && Req[0].R.Transferred == 0);
+            CHECK(Req[0].R.SrbStatus == ((write || removeFirst) ? RDCUUAS_SRB_NO_DEVICE :
+                                                                 RDCUUAS_SRB_ERROR));
+            if (!removeFirst) {
+                FakeLeNotify(xfer, RDCUCL_E_HANDBACK);
+                CHECK(Req[0].Done == 1);
+                Stats(&s);
+                CHECK(s.Quarantined == 0 && s.TagsInUse == 0);
+            }
+        }
+    }
+    ExpectKept = !returns;
     Done(__LINE__);
 }
 
@@ -2860,7 +3359,7 @@ static void TestSuspend(void)
     Start(FALSE);
     CHECK(Attach(FALSE) == RDCUCL_OK);
     CHECK(Suspend() == QK);
-    CHECK(Fk.Syncs == 2 && Fk.CapReads == 2 && Fk.VpdReads == 6);
+    CHECK(Fk.Syncs == 2 && Fk.CapReads == 2 && Fk.VpdReads == 4);
     Stats(&s);
     CHECK(s.Holding && s.Sealed && s.Flushed == 2 && s.FlushRefused == 0);
     ReqInit(0, 0, 0x28, 1);
@@ -3287,6 +3786,166 @@ static void TestResumeFail(void)
     CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_NO_DEVICE);
 }
 
+/* The lower edge advertises string 1, with one language and a UTF-16
+   serial. Follow the request's length as a USB device does. */
+static UCHAR UsbSerialByte;
+static BOOLEAN UsbNoLanguages;
+static BOOLEAN UsbAtWakeDeadline;
+static ULONG WakeDeadline;
+static RDCUCL_STATUS IdentityControl(const UCHAR *setup, PVOID buffer,
+                                    ULONG want, ULONG *got)
+{
+    UCHAR serial[8] = { 8, 3, 'U', 0, 'S', 0, 'B', 0 };
+    static const UCHAR lang[] = { 4, 3, 9, 4 };
+    const UCHAR *data;
+
+    CHECK(setup[0] == 0x80 && setup[1] == 6 && setup[3] == 3);
+    serial[6] = UsbSerialByte;
+    if (setup[2] == 0 && UsbNoLanguages)
+        return RDCUCL_E_STALL;
+    CHECK(setup[2] == 0 || (setup[2] == 1 && setup[4] == 9 && setup[5] == 4));
+    data = setup[2] ? serial : lang;
+    *got = want < data[0] ? want : data[0];
+    memcpy(buffer, data, *got);
+    if (setup[2] == 1 && UsbAtWakeDeadline)
+        ClFhSetClock(WakeDeadline);
+    return RDCUCL_OK;
+}
+
+static void TestStrongIdentity(void)
+{
+    enum {
+        SAME80, SERIAL, CAPACITY, BLOCK_LENGTH, DATA, ATTENTION28, ATTENTION29,
+        SAME83, BLANK80, USB, USB_CHANGE, NO_SERIAL, ADVERTISED_FAIL,
+        WAKE_VPD_FAIL, BOTH_EMPTY, EMPTY_SERIAL, INSERTED, REMOVED, OVERSIZED,
+        FIXED_DATA, SHORT, TIMEOUT, FLUSH28, STACKED28, SLEEP28, USB_SHORT,
+        USB_LANG_REFUSED, SOURCE_CHANGED, PREFER_80, REPLACED_83,
+        WAKE_READY, CAPTURE_STOPPED, WAKE_DEADLINE, RESERVED80, EMPTY_DESIGNATOR,
+        CASES
+    };
+    static const UCHAR descriptor[18] = { 18, 1, 0, 2, 0, 0, 0, 64,
+                                         0, 0, 0, 0, 0, 0, 0, 0, 1, 1 };
+    RDCUUAS_STATS stats;
+    ULONG run, c, cycles, answer, readCount, capReads, wakeStart;
+    BOOLEAN stream, noKeep, keep;
+
+    for (run = 0; run < 2 * CASES; run++) {
+        c = run % CASES;
+        stream = (BOOLEAN)(run >= CASES);
+        printf("  strong identity case %lu (%s)\n", (unsigned long)c,
+               stream ? "streamed" : "streamless");
+        Start(stream);
+        UsbAtWakeDeadline = FALSE;
+        if (c == WAKE_DEADLINE)
+            Fk.LunCount = 1;
+        CHECK(Attach(stream) == RDCUCL_OK);
+        Fk.Removable = (BOOLEAN)(c != FIXED_DATA && c != WAKE_READY &&
+                                 c != CAPTURE_STOPPED);
+        Fk.NoPage80 = (BOOLEAN)(c == SAME83 || c == USB || c == REPLACED_83 ||
+                                 c == EMPTY_DESIGNATOR);
+        if (c == RESERVED80)
+            Fk.Page80Reserved = 0xFF;
+        Fk.EmptyDesignator = (BOOLEAN)(c == EMPTY_DESIGNATOR);
+        if (c == CAPTURE_STOPPED)
+            Fk.NotReadyAscq = 2;
+        Fk.NoPage83 = (BOOLEAN)(c == USB);
+        Fk.Blank80 = (BOOLEAN)(c == BLANK80);
+        Fk.NoVpd = (BOOLEAN)(c == USB_CHANGE || c == NO_SERIAL ||
+                             c == USB_SHORT || c == USB_LANG_REFUSED ||
+                             c == WAKE_DEADLINE);
+        Fk.FailVpd = c == ADVERTISED_FAIL ? 0x80 : c == PREFER_80 ? 0x83 : 0;
+        Fk.NoMedium = (BOOLEAN)(c == BOTH_EMPTY || c == EMPTY_SERIAL ||
+                                 c == INSERTED || c == WAKE_DEADLINE);
+        Fk.BlockLength = c == OVERSIZED ? 4097 : (c == SAME80 || c == DATA || c == TIMEOUT) ? 4096 : 512;
+        if (c == USB || c == USB_CHANGE || c == ADVERTISED_FAIL ||
+            c == USB_SHORT || c == USB_LANG_REFUSED || c == WAKE_DEADLINE) {
+            FakeLe.Device = descriptor;
+            FakeLe.ControlAnswer = IdentityControl;
+            UsbSerialByte = 'B';
+            UsbNoLanguages = (BOOLEAN)(c == USB_LANG_REFUSED);
+            if (c == USB_SHORT)
+                FakeLe.MaxControl = 4;
+        }
+        if (c == FLUSH28 || c == SLEEP28) {
+            Fk.AttentionOp = c == FLUSH28 ? 0x35 : 0x12;
+            Fk.AttentionAsc = 0x28;
+        }
+        if (c == SHORT) {
+            Fk.ReadAct = FK_ACT_SHORT;
+            Fk.ShortBy = 1;
+        }
+        noKeep = (BOOLEAN)(c == NO_SERIAL || c == ADVERTISED_FAIL || c == OVERSIZED ||
+                           c == SHORT || c == FLUSH28 || c == SLEEP28 ||
+                           c == USB_SHORT || c == CAPTURE_STOPPED);
+        answer = Suspend();
+        CHECK(answer == (noKeep ? RDCUCL_SUSPEND_QUIET : QK));
+        CHECK(Fk.Starts == 0);
+        if (noKeep || answer != QK) {
+            Done(__LINE__);
+            continue;
+        }
+        if (c == SAME80 || c == SAME83)
+            CHECK(Fk.FirstSync > 0 && Fk.FirstSync < Fk.FirstRead);
+        if (c == USB || c == USB_CHANGE || c == USB_LANG_REFUSED)
+            CHECK(FakeLe.Controls == 2);
+        if (c == STACKED28) {
+            Fk.AttentionOp = 0x35;
+            Fk.AttentionAsc = 0x28;
+            CHECK(Suspend() == RDCUCL_SUSPEND_QUIET);
+        }
+        ReqInit(0, 0, 0x28, Fk.BlockLength / 512);
+        Req[0].R.Cdb[8] = 1;
+        CHECK(Submit(0) == RDCUCL_OK);
+        CHECK(Req[0].Done == 0);
+        switch (c) {
+        case SERIAL: case EMPTY_SERIAL: case REPLACED_83: Fk.IdGen++; break;
+        case CAPACITY: Fk.LastLba++; break;
+        case BLOCK_LENGTH: Fk.BlockLength = 1024; break;
+        case DATA: case FIXED_DATA: Fk.ChangedLun = 2; break;
+        case ATTENTION28: case ATTENTION29:
+            Fk.AttentionOp = 0x28;
+            Fk.AttentionAsc = c == ATTENTION28 ? 0x28 : 0x29;
+            break;
+        case USB_CHANGE: UsbSerialByte++; break;
+        case WAKE_VPD_FAIL: Fk.FailVpd = 0x80; break;
+        case INSERTED: case REMOVED: Fk.NoMedium = (BOOLEAN)(c == REMOVED); break;
+        case TIMEOUT: Fk.ReadAct = FK_ACT_SILENT; break;
+        case SOURCE_CHANGED: Fk.NoPage80 = TRUE; break;
+        case WAKE_READY: Fk.NotReadyAscq = 1; break;
+        case WAKE_DEADLINE:
+            /* The last read returns matching bytes at the phase deadline. */
+            WakeDeadline = Now() + 30000UL;
+            UsbAtWakeDeadline = TRUE;
+            break;
+        }
+        keep = (BOOLEAN)(c == SAME80 || c == SAME83 || c == BLANK80 || c == USB ||
+                         c == ATTENTION29 || c == BOTH_EMPTY || c == USB_LANG_REFUSED ||
+                         c == PREFER_80 || c == WAKE_READY || c == RESERVED80 ||
+                         c == EMPTY_DESIGNATOR);
+        cycles = FakeLe.DevResets;
+        readCount = Fk.Commands;
+        capReads = Fk.CapReads;
+        wakeStart = Now();
+        CHECK(Resume(RDCUCL_RESUME_KEPT) == (keep ? RDCUCL_OK : RDCUCL_E_GONE));
+        CHECK(Fk.Commands > readCount);
+        if (c == WAKE_READY) {
+            CHECK(Fk.Starts == 1 && Fk.CapReads > capReads + 1);
+            CHECK(Now() - wakeStart >= 500UL);
+        }
+        Settle();
+        Stats(&stats);
+        CHECK(Req[0].Done == 1);
+        if (keep) {
+            CHECK(!stats.Dead && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+            CHECK(Req[0].Buf[1] == 1 && Req[0].Buf[Fk.BlockLength - 1] == 0xFF);
+        } else {
+            CHECK(stats.Dead && FakeLe.DevResets == cycles + 1);
+            CHECK(Req[0].R.SrbStatus == RDCUUAS_SRB_NO_DEVICE);
+        }
+        Done(__LINE__);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* The close of a unit on a thread of the host's own, beside Work     */
 /* ------------------------------------------------------------------ */
@@ -3650,6 +4309,61 @@ static void TestSettings(void)
     CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
     CHECK(Fk.Commands == cmds + 1);
     Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestOpticalBlank(void)
+{
+    RDCUUAS_STATS s;
+    ULONG disabled, cmds;
+
+    for (disabled = 0; disabled != 2; ++disabled) {
+        Start(FALSE);
+        Fk.Pdt[0] = 5;
+        ClFhConfigStore(&Host, 0, disabled);
+        CHECK(Attach(FALSE) == RDCUCL_OK);
+        Fk.Script[0] = FK_ACT_BAD_OPCODE;
+        Fk.ScriptLength = 1;
+        cmds = Fk.Commands;
+        AtaInit(0, 0, 0xA1);
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(LocalAnswer(0, 0x20) && Fk.Commands == cmds + 1);
+        Stats(&s);
+        CHECK(s.AtaRefused == 0);
+        AtaInit(1, 0, 0xA1);
+        Req[1].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        CHECK(Submit(1) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS &&
+              Fk.Commands == cmds + 2);
+        if (!disabled) {
+            Fk.Script[1] = FK_ACT_BAD_OPCODE;
+            Fk.ScriptLength = 2;
+            AtaInit(2, 0, 0xA1);
+            CHECK(Submit(2) == RDCUCL_OK);
+            Settle();
+            CHECK(LocalAnswer(2, 0x20));
+            Stats(&s);
+            CHECK(s.AtaRefused == 1);
+            AtaInit(3, 0, 0xA1);
+            Req[3].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+            CHECK(Submit(3) == RDCUCL_OK);
+            Settle();
+            CHECK(Req[3].Done == 1 && Req[3].R.SrbStatus == RDCUUAS_SRB_SUCCESS &&
+                  Fk.Commands == cmds + 4);
+        } else {
+            AtaInit(2, 1, 0xA1);
+            Req[2].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+            CHECK(Submit(2) == RDCUCL_OK);
+            AtaInit(3, 0, 0xA1);
+            CHECK(Submit(3) == RDCUCL_OK);
+            Settle();
+            CHECK(LocalAnswer(2, 0x24) && LocalAnswer(3, 0x24) && Fk.Commands == cmds + 2);
+        }
+        Done(__LINE__);
+    }
 }
 
 static void TestAtaReplay(void)
@@ -4142,6 +4856,1046 @@ static void TestFastCancel(void)
     Done(__LINE__);
 }
 
+/* Section 7 separates transport time from the PDO's budget selection. */
+static void TestOpticalClock(void)
+{
+    static const UCHAR op[] = { 0x5B, 0x35, 0x43 };
+    static const ULONG seconds[] = { 480, 260, 361 };
+    static const ULONG effective[] = { 480, 260, 360 };
+    static const ULONG delay[] = { 300, 200, 361 };
+    RDCU_OM_POLICY policy;
+    ULONG i, fast, tmfs;
+    UCHAR progress;
+
+    for (fast = 0; fast != 2; ++fast) {
+        Start((BOOLEAN)fast);
+        ClFhConfigStore(&Host, 1, fast);
+        CHECK(Attach((BOOLEAN)fast) == RDCUCL_OK);
+        for (i = 0; i < sizeof(op); ++i) {
+            ReqInit(0, 0, op[i], 0);
+            if (i == 0)
+                Req[0].R.Cdb[2] = 2;
+            RdcuOmClassify(5, Req[0].R.Cdb, Req[0].R.CdbLength, 0, seconds[i], NULL, 0, &policy);
+            Req[0].R.TimeoutS = policy.Seconds;
+            CHECK(Req[0].R.TimeoutS == effective[i]);
+            Fk.DelayOpcode = op[i];
+            Fk.DelayMs = delay[i] * 1000UL;
+            tmfs = Fk.Tmfs;
+            CHECK(Submit(0) == RDCUCL_OK);
+            Settle();
+            CHECK(memcmp(Fk.LastCdb, Req[0].R.Cdb, 16) == 0);
+            Tick(120);
+            CHECK(Req[0].Done == 0 && Fk.Tmfs == tmfs);
+            if (i != 2) {
+                Tick((int)(delay[i] - 120));
+                CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+                CHECK(Fk.Tmfs == tmfs && Fk.PortResets == 0);
+            } else {
+                Tick(239);
+                CHECK(Req[0].Done == 0 && Fk.Tmfs == tmfs);
+                Tick(1);
+                CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+            }
+            Fk.DelayMs = 0;
+        }
+
+        ReqInit(0, 0, 0x5B, 0);
+        Req[0].R.Cdb[1] = 1;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS && Fk.LastCdb[1] == 1);
+        tmfs = Fk.Tmfs;
+        for (progress = 7; progress <= 8; ++progress) {
+            Fk.ProgressAscq = progress;
+            ReqInit(0, 0, 0, 0);
+            CHECK(Submit(0) == RDCUCL_OK);
+            Settle();
+            CHECK(Req[0].Done == 1 && Req[0].R.ScsiStatus == UAS_SCSI_CHECK_CONDITION);
+            CHECK(Req[0].R.SenseLength == 18 && Req[0].Sense[0] == 0x70 &&
+                  Req[0].Sense[2] == 2 && Req[0].Sense[12] == 4 && Req[0].Sense[13] == progress);
+            CHECK(Fk.Tmfs == tmfs && Fk.PortResets == 0);
+        }
+        Fk.ProgressAscq = 0;
+        ReqInit(0, 0, 0, 0);
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestProtectedRecovery(void)
+{
+    ULONG fast;
+
+    for (fast = 0; fast != 2; ++fast) {
+        Start(TRUE);
+        Fk.Pdt[0] = 5;
+        ClFhConfigStore(&Host, 1, fast);
+        CHECK(Attach(TRUE) == RDCUCL_OK);
+        Fk.DelayOpcode = 0x5B;
+        Fk.DelayMs = 6000;
+        Fk.Script[0] = FK_ACT_NORMAL;
+        Fk.Script[1] = FK_ACT_SILENT;
+        Fk.ScriptLength = 2;
+        Fk.TmfAbort = FK_TMF_FAIL;
+        ReqInit(0, 0, 0x5B, 0);
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.TimeoutS = 60;
+        ReqInit(1, 1, 0, 0);
+        Req[1].R.TimeoutS = 1;
+        CHECK(Submit(0) == RDCUCL_OK);
+        CHECK(Submit(1) == RDCUCL_OK);
+        Settle();
+        Tick(1);
+        CHECK(Fk.AbortTasks == 1 && Fk.LunResets == 0 && Fk.PortResets == 0);
+        CHECK(Req[0].Done == 0);
+        Tick(5);
+        CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        CHECK(Fk.AbortTasks == 1 && Fk.LunResets == 0 && Fk.PortResets == 1);
+        CHECK(Req[1].Done == 1);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestProtectedRecoveryEvents(void)
+{
+    ULONG leg;
+
+    for (leg = 0; leg != 4; ++leg) {
+        Start(TRUE);
+        Fk.Pdt[0] = 5;
+        CHECK(Attach(TRUE) == RDCUCL_OK);
+        Fk.Script[0] = FK_ACT_SILENT;
+        Fk.Script[1] = FK_ACT_SILENT;
+        Fk.ScriptLength = 2;
+        Fk.TmfAbort = leg == 1 ? FK_TMF_SILENT : FK_TMF_FAIL;
+        ReqInit(0, 0, 0x5B, 0);
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        ReqInit(1, 1, 0, 0);
+        Req[1].R.TimeoutS = 1;
+        CHECK(Submit(0) == RDCUCL_OK && Submit(1) == RDCUCL_OK);
+        Settle();
+        Tick(1);
+        CHECK(Fk.AbortTasks == 1 && Fk.LunResets == 0);
+        if (leg == 0) {
+            CHECK(Fk.PortResets == 0 && Req[0].Done == 0);
+            Fk.TmfAbort = FK_TMF_ANSWER;
+            ReqInit(2, 0, 0, 0);
+            CHECK(Abort(0, 2) == RDCUCL_OK);
+            Settle();
+            CHECK(Fk.AbortTasks == 2 && Req[0].Done == 1 &&
+                  Req[0].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+        } else if (leg == 1) {
+            CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_BUS_RESET);
+        } else if (leg == 2) {
+            RDCUCL_STATUS status;
+
+            CHECK(Fk.PortResets == 0 && Req[0].Done == 0);
+            ReqInit(2, 0, 0, 0);
+            Fk.ResetAttention = 0;
+            ClFhEnter(&Host, CLFH_ENT_WORK);
+            status = RdcuUasResetDevice(Inst, &Req[2].R);
+            ClFhLeave(&Host, CLFH_ENT_WORK);
+            CHECK(status == RDCUCL_OK);
+            Settle();
+            CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_BUS_RESET);
+            CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+            CHECK(Fk.PortResets == 1 && Req[1].Done == 1);
+            Fk.ReadAct = FK_ACT_STALL;
+            ReqInit(3, 1, 0x28, 1);
+            CHECK(Submit(3) == RDCUCL_OK);
+            Settle();
+            CHECK(Fk.PortResets == 2 && Req[3].Done == 1);
+        } else {
+            CHECK(Fk.PortResets == 0 && Req[0].Done == 0);
+            Fk.TmfAbort = FK_TMF_ANSWER;
+            CHECK(CloseLun(0, RDCUUAS_SRB_NO_DEVICE) == RDCUCL_OK);
+            Settle();
+            CHECK(Fk.AbortTasks == 2 && Req[0].Done == 1 &&
+                  Req[0].R.SrbStatus == RDCUUAS_SRB_NO_DEVICE);
+        }
+        CHECK(Fk.PortResets == (leg == 2 ? 2UL : 1UL) && Req[1].Done == 1);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestOpticalReserve(void)
+{
+    RDCUUAS_STATS stats;
+    ULONG leg;
+    ULONG sent;
+    ULONG writerTag;
+    ULONG firstDelay;
+    BOOLEAN closeFirst;
+    BOOLEAN streamed;
+
+    for (leg = 0; leg != 4; ++leg) {
+        streamed = (BOOLEAN)((leg & 1) != 0);
+        closeFirst = (BOOLEAN)((leg & 2) != 0);
+        Start(streamed);
+        Fk.Pdt[0] = 5;
+        Fk.Pdt[1] = 5;
+        Fk.LunCount = 3;
+        Fk.LunList[2] = 2;
+        CHECK(Attach(streamed) == RDCUCL_OK);
+        firstDelay = closeFirst ? 599500UL : 10799500UL;
+        Fk.DelayOpcode = closeFirst ? 0x5B : 0xA1;
+        Fk.DelayMs = firstDelay;
+        if (closeFirst) {
+            ReqInit(0, 0, 0x5B, 0);
+        } else {
+            AtaInit(0, 0, 0xA1);
+        }
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.TimeoutS = closeFirst ? 600 : 10800;
+        AtaInit(1, 1, 0xA1);
+        Req[1].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[1].R.TimeoutS = 10800;
+        ReqInit(2, 1, 0, 0);
+        Req[2].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        ReqInit(3, 2, 0x28, 1);
+        sent = Fk.Commands;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Fk.Commands == sent + 1 && Fk.LastCdb0 == Fk.DelayOpcode);
+        writerTag = Fk.LastTag;
+        CHECK(Submit(1) == RDCUCL_OK);
+        CHECK(Submit(2) == RDCUCL_OK);
+        CHECK(Submit(3) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 0 && Req[1].Done == 0 && Req[2].Done == 0);
+        CHECK(Fk.Commands == sent + 2 && Fk.LastCdb0 == 0x28 && Fk.LastTag != writerTag);
+        CHECK(Req[3].Done == 1 && Req[3].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        Tick(11);
+        CHECK(Req[1].Done == 0 && Req[2].Done == 0 && Fk.PortResets == 0);
+        ReqInit(4, 2, 0x35, 0);
+        CHECK(Submit(4) == RDCUCL_OK);
+        Settle();
+        CHECK(Fk.Commands == sent + 3 && Fk.LastCdb0 == 0x35 && Fk.LastTag != writerTag);
+        CHECK(Req[4].Done == 1 && Req[4].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        Stats(&stats);
+        if (!streamed) {
+            CHECK(stats.QueueDepth == 1 && Fk.LiveMax == 2);
+        }
+        /* At the first writer's handback, hold the next writer so a
+           disk command can exercise its reserve too. */
+        Fk.DelayOpcode = 0xA1;
+        Fk.DelayMs = 10799500UL;
+        DeferIn(firstDelay - 11000UL);
+        CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        CHECK(Req[1].Done == 0 && Req[2].Done == 0);
+        CHECK(Fk.Commands == sent + 4 && Fk.LastCdb0 == 0xA1);
+        writerTag = Fk.LastTag;
+        ReqInit(5, 2, 0x28, 1);
+        CHECK(Submit(5) == RDCUCL_OK);
+        Settle();
+        CHECK(Fk.Commands == sent + 5 && Fk.LastCdb0 == 0x28 && Fk.LastTag != writerTag);
+        CHECK(Req[5].Done == 1 && Req[5].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        CHECK(Req[1].Done == 0 && Req[2].Done == 0);
+        DeferIn(Fk.DelayMs);
+        CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS &&
+              Req[2].Order > Req[1].Order && Fk.Commands == sent + 6);
+        CHECK(Fk.Tmfs == 0 && Fk.PortResets == 0);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestSharedLimitTag(void)
+{
+    Start(FALSE);
+    Fk.Pdt[0] = 5;
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.VerifySharedLimit = TRUE;
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(UasTestSharedLimitTag(Inst, 1, 0));
+    CHECK(!UasTestSharedLimitTag(Inst, 1, 8));
+    CHECK(!UasTestSharedLimitTag(Inst, 0, 0));
+    CHECK(!UasTestSharedLimitTag(Inst, 3, 0));
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestAbortTagRange(void)
+{
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.TmfAbort = FK_TMF_ANSWER;
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(UasTestSkipAbortTag(Inst, 0));
+    CHECK(UasTestSkipAbortTag(Inst, 3));
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    CHECK(Fk.Tmfs == 0);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestOpticalRundownQueue(void)
+{
+    RDCUUAS_STATS stats;
+    ULONG sent;
+
+    Start(FALSE);
+    Fk.Pdt[0] = 5;
+    Fk.Pdt[1] = 5;
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.DelayOpcode = 0xA1;
+    Fk.DelayMs = 12000;
+    AtaInit(0, 0, 0xA1);
+    AtaInit(1, 1, 0xA1);
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    Req[1].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    sent = Fk.Commands;
+    CHECK(Submit(1) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 0 && Req[1].Done == 0 && Fk.Commands == sent);
+
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    RdcuUasHoldDispatch(Inst);
+    RdcuUasSealDispatch(Inst);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Stats(&stats);
+    CHECK(stats.Holding && !stats.Sealed);
+    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+    CHECK(Req[0].Done == 0 && Fk.Commands == sent && Fk.Tmfs == 0);
+
+    AtaInit(2, 1, 0xA1);
+    Req[2].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(2) == RDCUCL_E_CANCELLED && Req[2].Done == 0);
+
+    Fk.TmfAbort = FK_TMF_ANSWER;
+    ReqInit(3, 0, 0, 0);
+    CHECK(Abort(0, 3) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+    CHECK(Fk.AbortTasks == 1 && Fk.PortResets == 0);
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    RdcuUasSealDispatch(Inst);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Stats(&stats);
+    CHECK(stats.Holding && stats.Sealed && Fk.Commands == sent);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestReserveRefusal(void)
+{
+    ULONG test, cmds;
+
+    for (test = 0; test != 3; ++test) {
+        Start(FALSE);
+        Fk.Pdt[0] = 5;
+        CHECK(Attach(FALSE) == RDCUCL_OK);
+        Fk.DelayOpcode = 0x5B;
+        Fk.DelayMs = 20000;
+        Fk.RefuseUntil = Now() + (test == 0 ? 2000UL : 11000UL);
+        Fk.RefuseStatus = test == 0 ? UAS_SCSI_BUSY : UAS_SCSI_TASK_SET_FULL;
+        ReqInit(0, 0, 0x5B, 0);
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.TimeoutS = 30;
+        ReqInit(1, 1, 0, 0);
+        if (test == 2) {
+            Req[1].R.Flags = RDCUUAS_RF_PAGING;
+        }
+        CHECK(Submit(0) == RDCUCL_OK);
+        CHECK(Submit(1) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[1].Done == 0);
+        cmds = Fk.Commands;
+        Tick(1);
+        CHECK(Req[1].Done == 0 && Fk.Commands > cmds);
+        if (test == 0) {
+            Tick(2);
+            CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        } else {
+            Tick(9);
+            if (test == 1) {
+                CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+            } else {
+                CHECK(Req[1].Done == 0);
+                Tick(2);
+                CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+            }
+        }
+        CHECK(Req[0].Done == 0 && Fk.Tmfs == 0 && Fk.PortResets == 0);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestBackgroundProtection(void)
+{
+    Start(TRUE);
+    Fk.Pdt[0] = 5;
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    ReqInit(0, 0, 0x5B, 0);
+    Req[0].R.Cdb[1] = 1;
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    Fk.ReadAct = FK_ACT_SILENT;
+    Fk.TmfAbort = FK_TMF_FAIL;
+    ReqInit(1, 1, 0x28, 1);
+    Req[1].R.TimeoutS = 1;
+    CHECK(Submit(1) == RDCUCL_OK);
+    Tick(1);
+    CHECK(Fk.AbortTasks == 1 && Fk.LunResets == 0 && Fk.PortResets == 0);
+    Fk.ProgressAscq = 8;
+    ReqInit(2, 0, 0, 0);
+    Req[2].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(2) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[2].Done == 1 && Req[2].Sense[13] == 8 && Fk.PortResets == 0);
+    Fk.ProgressAscq = 0;
+    ReqInit(3, 0, 0, 0);
+    Req[3].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(3) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[3].Done == 1 && Req[3].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    CHECK(Req[1].Done == 1 && Fk.PortResets == 1);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestPrivateBlank(void)
+{
+    ULONG leg;
+
+    ULONG cmds;
+
+    for (leg = 0; leg < 9; ++leg) {
+        Start(TRUE);
+        Fk.Pdt[0] = 5;
+        Fk.CurrentProfile = (leg == 3) ? 0x09 : 0x0A;
+        Fk.DiscStatus = 1;
+        FakeLe.StreamsLimit = 2;
+        CHECK(Attach(TRUE) == RDCUCL_OK);
+        ReqInit(0, 0, 0x46, 0);
+        Req[0].R.Cdb[8] = 8;
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.Length = 8;
+        Req[0].R.Direction = UAS_DIR_IN;
+        Req[0].R.Buffer = Req[0].Buf;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 1 && Req[0].Buf[7] == Fk.CurrentProfile);
+
+        Fk.DelayOpcode = 0xA1;
+        Fk.DelayMs = 14000;
+        AtaInit(1, 0, 0xA1);
+        Req[1].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[1].R.TimeoutS = leg == 2 ? 1 : 30;
+        Fk.RejectBlankImmed = (BOOLEAN)(leg == 4);
+        cmds = Fk.Commands;
+        CHECK(Submit(1) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[1].Done == 0 && Req[1].R.Cdb[1] == 0);
+        CHECK(Fk.LastCdb[1] == (leg == 3 || leg == 4 ? 0 : 0x10));
+        CHECK(Fk.Commands == cmds + (leg == 4 ? 2 : 1));
+        ReqInit(2, 1, 0x28, 1);
+        CHECK(Submit(2) == RDCUCL_OK);
+        Settle();
+        if (leg == 3 || leg == 4) {
+            Tick(11);
+            CHECK(Req[1].Done == 0 && Req[2].Done == 0);
+            Tick(3);
+            CHECK(Req[1].Done == 1 && Req[1].Order < Req[2].Order);
+        } else {
+            CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+            if (leg == 0) {
+                Tick(2);
+                CHECK(Req[1].Done == 0);
+                Fk.DiscStatus = 0;
+                Tick(2);
+                CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+            } else if (leg == 1) {
+                ReqInit(3, 0, 0, 0);
+                CHECK(Abort(1, 3) == RDCUCL_OK);
+                Settle();
+                CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+            } else if (leg == 2) {
+                Tick(1);
+                CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+            } else if (leg < 7) {
+                Fk.DeferredCode = leg == 5 ? 0x71 : 0x73;
+                Tick(1);
+                CHECK(Req[1].Done == 1 && Req[1].R.ScsiStatus == UAS_SCSI_CHECK_CONDITION &&
+                      Req[1].R.SrbStatus == (RDCUUAS_SRB_ERROR | RDCUUAS_SRB_AUTOSENSE_VALID) &&
+                      Req[1].Sense[0] == Fk.DeferredCode);
+            } else {
+                Fk.ScriptAt = 0;
+                Fk.ScriptLength = 1;
+                Fk.Script[0] = FK_ACT_SILENT;
+                Tick(1);
+                CHECK(Req[1].Done == 0 && Fk.Tmfs == 0);
+                if (leg == 7) {
+                    ReqInit(3, 0, 0, 0);
+                    CHECK(Abort(1, 3) == RDCUCL_OK);
+                    Settle();
+                    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+                } else {
+                    Tick(1);
+                    CHECK(Req[1].Done == 0 && Fk.AbortTasks == 1);
+                    Fk.DiscStatus = 0;
+                    Tick(2);
+                    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+                }
+            }
+        }
+        CHECK(Fk.Tmfs == (leg >= 7 ? 1UL : 0UL) && Fk.LunResets == 0 &&
+              Fk.PortResets == 0 && Fk.LiveMax == 1);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestOpticalNoManagementTag(void)
+{
+    ULONG leg;
+    RDCUUAS_STATS stats;
+    BOOLEAN canReplace;
+
+    for (leg = 0; leg != 4; ++leg) {
+        Start((BOOLEAN)(leg >= 2));
+        canReplace = (BOOLEAN)(leg == 3);
+        if (leg >= 2) {
+            FakeLe.StreamsLimit = canReplace ? 4 : 3;
+        }
+        Fk.Pdt[0] = 5;
+        CHECK(Attach((BOOLEAN)(leg >= 2)) == RDCUCL_OK);
+        Stats(&stats);
+        CHECK(stats.QueueDepth == (leg >= 2 ? FakeLe.StreamsLimit - 1 : 1));
+        Fk.Script[0] = FK_ACT_SILENT;
+        Fk.ScriptLength = 1;
+        Fk.DelayOpcode = 0x28;
+        Fk.DelayMs = 2000;
+        Fk.TmfAbort = FK_TMF_SILENT;
+        ReqInit(0, 0, 0x5B, 0);
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.TimeoutS = 6;
+        ReqInit(1, 1, 0x28, 0);
+        Req[1].R.TimeoutS = 1;
+        CHECK(Submit(0) == RDCUCL_OK);
+        CHECK(Submit(1) == RDCUCL_OK);
+        Settle();
+        Tick(1);
+        CHECK(Req[0].Done == 0 && Req[1].Done == 1);
+        CHECK(Fk.AbortTasks == 1 && Fk.LunResets == 0 && Fk.PortResets == 0);
+        if (canReplace) {
+            Fk.TmfAbort = FK_TMF_ANSWER;
+        }
+        if ((leg & 1) != 0) {
+            ReqInit(2, 0, 0, 0);
+            CHECK(Abort(0, 2) == RDCUCL_OK);
+            Settle();
+        } else {
+            Tick(2);
+        }
+        CHECK(Fk.AbortTasks == (canReplace ? 2UL : 1UL) &&
+              Fk.LunResets == 0 && Fk.PortResets == 1);
+        CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus ==
+              (canReplace ? RDCUUAS_SRB_ABORTED : RDCUUAS_SRB_BUS_RESET));
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestSilentReserve(void)
+{
+    ULONG cmds, i;
+
+    Start(FALSE);
+    Fk.Pdt[0] = 5;
+    ClFhConfigStore(&Host, 1, 1);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.DelayOpcode = 0x5B;
+    Fk.DelayMs = 16000;
+    Fk.ReadAct = FK_ACT_SILENT;
+    ReqInit(0, 0, 0x5B, 0);
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    for (i = 1; i <= 2; ++i) {
+        ReqInit((int)i, 1, 0x28, 1);
+        Req[i].R.TimeoutS = 1;
+        CHECK(Submit((int)i) == RDCUCL_OK);
+        Settle();
+        Tick(1);
+        CHECK(Req[i].Done == 1 && Req[i].R.SrbStatus == RDCUUAS_SRB_TIMEOUT);
+    }
+    CHECK(Fk.AbortTasks == 2 && Fk.PortResets == 0);
+    Fk.ReadAct = FK_ACT_NORMAL;
+    cmds = Fk.Commands;
+    ReqInit(3, 1, 0x28, 1);
+    CHECK(Submit(3) == RDCUCL_OK);
+    Tick(11);
+    CHECK(Req[0].Done == 0 && Req[3].Done == 0 && Fk.Commands == cmds);
+    Tick(3);
+    CHECK(Req[0].Done == 1 && Req[3].Done == 1 && Fk.AbortTasks == 2 && Fk.PortResets == 0);
+    ReqInit(4, 0, 0x5B, 0);
+    Req[4].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    ReqInit(5, 1, 0x28, 1);
+    CHECK(Submit(4) == RDCUCL_OK && Submit(5) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[4].Done == 0 && Req[5].Done == 1 && Req[5].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestReserveDataDirections(void)
+{
+    RDCUCL_PIPE *out;
+
+    Start(FALSE);
+    Fk.Pdt[0] = 5;
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.HoldDataOut = TRUE;
+    Fk.DelayOpcode = 0x04;
+    Fk.DelayFinalOnly = TRUE;
+    Fk.DelayMs = 14399500UL;
+    ReqInit(0, 0, 0x04, 0);
+    Req[0].R.CdbLength = 6;
+    Req[0].R.Cdb[1] = 0x11;
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    Req[0].R.TimeoutS = 14400;
+    Req[0].R.Length = 12;
+    Req[0].R.Direction = UAS_DIR_OUT;
+    Req[0].R.Buffer = Req[0].Buf;
+    Req[0].Buf[3] = 8;
+    Req[0].Buf[8] = 0x98;
+    ReqInit(1, 1, 0x28, 1);
+    ReqInit(2, 1, 0x2A, 1);
+    memset(Req[2].Buf, 0xC7, 512);
+    CHECK(Submit(0) == RDCUCL_OK);
+    CHECK(Submit(1) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 0 && Req[1].Done == 1 && Req[1].Buf[0] == 0x11);
+    CHECK(Submit(2) == RDCUCL_OK);
+    Settle();
+    out = FkPipe(Fk.EpOut);
+    CHECK(Req[2].Done == 0 && out != NULL && out->Queued == 1 &&
+          out->Head != NULL && out->Head->Buffer == Req[0].Buf);
+    Fk.HoldDataOut = FALSE;
+    Settle();
+    CHECK(Req[0].Done == 0);
+    CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    CHECK(memcmp(Fk.FormatData, Req[0].Buf, 12) == 0 &&
+          Fk.WriteLength == 512 && memcmp(Fk.WriteData, Req[2].Buf, 512) == 0);
+    DeferIn(Fk.DelayMs);
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    CHECK(Fk.Tmfs == 0 && Fk.PortResets == 0);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestProtectedKeptDeparture(void)
+{
+    Start(FALSE);
+    Fk.Pdt[0] = 5;
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.HoldDataOut = TRUE;
+    ReqInit(0, 0, 0x04, 0);
+    Req[0].R.CdbLength = 6;
+    Req[0].R.Cdb[1] = 0x11;
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    Req[0].R.Length = 12;
+    Req[0].R.Direction = UAS_DIR_OUT;
+    Req[0].R.Buffer = Req[0].Buf;
+    Req[0].Buf[3] = 8;
+    Req[0].Buf[8] = 0x98;
+    ReqInit(1, 1, 0x28, 1);
+    CHECK(Submit(0) == RDCUCL_OK && Submit(1) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 0 && Req[1].Done == 1);
+    CHECK(FakeLeKeep(FkPipe(Fk.EpOut)));
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    RdcuUasDepart(Inst);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    Settle();
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_KEPT &&
+          Req[0].R.Transferred == 0 && Req[0].Buf[8] == 0x98);
+    CHECK(Fk.Tmfs == 0 && Fk.PortResets == 0);
+    ExpectKept = 1;
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestPrivateFormat(void)
+{
+    Start(TRUE);
+    Fk.Pdt[0] = 5;
+    Fk.CurrentProfile = 0x0A;
+    FakeLe.StreamsLimit = 2;
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    ReqInit(0, 0, 0x46, 0);
+    Req[0].R.Cdb[8] = 8;
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    Req[0].R.Length = 8;
+    Req[0].R.Direction = UAS_DIR_IN;
+    Req[0].R.Buffer = Req[0].Buf;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    ReqInit(1, 0, 0x04, 0);
+    Req[1].R.CdbLength = 6;
+    Req[1].R.Cdb[1] = 0x11;
+    Req[1].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    Req[1].R.Length = 12;
+    Req[1].R.Direction = UAS_DIR_OUT;
+    Req[1].R.Buffer = Req[1].Buf;
+    Req[1].Buf[3] = 8;
+    Req[1].Buf[8] = 0x98;
+    CHECK(Submit(1) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[1].Done == 0 && Fk.FormatData[1] == 2 && Req[1].Buf[1] == 0 &&
+          memcmp(Fk.FormatData + 2, Req[1].Buf + 2, 10) == 0);
+    ReqInit(2, 1, 0x2A, 1);
+    CHECK(Submit(2) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[2].Done == 1 && Req[1].Done == 0);
+    Tick(2);
+    CHECK(Req[1].Done == 0);
+    Fk.DiscStatus = 0x98;
+    Tick(2);
+    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS &&
+          Req[1].R.Transferred == 12 && Fk.Tmfs == 0 && Fk.PortResets == 0);
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestPrivateCloseAndFlush(void)
+{
+    ULONG leg;
+
+    for (leg = 0; leg != 2; ++leg) {
+        Start(TRUE);
+        Fk.Pdt[0] = 5;
+        Fk.CurrentProfile = 0x0A;
+        FakeLe.StreamsLimit = 2;
+        CHECK(Attach(TRUE) == RDCUCL_OK);
+        ReqInit(0, 0, 0x46, 0);
+        Req[0].R.Cdb[8] = 8;
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.Length = 8;
+        Req[0].R.Direction = UAS_DIR_IN;
+        Req[0].R.Buffer = Req[0].Buf;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+
+        ReqInit(1, 0, (UCHAR)(leg == 0 ? 0x5B : 0x35), 0);
+        if (leg == 0) {
+            Req[1].R.Cdb[2] = 2;
+        }
+        Req[1].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Fk.DelayOpcode = Req[1].R.Cdb[0];
+        Fk.DelayMs = 12000;
+        CHECK(Submit(1) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[1].Done == 0 && Req[1].R.Cdb[1] == 0 &&
+              Fk.LastCdb[1] == (leg == 0 ? 1 : 2));
+        ReqInit(2, 1, 0x28, 1);
+        CHECK(Submit(2) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[2].Done == 1 && Req[1].Done == 0);
+        Tick(2);
+        CHECK(Req[1].Done == 0);
+        Fk.DiscStatus = 2;
+        Fk.PersistenceEvent = 1;
+        Tick(2);
+        CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        CHECK(Fk.Tmfs == 0 && Fk.PortResets == 0 && Fk.LiveMax == 1);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestVerifiedReserveLimit(void)
+{
+    ULONG leg;
+    ULONG start;
+
+    for (leg = 0; leg != 2; ++leg) {
+        Start(FALSE);
+        Fk.Pdt[0] = 5;
+        Fk.CurrentProfile = 0x0A;
+        Fk.VerifySharedLimit = (BOOLEAN)(leg != 0);
+        CHECK(Attach(FALSE) == RDCUCL_OK);
+        ReqInit(0, 0, 0x46, 0);
+        Req[0].R.Cdb[8] = 8;
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        Req[0].R.Length = 8;
+        Req[0].R.Direction = UAS_DIR_IN;
+        Req[0].R.Buffer = Req[0].Buf;
+        ReqInit(1, 1, 0, 0);
+        CHECK(Submit(0) == RDCUCL_OK && Submit(1) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+
+        Fk.DelayOpcode = 0xA1;
+        Fk.DelayMs = 14000;
+        Fk.RefuseUntil = Now() + 13000;
+        Fk.RefuseStatus = UAS_SCSI_TASK_SET_FULL;
+        AtaInit(2, 0, 0xA1);
+        Req[2].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        ReqInit(3, 1, 0, 0);
+        start = Fk.Commands;
+        CHECK(Submit(2) == RDCUCL_OK && Submit(3) == RDCUCL_OK);
+        Settle();
+        Tick(11);
+        CHECK(Req[2].Done == 0 && Fk.Tmfs == 0 && Fk.PortResets == 0);
+        if (leg != 0) {
+            CHECK(Req[3].Done == 0 && Fk.Commands == start + 3);
+        } else {
+            CHECK(Req[3].Done == 1 && Req[3].R.SrbStatus == RDCUUAS_SRB_TIMEOUT &&
+                  Fk.Commands > start + 3);
+        }
+        Tick(3);
+        CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        if (leg != 0) {
+            CHECK(Req[3].Done == 1 && Req[3].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        }
+        AtaInit(4, 0, 0xA1);
+        Req[4].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        CHECK(Submit(4) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[4].Done == 0 && Fk.LastCdb[0] == 0xA1 &&
+              Fk.LastCdb[1] == (leg != 0 ? 0x10 : 0));
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
+static void TestInternalOpticalReserve(void)
+{
+    RDCUCL_STATUS status;
+    ULONG cmds;
+
+    Start(FALSE);
+    Fk.Pdt[0] = 5;
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.DelayOpcode = 0x5B;
+    Fk.DelayMs = 16000;
+    ReqInit(0, 0, 0x5B, 0);
+    Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    CHECK(HoldLun(1, 1) == RDCUCL_OK);
+    cmds = Fk.Commands;
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    status = UasTestInternalSync(Inst, 1, 500);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    CHECK(status == RDCUCL_E_TIMEOUT && Fk.Commands == cmds);
+    CHECK(HoldLun(1, 0) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 0 && Fk.Commands == cmds);
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    status = UasTestInternalSync(Inst, 1, 500);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    CHECK(status == RDCUCL_OK && Fk.Commands == cmds + 1 && Req[0].Done == 0);
+    CHECK(Fk.Tmfs == 0 && Fk.PortResets == 0);
+    Done(__LINE__);
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    Fk.DelayOpcode = 0x28;
+    Fk.DelayMs = 2000;
+    ReqInit(0, 0, 0x28, 1);
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    cmds = Fk.Commands;
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    status = UasTestInternalSync(Inst, 1, 500);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    CHECK(status == RDCUCL_E_TIMEOUT && Fk.Commands == cmds);
+    Tick(2);
+    CHECK(Req[0].Done == 1 && Fk.Commands == cmds + 1);
+    Done(__LINE__);
+}
+
+static void TestOpticalRecoveryPolicy(void)
+{
+    static const RDCUUAS_RP_GENERATION blockers[] = { { 1, 2, 8, FALSE }, { 0, 0, 3, TRUE } };
+    RDCUUAS_RP_GENERATION retired;
+    RDCUUAS_RP_FACTS f;
+    RDCUUAS_RP_DECISION d;
+
+    memset(&f, 0, sizeof(f));
+    f.WithinRundown = TRUE;
+    f.HasVictim = TRUE;
+    f.LiveTask = TRUE;
+    f.Trigger = RdcuUasRpExpire;
+    f.TmfTag = TRUE;
+    f.OtherProtected = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpAbort);
+    f.Trigger = RdcuUasRpCancel;
+    f.Abort = RdcuUasRpPending;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDrain);
+    f.Abort = RdcuUasRpSucceeded;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDrain);
+    f.Abort = RdcuUasRpFailed;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer && !d.Unresponsive);
+    f.ProtectedVictim = TRUE;
+    f.OtherProtectedOnLun = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+    f.OtherProtectedOnLun = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+    f.LunReset = RdcuUasRpFailed;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+    f.ResponseExpired = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer && !d.Unresponsive);
+    f.TmfSendCompleted = TRUE;
+    f.NexusProgress = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer && !d.Unresponsive);
+    f.NexusProgress = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDeviceReset && d.Unresponsive);
+    f.TmfSendCompleted = FALSE;
+    f.SharedPathFailed = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDeviceReset && d.Unresponsive);
+
+    f.SharedPathFailed = FALSE;
+    f.OtherProtected = FALSE;
+    f.LunReset = RdcuUasRpUntried;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpLunReset);
+    f.LunReset = RdcuUasRpSucceeded;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDrain);
+    f.LunReset = RdcuUasRpFailed;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDeviceReset);
+    f.TmfTag = FALSE;
+    f.Abort = RdcuUasRpUntried;
+    f.LunReset = RdcuUasRpUntried;
+    f.OnlyVictim = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDeviceReset && !d.Unresponsive);
+    f.DeviceResetTried = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone);
+    f.DeviceResetTried = FALSE;
+    f.OnlyVictim = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+
+    f.FinalIu = TRUE;
+    f.OnlyVictim = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+    f.Handback = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpRetire);
+    f.Handback = FALSE;
+    f.DrainOrGrace = TRUE;
+    f.TmfTag = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDrain);
+    f.DrainOrGrace = FALSE;
+    f.OtherProtected = TRUE;
+    f.OtherProtectedOnLun = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+    f.FinalIu = FALSE;
+    f.PrivatePoll = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpAbort);
+    f.Abort = RdcuUasRpFailed;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpRetire);
+    f.HasVictim = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpRetire);
+
+    memset(&f, 0, sizeof(f));
+    f.Trigger = RdcuUasRpFault;
+    f.WithinRundown = TRUE;
+    f.HasVictim = TRUE;
+    f.LiveTask = TRUE;
+    f.ProtectedVictim = TRUE;
+    f.TmfTag = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpAbort);
+    f.TmfTag = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer);
+    f.SharedPathFailed = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDeviceReset && d.Unresponsive);
+
+    memset(&f, 0, sizeof(f));
+    f.Trigger = RdcuUasRpReconsider;
+    f.WithinRundown = TRUE;
+    f.Owed = TRUE;
+    f.Deferred = TRUE;
+    f.OtherProtected = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone && !d.Rearm && !d.ClearDeferred);
+    f.Blockers = blockers;
+    f.BlockerCount = sizeof(blockers) / sizeof(blockers[0]);
+    retired = blockers[0];
+    f.Retired = &retired;
+    retired.Generation--;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone && !d.Rearm);
+    retired.Generation++;
+    retired.Tag++;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone && !d.Rearm);
+    retired = blockers[0];
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer && d.Rearm);
+    retired = blockers[1];
+    retired.Marker = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone && !d.Rearm);
+    retired.Marker = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDefer && d.Rearm);
+    f.OtherProtected = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpDeviceReset && d.Rearm);
+    f.Retired = NULL;
+    f.NewProtectedFault = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Rearm);
+    f.NewProtectedFault = FALSE;
+    f.SharedPathFailed = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Rearm && d.Unresponsive);
+    f.ResetOccurred = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(!d.Rearm && d.ClearDeferred);
+    f.ResetOccurred = FALSE;
+    f.Owed = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone && d.ClearDeferred);
+    f.Owed = TRUE;
+    f.Gone = TRUE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone && d.ClearDeferred);
+    f.Gone = FALSE;
+    f.WithinRundown = FALSE;
+    RdcuUasRpDecide(&f, &d);
+    CHECK(d.Action == RdcuUasRpNone);
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuastxBody)
 {
@@ -4149,6 +5903,25 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
        host's services some 24,000 times, so ten million ends a loop by
        itself (the fake host exits 3), with no kill from outside. */
     ClFhCallLimit = 10000000UL;
+    TestProtectedRecovery();
+    TestProtectedRecoveryEvents();
+    TestOpticalReserve();
+    TestSharedLimitTag();
+    TestAbortTagRange();
+    TestOpticalRundownQueue();
+    TestReserveRefusal();
+    TestBackgroundProtection();
+    TestPrivateBlank();
+    TestOpticalNoManagementTag();
+    TestSilentReserve();
+    TestReserveDataDirections();
+    TestProtectedKeptDeparture();
+    TestPrivateFormat();
+    TestPrivateCloseAndFlush();
+    TestVerifiedReserveLimit();
+    TestInternalOpticalReserve();
+    TestOpticalRecoveryPolicy();
+    TestOpticalClock();
     TestAttach();
     TestCommandSize();
     TestStoreJet(TRUE);
@@ -4160,6 +5933,17 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestCheckCondition();
     TestResponse();
     TestTimeout();
+#if defined(RDCUUAS_RF_TIMED)
+    TestScopedExpiry();
+    TestScopedRecovery();
+    TestScopedLadder();
+    TestScopedStreamCutoff();
+    TestScopedProbeGate();
+    TestScopedWakeGeneration();
+    TestScopedPump();
+    TestScopedAbortSkip();
+    TestScopedMixedVictims();
+#endif
     TestRefused();
     TestGoneDuringCancel();
     TestParams();
@@ -4167,6 +5951,10 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestResetFlush();
     TestDetach();
     TestKept();
+    TestLateHandback(FALSE, FALSE, TRUE);
+    TestLateHandback(TRUE, FALSE, TRUE);
+    TestLateHandback(TRUE, TRUE, TRUE);
+    TestLateHandback(FALSE, TRUE, FALSE);
     TestKeptTmf();
     TestSecondInterface();
     TestLateTick();
@@ -4184,8 +5972,10 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestSealed();
     TestGoneWhileSealed();
     TestResumeFail();
+    TestStrongIdentity();
     TestCloseRace();
     TestSettings();
+    TestOpticalBlank();
     TestAtaReplay();
     TestFastReset();
     TestFastCancel();

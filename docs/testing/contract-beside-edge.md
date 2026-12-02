@@ -1,5 +1,7 @@
 # The contract's services and entries, drafts, on the fake host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0002, section 11: the draft headers of the class-driver contract's beside edge, `src/include/rdcuclsv.h` (the host's services), and of its entries, `src/include/rdcuclen.h` (the class table and the executor's rules), under the one draft mark of `rdcuclle.h`, built with the fake host `tests/host/rdcuclfh.c` and checked by its self-test `tests/host/rdcuclth.c`, with two compilers.
 
 ## What was run

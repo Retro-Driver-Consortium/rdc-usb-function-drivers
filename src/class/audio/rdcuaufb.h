@@ -15,7 +15,7 @@
 #ifndef RDCUAUFB_H
 #define RDCUAUFB_H
 #include "rdcuaura.h"
-#include "rdcuauwa.h"
+#include "rdcuauwt.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

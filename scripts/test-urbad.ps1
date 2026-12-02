@@ -38,7 +38,7 @@
 # rdcumdwg.c, each of which the glue's own cases must catch.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-urbad.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # The base types are in src/include/rdcutypes.h. Every test is built at every run. Exit 0 when each test built
 # with no warning and passed and every altered copy was caught; 1 otherwise.
@@ -49,6 +49,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -57,6 +58,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -75,8 +77,9 @@ $Unit = Join-Path $Adapt "rdcuclau.c"
 $KTest = Join-Path $Root "tests\host\rdcuclwx.c"
 $KFake = Join-Path $Root "tests\host\urbwdm"
 $KUnits = @("rdcuclaw.c", "rdcuclwh.c", "rdcuclau.c", "rdcuclwm.c")
-$UasDir = Join-Path $Root "src\class\uas"
-$UasUnits = @("rdcuasxp.c", "rdcuasdc.c", "rdcuasiu.c" | ForEach-Object { Join-Path $UasDir $_ })
+$UasDir = Join-Path $Root "src\basic\uas"
+$CdromDir = Join-Path $Root "src\basic\cdrom"
+$UasUnits = @("rdcuasxp.c", "rdcuasrp.c", "rdcuasdc.c", "rdcuasiu.c" | ForEach-Object { Join-Path $UasDir $_ })
 $BTest = Join-Path $Root "tests\host\rdcumsbw.c"
 $BExtra = @((Join-Path $Root "src\basic\storage\rdcumsco.c"), (Join-Path $Root "src\common\rdcuclsx.c"), (Join-Path $Root "src\common\rdcuclut.c"),
     (Join-Path $Root "src\common\rdcuscmd.c"), (Join-Path $Root "src\basic\storage\rdcumscw.c"))
@@ -221,8 +224,8 @@ $KMutants = @(
     @{ Name = "zlp-dropped-ok"; File = "rdcuclaw.c"; Old = "if (dropped) {"; New = "if (dropped && x->Length == 0x7FFFFFFFUL) {" },
     @{ Name = "zlp-status"; File = "rdcuclaw.c"; Old = "result = RdcuClAuBulkEnd(&p->Au, x, RDCUCL_OK, st, &actual);"; New = "result = RdcuClAuBulkEnd(&p->Au, x, RDCUCL_OK, RDCUCL_OK, &actual);" },
     @{ Name = "cancel-in-send"; File = "rdcuclaw.c"; Old = "if (s->State == AW_S_BUSY && !s->InSubmit && !s->Ended) {"; New = "if (s->State == AW_S_BUSY && !s->Ended) {" },
-    @{ Name = "submit-hold-lost"; File = "rdcuclaw.c"; Old = "if (s->State != AW_S_BUSY || !s->Ended || s->InSubmit || s->Cancelling != 0) {"; New = "if (s->State != AW_S_BUSY || !s->Ended || s->Cancelling != 0) {" },
-    @{ Name = "cancel-hold-lost"; File = "rdcuclaw.c"; Old = "if (s->State != AW_S_BUSY || !s->Ended || s->InSubmit || s->Cancelling != 0) {"; New = "if (s->State != AW_S_BUSY || !s->Ended || s->InSubmit) {" },
+    @{ Name = "submit-hold-lost"; File = "rdcuclaw.c"; Old = "if (!s->Ended || s->InSubmit || s->Cancelling != 0) {"; New = "if (!s->Ended || s->Cancelling != 0) {" },
+    @{ Name = "cancel-hold-lost"; File = "rdcuclaw.c"; Old = "if (!s->Ended || s->InSubmit || s->Cancelling != 0) {"; New = "if (!s->Ended || s->InSubmit) {" },
     @{ Name = "sender-no-cancel"; File = "rdcuclaw.c"; Old = "cancel = (BOOLEAN)(s->CancelAsked && !s->Ended);"; New = "cancel = FALSE;" },
     @{ Name = "sender-gap"; File = "rdcuclaw.c"; Old = "    if (!cancel) {`r`n        s->InSubmit = 0;`r`n        AwQueue(dev, s);`r`n    }`r`n    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (!cancel) {`r`n        return;`r`n    }`r`n    /* CancelAsked is set: no later cancel is made, so this is the one */`r`n    (void)IoCancelIrp(s->Irp);"; New = "    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (cancel) {`r`n        (void)IoCancelIrp(s->Irp);`r`n    }" },
     @{ Name = "cancel-queued-lost"; File = "rdcuclaw.c"; Old = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD) && !s->CancelAsked) {"; New = "(s->State == AW_S_BUSY || s->State == AW_S_HELD) && !s->CancelAsked) {" },
@@ -278,21 +281,24 @@ $KMutants = @(
     # record 0031, section 14: the bounded waits (questions 931 and 932) and the threads' ends on 98 (question 930)
     @{ Name = "aw-request-unbounded"; File = "rdcuclaw.c"; Old = "        timeout_ms = AW_REQ_MS;"; New = "        timeout_ms = 0x7FFFFFFFUL;" },
     @{ Name = "aw-cancel-unbounded"; File = "rdcuclaw.c"; Old = "due.QuadPart = Int32x32To64((LONG)AW_CANCEL_MS, -10000L);"; New = "due.QuadPart = Int32x32To64((LONG)0x7FFFFFFFL, -10000L);" },
-    @{ Name = "aw-left-not-dead"; File = "rdcuclaw.c"; Old = "                AwDie(dev);`r`n                return FALSE;"; New = "                (void)AwDie;`r`n                return FALSE;" },
+    @{ Name = "aw-left-not-dead"; File = "rdcuclaw.c"; Old = "                dev->Dead = TRUE;`r`n                dev->Requests--;"; New = "                dev->Requests--;" },
     @{ Name = "aw-left-not-left"; File = "rdcuclaw.c"; Old = "                r->State = AW_RQ_LEFT;"; New = "                r->State = AW_RQ_WAITED;" },
     @{ Name = "aw-done-frees-not"; File = "rdcuclaw.c"; Old = "    if (left) {`r`n        ExFreePool(r);"; New = "    if (left && r == NULL) {`r`n        ExFreePool(r);" },
     @{ Name = "aw-data-not-bounced"; File = "rdcuclaw.c"; Old = "        AwCopy((PUCHAR)r->Urb + at, &r->Data, sizeof(PVOID));"; New = "        (void)0;" },
     @{ Name = "aw-data-not-back"; File = "rdcuclaw.c"; Old = "                AwCopy(data, r->Data, length);"; New = "                (void)0;" },
     @{ Name = "aw-dead-sends"; File = "rdcuclaw.c"; Old = "    if (AwDead(dev)) {`r`n        return RDCUCL_E_GONE;`r`n    }"; New = "    (void)AwDead;" },
-    @{ Name = "aw-dead-admits"; File = "rdcuclaw.c"; Old = "    r = dev->Dead ? RDCUCL_E_REFUSED : RdcuClAuAdmit(&p->Au, x);"; New = "    r = RdcuClAuAdmit(&p->Au, x);" },
+    @{ Name = "aw-handoff-admits-bulk"; File = "rdcuclaw.c"; Old = "(dev->Dead || dev->Handoff) ? RDCUCL_E_REFUSED"; New = "dev->Dead ? RDCUCL_E_REFUSED" },
+    @{ Name = "aw-handoff-admits-control"; File = "rdcuclaw.c"; Old = "    if (dev->Handoff) {"; New = "    if (dev->Handoff && dev->Dead) {" },
+    @{ Name = "aw-handoff-admits-pending"; File = "rdcuclaw.c"; Old = "            if (p->Pending != 0 || p->Holds != 0 || p->Closing) {"; New = "            if (p->Holds != 0 || p->Closing) {" },
+    @{ Name = "aw-dead-admits"; File = "rdcuclaw.c"; Old = "(dev->Dead || dev->Handoff) ? RDCUCL_E_REFUSED"; New = "dev->Handoff ? RDCUCL_E_REFUSED" },
     @{ Name = "aw-drain-unbounded"; File = "rdcuclaw.c"; Old = "        late = (BOOLEAN)(gone >= (ULONGLONG)AW_DRAIN_MS * 10000UL);"; New = "        late = (BOOLEAN)(gone == 0 && gone != 0);" },
     @{ Name = "aw-request-call-not-counted"; File = "rdcuclaw.c"; Old = "    due.QuadPart = took >= bound ? 0 : -(LONGLONG)(bound - took);"; New = "    due.QuadPart = -(LONGLONG)bound + (LONGLONG)(took - took);" },
     @{ Name = "aw-drain-abort-full"; File = "rdcuclaw.c"; Old = "&urb, NULL, 0, 0, FALSE, left);"; New = "&urb, NULL, 0, 0, FALSE, 0);" },
-    @{ Name = "aw-kept-status"; File = "rdcuclaw.c"; Old = "            x->Status = RDCUCL_E_KEPT;"; New = "            x->Status = RDCUCL_E_CANCELLED;" },
-    @{ Name = "aw-kept-iso-packet-status"; File = "rdcuclaw.c"; Old = "                    x->Packets[i].Status = RDCUCL_E_KEPT;"; New = "                    ;" },
+    @{ Name = "aw-kept-status"; File = "rdcuclaw.c"; Old = "            x->Status = dev->KeepRelease != NULL ? RDCUCL_E_KEPT_PENDING : RDCUCL_E_KEPT;"; New = "            x->Status = RDCUCL_E_CANCELLED;" },
+    @{ Name = "aw-kept-iso-packet-status"; File = "rdcuclaw.c"; Old = "                    x->Packets[i].Status = x->Status;"; New = "                    ;" },
     @{ Name = "aw-kept-iso-packet-bytes"; File = "rdcuclaw.c"; Old = "                    x->Packets[i].Actual = 0;"; New = "                    ;" },
     @{ Name = "aw-kept-slots-freed"; File = "rdcuclaw.c"; Old = "    if (!kept) {`r`n        AwSlotsFree(slots, count);`r`n    }"; New = "    AwSlotsFree(slots, count);" },
-    @{ Name = "aw-kept-function-freed"; File = "rdcuclaw.c"; Old = "    if (dev->KeptSlots == 0) {`r`n        AwDevFree(dev);`r`n    }"; New = "    AwDevFree(dev);" },
+    @{ Name = "aw-kept-function-freed"; File = "rdcuclaw.c"; Old = "    freeIt = (BOOLEAN)(dev->KeptSlots == 0 && !dev->DpcBusy);"; New = "    freeIt = (BOOLEAN)(!dev->DpcBusy);" },
     @{ Name = "aw-held-answer"; File = "rdcuclaw.c"; Old = "        /* a transfer of it was kept: nothing of it ends again */`r`n        return RDCUCL_E_KEPT;"; New = "        return RDCUCL_E_BUSY;" },
     @{ Name = "wh-join-object-98"; File = "rdcuclwh.c"; Old = "    if (host->JoinThread) {"; New = "    if (host != NULL) {" },
     @{ Name = "wh-join-version"; File = "rdcuclwh.c"; Old = "host->JoinThread = IoIsWdmVersionAvailable(1, 0x10);"; New = "host->JoinThread = IoIsWdmVersionAvailable(1, 0x00);" },
@@ -405,11 +411,12 @@ function Build-One {
     $incs = @($Adapt, $Inc)
     if ($First -ne "") { $incs = @($First) + $incs }
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -418,7 +425,7 @@ function Build-One {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { & $Exe 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -468,8 +475,8 @@ function Build-K {
     # the test's kernel before any kit's
     $incs = @($KFake, $Adapt, $Inc)
     if (-not $Bulk -and -not $Midi) {
-        $srcs += $UasUnits
-        $incs += $UasDir
+        $srcs += $UasUnits + @(Join-Path $CdromDir "rdcuomc.c")
+        $incs += @($UasDir, $CdromDir)
         $Opt += $(if ($Tool -eq "ow") { "-dRDCU_TEST_UAS" } else { "/DRDCU_TEST_UAS" })
     }
     if ($Bulk) { $incs += $BInc }
@@ -483,7 +490,8 @@ function Build-K {
         $fwObj = Join-Path $Dir "rdcuclfw.obj"
         $fwOpt = @($Opt | Where-Object { $_ -ne "/Za" })
         $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX @fwOpt /c "/Fo$fwObj" $BFw *> (Join-Path $Dir "rdcuclfw.build.log"); if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault (Join-Path $Dir "rdcuclfw.build.log"))) { Write-Host ("{0}: compiler fault ({1}), built once more" -f (Join-Path $Dir "rdcuclfw.build.log"), (Get-CompilerFault (Join-Path $Dir "rdcuclfw.build.log"))); & cl.exe /nologo /W3 /WX @fwOpt /c "/Fo$fwObj" $BFw *> (Join-Path $Dir "rdcuclfw.build.log") }; $LASTEXITCODE }
-        if ($code -ne 0 -or -not (Test-Path -LiteralPath $fwObj)) {
+        if ($code -ne 0 -or -not (Test-Path -LiteralPath $fwObj) -or
+            (Select-String -LiteralPath (Join-Path $Dir "rdcuclfw.build.log") -Pattern "warning|Warning!" -Quiet)) {
             Get-Content -LiteralPath (Join-Path $Dir "rdcuclfw.build.log") | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -497,11 +505,12 @@ function Build-K {
         $hostLog = Join-Path $Dir "rdcuclwh.build.log"
         $hostArgs = @("/nologo", $warn, "/WX") + $Opt + @($incs | ForEach-Object { "/I$_" }) +
             @("/c", "/Fo$hostObj", $hostSource)
-        $code = Invoke-Quiet { & cl.exe @hostArgs *> $hostLog; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe @hostArgs *> $hostLog; $LASTEXITCODE }
         if ($code -ne 0 -and (Test-CompilerFault $hostLog)) {
-            $code = Invoke-Quiet { & cl.exe @hostArgs *> $hostLog; $LASTEXITCODE }
+            $code = Invoke-Quiet { Invoke-HostTestCl $exe @hostArgs *> $hostLog; $LASTEXITCODE }
         }
-        if ($code -ne 0 -or -not (Test-Path -LiteralPath $hostObj)) {
+        if ($code -ne 0 -or -not (Test-Path -LiteralPath $hostObj) -or
+            (Select-String -LiteralPath $hostLog -Pattern "warning|Warning!" -Quiet)) {
             Get-Content -LiteralPath $hostLog | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -509,11 +518,12 @@ function Build-K {
         $Opt += "/DRDCUAU_START_TRACE"
     }
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo $warn /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo $warn /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo $warn /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo $warn /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }

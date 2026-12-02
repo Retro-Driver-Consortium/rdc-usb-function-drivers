@@ -17,9 +17,10 @@
 # -Msvc defaults to RDCU_MSVC6, else tools\MSVC600 or tools\msvc6; -Out to
 # out\msbv-probe.
 #
-# Checks, those of build-msfe.ps1's port driver file: a VxD (DUMPBIN's file
-# type), its LE header, no import module (the LE header's count at 74h), its
-# module name RDCUMSBV and its one export _RDCUMSBV_DDB (the resident and
+# Checks, as for build-msfe.ps1's port driver file: zero linker warnings,
+# the expected map layout and LE object table, a VxD (DUMPBIN's file type),
+# its LE header, no import module (the LE header's count at 74h), its module
+# name RDCUMSBV and its one export _RDCUMSBV_DDB (the resident and
 # non-resident names tables). It is linked as a static VxD (rdcumsbv.def's
 # VXD line has no DYNAMIC).
 #
@@ -36,6 +37,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot "vxd-link.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if ($Msvc -eq "") { $Msvc = $env:RDCU_MSVC6 }
@@ -80,9 +82,7 @@ try {
     $vc = "$Msvc\VC98\BIN"
     $env:PATH = "$vc;$Msvc\Common\MSDev98\Bin;$($old['PATH'])"
     # rdcumsio.pdr's flags (build-msfe.ps1): no kit header, no C library,
-    # no stack probe; LINK's warnings of sections merged with other
-    # attributes (4078) and of the module's own name for its output (4070)
-    # are the VxD link's.
+    # no stack probe. The locked LE layout is from record 0080.
     $cf = @("/nologo", "/c", "/W4", "/WX", "/Gz", "/Gs", "/GF", "/Zp8", "/Zl", "/Oxs", "/I$Storage")
     $objs = @()
     foreach ($s in @("$Storage\rdcumsbv.c", "$Storage\rdcumsbp.c")) {
@@ -90,9 +90,7 @@ try {
         [void](Run "$vc\CL.EXE" ($cf + @("/Fo$o", $s)))
         $objs += $o
     }
-    [void](Run "$vc\LINK.EXE" (@("/nologo", "/VXD", "/IGNORE:4078,4070", "/NODEFAULTLIB", "/DEF:$Storage\rdcumsbv.def",
-        "/MAP:$Dir\$Name.map", "/OUT:$vxd") + $objs))
-    foreach ($x in @("$Name.lib", "$Name.exp")) { if (Test-Path -LiteralPath "$Dir\$x") { Remove-Item -LiteralPath "$Dir\$x" -Force } }
+    Link-CheckedVxd "$vc\LINK.EXE" $vxd "$Dir\$Name.map" (@("/DEF:$Storage\rdcumsbv.def") + $objs)
     $head = (Run "$vc\LINK.EXE" @("/dump", "/headers", $vxd)) -join "`n"
     if ($head -notmatch "(?m)^File Type: VXD") { throw "${Name}.VXD: not a VxD" }
     $b = [System.IO.File]::ReadAllBytes($vxd)
@@ -111,6 +109,7 @@ try {
         throw "${Name}.VXD: its names are '$($names -join ', ')', not $Name, its description and _${Name}_DDB"
     }
 } catch {
+    if (Test-Path -LiteralPath $vxd) { Remove-Item -LiteralPath $vxd -Force }
     Write-Host "build-msbv.ps1: $($_.Exception.Message)"
     exit 1
 } finally {

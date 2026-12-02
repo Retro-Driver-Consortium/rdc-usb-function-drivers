@@ -24,15 +24,18 @@
 #
 #   python scripts/check-serinf.py [--root <tree>] [--selftest]
 #
-# --root reads a copy of the tree (the altered copies' runs); its default is
-# the repository this file is in. --selftest runs the %key% reading and the
-# split's cases on lines that must pass and fail, and stops.
+# --root reads a copy of the tree (the altered copies' runs), including its
+# board list if supplied. Otherwise the board list comes from Git history.
+# --selftest runs the %key% reading and the split's cases and stops.
 #
 # Exit 0 when both files pass; 1 otherwise.
 import argparse
 import os
 import re
 import sys
+
+sys.dont_write_bytecode = True
+from arrival.candidate_history import candidate_bytes
 
 CLASS_GUID = "{4D36E978-E325-11CE-BFC1-08002BE10318}"
 MODULES = ("ftdi/rdcusrft.c", "pl2303/rdcusrpl.c", "cp210x/rdcusrcp.c")
@@ -188,7 +191,7 @@ def check_cdcm(man, man_path, composite):
              " ".join(sorted(man_ids - composite))))
 
 
-def common(root):
+def common(root, boards):
     """The source lists both files are held to, and the split of rdcucdc.inf."""
     mod = os.path.join(root, "src", "manufacturer", "serial")
     inf_ids, manual_ids = set(), set()
@@ -209,9 +212,8 @@ def common(root):
     check(len(manual_ids) == 3, "%d manual-only bridge ids, not 3" % len(manual_ids))
     check(not (inf_ids & manual_ids), "an id is both INF and manual only")
 
-    board = os.path.join(root, "candidate", "usb-wdm-free", "usbcom", "boardids.txt")
     single, composite, esp32 = classify_boards(
-        read(board).decode("ascii", "replace").split("\r\n"))
+        boards.decode("ascii", "replace").splitlines())
     check(len(single) + len(composite) > 100,
           "boardids.txt: %d rows" % (len(single) + len(composite)))
     check(len(esp32) == 80, "arduino-esp32 boards: %d, not 80" % len(esp32))
@@ -452,13 +454,16 @@ def selftest():
 
 def main():
     ap = argparse.ArgumentParser(description="check the serial INFs against their sources")
-    ap.add_argument("--root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ap.add_argument("--root")
     ap.add_argument("--selftest", action="store_true", help="run the %%key%% reading's cases and stop")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
-    root = args.root
-    inf_ids, manual_ids, cdc_ids = common(root)
+    root = args.root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    board = "candidate/usb-wdm-free/usbcom/boardids.txt"
+    override = os.path.join(root, board)
+    boards = read(override) if args.root and os.path.isfile(override) else candidate_bytes(board)
+    inf_ids, manual_ids, cdc_ids = common(root, boards)
     p9 = os.path.join(root, "src", "class", "serial", "rdcuser9.inf")
     p2 = os.path.join(root, "src", "class", "serial", "rdcuser2.inf")
     inf9(p9, inf_ids, manual_ids, cdc_ids)

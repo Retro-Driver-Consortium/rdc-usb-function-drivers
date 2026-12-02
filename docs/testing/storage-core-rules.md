@@ -1,5 +1,7 @@
 # The storage core's sense length, flush answer and short mode page
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of the change of design record 0004, section 9: REQUEST SENSE answered from a slot returns at most the 18 bytes of sense data there are; SYNCHRONIZE CACHE's answer is read and passed to the caller (`UsbScsiSync`, `UsbScsiEject`, the internal requests 1 and 2); MODE SENSE(6) sent as MODE SENSE(10) returns no mode data when the device's length field says fewer than 8 bytes. A host test on the build host, before and after the change. No guest and no emulator was used.
 
 ## What was run

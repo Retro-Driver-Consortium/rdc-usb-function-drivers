@@ -5,7 +5,7 @@
 # rdcuclfw.c, and the fake lower edge rdcuclfl.c and rdcuclfb.c linked and
 # never reached), with src\common's rdcuclut.c, rdcuclsx.c and rdcuscmd.c
 # and the medium watch rdcumscw.c; tests\host\rdcuasmt.c, the UAS engine as
-# the unit core's transport (src\class\uas\rdcuasmu.c) over a fake engine of
+# the unit core's transport (src\basic\uas\rdcuasmu.c) over a fake engine of
 # the test's own on the same fake host; and tests\host\rdcumsin.c, the
 # names of the I/O Supervisor side (rdcumsib.h, rdcumsib.c, rdcumsip.c),
 # built twice, without RDCUMS_IB_UAS and with it. Built with MSVC 6.0 (/W3
@@ -14,7 +14,7 @@
 # into its test with MSVC 6.0, each of which must fail.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msxp.ps1
-#       [-NoMutants] [-MutantSeconds <n>] [-Out <dir>]
+#       [-NoMutants] [-MutantSeconds <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Without WATCOM the Open Watcom leg is not run
 # and the run says so. Each altered copy's test runs for at most
@@ -26,6 +26,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [ValidateRange(1, 2147483)][int]$MutantSeconds = 60,
     [string]$Out = ""
@@ -35,11 +36,12 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\msxp-test" }
 $Storage = Join-Path $Root "src\basic\storage"
-$Uas = Join-Path $Root "src\class\uas"
+$Uas = Join-Path $Root "src\basic\uas"
 $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $Host_ = Join-Path $Root "tests\host"
@@ -69,6 +71,15 @@ $Tests += $ProbeTest
 
 # The altered copies: a name, the test that must catch it, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "scoped-write-marked-replay-safe"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "op == SCSIOP_READ12 || op == SCSIOP_READ16) {"; New = "op == SCSIOP_READ12 || op == SCSIOP_READ16 || op == SCSIOP_WRITE10) {" },
+    @{ Name = "xp-later-send-loses-proof"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = " |" + [Environment]::NewLine + "                ((m->Proof.Flags | x.Proof.Flags) & (RDCUST_UNCERTAIN | RDCUST_PROGRESS));"; New = ";" },
+    @{ Name = "sense-counted-as-progress"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "(proof.Flags & RDCUST_PROGRESS);"; New = "(m->Proof.Flags & RDCUST_PROGRESS);" },
+    @{ Name = "native-sense-loses-proof"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        m->Proof = proof;"; New = "        m->Proof.Flags &= RDCUST_HANDBACK;" },
+    @{ Name = "native-sense-cutoff-replaces-check"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        m->ScopedStatus = status;"; New = "        (void)status;" },
+    @{ Name = "bot-residue-hides-progress"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "csw[12] == 1 && Moved == 0 &&"; New = "csw[12] == 1 &&" },
+    @{ Name = "qualification-stops-at-reset-attention"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        if (d.Key == SENSE_UNIT_ATTENTION && d.Asc == 0x29) {"; New = "        if (d.Key == SENSE_UNIT_ATTENTION && d.Asc == 0x29 && attempt != 0) {" },
+    @{ Name = "qualification-busy-mapped-to-removal"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        if (s == RDCUCL_E_BUSY && (Cmd->Timed || Cmd->ProbeGeneration != 0)) {"; New = "        if (s == RDCUCL_E_GONE && (Cmd->Timed || Cmd->ProbeGeneration != 0)) {" },
+    @{ Name = "scoped-active-cap-ignored"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        Inst->StageMs = r->Timing.ActiveMs;"; New = "        Inst->StageMs = MSC_STAGE_MS;" },
     @{ Name = "flush-gone-logged-as-error"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "RdcuClUtLog(st == MSC_NODEV ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,"; New = "RdcuClUtLog(RDCUCL_UT_ERR," },
     @{ Name = "flush-sets-immed"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "RdcuScmdSyncCache10(cdb, 0, 0, 0)"; New = "RdcuScmdSyncCache10(cdb, 1, 0, 0)" },
     @{ Name = "flush-unsupported-rejected"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "SyncNotKnown(sense, s->Msc->SenseLen, cdb, 10) ||"; New = "(SyncNotKnown(sense, s->Msc->SenseLen, cdb, 10) && key == 0) ||" },
@@ -97,6 +108,9 @@ $Mutants = @(
     @{ Name = "ov-maxxfer-own"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    m->MaxXfer = Xport->MaxXfer;"; New = "    m->MaxXfer = 0x10000;" },
     @{ Name = "ov-gone-ok"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        MscAttachLun(m, lun);`r`n    }`r`n    tok = RdcuClLock(Host);`r`n    r = m->Kept ? RDCUCL_E_FAILED : m->Gone ? RDCUCL_E_GONE : RDCUCL_OK;"; New = "        MscAttachLun(m, lun);`r`n    }`r`n    tok = RdcuClLock(Host);`r`n    r = RDCUCL_OK;" },
     @{ Name = "ov-probe-one"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    for (lun = 0; lun < Xport->Units && !MscOff(m); lun++) {"; New = "    for (lun = 0; lun < Xport->Units && lun < 1; lun++) {" },
+    @{ Name = "qualification-skip-first-retry"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "{ 0, 1000, 5000, 15000, 30000, 60000 }"; New = "{ 0, 5000, 5000, 15000, 30000, 60000 }" },
+    @{ Name = "qualification-ignore-capacity"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "return (low == s->LastLbaLow && high == s->LastLbaHigh &&"; New = "return ((low == s->LastLbaLow || s->Standing) && high == s->LastLbaHigh &&" },
+    @{ Name = "qualification-cbi-reset-status"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "(got != 2 || m->Cbw[48] != 0 || m->Cbw[49] != 0)) {"; New = "(got != 2 || m->Cbw[48] != 0)) {" },
     @{ Name = "mu-mask"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    ULONG st = RDCUUAS_SRB_STATUS(b->Req.SrbStatus);"; New = "    ULONG st = b->Req.SrbStatus;" },
     @{ Name = "mu-kept"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(st == RDCUUAS_SRB_KEPT) ? RDCUMS_S_KEPT : st"; New = "st" },
     @{ Name = "mu-sense-cap"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(b->Req.SenseLength < MU_SENSE) ? b->Req.SenseLength : MU_SENSE"; New = "(b->Req.SenseLength < 16UL) ? b->Req.SenseLength : 16UL" },
@@ -104,14 +118,18 @@ $Mutants = @(
     @{ Name = "mu-out"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(Cmd->Direction == RDCUMS_DIR_OUT) ? UAS_DIR_OUT : UAS_DIR_IN"; New = "UAS_DIR_IN" },
     @{ Name = "mu-none"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        b->Req.Direction = UAS_DIR_NONE;"; New = "        b->Req.Direction = UAS_DIR_IN;" },
     @{ Name = "mu-round"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.TimeoutS = Cmd->TimeoutMs / 1000UL + ((Cmd->TimeoutMs % 1000UL) != 0 ? 1UL : 0UL);"; New = "    b->Req.TimeoutS = Cmd->TimeoutMs / 1000UL;" },
-    @{ Name = "mu-past-hold"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.Flags = 0;"; New = "    b->Req.Flags = RDCUUAS_RF_PAST_HOLD;" },
+    @{ Name = "mu-past-hold"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.Sense = b->Sense;"; New = "    b->Req.Flags |= RDCUUAS_RF_PAST_HOLD;`r`n    b->Req.Sense = b->Sense;" },
     @{ Name = "mu-room"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.SenseRoom = MU_SENSE;"; New = "    b->Req.SenseRoom = 16;" },
     @{ Name = "mu-attribute"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    b->Req.Attribute = UAS_TASK_SIMPLE;"; New = "    b->Req.Attribute = UAS_TASK_ORDERED;" },
     @{ Name = "mu-leave-late"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    s = RdcuUasSubmit(inst, &b->Req);`r`n    mu->Leave(mu->Fe);"; New = "    s = RdcuUasSubmit(inst, &b->Req);`r`n    if (s != RDCUCL_OK) {`r`n        mu->Leave(mu->Fe);`r`n    }" },
-    @{ Name = "mu-no-abandon"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "            b->State = MU_ABANDONED;`r`n"; New = "" },
-    @{ Name = "mu-abandon-leak"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        RdcuClUnlock(host, tok);`r`n        RdcuClMemFree(b);`r`n        return;"; New = "        RdcuClUnlock(host, tok);`r`n        return;" },
-    @{ Name = "mu-done-by-wait"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        if (b->State == MU_DONE) {"; New = "        if (w == RDCUCL_WAIT_SIGNALLED) {" },
-    @{ Name = "mu-no-engine"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (inst == NULL) {"; New = "    if (0) {" },
+    @{ Name = "mu-no-abandon"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "            b->State = MU_ABANDONED;`r`n            RdcuClUnlock(mu->Host, tok);`r`n            Cmd->Status = (UCHAR)(Cmd->ProbeGeneration"; New = "            RdcuClUnlock(mu->Host, tok);`r`n            Cmd->Status = (UCHAR)(Cmd->ProbeGeneration" },
+    @{ Name = "mu-abandon-leak"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (b->State == MU_ABANDONED) {`r`n        RdcuClUnlock(host, tok);`r`n        MuFreeCompleted(b);`r`n        return;"; New = "    if (b->State == MU_ABANDONED) {`r`n        RdcuClUnlock(host, tok);`r`n        return;" },
+    @{ Name = "mu-kept-bounce-freed"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (b->Req.Buffer != (PVOID)(b + 1) ||`r`n        RDCUUAS_SRB_STATUS(b->Req.SrbStatus) != RDCUUAS_SRB_KEPT) {"; New = "    if (1) {" },
+    @{ Name = "mu-timed-kept"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "            Cmd->Status = RDCUMS_S_ISOLATED;"; New = "            Cmd->Status = RDCUMS_S_KEPT;" },
+    @{ Name = "mu-scoped-ms-rounded"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        b->Req.Timing = Cmd->Timing;"; New = "        b->Req.Timing = Cmd->Timing;`r`n        b->Req.Timing.ActiveMs = b->Req.TimeoutS * 1000UL;" },
+    @{ Name = "mu-late-proof-dropped"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "            b->Req.Timing.Handback(b->Req.Timing.Context, proof);"; New = "            b->Req.Timing.Handback(b->Req.Timing.Context, 0);" },
+    @{ Name = "mu-done-by-wait"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "        if (b->State == MU_DONE) {`r`n            RdcuClUnlock(mu->Host, tok);"; New = "        if (w == RDCUCL_WAIT_SIGNALLED) {`r`n            RdcuClUnlock(mu->Host, tok);" },
+    @{ Name = "mu-no-engine"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (inst == NULL) {`r`n        RdcuClMemFree(b);"; New = "    if (0) {`r`n        RdcuClMemFree(b);" },
     @{ Name = "mu-gone-map"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(s == RDCUCL_E_GONE) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_INVALID_REQUEST"; New = "RDCUMS_S_INVALID_REQUEST" },
     @{ Name = "mu-unit-bound"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "    if (Cmd->Unit >= mu->Count ||"; New = "    if (Cmd->Unit > mu->Count ||" },
     @{ Name = "mu-cdb-zero"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "Cmd->CdbLength == 0 || Cmd->CdbLength > RDCUUAS_CDB_MAX"; New = "Cmd->CdbLength > RDCUUAS_CDB_MAX" },
@@ -147,12 +165,13 @@ function Build-One {
     }
     if ($Tool -eq "ow") {
         $d = @($T.Defs | ForEach-Object { "-d$_" })
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @d @($T.Incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$obj\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @d @($T.Incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$obj\" @srcs *> $log; $LASTEXITCODE }
     } else {
         $d = @($T.Defs | ForEach-Object { "/D$_" })
-        $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX @d @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W3 /WX @d @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W3 /WX @d @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W3 /WX @d @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -162,6 +181,7 @@ function Run-One {
     # The test's exit code and output lines, stopped after $Seconds (TimedOut).
     param([string]$Exe, [int]$Seconds)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
+    Assert-HostTestManifest $Exe
     $psi.FileName = $Exe
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true

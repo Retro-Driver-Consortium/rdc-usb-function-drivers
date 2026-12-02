@@ -20,6 +20,7 @@
  */
 
 #include "rdcuaues.h"
+#include "rdcuauwa.h"
 
 #ifndef NULL
 #define NULL 0

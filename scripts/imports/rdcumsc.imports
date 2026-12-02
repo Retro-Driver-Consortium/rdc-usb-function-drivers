@@ -58,6 +58,7 @@ ntoskrnl.exe!PsTerminateSystemThread
 ntoskrnl.exe!RtlEqualUnicodeString
 ntoskrnl.exe!RtlInitUnicodeString
 ntoskrnl.exe!RtlQueryRegistryValues
+ntoskrnl.exe!RtlUnwind
 ntoskrnl.exe!ZwClose
 ntoskrnl.exe!ZwCreateKey
 ntoskrnl.exe!ZwDeleteKey

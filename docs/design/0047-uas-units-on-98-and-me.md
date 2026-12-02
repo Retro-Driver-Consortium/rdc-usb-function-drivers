@@ -1,6 +1,6 @@
 # 0047 - The UAS units on Windows 98 and ME: the unit core over the UAS engine, and the side's second build in the UAS image
 
-Roadmap task 0.11 later moved the UAS folder to `src/class/uas`; the `src/basic/uas` paths below name that folder in the earlier layout. See `docs/testing/layout-move.md` for the path-only move and its readings.
+Roadmap task 0.11 later moved the UAS folder to `src/basic/uas`; the `src/basic/uas` paths below name that folder in the earlier layout. See `docs/testing/layout-move.md` for the path-only move and its readings.
 
 **Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). The I/O Supervisor bridge follows the maintainers' answer in roadmap question 885, recorded in the Decided section. Its code was made (roadmap task 4.6, ticked). One UAS disk passed on each of Windows 98 SE and ME in single QEMU xHCI guest readings. Task 4.6-R tracks the rest.** Seven questions, roadmap 1048 to 1054, each decided under the maintainers' standing instruction by its recommended option, recorded as delegated and not as the maintainers' pick.
 
@@ -19,7 +19,7 @@ Roadmap task 0.11 later moved the UAS folder to `src/class/uas`; the `src/basic/
 ### What was read
 
 - **This repository** at `c7e432e` (`wt/uasfin`): record 0046 (whole), records 0016 (sections 5, 18, 19), 0022 (section 13), 0034 (sections 2.11, 2.12); `src/basic/storage/rdcumsco.c` (whole), `rdcumsun.h`, `rdcumswd.c` and `.h`, `rdcumsis.h`, `rdcumsiv.c`, `rdcumsib.c` and `.h`, `rdcumsio.c`, `rdcumsio.def`, `rdcumsio.inf`; `src/basic/uas/rdcuasif.h`, `rdcuasfd.c`, `rdcuas.inf`, `rdcuasiu.c` 405-425 (`UasSrbStatus`), `rdcuasfm.c` 60-98; `src/adapt/rdcuclwh.h` and `rdcuclwh.c` (whole), `rdcuclaw.c` 958-975 and 2258-2275; `scripts/arrival/storage_arrival.py`, rdc-usb-core's `scripts/arrival-usbnt/ranges.py` (the edit kinds and the build); `scripts/build-msfe.ps1` (the port driver's build and checks), `scripts/build-uasfe.ps1`, `scripts/test-storage.ps1`, `scripts/test-msis.ps1`, `scripts/test-uasfe.ps1`.
-- **Later guest readings:** [task 4.7-R](../testing/uas-front-end.md#guest-readings-task-47-r) recorded the single-disk passes on Windows 98 SE and ME. The manual-install single-disk case on Windows 98 First Edition, the two-unit and coexistence cases on Windows 98 SE and ME, and the DCB event reading remain open under task 4.6-R.
+- **Later guest readings:** [task 4.7-R](../testing/uas-front-end.md#guest-readings-task-47-r) recorded the single-disk passes on Windows 98 SE and ME. The [Windows ME mixed-storage readings](../testing/uas-front-end.md#windows-me-mixed-storage-task-46-r) recorded passes with two UAS units and a separate Bulk-Only disk, as well as short Bulk-Only host readbacks with the original BOT binary and its diagnostic build. The Windows 98 First Edition manual-install single-disk case, the Windows 98 SE two-unit and coexistence cases, and the DCB event check on Windows 98 SE and ME remain open under task 4.6-R.
 
 ## 1. What this record makes
 

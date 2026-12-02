@@ -486,7 +486,23 @@ void Rdcu95Pointer(RDCU95_INPUT *In, RDCU95_PTR *P, const USB_MOUSE_EVENT *E)
     }
 }
 
-void Rdcu95MouseTurn(RDCU95_INPUT *In)
+/* Application time can finish while another pointer turn is already queued. */
+void Rdcu95ResumeMouse(RDCU95_INPUT *In)
+{
+    const RDCU95_VXD *v = In->Vxd;
+    ULONG lk = v->Lock(v->Ctx);
+    int ask = In->AbsNew && !In->MousePending;
+
+    if (ask) {
+        In->MousePending = 1;
+    }
+    v->Unlock(v->Ctx, lk);
+    if (ask) {
+        v->AskMouse(v->Ctx);
+    }
+}
+
+int Rdcu95MouseTurn(RDCU95_INPUT *In, int DeferAbsolute)
 {
     const RDCU95_VXD *v = In->Vxd;
     UCHAR q[RDCU95_BTNQ];
@@ -497,11 +513,46 @@ void Rdcu95MouseTurn(RDCU95_INPUT *In)
     LONG ax;
     LONG ay;
     int absNew;
+    int first;
     UCHAR given;
     ULONG lk;
 
     lk = v->Lock(v->Ctx);
+    absNew = In->AbsNew;
+    ax = In->AbsX;
+    ay = In->AbsY;
+    if (absNew && DeferAbsolute && !In->AbsDeferred) {
+        In->DeferredX = ax;
+        In->DeferredY = ay;
+        In->AbsDeferred = 1;
+    }
+    first = absNew && !DeferAbsolute && In->AbsDeferred &&
+            (ax != In->DeferredX || ay != In->DeferredY);
+    if (!DeferAbsolute) {
+        In->AbsDeferred = 0;
+    }
     n = In->BtnN;
+    /* VMOUSE can have only one relative message pending. Give it a turn
+       between the tablet's button changes and before later relative motion. */
+    if (absNew && !DeferAbsolute &&
+        (first || (n != 0 && (n > 1 || In->Dx != 0 || In->Dy != 0)))) {
+        if (first) {
+            ax = In->DeferredX;
+            ay = In->DeferredY;
+        }
+        given = (UCHAR)(n == 0 ? In->Given : In->BtnQ[0]);
+        if (n != 0) {
+            for (i = 1; i < n; i++) {
+                In->BtnQ[i - 1] = In->BtnQ[i];
+            }
+            In->BtnN = n - 1;
+        }
+        In->AbsNew = (UCHAR)(first || n > 1);
+        v->Unlock(v->Ctx, lk);
+        v->PostAbs(v->Ctx, ax, ay, given);
+        v->AskMouse(v->Ctx);
+        return 0;
+    }
     for (i = 0; i < n; i++) {
         q[i] = In->BtnQ[i];
     }
@@ -510,23 +561,17 @@ void Rdcu95MouseTurn(RDCU95_INPUT *In)
     dy = In->Dy;
     In->Dx = 0;
     In->Dy = 0;
-    ax = In->AbsX;
-    ay = In->AbsY;
-    absNew = In->AbsNew;
-    In->AbsNew = 0;
+    if (!DeferAbsolute) {
+        In->AbsNew = 0;
+    }
     given = In->Given;
     In->MousePending = 0;
     v->Unlock(v->Ctx, lk);
 
     /* an absolute position first, with each change of the buttons in its own post, so that a
        tablet's press lands where the pen is */
-    if (absNew) {
-        if (n == 0) {
-            v->PostAbs(v->Ctx, ax, ay, given);
-        }
-        for (i = 0; i < n; i++) {
-            v->PostAbs(v->Ctx, ax, ay, q[i]);
-        }
+    if (absNew && !DeferAbsolute) {
+        v->PostAbs(v->Ctx, ax, ay, n == 0 ? given : q[0]);
         n = 0;
     }
     /* each change in its own post, the motion so far with the first, as vxd_vmevent gives each */
@@ -538,4 +583,5 @@ void Rdcu95MouseTurn(RDCU95_INPUT *In)
     if (dx != 0 || dy != 0) {
         v->PostRel(v->Ctx, dx, dy, given);
     }
+    return absNew && DeferAbsolute;
 }

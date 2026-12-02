@@ -6,13 +6,30 @@ UAS is the USB mass-storage transport of class 08h, subclass 06h and protocol 62
 
 ## What it serves, and on which systems
 
-`rdcuas.inf` binds the driver to a USB device or function whose interface Windows is told is Mass Storage, SCSI, UAS: `USB\Class_08&SubClass_06&Prot_62`. In release 1 the driver serves drives on Windows 98 SE, Windows ME and Windows 2000 and later. Windows 98 first edition support is for release 2. The installer offers UAS on Windows 98 SE and ME and on Windows 2000 to 7.
+`rdcuas.inf` binds the driver to a USB device or function whose interface Windows is told is Mass Storage, SCSI, UAS: `USB\Class_08&SubClass_06&Prot_62`. In release 1 the driver serves drives on Windows 98 SE, Windows ME and Windows 2000 and later. Windows 98 first edition support is for release 2. The installer copies UAS by default as part of the basic set. It stages the RDC driver where Windows has no UAS driver of its own. In this release that covers Windows 98 SE, ME, 2000, XP, Vista and 7. Windows 8 to 11 keep Windows' UASPStor driver.
 
 On Windows 2000 and later the driver makes a device for each logical unit, and the system's own `disk.inf` and `cdrom.inf` bind their class drivers to it.
 
-On Windows 98 SE and ME the INF loads the image through `*NTKERN` and `NTMPDriver` and the driver binds the interface. It gives each logical unit to the I/O Supervisor as a drive, with the drive letter the I/O Supervisor gives it, through the same upper side as the mass storage driver's (see [storage.md](storage.md)), built into `rdcuas.sys` under names of its own, and a port driver file beside it, `RDCUASIO.PDR`, that passes the I/O Supervisor's events to it. A removable disk is checked for a new medium once a second. A CD or DVD unit is installed with no driver in this release. Where the system gives the driver no way to the I/O Supervisor, the driver names each unit in its log only, and the drive is not available for storage.
+On Windows 98 SE and ME the INF loads the image through `*NTKERN` and `NTMPDriver` and the driver binds the interface. In own-IOS mode it gives each logical unit to the I/O Supervisor as a drive, with the drive letter the I/O Supervisor gives it, through the same upper side as the mass storage driver's (see [storage.md](storage.md)), built into `rdcuas.sys` under names of its own, and a port driver file beside it, `RDCUASIO.PDR`, that passes the I/O Supervisor's events to it. A removable disk is checked for a new medium once a second. A CD or DVD unit is installed with no driver in this release. Where the system gives the driver no way to the I/O Supervisor, the driver names each unit in its log only, and the drive is not available for storage.
 
 For a later release on Windows 95 and NT 3.1 to 4.0, `rdcumsc.sys` serves drives that the bus presents as UAS. See [USB storage](storage.md).
+
+## CD and DVD recording in 0.1.2.0 (draft)
+
+When the RDC UAS driver serves a CD or DVD writer on Windows 2000, XP,
+Vista or 7, the Windows CD-ROM class driver serves the drive. Use an
+SPTI recording program on Windows 2000, the Windows XP CD burning
+wizard for CDs on XP, or IMAPI2 on Vista and 7. UAS CD/DVD burning is
+unavailable on Windows 9x.
+
+In 0.1.2.0 the shipping qualification table is empty. Every device
+that can accept only one command at a time follows question 1430(a)
+during a long synchronous optical command. The command continues and
+I/O to other logical units queues without an added timeout until a
+usable slot returns or a cancel, removal, power change or the caller's
+own cutoff ends the wait. The driver uses private IMMED polling for a
+device and command only after a recorded reading supports a matching
+entry and that entry is added to the table.
 
 ## Starting a drive
 
@@ -20,7 +37,7 @@ For a later release on Windows 95 and NT 3.1 to 4.0, `rdcumsc.sys` serves drives
 2. It asks for the transfer policy and applies the device setting before configuration. It then selects the UAS alternate setting and opens the four pipes. The resulting limit bounds the data pipes.
 3. At SuperSpeed or faster it opens the device's streams (see below).
 4. It asks the drive for its logical units (see below).
-5. On Windows 2000 and later it makes a device for each logical unit; on Windows 98 SE and ME it gives the units to the I/O Supervisor.
+5. On Windows 2000 and later it makes a device for each logical unit; on Windows 98 SE and ME it publishes units for the selected installation mode.
 
 ## Streams
 
@@ -38,11 +55,52 @@ Where the driver does not start on the interface (no UAS alternate, fewer than 2
 
 The driver asks the drive for its logical units with REPORT LUNS, then asks each for its INQUIRY data, and keeps those whose peripheral qualifier is 0, up to 8.
 
-On Windows 98 SE and ME each unit is a child device under the enumerator `RDCUUAS\`: `RDCUUAS\IosDisk` for a disk, `RDCUUAS\IosCdRom` for a CD or DVD drive, which `rdcuasio.inf` binds.
+In own-IOS mode each unit is a child device under the enumerator `RDCUUAS`: `RDCUUAS\IosDisk` for a disk, `RDCUUAS\IosCdRom` for a CD or DVD drive, which `rdcuasio.inf` binds.
 
-On Windows 2000 and later each unit is a device of its own. Its id is under the enumerator `RDCUUAS\` and ends in a generic id for its peripheral type (`GenDisk` for a disk, `GenCdRom` for a CD or DVD drive), which the system's own `disk.inf` or `cdrom.inf` binds.
+In mapper mode each qualified disk also has the compatible hardware ID `USBSTOR\GenDisk` for the Microsoft mapper.
+
+On Windows 2000 and later each unit is a device of its own. Its id is under the enumerator `RDCUUAS` and ends in a generic id for its peripheral type (`GenDisk` for a disk, `GenCdRom` for a CD or DVD drive), which the system's own `disk.inf` or `cdrom.inf` binds.
 
 The driver reads the drive's USB serial number string at each start. A unit made while the drive gave one has an instance id of that serial and the unit's number and is reported as unique, so Windows keeps the same device for the drive on any port; a unit made without one has the unit's number alone, and Windows makes it unique under the port. A unit keeps the instance id it was made with for as long as it stands. The serial is also given in the unit's storage device property.
+
+## Keeping a drive across standby
+
+When the xHCI controller re-initializes on wake, UAS can keep the mounted
+volume if the bus recognizes the device and every open logical unit passes
+the identity check. For fixed and removable units with media, the driver
+compares the serial source and bytes, capacity, and a CRC of the first
+logical block. It uses the unit serial first, then the SCSI device
+identification page, then the USB serial string. An empty reader can stay
+attached if its serial identity matches and it is empty at both points.
+
+A medium change reported by the drive, a missing identity, or a failed
+wake check makes the drive enumerate again. Selective suspend does not
+help across standby. The bus refuses retention if the device was
+selectively suspended or armed for wake.
+
+## Windows 98 and ME installation modes
+
+Setup in 0.1.2.0 uses the RDC I/O Supervisor path, the only model in
+the shipped INF. For lab use on a qualified stack, prepare
+`src/basic/uas/lab/rdcuasmp.inf` as described in
+[record 0085](../design/0085-uas-single-9x-model.md) and point Have Disk
+to that INF. The "USB Attached SCSI Storage, Windows Map (RDC)" model
+uses the installed Microsoft USB storage mapper and publishes fixed
+disks. Optical and removable LUNs on the same UAS function are omitted. The mapper model advertises
+a 64 KiB transfer limit and rejects program SCSI and ATA pass-through
+and SMART IOCTLs.
+
+| Hardware-key value | Default | Meaning |
+|---|---|---|
+| `RdcUsbUasMapper` | 0 | 0 selects own-IOS. 1 selects the Microsoft mapper for the whole UAS function. |
+
+The mapper INF model sets this value as a four-byte REG_BINARY and
+specifies the USBNTMAP.SYS upper filter. The driver also accepts a
+REG_DWORD. It reads the value from the device hardware key on START.
+The first selection lasts for the life of the device object.
+Reinstalling the own-IOS model by hand leaves both the upperfilters
+entry and RdcUsbUasMapper in place. Clear both entries when switching
+back to own-IOS by hand. NT ignores this value.
 
 ## The drive's own settings
 
@@ -72,7 +130,7 @@ key cannot open, no notes are written:
 
 | Note | Meaning |
 |---|---|
-| `RdcUsbUasCommandBytes` | Effective command bytes after all bounds, including the 64 KiB limit on Windows 95, 98 and ME |
+| `RdcUsbUasCommandBytes` | Effective command bytes after all bounds, including the 64 KiB engine limit for own-IOS |
 | `RdcUsbUasCommandSource` | 1 bus, 2 unsupported bus, 3 malformed or refused policy, 4 failed request, 5 device limit. 0 means unasked. This records the policy result before the system and pipe limits. |
 | `RdcUsbUasCommandStatus` | The policy request's NTSTATUS, including timeout |
 | `RdcUsbUasDeviceLimit` | Raw device value, zero when absent or not four bytes |
@@ -97,7 +155,7 @@ On Windows 2000 and later a unit's device takes a program's `IOCTL_SCSI_PASS_THR
 
 ## The INF and the enumerator
 
-The installation file is `rdcuas.inf`; it binds `USB\Class_08&SubClass_06&Prot_62` and installs `rdcuas.sys`. On Windows 2000 and later it installs the kernel service `rdcuas` at demand start. The devices made for the logical units are under the enumerator `RDCUUAS\`.
+The installation file is `rdcuas.inf`; it binds `USB\Class_08&SubClass_06&Prot_62` and installs `rdcuas.sys`. On Windows 2000 and later it installs the kernel service `rdcuas` at demand start. The devices made for the logical units are under the enumerator `RDCUUAS`.
 
 On Windows 98 SE and ME a second installation file, `rdcuasio.inf`, of class Storage, binds the units' child devices: a disk's child to the I/O Supervisor with the port driver file `RDCUASIO.PDR`, copied to the system's `IOSUBSYS` folder; a CD or DVD drive's child is installed with no driver.
 

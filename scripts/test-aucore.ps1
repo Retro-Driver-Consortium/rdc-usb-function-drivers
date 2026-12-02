@@ -5,11 +5,11 @@
 # library (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-aucore.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants]
+#       [-NoMutants] [-AlterJobs <n>]
 #
 # The test: tests\host\rdcuautt.c, the class table with the stream engine
 # under it on the fake lower edge (tests\host\rdcuclfl.c, its class requests
@@ -36,6 +36,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -74,23 +75,48 @@ $Mutants = @(
     @{ Name = "mixer-capture-unasked"; Rule = "partial capture SET rewrites unasked hardware channels";
        Edits = @(, @("l->Range, l->Have & l->OwnedVolume, l->Level,", "l->Range, l->Have, l->Level,")) },
     @{ Name = "mixer-channel-zero"; Rule = "Feature Unit channel lost from wValue";
-       Edits = @(, @("    setup[2] = channel;", "    setup[2] = 0;")) },
+       Edits = @(@(("                     UAC_BYTE selector, unsigned char *bytes, unsigned int *length, UCHAR channel)",
+                   "{",
+                   "    RDCUCL_INST *inst = (RDCUCL_INST *)context;",
+                   "    UCHAR setup[8];",
+                   "    ULONG moved = 0;",
+                   "    RDCUCL_STATUS st;",
+                   "",
+                   "" -join $NL), ("                     UAC_BYTE selector, unsigned char *bytes, unsigned int *length, UCHAR channel)",
+                   "{",
+                   "    RDCUCL_INST *inst = (RDCUCL_INST *)context;",
+                   "    UCHAR setup[8];",
+                   "    ULONG moved = 0;",
+                   "    RDCUCL_STATUS st;",
+                   "",
+                   "    (void)channel;",
+                   "" -join $NL)),
+                 @("    setup[2] = channel;$NL", "    setup[2] = 0;$NL")) },
     @{ Name = "mixer-uac1-selector"; Rule = "1.0 selector sent with 2.0's control selector";
        Edits = @(, @("        if (is_selector) sel = 0;", "        if (is_selector) sel = 1;")) },
     @{ Name = "mixer-reset-known"; Rule = "levels not invalidated by an ended reset";
        Edits = @(, @("    AuMixerInvalidate(inst);$NL    inst->AltSeq = ended;", "    inst->AltSeq = ended;")) },
     @{ Name = "mixer-cap-master"; Rule = "a capture master changes only one cached channel";
-       Edits = @(, @("        if (volume && l->Map.VolumeMode == UAC_VOL_MASTER) {", "        if (0) {")) },
+       Edits = @(, @("        if (volume && l->Map.VolumeMode == UAC_VOL_MASTER) {$NL            first = 0; last = (unsigned int)m->Caps.Channels[1];$NL        }$NL", "")) },
     @{ Name = "mixer-no-source-restore"; Rule = "owned selector not restored";
        Edits = @(, @("    m->RestoreSource = m->OwnedSource;", "    m->RestoreSource = 0;")) },
     @{ Name = "mixer-software-gain"; Rule = "software gains not passed upward";
-       Edits = @(, @("gain[n] = inst->Mixer != NULL ? (unsigned long)inst->Mixer->Render.Gain[n] : UAC_VOL_UNITY;", "gain[n] = UAC_VOL_UNITY;")) },
+       Edits = @(@("void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain)$NL{$NL    ULONG n;$NL", "void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain)$NL{$NL    ULONG n;$NL    (void)inst;$NL"),
+                 @("        gain[n] = inst->Mixer != NULL ? (unsigned long)inst->Mixer->Render.Gain[n] : UAC_VOL_UNITY;$NL", "        gain[n] = UAC_VOL_UNITY;$NL")) },
     @{ Name = "ring-not-passed"; Rule = "the host's ring not given to the engine";
        Edits = @(, @("    cfg.RingBytes = start->RingBytes;", "    cfg.RingBytes = 0;")) },
     @{ Name = "ring-checked-late"; Rule = "a ring under three transfers found only after the clock and the alternate";
        Edits = @(, @("    st = RdcuAuEsCheck(&cfg);$NL    if (st != RDCUCL_OK)$NL        return st;", "    st = RDCUCL_OK;")) },
     @{ Name = "clock-not-set"; Rule = "a 2.0 start sets no clock";
-       Edits = @(, @("    if (inst->Info.Version != 1 && !inst->Desc->Listed) {", "    if (0) {")) },
+       Edits = @(, @(("    if (inst->Info.Version != 1 && !inst->Desc->Listed) {",
+                 "        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,",
+                 "                             &slot->Path);",
+                 "        if (rc != UAC_OK)",
+                 "            return AuClockStatus(inst, rc);",
+                 "        slot->Claimed = TRUE;",
+                 "        slot->Rate = start->Rate;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = "clock-not-released"; Rule = "a stop keeps the clock's claim";
        Edits = @(, @("    if (slot->Claimed) {$NL        RdcuUacClockRelease(&inst->Clocks, &slot->Path, (unsigned int)slot->Rate);$NL        slot->Claimed = FALSE;$NL    }$NL    AuHold(inst, slot);$NL    return st;", "    AuHold(inst, slot);$NL    return st;")) },
     @{ Name = "release-never"; Rule = "the alternate never put back to 0";
@@ -98,19 +124,23 @@ $Mutants = @(
     @{ Name = "release-while-suspended"; Rule = "a release sent to a suspended device";
        Edits = @(, @("        if (!slot->Running && !inst->Suspended && slot->Es != NULL &&", "        if (!slot->Running && slot->Es != NULL &&")) },
     @{ Name = "suspend-no-stop"; Rule = "a suspend leaves the streams running";
-       Edits = @(, @("        if (AuStopSlot(inst, slot, FALSE) == RDCUCL_E_KEPT)", "        if (0)")) },
+       Edits = @(, @("        if (AuStopSlot(inst, slot, FALSE) == RDCUCL_E_KEPT)$NL            quiet = FALSE;$NL", "")) },
     @{ Name = "suspend-quiet-kept"; Rule = "QUIET answered while a kept transfer is held";
-       Edits = @(, @("    if (inst->Held != 0)$NL        quiet = FALSE;", "    if (0)$NL        quiet = FALSE;")) },
+       Edits = @(, @("    if (inst->Held != 0)$NL        quiet = FALSE;$NL", "")) },
     @{ Name = "suspend-not-told"; Rule = "a stream the suspend ended not told";
        Edits = @(, @("        AuTell(slot, told, RDCUCL_E_CANCELLED);$NL    }$NL    if (inst->Held", "    }$NL    if (inst->Held")) },
     @{ Name = "start-while-suspended"; Rule = "a start taken between Suspend and Resume";
        Edits = @(, @("    if (inst->Suspended)$NL        return RDCUCL_E_REFUSED;$NL    if (RdcuUacPlanPick", "    if (RdcuUacPlanPick")) },
     @{ Name = "resume-lost-kept"; Rule = "the alternates kept after a resume from a re-initialization";
-       Edits = @(, @("    if (hint != RDCUCL_RESUME_SAME)", "    if (0)")) },
+       Edits = @(@("static RDCUCL_STATUS AuResume(RDCUCL_INST *inst, ULONG hint)$NL{$NL    ULONG i;$NL", "static RDCUCL_STATUS AuResume(RDCUCL_INST *inst, ULONG hint)$NL{$NL"),
+                 @("$NL    inst->Suspended = FALSE;$NL", "$NL    (void)hint;$NL    inst->Suspended = FALSE;$NL"),
+                 @("    if (hint != RDCUCL_RESUME_SAME)$NL        for (i = 0; i < inst->Slots; i++)$NL            RdcuUacPaceAltInit(&inst->Slot[i].Alt);$NL", "")) },
     @{ Name = "resume-same-forgets"; Rule = "the alternates forgotten after a resume SAME";
-       Edits = @(, @("    if (hint != RDCUCL_RESUME_SAME)", "    if (1)")) },
+       Edits = @(@("static RDCUCL_STATUS AuResume(RDCUCL_INST *inst, ULONG hint)$NL{$NL    ULONG i;$NL$NL", "static RDCUCL_STATUS AuResume(RDCUCL_INST *inst, ULONG hint)$NL{$NL    ULONG i;$NL$NL    (void)hint;$NL"),
+                 @("    if (hint != RDCUCL_RESUME_SAME)$NL        for (i = 0; i < inst->Slots; i++)$NL", "    for (i = 0; i < inst->Slots; i++)$NL")) },
     @{ Name = "reset-closes-stale"; Rule = "a stream's pipes closed again after a reset closed them";
-       Edits = @(, @("        if (gone)$NL            RdcuAuEsForget(slot->Es);", "        if (0)$NL            RdcuAuEsForget(slot->Es);")) },
+       Edits = @(@("    RDCUCL_TOKEN tok;$NL$NL", "    RDCUCL_TOKEN tok;$NL$NL    (void)gone;$NL"),
+                 @("        if (gone)$NL            RdcuAuEsForget(slot->Es);$NL", "")) },
     @{ Name = "reset-no-wait"; Rule = "a reset does not wait for a section running";
        Edits = @(, @("        busy = inst->Section;", "        busy = FALSE;")) },
     @{ Name = "section-beside-reset"; Rule = "a section begun while a reset runs";
@@ -126,9 +156,11 @@ $Mutants = @(
     @{ Name = "reset-not-told"; Rule = "a stream a reset ended not told";
        Edits = @(, @("            AuTell(slot, told, RDCUCL_E_CANCELLED);$NL        }$NL        RdcuUacPaceAltInit", "        }$NL        RdcuUacPaceAltInit")) },
     @{ Name = "uac1-no-preselect"; Rule = "a 1.0 endpoint's rate set before its alternate";
-       Edits = @(, @("        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);", "        st = RDCUCL_OK;")) },
+       Edits = @(@("    ULONG n;$NL    int rc;$NL$NL", "    ULONG n;$NL    int rc;$NL$NL    (void)AuPreSelect;$NL"),
+                 @("        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);$NL", "        st = RDCUCL_OK;$NL")) },
     @{ Name = "uac1-no-rate"; Rule = "a 1.0 endpoint's rate never set";
-       Edits = @(, @("            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);", "            rc = UAC_OK;")) },
+       Edits = @(@("    unsigned int index = 0, actual = 0;$NL", "    unsigned int index = 0;$NL"),
+                 @("            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);$NL", "            rc = UAC_OK;$NL")) },
     @{ Name = "request-recipient"; Rule = "an endpoint's request sent to the interface";
        Edits = @(, @("0x20 | (inst->CtlEndpoint ? 0x02 : 0x01));", "0x20 | 0x01);")) },
     @{ Name = "request-index"; Rule = "an entity's request with the interface and entity swapped";
@@ -162,7 +194,14 @@ $Mutants = @(
     @{ Name = "not-given-taken"; Rule = "an interface the host did not give started";
        Edits = @(, @("n >= inst->Slots || !inst->Slot[n].Given)", "n >= inst->Slots)")) },
     @{ Name = "feedback-dropped"; Rule = "an asynchronous OUT started with no feedback endpoint";
-       Edits = @(, @("    if (alt->FeedbackEndpoint != 0 && (!start->Capture ||$NL        (cfg.Version == 1 && RdcuUacPlanSync(alt) == 2))) {", "    if (0) {")) },
+       Edits = @(, @(("    if (alt->FeedbackEndpoint != 0 && (!start->Capture ||",
+                 "        (cfg.Version == 1 && RdcuUacPlanSync(alt) == 2))) {",
+                 "        cfg.FbEp = AuEndpoint(inst->Config, inst->ConfigLength, alt->Interface, alt->Alternate,",
+                 "                              alt->FeedbackEndpoint);",
+                 "        if (cfg.FbEp == NULL)",
+                 "            return RDCUCL_E_PARAM;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = "engine-forget-keeps"; Rule = "the engine's forget keeps the pipes' handles"; File = "rdcuaues.c";
        Edits = @(, @("    es->DataPipe = NULL;$NL    es->FbPipe = NULL;$NL}", "    ;$NL}")) }
 )
@@ -187,19 +226,20 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs -ForcedInclude $WatchRefs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs -ForcedInclude $WatchRefs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt "-fi=$WatchRefs" @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt "-fi=$WatchRefs" @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -246,7 +286,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -282,7 +322,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuautt:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

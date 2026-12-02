@@ -5,11 +5,11 @@
 # driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-videopc.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants]
+#       [-NoMutants] [-AlterJobs <n>]
 #
 # The test, tests\host\rdcuvdtp.c, holds the map to its rules on a fake core
 # (RdcuVdControl, on the instance a map is given, answers the cameras the test
@@ -39,6 +39,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -58,6 +59,7 @@ $Inc = @("$Video", "$Root\src\include", "$Root\src\common", "$Root\src\include",
 
 # Each mutant: a name, the rule it breaks, and its edit (fragment,
 # replacement) of rdcuvdpc.c.
+$NL = "`r`n"
 $Mutants = @(
     @{ Name = "brightness-selector"; Rule = "brightness read by contrast's selector";
        Edits = @(, @("    { UVDPC_PROP_BRIGHTNESS,   WINUSB_VCTL_BRIGHTNESS, 0 },", "    { UVDPC_PROP_BRIGHTNESS,   WINUSB_VCTL_CONTRAST, 0 },")) },
@@ -84,7 +86,7 @@ $Mutants = @(
     @{ Name = "info-not-read-unsettable"; Rule = "a control whose GET_INFO was not read taken as one that cannot be set";
        Edits = @(, @("    return !(Info & WINUSB_VCTL_INFO_READ) || (Info & WINUSB_VCTL_INFO_SET) != 0;", "    return (Info & WINUSB_VCTL_INFO_SET) != 0;")) },
     @{ Name = "info-d1-ignored"; Rule = "GET_INFO's D1 not read: a control the camera cannot set offered for setting";
-       Edits = @(, @("    return !(Info & WINUSB_VCTL_INFO_READ) || (Info & WINUSB_VCTL_INFO_SET) != 0;", "    return 1;")) },
+       Edits = @(, @("    return !(Info & WINUSB_VCTL_INFO_READ) || (Info & WINUSB_VCTL_INFO_SET) != 0;$NL", "    (void)Info;$NL    return 1;$NL")) },
     @{ Name = "auto-caps-unchecked"; Rule = "AUTO offered whether or not its automatic control may be set";
        Edits = @(, @("        if (Settable(C.Info))", "        if (1)")) },
     @{ Name = "step-from-max"; Rule = "the step taken from GET_MAX";
@@ -98,7 +100,37 @@ $Mutants = @(
     @{ Name = "component-red-blue-swapped"; Rule = "white balance component's red taken from blue's half";
        Edits = @(, @("static LONG RedOf(LONG V)  { return (LONG)(((ULONG)V >> 16) & 0xFFFFUL); }", "static LONG RedOf(LONG V)  { return (LONG)((ULONG)V & 0xFFFFUL); }")) },
     @{ Name = "component-one-value"; Rule = "white balance component read as one value";
-       Edits = @(, @("        if (Selector == WINUSB_VCTL_WB_COMP) {", "        if (0) {")) },
+       Edits = @(, @(("        if (Selector == WINUSB_VCTL_WB_COMP) {",
+                 "            Item->Values = 2;",
+                 "            Item->Step = (ULONG)RedOf(C.Res);",
+                 "            Item->Min = RedOf(C.Min);",
+                 "            Item->Max = RedOf(C.Max);",
+                 "            Item->Default = RedOf(C.Def);",
+                 "            Item->Step2 = (ULONG)BlueOf(C.Res);",
+                 "            Item->Min2 = BlueOf(C.Min);",
+                 "            Item->Max2 = BlueOf(C.Max);",
+                 "            Item->Default2 = BlueOf(C.Def);",
+                 "        } else {",
+                 "            Item->Values = 1;",
+                 "            Item->Step = (ULONG)C.Res;",
+                 "            Item->Min = C.Min;",
+                 "            Item->Max = C.Max;",
+                 "            Item->Default = C.Def;",
+                 "            Item->Step2 = 0;",
+                 "            Item->Min2 = 0;",
+                 "            Item->Max2 = 0;",
+                 "            Item->Default2 = 0;",
+                 "        }",
+                 "" -join $NL), ("        Item->Values = 1;",
+                 "        Item->Step = (ULONG)C.Res;",
+                 "        Item->Min = C.Min;",
+                 "        Item->Max = C.Max;",
+                 "        Item->Default = C.Def;",
+                 "        Item->Step2 = 0;",
+                 "        Item->Min2 = 0;",
+                 "        Item->Max2 = 0;",
+                 "        Item->Default2 = 0;",
+                 "" -join $NL))) },
     @{ Name = "property-from-selector"; Rule = "the item's property number taken from the selector";
        Edits = @(, @("        Item->Property = Entries[i].Property;", "        Item->Property = Entries[i].Selector;")) },
     @{ Name = "selector-from-property"; Rule = "the item's selector taken from the property number";
@@ -108,9 +140,10 @@ $Mutants = @(
     @{ Name = "count-not-reset"; Rule = "a map reused keeping its old count";
        Edits = @(, @("    Map->Count = 0;", "    ;")) },
     @{ Name = "find-always-first"; Rule = "the first item answered for every property";
-       Edits = @(, @("        if (Map->Item[i].Property == Property)", "        if (i == 0)")) },
+       Edits = @(@("{$NL    ULONG i;$NL", "{$NL    ULONG i;$NL    (void)Property;$NL"),
+                 @("        if (Map->Item[i].Property == Property)$NL", "        if (i == 0)$NL")) },
     @{ Name = "set-as-get"; Rule = "a set made as a read";
-       Edits = @(, @("    C.Set = (ULONG)Set;", "    C.Set = 0;")) },
+       Edits = @(, @("    C.Set = (ULONG)Set;", "    (void)Set;$NL    C.Set = 0;")) },
     @{ Name = "get-as-set"; Rule = "a get made as a set of 0";
        Edits = @(, @("    r = CallCore(Inst, Item->Selector, 0, 0, &Value);", "    r = CallCore(Inst, Item->Selector, 1, 0, &Value);")) },
     @{ Name = "get-answer-default"; Rule = "the get answering the default, not the current value";
@@ -118,7 +151,7 @@ $Mutants = @(
     @{ Name = "get-flags-always-manual"; Rule = "the flags answering manual while the automatic control is on";
        Edits = @(, @("    Out->Flags = On != 0 ? UVDPC_FLAGS_AUTO : UVDPC_FLAGS_MANUAL;", "    Out->Flags = UVDPC_FLAGS_MANUAL;")) },
     @{ Name = "get-auto-not-read"; Rule = "the automatic control not read by a get";
-       Edits = @(, @("    if (Item->Auto != 0) {", "    if (0) {")) },
+       Edits = @(, @("    if (Item->Auto != 0) {$NL        r = CallCore(Inst, Item->Auto, 0, 0, &On);$NL        if (r != RDCUCL_OK)$NL            return r;$NL    }$NL", "")) },
     @{ Name = "get-caps-none"; Rule = "no capability answered";
        Edits = @(, @("    Out->Capabilities = Item->Capabilities;", "    Out->Capabilities = 0;")) },
     @{ Name = "failed-get-answered"; Rule = "a refused get answered as done";
@@ -140,9 +173,10 @@ $Mutants = @(
     @{ Name = "set-value-dropped"; Rule = "the set sending 0, not the value asked";
        Edits = @(, @("    return CallCore(Inst, Item->Selector, 1, Value, NULL);", "    return CallCore(Inst, Item->Selector, 1, 0, NULL);")) },
     @{ Name = "call-core-no-instance"; Rule = "a get or set made on no instance";
-       Edits = @(, @("    r = RdcuVdControl(Inst, &C);", "    r = RdcuVdControl(NULL, &C);")) },
+       Edits = @(@("    WINUSB_VID_CONTROL C;$NL    RDCUCL_STATUS r;$NL$NL", "    WINUSB_VID_CONTROL C;$NL    RDCUCL_STATUS r;$NL$NL    (void)Inst;$NL"),
+                 @("    r = RdcuVdControl(Inst, &C);$NL", "    r = RdcuVdControl(NULL, &C);$NL")) },
     @{ Name = "call-core-first-selector"; Rule = "a get or set sent to the table's first selector";
-       Edits = @(, @("    C.Selector = Selector;`r`n    C.Set = (ULONG)Set;", "    C.Selector = Entries[0].Selector;`r`n    C.Set = (ULONG)Set;")) }
+       Edits = @(, @("    C.Selector = Selector;`r`n    C.Set = (ULONG)Set;", "    (void)Selector;`r`n    C.Selector = Entries[0].Selector;`r`n    C.Set = (ULONG)Set;")) }
 )
 
 function Build-Test {
@@ -166,22 +200,23 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image
         # this build did not make (a failed build that could not replace an
         # older one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -225,7 +260,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -259,7 +294,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuvdtp:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

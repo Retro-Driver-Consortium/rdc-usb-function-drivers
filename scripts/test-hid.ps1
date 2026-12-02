@@ -4,9 +4,9 @@
 # test is not driver code), each compiler with plain char signed and with
 # plain char unsigned:
 #
-#   msvc6     MSVC 6.0 (RDCU_MSVC6), x86: plain char signed, its default
+#   msvc6     MSVC 6.0 /WX (RDCU_MSVC6), x86: plain char signed, its default
 #   msvc6-J   the same with -J: plain char unsigned
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86: plain char unsigned, its default
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86: plain char unsigned, its default
 #   ow-j      the same with -j: plain char signed
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-hid.ps1
@@ -52,6 +52,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
@@ -112,24 +113,25 @@ foreach ($c in $Compiler) {
                     $mode = @()
                     if ($c -ceq "msvc6-J") { $mode = @("-J") }
                     $i = @($inc | ForEach-Object { "-I$_" })
-                    $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($mode -join ' ') $($i -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
+                    $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($mode -join ' ') $($i -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
                     $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-                    if (-not $reuse) { & cl.exe -nologo -W3 @mode @i "-Fe$exe" "-Fo$dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @mode @i "-Fe$exe" "-Fo$dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+                    if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @mode @i "-Fe$exe" "-Fo$dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @mode @i "-Fe$exe" "-Fo$dir\" @srcs *> $log }; $built = $LASTEXITCODE }
                 } else {
                     $mode = @()
                     if ($c -ceq "ow-j") { $mode = @("-j") }
                     $i = @($inc | ForEach-Object { "-i=$_" })
-                    $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($mode -join ' ') $($i -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
+                    $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($mode -join ' ') $($i -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
                     $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-                    if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @mode @i "-fe=$exe" "-fo=$dir\" @srcs *> $log; $built = $LASTEXITCODE }
+                    if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @mode @i "-fe=$exe" "-fo=$dir\" @srcs *> $log; $built = $LASTEXITCODE }
                 }
                 $ErrorActionPreference = "Stop"
                 $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
                 # The stamp, written only when this build made the image. An
                 # image this build did not make (a failed build that could not
                 # replace an older one) is a failed build.
-                if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-                if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+                if ($warn.Count -ne 0) { $built = 1 }
+                if (-not $reuse -or $warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+                if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
                     Write-Host "$c $t`: BUILD FAILED"
                     Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
                     $bad = $true
@@ -139,6 +141,7 @@ foreach ($c in $Compiler) {
                 # after it ends; the program alone is ended at the bound
                 $runOut = Join-Path $dir "$t.run.log"
                 $runErr = Join-Path $dir "$t.run.err"
+                Assert-HostTestManifest $exe
                 $p = Start-Process -FilePath $exe -NoNewWindow -PassThru `
                     -RedirectStandardOutput $runOut -RedirectStandardError $runErr
                 $null = $p.Handle
@@ -165,7 +168,6 @@ foreach ($c in $Compiler) {
             }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $warn.Count)
-            $warn | ForEach-Object { Write-Host "   $_" }
             if ($rc -ne 0) { $bad = $true }
         }
     } finally {

@@ -30,7 +30,8 @@
 #     the preference variables and Set-StrictMode -Version 2.0, as every test
 #     script sets;
 #   - the environment is the process's, shared: the caller sets the compiler's
-#     variables before the copies and leaves them while they run;
+#     variables before the copies and leaves them while they run. Each
+#     copy's cl.exe and its children get private compiler scratch space;
 #   - each copy runs with its own working folder, <WorkDir>\cwd-<n> (n its
 #     place in the list, from 1), so that what a compiler writes in its working
 #     folder (Open Watcom's wcl386 writes its linker directives to
@@ -174,6 +175,48 @@ Set-StrictMode -Version 2.0
 $TestCacheLocks = @{}
 if (-not (Test-Path -LiteralPath $AltParDir)) { New-Item -ItemType Directory -Force -Path $AltParDir | Out-Null }
 Set-Location -LiteralPath $AltParDir
+$AltParTemp = Join-Path $AltParDir "tmp"
+function cl.exe {
+    # MSVC 6 can collide on temporary files even with distinct /Fo and /Fe
+    # paths. Set the environment on the child, since runspaces share $env:.
+    $compiler = Get-Command cl.exe -CommandType Application | Select-Object -First 1
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $compiler.Source
+    $psi.WorkingDirectory = (Get-Location).ProviderPath
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables["TMP"] = $AltParTemp
+    $psi.EnvironmentVariables["TEMP"] = $AltParTemp
+    # Quote as Windows argv, including any trailing backslash in /Fo paths.
+    $psi.Arguments = (@(foreach ($argument in $args) {
+        # A native call expands inline argument arrays as well as splats.
+        foreach ($value in $argument) {
+            $text = [string]$value
+            if ($text -eq "" -or $text -match '[\s"]') {
+                '"' + ($text -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+            } else { $text }
+        }
+    }) -join " ")
+    New-Item -ItemType Directory -Force -Path $AltParTemp | Out-Null
+    $process = $null
+    try {
+        $process = [System.Diagnostics.Process]::Start($psi)
+        $errors = $process.StandardError.ReadToEndAsync()
+        while ($null -ne ($line = $process.StandardOutput.ReadLine())) { Write-Output $line }
+        foreach ($line in ($errors.GetAwaiter().GetResult() -split '\r?\n' | Where-Object { $_ -ne "" })) {
+            Write-Output $line
+        }
+        $process.WaitForExit()
+        $global:LASTEXITCODE = $process.ExitCode
+    } finally {
+        if ($null -ne $process) { $process.Dispose() }
+        # Only scratch files are here. The copy's build log and outputs
+        # stay in their own folders for failure diagnosis.
+        try { [IO.Directory]::Delete($AltParTemp, $true) }
+        catch { Write-Warning "altpar: could not remove compiler temporary folder ${AltParTemp}: $_" }
+    }
+}
 $AltParRecs = New-Object System.Collections.Generic.List[object]
 $AltParFail = $null
 try {

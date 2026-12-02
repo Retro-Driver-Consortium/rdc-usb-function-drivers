@@ -96,6 +96,8 @@ struct RdcuClHost {
     RDCUCL_INST            *Inst;           /* NULL until Attach has returned RDCUCL_OK */
     ULONG                   Interface;
     RDCUCL_STATUS           AttachResult;
+    ULONG                   Refs;           /* owner and bindings, under HostLock */
+    BOOLEAN                 LateHandback;
     KSPIN_LOCK              Lock;           /* the instance's (RdcuClLock) */
     KSPIN_LOCK              HostLock;
     KEVENT                  Cancel;         /* notification: the detach has begun */
@@ -872,6 +874,7 @@ RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values, RDCUC
         }
     }
     host->Magic = WH_MAGIC;
+    host->Refs = 1;
     host->Cls = cls;
     KeInitializeSpinLock(&host->Lock);
     KeInitializeSpinLock(&host->HostLock);
@@ -924,11 +927,33 @@ RDCUCL_STATUS RdcuClWhStart(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
     return RdcuClWhStartSized(host, lower, mask, interface_number, NULL, NULL);
 }
 
+void RdcuClWhEnableHandback(RDCUCL_HOST *host)
+{
+    host->LateHandback = TRUE;
+}
+
+static void WhPut(PVOID context)
+{
+    RDCUCL_HOST *host = (RDCUCL_HOST *)context;
+    KIRQL irql;
+    BOOLEAN freeIt;
+
+    KeAcquireSpinLock(&host->HostLock, &irql);
+    freeIt = (BOOLEAN)(--host->Refs == 0);
+    KeReleaseSpinLock(&host->HostLock, irql);
+    if (freeIt) {
+        host->Magic = 0;
+        RdcuClMemFree(host->Values);
+        RdcuClMemFree(host);
+    }
+}
+
 RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
                                  const ULONG *mask, ULONG interface_number,
                                  RDCUCL_AW_SIZE size, PVOID context)
 {
     RDCUCL_STATUS s;
+    KIRQL irql;
 
     if (host == NULL || host->Magic != WH_MAGIC) {
         return RDCUCL_E_PARAM;
@@ -958,6 +983,12 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
         if (s != RDCUCL_OK) {
             host->Dev = NULL;
             return s;
+        }
+        if (host->LateHandback) {
+            KeAcquireSpinLock(&host->HostLock, &irql);
+            ++host->Refs;
+            KeReleaseSpinLock(&host->HostLock, irql);
+            RdcuClAwKeepHandbacks(host->Dev, WhPut, host);
         }
     }
     host->Running = TRUE;
@@ -1023,9 +1054,7 @@ void RdcuClWhDelete(RDCUCL_HOST *host)
     if (host == NULL || host->Magic != WH_MAGIC || host->Running) {
         return;
     }
-    host->Magic = 0;
-    RdcuClMemFree(host->Values);
-    RdcuClMemFree(host);
+    WhPut(host);
 }
 
 RDCUCL_INST *RdcuClWhInst(const RDCUCL_HOST *host)

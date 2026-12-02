@@ -55,7 +55,9 @@ paired x86 images carry the capability descriptors used by the boot
 converter. `build-msfe.ps1 -BootReceipt` writes the exact binary and
 effective INF digests in `RDCUMSBT.TXT`.
 
-`rdcumsio.c`, `rdcumsio.def` and `rdcumsio.inf`, `rdcumsib.h` and `rdcumsib.c`, written here (design record 0034, section 2.12; roadmap question 885, the maintainers' choice, and questions 886 to 889; proposed): the port driver file `rdcumsio.pdr` of the side on Windows 98 and ME, a VxD beside the image, which the I/O Supervisor loads for the child devnode the side has the front end make for each unit (`RDCUMS\GenDisk`, `RDCUMS\GenCdRom`, bound by `rdcumsio.inf`); it asks the image's named device for the side's table through NTKERN and forwards ordinary IOS events to the side. The boot disk uses the locked calldown described above. `rdcumsib.c`, pure: the table's answer and its check, the file's answers with no table, the child's ids; built into the file, the x86 image and the host test. The file is built beside the x86 image by `scripts/build-msfe.ps1` (MSVC 6.0, `LINK /VXD`); `rdcumsio.c` is read by no host test; the readings are in `docs/testing/storage-probe-98-me.md`.
+`rdcumsio.c`, `rdcumsio.def` and `rdcumsio.inf`, `rdcumsib.h` and `rdcumsib.c`, written here (design record 0034, section 2.12; roadmap question 885, the maintainers' choice, and questions 886 to 889; proposed): the port driver file `rdcumsio.pdr` of the side on Windows 98 and ME, a VxD beside the image, which the I/O Supervisor loads for the child devnode the side has the front end make for each unit (`RDCUMS\GenDisk`, `RDCUMS\GenCdRom`, bound by `rdcumsio.inf`); it asks the image's named device for the side's table through NTKERN and forwards ordinary IOS events to the side. The boot disk uses the locked calldown described above. The port driver
+and RDCUMSBV links keep code, writable data and constants in three locked
+LE objects ([record 0080](../../../docs/design/0080-vxd-links-without-ignored-warnings.md)). `rdcumsib.c`, pure: the table's answer and its check, the file's answers with no table, the child's ids; built into the file, the x86 image and the host test. The file is built beside the x86 image by `scripts/build-msfe.ps1` (MSVC 6.0, `LINK /VXD`); `rdcumsio.c` is read by no host test; the readings are in `docs/testing/storage-probe-98-me.md`.
 
 The x86 storage image includes the UAS engine as a third transport when
 built with `RDCUMS_WD_UAS` (record 0057). When the bus's compatible ids
@@ -69,3 +71,13 @@ refused and counted calls drained, then the engine stops before the unit
 core, and the unit host is unpublished and deleted before the engine host.
 System sleep and shutdown suspend the engine on a separate thread; a return
 to working resumes it after completion below. The amd64 image keeps the existing transports.
+
+When IOS sends AEP_PEND_UNCONFIG_DCB for a matching non-boot DCB,
+the shared storage and UAS IOS side drains its IOPs as no device.
+A late transfer completion still returns its private block. IOS
+teardown waits until IFSMgr has unloaded all associated volumes.
+While a file stays open, the drive letter remains and Plug and
+Play work can queue behind the removal. A copy in progress can
+fail with Windows' own Disk Write Error messages.
+[Record 0084](../../../docs/design/0084-ios-surprise-removal.md)
+describes the hold and the remaining guest reading.

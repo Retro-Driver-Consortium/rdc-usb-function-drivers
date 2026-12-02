@@ -1,5 +1,7 @@
 # The adapter of the lower edge over rdc-usb-core, its first five slices
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 The surviving contract adapter, class binding, glues and their host suites moved to rdc-usb-dos (record 0051); this historical reading record remains here.
 
 Readings of design record 0008, sections 10, 13, 14, 15, 16 and 17: the adapter of the class-driver contract's lower edge (`src/include/rdcuclle.h`, draft 0.1, then draft 0.2) over rdc-usb-core's interim seam, `src/adapt/rdcuclac.c`, built and run on the build host with two compilers, on a fake core seam and over the real seam, with deliberately broken copies of it that the tests must catch.

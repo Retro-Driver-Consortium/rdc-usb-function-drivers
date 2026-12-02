@@ -1,9 +1,10 @@
 /* rdcuautx.h - the small helpers every audio host test shares (design record
  * 0017): the check counters and the VX macro, and the captured sets read from
- * tests/host/captured. rdcuauvx.h includes this header; a test that uses no
- * vector includes it alone, so it builds no unused vector function.
+ * tests/host/captured. Tests that only use the counters and captured sets
+ * can include this header directly.
  *
- * Included once by one test program; its functions are static.
+ * Define RDCU_AUDIO_FIXTURES_DEFINE in one unit to provide the shared
+ * counters and captured-set loader.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
@@ -14,26 +15,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Each test uses a subset of the shared fixtures. */
-#ifdef __WATCOMC__
-#define VX_OPTIONAL static __inline
-#else
-#define VX_OPTIONAL static
-#endif
+extern unsigned int VxChecks, VxFailed;
+extern const char *VxDir;
+void VxCheck(int ok, const char *what, unsigned int line);
+unsigned int VxHex(const char *name, unsigned char *out, unsigned int max);
+#define VX(x) VxCheck((x) != 0, #x, __LINE__)
 
-static unsigned int VxChecks;
-static unsigned int VxFailed;
-static void VxCheck(int ok, const char *what, unsigned int line)
+#ifdef RDCU_AUDIO_FIXTURES_DEFINE
+unsigned int VxChecks, VxFailed;
+const char *VxDir;
+
+void VxCheck(int ok, const char *what, unsigned int line)
 {
     VxChecks++;
     if (!ok) { VxFailed++; printf("FAIL line %u: %s\n", line, what); }
 }
-#define VX(x) VxCheck((x) != 0, #x, __LINE__)
 
 /* -- the captured sets ------------------------------------------------------ */
 
-static const char *VxDir;
-VX_OPTIONAL unsigned int VxHex(const char *name, unsigned char *out, unsigned int max)
+unsigned int VxHex(const char *name, unsigned char *out, unsigned int max)
 {
     char path[600];
     FILE *f;
@@ -46,4 +46,5 @@ VX_OPTIONAL unsigned int VxHex(const char *name, unsigned char *out, unsigned in
     return n;
 }
 
+#endif
 #endif

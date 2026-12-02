@@ -1,6 +1,6 @@
 /*
  * rdcuasmt.c - host test of the UAS engine as the storage unit core's
- * transport, src/class/uas/rdcuasmu.c (design record 0047, sections 3, 5
+ * transport, src/basic/uas/rdcuasmu.c (design record 0047, sections 3, 5
  * and 6; questions 1049, 1051 and 1052), on the fake host of the
  * contract's services (rdcuclfh.c) with a fake engine of this test's own
  * (RdcuUasSubmit, its completion run from the fake host's wait hook in
@@ -65,6 +65,7 @@ static int Users;                       /* the host's count of calls */
 static int Enters;
 static int Leaves;
 static int NoEngine;
+static int AcceptQualification;
 static int UsersAtComplete;
 static int CtxAtComplete;
 
@@ -91,6 +92,21 @@ RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
     return RDCUCL_OK;
 }
 
+RDCUCL_STATUS RdcuUasQualification(RDCUCL_INST *inst, ULONG Generation, RDCUUAS_REQ *Control)
+{
+    if (AcceptQualification && inst == (RDCUCL_INST *)&EngineInst &&
+        Generation == 90 && Control != NULL) {
+        Held = Control;
+        return RDCUCL_OK;
+    }
+    return RDCUCL_E_REFUSED;
+}
+
+ULONG RdcuUasWakeGeneration(RDCUCL_INST *inst, ULONG lun)
+{
+    return inst == (RDCUCL_INST *)&EngineInst && lun == 5 && Users == 1 ? 7UL : 0UL;
+}
+
 static void Complete(void)
 {
     RDCUUAS_REQ *r = Held;
@@ -103,6 +119,10 @@ static void Complete(void)
     r->ScsiStatus = AnsScsi;
     r->Transferred = AnsMoved;
     r->SenseLength = AnsSenseLength;
+    if (r->Cdb[0] == 0x25 && r->Timing.ProbeGeneration == 90 && AnsMoved == 9) {
+        memset(r->Buffer, 0x71, r->Length);
+        r->Proof.Flags = RDCUST_HANDBACK;
+    }
     for (i = 0; i < AnsSenseLength && i < r->SenseRoom; i++) {
         r->Sense[i] = (UCHAR)(0x70 + i);
     }
@@ -170,6 +190,7 @@ static void Start(void)
     Enters = 0;
     Leaves = 0;
     NoEngine = 0;
+    AcceptQualification = 0;
     UsersAtComplete = -1;
     CtxAtComplete = -1;
     AnsStatus = RDCUUAS_SRB_SUCCESS;
@@ -219,6 +240,8 @@ static void TestInit(void)
     CHECK(Xp.Command == RdcuUasMuCommand && Xp.Context == &Mu && Xp.Units == 2 && Xp.MaxXfer == 0x20000 &&
           Xp.Vendor == 0 && Xp.Product == 0, "the transport made from the engine's list");
     CHECK(Mu.Count == 2 && Mu.Lun[0] == 0 && Mu.Lun[1] == 5 && Mu.Host == &Host, "the engine's number of each place");
+    CHECK(Xp.WakeGeneration(Xp.Context, 1) == 7 && Users == 0 &&
+          Enters == 1 && Leaves == 1, "readiness generation queried while the engine is pinned");
     Finish(0, __LINE__);
 }
 
@@ -357,6 +380,216 @@ static void TestRefused(void)
     Finish(0, __LINE__);
 }
 
+#if defined(RDCUMS_S_ISOLATED)
+static unsigned int pins;
+static unsigned int handbacks;
+static ULONG handbackFlags;
+
+static void TimedHold(PVOID context)
+{
+    (void)context;
+    pins++;
+}
+
+static void TimedDrop(PVOID context)
+{
+    (void)context;
+    pins--;
+}
+
+static void TimedLate(PVOID context, ULONG flags)
+{
+    (void)context;
+    handbacks++;
+    handbackFlags = flags;
+}
+
+static void TestQualificationBusy(void)
+{
+    Start();
+    SubmitAnswer = RDCUCL_E_BUSY;
+    Make(1, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Cmd.Timed = TRUE;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 40000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_ERROR && Cmd.ScsiStatus == 0x08 &&
+          Cmd.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+          "qualification holds a second unit with retryable BUSY evidence");
+    Make(0, 0, RDCUMS_DIR_NONE, 0, 5000);
+    Cmd.ProbeGeneration = 90;
+    Cmd.ProbeUntil = RdcuClClockMs() + 5000UL;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_ERROR && Cmd.ScsiStatus == 0x08,
+          "stale private probe reports held rather than removal");
+    Make(0, 0, RDCUMS_DIR_NONE, 0, 5000);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Cmd.ScsiStatus == 0,
+          "untimed BUSY keeps the legacy refusal mapping");
+    Finish(0, __LINE__);
+}
+
+static void TestQualificationWait(void)
+{
+    ULONG start;
+    int cancel;
+
+    for (cancel = 0; cancel <= 1; cancel++) {
+        Start();
+        AcceptQualification = 1;
+        CompleteAt = cancel ? -1 : 11000;
+        CancelAt = cancel ? 5 : -1;
+        start = RdcuClClockMs();
+        CHECK(!Xp.Qualification(Xp.Context, 90, FALSE) &&
+              RdcuClClockMs() - start <= 10000UL && Held != NULL,
+              "qualification wait ends on detach or at ten seconds without borrowing caller storage");
+        Finish(Held != NULL, __LINE__);
+        if (Held != NULL) {
+            Complete();
+        }
+        Finish(0, __LINE__);
+    }
+}
+
+static void TestScopedCompletion(void)
+{
+    int late;
+
+    Start();
+    AcceptQualification = 1;
+    AnsStatus = RDCUUAS_SRB_SUCCESS | 0x40UL;
+    CHECK(Xp.Qualification(Xp.Context, 90, FALSE), "qualification uses the SRB status number");
+    Finish(0, __LINE__);
+
+    for (late = 0; late <= 1; late++) {
+        Start();
+        Make(0, 0x25, RDCUMS_DIR_IN, 8, 5000);
+        Cmd.ProbeGeneration = 90;
+        Cmd.ProbeUntil = RdcuClClockMs() + 3UL;
+        CompleteAt = late ? 3 : 2;
+        AnsMoved = 9;
+        memset(Data, 0x6A, 9);
+        Go();
+        CHECK(Cmd.Status == (late ? RDCUMS_S_TIMEOUT : RDCUMS_S_SUCCESS) &&
+              Cmd.Transferred == (late ? 0UL : 8UL) &&
+              Data[0] == (late ? 0x6A : 0x71) && Data[8] == 0x6A,
+              "a scoped completion publishes only in-budget, bounded bytes");
+        Finish(0, __LINE__);
+    }
+}
+
+static void TestScopedAdmissionAndData(void)
+{
+    Start();
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 5000);
+    Cmd.Timed = TRUE;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 40000UL;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Submits == 0,
+          "timed admission requires the callbacks that protect an isolated request");
+
+    Make(0, 0x25, RDCUMS_DIR_IN, 8, 5000);
+    Cmd.ProbeGeneration = 90;
+    Cmd.ProbeUntil = RdcuClClockMs();
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_TIMEOUT && Submits == 0,
+          "an expired probe does not allocate or submit");
+
+    Cmd.ProbeUntil = RdcuClClockMs() + 5000UL;
+    AnsMoved = 8;
+    memset(Data, 0x6A, 8);
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_ERROR && Cmd.Transferred == 0 && Data[0] == 0x6A,
+          "scoped IN without handback cannot report bytes the caller did not receive");
+    Finish(0, __LINE__);
+
+    Start();
+    CompleteAt = -1;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 1500);
+    Cmd.Timed = TRUE;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 4000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    pins = handbacks = 0;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_ISOLATED && Held != NULL, "timed IN isolates before completion");
+    if (Held != NULL) {
+        AnsStatus = RDCUUAS_SRB_ERROR;
+        Complete();
+    }
+    CHECK(pins == 0 && handbacks == 1 && handbackFlags == 0,
+          "late failure without proof releases the pin without certifying handback");
+    Finish(0, __LINE__);
+}
+
+static void TestScopedWait(void)
+{
+    PVOID kept;
+
+    Start();
+    CompleteAt = -1;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 1500);
+    Cmd.Timed = TRUE;
+    Cmd.Timing.ActiveMs = 1500;
+    Cmd.Timing.AcceptedMs = RdcuClClockMs();
+    Cmd.Timing.DeadlineMs = Cmd.Timing.AcceptedMs + 21000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    pins = handbacks = 0;
+    handbackFlags = 0;
+    memset(Data, 0x3B, sizeof(Data));
+    Go();
+    CHECK(Copy.TimeoutS == 2 && Copy.Timing.ActiveMs == 1500 &&
+          Copy.Timing.DeadlineMs == Cmd.Timing.DeadlineMs,
+          "scoped wait: exact milliseconds survive the bridge");
+    CHECK(Cmd.Status == RDCUMS_S_ISOLATED && Held != NULL && pins == 1,
+          "scoped wait: park separately from KEPT, with one private pin");
+    Finish(1, __LINE__);
+    if (Held != NULL) {
+        CHECK(Held->Buffer != Data, "scoped wait: late data never targets the unit buffer");
+        memset(Held->Buffer, 0x71, Held->Length);
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        Complete();
+        ClFhSetContext(CLFH_CTX_WORK);
+    }
+    CHECK(Data[0] == 0x3B && handbacks == 1 && pins == 0 &&
+          handbackFlags == (RDCUST_HANDBACK | RDCUST_TASK_ENDED),
+          "scoped wait: late handback carries the proof without copying into the caller");
+    Finish(0, __LINE__);
+
+    Start();
+    CompleteAt = -1;
+    CancelAt = 4;
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 1500);
+    Cmd.Timed = TRUE;
+    Cmd.Timing.ActiveMs = 1500;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 21000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    Go();
+    CHECK(Cmd.Status == RDCUMS_S_KEPT && Held != NULL,
+          "scoped detach: cancellation returns ownership as KEPT");
+    if (Held != NULL) {
+        kept = Held->Context;
+        AnsStatus = RDCUUAS_SRB_KEPT;
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        Complete();
+        ClFhSetContext(CLFH_CTX_WORK);
+        CHECK(ClFhMemLive == 1, "scoped detach: late KEPT keeps the DMA bounce");
+        if (ClFhMemLive == 1) {
+            RdcuClMemFree(kept);
+        }
+    }
+    Finish(0, __LINE__);
+}
+#endif
+
 static void TestWait(void)
 {
     /* longer than one wait's bound */
@@ -402,6 +635,13 @@ RDCU_TEST_MAIN_VOID(rdcuasmtBody)
     TestAnswers();
     TestRefused();
     TestWait();
+#if defined(RDCUMS_S_ISOLATED)
+    TestScopedWait();
+    TestQualificationBusy();
+    TestQualificationWait();
+    TestScopedAdmissionAndData();
+    TestScopedCompletion();
+#endif
     printf("rdcuasmt: %d checks, %d failures\n", Checks, Failures);
     return Failures != 0;
 }

@@ -1,14 +1,12 @@
-These are the source repository's release notes, included for reference; their links point into the repository. For this package, see README.TXT.
-
 # Release notes
 
 The class drivers of the Retro Driver Consortium for Windows: what this release serves, on which systems, what it does not carry, and what is left for release 2. Its form follows rdc-usb-windows' release notes. What was read on which system belongs in the testing records, not here.
 
 ## This release
 
-Release 1 (0.1.1.0), 2026-11-30
+Release 1, version 0.1.2.0
 
-Every INF carries the release date above in month/day/year format and the shared version `0.1.1.0` from `src/include/rdcuver.h` in its `DriverVer` field. The drivers' version resources also use `0.1.1.0`. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF of a driver changed in this release carries the shared version `0.1.2.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.2.0`. The files of the drivers that did not change since 0.1.1.0 are the 0.1.1.0 files, byte for byte, with their own `0.1.1.0` stamps. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -37,6 +35,14 @@ The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer an
 
 ## What's new
 
+### Release 0.1.2.0
+
+- **UAS no longer waits forever after a controller reset.** A transfer that `rdcuas.sys` had kept is handed back once its lower request returns, so a Windows XP guest no longer hangs after the controller resets under it (record 0086).
+- **UAS on Windows 98 SE and ME.** One model line serves the UAS hardware id; the Windows Map model is only in the lab INF (record 0085). The I/O Supervisor side keeps its transfer blocks reserved, applies a 40 second deadline to each request with a watchdog, retries transient failures, and holds teardown while a drive is removed under it (records 0079 and 0084).
+- **UAS optical burning on Windows 2000 to 7** has per-operation timeout ceilings and optical-aware recovery (record 0083).
+- **UAS drives kept across standby** on a strong identity, including removable drives with a medium (record 0078).
+- **Version.** The drivers changed in this release carry `0.1.2.0` in `DriverVer` and in their version resources. The drivers and INF sets that did not change since 0.1.1.0 (the CDC, floppy, RNDIS and PTP INFs, the game pad for Windows 98 SE, ME and 32-bit Windows 2000 and later, the USB Audio 1.0 test driver and the camera viewer) are the same files as in 0.1.1.0.
+
 ### Release 0.1.1.0
 
 - **USB audio (EXPERIMENTAL).** `rdcuaud.sys` and `rdcuaud.inf` add USB Audio 1.0 and 2.0 playback and recording. The rdc-usb-windows 0.1.1.0 installer offers it in `USBDRV\audio` with the audio option unticked. The x64 driver and `rdcuaud.cat` are signed with the same test certificate as the other x64 drivers.
@@ -47,7 +53,7 @@ The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer an
 - **Mass storage of the project's own.** One driver for Bulk-Only, CBI and UFI drives, with reset recovery for each transport, medium changes, write protection, media past 2 TB, safe removal and a flush after a unit attention. Its upper side reaches the I/O Supervisor on Windows 98 Second Edition. Its installation file, `rdcumsc.inf`, is written; [storage.md](storage.md) says where the driver is installed.
 - **UAS.** `rdcuas.sys` serves USB Attached SCSI drives: streams at SuperSpeed and a streamless transport at High Speed, task management, reset recovery and timeouts. On Windows 2000 and later each unit is a device that the system's own disk and CD drivers bind. On Windows 98 Second Edition and Windows ME, `rdcuasio.inf` binds disk units to `rdcuasio.pdr`, which passes I/O Supervisor events to the upper side in `rdcuas.sys`. The front end calls the engine's suspend and resume routines on power transitions.
 
-  On Windows 98 SE and ME and on Windows 2000 to 7, rdc-usb-windows' installer offers UAS in the class set. The UAS box starts ticked when the user chooses USB 3.0 (xHCI) at the start of the installer and unticked otherwise (roadmap question 1331). The `/nouas` switch clears the selection. On Windows 8 to 10 the installer leaves UAS out. The RDC driver is available there by hand.
+  The installer copies UAS by default as part of the basic set. It stages the RDC driver where Windows has no UAS driver of its own. In this release that covers Windows 98 SE, ME, 2000, XP, Vista and 7. Windows 8 to 11 keep Windows' UASPStor driver.
 - **Game pads.** `rdcupad.sys` serves Xbox-protocol USB pads: the Xbox 360 wired pad and wireless receiver on Windows 98 Second Edition, ME and 2000, and Xbox One and Series pads there and on XP and Vista. Six settings choose the pad's layout, its triggers, how Windows sees it and a dead zone.
 - **Serial ports.** `rdcuser.sys` serves CDC-ACM devices and FTDI, Prolific PL2303 and Silicon Labs CP210x bridges as COM ports. On Windows 98 SE and ME the ports are VCOMM's when the installation turns that side on; on Windows 2000 and XP x86 each port is a COM port with the name the system looks up. CDC-ACM devices on Windows 2000 and later stay with Windows' own `usbser.sys`, which `rdcucdc.inf` binds.
 - **MIDI.** `rdcumidi.sys` serves USB MIDI 1.0 devices as MIDI ports on Windows 98 Second Edition and later, x86 and x64. It is built from the MIDI core's codec, descriptor parser and engine.

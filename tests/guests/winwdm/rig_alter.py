@@ -4,7 +4,7 @@ check broken, and its selftest must fail; the unaltered copy's must pass.
   rig_alter.py --work DIR --windows DIR
 
 Each copy is written to DIR\\NN\\run_clswdm.py with REPO pointing at this
-repository (the selftest reads candidate/usb-wdm-free/usbcom/chipemu.py
+repository (the selftest reads the historical chipemu.py
 there) and its selftest run with no package, host only. Exit 0 when the
 unaltered copy passes and every altered copy fails; 1 otherwise.
 """

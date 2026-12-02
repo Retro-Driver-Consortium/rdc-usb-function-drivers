@@ -47,6 +47,7 @@
 #include <ntdddisk.h>
 #include <ctype.h>
 #include "rdcumsnp.h"
+#include "rdcumsnl.h"
 #include "rdcumssc.h"
 #include "rdcumswd.h"
 #include "rdcuclsv.h"
@@ -185,6 +186,21 @@ static PKSTART_ROUTINE threadRoutine, scanRoutine;
 static PVOID scanContext;
 static void CheckScanContext(void);
 static int dosOccupied[26], dosOwned[26], dosCreated, dosCreateFails, dosDeleteFails;
+static PDEVICE_OBJECT letterDevices[26];
+static FILE_OBJECT letterFiles[26], partitionFiles[64][4];
+static DEVICE_OBJECT partitions[64][4];
+static DEVICE_OBJECT letterFilter;
+typedef struct TestDosLink {
+    unsigned Letter;
+    int Handles;
+    int References;
+} TEST_DOS_LINK;
+static TEST_DOS_LINK ownedLinks[26], foreignLinks[26];
+static int letterPins, partitionOpens, dosDeletes, dosTargetOpens;
+static int dosReplacedOnDelete, dosReferenceFails, dosRoutinesMissing;
+static NTSTATUS dosTargetStatus[26];
+static NTSTATUS dosLookupStatus[26];
+static PFILE_OBJECT lastPartitionFile;
 static void (*duringDosDelete)(void);
 static void (*duringSideStart)(void);
 static int inScanThread, scanExits, failScanThread;
@@ -430,23 +446,6 @@ NTSTATUS IoCreateSymbolicLink(PUNICODE_STRING link, PUNICODE_STRING target)
         }
         return STATUS_SUCCESS;
     }
-    if (link->Length == 14 * sizeof(WCHAR)) {
-        unsigned letter = link->Buffer[12] - L'A';
-
-        CheckScanContext();
-        check(letter >= 2 && letter < 26, "try a DOS drive letter from C to Z");
-        if (letter < 2 || letter >= 26) {
-            return STATUS_INVALID_PARAMETER;
-        }
-        if (dosOccupied[letter] || dosOwned[letter]) {
-            return STATUS_OBJECT_NAME_COLLISION;
-        }
-        if (dosCreateFails) {
-            return STATUS_IO_DEVICE_ERROR;
-        }
-        dosOwned[letter] = 1;
-        dosCreated++;
-    }
     memset(linkName, 0, sizeof(linkName));
     memset(linkTarget, 0, sizeof(linkTarget));
     for (k = 0; k < link->Length / sizeof(WCHAR) && k < 63; k++) {
@@ -475,21 +474,7 @@ NTSTATUS IoDeleteSymbolicLink(PUNICODE_STRING link)
         aliasLink = 0;
         return STATUS_SUCCESS;
     }
-    if (link->Length == 14 * sizeof(WCHAR)) {
-        unsigned letter = link->Buffer[12] - L'A';
-
-        CheckScanContext();
-        check(letter < 26 && dosOwned[letter] && !dosOccupied[letter], "only delete a DOS letter we own");
-        if (dosDeleteFails) {
-            return STATUS_IO_DEVICE_ERROR;
-        }
-        if (letter < 26) {
-            dosOwned[letter] = 0;
-        }
-        if (duringDosDelete != NULL) {
-            duringDosDelete();
-        }
-    }
+    check(link->Length != 14 * sizeof(WCHAR), "temporary letters are deleted through their handles");
     linksDeleted++;
     return STATUS_SUCCESS;
 }
@@ -567,8 +552,116 @@ static int serviceMissing, serviceRead, loadCount, loadKey, loadMakesDisk;
 static NTSTATUS loadStatus;
 static const WCHAR *nativeImagePath, *nativeObjectName;
 
+static TEST_DOS_LINK *DosObject(PVOID Pointer)
+{
+    unsigned i;
+
+    for (i = 2; i < 26; i++) {
+        if (Pointer == &ownedLinks[i] || Pointer == &foreignLinks[i]) {
+            return Pointer;
+        }
+    }
+    return NULL;
+}
+
+static NTSTATUS CreateDosLink(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attrs,
+                              PUNICODE_STRING Target)
+{
+    unsigned letter = Attrs->ObjectName->Buffer[12] - L'A';
+    NTSTATUS st;
+
+    CheckScanContext();
+    check(letter >= 2 && letter < 26 && Access == DELETE &&
+          Attrs->Attributes == (OBJ_CASE_INSENSITIVE | OBJ_PERMANENT),
+          "claim a permanent DOS link with delete access");
+    if (letter < 2 || letter >= 26) return STATUS_INVALID_PARAMETER;
+    if (dosOwned[letter] || dosOccupied[letter]) return STATUS_OBJECT_NAME_COLLISION;
+    if (dosCreateFails) return STATUS_IO_DEVICE_ERROR;
+    check(lastPartitionFile != NULL && lastPartitionFile->References > 0,
+          "claim a letter with its partition open");
+    check(!ownedLinks[letter].References && !ownedLinks[letter].Handles,
+          "each DOS link gets a fresh object");
+    letterDevices[letter] = lastPartitionFile->DeviceObject;
+    dosOwned[letter] = 1;
+    dosCreated++;
+    ownedLinks[letter].Letter = letter;
+    ownedLinks[letter].Handles++;
+    *Handle = &ownedLinks[letter];
+    st = IoCreateSymbolicLink(Attrs->ObjectName, Target);
+    return st;
+}
+
+static NTSTATUS OpenDosLink(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attrs)
+{
+    unsigned letter = Attrs->ObjectName->Buffer[12] - L'A';
+    TEST_DOS_LINK *object;
+
+    CheckScanContext();
+    check(letter >= 2 && letter < 26 && Access == DELETE && Attrs->Attributes == OBJ_CASE_INSENSITIVE,
+          "open the DOS link itself for deletion");
+    if (letter < 2 || letter >= 26) return STATUS_INVALID_PARAMETER;
+    if (dosLookupStatus[letter] != STATUS_SUCCESS) return dosLookupStatus[letter];
+    if (!dosOwned[letter] && !dosOccupied[letter]) return STATUS_OBJECT_NAME_NOT_FOUND;
+    object = dosOwned[letter] ? &ownedLinks[letter] : &foreignLinks[letter];
+    object->Letter = letter;
+    object->Handles++;
+    *Handle = object;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS MakeDosLinkTemporary(HANDLE Handle)
+{
+    TEST_DOS_LINK *object = DosObject(Handle);
+    unsigned letter = object->Letter;
+
+    CheckScanContext();
+    check(object->Handles > 0 && object == &ownedLinks[letter], "delete only the created DOS link object");
+    dosDeletes++;
+    if (dosDeleteFails) return STATUS_IO_DEVICE_ERROR;
+    if (dosReplacedOnDelete) {
+        dosReplacedOnDelete = 0;
+        dosOccupied[letter] = 1;
+    }
+    dosOwned[letter] = 0;
+    if (duringDosDelete != NULL) duringDosDelete();
+    return STATUS_SUCCESS;
+}
+
+BOOLEAN RdcuMsNtLinkRoutines(NT_LINK_ROUTINES *Routines)
+{
+    CheckScanContext();
+    if (dosRoutinesMissing) return FALSE;
+    Routines->Create = CreateDosLink;
+    Routines->Open = OpenDosLink;
+    Routines->MakeTemporary = MakeDosLinkTemporary;
+    return TRUE;
+}
+
+NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, ACCESS_MASK Access, PVOID Type,
+                                   int Mode, PVOID *Object, PVOID Information)
+{
+    TEST_DOS_LINK *link = DosObject(Handle);
+
+    CheckScanContext();
+    check(link != NULL && link->Handles > 0 && Access == 0 && Type == NULL &&
+          Mode == KernelMode && Information == NULL, "reference the opened link");
+    if (dosReferenceFails) return STATUS_IO_DEVICE_ERROR;
+    link->References++;
+    letterPins++;
+    *Object = link;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS ZwClose(HANDLE h)
 {
+    TEST_DOS_LINK *link = DosObject(h);
+
+    if (link != NULL) {
+        CheckScanContext();
+        check(link->Handles > 0, "close each link handle once");
+        link->Handles--;
+        return STATUS_SUCCESS;
+    }
     if (h == &aliasHandle) {
         check(aliasHandle, "close the alias key handle once");
         aliasHandle = 0;
@@ -913,18 +1006,38 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
     }
     CheckScanContext();
     check(Access == FILE_READ_ATTRIBUTES, "open the disk without requiring a filesystem mount");
-    for (n = 0; n < 64; n++) {
-        sprintf(path, "\\Device\\Harddisk%d\\Partition0", n);
-        if (WEqualStr(Name, path)) {
-            break;
+    if (Name->Length == 14 * sizeof(WCHAR)) {
+        unsigned letter = Name->Buffer[12] - L'A';
+
+        if (letter < 2 || letter >= 26) {
+            return STATUS_INVALID_PARAMETER;
         }
+        dosTargetOpens++;
+        if (dosTargetStatus[letter] != STATUS_SUCCESS) {
+            return dosTargetStatus[letter];
+        }
+        if (!dosOwned[letter] && !dosOccupied[letter]) {
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        *File = &letterFiles[letter];
+        (*File)->DeviceObject = letterDevices[letter];
+        (*File)->References++;
+        partitionOpens++;
+        *Device = &letterFilter;
+        return STATUS_SUCCESS;
     }
-    if (n == 64 && layoutReply == LayoutAfterPlaceholder) {
+    for (n = 0; n < 64; n++) {
         unsigned part;
 
-        for (part = 1; part <= 24; part++) {
-            sprintf(path, "\\Device\\Harddisk%d\\Partition%u", appearedAt, part);
-            if (WEqualStr(Name, path)) {
+        if (n != appearedAt && n != diskAt) {
+            continue;
+        }
+        for (part = 1; part <= (layoutReply == LayoutAfterPlaceholder ? 24U : 3U); part++) {
+            sprintf(path, "\\Device\\Harddisk%d\\Partition%u", n, part);
+            if (!WEqualStr(Name, path)) {
+                continue;
+            }
+            if (layoutReply == LayoutAfterPlaceholder) {
                 partOpens++;
                 if (part != 1) {
                     return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -932,10 +1045,22 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
                 numberedDisk.DriverObject = partReply == PartWrongOwner ? &ideDriver : &diskDriver;
                 numberedFile.DeviceObject = &numberedDisk;
                 *File = &numberedFile;
-                *Device = &numberedDisk;
-                numberedFile.References++;
-                return STATUS_SUCCESS;
+            } else {
+                partitions[n][part].DriverObject = &diskDriver;
+                partitionFiles[n][part].DeviceObject = &partitions[n][part];
+                *File = &partitionFiles[n][part];
+                partitionOpens++;
             }
+            *Device = (*File)->DeviceObject;
+            (*File)->References++;
+            lastPartitionFile = *File;
+            return STATUS_SUCCESS;
+        }
+    }
+    for (n = 0; n < 64; n++) {
+        sprintf(path, "\\Device\\Harddisk%d\\Partition0", n);
+        if (WEqualStr(Name, path)) {
+            break;
         }
     }
     check(n < 64, "only bounded disk names opened");
@@ -968,12 +1093,26 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
     (*File)->References++;
+    lastPartitionFile = *File;
     return STATUS_SUCCESS;
 }
 
-void ObDereferenceObject(PFILE_OBJECT File)
+void ObDereferenceObject(PVOID Object)
 {
+    PFILE_OBJECT File = (PFILE_OBJECT)Object;
+    TEST_DOS_LINK *link = DosObject(Object);
+
     if (File != &storageHostFile) CheckScanContext();
+    if (link != NULL) {
+        check(link->References > 0, "release only a held DOS link object reference");
+        link->References--;
+        letterPins--;
+        return;
+    }
+    if (File != &storageHostFile && File != &ideFile && File != &surplusFile &&
+        File != &nativeFile && File != &newFile && File != &numberedFile) {
+        partitionOpens--;
+    }
     check(File->References > 0, "release the disk file reference once");
     ideCloses += File == &ideFile;
     surplusCloses += File == &surplusFile;
@@ -1445,6 +1584,21 @@ static RDCUCL_INST *EngineEnter(PVOID ctx)
     return (RDCUCL_INST *)&engineHost;
 }
 static void EngineLeave(PVOID ctx) { (void)ctx; engineUsers--; }
+RDCUCL_STATUS RdcuUasQualification(RDCUCL_INST *inst, ULONG Generation, RDCUUAS_REQ *Control)
+{
+    (void)inst;
+    (void)Generation;
+    (void)Control;
+    return RDCUCL_E_REFUSED;
+}
+
+ULONG RdcuUasWakeGeneration(RDCUCL_INST *inst, ULONG lun)
+{
+    (void)inst;
+    (void)lun;
+    return 0;
+}
+
 RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
 {
     check(inst == (RDCUCL_INST *)&engineHost && engineUsers == 1, "submit counted on distinct engine host");
@@ -2926,6 +3080,13 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
     failLayoutAlloc = 0;
     addressPath = addressTarget = addressLun = 0;
     addressLength = addressBytes = sizeof(SCSI_ADDRESS);
+    memset(ownedLinks, 0, sizeof(ownedLinks));
+    memset(foreignLinks, 0, sizeof(foreignLinks));
+    memset(dosLookupStatus, 0, sizeof(dosLookupStatus));
+    memset(dosTargetStatus, 0, sizeof(dosTargetStatus));
+    letterPins = dosDeletes = dosTargetOpens = 0;
+    dosReplacedOnDelete = dosReferenceFails = dosRoutinesMissing = 0;
+    lastPartitionFile = NULL;
     dosCreated = dosCreateFails = dosDeleteFails = 0;
     duringDosDelete = NULL;
     memset(dosOccupied, 0, sizeof(dosOccupied));
@@ -2936,6 +3097,7 @@ static void RunScan(void)
 {
     PKSTART_ROUTINE run;
     int exits = scanExits;
+    unsigned letter;
 
     RdcuMsNtTurn();
     run = scanRoutine;
@@ -2948,8 +3110,12 @@ static void RunScan(void)
         inScanThread = 0;
         check(scanExits == exits + 1, "the rescan thread terminated");
         check(!nativeFile.References && !ideFile.References && !surplusFile.References && !newFile.References &&
-              !numberedFile.References,
+              !numberedFile.References && !partitionOpens,
               "no native disk file reference left after the rescan thread");
+        for (letter = 2; letter < 26; letter++) {
+            check(!ownedLinks[letter].Handles && !foreignLinks[letter].Handles,
+                  "no DOS link handle left after the rescan thread");
+        }
     }
     diskDone = NULL;
     diskIos = NULL;
@@ -3699,9 +3865,11 @@ static void TestPlaceholderLetters(void)
               "refresh the unnumbered layout only on its live class disk");
         if (mode == PartPullBeforeOpen || mode == PartNewMediumBeforeOpen) {
             check(partOpens == 0, "a pull before refresh stops partition opens");
+        } else if (mode == PartPull || mode == PartNewMedium) {
+            check(partOpens == 1, "a pull during refresh stops the open for letter assignment");
         }
         if (mode == PartRefresh || mode == PartEarlyAttach) {
-            check(partOpens == 1 && dosCreated == 1 && dosOwned[2] &&
+            check(partOpens == 2 && dosCreated == 1 && dosOwned[2] &&
                   Has("DOS letter C: assigned to Harddisk1 Partition1"),
                   "the real FAT16 extent gets a letter on the refreshed partition device");
         } else {
@@ -3848,6 +4016,120 @@ static void ArriveDuringDosDelete(void)
     Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
 }
 
+static void TestLetterOwnership(void)
+{
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosOwned[2] && dosOwned[3] && letterPins == 2 &&
+          letterDevices[2] != letterDevices[3], "each letter pins its own link object");
+
+    /* C: still exists, though its target is gone. D: now resolves to a
+       new partition object under exactly the old partition name. */
+    dosTargetStatus[2] = STATUS_OBJECT_NAME_NOT_FOUND;
+    newDisk.Flags |= DO_VERIFY_VOLUME;
+    letterDevices[3] = &newDisk;
+    Detach(&hostA);
+    RunScan();
+    check(!dosOwned[2] && Has("DOS letter C: released"),
+          "remove our dangling link after its partition goes away");
+    check(!dosOwned[3] && Has("DOS letter D: released"),
+          "remove our intact link when the partition name is reused");
+    check(!letterPins && dosDeletes == 2 && !dosTargetOpens,
+          "cleanup does not open either target");
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    layoutPort = 2;
+    RunScan();
+    dosOwned[2] = dosOwned[3] = 0;
+    dosOccupied[3] = 1;
+    Detach(&hostA);
+    RunScan();
+    check(!dosDeletes && !letterPins && !Has("cannot verify DOS letter C:") && dosOccupied[3] &&
+          Has("DOS letter D: reassigned, left in place"),
+          "retire an absent letter quietly and preserve a replacement to the same target");
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    dosLookupStatus[2] = STATUS_IO_DEVICE_ERROR;
+    Detach(&hostA);
+    RunScan();
+    check(dosOwned[2] && !dosOwned[3] && dosDeletes == 1 && letterPins == 1 &&
+          Has("cannot verify DOS letter C: (c0000185)"),
+          "a verification failure keeps the letter and its link object reference");
+    dosLookupStatus[2] = STATUS_SUCCESS;
+    dosReplacedOnDelete = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    layoutPort = 3;
+    RunScan();
+    check(!dosOwned[2] && dosOccupied[2] && !letterPins && dosDeletes == 2 && !dosTargetOpens,
+          "deleting through the checked handle preserves a newly reassigned name");
+    Detach(&hostA);
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    dosReferenceFails = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!dosOwned[2] && !dosOwned[3] && !letterPins && dosDeletes == 2 &&
+          Has("cannot create DOS letter C: (c0000185)"),
+          "a reference failure rolls back the untracked letter through its handle");
+    Detach(&hostA);
+    RunScan();
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    dosOccupied[2] = 1;
+    dosOwned[2] = 0;
+    dosLookupStatus[2] = STATUS_OBJECT_TYPE_MISMATCH;
+    Detach(&hostA);
+    RunScan();
+    check(dosOccupied[2] && !letterPins && dosDeletes == 1 &&
+          Has("DOS letter C: reassigned, left in place"),
+          "retire a letter replaced by a different object type");
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    dosReferenceFails = dosDeleteFails = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosOwned[2] && !letterPins && Has("cannot roll back DOS letter C: (c0000185)") &&
+          Has("cannot create DOS letter C: (c0000185)"),
+          "a failed rollback logs both failures and closes the creation handle");
+    Detach(&hostA);
+    RunScan();
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    dosRoutinesMissing = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!dosCreated && Has("native DOS link routines unavailable"),
+          "no late letters are issued without native link operations");
+    Detach(&hostA);
+    dosRoutinesMissing = 0;
+    RunScan();
+    check(!dosCreated, "removal-only work does not issue letters");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(dosOwned[2] && dosOwned[3], "a later arrival retries discovery and can create letters");
+    Detach(&hostA);
+    RunScan();
+}
+
 static void TestLetterLifetime(void)
 {
     BeginScanPort(3);
@@ -3961,6 +4243,7 @@ RDCU_TEST_MAIN_ARGS(rdcumsntBody)
         TestLetterReplies();
         TestWholeDiskLetters();
         TestLetterLifetime();
+        TestLetterOwnership();
         BeginScanPort(0);
         TestCacheSrbs();
         TestCacheTwoUnits();

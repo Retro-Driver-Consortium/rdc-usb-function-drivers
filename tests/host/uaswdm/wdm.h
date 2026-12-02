@@ -1,6 +1,6 @@
 /* wdm.h - a small kernel for the host test of the UAS WDM front end
  * (tests/host/rdcuaswt.c; design record 0037, section 11): the types,
- * macros and routines src/class/uas/rdcuasfd.c and rdcuaspd.c use, by
+ * macros and routines src/basic/uas/rdcuasfd.c and rdcuaspd.c use, by
  * their documented meaning, and nothing more. Not the kit's header and no
  * text of it; the layouts are not Windows'. The routines are the test's,
  * on one thread: a system thread runs only when the test runs it or waits
@@ -207,6 +207,8 @@ typedef struct {
 } IO_STACK_LOCATION, *PIO_STACK_LOCATION;
 
 #define UASWDM_STACK 4
+#define IRP_PAGING_IO 0x00000002UL
+typedef VOID (*PDRIVER_CANCEL)(PDEVICE_OBJECT, struct _IRP *);
 typedef struct _IRP {
     struct { NTSTATUS Status; ULONG_PTR Information; } IoStatus;
     PMDL MdlAddress;
@@ -214,9 +216,13 @@ typedef struct _IRP {
     int Cur;                        /* the current location; Cur - 1 the next */
     int Completed;                  /* the test's: IoCompleteRequest calls */
     int Pending;                    /* the test's: IoMarkIrpPending */
+    BOOLEAN Cancel;
+    KIRQL CancelIrql;
+    PDRIVER_CANCEL CancelRoutine;
+    ULONG Flags;
     BOOLEAN PendingReturned;        /* set by the test where a driver below returned pending */
     KPROCESSOR_MODE RequestorMode;
-    struct { struct { PVOID Thread; } Overlay; } Tail;
+    struct { struct { PVOID Thread; PVOID DriverContext[4]; } Overlay; } Tail;
     IO_STACK_LOCATION Stack[UASWDM_STACK];
 } IRP, *PIRP;
 
@@ -232,6 +238,9 @@ typedef struct _IRP {
 #define IoSizeOfIrp(n) ((USHORT)(sizeof(IRP) + 0 * (n)))
 void IoInitializeIrp(PIRP irp, USHORT size, CCHAR stack);
 BOOLEAN IoCancelIrp(PIRP irp);
+PDRIVER_CANCEL IoSetCancelRoutine(PIRP irp, PDRIVER_CANCEL routine);
+VOID IoAcquireCancelSpinLock(KIRQL *irql);
+VOID IoReleaseCancelSpinLock(KIRQL irql);
 ULONGLONG KeQueryInterruptTime(void);
 #define IoCallDriver(d, i) IofCallDriver((d), (i))
 #define IoCompleteRequest(i, n) IofCompleteRequest((i), (n))

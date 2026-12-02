@@ -116,7 +116,7 @@ function Start-Dir([string]$Name) {
 }
 
 function Check-Headers([string]$Exe, [string[]]$Pre, [string]$Sys, [string[]]$Want) {
-    $headers = (Run $Exe ($Pre + @("/nologo", "/headers", $Sys))) -join "`n"
+    $headers = (Run $Exe ($Pre + @("/headers", $Sys))) -join "`n"
     foreach ($w in $Want) { if ($headers -notmatch $w) { throw "${Sys}: its headers do not read $w" } }
 }
 
@@ -146,7 +146,7 @@ function Declared-98([string]$Vc, [string]$List) {
     # NTOSKRNL library beside WDM, for the calls WDM's does not carry.
     $declared = @{}
     foreach ($l in @("WDM", "HAL", "NTOSKRNL")) {
-        foreach ($t in (Run "$Vc\DUMPBIN.EXE" @("/nologo", "/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
+        foreach ($t in (Run "$Vc\DUMPBIN.EXE" @("/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
             if ($t -match '^\s+[_@]?(\w+)(@\d+)?\s*$') { $declared[$Matches[1]] = 1 }
         }
     }

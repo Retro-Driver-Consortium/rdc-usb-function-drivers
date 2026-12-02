@@ -130,7 +130,12 @@ typedef struct IvSrb {
 #pragma pack(pop)
 
 /* Sizes the headers give, held at build time. */
+typedef char IvIopTimers[(FIELD_OFFSET(IV_IOP, Timer) == 0x0C &&
+                          FIELD_OFFSET(IV_IOP, TimerOrig) == 0x0E) ? 1 : -1];
 typedef char IvDcbCommonIs80[(FIELD_OFFSET(IV_DCB, MaxXferLen) == 80) ? 1 : -1];
+typedef char IvDcbAssociations[(FIELD_OFFSET(IV_DCB, NextLogicalDcb) == 0x10 &&
+                                FIELD_OFFSET(IV_DCB, DriveLttrEquiv) == 0x14 &&
+                                FIELD_OFFSET(IV_DCB, CAssoc) == 0x46) ? 1 : -1];
 typedef char IvDcbIs299[(sizeof(IV_DCB) == 299) ? 1 : -1];
 typedef char IvLinkIsListEntry[(sizeof(((RDCUMS_IS_IO *)0)->Link) == sizeof(LIST_ENTRY)) ? 1 : -1];
 
@@ -154,9 +159,11 @@ typedef char IvLinkIsListEntry[(sizeof(((RDCUMS_IS_IO *)0)->Link) == sizeof(LIST
 static KSPIN_LOCK IvLock;
 static KIRQL IvIrql;
 static KSPIN_LOCK IvIngressLock;
-static LIST_ENTRY IvIngress;
 static KDPC IvDpc;
+static KDPC IvWatchdogDpc;
+static KTIMER IvWatchdogTimer;
 static KEVENT IvNever;
+static WORK_QUEUE_ITEM IvRefillWork;
 /* The ILB of the port driver file's registration, given with each event it
    passes (IvBridgeAer): its service routine the one every ISP is sent to.
    The side sends ISPs only inside an event, so the ILB given is the one
@@ -703,6 +710,31 @@ static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
     RdcuMsIsDpc();
 }
 
+/* DISPATCH_LEVEL, no side lock held. The IOS holding device keeps
+   the code and the one-shot timer resident even for stale invocations. */
+static VOID IvWatchdogRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+{
+    (void)Dpc;
+    (void)Ctx;
+    (void)A1;
+    (void)A2;
+    RdcuMsIsWatchdog();
+}
+
+/* DPC or work, side lock held. KeCancelTimer may leave the DPC queued,
+   so the callback always consults current ownership and time. */
+static void IvWatchdogProgram(unsigned long Ms)
+{
+    LARGE_INTEGER due;
+
+    if (Ms == 0) {
+        (void)KeCancelTimer(&IvWatchdogTimer);
+    } else {
+        due.QuadPart = -(LONGLONG)Ms * 10000;
+        (void)KeSetTimer(&IvWatchdogTimer, due, &IvWatchdogDpc);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* The environment                                                    */
 /* ------------------------------------------------------------------ */
@@ -711,23 +743,100 @@ static void IvLockFn(void) { KeAcquireSpinLock(&IvLock, &IvIrql); }
 static void IvUnlockFn(void) { KeReleaseSpinLock(&IvLock, IvIrql); }
 static void IvPush(RDCUMS_IS_IO *Io)
 {
-    ExInterlockedInsertTailList(&IvIngress, (PLIST_ENTRY)Io->Link, &IvIngressLock);
+    ExInterlockedInsertTailList((PLIST_ENTRY)Io->Rec->Ingress, (PLIST_ENTRY)Io->Link, &IvIngressLock);
 }
-static RDCUMS_IS_IO *IvPop(void)
+static RDCUMS_IS_IO *IvPop(RDCUMS_IS_REC *Rec)
 {
-    return (RDCUMS_IS_IO *)ExInterlockedRemoveHeadList(&IvIngress, &IvIngressLock);
+    return (RDCUMS_IS_IO *)ExInterlockedRemoveHeadList((PLIST_ENTRY)Rec->Ingress, &IvIngressLock);
 }
 static void IvKick(void) { (void)KeInsertQueueDpc(&IvDpc, NULL, NULL); }
 static long IvInc(long *P) { return InterlockedIncrement((PLONG)P); }
 static long IvDec(long *P) { return InterlockedDecrement((PLONG)P); }
 static void *IvAlloc(unsigned long Bytes) { return ExAllocatePoolWithTag(NonPagedPool, Bytes, IV_TAG); }
 static void IvFree(void *P) { ExFreePool(P); }
-static void IvPause(void)
+/* PASSIVE_LEVEL, the side's lock not held. */
+static void IvRetryPause(unsigned long Ms)
 {
     LARGE_INTEGER t;
 
-    t.QuadPart = -10000;            /* 1 ms */
+    t.QuadPart = -(LONGLONG)Ms * 10000;
     (void)KeWaitForSingleObject(&IvNever, Executive, KernelMode, FALSE, &t);
+}
+
+static void IvPause(void)
+{
+    IvRetryPause(1UL);
+}
+
+/* Read the associated letters as IOS does before destroying the DCBs.
+   All the fields used below belong to DCB_COMMON. */
+static unsigned long IvDrives(const void *Dcb)
+{
+    const IV_DCB *d = (const IV_DCB *)Dcb;
+    unsigned long mask = 0;
+
+    do {
+        if (d->CAssoc != 0 && d->DriveLttrEquiv < 26U) {
+            mask |= 1UL << d->DriveLttrEquiv;
+        }
+        d = (const IV_DCB *)d->NextLogicalDcb;
+    } while (d != NULL);
+    return mask;
+}
+
+/* IFSMGR.INC service 4Fh, IFS.H device 40h. IOS uses this non-forced
+   query from CONFIG_TEST (record 0084). The caller removes the DWORD. */
+static long IvQueryVolume(unsigned int Drive)
+{
+    long result;
+
+    _asm {
+        push ebp
+        push ebx
+        push esi
+        push edi
+        push Drive
+        int 20h
+        _emit 0x4F
+        _emit 0x00
+        _emit 0x40
+        _emit 0x00
+        add esp, 4
+        pop edi
+        pop esi
+        pop ebx
+        pop ebp
+        mov result, eax
+    }
+    return result;
+}
+
+/* IOS ingress, DPC or work, with or without the side lock. */
+static unsigned long IvNow(void)
+{
+    return (ULONG)(KeQueryInterruptTime() / 10000);
+}
+
+/* DISPATCH_LEVEL or below, the side's lock held and the IOP owned. */
+static void IvRearm(void *Iop)
+{
+    IV_IOP *p = (IV_IOP *)Iop;
+
+    p->Timer = p->TimerOrig;
+}
+
+/* PASSIVE_LEVEL, the side's lock not held on entry. The IOS holding
+   device keeps the image resident for this work item. */
+static VOID IvRefill(PVOID Context)
+{
+    (void)Context;
+    RdcuMsIsWork();
+}
+
+/* DISPATCH_LEVEL or below, the side's lock held. */
+static void IvQueueWork(void)
+{
+    ExQueueWorkItem(&IvRefillWork, DelayedWorkQueue);
 }
 
 /* A DDB for a devnode, its devnode field the devnode's, as WINUSB 1.4-pre's
@@ -937,6 +1046,12 @@ static void IvDone(RDCUMS_IS_IO *Io)
     ULONG *cb;
 
     p->Ior.Status = (USHORT)Io->IorStatus;
+#ifdef RDCUCL_LOG_E9
+    if (Io->IorStatus >= 0x10U) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsis: unit %lu: IOP status %02lx\n",
+                   (unsigned long)Io->Rec->Number, (unsigned long)Io->IorStatus);
+    }
+#endif
     if (Io->HasSrb && p->Srb != 0) {
         IV_SRB *s = (IV_SRB *)p->Srb;
         s->SrbStatus = Io->Answer.SrbStatus;
@@ -948,7 +1063,8 @@ static void IvDone(RDCUMS_IS_IO *Io)
         }
     }
 #if defined(RDCUMS_WD_BOOT)
-    if (Io->IorStatus == RDCUMS_IP_S_SUCCESS && Io->Cur.Done != 0 &&
+    if ((Io->IorStatus == RDCUMS_IP_S_SUCCESS || Io->IorStatus == RDCUMS_IP_S_RETRIED) &&
+        Io->Cur.Done != 0 &&
         (p->Ior.Func == RDCUMS_IP_READ || p->Ior.Func == RDCUMS_IP_WRITE) &&
         p->OriginalDcb != 0 && p->OriginalDcb != p->PhysicalDcb) {
         const RDCU_MSBV_MATCH *match = RdcuMsWdBootMatch(Io->Rec);
@@ -1013,7 +1129,7 @@ static unsigned long IvInitState(void)
 
 static void IvTrace(const char *What, unsigned long A, unsigned long B)
 {
-#ifdef RDCUMS_PROBE
+#if defined(RDCUMS_PROBE) || defined(RDCUCL_LOG_E9)
     RdcuClUtLog(RDCUCL_UT_INFO, What, A, B);
 #else
     (void)What;
@@ -1468,7 +1584,8 @@ static long IvRequestIrp(PVOID Dev, PVOID IrpV, int *Taken)
 static const RDCUMS_IS_ENV IvEnv = {
     IvLockFn, IvUnlockFn, IvPush, IvPop, IvKick, IvInc, IvDec, IvAlloc, IvFree, IvPause,
     IvChildFn, IvUnchildFn, IvCreateDdb, IvFillDcb, IvSizeDcb, IvInsert,
-    IvBiosDisk, IvDone, IvLog, IvTrace
+    IvBiosDisk, IvDone, IvLog, IvTrace, IvNow, IvRearm, IvQueueWork, IvRetryPause,
+    IvDrives, IvQueryVolume
 #ifdef RDCUMS_PROBE
     , IvInitState
 #endif
@@ -1537,13 +1654,18 @@ const RDCUMS_WD_SIDE *RdcuMsIvSide(PVOID Driver, const unsigned short *Path, uns
     KeInitializeSpinLock(&IvLock);
     KeInitializeSpinLock(&IvIngressLock);
     KeInitializeSpinLock(&IvChildLock);
-    InitializeListHead(&IvIngress);
     KeInitializeDpc(&IvDpc, IvDpcRoutine, NULL);
+    ExInitializeWorkItem(&IvRefillWork, IvRefill, NULL);
     KeInitializeEvent(&IvNever, NotificationEvent, FALSE);
     IvChildren = NULL;
     IvChildSeq = 0;
     IV_P("side image=%08lx hold=%08lx host=%lu", (ULONG)RdcuMsIvSide, (ULONG)hold, host, 0);
-    RdcuMsIsInit(&IvEnv);
+    RdcuMsIsInit(&IvEnv, host == RDCUMS_IB_HOST_NTKERN);
+    if (host == RDCUMS_IB_HOST_NTKERN) {
+        KeInitializeTimerEx(&IvWatchdogTimer, NotificationTimer);
+        KeInitializeDpc(&IvWatchdogDpc, IvWatchdogRoutine, NULL);
+        RdcuMsIsEnableTiming(IvWatchdogProgram);
+    }
     IvSide = RdcuMsIsSide;
     IvSide.Begin = IvBegin;
     IvSide.Request = IvRequestIrp;

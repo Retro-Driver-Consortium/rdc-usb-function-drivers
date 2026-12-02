@@ -7,7 +7,7 @@
 # which must fail.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msfe.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Exit 0 when each test built with no
 # warning and passed and every altered copy was caught; 1 otherwise. Without
@@ -17,6 +17,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -25,6 +26,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -99,11 +101,12 @@ function Build-One {
     $srcs = @($Test)
     if ($With -ne "") { $srcs += $With } else { $srcs += $Unit }
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt "-i=$Storage" "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt "-i=$Storage" "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt "/I$Storage" "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX @Opt "/I$Storage" "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt "/I$Storage" "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX @Opt "/I$Storage" "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -112,7 +115,7 @@ function Build-One {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { & $Exe 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 

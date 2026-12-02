@@ -27,6 +27,17 @@ static void check(int ok, const char *what)
     }
 }
 
+/* Continuing with a recycled transport buffer would corrupt the fake. */
+static void CheckTransportPinned(const RDCUMS_IS_REC *rec, unsigned int count, const char *what)
+{
+    int pinned = rec->InUse == count;
+
+    check(pinned, what);
+    if (!pinned) {
+        exit(EXIT_FAILURE);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* The fake unit core                                                 */
 /* ------------------------------------------------------------------ */
@@ -42,9 +53,31 @@ struct _RDCUMS_UNIT {
 static RDCUMS_REQ *reqs[MAX_REQ];       /* submitted, not yet completed */
 static int nreq;
 static int submits;
+static int workerStalled;
 static RDCUCL_STATUS submitAnswer;
 static int lockHeld;
 static int badLockCalls;                /* a call made with the side's lock held */
+
+static ULONG fakeWakeGeneration;
+
+static ULONG QualifyGeneration;
+static RDCUMS_INST *QualifyInst;
+static void (*QualifyRelease)(RDCUMS_INST *, ULONG);
+
+BOOLEAN RdcuMsStartQualification(RDCUMS_INST *Inst, ULONG Generation,
+                                 void (*Released)(RDCUMS_INST *, ULONG))
+{
+    QualifyInst = Inst;
+    QualifyGeneration = Generation;
+    QualifyRelease = Released;
+    return TRUE;
+}
+
+ULONG RdcuMsUnitWakeGeneration(RDCUMS_UNIT *Unit)
+{
+    (void)Unit;
+    return fakeWakeGeneration;
+}
 
 void RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
 {
@@ -67,6 +100,10 @@ RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *Inst, RDCUMS_REQ *Req)
     submits++;
     if (submitAnswer != RDCUCL_OK) {
         return submitAnswer;
+    }
+    if ((Req->Flags & RDCUMS_RQ_TIMED) != 0 &&
+        Req->Timing.TryDispatch != NULL && !workerStalled) {
+        (void)Req->Timing.TryDispatch(Req->Timing.Context);
     }
     if (nreq < MAX_REQ) {
         if ((Req->Flags & RDCUMS_RQ_CONTINUE_IO) != 0) {
@@ -106,6 +143,10 @@ static RDCUMS_REQ *Take(void)
 
 static void CompleteReq(RDCUMS_REQ *q, UCHAR status, UCHAR scsi, const UCHAR *sense, ULONG transferred)
 {
+    if (q == NULL) {
+        check(0, "completion: expected a pending core request");
+        exit(EXIT_FAILURE);
+    }
     q->Status = status;
     q->ScsiStatus = scsi;
     q->SenseLength = 0;
@@ -127,6 +168,7 @@ static RDCUMS_IS_IO *ingress[MAX_IO];
 static int nin;
 static int kicks;
 static long allocs;
+static unsigned long allocCalls;
 static int childFail;
 static int childAsks;
 static int unchilds;
@@ -174,6 +216,7 @@ typedef struct FakeDcb {
     unsigned long SizeLow, SizeHigh;
     int Writeable;
     int Sized;
+    unsigned long Drives;
 } FAKE_DCB;
 static FAKE_DCB dcbs[8];
 static int ndcb;
@@ -190,10 +233,23 @@ static void FLock(void) { if (lockHeld) { badLockCalls++; } lockHeld = 1; }
    may run as soon as the lock no longer holds the processor at
    DISPATCH_LEVEL (not inside a DPC already) */
 static int sweepAtUnlock;
+static void (*watchAtUnlock)(void);
 static int inDpc;
+static int unlocksToHold;
+static void (*unlockHold)(void);
+static RDCUMS_REQ *holdRequest;
 static void FUnlock(void)
 {
     lockHeld = 0;
+    if (watchAtUnlock != NULL) {
+        watchAtUnlock();
+    }
+    if (unlocksToHold > 0 && --unlocksToHold == 0) {
+        check(unlockHold != NULL, "an armed unlock hold has its routine");
+        if (unlockHold != NULL) {
+            unlockHold();
+        }
+    }
     if (sweepAtUnlock && !inDpc) {
         inDpc = 1;
         RdcuMsIsDpc();
@@ -210,24 +266,28 @@ static void FPush(RDCUMS_IS_IO *Io)
         ingress[nin++] = Io;
     }
 }
-static RDCUMS_IS_IO *FPop(void)
+static RDCUMS_IS_IO *FPop(RDCUMS_IS_REC *Rec)
 {
     RDCUMS_IS_IO *io;
     int i;
-    if (nin == 0) {
-        return NULL;
+
+    for (i = 0; i < nin; i++) {
+        if (ingress[i]->Rec == Rec) {
+            io = ingress[i];
+            while (++i < nin) {
+                ingress[i - 1] = ingress[i];
+            }
+            nin--;
+            return io;
+        }
     }
-    io = ingress[0];
-    for (i = 1; i < nin; i++) {
-        ingress[i - 1] = ingress[i];
-    }
-    nin--;
-    return io;
+    return NULL;
 }
 static void FKick(void) { kicks++; }
 static long FInc(long *p) { return ++*p; }
 static long FDec(long *p) { return --*p; }
 static int allocFail;
+static unsigned long failAllocCall;
 static unsigned long allocLimit;
 /* Each block has its size before it; a freed block is filled with EEh and
    kept until the end of the run, so that a value read from it after its
@@ -244,7 +304,8 @@ static int ngrave;
 static void *FAlloc(unsigned long n)
 {
     FAKE_HEAD *h;
-    if (allocFail || (allocLimit != 0 && n > allocLimit)) {
+    allocCalls++;
+    if (allocFail || allocCalls == failAllocCall || (allocLimit != 0 && n > allocLimit)) {
         return NULL;
     }
     h = (FAKE_HEAD *)malloc(sizeof(FAKE_HEAD) + n);
@@ -465,20 +526,98 @@ static void FDone(RDCUMS_IS_IO *Io)
         h(Io);
     }
 }
-static void FLog(const char *What, unsigned long A, unsigned long B) { (void)What; (void)A; (void)B; logs++; }
+static int holdNotes, holdChanges, holdReleases;
+static unsigned long holdDrained, holdOther;
+
+static void FLog(const char *What, unsigned long A, unsigned long B)
+{
+    (void)A;
+    (void)B;
+    logs++;
+    if (strstr(What, "removal still held") != NULL) {
+        holdNotes++;
+    }
+}
 static unsigned long traceA, traceB;
 static void FTrace(const char *What, unsigned long A, unsigned long B)
 {
-    (void)What;
     traceA = A;
     traceB = B;
     traces++;
+    if (strstr(What, "hold drive %lu query") != NULL) {
+        holdChanges++;
+    }
+    if (strstr(What, "hold released") != NULL) {
+        holdReleases++;
+    }
+    if (strstr(What, "hold 17h answers") != NULL) {
+        holdDrained = A;
+        holdOther = B;
+    }
+}
+
+static unsigned long nowMs;
+static unsigned long rearms;
+static unsigned long FNow(void) { return nowMs; }
+static void FRearm(void *Iop) { (void)Iop; rearms++; }
+
+static int refillQueued;
+static void FQueueWork(void) { refillQueued = 1; }
+static void RunRefill(void)
+{
+    if (refillQueued) {
+        refillQueued = 0;
+        RdcuMsIsWork();
+    }
+}
+
+static unsigned long retryPauseMs;
+static void (*retryPauseHook)(void);
+static void FRetryPause(unsigned long Ms)
+{
+    if (lockHeld || inDpc) {
+        badLockCalls++;
+    }
+    retryPauseMs += Ms;
+    nowMs += Ms;
+    if (retryPauseHook != NULL) {
+        retryPauseHook();
+    }
+}
+
+static unsigned long busyUntil;
+#if defined(RDCUMS_WD_BOOT)
+static int bootKeep;
+#endif
+static int volumeQueries[26];
+static int driveReads;
+
+static unsigned long FDrives(const void *Dcb)
+{
+    if (lockHeld) { badLockCalls++; }
+    driveReads++;
+    return ((const FAKE_DCB *)Dcb)->Drives;
+}
+
+static long FQueryVolume(unsigned int Drive)
+{
+    if (lockHeld || inDpc) { badLockCalls++; }
+    if (Drive >= 26U) {
+        check(0, "volume query: drive index is out of range");
+        exit(EXIT_FAILURE);
+    }
+    volumeQueries[Drive]++;
+    if (Drive == 4 && nowMs < busyUntil) {
+        return nowMs == 0 ? 1 : -1;
+    }
+    return 0;
 }
 
 static const RDCUMS_IS_ENV env = {
     FLock, FUnlock, FPush, FPop, FKick, FInc, FDec, FAlloc, FFree, FPause,
     FChild, FUnchild, FCreateDdb, FFillDcb, FSizeDcb, FInsert,
-    FBios, FDone, FLog, FTrace
+    FBios, FDone, FLog, FTrace, FNow, FRearm, FQueueWork, FRetryPause,
+    FDrives, FQueryVolume
 };
 
 /* The I/O Supervisor loads the port driver file for every present child
@@ -531,17 +670,37 @@ static void Drop(void)
 
 static void Reset(void)
 {
-    RdcuMsIsInit(&env);
-    nreq = 0; submits = 0; submitAnswer = RDCUCL_OK;
+    RdcuMsIsInit(&env, 1);
+    nreq = 0; submits = 0; workerStalled = 0; submitAnswer = RDCUCL_OK;
     nin = 0; kicks = 0; childFail = 0; childAsks = 0; unchilds = 0; nkid = 0; ddbs = 0; lastDevNode = 0;
     memset(kids, 0, sizeof(kids));
     insertFail = 0; inserts = 0; regMode = REG_REAL_CONFIG; noMoreSeen = 0;
     traces = 0; ddbFail = 0; leaveInside = NULL; leaveInBios = NULL;
     biosMatch = 0; logs = 0; pauses = 0; ndcb = 0; ndone = 0; doneHook = NULL;
     allocLimit = 0;
+    failAllocCall = 0;
+    nowMs = 0;
+    fakeWakeGeneration = 0;
+    QualifyGeneration = 0;
+    QualifyRelease = NULL;
+    QualifyInst = NULL;
+    rearms = 0;
+    retryPauseMs = 0;
+    retryPauseHook = NULL;
+    refillQueued = 0;
+    busyUntil = 0;
+    driveReads = 0;
+    memset(volumeQueries, 0, sizeof(volumeQueries));
+    holdNotes = holdChanges = holdReleases = 0;
+    holdDrained = holdOther = 0;
+    unlocksToHold = 0;
+    unlockHold = NULL;
+    holdRequest = NULL;
+    watchAtUnlock = NULL;
     allocBase = allocs;
 #if defined(RDCUMS_WD_BOOT)
     bootConfig = 0;
+    bootKeep = 0;
 #endif
 }
 
@@ -717,7 +876,28 @@ static void TestPure(void)
     RdcuMsIpAdvance(&r, 512, &c, p.Bytes);
     check(c.Entry == 3 && c.EntryDone == 0 &&
           RdcuMsIpNext(&r, 512, 0x10000, &c, &p) == RDCUMS_IP_END, "list: end");
+    r.Count = 9;
+    check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_GO &&
+          RdcuMsIpNextDirect(&r, 512, 0, &c, &p) == RDCUMS_IP_GO &&
+          p.Bytes == 512 && p.Data == data, "direct: zero limit uses one block");
+    RdcuMsIpAdvance(&r, 512, &c, p.Bytes);
+    check(RdcuMsIpNextDirect(&r, 512, 4096, &c, &p) == RDCUMS_IP_GO &&
+          p.Bytes == 1024 && p.Data == data + 512, "direct: stop at the end of the current pair");
+    RdcuMsIpAdvance(&r, 512, &c, p.Bytes);
+    check(RdcuMsIpNextDirect(&r, 512, 4096, &c, &p) == RDCUMS_IP_GO &&
+          p.Bytes == 2560 && p.Data == sg[1].Address, "direct: sector-count pair");
+    RdcuMsIpAdvance(&r, 512, &c, p.Bytes);
+    check(RdcuMsIpNextDirect(&r, 512, 4096, &c, &p) == RDCUMS_IP_GO &&
+          p.Bytes == 512 && p.Data == sg[2].Address, "direct: cut the last pair at the request count");
     r.Count = 12;
+    sg[0].Address = NULL;
+    check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_GO &&
+          RdcuMsIpNextDirect(&r, 512, 4096, &c, &p) == RDCUMS_IP_GO &&
+          p.Bytes == 1536 && p.Data == NULL, "direct: null address is visible to the caller");
+    RdcuMsIpAdvance(&r, 512, &c, 5120);
+    check(RdcuMsIpNextDirect(&r, 512, 4096, &c, &p) == RDCUMS_IP_SHORT,
+          "direct: zero-count pair ends a short list");
+    sg[0].Address = data;
     RdcuMsIpBegin(&r, 512, &c);
     check(RdcuMsIpNext(&r, 512, 0x10000, &c, &p) == RDCUMS_IP_GO &&
           p.Bytes == 5120 && p.Cdb[8] == 10, "list: submit the available prefix");
@@ -1409,7 +1589,7 @@ static void TestIo(void)
     check(q->CdbLength == 10 && q->Cdb[0] == 0x28 && q->Cdb[5] == 100 && q->Cdb[8] == 8 &&
           q->Data != NULL && q->Data != data && q->DataLength == 4096 && q->Direction == RDCUMS_DIR_IN &&
           q->Unit == &disk && q->Sense != NULL && q->Sense != io->Sense && q->SenseRoom == 18 &&
-          allocs == ioBase + 1, "read: the request in the side's block, not the IOP's memory");
+          allocs == ioBase, "read: the request in the side's block, not the IOP's memory");
     memset(data, 0, 4096);
     memset(q->Data, 0x6B, 4096);
     CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 4096);
@@ -1431,7 +1611,9 @@ static void TestIo(void)
     RdcuMsIsDpc();
     memset(data, 0, 4096);
     memset(reqs[0]->Data, 0x5A, 4096);
-    CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 2048);
+    while ((q = Take()) != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 2048);
+    }
     check(ndone == 3 && doneStatus[2] == RDCUMS_IP_S_MEDIA_ERROR, "read: short is a media error");
     check(data[2047] == 0x5A && data[2048] == 0, "read: no more copied in than was transferred");
 
@@ -1441,7 +1623,11 @@ static void TestIo(void)
     memset(sense, 0, sizeof(sense));
     sense[0] = 0x70; sense[2] = 3; sense[7] = 10; sense[12] = 0x11;
     CompleteReq(Take(), RDCUMS_S_ERROR, 2, sense, 0);
-    check(ndone == 4 && doneStatus[3] == RDCUMS_IP_S_MEDIA_ERROR, "read: failed");
+    check(nreq == 1 && ndone == 3, "read: medium error gets one retry");
+    if (nreq != 0) {
+        CompleteReq(Take(), RDCUMS_S_ERROR, 2, sense, 0);
+    }
+    check(ndone == 4 && doneStatus[3] == RDCUMS_IP_S_MEDIA_ERROR, "read: repeated medium error failed");
 
     memset(data, 0x77, 4096);
     io = Iop(rec, RDCUMS_IP_WRITE, 0, 8, data);
@@ -1462,19 +1648,18 @@ static void TestIo(void)
     ndone = 0;
     CompleteReq(q, RDCUMS_S_KEPT, 0, NULL, 4096);
     check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && data[0] == 0 && RdcuMsIsKept() == 1 &&
-          allocs == ioBase + 1, "kept: the IOP answered no device, the block kept, nothing copied");
-    if (allocs == ioBase + 1) {
-        FFree(q);       /* the kept block, as the session would hold it */
-    }
+          allocs == ioBase && refillQueued, "kept: the IOP answered no device, the block kept, nothing copied");
+    FFree(q);       /* release the fake only after it has left the reserve */
+    RunRefill();
     ndone = 5;
 
-    /* no memory for the block */
     allocFail = 1;
     Request(Iop(rec, RDCUMS_IP_READ, 0, 8, data));
     RdcuMsIsDpc();
     allocFail = 0;
-    check(ndone == 6 && doneStatus[5] == RDCUMS_IP_S_MEMORY_ERROR && nreq == 0 && rec->Submitting == 0 &&
-          rec->Outstanding == 0, "no block: a memory error, nothing sent");
+    check(ndone == 5 && nreq == 1 && rec->Submitting == 0,
+          "reserve: an allocation failure at dispatch cannot fail a request");
+    CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 4096);
 
     io = Iop(rec, RDCUMS_IP_FLUSH, 0, 0, NULL);
     Request(io);
@@ -1724,8 +1909,12 @@ static void TestScatterIo(void)
     q = Take();
     memset(q->Data, 0x5A, q->DataLength);
     CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 4097);
+    check(ndone == 1 && nreq == 1, "scatter read: a short transfer is retried");
+    while ((q = Take()) != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 4097);
+    }
     check(ndone == 2 && doneStatus[1] == RDCUMS_IP_S_MEDIA_ERROR && nreq == 0,
-          "scatter read: a short transfer answers once");
+          "scatter read: exhausted retries answer once");
     check(pages[0][4095] == 0x5A && pages[1][0] == 0x5A && pages[1][1] == 2 && pages[2][0] == 3,
           "scatter read: copy back exactly what transferred across the first boundary");
     while ((q = Take()) != NULL) {
@@ -1738,27 +1927,21 @@ static void TestScatterIo(void)
     Request(io);
     RdcuMsIsDpc();
     q = Take();
-    check(q != NULL && q->DataLength == 4096 && q->Cdb[8] == 8,
-          "scatter write: allocation pressure falls back to one page");
-    if (q != NULL) {
-        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
-    }
-    q = Take();
-    check(q != NULL && q->Cdb[5] == 72 && q->DataLength == 4096 &&
-          (q->Flags & RDCUMS_RQ_CONTINUE_IO) != 0 && memcmp(q->Data, pages[1], 4096) == 0,
-          "scatter write: a later allocation retry preserves position, data and continuation priority");
+    check(q != NULL && q->DataLength == 8192 && q->Cdb[8] == 16,
+          "scatter write: allocation pressure does not shrink a reserved piece");
     if (q != NULL) {
         CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
     }
     q = Take();
     check(q != NULL && q->Cdb[5] == 80 && q->DataLength == 4096 &&
-          memcmp(q->Data, pages[2], 4096) == 0, "scatter write: final page follows both retries");
+          (q->Flags & RDCUMS_RQ_CONTINUE_IO) != 0 && memcmp(q->Data, pages[2], 4096) == 0,
+          "scatter write: the next piece preserves position, data and continuation priority");
     if (q != NULL) {
         CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
     }
     allocLimit = 0;
     check(ndone == 3 && doneStatus[2] == RDCUMS_IP_S_SUCCESS,
-          "scatter write: fallback completes the original IOP once");
+          "scatter write: reserve completes the original IOP once");
 
     rec->Fields.MaxXfer = 12288;
     sg[0].Count = 32;
@@ -1841,6 +2024,204 @@ static void TestCdContinuation(void)
     }
     check(ndone == 2 && read->IorStatus == RDCUMS_IP_S_SUCCESS && rec->Given == NULL,
           "cd scatter: the read and acknowledged sense each call back once");
+}
+
+static RDCUMS_IS_IO *QueueCdAcknowledgement(RDCUMS_IS_REC *Rec)
+{
+    static unsigned char rs[6] = { 0x03, 0, 0, 0, 18, 0 };
+    RDCUMS_IS_IO *io = Iop(Rec, RDCUMS_IP_REQUEST_SENSE, 0, 0, NULL);
+
+    io->HasSrb = 1;
+    io->Srb.Cdb = rs;
+    io->Srb.CdbLength = sizeof(rs);
+    Request(io);
+    return io;
+}
+
+static void TestCdAcknowledgement(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *sense;
+    RDCUMS_REQ *kept;
+    RDCUMS_REQ *q;
+    unsigned long calls;
+    int keep;
+
+    for (keep = 0; keep <= 1; keep++) {
+        Reset();
+        MakeUnit(&cd, 5, 0x80, 2048, 999);
+        Arrive(&cd);
+        Load();
+        rec = RecOf(0);
+        Request(Iop(rec, RDCUMS_IP_READ, 1, 1, data));
+        Request(Iop(rec, RDCUMS_IP_READ, 2, 1, data));
+        RdcuMsIsDpc();
+        kept = NULL;
+        if (keep) {
+            kept = Take();
+            CompleteReq(kept, RDCUMS_S_KEPT, 0, NULL, 0);
+        }
+
+        calls = allocCalls;
+        sense = QueueCdAcknowledgement(rec);
+        RdcuMsIsDpc();
+        check(ndone == keep + 1 && doneIo[keep] == sense &&
+              doneStatus[keep] == RDCUMS_IP_S_SUCCESS && rec->WaitHead == NULL &&
+              nreq == 3 - keep && reqs[nreq - 1]->Cdb[0] == 0x03 &&
+              reqs[nreq - 1]->DataLength == 0 && allocCalls == calls,
+              keep ? "cd ack: busy and kept data blocks cannot delay the callback" :
+                     "cd ack: two busy data blocks cannot delay the callback");
+
+        if (kept != NULL) {
+            FFree(kept);
+            RunRefill();
+        }
+        while ((q = Take()) != NULL) {
+            CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+            RdcuMsIsDpc();
+        }
+        check(ndone == 3 && rec->Outstanding == 0,
+              "cd ack: the private sense clear never calls IOS back again");
+        RdcuMsIsSide.Left(NULL, &cd);
+        Drop();
+        check(allocs == allocBase, "cd ack: departure releases the reserve");
+    }
+}
+
+static void CheckAnswerOnce(RDCUMS_IS_IO *Io, unsigned int Status, const char *What);
+
+static void TestOverlappingCdAcknowledgements(void)
+{
+    static const unsigned char noMedia[18] = { 0x70, 0, 2, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x3A };
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *read[2];
+    RDCUMS_IS_IO *sense[2];
+    RDCUMS_REQ *q;
+    unsigned long calls;
+    int i;
+
+    Reset();
+    MakeUnit(&cd, 5, 0x80, 2048, 999);
+    Arrive(&cd);
+    Load();
+    rec = RecOf(0);
+    for (i = 0; i < 2; i++) {
+        read[i] = Iop(rec, RDCUMS_IP_READ, i, 1, data);
+        Request(read[i]);
+    }
+    RdcuMsIsDpc();
+    calls = allocCalls;
+    for (i = 0; i < 2; i++) {
+        q = Take();
+        check(q != NULL && q->Cdb[0] == 0x28 && q->Cdb[5] == i,
+              "cd ack overlap: reads precede the sense clear in command order");
+        if (q == NULL) {
+            return;
+        }
+        CompleteReq(q, RDCUMS_S_ERROR, 0x02, noMedia, 0);
+        CheckAnswerOnce(read[i], RDCUMS_IP_S_NO_MEDIA, "cd ack overlap: each read fails once");
+        sense[i] = QueueCdAcknowledgement(rec);
+        RdcuMsIsDpc();
+        CheckAnswerOnce(sense[i], RDCUMS_IP_S_SUCCESS, "cd ack overlap: each acknowledgement succeeds immediately once");
+        check(nreq == 2 - i && rec->WaitHead == NULL && allocCalls == calls,
+              "cd ack overlap: both acknowledgements share one private clear");
+    }
+    q = Take();
+    check(q != NULL && q->Cdb[0] == 0x03 && q->DataLength == 0,
+          "cd ack overlap: the shared clear is last");
+    if (q != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 0);
+    }
+    check(ndone == 4 && nreq == 0 && rec->Outstanding == 0 && !rec->AckBusy,
+          "cd ack overlap: completing the clear leaves exactly four callbacks");
+    RdcuMsIsSide.Left(NULL, &cd);
+    Drop();
+    check(allocs == allocBase, "cd ack overlap: departure releases the reserve");
+}
+
+static void TestCdAcknowledgementHeader(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *sense;
+    RDCUMS_REQ *kept;
+    RDCUMS_REQ *q;
+    unsigned long calls;
+
+    Reset();
+    MakeUnit(&cd, 5, 0x80, 2048, 999);
+    Arrive(&cd);
+    Load();
+    rec = RecOf(0);
+    calls = allocCalls;
+    sense = QueueCdAcknowledgement(rec);
+    RdcuMsIsDpc();
+    CheckAnswerOnce(sense, RDCUMS_IP_S_SUCCESS, "cd ack header: the original acknowledgement succeeds once");
+    kept = Take();
+    if (kept == NULL) {
+        return;
+    }
+    CompleteReq(kept, RDCUMS_S_KEPT, 0, NULL, 0);
+    check(refillQueued && !rec->AckBusy && rec->AckBlock == NULL,
+          "cd ack header: keeping the header immediately requests a work refill");
+    sense = QueueCdAcknowledgement(rec);
+    RdcuMsIsDpc();
+    CheckAnswerOnce(sense, RDCUMS_IP_S_SUCCESS, "cd ack header: an acknowledgement succeeds once with a kept header");
+    check(nreq == 0 && ndone == 2 && rec->WaitHead == NULL &&
+          refillQueued && allocCalls == calls,
+          "cd ack header: a kept header requires only a work refill");
+    RunRefill();
+    q = Take();
+    check(q == NULL && ndone == 2, "cd ack header: refill does not queue a delayed clear");
+    if (q != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 0);
+    }
+    QueueCdAcknowledgement(rec);
+    RdcuMsIsDpc();
+    q = Take();
+    check(q != NULL && q != kept && ndone == 3 && doneStatus[2] == RDCUMS_IP_S_SUCCESS &&
+          allocCalls == calls + 1, "cd ack header: work installs a new private header");
+    FFree(kept);
+    RdcuMsIsSide.Left(NULL, &cd);
+    Drop();
+    check(RdcuMsIsRecords() == 1, "cd ack header: an orphaned header pins the record");
+    if (q != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 0);
+    }
+    Drop();
+    check(ndone == 3 && RdcuMsIsRecords() == 0 && allocs == allocBase,
+          "cd ack header: orphan completion releases the record without another callback");
+}
+
+static void TestCdHeaderArrivalFailure(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *sense;
+    unsigned long calls;
+
+    Reset();
+    MakeUnit(&cd, 5, 0x80, 2048, 999);
+    failAllocCall = allocCalls + 2;
+    Arrive(&cd);
+    check(logs == 1, "cd ack arrival: failed header allocation is logged");
+    Load();
+    rec = RecOf(0);
+    check(rec != NULL && rec->Blocks == 2 && rec->AckBlock == NULL,
+          "cd ack arrival: only the header allocation failed");
+    if (rec == NULL) {
+        return;
+    }
+    calls = allocCalls;
+    sense = QueueCdAcknowledgement(rec);
+    RdcuMsIsDpc();
+    CheckAnswerOnce(sense, RDCUMS_IP_S_SUCCESS, "cd ack arrival: a missing header still gets one acknowledgement");
+    check(nreq == 0 && rec->WaitHead == NULL && refillQueued && allocCalls == calls,
+          "cd ack arrival: refill is requested without waiting or allocating in DPC");
+    RunRefill();
+    check(nreq == 0 && rec->AckBlock != NULL && allocCalls == calls + 1,
+          "cd ack arrival: work refills the header for future commands");
+    RdcuMsIsSide.Left(NULL, &cd);
+    Drop();
+    check(allocs == allocBase, "cd ack arrival: departure releases the reserve");
 }
 
 static void TestSrb(void)
@@ -1981,7 +2362,7 @@ static void TestSrb(void)
               "srb: a REQUEST SENSE with no data detached and completed before the worker ran");
 #if defined(RDCUMS_WD_BOOT)
         check(rec->Given == NULL && io->Blk == NULL && rec->Outstanding == 0 &&
-              rec->Transport == 1 && RdcuMsIsBootIdle(rec) == 0 && allocs == before + 1,
+              rec->Transport == 1 && RdcuMsIsBootIdle(rec) == 0 && allocs == before,
               "boot drain: acknowledged IOP leaves exactly one transport counted");
 #endif
         if (nreq == 1) {
@@ -2003,9 +2384,10 @@ static void TestSrb(void)
         Request(io);
         RdcuMsIsDpc();
         check(ndone == done0 + 2 && io->IorStatus == RDCUMS_IP_S_NO_DEVICE &&
-              nreq == 0 && rec->Given == NULL && io->Blk == NULL,
+              nreq == 0 && rec->Given == NULL && io->Blk == NULL && rec->InUse == 0,
               "srb: refusal on the no-wait path still fails the IOP");
-        check(allocs == ioBase, "srb: refusal on the no-wait path releases its block");
+        check(allocs == ioBase && rec->AckBlock != NULL && !rec->AckBusy,
+              "srb: refusal on the no-wait path returns its dedicated header");
         submitAnswer = RDCUCL_OK;
 #if defined(RDCUMS_WD_BOOT)
         check(rec->Transport == 0 && RdcuMsIsBootIdle(rec) == 1 && allocs == before,
@@ -2093,6 +2475,7 @@ static void TestRemoval(void)
           "removal: closed, the unit dropped, its child told gone");
     check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && doneIo[0] == inCore && rec->Outstanding == 1 &&
           rec->Given == NULL, "removal: the IOP in the core answered as no device at its unit's leaving (question 935)");
+    CheckTransportPinned(rec, 1, "removal: the unanswered transport keeps its private block");
     late = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
     Request(late);
     check(ndone == 2 && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE && doneIo[1] == late,
@@ -2101,12 +2484,13 @@ static void TestRemoval(void)
     check(ndone == 3 && doneStatus[2] == RDCUMS_IP_S_NO_DEVICE && submits == 1,
           "removal: the queued one answered by the DPC, nothing to the core");
     /* the I/O Supervisor ends the DCB and the child goes while the core
-       still holds the request: the record goes, the block stays the core's */
+       still holds the request: the record owns the block until its return */
     EndKid(0, 1, 1);
     RdcuMsIsDpc();
-    check(RdcuMsIsRecords() == 0 && nreq == 1 && allocs == allocBase + 1,
-          "removal: the record freed with every IOP answered; the request's block still the core's");
+    check(RdcuMsIsRecords() == 1 && nreq == 1 && allocs == allocBase + 2,
+          "removal: the record survives the outstanding block");
     CompleteReq(Take(), RDCUMS_S_NO_DEVICE, 0, NULL, 0);
+    RdcuMsIsDpc();
     check(ndone == 3 && allocs == allocBase, "removal: the core's later answer frees the block and answers nothing again");
 
     /* the child gone before the DCB is unconfigured */
@@ -2215,6 +2599,9 @@ static void TestRemoval(void)
     Load();
     rec = RecOf(0);
     RdcuMsIsSide.Left(NULL, &disk);
+    check(Aer(RDCUMS_IS_AEP_CONFIG_DCB, &dcbs[0], rec, 0, &ddb) == RDCUMS_IS_AEP_FAILURE &&
+          !dcbs[0].Inserted && rec->State == RDCUMS_IS_ST_ASKED,
+          "closed inquiry: refuse configuration without installing a calldown");
     Drop();
     check(RdcuMsIsRecords() == 1 && rec->State == RDCUMS_IS_ST_KEPT, "kept: closed");
     ndone = 0;
@@ -2240,10 +2627,432 @@ static unsigned int Timeout(void *iop)
     return RdcuMsIsAer(&a);
 }
 
+static void CheckAnswerOnce(RDCUMS_IS_IO *Io, unsigned int Status, const char *What)
+{
+    int i;
+    int count = 0;
+    unsigned int actual = 0;
+
+    for (i = 0; i < ndone; i++) {
+        if (doneIo[i] == Io) {
+            count++;
+            actual = doneStatus[i];
+        }
+    }
+    check(count == 1 && actual == Status, What);
+}
+
+static void TestWaitingDepartureAndTimeout(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io[6];
+    RDCUMS_IS_IO *waiter;
+    RDCUMS_REQ *q;
+    unsigned int i, expired;
+
+    /* Index 5 leaves the device with all three waiters still queued. */
+    for (expired = 2; expired <= 5; expired++) {
+        Reset();
+        MakeUnit(&disk, 0, 0x80, 512, 99999);
+        Arrive(&disk);
+        Load();
+        rec = RecOf(0);
+        for (i = 0; i < 5; i++) {
+            io[i] = Iop(rec, RDCUMS_IP_READ, i, 1, data);
+            io[i]->Iop = &iops[i];
+            Request(io[i]);
+        }
+        RdcuMsIsDpc();
+        check(nreq == 2 && ndone == 0 && rec->WaitHead == io[2] &&
+              io[2]->Next == io[3] && io[3]->Next == io[4] && rec->WaitTail == io[4],
+              "wait lifecycle: three IOPs are waiting");
+        if (expired < 5) {
+            nowMs += 89999UL;
+            check(Timeout(io[expired]->Iop) == RDCUMS_IS_AEP_SUCCESS && ndone == 0 &&
+                  rec->Counts.TimeoutRearms == 1 && rearms == 3,
+                  "wait lifecycle: at 89999 ms a waiter is rearmed without answering");
+            nowMs++;
+            check(Timeout(io[expired]->Iop) == RDCUMS_IS_AEP_SUCCESS && ndone == 1 &&
+                  rec->Counts.Timeouts == 1 && rearms == 3,
+                  "wait lifecycle: at 90000 ms a waiter expires without rearming");
+            check(Timeout(io[expired]->Iop) == RDCUMS_IS_AEP_FAILURE && ndone == 1,
+                  "wait lifecycle: the expired waiter is no longer owned");
+            check(rec->WaitTail == io[expired == 4 ? 3 : 4],
+                  "wait lifecycle: the tail points to the last surviving waiter");
+            io[5] = Iop(rec, RDCUMS_IP_READ, 5, 1, data);
+            Request(io[5]);
+            RdcuMsIsDpc();
+            waiter = rec->WaitHead;
+            for (i = 2; i < 6 && waiter != NULL; i++) {
+                if (i != expired) {
+                    check(waiter == io[i], "wait lifecycle: survivors and new waiter keep FIFO order");
+                    waiter = waiter->Next;
+                }
+            }
+            check(i == 6 && waiter == NULL && rec->WaitTail == io[5],
+                  "wait lifecycle: the new waiter follows the survivors");
+        } else {
+            RdcuMsIsSide.Left(NULL, &disk);
+            check(ndone == 5 && rec->WaitHead == NULL && rec->WaitTail == NULL &&
+                  rec->Outstanding == 0, "wait lifecycle: departure drains waiters and submitted IOPs");
+            Drop();
+        }
+        while ((q = Take()) != NULL) {
+            CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+            RdcuMsIsDpc();
+        }
+        for (i = 0; i < (expired < 5 ? 6U : 5U); i++) {
+            unsigned int status = expired == 5 ? RDCUMS_IP_S_NO_DEVICE :
+                                  (i == expired ? RDCUMS_IP_S_TIME_OUT : RDCUMS_IP_S_SUCCESS);
+            CheckAnswerOnce(io[i], status, "wait lifecycle: each IOP receives its final status once");
+        }
+        check(ndone == (expired < 5 ? 6 : 5), "wait lifecycle: no extra callbacks");
+        if (expired < 5) {
+            RdcuMsIsSide.Left(NULL, &disk);
+        }
+        Drop();
+        check(allocs == allocBase, "wait lifecycle: all blocks and the record are released");
+    }
+}
+
+static void HookRetryDeparture(void)
+{
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestRetryDeparture(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *first;
+    RDCUMS_IS_IO *second;
+    RDCUMS_REQ *q;
+
+    Reset();
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    first = Iop(rec, RDCUMS_IP_READ, 1, 1, data);
+    second = Iop(rec, RDCUMS_IP_READ, 2, 1, data);
+    Request(first);
+    Request(second);
+    RdcuMsIsDpc();
+    retryPauseHook = HookRetryDeparture;
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    retryPauseHook = NULL;
+    check(retryPauseMs == 100 && submits == 2 && nreq == 1 && ndone == 2,
+          "retry departure: removal during the pause prevents resubmission");
+    while ((q = Take()) != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+    }
+    Drop();
+    CheckAnswerOnce(first, RDCUMS_IP_S_NO_DEVICE, "retry departure: the paused IOP is answered once");
+    CheckAnswerOnce(second, RDCUMS_IP_S_NO_DEVICE, "retry departure: the other IOP is answered once");
+    check(ndone == 2 && allocs == allocBase && RdcuMsIsRecords() == 0,
+          "retry departure: no late callbacks or outstanding allocations");
+}
+
+static void TestRetryRoute(void)
+{
+    RDCUMS_IS_REC *rec;
+
+    Reset();
+    RdcuMsIsInit(&env, 0);
+    nio = 0;
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    RdcuMsIsDpc();
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_MEDIA_ERROR &&
+          rec->Counts.Retries == 0, "retry route: WINWDM IOS keeps its completion policy");
+    Request(Iop(rec, RDCUMS_IP_VERIFY, 0, 1, data));
+    rec->Unit = NULL;
+    RdcuMsIsDpc();
+    check(ndone == 2 && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE,
+          "removal: the DPC refuses a locally answered IOP without a unit");
+    rec->Unit = &disk;
+    Request(Iop(rec, RDCUMS_IP_VERIFY, 0, 1, data));
+    /* Removal may close a record before letting go of its unit. */
+    rec->Closed = 1;
+    RdcuMsIsDpc();
+    check(ndone == 3 && doneStatus[2] == RDCUMS_IP_S_NO_DEVICE,
+          "removal: the DPC refuses a locally answered IOP while the closed unit still stands");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestReserve(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *a;
+    RDCUMS_IS_IO *b;
+    RDCUMS_REQ *kept;
+    RDCUMS_REQ *q;
+    unsigned long calls;
+
+    Reset();
+    nio = 0;
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    calls = allocCalls;
+    allocFail = 1;
+    Request(Iop(rec, RDCUMS_IP_READ, 1, 1, data));
+    Request(Iop(rec, RDCUMS_IP_READ, 2, 1, data));
+    a = Iop(rec, RDCUMS_IP_READ, 3, 1, data);
+    b = Iop(rec, RDCUMS_IP_READ, 4, 1, data);
+    a->Iop = &iops[0];
+    Request(a);
+    Request(b);
+    RdcuMsIsDpc();
+    check(nreq == 2 && ndone == 0 && rec->WaitHead == a && rec->WaitTail == b &&
+          allocCalls == calls, "reserve: exhausted blocks wait in FIFO without allocating");
+    check(Timeout(a->Iop) == RDCUMS_IS_AEP_SUCCESS && ndone == 0,
+          "reserve: IOS retains a waiting IOP before its bound");
+    check(rec->Counts.TimeoutRearms == 1 && rec->Counts.TimerRearms == 3,
+          "reserve: a waiting IOP re-arm reaches the same counters");
+    q = Take();
+    CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    RdcuMsIsDpc();
+    kept = Take();
+    CompleteReq(kept, RDCUMS_S_KEPT, 0, NULL, 0);
+    check(nreq == 1 && rec->WaitHead == b && allocCalls == calls && refillQueued,
+          "reserve: a kept block schedules replacement outside the DPC");
+    allocFail = 0;
+    RunRefill();
+    RdcuMsIsDpc();
+    check(nreq == 2 && reqs[0] == q && reqs[0]->Cdb[5] == 3 &&
+          reqs[1] != kept && reqs[1]->Cdb[5] == 4 && allocCalls == calls + 1,
+          "reserve: reused and replacement blocks submit waiters in order");
+    while (nreq != 0) {
+        CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    check(rec->Counts.BlockWaits == 2 && rec->Counts.KeptBlocks == 1 &&
+          rec->Counts.Errors[RDCUMS_IP_S_NO_DEVICE] == 1, "reserve: waits, kept blocks and errors counted");
+    FFree(kept);
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    Reset();
+    nio = 0;
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    allocLimit = sizeof(*rec);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    RdcuMsIsDpc();
+    check(nreq == 0 && ndone == 0 && refillQueued, "reserve: incomplete arrival defers allocation");
+    allocLimit = 0;
+    RunRefill();
+    RdcuMsIsDpc();
+    check(nreq == 1 && ndone == 0, "reserve: work-context fallback supplies a waiting IOP");
+    if (nreq != 0) {
+        CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    Reset();
+    nio = 0;
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    allocLimit = sizeof(*rec);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    RdcuMsIsDpc();
+    RunRefill();
+    check(nreq == 0 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_MEMORY_ERROR,
+          "reserve: allocation failure in work can fail an IOP with no reserve");
+    check(rec->Counts.Errors[RDCUMS_IP_S_MEMORY_ERROR] == 1, "reserve: allocation error counted");
+    allocLimit = 0;
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestRecovery(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    unsigned char cdb[16];
+    unsigned long calls;
+    int i;
+
+    Reset();
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    calls = allocCalls;
+    allocFail = 1;
+    io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+    Request(io);
+    RdcuMsIsDpc();
+    allocFail = 0;
+    check(nreq == 1 && ndone == 0, "reserve: allocation failure at calldown does not answer the IOP");
+    if (nreq != 0) {
+        CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS && allocCalls == calls,
+          "reserve: a steady-state read uses no allocation");
+
+    ndone = 0;
+    memset(data, 0x49, 512);
+    io = Iop(rec, RDCUMS_IP_WRITE, 17, 1, data);
+    io->Iop = &iops[0];
+    Request(io);
+    RdcuMsIsDpc();
+    check(Timeout(io->Iop) == RDCUMS_IS_AEP_SUCCESS && ndone == 0,
+          "recovery: a fresh held IOP is acknowledged without calling back");
+    q = Take();
+    memcpy(cdb, q->Cdb, sizeof(cdb));
+    memset(data, 0x31, 512);
+    for (i = 0; i < 3; i++) {
+        CompleteReq(q, RDCUMS_S_ERROR, 0, NULL, 0);
+        check(nreq == 1 && ndone == 0, "recovery: a transient write is retried");
+        if (nreq == 0) {
+            break;
+        }
+        q = Take();
+        check(memcmp(q->Cdb, cdb, sizeof(cdb)) == 0 &&
+              ((unsigned char *)q->Data)[0] == 0x49 && q->DataLength == 512,
+              "recovery: same LBA and private data on retry");
+    }
+    if (i == 3) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_RETRIED && retryPauseMs == 1600UL,
+          "recovery: retried success follows three bounded pauses");
+    check(rec->Counts.Iops == 2 && rec->Counts.Retries == 3 && rec->Counts.Recovered == 1 &&
+          rec->Counts.TimerRearms == 6 && rec->Counts.TimeoutRearms == 1 && logs == 4,
+          "recovery: retries, recovery and timer re-arms counted and logged");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
 static unsigned int hookTimeout;
 static void HookTimeout(void)
 {
+    nowMs += 90000UL;
     hookTimeout = Timeout(&iops[3]);
+}
+
+static void TestRetryKinds(void)
+{
+    static const struct {
+        UCHAR Status, Scsi, Key, Asc, Ascq, Retries;
+        unsigned int Answer;
+    } cases[] = {
+        { RDCUMS_S_ERROR,   0x00, 0, 0, 0, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x08, 0, 0, 0, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x28, 0, 0, 0, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x02, 6, 0x29, 0, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x02, 2, 4, 1, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x02, 0x0B, 0, 0, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_SUCCESS, 0x00, 0, 0, 0, 3, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x02, 3, 0x11, 0, 1, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x02, 2, 0x3A, 0, 0, RDCUMS_IP_S_NO_MEDIA },
+        { RDCUMS_S_ERROR,   0x02, 7, 0x27, 0, 0, RDCUMS_IP_S_WRITE_PROTECT },
+        { RDCUMS_S_ERROR,   0x02, 6, 0x28, 0, 0, RDCUMS_IP_S_UNCERTAIN_MEDIA },
+        { RDCUMS_S_ERROR,   0x02, 5, 0x20, 0, 0, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_ERROR,   0x02, 2, 4, 2, 0, RDCUMS_IP_S_MEDIA_ERROR },
+        { RDCUMS_S_INVALID_REQUEST, 0, 0, 0, 0, 0, RDCUMS_IP_S_INVALID_COMMAND },
+        { RDCUMS_S_NO_DEVICE, 0, 0, 0, 0, 0, RDCUMS_IP_S_NO_DEVICE },
+        { RDCUMS_S_KEPT,    0x00, 0, 0, 0, 0, RDCUMS_IP_S_NO_DEVICE }
+    };
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    RDCUMS_REQ *last;
+    unsigned char sense[18];
+    unsigned int i, j, recover, sent;
+
+    Reset();
+    nio = 0;
+    MakeUnit(&disk, 0, 0x80, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    memset(sense, 0, sizeof(sense));
+    sense[0] = 0x70;
+    sense[7] = 10;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        for (recover = 0; recover <= (unsigned int)(cases[i].Retries != 0); recover++) {
+            memset(data, 0x6D, 512);
+            sense[2] = cases[i].Key;
+            sense[12] = cases[i].Asc;
+            sense[13] = cases[i].Ascq;
+            ndone = 0;
+            sent = (unsigned int)submits;
+            Request(Iop(rec, RDCUMS_IP_WRITE, 17, 1, data));
+            RdcuMsIsDpc();
+            memset(data, 0, 512);
+            last = NULL;
+            for (j = 0; (q = Take()) != NULL; j++) {
+                last = q;
+                check(q->Cdb[0] == 0x2A && q->Cdb[5] == 17 && q->DataLength == 512 &&
+                      ((unsigned char *)q->Data)[511] == 0x6D, "retry kind: piece and write image are stable");
+                if (recover && j == cases[i].Retries) {
+                    CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+                } else {
+                    CompleteReq(q, cases[i].Status, cases[i].Scsi, cases[i].Key ? sense : NULL, 0);
+                }
+            }
+            check(j == 1U + cases[i].Retries && (unsigned int)submits == sent + j && ndone == 1 &&
+                  doneStatus[0] == (recover ? RDCUMS_IP_S_RETRIED : cases[i].Answer),
+                  "retry kind: bounded retries or immediate failure and one final answer");
+            if (cases[i].Status == RDCUMS_S_KEPT && last != NULL) {
+                FFree(last);
+                RunRefill();
+            }
+        }
+    }
+
+    ndone = 0;
+    Request(Iop(rec, RDCUMS_IP_FLUSH, 0, 0, NULL));
+    RdcuMsIsDpc();
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    q = Take();
+    check(q != NULL && q->Cdb[0] == 0x35 && ndone == 0, "retry kind: flush retries");
+    if (q != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 0);
+    }
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_RETRIED, "retry kind: flush recovers");
+
+    ndone = 0;
+    io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+    io->Iop = &iops[3];
+    Request(io);
+    RdcuMsIsDpc();
+    retryPauseHook = HookTimeout;
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    retryPauseHook = NULL;
+    check(hookTimeout == RDCUMS_IS_AEP_SUCCESS && ndone == 1 &&
+          doneStatus[0] == RDCUMS_IP_S_TIME_OUT && nreq == 0 && rec->InUse == 0,
+          "retry kind: expiry during pause leaves nothing to resubmit");
+    check(rec->Counts.Timeouts == 1 && rec->Counts.Errors[RDCUMS_IP_S_TIME_OUT] == 1 &&
+          rec->Counts.Errors[RDCUMS_IP_S_MEDIA_ERROR] == 10 && rec->Counts.Recovered == 9 &&
+          rec->Counts.Errors[RDCUMS_IP_S_UNCERTAIN_MEDIA] == 1 &&
+          rec->Counts.Errors[RDCUMS_IP_S_WRITE_PROTECT] == 1,
+          "retry kind: permanent statuses, exhaustion and recovery counted");
+    {
+        int before = logs;
+        for (i = 0; i < 10; i++) {
+            Request(Iop(rec, 0xFFFFU, 0, 0, NULL));
+            RdcuMsIsDpc();
+        }
+        check(rec->Counts.Errors[RDCUMS_IP_S_INVALID_COMMAND] == 11 && logs == before + 4,
+              "diagnostics: errors count every answer and repeated lines are limited");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
 }
 
 static int hookRecords;
@@ -2283,9 +3092,14 @@ static void TestTimeout(void)
     check(Timeout(&iops[5]) == RDCUMS_IS_AEP_FAILURE && ndone == 0 && rec->Given == a,
           "timeout: another layer's IOP not claimed while one of the side's is in the core");
     memset(data, 0, 4096);
+    nowMs += 15000UL;
+    check(Timeout(&iops[0]) == RDCUMS_IS_AEP_SUCCESS && ndone == 0 && rearms == 2,
+          "timeout: IOS event within the bound re-arms the submitted piece");
+    nowMs += 75000UL;
     check(Timeout(&iops[0]) == RDCUMS_IS_AEP_SUCCESS && ndone == 1 && doneIo[0] == a &&
           doneStatus[0] == RDCUMS_IP_S_TIME_OUT && rec->Outstanding == 0 && rec->Given == NULL,
           "timeout: the core's IOP answered IORS_TIME_OUT, the event answered success");
+    CheckTransportPinned(rec, 1, "timeout: the unanswered transport keeps its private block");
     check(Timeout(&iops[0]) == RDCUMS_IS_AEP_FAILURE && Timeout(&iops[5]) == RDCUMS_IS_AEP_FAILURE && ndone == 1,
           "timeout: an IOP answered already, or not the side's: failure, nothing answered");
     q = Take();
@@ -2300,15 +3114,15 @@ static void TestTimeout(void)
     b->Iop = &iops[1];
     Request(b);
     RdcuMsIsDpc();
+    nowMs += 90000UL;
     check(Timeout(&iops[1]) == RDCUMS_IS_AEP_SUCCESS && ndone == 2 && doneStatus[1] == RDCUMS_IP_S_TIME_OUT,
           "timeout: a second IOP answered");
     q = Take();
     CompleteReq(q, RDCUMS_S_KEPT, 0, NULL, 4096);
-    check(ndone == 2 && RdcuMsIsKept() == kept0 + 1 && allocs == ioBase + 1,
+    check(ndone == 2 && RdcuMsIsKept() == kept0 + 1 && allocs == ioBase && refillQueued,
           "timeout: the core's kept answer after it keeps the block, answers nothing");
-    if (allocs == ioBase + 1) {
-        FFree(q);       /* the kept block, as the session would hold it */
-    }
+    FFree(q);       /* release the fake only after it has left the reserve */
+    RunRefill();
 
     /* a read of several pieces: its later piece in the core answered */
     c = Iop(rec, RDCUMS_IP_READ, 0, 300, data);
@@ -2317,6 +3131,7 @@ static void TestTimeout(void)
     RdcuMsIsDpc();
     CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 0x10000);
     check(nreq == 1 && rec->Given == c && ndone == 2, "timeout: the second piece given again");
+    nowMs += 90000UL;
     check(Timeout(&iops[2]) == RDCUMS_IS_AEP_SUCCESS && ndone == 3 && doneStatus[2] == RDCUMS_IP_S_TIME_OUT,
           "timeout: answered between its pieces' answers");
     CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 0x10000);
@@ -2367,7 +3182,8 @@ static void TestTimeout(void)
     rec = RecOf(0);
     Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
     RdcuMsIsSide.Left(NULL, &disk);
-    EndKid(0, 1, 1);
+    (void)Aer(RDCUMS_IS_AEP_UNCONFIG_DCB, &dcbs[0], rec, 0, NULL);
+    EndKid(0, 0, 1);
     ndone = 0;
     hookRecords = -1;
     doneHook = HookSweep;
@@ -2388,8 +3204,7 @@ const RDCU_MSBV_MATCH *RdcuMsWdBootMatch(const RDCUMS_IS_REC *Rec)
 
 int RdcuMsWdBootKeep(const RDCUMS_IS_REC *Rec)
 {
-    (void)Rec;
-    return 0;
+    return Rec->BootPin != 0 && bootKeep;
 }
 
 static RDCUMS_IS_REC *LoadBootDisk(int matched)
@@ -2429,6 +3244,7 @@ static void TestBootIdle(void)
           "boot drain: started unit is initially idle");
     Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
     RdcuMsIsDpc();
+    check(rec->Transport == 0, "boot drain: an ordinary submission does not count as a boot transport");
     kicksBefore = kicks;
     CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
     check(kicks == kicksBefore + 1 && rec->Transport == 0,
@@ -2455,6 +3271,7 @@ static void TestBootIdle(void)
     io->Iop = &iops[0];
     Request(io);
     RdcuMsIsDpc();
+    nowMs += 90000UL;
     check(Timeout(io->Iop) == RDCUMS_IS_AEP_SUCCESS && rec->Outstanding == 0 &&
           rec->Transport == 1 && RdcuMsIsBootIdle(rec) == 0,
           "boot drain: IOS timeout leaves an orphan counted until transport completion");
@@ -2470,24 +3287,1101 @@ static void TestBootIdle(void)
         Request(io);
         RdcuMsIsDpc();
         if (orphan) {
+            nowMs += 90000UL;
             check(Timeout(io->Iop) == RDCUMS_IS_AEP_SUCCESS, "boot drain: orphan before kept completion");
         }
         answered = ndone;
         req = Take();
         CompleteReq(req, RDCUMS_S_KEPT | RDCUMS_S_SENSE_VALID, 0, NULL, 0);
         check(rec->Kept && rec->Transport == 0 && rec->Outstanding == 0 &&
-              RdcuMsIsBootIdle(rec) == -1 && allocs == before + 1,
+              RdcuMsIsBootIdle(rec) == -1 && allocs == before && refillQueued,
               "boot drain: tagged KEPT prevents proof of drain and retains only the transport block");
         check(orphan ? ndone == answered : ndone == answered + 1 &&
               doneStatus[answered] == RDCUMS_IP_S_NO_DEVICE,
               "boot drain: tagged KEPT answers only an IOP that was still attached");
-        if (allocs == before + 1) {
-            FFree(req);
-        }
+        FFree(req);
         DropBootDisk(rec);
     }
 }
 #endif
+
+static unsigned long watchdogDelay;
+static int watchdogPrograms;
+
+static void FWatchdog(unsigned long Delay)
+{
+    check(lockHeld, "watchdog timer is programmed under the side lock");
+    watchdogDelay = Delay;
+    watchdogPrograms++;
+}
+
+static void EnableFakeWatchdog(void)
+{
+    watchdogDelay = 0;
+    watchdogPrograms = 0;
+    RdcuMsIsEnableTiming(FWatchdog);
+}
+static RDCUMS_IS_REC *watchRecord;
+
+static void WatchBetweenPieces(void)
+{
+    if (watchRecord->Given == NULL) {
+        watchAtUnlock = NULL;
+        RdcuMsIsWatchdog();
+    }
+}
+
+static void TestContinuationWatchdog(void)
+{
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    int before;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    watchRecord = RecOf(0);
+    io = Iop(watchRecord, RDCUMS_IP_READ, 0, 300, data);
+    io->Iop = &iops[0];
+    Request(io);
+    RdcuMsIsDpc();
+    q = Take();
+    check(q != NULL && watchdogDelay == 40000UL, "continuation: first piece is watched");
+    if (q != NULL) {
+        before = kicks;
+        watchAtUnlock = WatchBetweenPieces;
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+        check(watchAtUnlock == NULL && watchdogDelay == 0 && nreq == 1,
+              "continuation: timer was cancelled between pieces");
+        if (watchAtUnlock != NULL) {
+            watchAtUnlock = NULL;
+            /* The altered copy that skips unlinking can reinsert this
+               IOP as its own successor. Let its failed check terminate. */
+            if (io->GivenNext == io) {
+                io->GivenNext = NULL;
+            }
+        }
+        check(kicks > before, "continuation: unit work kicks the cancelled watchdog");
+        if (kicks > before) {
+            RdcuMsIsDpc();
+        }
+        check(watchdogDelay == 40000UL, "continuation: the DPC rearms at the IOP deadline");
+        q = Take();
+        if (q != NULL) {
+            nowMs += 40000UL;
+            if (watchdogDelay != 0) {
+                RdcuMsIsWatchdog();
+            }
+            check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
+                  "continuation: stalled second piece times out without an AEP");
+            CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+            check(ndone == 1, "continuation: late handback cannot answer twice");
+        }
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedCheckCondition(void)
+{
+    unsigned char sense[18] = { 0x70, 0, 6, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x29 };
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    int i;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 1, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    for (i = 0; i < 5; i++) {
+        io = Iop(rec, i == 0 || i == 2 ? RDCUMS_IP_READ : RDCUMS_IP_WRITE, (ULONG)i, 1, data);
+        io->Iop = &iops[i];
+        Request(io);
+        RdcuMsIsDpc();
+        q = Take();
+        if (q == NULL) {
+            check(0, "timed check condition: the next IOP reaches the unit");
+            break;
+        }
+        q->Proof.Flags = RDCUST_DISPATCHED | RDCUST_TASK_ENDED | RDCUST_HANDBACK;
+        if (i < 2) {
+            q->Proof.Flags |= RDCUST_NEVER_STARTED;
+        }
+        CompleteReq(q, RDCUMS_S_ERROR, 2, i == 2 ? NULL : sense, 0);
+        check(rec->FenceGen == 0, "timed check condition: a clean rejection never fences the disk");
+        if (i < 2) {
+            q = Take();
+            check(q != NULL && ndone == i, "timed check condition: reset attention retries the IOP");
+            if (q != NULL) {
+                CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+                check(doneStatus[i] == RDCUMS_IP_S_RETRIED,
+                      "timed check condition: read or write completes with retry");
+            }
+        } else {
+            check(ndone == i + 1 && nreq == 0,
+                  "timed check condition: a final failure answers once without replay");
+        }
+        sense[2] = (unsigned char)(i == 2 ? 7 : 6);
+        sense[12] = (unsigned char)(i == 2 ? 0x27 : i == 3 ? 0x28 : 0x29);
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestAcceptedDeadline(void)
+{
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_REC *rec;
+    RDCUMS_REQ *q;
+    unsigned int event;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+    io->Iop = &iops[0];
+    nowMs = 0xFFFFFFFFUL - 39999UL;
+    Request(io);
+    check(watchdogPrograms == 0, "acceptance deadline: ingress does not program the timer");
+    RdcuMsIsWatchdog();
+    check(nreq == 0 && ndone == 0 && watchdogDelay == 21001UL,
+          "acceptance deadline: watchdog registers but cannot submit a surviving IOP");
+    RdcuMsIsDpc();
+    check(watchdogDelay == 40000UL,
+          "acceptance deadline: watchdog moves to the terminal cutoff after handoff");
+    check(nreq == 1, "acceptance deadline: read has reached the stalled worker");
+    if (nreq == 0) {
+        RdcuMsIsSide.Left(NULL, &disk);
+        return;
+    }
+    q = Take();
+    nowMs = 0xFFFFFFFFUL;
+    RdcuMsIsWatchdog();
+    check(ndone == 0, "acceptance deadline: no callback one millisecond before wrap");
+    nowMs = 0;
+    RdcuMsIsWatchdog();
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
+          "acceptance deadline: stalled read answered at 40 s without an AEP");
+    nowMs = 50000UL;
+    event = Timeout(&iops[0]);
+    check(event == RDCUMS_IS_AEP_FAILURE && ndone == 1 && watchdogDelay == 0,
+          "acceptance deadline: terminal claim disarms timer and leaves AEP unowned");
+    CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    check(ndone == 1, "acceptance deadline: lower handback gives no second callback");
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestWatchdogEarliest(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *first;
+    RDCUMS_IS_IO *later;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    first = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+    first->Iop = &iops[0];
+    Request(first);
+    RdcuMsIsWatchdog();
+    check(watchdogDelay == 21001UL, "watchdog: first unsent deadline armed");
+    nowMs = 1000;
+    later = Iop(rec, RDCUMS_IP_FLUSH, 0, 0, NULL);
+    later->Iop = &iops[1];
+    Request(later);
+    RdcuMsIsWatchdog();
+    check(watchdogDelay == 20001UL, "watchdog: a later IOP cannot postpone the first deadline");
+    nowMs = 21001;
+    RdcuMsIsWatchdog();
+    check(ndone == 1 && doneIo[0] == first && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+          watchdogDelay != 0, "watchdog: only the earlier IOP expires");
+    RdcuMsIsSide.Left(NULL, &disk);
+    RdcuMsIsDpc();
+    RdcuMsIsWatchdog();
+    check(ndone == 2 && doneIo[1] == later && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
+          watchdogDelay == 0, "watchdog: a stale DPC after removal only rescans live records");
+}
+
+static void TestTimedPortEvent(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    ULONG fence;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    io = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    io->Iop = &iops[0];
+    Request(io);
+    RdcuMsIsDpc();
+    q = Take();
+    if (q != NULL) {
+        q->Timing.Cutoff(q->Timing.Context, q->Timing.Id, q->Timing.Attempt - 1UL, 1);
+        nowMs = 1;
+        RdcuMsIsWatchdog();
+        check(ndone == 0 && watchdogDelay == 39999UL,
+              "port wait: stale attempt cannot change the live budget");
+        q->Timing.Cutoff(q->Timing.Context, q->Timing.Id, q->Timing.Attempt, 10001);
+        RdcuMsIsWatchdog();
+        check(ndone == 0 && watchdogDelay == 10000UL,
+              "port wait: valid attempt supplies a separate 10 s cutoff");
+        nowMs = 10001;
+        RdcuMsIsWatchdog();
+        check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+              rec->FenceGen, "port wait: isolate the outstanding write at the cutoff");
+        fence = rec->FenceGen;
+        RunRefill();
+        check(QualifyRelease == NULL && fence != 0,
+              "qualification: reflected ownership keeps transport proof from starting");
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+        check(ndone == 1, "port wait: late completion has no IOS callback");
+        RunRefill();
+        check(QualifyRelease != NULL && QualifyGeneration == fence,
+              "qualification: final handback arms a separate generation");
+        if (QualifyRelease != NULL) {
+            QualifyRelease(QualifyInst, fence + 1);
+            check(rec->FenceGen == fence, "qualification: stale proof keeps fence closed");
+            Request(Iop(rec, RDCUMS_IP_READ, 1, 1, data));
+            RdcuMsIsDpc();
+            check(nreq == 0 && ndone == 2 && doneStatus[1] == RDCUMS_IP_S_TIME_OUT,
+                  "qualification: handback alone keeps external reads fenced");
+            QualifyRelease(QualifyInst, fence);
+            Request(Iop(rec, RDCUMS_IP_READ, 1, 1, data));
+            RdcuMsIsDpc();
+            q = Take();
+            check(rec->FenceGen == 0 && q != NULL,
+                  "qualification: same-generation proof releases admission");
+            if (q != NULL) {
+                CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+            }
+        }
+    } else {
+        check(0, "port wait: write must be outstanding");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedRetryProof(void)
+{
+    static const unsigned long remaining[] = { 1900UL, 1400UL, 400UL };
+    static const unsigned char aborted[18] = { 0x70, 0, 0x0B, 0, 0, 0, 0, 10 };
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    unsigned int i;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    memset(data, 0x31, 512);
+    io = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    io->Iop = &iops[0];
+    Request(io);
+    RdcuMsIsDpc();
+    for (i = 0; i < sizeof(remaining) / sizeof(remaining[0]); i++) {
+        q = Take();
+        if (q == NULL) {
+            check(0, "timed retry: the prior positive refusal must retry");
+            break;
+        }
+        q->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        CompleteReq(q, RDCUMS_S_ERROR, 0x08, NULL, 0);
+        check(ndone == 0 && nreq == 1 && reqs[0]->Timing.AdmissionMs == remaining[i] &&
+              ((const unsigned char *)reqs[0]->Data)[0] == 0x31,
+              "timed retry: pauses share credit and preserve the original write bytes");
+    }
+    q = Take();
+    if (q != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_RETRIED,
+          "timed retry: one terminal success with retry after all three pauses");
+
+    memset(data, 0x4C, 512);
+    io = Iop(rec, RDCUMS_IP_READ, 1, 1, data);
+    io->Iop = &iops[1];
+    Request(io);
+    RdcuMsIsDpc();
+    for (i = 0; i < 2; i++) {
+        q = Take();
+        if (q == NULL) {
+            check(0, "timed replay: a proved read may replay once");
+            break;
+        }
+        q->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED |
+                         RDCUST_REPLAY_SAFE | RDCUST_DISPATCHED;
+        q->Proof.DispatchMs = nowMs;
+        q->Proof.ActiveMs = 20000;
+        memset(q->Data, 0x66, 512);
+        CompleteReq(q, RDCUMS_S_ERROR, 0, NULL, 0);
+        check(data[0] == 0x4C && nreq == (i == 0 ? 1 : 0),
+              "timed replay: only one replay, and no failed read bytes published");
+    }
+    check(ndone == 2, "timed replay: failed replay is terminal");
+
+    for (i = 0; i < 2; i++) {
+        ULONG attempt;
+        ULONG active;
+
+        io = Iop(rec, RDCUMS_IP_WRITE, 2 + i, 1, data);
+        io->Iop = &iops[2 + i];
+        Request(io);
+        RdcuMsIsDpc();
+        q = Take();
+        check(q != NULL, "timed write: the original write reaches the unit");
+        if (q == NULL) {
+            break;
+        }
+        attempt = q->Timing.Attempt;
+        active = q->Timing.ActiveMs;
+        q->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        if (i != 0) {
+            q->Proof.Flags |= RDCUST_DISPATCHED | RDCUST_TASK_ENDED;
+            q->Proof.DispatchMs = nowMs - 100;
+            q->Proof.ActiveMs = active;
+        }
+        CompleteReq(q, RDCUMS_S_ERROR, 2, aborted, 0);
+        check(ndone == 2 + (int)i && nreq == 1 && rec->FenceGen == 0,
+              "timed write: positive no-start proof permits one ABORTED COMMAND replay");
+        q = Take();
+        if (q == NULL) {
+            break;
+        }
+        check(q->Timing.Attempt == attempt + 1 &&
+              q->Timing.ActiveMs == active - (i ? 100UL : 0UL) &&
+              ((const unsigned char *)q->Data)[0] == 0x4C,
+              "timed write: replay keeps the write data and remaining active budget");
+        if (i == 0) {
+            CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+            check(ndone == 3 && doneStatus[2] == RDCUMS_IP_S_RETRIED,
+                  "timed write: successful replay reports recovered status");
+        } else {
+            q->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+            CompleteReq(q, RDCUMS_S_ERROR, 2, aborted, 0);
+            check(ndone == 4 && doneStatus[3] != RDCUMS_IP_S_SUCCESS &&
+                  nreq == 0 && rec->FenceGen == 0,
+                  "timed write: a second proven refusal ends the IOP without another replay");
+        }
+    }
+
+    Request(Iop(rec, RDCUMS_IP_WRITE, 4, 1, data));
+    Request(Iop(rec, RDCUMS_IP_READ, 5, 1, data));
+    RdcuMsIsDpc();
+    q = Take();
+    check(q != NULL && nreq == 0, "timed write: follower stays behind the running write");
+    if (q != NULL) {
+        q->Proof.Flags = RDCUST_DISPATCHED | RDCUST_TASK_ENDED | RDCUST_HANDBACK;
+        q->Proof.DispatchMs = nowMs;
+        q->Proof.ActiveMs = 20000;
+        CompleteReq(q, RDCUMS_S_ERROR, 2, aborted, 0);
+        check(ndone == 5 && doneStatus[4] != RDCUMS_IP_S_SUCCESS &&
+              nreq == 0 && rec->FenceGen != 0,
+              "timed write: ABORTED COMMAND with zero progress is terminal and fences admission");
+        RdcuMsIsDpc();
+        check(ndone == 6 && nreq == 0 && doneStatus[5] == RDCUMS_IP_S_TIME_OUT,
+              "timed write: the fence rejects the follower before submission");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedFirstSend(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    workerStalled = 1;
+    io = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    io->Iop = &iops[0];
+    Request(io);
+    RdcuMsIsDpc();
+    nowMs = 21000;
+    RdcuMsIsWatchdog();
+    check(ndone == 0 && watchdogDelay == 1,
+          "first send: last instant with one active tick is still admissible");
+    nowMs++;
+    RdcuMsIsWatchdog();
+    check(ndone == 1 && io->IorStatus == RDCUMS_IP_S_TIME_OUT && !rec->FenceGen,
+          "first send: wholly unsent write expires without fencing its LUN");
+    q = Take();
+    if (q != NULL) {
+        check(!q->Timing.TryDispatch(q->Timing.Context),
+              "first send: worker cannot start after the watchdog's claim");
+        CompleteReq(q, RDCUMS_S_TIMEOUT, 0, NULL, 0);
+    }
+    check(ndone == 1, "first send: late unit return cannot re-answer IOS");
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedWake(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    fakeWakeGeneration = 23;
+    io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+    io->Iop = &iops[0];
+    Request(io);
+    io = Iop(rec, RDCUMS_IP_READ, 1, 1, data);
+    io->Iop = &iops[1];
+    Request(io);
+    RdcuMsIsDpc();
+    check(nreq == 1, "wake: only the reserved first command is submitted");
+    if (nreq != 0) {
+        q = Take();
+        check(q->Timing.WakeGeneration == 23 && q->Timing.ActiveMs == 55000 &&
+              q->Timing.DeadlineMs == 75000, "wake: reservation gives the first IOP a 55/75 budget");
+        fakeWakeGeneration = 0;
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    RdcuMsIsDpc();
+    if (nreq != 0) {
+        q = Take();
+        check(q->Timing.WakeGeneration == 0 && q->Timing.ActiveMs == 20000 &&
+              q->Timing.DeadlineMs == 40000, "wake: followers retain the ordinary budget");
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    check(ndone == 2, "wake: both IOPs complete once");
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedWakeRegrant(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_REQ *q;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    fakeWakeGeneration = 31;
+    workerStalled = 1;
+    Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    Request(Iop(rec, RDCUMS_IP_READ, 1, 1, data));
+    RdcuMsIsDpc();
+    q = Take();
+    if (q != NULL) {
+        q->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        CompleteReq(q, RDCUMS_S_TIMEOUT, 0, NULL, 0);
+    }
+    workerStalled = 0;
+    RdcuMsIsDpc();
+    q = Take();
+    check(q != NULL && q->Timing.WakeGeneration == 31 &&
+          q->Timing.ActiveMs == 55000 && q->Timing.DeadlineMs == 75000,
+          "wake: an unsent predecessor regrants to the registered follower");
+    if (q != NULL) {
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedPinnedAck(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_REQ *old;
+    RDCUMS_REQ *replacement;
+    RDCUST_TIMING timing;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&cd, 5, 0x80, 2048, 999);
+    Arrive(&cd);
+    Load();
+    rec = RecOf(0);
+    QueueCdAcknowledgement(rec);
+    RdcuMsIsDpc();
+    old = Take();
+    if (old == NULL) {
+        RdcuMsIsSide.Left(NULL, &cd);
+        return;
+    }
+    timing = old->Timing;
+    timing.Hold(timing.Context);
+    CompleteReq(old, RDCUMS_S_ISOLATED, 0, NULL, 0);
+    check(refillQueued, "cd ack: detached pinned header queues refill before handback");
+    RunRefill();
+    QueueCdAcknowledgement(rec);
+    RdcuMsIsDpc();
+    replacement = Take();
+    check(replacement != NULL && replacement != old,
+          "cd ack: fresh header submits while old generation remains pinned");
+    timing.Handback(timing.Context, RDCUST_HANDBACK);
+    timing.Drop(timing.Context);
+    RunRefill();
+    check(replacement == NULL || (rec->AckBusy && rec->AckBlock == NULL),
+          "cd ack: old handback cannot restore its header over a live replacement");
+    if (replacement != NULL) {
+        CompleteReq(replacement, RDCUMS_S_SUCCESS, 0, NULL, 0);
+    }
+    check(ndone == 2, "cd ack: each acknowledgement completes once");
+    RdcuMsIsSide.Left(NULL, &cd);
+}
+
+static void TestTimedFollowers(void)
+{
+    static const unsigned int funcs[] = {
+        RDCUMS_IP_WRITE, RDCUMS_IP_READ, RDCUMS_IP_FLUSH, RDCUMS_IP_WRITE
+    };
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    unsigned int i;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    for (i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        io = Iop(rec, funcs[i], i, 1, data);
+        io->Iop = &iops[i];
+        Request(io);
+    }
+    RdcuMsIsDpc();
+    nowMs = 15000;
+    RdcuMsIsWatchdog();
+    check(nreq == 1 && ndone == 0, "timed ordering: followers stay behind a healthy predecessor");
+    for (i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        if (nreq != 1) {
+            check(0, "timed ordering: exactly the next IOP reaches the worker");
+            break;
+        }
+        q = Take();
+        check(q->Timing.AdmissionMs == 2000UL &&
+              q->Timing.ActiveMs == (i == 2 ? 60000UL : 20000UL) &&
+              q->Timing.DeadlineMs == (i == 2 ? 80000UL : 40000UL),
+              "timed ordering: predecessor time does not use admission and flush selects 60/80");
+        CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+        check(ndone == (int)i + 1 && doneIo[i]->Iop == &iops[i] &&
+              doneStatus[i] == RDCUMS_IP_S_SUCCESS,
+              "timed ordering: completion maintains the acceptance order");
+        RdcuMsIsDpc();
+    }
+    while (nreq != 0) {
+        CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedStartStop(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    unsigned char cdb[6] = { 0x1B, 0, 0, 0, 2, 0 };
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&cd, 5, 0x80, 2048, 999);
+    Arrive(&cd);
+    Load();
+    rec = RecOf(0);
+    io = Iop(rec, RDCUMS_IP_READ, 0, 0, NULL);
+    io->Iop = &iops[0];
+    io->HasSrb = 1;
+    io->Srb.Cdb = cdb;
+    io->Srb.CdbLength = sizeof(cdb);
+    Request(io);
+    RdcuMsIsDpc();
+    check(nreq == 1, "timed START STOP UNIT: submit the CD SRB");
+    if (nreq == 1) {
+        q = Take();
+        check(q->Cdb[0] == 0x1B && q->Timing.ActiveMs == 55000UL &&
+              q->Timing.DeadlineMs == 75000UL, "timed START STOP UNIT: 55/75 budget without wake");
+        CompleteReq(q, RDCUMS_S_TIMEOUT, 0, NULL, 0);
+        check(ndone == 1 && io->IorStatus == RDCUMS_IP_S_TIME_OUT &&
+              io->Answer.SrbStatus == 0x04 && io->Answer.DataTransferLength == 0,
+              "timed CD: timeout publishes the IOR and SRB error once");
+    }
+    RdcuMsIsSide.Left(NULL, &cd);
+}
+
+static void TestTimedKeptFlags(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_REQ *q;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    RdcuMsIsDpc();
+    check(nreq == 1, "timed KEPT: submit a read");
+    if (nreq == 1) {
+        q = Take();
+        CompleteReq(q, RDCUMS_S_KEPT | RDCUMS_S_SENSE_VALID, 0, NULL, 0);
+        check(ndone == 1 && rec->FenceGen != 0 && rec->FenceUnsafe,
+              "timed KEPT: status flags cannot hide kept ownership");
+        FFree(q);
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void TestTimedOptical(void)
+{
+    static const unsigned char ops[] = { 0xA1, 0x5B, 0x2C, 0x58, 0x04 };
+    static const unsigned char immed[] = { 0x10, 0x01, 0x02, 0x01, 0x02 };
+    unsigned char sense[18] = { 0x70, 0, 5, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0x24 };
+    unsigned char cdb[12];
+    unsigned char header[12];
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *q;
+    unsigned int i;
+    int immediate;
+    int before;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&cd, 5, 0x80, 2048, 999);
+    Arrive(&cd);
+    Load();
+    rec = RecOf(0);
+    for (i = 0; i < sizeof(ops); i++) {
+        for (immediate = 0; immediate <= 1; immediate++) {
+            memset(cdb, 0, sizeof(cdb));
+            memset(header, 0, sizeof(header));
+            cdb[0] = ops[i];
+            io = Iop(rec, RDCUMS_IP_READ, 0, 0, NULL);
+            io->HasSrb = 1;
+            io->Srb.Cdb = cdb;
+            io->Srb.CdbLength = (unsigned char)((ops[i] == 0x04) ? 6 : (ops[i] == 0xA1 ? 12 : 10));
+            if (ops[i] == 0x04) {
+                cdb[1] = 0x11;
+                header[1] = (unsigned char)(immediate ? immed[i] : 0);
+                header[3] = 8;
+                io->Srb.SrbFlags = RDCUMS_FS_FL_DATA_OUT;
+                io->Srb.DataTransferLength = sizeof(header);
+                io->Srb.HasData = 1;
+                io->SrbData = header;
+            } else if (immediate) {
+                cdb[1] = (unsigned char)immed[i];
+            }
+            before = ndone;
+            Request(io);
+            RdcuMsIsDpc();
+            if (!immediate) {
+                check(ndone == before + 1 && nreq == 0 &&
+                      io->Answer.SrbStatus == 0x06 &&
+                      io->IorStatus == RDCUMS_IP_S_INVALID_COMMAND,
+                      "timed optical: synchronous maintenance is refused before submission");
+            } else {
+                check(ndone == before && nreq == 1,
+                      "timed optical: IMMED requires the device acknowledgement");
+            }
+            if (nreq != 0) {
+                q = Take();
+                check(q->Timing.ActiveMs == 20000UL &&
+                      q->Timing.DeadlineMs == q->Timing.AcceptedMs + 40000UL,
+                      "timed optical: maintenance acknowledgement uses the ordinary budget");
+                CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, q->DataLength);
+                check(ndone == before + 1 && io->Answer.SrbStatus == 1,
+                      "timed optical: acknowledge once when the device has answered");
+            }
+        }
+    }
+    for (i = 0; i < 2; i++) {
+        memset(cdb, 0, sizeof(cdb));
+        cdb[0] = (unsigned char)(i == 0 ? 0x55 : 0x0A); /* MODE SELECT (10) or WRITE (6) */
+        cdb[8] = (unsigned char)(i == 0 ? sizeof(header) : 0);
+        cdb[4] = (unsigned char)(i == 0 ? 0 : 1);
+        io = Iop(rec, RDCUMS_IP_READ, 0, 0, NULL);
+        io->HasSrb = 1;
+        io->Srb.Cdb = cdb;
+        io->Srb.CdbLength = (unsigned char)(i == 0 ? 10 : 6);
+        io->Srb.SrbFlags = RDCUMS_FS_FL_DATA_OUT;
+        io->Srb.DataTransferLength = i == 0 ? sizeof(header) : 2048;
+        io->Srb.HasData = 1;
+        io->SrbData = data;
+        before = ndone;
+        Request(io);
+        RdcuMsIsDpc();
+        q = Take();
+        check(q != NULL, "timed optical: data-out SRB is submitted");
+        if (q == NULL) {
+            break;
+        }
+        q->Proof.Flags = RDCUST_DISPATCHED | RDCUST_TASK_ENDED | RDCUST_HANDBACK;
+        CompleteReq(q, RDCUMS_S_ERROR, 2, sense, 0);
+        check(ndone == before + 1 && nreq == 0 && (rec->FenceGen != 0) == (i != 0),
+              "timed optical: a clean MODE SELECT refusal is final, an aborted write fences");
+        sense[2] = 0x0B;
+        sense[12] = 0;
+    }
+    RdcuMsIsSide.Left(NULL, &cd);
+}
+
+static RDCUMS_IS_REC *holdRec;
+
+static void HoldNotice(RDCUMS_IS_REC *Rec)
+{
+    check(Aer(RDCUMS_IS_AEP_PEND_UNCONFIG_DCB, &dcbs[0], Rec, 0, NULL) == RDCUMS_IS_AEP_SUCCESS,
+          "hold: pending notice succeeds");
+}
+
+static RDCUMS_IS_REC *HoldDisk(void)
+{
+    Reset();
+    nio = 0;
+    MakeUnit(&disk, 0, 0x80, 512, 999);
+    Arrive(&disk);
+    Load();
+    return RecOf(0);
+}
+
+static void HoldEnd(RDCUMS_IS_REC *rec)
+{
+    void *ddb = rec->Ddb;
+
+    check(Aer(RDCUMS_IS_AEP_UNCONFIG_DCB, &dcbs[0], rec, 0, NULL) == RDCUMS_IS_AEP_SUCCESS,
+          "hold: unconfigure follows pending");
+    check(Aer(RDCUMS_IS_AEP_UNINITIALIZE, NULL, rec, 0, &ddb) == RDCUMS_IS_AEP_SUCCESS &&
+          rec->Draining && !rec->Closed && rec->Ddb == NULL, "hold: uninitialize keeps drain until reuse");
+    RdcuMsIsChildGone(rec);
+    RdcuMsIsDpc();
+    check(RdcuMsIsRecords() == 1, "hold: child deletion does not free a standing unit");
+    RdcuMsIsSide.Left(NULL, &disk);
+    RdcuMsIsDpc();
+    check(RdcuMsIsRecords() == 0 && allocs == allocBase, "hold: full removal order frees record and blocks once");
+}
+
+static void HoldTimeout(RDCUMS_IS_IO *Io)
+{
+    (void)Io;
+    check(Timeout(&iops[2]) == RDCUMS_IS_AEP_SUCCESS && ndone == 2 &&
+          doneStatus[1] == RDCUMS_IP_S_NO_DEVICE, "hold: given IOP times out immediately with 17h");
+    check(Timeout(&iops[3]) == RDCUMS_IS_AEP_SUCCESS && ndone == 3 &&
+          doneStatus[2] == RDCUMS_IP_S_NO_DEVICE, "hold: waiting IOP times out immediately with 17h");
+}
+
+static void HoldInPause(void)
+{
+    retryPauseHook = NULL;
+    HoldNotice(holdRec);
+}
+
+static void HoldBeforePush(RDCUMS_IS_IO *Io)
+{
+    pushHook = NULL;
+    HoldNotice(Io->Rec);
+}
+
+static void HoldReenter(void)
+{
+    int before = ndone;
+
+    retryPauseHook = NULL;
+    check(Aer(RDCUMS_IS_AEP_4_SECS, NULL, NULL, 0, NULL) == RDCUMS_IS_AEP_SUCCESS &&
+          Timeout(&iops[5]) == RDCUMS_IS_AEP_FAILURE, "hold: timer events can re-enter during wait");
+    Request(Iop(holdRec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    check(ndone == before + 1 && doneStatus[before] == RDCUMS_IP_S_NO_DEVICE &&
+          holdReleases == 0, "hold: new calldown gets 17h before the held AEP returns");
+}
+
+static void TestSurpriseRemoval(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    int i;
+    unsigned int before;
+    RDCUMS_IS_REC *sibling;
+
+    rec = HoldDisk();
+    for (i = 0; i < 5; i++) {
+        io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+        io->Iop = &iops[i];
+        Request(io);
+        if (i < 4) {
+            RdcuMsIsDpc();
+        }
+    }
+    check(nreq == 2 && rec->Given != NULL && rec->WaitHead != NULL &&
+          rec->WaitTail != NULL && nin == 1,
+          "hold: given, waiting and ingress IOPs coexist");
+    if (rec->Given == NULL || rec->WaitHead == NULL || rec->WaitTail == NULL) {
+        exit(EXIT_FAILURE);
+    }
+    MakeUnit(&disk2, 0, 0x80, 512, 999);
+    disk2.Info.Number = 1;
+    Arrive(&disk2);
+    Load();
+    sibling = RecOf(1);
+    Request(Iop(sibling, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    /* The first waiter is claimed by the drain. Its callback re-enters
+       the AER for the two remaining IOPs selected below. */
+    rec->Given->Iop = &iops[2];
+    rec->WaitTail->Iop = &iops[3];
+    doneHook = HoldTimeout;
+    before = (unsigned int)rearms;
+    HoldNotice(rec);
+    check(rec->Draining && !rec->Closed && ndone == 5 && rec->Outstanding == 0 &&
+          rec->Given == NULL && rec->WaitHead == NULL && nin == 1 &&
+          rearms == before && retryPauseMs == 0 && holdReleases == 1 &&
+          holdDrained == 3 && holdOther == 2, "hold: no drives releases immediately after drain");
+    CheckTransportPinned(rec, 2, "hold: both unanswered transfers keep their private blocks");
+    for (i = 0; i < ndone; i++) {
+        int j;
+
+        check(doneStatus[i] == RDCUMS_IP_S_NO_DEVICE, "hold: drain answers 17h");
+        for (j = 0; j < i; j++) {
+            check(doneIo[j] != doneIo[i], "hold: one callback per IOP");
+        }
+    }
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    check(ndone == 5 && rec->InUse == 0 && submits == 2,
+          "hold: late errors return blocks only, no IOS callback or retry");
+    RdcuMsIsDpc();
+    check(ndone == 6 && doneStatus[5] == RDCUMS_IP_S_SUCCESS && !sibling->Draining,
+          "hold: another unit's ingress is still served normally");
+    RdcuMsIsSide.Left(NULL, &disk2);
+    Drop();
+    HoldEnd(rec);
+
+    rec = HoldDisk();
+    dcbs[0].Drives = (1UL << 4) | (1UL << 5);
+    HoldNotice(rec);
+    check(retryPauseMs == 0 && volumeQueries[4] == 1 && volumeQueries[5] == 1 &&
+          holdChanges == 2 && holdReleases == 1, "hold: all drives free on first query");
+    HoldEnd(rec);
+
+    holdRec = HoldDisk();
+    dcbs[0].Drives = (1UL << 4) | (1UL << 5);
+    busyUntil = 62000UL;
+    retryPauseHook = HoldReenter;
+    HoldNotice(holdRec);
+    check(retryPauseMs == 62000UL && volumeQueries[4] == 63 && volumeQueries[5] == 1 &&
+          holdNotes == 1 && holdChanges == 4 && holdReleases == 1 &&
+          holdDrained == 0 && holdOther == 1, "hold: busy queries, changed replies, one 60 s note, then release");
+    HoldEnd(holdRec);
+
+    rec = HoldDisk();
+    pushHook = HoldBeforePush;
+    Request(Iop(rec, RDCUMS_IP_MEDIA_CHECK_RESET, 0, 0, NULL));
+    check(nin == 1 && ndone == 0, "hold: ingress raced the pending notice");
+    rec->Gen++;
+    dcbs[0].Sized = 0;
+    RdcuMsIsDpc();
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && submits == 0 &&
+          !dcbs[0].Sized,
+          "hold: IsTake refuses ingress that raced the notice");
+    HoldEnd(rec);
+
+    holdRec = HoldDisk();
+    holdRec->Served = 0;
+    Request(Iop(holdRec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    unlockHold = HoldInPause;
+    unlocksToHold = 2;
+    RdcuMsIsDpc();
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE &&
+          holdRec->Counts.Errors[RDCUMS_IP_S_NO_MEDIA] == 0,
+          "hold: a media answer crossing the notice is normalized to 17h");
+    HoldEnd(holdRec);
+
+    holdRec = HoldDisk();
+    Request(Iop(holdRec, RDCUMS_IP_WRITE, 0, 1, data));
+    RdcuMsIsDpc();
+    retryPauseHook = HoldInPause;
+    CompleteReq(Take(), RDCUMS_S_ERROR, 0, NULL, 0);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && retryPauseMs == 100 &&
+          submits == 1 && holdRec->InUse == 0 && holdDrained == 1,
+          "hold: a paused retry is claimed once and never resubmitted");
+    HoldEnd(holdRec);
+
+#if defined(RDCUMS_WD_BOOT)
+    rec = LoadBootDisk(1);
+    dcbs[0].Drives = 1UL << 4;
+    busyUntil = 2000UL;
+    bootKeep = 1;
+    HoldNotice(rec);
+    check(!rec->Draining && driveReads == 0 && retryPauseMs == 0, "hold: kept boot disk is exempt");
+    bootKeep = 0;
+    DropBootDisk(rec);
+#endif
+}
+
+static RDCUMS_IS_IO *HoldTimedRead(RDCUMS_IS_REC *rec)
+{
+    RDCUMS_IS_IO *io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+
+    io->Iop = &iops[0];
+    Request(io);
+    RdcuMsIsDpc();
+    return io;
+}
+
+static void HoldRunWatchdog(void)
+{
+    if (holdRec->Draining) {
+        watchAtUnlock = NULL;
+        RdcuMsIsWatchdog();
+    }
+}
+
+static void HoldFinishTimed(void)
+{
+    RDCUMS_REQ *q = holdRequest;
+
+    holdRequest = NULL;
+    CompleteReq(q, RDCUMS_S_TIMEOUT, 0, NULL, 0);
+}
+
+static void HoldCompleteWhileDraining(void)
+{
+    if (holdRec->Draining) {
+        watchAtUnlock = NULL;
+        HoldFinishTimed();
+    }
+}
+
+static void HoldLateTimed(RDCUMS_IS_IO *Io)
+{
+    (void)Io;
+    if (holdRequest == NULL) {
+        check(0, "hold race: expected a pending timed request");
+        return;
+    }
+    check(!holdRequest->Timing.TryDispatch(holdRequest->Timing.Context),
+          "hold race: drain winner closes the pending launch");
+    HoldFinishTimed();
+    check(Timeout(&iops[0]) == RDCUMS_IS_AEP_FAILURE,
+          "hold race: timeout AEP cannot reclaim the drained IOP");
+}
+
+static void TestTimedSurpriseRemoval(void)
+{
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_IO *follower;
+
+    holdRec = HoldDisk();
+    EnableFakeWatchdog();
+    io = HoldTimedRead(holdRec);
+    holdRequest = Take();
+    if (holdRequest != NULL) {
+        /* Let the watchdog run after the mark but before IsDrain starts.
+           The IOP is still within budget and would otherwise be rearmed. */
+        watchAtUnlock = HoldRunWatchdog;
+        HoldNotice(holdRec);
+        check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE &&
+              holdDrained == 0 && holdOther == 1 && !holdRec->FenceGen && watchdogDelay == 0,
+              "hold race: watchdog claims stopped IOP immediately without fencing");
+        HoldFinishTimed();
+    }
+    check(ndone == 1 && holdRec->InUse == 0, "hold race: watchdog winner gets one callback");
+    HoldEnd(holdRec);
+
+    holdRec = HoldDisk();
+    EnableFakeWatchdog();
+    io = HoldTimedRead(holdRec);
+    holdRequest = Take();
+    if (holdRequest != NULL) {
+        /* Expiry unlinks the IOP before the hold and before publishing
+           its callback. The pending notice cannot change that answer. */
+        nowMs = 40000UL;
+        unlockHold = HoldInPause;
+        unlocksToHold = 1;
+        RdcuMsIsWatchdog();
+        check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+              holdDrained == 0 && holdOther == 0 && holdRec->FenceGen != 0,
+              "hold race: a watchdog claim before the mark keeps its deadline result");
+        HoldFinishTimed();
+    }
+    check(ndone == 1 && holdRec->InUse == 0, "hold race: expired IOP cannot be reclaimed");
+    HoldEnd(holdRec);
+
+    holdRec = HoldDisk();
+    EnableFakeWatchdog();
+    io = HoldTimedRead(holdRec);
+    holdRequest = Take();
+    if (holdRequest != NULL) {
+        /* The lower result arrives after the mark but before IsDrain. */
+        watchAtUnlock = HoldCompleteWhileDraining;
+        HoldNotice(holdRec);
+        check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE &&
+              holdDrained == 0 && holdOther == 1 && !holdRec->FenceGen,
+              "hold race: completion claims the stopped IOP without recovery");
+    }
+    check(ndone == 1 && holdRec->InUse == 0, "hold race: completion winner gets one callback");
+    HoldEnd(holdRec);
+
+    holdRec = HoldDisk();
+    EnableFakeWatchdog();
+    workerStalled = 1;
+    io = HoldTimedRead(holdRec);
+    holdRequest = Take();
+    follower = Iop(holdRec, RDCUMS_IP_READ, 1, 1, data);
+    follower->Iop = &iops[1];
+    Request(follower);
+    RdcuMsIsWatchdog();
+    check(nin == 0 && nreq == 0 && ndone == 0,
+          "hold race: follower is registered but has not submitted");
+    if (holdRequest != NULL) {
+        doneHook = HoldLateTimed;
+        HoldNotice(holdRec);
+        check(ndone == 2 && doneIo[0] == io && doneIo[1] == follower &&
+              doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
+              holdDrained == 2 && holdOther == 0 && !holdRec->FenceGen,
+              "hold race: drain claims given and registered ingress once each");
+        RdcuMsIsWatchdog();
+    }
+    check(ndone == 2 && holdRec->InUse == 0 && submits == 1 && watchdogDelay == 0,
+          "hold race: stale watchdog cannot reclaim drained IOPs");
+    if (ndone != 2) {
+        RdcuMsIsDpc();
+    }
+    HoldEnd(holdRec);
+}
 
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcumsitBody)
@@ -2500,13 +4394,40 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestLargeWrite();
     TestScatterIo();
     TestCdContinuation();
+    TestCdAcknowledgement();
+    TestOverlappingCdAcknowledgements();
+    TestCdAcknowledgementHeader();
+    TestCdHeaderArrivalFailure();
     TestMedium();
     TestSrb();
     TestRemoval();
     TestTimeout();
+    TestAcceptedDeadline();
+    TestContinuationWatchdog();
+    TestTimedCheckCondition();
+    TestTimedOptical();
+    TestTimedStartStop();
+    TestTimedKeptFlags();
+    TestTimedFollowers();
+    TestTimedWake();
+    TestTimedWakeRegrant();
+    TestTimedPinnedAck();
+    TestTimedFirstSend();
+    TestTimedRetryProof();
+    TestTimedPortEvent();
+    TestWatchdogEarliest();
+    TestRecovery();
+    TestReserve();
+    TestWaitingDepartureAndTimeout();
+    TestRetryDeparture();
+    TestRetryRoute();
+    TestRetryKinds();
+    TestSurpriseRemoval();
+    TestTimedSurpriseRemoval();
 #if defined(RDCUMS_WD_BOOT)
     TestBootIdle();
 #endif
+    printf("rdcumsit: shared IOS expansion %lu bytes\n", (unsigned long)sizeof(RDCUMS_IS_IO));
     printf("rdcumsit: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

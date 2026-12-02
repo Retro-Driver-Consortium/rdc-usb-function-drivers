@@ -5,7 +5,8 @@
  * run on usb-wdm-free's shared files as they arrived (rdcuaubt.c) and on
  * the merged core (rdcuauvt.c).
  *
- * Included once by one test program; its functions are static.
+ * Define RDCU_AUDIO_FIXTURES_DEFINE in one unit to provide the shared
+ * vectors and fake device.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
@@ -15,52 +16,6 @@
 
 #include "rdcuautx.h"
 #include <string.h>
-#ifdef _MSC_VER
-#pragma warning(disable : 4505)         /* a vector this program does not use */
-#endif
-
-/* -- the configuration under construction ----------------------------------- */
-
-static unsigned char VxB[8192];
-static unsigned int VxN;
-
-/* One descriptor: its first byte is its length. */
-static void VxD(const char *hex)
-{
-    unsigned int v;
-    while (*hex) {
-        if (*hex == ' ') { hex++; continue; }
-        sscanf(hex, "%2x", &v);
-        VxB[VxN++] = (unsigned char)v;
-        hex += 2;
-    }
-}
-
-static void VxB1(unsigned int v) { VxB[VxN++] = (unsigned char)v; }
-static void VxB2(unsigned int v) { VxB1(v & 0xff); VxB1(v >> 8 & 0xff); }
-static void VxB4(unsigned int v) { VxB2(v); VxB2(v >> 16); }
-
-static void VxConfig(void) { VxN = 0; VxD("09 02 00 00 00 01 00 80 32"); }
-
-/* The total length and the interface count, from what is there. */
-static void VxEnd(void)
-{
-    unsigned int off, n = 0;
-    for (off = 9; off < VxN; off += VxB[off]) if (VxB[off + 1] == 4 && !VxB[off + 3]) n++;
-    VxB[2] = (unsigned char)VxN; VxB[3] = (unsigned char)(VxN >> 8); VxB[4] = (unsigned char)n;
-}
-
-static void VxIface(unsigned int num, unsigned int alt, unsigned int eps, unsigned int sub, unsigned int proto)
-{
-    VxD("09 04"); VxB1(num); VxB1(alt); VxB1(eps); VxB1(1); VxB1(sub); VxB1(proto); VxB1(0);
-}
-
-static void VxEp(unsigned int addr, unsigned int attr, unsigned int packet, unsigned int interval)
-{
-    VxD("07 05"); VxB1(addr); VxB1(attr); VxB2(packet); VxB1(interval);
-}
-
-/* -- USB Audio 2.0 ---------------------------------------------------------- */
 
 /* A layout: what varies between the vectors. */
 typedef struct VXL {
@@ -84,6 +39,87 @@ typedef struct VXL {
     unsigned int BadAlt;        /* a further alternate whose format descriptor is one byte short */
 } VXL;
 
+#define VX_MAXR 40
+typedef struct VXDEV {
+    unsigned int Cur[256];              /* a source's frequency, a selector's input */
+    unsigned int Ranges[256];           /* a source's subranges; 0 none: the RANGE request stalls */
+    unsigned int R[2][VX_MAXR][3];      /* [0] source 40, [1] every other one: min, max, res */
+    unsigned int Num[256], Den[256];    /* a multiplier's ratio */
+    unsigned int Invalid[256];
+    unsigned int IgnoreSet[256];        /* a SET is answered and does nothing */
+    unsigned int RangeStalls;           /* a RANGE request longer than the count stalls */
+    unsigned int RangeCut;              /* it is answered, two bytes short */
+    unsigned int CurStalls[256];        /* CUR of the entity stalls */
+    unsigned int FailUnit, FailSel;     /* a feature unit whose SET of this control stalls; 0 none */
+    unsigned int Requests, MulRequests, Sets, SetCur[256], FuSets[256];
+    unsigned int Mute[256], Vol[256];
+} VXDEV;
+
+extern unsigned char VxB[8192];
+extern unsigned int VxN;
+extern VXDEV Fd;
+extern int VxMultiplier;
+
+void VxD(const char *hex);
+void VxB1(unsigned int v);
+void VxB2(unsigned int v);
+void VxConfig(void);
+void VxEnd(void);
+void VxIface(unsigned int num, unsigned int alt, unsigned int eps, unsigned int sub, unsigned int proto);
+void VxEp(unsigned int addr, unsigned int attr, unsigned int packet, unsigned int interval);
+void Vx2(const VXL *l);
+VXL VxPlain(void);
+void Vx1(unsigned int attr, unsigned int sync, unsigned int extra);
+void VxDevice(void);
+void Vx32(unsigned char *p, unsigned int v);
+int VxRequest(unsigned int entity, int in, unsigned int request, unsigned int selector,
+                     unsigned int channel, unsigned char *b, unsigned int len);
+
+#ifdef RDCU_AUDIO_FIXTURES_DEFINE
+
+/* -- the configuration under construction ----------------------------------- */
+
+unsigned char VxB[8192];
+unsigned int VxN;
+
+/* One descriptor: its first byte is its length. */
+void VxD(const char *hex)
+{
+    unsigned int v;
+    while (*hex) {
+        if (*hex == ' ') { hex++; continue; }
+        sscanf(hex, "%2x", &v);
+        VxB[VxN++] = (unsigned char)v;
+        hex += 2;
+    }
+}
+
+void VxB1(unsigned int v) { VxB[VxN++] = (unsigned char)v; }
+void VxB2(unsigned int v) { VxB1(v & 0xff); VxB1(v >> 8 & 0xff); }
+static void VxB4(unsigned int v) { VxB2(v); VxB2(v >> 16); }
+
+void VxConfig(void) { VxN = 0; VxD("09 02 00 00 00 01 00 80 32"); }
+
+/* The total length and the interface count, from what is there. */
+void VxEnd(void)
+{
+    unsigned int off, n = 0;
+    for (off = 9; off < VxN; off += VxB[off]) if (VxB[off + 1] == 4 && !VxB[off + 3]) n++;
+    VxB[2] = (unsigned char)VxN; VxB[3] = (unsigned char)(VxN >> 8); VxB[4] = (unsigned char)n;
+}
+
+void VxIface(unsigned int num, unsigned int alt, unsigned int eps, unsigned int sub, unsigned int proto)
+{
+    VxD("09 04"); VxB1(num); VxB1(alt); VxB1(eps); VxB1(1); VxB1(sub); VxB1(proto); VxB1(0);
+}
+
+void VxEp(unsigned int addr, unsigned int attr, unsigned int packet, unsigned int interval)
+{
+    VxD("07 05"); VxB1(addr); VxB1(attr); VxB2(packet); VxB1(interval);
+}
+
+/* -- USB Audio 2.0 ---------------------------------------------------------- */
+
 static void VxStream(unsigned int iface, unsigned int alt, unsigned int term, const VXL *l,
                      unsigned int packet, unsigned int addr)
 {
@@ -95,7 +131,7 @@ static void VxStream(unsigned int iface, unsigned int alt, unsigned int term, co
     if (l->Extra) VxEp(addr | 0x80, l->Extra == 1 ? 0x11 : 0x05, l->FbPacket, 4);
 }
 
-VX_OPTIONAL void Vx2(const VXL *l)
+void Vx2(const VXL *l)
 {
     unsigned int start, total, hdr, clk = l->Clock == 0 ? 40 : 42, ifs = 1 + l->Outs + (l->Capture ? 1 : 0);
     VxConfig();
@@ -149,7 +185,7 @@ VX_OPTIONAL void Vx2(const VXL *l)
 }
 
 /* A plain stereo 16-bit layout: asynchronous, an explicit feedback endpoint. */
-VX_OPTIONAL VXL VxPlain(void)
+VXL VxPlain(void)
 {
     VXL l;
     memset(&l, 0, sizeof(l));
@@ -163,7 +199,7 @@ VX_OPTIONAL VXL VxPlain(void)
 /* Stereo 16-bit playback at 44.1 and 48 kHz, full speed: attr the data
  * endpoint's bmAttributes, sync its bSynchAddress, extra a further IN
  * isochronous endpoint's address (0 none). */
-VX_OPTIONAL void Vx1(unsigned int attr, unsigned int sync, unsigned int extra)
+void Vx1(unsigned int attr, unsigned int sync, unsigned int extra)
 {
     VxConfig();
     VxIface(0, 0, 0, 1, 0);
@@ -183,24 +219,10 @@ VX_OPTIONAL void Vx1(unsigned int attr, unsigned int sync, unsigned int extra)
 
 /* -- the fake device -------------------------------------------------------- */
 
-#define VX_MAXR 40
-typedef struct VXDEV {
-    unsigned int Cur[256];              /* a source's frequency, a selector's input */
-    unsigned int Ranges[256];           /* a source's subranges; 0 none: the RANGE request stalls */
-    unsigned int R[2][VX_MAXR][3];      /* [0] source 40, [1] every other one: min, max, res */
-    unsigned int Num[256], Den[256];    /* a multiplier's ratio */
-    unsigned int Invalid[256];
-    unsigned int IgnoreSet[256];        /* a SET is answered and does nothing */
-    unsigned int RangeStalls;           /* a RANGE request longer than the count stalls */
-    unsigned int RangeCut;              /* it is answered, two bytes short */
-    unsigned int CurStalls[256];        /* CUR of the entity stalls */
-    unsigned int FailUnit, FailSel;     /* a feature unit whose SET of this control stalls; 0 none */
-    unsigned int Requests, MulRequests, Sets, SetCur[256], FuSets[256];
-    unsigned int Mute[256], Vol[256];
-} VXDEV;
-static VXDEV Fd;
 
-VX_OPTIONAL void VxDevice(void)
+VXDEV Fd;
+
+void VxDevice(void)
 {
     unsigned int i;
     memset(&Fd, 0, sizeof(Fd));
@@ -212,7 +234,7 @@ VX_OPTIONAL void VxDevice(void)
     }
 }
 
-static void Vx32(unsigned char *p, unsigned int v)
+void Vx32(unsigned char *p, unsigned int v)
 {
     p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8);
     p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24);
@@ -223,8 +245,8 @@ static void Vx32(unsigned char *p, unsigned int v)
  * The entity's kind is given by its id, as the layouts here have them: 40 and
  * 41 clock sources, 42 a selector or multiplier (MulRequests counts requests
  * answered with a ratio), any other a feature unit. */
-static int VxMultiplier;                /* entity 42 is a multiplier */
-VX_OPTIONAL int VxRequest(unsigned int entity, int in, unsigned int request, unsigned int selector,
+int VxMultiplier;                /* entity 42 is a multiplier */
+int VxRequest(unsigned int entity, int in, unsigned int request, unsigned int selector,
                      unsigned int channel, unsigned char *b, unsigned int len)
 {
     unsigned int i, n, v = 0;
@@ -294,4 +316,5 @@ VX_OPTIONAL int VxRequest(unsigned int entity, int in, unsigned int request, uns
     return (int)len;
 }
 
+#endif
 #endif

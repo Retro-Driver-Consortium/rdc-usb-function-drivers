@@ -172,20 +172,39 @@ static BOOLEAN FakeLeOpWait(BOOLEAN cancellable)
     return FakeLeWait(FakeLe.OpWait, cancellable);
 }
 
-/* Runs one transfer's completion as the contract says: in deferred
-   context, outside every lock, once. A transfer marked kept completes
-   RDCUCL_E_KEPT, Actual 0, whatever ended it, and its pipe is kept. The
-   transfer stops counting against the pipe's Transfers when its Complete
-   starts. */
+/* Deliver a completion in deferred context, outside every lock. */
+static void FakeLeCall(RDCUCL_XFER *xfer)
+{
+    ULONG saved = FakeLe.Context;
+    int hostctx = 0;
+
+    FakeLe.Context = FAKE_CTX_DEFERRED;
+    FakeLe.InCallback = TRUE;
+    if (FakeLe.Host != NULL)
+        hostctx = FakeLe.Host->Deferred();
+    xfer->Complete(xfer);
+    FakeLe.InCallback = FALSE;
+    FakeLe.Context = saved;
+    if (FakeLe.Host != NULL)
+        FakeLe.Host->Restore(hostctx);
+}
+
+void FakeLeNotify(RDCUCL_XFER *xfer, RDCUCL_STATUS status)
+{
+    xfer->Status = status;
+    xfer->Actual = 0;
+    FakeLeCall(xfer);
+}
+
+/* The first completion drops the pipe's accepted count, even when the
+   transfer remains kept. */
 static void FakeLeFinish(RDCUCL_XFER *xfer, RDCUCL_STATUS status, ULONG actual)
 {
     RDCUCL_PIPE *pipe = xfer->Pipe;
-    ULONG saved = FakeLe.Context;
-    int hostctx = 0;
     ULONG i;
 
     if (FAKE_KEPT(xfer)) {
-        status = RDCUCL_E_KEPT;
+        status = FakeLe.LateKeep ? RDCUCL_E_KEPT_PENDING : RDCUCL_E_KEPT;
         actual = 0;
         pipe->Kept = TRUE;
         if (FakeLe.ResetPhase != FAKE_RESET_NONE)
@@ -203,15 +222,7 @@ static void FakeLeFinish(RDCUCL_XFER *xfer, RDCUCL_STATUS status, ULONG actual)
         FakeLe.IsoPackets(xfer);
     xfer->Lower[0] = NULL;
     pipe->Accepted--;
-    FakeLe.Context = FAKE_CTX_DEFERRED;
-    FakeLe.InCallback = TRUE;
-    if (FakeLe.Host != NULL)
-        hostctx = FakeLe.Host->Deferred();
-    xfer->Complete(xfer);
-    FakeLe.InCallback = FALSE;
-    FakeLe.Context = saved;
-    if (FakeLe.Host != NULL)
-        FakeLe.Host->Restore(hostctx);
+    FakeLeCall(xfer);
 }
 
 static RDCUCL_XFER *FakeLeTake(RDCUCL_PIPE *pipe)

@@ -406,6 +406,29 @@
       "source": "common/uacwdm.cpp",
       "kind": "replace",
       "lines": [
+        13,
+        21
+      ],
+      "sha1": "174b6c2199785acf6f47db62fafcb93f9484c127",
+      "text": [
+        "#if defined(_AMD64_)",
+        "#include <usb.h>",
+        "#else",
+        "/* Windows 2000 DDK usbdi.h includes usbioctl.h, which declares zero-sized arrays. */",
+        "#pragma warning(push)",
+        "#pragma warning(disable:4200)",
+        "#include <usbdi.h>",
+        "#pragma warning(pop)",
+        "#endif",
+        "#include <usbioctl.h>"
+      ],
+      "reason": "Scope C4200 to the Windows 2000 DDK usbdi.h include, which reads usbioctl.h and its zero-sized arrays."
+    },
+    {
+      "dest": "src/test/audio/common/uacwdm.cpp",
+      "source": "common/uacwdm.cpp",
+      "kind": "replace",
+      "lines": [
         2536,
         2537
       ],
@@ -433,6 +456,20 @@
         "PRODUCTVERSION RDCU_VERSION_TUPLE"
       ],
       "reason": "Use the shared release version (record 0072)."
+    },
+    {
+      "dest": "src/test/audio/uac1/uac1wdm.rc",
+      "source": "uac1/uac1wdm.rc",
+      "kind": "replace",
+      "lines": [
+        10,
+        10
+      ],
+      "sha1": "04d87ae1dac292c6f3dec47cd5bb50dd8ce3e925",
+      "text": [
+        "FILESUBTYPE 0x00000009L"
+      ],
+      "reason": "Mark the version resource as a sound driver (VFT2_DRV_SOUND)."
     },
     {
       "dest": "src/test/audio/uac1/uac1wdm.rc",
@@ -1290,6 +1327,29 @@
       "source": "common/uacusb.c",
       "kind": "replace",
       "lines": [
+        8,
+        17
+      ],
+      "sha1": "d4a5756cb2d8d5868d0552ecc32d69111d8da1a2",
+      "text": [
+        "/* Keep the clock walk's line ranges in test-audio.ps1 in step with this file. */",
+        "",
+        "#include <wdm.h>",
+        "#if defined(_AMD64_)",
+        "#include <usb.h>",
+        "#else",
+        "#include <usbdi.h>",
+        "#endif",
+        "#include <usbioctl.h>",
+        ""
+      ],
+      "reason": "The C build at its configured warning level needs no C4200 override. Preserve the line numbering of the clock walk."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
         18,
         18
       ],
@@ -1313,6 +1373,34 @@
         "    BOOLEAN Stop, ActiveAlt, WaitThread; /* WaitThread: the NT kernel */"
       ],
       "reason": "Comment: what WaitThread says (design record 0021, section 6)."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        650,
+        650
+      ],
+      "sha1": "156066792590a93a01a9f5ee597f53d59419325a",
+      "text": [
+        "    return (BOOLEAN)((a[0] | (a[1] << 8)) == (b[0] | (b[1] << 8)) && (a[0] | a[1]));"
+      ],
+      "reason": "Convert the comparison's zero or one explicitly to BOOLEAN for the host clock walk."
+    },
+    {
+      "dest": "src/test/audio/common/uacusb.c",
+      "source": "common/uacusb.c",
+      "kind": "replace",
+      "lines": [
+        967,
+        967
+      ],
+      "sha1": "eae13e913f9b714fc2d28703fa475c4e9c6b0498",
+      "text": [
+        "    return (BOOLEAN)(!c || c->Value == rate);"
+      ],
+      "reason": "Convert the comparison's zero or one explicitly to BOOLEAN for the host clock walk."
     },
     {
       "dest": "src/test/audio/common/uacusb.c",

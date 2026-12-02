@@ -1,6 +1,6 @@
 # rdc-usb-function-drivers
 
-Release 1 (0.1.1.0), 2026-11-30
+Release 1, version 0.1.2.0
 
 rdc-usb-function-drivers is a from-scratch implementation of USB class drivers for Windows and DOS, including HID, mass storage, UAS, floppy, audio (UAC), MIDI, video (UVC), serial and printers.
 
@@ -50,7 +50,7 @@ Each kind has a core, with a WDM front end where one is built. A core contains t
 |---|---|---|
 | Mass storage | `src/basic/storage` | The core (WINUSB 1.4's Bulk-Only and CBI transports and logical units) and its WDM front end `rdcumsc.sys`, with the upper side on Windows NT 3.1 to 4.0 (a virtual SCSI port) in the x86 image; image |
 | CD and DVD | `src/basic/cdrom` | The MMC command set and the medium's state, kept apart from the storage core and reached through the storage core |
-| UAS | `src/class/uas` | The core (information units, transport engine), the WDM front end `rdcuas.sys`, and its I/O Supervisor bridge `rdcuasio.pdr`; image |
+| UAS | `src/basic/uas` | The core (information units, transport engine), the WDM front end `rdcuas.sys`, and its I/O Supervisor bridge `rdcuasio.pdr`; image |
 | HID | `src/basic/hid`, `src/basic/standin/hidclass` | The core (keyboards, mice, absolute pointers, precision touchpads), a HID minidriver `rdcuhdu.sys` for Windows 95 and NT 3.1 to 4.0, and `HIDCLASS.SYS`; images |
 | Audio | `src/class/audio` | The merged audio core (descriptor model, USB Audio 1.0 and 2.0, the stream engine), built from one source for Windows and DOS, and the PortCls front end `rdcuaud.sys` (Windows 98 Second Edition and later); experimental release image |
 | MIDI | `src/class/midi` | The MIDI 1.0 core and its WDM front end `rdcumidi.sys` (Windows 98 Second Edition and later); image |
@@ -124,11 +124,7 @@ The table covers drivers in the source tree, including later-release work.
 | `rdcuser.sys` | 98 SE and ME (`rdcuser9.inf`), 2000 and XP x86 (`rdcuser2.inf`, manual model) |
 | `HIDCLASS.SYS` | Release 2 on Windows 95 and NT 3.1 to 4.0; never on a system that has a HID class of its own |
 
-UAS is in the class set. rdc-usb-windows' installer offers UAS on Windows 98 SE and ME and on Windows 2000 to 7. It installs UAS when the UAS box is selected.
-
-The UAS box starts ticked when the USB 3.0 (xHCI) option is chosen at the start of the installer and starts unticked otherwise (maintainers, roadmap question 1331). The `/nouas` switch clears the UAS selection.
-
-On Windows 8 to 10 the installer leaves UAS out because Windows has its own UAS driver. The RDC driver is available there by hand only.
+The installer copies UAS by default as part of the basic set. It stages the RDC driver where Windows has no UAS driver of its own. In this release that covers Windows 98 SE, ME, 2000, XP, Vista and 7. Windows 8 to 11 keep Windows' UASPStor driver.
 
 Every x86 class driver's imports are held to Windows 98 first edition and Second Edition (the amd64 images are not held to those lists). The first edition import check remains a build check.
 
@@ -181,6 +177,8 @@ See also the [release notes](docs/using/release-notes.md) and the [remaining rel
 | INF-only packages | Altered INF | Altered INFs | Original CDC INF and altered floppy INF | Original RNDIS INF, corrected device model passed | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | [INF readings](docs/testing/inf-packages.md#observed). The altered floppy and printer INFs used a USB stick. [The PTP INF](docs/testing/ptp-inf.md) has no guest reading. |
 | CDC-ECM test miniport, `rdcutnet.sys` | - | - | Not tried | - | - | - | - | - | - | - | [Test miniport build and host tests](docs/testing/cdc-ecm-test-miniport.md). |
 
+For [UAS optical CLOSE cancellation](docs/testing/uas-front-end.md#windows-7-optical-class-path-cancellation-reading), the Windows 2000 SP4 and XP SP3 emulator legs demonstrated overlapped `CancelIo` with a tagged ABORT TASK, model abort and bounded cancelled handback. On Windows 7 the synchronous cancel call returned when the IOCTL completed GOOD, and the wire and model show a normal CLOSE without an abort. The section 5 cancel proof comes from the XP and 2000 guest legs and the host tests.
+
 The HID stand-in, `HIDCLASS.SYS` and `rdcuhdu.sys`, is later-release work. Its [guest readings](docs/testing/class-guest-rig.md) are in the test record.
 
 ### Real devices tried
@@ -230,7 +228,7 @@ Decided by the maintainers, for these drivers and for the host controller driver
 
 ## Repository layout
 
-The [latest release](releases/) holds the package tree from `rdc-usb-function-drivers-0.1.1.0.zip`. The [release manifest](releases/MANIFEST.md) lists each package file's size and SHA-256.
+The [latest release](releases/) holds the package tree from `rdc-usb-function-drivers-0.1.2.0.zip`. The [release manifest](releases/MANIFEST.md) lists each package file's size and SHA-256.
 
 | Path | Contents |
 |---|---|

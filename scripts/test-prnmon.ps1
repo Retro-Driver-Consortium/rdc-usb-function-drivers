@@ -5,10 +5,10 @@
 # driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-prnmon.ps1
-#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-NoMutants]
+#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-NoMutants] [-AlterJobs <n>]
 #
 # The test: tests\host\rdcuprmt.c, the port set, the write limit from the
 # spooler's two timeouts and the error a short write reports, linked with
@@ -38,6 +38,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -118,25 +119,26 @@ foreach ($c in $Compiler) {
                 $ErrorActionPreference = "Continue"
                 if ($c -eq "msvc6") {
                     $i = @($inc | ForEach-Object { "-I$_" })
-                    $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
+                    $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$dir\" -ToolDirs $kitDirs
                     $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-                    if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+                    if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$dir\" @srcs *> $log }; $built = $LASTEXITCODE }
                 } else {
                     $i = @($inc | ForEach-Object { "-i=$_" })
-                    $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
+                    $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$dir\" -ToolDirs $kitDirs
                     $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-                    if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$dir\" @srcs *> $log; $built = $LASTEXITCODE }
+                    if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$dir\" @srcs *> $log; $built = $LASTEXITCODE }
                 }
                 $ErrorActionPreference = "Stop"
                 $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-                if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-                if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+                if ($warn.Count -ne 0) { $built = 1 }
+                if (-not $reuse -or $warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+                if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
                     Write-Host "$c $t`: BUILD FAILED"
                     Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
                     $bad = $true
                     continue
                 }
-                $outText = & $exe 2>&1
+                $outText = Invoke-HostTestImage $exe 2>&1
                 $rc = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = "Stop"
@@ -144,8 +146,7 @@ foreach ($c in $Compiler) {
             }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $warn.Count)
-            $warn | ForEach-Object { Write-Host "   $_" }
-            if ($rc -ne 0 -or $warn.Count -ne 0) { $bad = $true }
+            if ($rc -ne 0) { $bad = $true }
         }
         if (-not $NoMutants) {
             $core = [System.IO.File]::ReadAllText("$Printer\rdcuprmp.c")
@@ -172,18 +173,18 @@ foreach ($c in $Compiler) {
                 $srcs = @("$Root\tests\host\rdcuprmt.c", $src, "$Printer\rdcuprco.c")
                 $ErrorActionPreference = "Continue"
                 if ($c -eq "msvc6") {
-                    & cl.exe -nologo -W3 @mi "-Fe$exe" "-Fo$mdir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @mi "-Fe$exe" "-Fo$mdir\" @srcs *> $log }
+                    Invoke-HostTestCl $exe -nologo -W3 /WX @mi "-Fe$exe" "-Fo$mdir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @mi "-Fe$exe" "-Fo$mdir\" @srcs *> $log }
                 } else {
-                    & wcl386.exe -zq -w3 -bt=nt @mi "-fe=$exe" "-fo=$mdir\" @srcs *> $log
+                    Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @mi "-fe=$exe" "-fo=$mdir\" @srcs *> $log
                 }
                 $built = $LASTEXITCODE
                 $ErrorActionPreference = "Stop"
-                if ($built -ne 0) {
+                if ($built -ne 0 -or (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
                     Write-Host "$c $name`: BUILD FAILED ($($mu.Rule))"
                     Get-Content -LiteralPath $log | Select-Object -First 10 | ForEach-Object { Write-Host "   $_" }
                     return "build failed"
                 }
-                $null = & $exe 2>&1
+                $null = Invoke-HostTestImage $exe 2>&1
                 $rc = $LASTEXITCODE
                 if ($rc -eq 0) { Write-Host "$c $name`: NOT CAUGHT ($($mu.Rule))"; return "not caught" }
                 Write-Host "$c $name`: caught ($($mu.Rule))"

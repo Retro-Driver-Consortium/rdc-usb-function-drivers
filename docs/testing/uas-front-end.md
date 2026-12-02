@@ -125,7 +125,7 @@ This run used the earlier INF and an emulated drive. It did not read the adapter
 
 ## Remaining first-step guest readings
 
-Question 1341 closed task 4.3-R on the S4 emulator readings. The [release 1 test gaps](untested-release-1.md) list the unread front-end jobs, unchanged-epoch S3 wake, thread exit and telemetry cases. A second processor was outside the first-step readings. The guest disk readings below cover the tested configurations, including the single UAS disk through the I/O Supervisor on each of Windows 98 SE and ME. Tasks 4.5-R and 4.6-R track the remaining release 1 settings, pass-through and I/O Supervisor cases. Task 4.7-R records the completed release 1 command-size readings below.
+Question 1341 closed task 4.3-R on the S4 emulator readings. The [release 1 test gaps](untested-release-1.md) list the unread front-end jobs, unchanged-epoch S3 wake, thread exit and telemetry cases. A second processor was outside the first-step readings. The guest disk readings below cover the tested configurations, including the single UAS disk through the I/O Supervisor on each of Windows 98 SE and ME and the [Windows ME mixed-storage readings](#windows-me-mixed-storage-task-46-r). Tasks 4.5-R and 4.6-R track the remaining release 1 settings, pass-through and I/O Supervisor cases. Task 4.7-R records the completed release 1 command-size readings below.
 
 
 ## The policy, device transfer limit and notes (task 4.5)
@@ -310,6 +310,134 @@ The XP override also completed a 1048576-byte command and compared the
 The outstanding Windows 95 OSR2, Windows 98 first edition and Windows NT
 readings over RDC xHCI are in the [later-release list](later-release.md)
 (roadmap question 1345).
+
+## Windows ME mixed storage (task 4.6-R)
+
+Task 4.6-R ([record 0047](../design/0047-uas-units-on-98-and-me.md))
+read two UAS units alongside a separate Bulk-Only disk in the G19
+`ios-mixed` case (`ios-mixed.py wdm --case uasbig --system me
+--controller xhci`). The Windows ME guest booted from an overlay of
+`winme-stock-base.qcow2` on QEMU i386 with TCG, machine `pc`, a
+Pentium III CPU and 256 MiB of RAM. The RDC xHCI driver
+(`rdcuxhci.sys`) bound to `qemu-xhci`. Port 1 held a `usb-uas`
+device with LUNs 0 and 1, and port 2 held a separate `usb-bot` disk.
+The devices were emulated. Each disk had its own FAT16 backing image.
+IOS loaded `RDCUASIO.PDR` for UAS and `RDCUMSIO.PDR` for Bulk-Only.
+The rig staged `RDCUAS.INF` and `RDCUASIO.INF`. Its test INFs
+`RDCUMST.INF` and `RDCUMSPC.INF` bound the Bulk-Only device and IOS
+child. This fixture exercised the RDC BOT driver on ME.
+
+The guest located LUN 0 by the presence of `TESTDATA.BIN` and
+compared the `UASLUN1.BIN` and `BOTDISK.BIN` markers on their assigned
+drives. It copied the 1 MiB `RAND.BIN` fixture to `UASBIG.BIN` on LUN 0,
+copied it back to the system disk as `UASBACK.BIN` and compared it
+byte for byte. It wrote and compared the same payload as `RAND2.BIN`
+on LUN 1 and as `RAND3.BIN` on the Bulk-Only disk. After the run the
+host followed those two files' FAT chains on their assigned images and
+compared the bytes to the fixture. The LUN 0 content check was in-guest.
+
+The staged driver images common to the readings used these SHA-256 values.
+
+| Driver | SHA-256 |
+|---|---|
+| `rdcuxhci.sys` | `bfbf7a92453066983f933753d196542b359ac1ee95532b7e04bde017f5a5a506` |
+| `RDCUASIO.PDR` | `110418a01dabadc77c091fe76e843d9472dc50cb8d6e8cd736bfeea924a3cc00` |
+| `RDCUMSIO.PDR` | `3657f894ad85fcef1b8499d6bf7b09ce5fac0d72a20ad3b2f4fff3f4a8d2a19c` |
+
+`RDCUAS.SYS` had SHA-256
+`ac492b437432b7c89e59a9c09d287537a36e1d15f1f8566084b9b16fe9057dc3`
+in all runs below except `sf-g19-me-xhci-ios-mixed-fx-r2`, which used
+`fb5e41e7a1141cf052007a273f71337a315ea3458f5e3bd501afec58ff66cff0`.
+
+### Original BOT binary and traces
+
+The original x86 `RDCUMSC.SYS` came from the G22 rtsx package at
+`99b593792cecab435520898c3d2c1aa2a5ca5448` (SHA-256
+`ec5e680f7e8ee5e46ee6cc7f255e789a5db74c5fbd2c324c494fcda31ef61c3c`).
+The IOS probe used an x86 LogE9 build from the same source with
+diagnostics added (SHA-256
+`a6fc9cf907dd2b8d1b561b09953eae22bef145444b4ae280d609048af504f27a`).
+The probe build reproduced the original PDR byte for byte.
+
+Each row is a single emulator reading. All five started both UAS IOS
+units and sent commands to both LUNs over streams. The UAS driver
+reported a command ceiling of 65536 bytes. All three guest drive and
+content checks passed in each run. The readback columns give host
+bytes read out of the expected 1048576 per file. The result gives
+the rig verdict and queue exit code.
+
+| Guest queue job (log basename) | BOT binary and trace | UAS LUN 0, UAS LUN 1, Bulk-Only | RAND2.BIN | RAND3.BIN | Elapsed | Result |
+|---|---|---|---:|---:|---:|---|
+| `sf-g19-me-xhci-ios-mixed-fx-r2` | Original | G:, F:, H: | 1048576 | 8192 | 916 s | FAIL (exit 1) |
+| `sf-g19-me-xhci-ios-mixed-fx-r2-fix5` | Original | H:, G:, F: | 1048576 | 8192 | 762 s | FAIL (exit 1) |
+| `sf-g19-me-xhci-ios-mixed-baseline-trace-fix7` | Original, sector trace | H:, G:, F: | 1048576 | 1048576 | 866 s | PASS (exit 0) |
+| `sf-g19-me-xhci-ios-mixed-baseline-trace-r2-fix7` | Original, sector trace | G:, H:, F: | 1048576 | 8192 | 888 s | FAIL (exit 1) |
+| `sf-g19-me-xhci-ios-mixed-ios-trace-r3-fix7` | IOS probe, sector trace | H:, G:, F: | 1048576 | 8192 | 785 s | FAIL (exit 1) |
+
+The initial `sf-g19-me-xhci-ios-mixed-fx` run stopped after installation
+with a harness argument error. The first IOS probe submission
+(`sf-g19-me-xhci-ios-mixed-ios-trace-fix7`) had a missing wrapper command,
+and the retry (`sf-g19-me-xhci-ios-mixed-ios-trace-r2-fix7`) was cancelled
+before launch. Those attempts produced no mixed I/O evidence.
+
+In the two saved images from the original unmodified fixture runs,
+the `RAND3.BIN` root entry at LBA 568 gave size 1048576 and
+starting cluster 133. All 1048576 contiguous bytes starting at
+LBA 2696 matched the input. Both FAT copies contained zero
+allocation entries for clusters 133 through 255 in LBAs 64 and
+316. The next sectors (65 and 317) retained the chain from
+cluster 256 through 260, with FFFFh marking its end. The FAT walk
+stopped after one 8192-byte cluster. The guest showed Disk Write
+Error dialogs and IOS logged IOP timeouts. The QEMU trace from
+`sf-g19-me-xhci-ios-mixed-fx-r2` recorded 284 successful BOT WRITE(10)
+commands, including 263 at 4 KiB, and successful SYNCHRONIZE CACHE
+commands.
+
+The first sector-traced run read both files in full despite IOS
+IOP timeouts. The repeat traced two-sector writes to LBAs 64-65
+and 316-317, followed by two pairs of one-sector writes to LBAs 64
+and 316 (tags 0x267/0x268 and 0x26a/0x26b).
+
+In the IOS probe, the early two-sector writes and the intermediate
+one-sector pair carried 0086h for cluster 133, pointing to cluster
+134. The final one-sector pair to LBAs 64 and 316 carried 0000h
+for that entry and BFFFh for the reserved FAT status entry, matching
+the saved failed images. QEMU saw the corresponding BOT writes.
+The probe saw the stale bytes in the IOS-side bounce buffer before
+the unit core submitted the BOT transfers. IOS logged write IOP timeouts at starting LBAs 64,
+2680, 2664, 568, 64 and 316 in that order, followed by further
+timeouts. The IOS event that made the buffer stale remains
+undetermined.
+
+### Replacement BOT binaries
+
+Each row is a single emulator reading. Of the five staged driver
+binaries, only x86 `RDCUMSC.SYS` changed from the fix5 fixture.
+
+| Guest queue job (log basename) | BOT source and build | Staged SHA-256 | UAS LUN 0, UAS LUN 1, Bulk-Only | Elapsed | Result |
+|---|---|---|---|---:|---|
+| `sf-g19-me-xhci-ios-mixed-fx-r2-fix7` | `e770bccfb3e913abcb55229287f13cc26c5635f3`, LogE9 | `35cf075117fec5687eeb00fca6a3df1a9e7cc107e0d5f81e9d29778f6873ab63` | G:, H:, F: | 1176 s | PASS (exit 0) |
+| `sf-g19-me-xhci-ios-mixed-g22-ordered-fix7` | `82986bde04b9a151e715f9d543fafabcb37261a7`, G22 ordered build | `9b943ddcbe4c6e9a480e43ee3f5f8e6fc60e0d1abcbdc170a2394b6cbddb99e5` | H:, G:, F: | 1245 s | PASS (exit 0) |
+
+In both readings, the UAS engine bound with streams and commanded
+both started IOS units with a reported command ceiling of 65536 bytes.
+All three guest drive and content checks passed. Both host readbacks
+matched all 1048576 bytes of their inputs.
+The guest reached END and requested poweroff in each run. The rig
+stopped QEMU after the 420 s shutdown wait and then read the
+images. Normal guest poweroff remains unverified.
+
+Both replacement binaries include the bounded scatter transfers
+and page-sized bounce fallback from `82986bde`. The IOS path finishes
+a split disk IOR before taking later queued requests when the IOR
+fits the DCB transfer limit. This IOS change is the leading candidate
+for the changed result. Both binaries
+also contain other changes since `99b59379`, so the readings
+leave the effect of the IOS change in isolation undetermined.
+
+The Windows 98 SE two-unit and coexistence cases remain open.
+The guest checks did not trace delivery of each IOS DCB event to both
+port drivers. That check remains open on Windows 98 SE and ME.
 
 ## StoreJet on Windows XP over EHCI
 
@@ -618,3 +746,685 @@ because no emulator fixture keeps xHCI state across S3.
 The reading needs (maintainers: "a physical machine with a
 state-retaining xHCI and working S3, or an emulator model that keeps
 xHCI state on wake").
+
+## Windows 98 SE installation wizard (record 0085)
+
+The reported fresh UAS install with treefreeze pkg4 went straight to
+Ready to install. With pkg5, the wizard offered a driver choice. The staged
+pkg4 98/ME INF had one model for the UAS class ID, and pkg5 had two.
+[Record 0085](../design/0085-uas-single-9x-model.md) restores the
+single shipped own-IOS model for 0.1.2.0. For Windows Map lab binding,
+point Have Disk to the prepared `src/basic/uas/lab/rdcuasmp.inf` from
+that record. On the build host, the check of both INFs passed all 161
+checks and its self-test caught all 47 altered copies, including a
+second UAS match and drift in the shared install content. On MSVC 6.0
+and Open Watcom, the core suite
+caught 181 of 181 engine copies and 36 of 36 decision copies per
+compiler. Its nested mapper suite caught 65 of 65. The front-end suite
+passed on MSVC 6.0, Open Watcom and WDK 7.1 amd64 and caught 318 of 318
+altered copies. Neither mapper nor front-end altered copies timed out.
+
+The revised INF still needs a fresh Windows 98 SE guest reading to
+confirm the wizard path.
+
+## Mapper mode (record 0082)
+
+The build-host WDM fixture supplied direct-access, simplified
+direct-access, optical, removable and nonzero-qualifier INQUIRY data.
+The Windows 98/ME mapper case reported two fixed children and left
+the other units out of BusRelations. STOP and START retained the
+original mode after a hardware-key change. A malformed value selected
+own-IOS and the NT case ignored the enabled value.
+
+The fake mapper read the zero port/path/target tuple with the unit's
+LUN and a 64 KiB adapter advertisement while the engine had a 128 KiB
+limit. An SRB one byte over the advertisement reached the engine.
+Each of the five refused program IOCTLs logged its first refusal.
+Unknown IOCTL, MDL, ABORT_COMMAND, deadline and exceptional completion
+diagnostics each stopped after 16 per unit. Ordinary completions
+were silent.
+
+With telemetry disabled, the front-end thread's fake clock reached
+the 40-second ceiling and issued one abort. The original IRP remained
+pending until the engine returned the command. The fixture checked
+both tick references at the abort call, reference release after a
+failed abort, the submission gate while Submit was on the stack,
+and the submit reference across inline completion. Parent REMOVE
+drained the command and held abort before the child REMOVE requests.
+The mapper skipped the IOS unbind and Gone callbacks. The first
+admitted command after a successful wake received the resume
+allowance, and a failed wake cleared it. The field-map tests also read
+each opcode class, the SRB TimeOutValue cap and smaller advertised
+transfer limits. A simulated unsatisfied event wait retried after
+one millisecond and consumed the signal before returning.
+
+The front-end suites passed with 11,294 fixture checks on each x86
+compiler configuration and 10,832 on amd64. The altered-copy run
+caught all 269 copies, including the 44 mapper copies, with no
+timeouts. The x86 and amd64 driver builds had zero warnings and
+passed their import checks. Windows guest readings are tracked by [task 4.10-R](../roadmap-release-2.md#phase-4---uas).
+
+### The 256 KiB mapper ceiling
+
+The build-host field-map and WDM fixtures read the 64 KiB advertisement
+and admit 64 KiB, 64 KiB plus 512 bytes and 256 KiB. They refuse
+256 KiB plus 512 bytes before mapping the caller MDL or submitting to
+the engine. A lower pipe limit below the advertised ceiling also
+refuses an SRB before mapping. Separate starts read a smaller device
+limit and a bus limit below the configured device value. Own-IOS kept
+64 KiB and the NT fixture took the 2 MiB bus setting.
+
+The PDO fixture held an SRB while admitting a second. The trace
+reported the earlier request in the queue depth, the incoming flags and
+MDL state, both page offsets and the requested length. Each unit's MDL,
+above-advertisement and refusal diagnostics stopped at 16. Simulated
+NULL mapping and command-record allocation failure returned BUSY and
+released the admission. Guest mapping behavior under exhaustion and
+mapper BUSY reissue remain open under task 4.10-R.
+
+The front-end suite passed with 12,216 WDM fixture checks on each x86
+compiler configuration and 11,754 on amd64. It caught all 290 altered
+copies with zero timeouts. The x86 and amd64 WDM builds had zero
+warnings and passed their import checks.
+
+
+## Record 0083, step A host readings
+
+The PDO fixture used two successfully probed LUNs with PDT 00h
+and 05h. The buffered and direct CLOSE requests both carried a
+caller timeout of 480 s. The fixture read 120 s at the engine
+boundary before the change and 480 s after it, with identical
+CDBs and caller timeout fields. The fixed-disk SPTI control
+kept 120 s. The native writer's 260 s passed before and after.
+A native 361 s READ TOC initially reached the engine as 361 s.
+Afterward, both 360 and 361 s reached the engine as 360 s.
+
+The transport fixture applied the selected PDO budgets to
+delayed final IUs. CLOSE completed GOOD at 300 s and a native
+flush completed GOOD at 200 s, without an abort or port reset.
+Restoring the old CLOSE clamp ended the request at 120 s and
+failed the pending-at-120 and GOOD-at-300 assertions. The 361 s
+ordinary control expired at 360 s with GOOD still withheld.
+The fixture exercised both FastReset settings and also checked
+caller IMMED acknowledgement, exact 02/04/07 and 02/04/08 sense
+in later TUR replies, and a final ready response.
+
+The PDO fixture covered native WRITE and READ TOC at 260 s,
+both legacy SPTI forms for READ TOC and READ DISC INFORMATION
+at 240 s, native and SPTI clamp boundaries, the zero default,
+the planned BLANK form, and classification of a mapped FORMAT
+without changing the submitted parameter list. The recovery
+fixture exercised ABORT-first, the distinction between TMF
+silence and negative or intervening status, final-IU grace
+and handback, sibling protection, one no-tag reset for a sole
+live victim, and retirement of matching slot and marker
+generations. It exercised retirement and re-arm as pure
+decisions. The shipping qualification table was empty. A test
+table matched exact identities, current profiles and forms,
+and rejected changed or stale evidence and readiness alone as
+a flush predicate.
+
+The old PDO path failed the pre-cancel test. The new path
+covered pre-submit, queued and active cancellation, a real
+GOOD winning the race, and a direct FORMAT mapping held until
+handback. The power query and query-remove checks refused while
+a long writer was held. With a withheld engine handback, forced
+S3 and actual orderly remove each ended the FD wait at 10 s on
+the fixture clock. The latter assertion failed before the FD
+rundown was added. The forced set-power avoided the suspend
+flush, and the retained request completed once at detach. The
+surprise remove control marked the nexus gone before teardown
+and sent no abort. Existing mapper, own-IOS, properties,
+alignment and KEPT controls ran with the optical cases.
+
+The front-end fixture passed 13,727 checks on each x86 build
+and 13,271 on amd64. All 308 altered copies were caught, with
+zero timeouts. The MMC policy test passed 359 checks on every
+front-end configuration and both CD host builds. The transport
+suite passed 3,910 checks on each core host build and caught
+all 153 engine and 36 decision altered copies on each. Its
+nested mapper suite caught all 65 altered copies with zero
+timeouts. The host and compile-only builds reported zero warnings. The
+x86 and amd64 WDM images passed their import lists, with the
+x86 image checked against both Windows 98 export floors.
+
+These are host readings. Step B still owns exact dispatched
+protection and caller IMMED markers, private polling, reserves,
+transport-side BLANK and recovery routing, paging admission
+and the scoped abort ladder. Task 4.12-R owns the guest legs.
+
+## Record 0083, step B host readings
+
+The NT transport fixture probed PDT 05h and 00h on the same
+interface. Before the change it failed five checks across ATA
+disable and INVALID COMMAND OPERATION CODE replay. The optical
+BLANK reached the target with both settings after the change.
+The target's rejection reached the caller and a later BLANK
+succeeded even with an independent SAT refusal recorded for A1h.
+
+The streamed recovery fixture observed a sibling ABORT TASK
+refusal while CLOSE was still live. The old ladder failed four
+checks, sending LUN reset before the writer returned. The
+protected path preserved the writer's GOOD and ran the deferred
+reset after handback, with both FastReset settings. An explicit
+cancel of the protected writer ran its ABORT TASK before the
+deferred reset. When a sent TMF went unanswered without
+intervening final status, one device reset ended the writer.
+An explicit device reset retired the old protection. A later
+failed sibling slot got its own automatic reset. The child
+close fixture used the inline abort ladder and completed the
+writer at handback.
+On High Speed a sibling final IU arrived within an unanswered
+management wait. That progress left the management tag
+quarantined without proving a stalled nexus. The sole live
+writer's expiry or cancel then sent one device reset and no
+additional management IU. The three-stream fixture also had no
+eligible replacement. With four streams, an unused stream
+became the management role and an answered abort ended the
+writer before repair of the quarantined tag.
+
+The two-optical-LUN and disk fixture failed seven checks before
+reserve routing. With the reserve, disk read and cache flush
+completed during BLANK on High Speed and SuperSpeed. Both
+BLANKs reached GOOD a half second before their three-hour
+ceilings. The two optical LUNs remained in order. The
+streamless FORMAT fixture
+held data-out through two WRITE READY IUs. One transfer owned
+data-out while a sibling read completed independently. FORMAT
+and WRITE retained the original buffers through handback. The
+sibling WRITE finished before FORMAT, which reached GOOD a half
+second before its four-hour ceiling. In a separate departure
+case the lower edge kept the FORMAT transfer. The transport
+returned KEPT once with the buffer preserved and sent no TMF
+or reset to the gone nexus.
+
+Three reserve refusal cases failed ten checks before backoff
+was wired. Afterward, a transient BUSY retried and succeeded,
+sustained TASK SET FULL reached the ten-second cutoff for the
+nonpaging request, and the paging request continued to GOOD
+past the cutoff. The silent-sibling control read two answered
+aborts followed by no new loans, with a queued sibling
+completing after the protected generation retired. The next
+writer generation lent the reserve again. A held internal
+sibling flush timed out before dispatch and did not run when
+the hold lifted. An eligible internal flush then completed
+during the same writer. The unprotected control initially
+failed when the unsent internal command was withdrawn from its
+legacy queue. With withdrawal scoped to optical protection,
+the original legacy dispatch behavior returned.
+
+The shared-limit fixture initially failed three checks. A
+serialized sibling control and two clean refusals established
+the restriction only with independent test identity and
+profile evidence. That sibling stayed queued beyond ten
+seconds and completed on release. The next matching BLANK
+used private IMMED. With identical BUSY or TASK SET FULL
+traffic and no independent evidence, the transient cutoff
+still applied and the next BLANK used its original CDB.
+
+A caller-issued CLOSE with IMMED set acknowledged normally.
+Busy progress sense was preserved and held the reset veto.
+A later TUR GOOD cleared the matching background generation
+and allowed the deferred reset. The PDO fixture also read
+the native IRP paging flag at the engine boundary and the
+background power and removal veto after the original IRP's
+handback.
+
+On an exact two-stream grant, the test-only qualified BLANK
+fixture initially failed ten assertions. The private command
+used the BLANK IMMED bit on the wire, held the caller through
+TUR and disc state, and allowed sibling reads before terminal
+completion. A separate FORMAT fixture observed only the
+parameter-list IMMED bit change, with a sibling write and
+completion gated on capacity evidence. The BLANK variants
+read fixed and descriptor deferred sense, a proved pre-execution
+field rejection followed by the unchanged synchronous command,
+and cancel and expiry between polls without any management
+IU. With a live poll, cancel sent one ABORT TASK and no reset.
+A one-second poll expiry also used one abort, with later
+polling reaching the operation's GOOD. Separate CLOSE and
+flush fixtures used the exact CDB IMMED bits and interleaved
+disk reads. CLOSE waited for the qualified disc state. Flush
+waited through TUR GOOD for the persistence event.
+An unmatched profile retained the synchronous CDB and its
+sibling stayed queued past ten seconds, then dispatched.
+
+The transport fixture passed 4,618 checks on each core host
+configuration. Both configurations caught all 179 engine
+altered copies and all 36 decision altered copies. The mapper
+suite caught all 65 altered copies, with zero timeouts. The
+front-end fixture passed 13,905 checks on each x86
+configuration and 13,449 on amd64. All 313 front-end altered
+copies were caught, with zero timeouts. The pure MMC fixture
+passed 379 checks in every configuration that ran it. The CD
+host fixtures passed 657 checks on each core compiler, and the
+MMC module built without warnings in the Windows 2000, NT 4.0
+and amd64 compile-only configurations.
+
+The x86 and amd64 images built without warnings and passed
+their import lists. The x86 image was checked against both
+Windows 98 export floors.
+
+| Build output | Bytes | SHA-256 |
+|---|---:|---|
+| x86 rdcuas.sys | 150784 | 8dff9f85d1b415e623c332f815ff7182e45351e1a15fb86b284923e212430fea |
+| x86 rdcuasio.pdr | 7849 | 5e6c01b3815f3c64ed3d0253994d70992cd0b8a2287ad91eedc54ca1c605d3c7 |
+| amd64 rdcuas.sys | 132608 | d9cf4e2ad9c3de3e7c1d22378948628d1041176b52021e995657caa47caebdc1 |
+
+The shipping qualification and shared-limit tables contain no
+device identities. These are host fixtures. Task 4.12-R tracks
+the writer, controller and class binding readings.
+
+The serialization fixture queued a synchronous BLANK and a
+following request on one optical LUN while a synchronous CLOSE
+or BLANK ran on another. At High Speed and SuperSpeed, the
+queued BLANK sent no command IU until the first writer handed
+back. The following request stayed in LUN order. A third LUN's
+disk I/O completed on the sibling reserve during each writer.
+The altered copy that allowed the queued BLANK to take the
+reserve failed the wire and completion checks. The streamed
+expiry fixture used an ordinary disk command during a healthy
+CLOSE, with both FastReset settings.
+
+The transport rerun passed 4,754 checks on each host
+configuration and caught all 181 engine and 36 decision
+altered copies on each. The front-end and nested mapper
+suites passed their unaltered checks and caught all 318
+and 65 altered copies, respectively, with zero timeouts.
+The host suites reported zero build warnings.
+
+The host reconciliation is complete. Task 4.12 remains open
+pending integration of the implementation branch. The sibling
+slot amendment still awaits independent review. The emulator
+readings and remaining work for task 4.12-R are recorded below.
+
+## Optical rundown and FDO stop
+
+On the original code the streamless host fixture left an unsent BLANK
+queued and accepted another during rundown. The WDM fixture also
+showed that a stale queued abort could take the live writer's place
+during forced S3. The optical hold now returns unsent maintenance
+as ABORTED and refuses a racing submit. NT QUERY_STOP vetoes while
+protected work is live. Actual STOP fences optical admission and
+runs the bounded orderly teardown before unbinding. PDO rundown
+keeps the parent linked until admitted dispatches leave.
+
+The WDM fixture also failed when a repeated downward power query was
+vetoed below and when a completed abort left the power worker waiting
+for a second live optical request. A veto releases the matching query
+hold. Forced sleep waits only for the selected abort's victim. The
+engine seals a drained hold without a second flush and withholds a
+quiet seal while protected work or transport obligations remain.
+Forced sleep has no fresh identity proof for a bus KEEP declaration.
+
+The engine fixture exposed shared-limit evidence being accepted for a
+writer tag of zero or above the current allocation. The lookup now
+checks the tag and both LUN indices before using that evidence.
+The task-management entry also rejects an abort tag outside the current
+allocation before checking a slot or sending an IU. The host fixture
+previously saw both invalid tags reach the transport.
+
+The candidate built for x86 and amd64 without compiler or linker
+warnings. The x86 candidate passed both Windows 98 import floors, and
+the amd64 candidate passed its import list. The CD/DVD host suite
+passed with the Windows 2000, NT 4.0 and WDK 7.1 compile legs.
+
+## Record 0083 optical writer emulator readings
+
+These are x86 emulator guest readings for task 4.12-R, with a QEMU
+MMC writer at LUN 0 of a USB UAS function and a disk at LUN 1 of the
+same function for the sibling legs. The `-hs` legs use QEMU EHCI
+with the inbox EHCI driver. The other legs use QEMU xHCI with the RDC
+xHCI driver. The rig installs the stack, cold-boots with the writer
+attached and checks the started UAS devnode, the optical PDO's
+`cdrom` binding and the driver hashes for the selected controller.
+Each row records the last job for its guest, leg and driver after
+changes that affected that leg. The rig is in [tests/guests/winwdm](../../tests/guests/winwdm/README.md#the-storage-cases).
+The `sibling-blank` jobs used rig revision `dd3a5f28`. The High Speed
+reruns used rig checkout `77c094b3`, which includes the pre-boot hash
+snapshot. The passing XP and 7 candidate BLANK jobs used the earlier
+`5a3c8cf0` rig. The remaining xHCI readings use `dd5c9321` or earlier
+rig revisions and the staged helpers identified below.
+
+| Input | Revision or source | SHA-256 |
+|---|---|---|
+| Shipped `rdcuas.sys` | Tracked `releases/uas/nt-x86` at `77914edf`, release 0.1.2.0 | `69341399c1b6d8754ab51007d8c1fb58d4e86f4043d7ef6dfb1d4235a9579212` |
+| `rdcuas.inf` | Same tracked INF for the shipped and candidate legs | `56e45d6323c3128fa796517737e6067d401e181cbc737c7b90f6db78a4febd24` |
+| Candidate `rdcuas.sys` used in guests | Built from `8b48672e` | `b882ba6baf1bd50e6e8f70cda27738c36753024651db9cbb7fc153b63311345e` |
+| Candidate `rdcuas.sys` rebuilt at `dd5c9321` | Same `src` and `scripts` as `8b48672e`. The x86 image differs only in the PE timestamp and checksum fields | `35c6e581a31e662e07f76285b3abbd6c8906b9d759b664d743df0a7ba1fd962c` |
+| RDC `rdcuxhci.sys` | Staged and matched against the installed image | `bfbf7a92453066983f933753d196542b359ac1ee95532b7e04bde017f5a5a506` |
+| `qemu-system-x86_64.exe` | uasburn-mmcw `56ce264edb15388cf59a28f2e1138c2d3a6c81b9` | `71ce057eac06ff21bb096c777968c52587925eb664e969f28fb41319d0286a76` |
+| `qemu-img.exe` | Same build | `48777adbd42448fc84740b3ee7ad5abca86774f2fa3fd7b6dafdf72db7bc7b46` |
+| `qemu-system-x86_64.exe` | Earlier writer build `abb6a489a0950bc875c2b081474578f3b2d9cca5` | `f5f4f3faa9322c544fc5f4bd20d76228ce9108e219b96e67623de6c3566d801d` |
+| `qemu-img.exe` | Same earlier build | `155e5e2dff30fed41ac353d2e61a4de9a65dc68690a985636a854dbf365eef4d` |
+| `win2k-clean.qcow2` | Windows 2000 SP4, TCG | `6c77e4f02bcdd251b25f2551646a62a5db8cd6f0b6173b15f29838037ccf32df` |
+| `winxp-base.qcow2` | Windows XP SP3, WHPX | `533887683b6f368cfb6fe5a198b305a6d709ec97f5d3e524ccdffbab01ad236d` |
+| `win7-base.qcow2` | Windows 7, WHPX | `19411f5c7c81ca22d0e1308c6f3529024ee6c04f9622a7c8d2bc11d84e894436` |
+
+The model column follows the executable hash. The launch record
+labels the four older-build jobs for XP cancel, XP unplug, 7 IMMED
+and 7 unplug as `56ce264`, but their executable hashes match
+`abb6a48`. The application burns use the later build for XA Form 1 recording.
+The earlier-build readings cover the exercised SPTI forms, CD-RW
+erase and transport cases in the table.
+
+The rigs' job logs identify the staged guest programs. For
+`rdcubrn.exe` the shipped XP and 7 controls used
+`2f0c59b52ba15bdc028eb98e116b61941c66ad32946f511dcb3f74cd17159c86`.
+The older model's candidate legs used
+`ff7a8ad73ad3df729f93e421ddeee73ca93194dfcfb480dc5325c92e8a3d0387`
+or `3d4c5e726ab24f8f90e45b4e44a381f0f66cb02a9abcd2a8bc9f9bea99910716`.
+The Windows 2000 c2 passes used the latter helper. The f, g and i
+passes used, respectively,
+`b54b73fe802d19fc99c6ac791f573758bcdc330b933900ecb4ecc0fc3ca44366`,
+`ce315d5819005064e5e422a08f1e03985a5db94fe135b34d2f955a1fdb612093`
+and `ff356d6f73ee6ccf21f6d892bd34bf15ebdacc712ab613d58e588e556e6a5cf1`.
+The `sibling-blank` passes and all High Speed jobs used
+`fd3a756007400214557c9671856b682647baeb6fc87440eacbb78414dd436851`.
+The XP application legs used the repository's IMAPI v1 helper
+`rdcuimv1.exe` with SHA-256
+`a4bdd6af4641dc991d04ba722e4b3f846208734f231f3cf5853e5a691273b826`.
+The Windows 7 application legs ran the repository's IMAPI2 script
+`rdcubrn.js` against the inbox recording API. The script at the
+reading checkout has SHA-256
+`9083b2df8e86d98a44325cd153a0185297084d589c199f7a9fe8d91f663aa349`.
+
+### Verdicts by job
+
+An exit of 0 means the rig observed the stated outcome, including
+the expected failure in each shipped control. Each final job passed
+the binding, installed-image, discovery and writer-log checks.
+The model reported no unsupported opcode in any of these jobs.
+The USB capture and writer log identify the timed requests by CDB
+and status or abort. The verdicts match CLOSE TRACK/SESSION
+(5Bh, functions 1 and 2), SYNCHRONIZE CACHE(10) (35h) and BLANK
+(A1h, type 1 for minimal BLANK). The IMMED checks use TEST UNIT
+READY (00h) and REQUEST SENSE (03h). CD-R (profile 0009h) was used for recording and
+the CLOSE controls. CD-RW (000Ah) was used for BLANK, IMMED and erase.
+
+For the shipped controls the guest requested 480 s for non-IMMED
+CLOSE TRACK against a 300 s model delay. The guest returned
+`ERROR_SEM_TIMEOUT` (121) near 120 s. The rig saw an ABORT TASK naming
+that CLOSE tag and the corresponding model abort. The candidate
+CLOSE entries completed both track and session with GOOD after
+300 s each and verified 512 blocks (1 MiB) and a saved session.
+
+A candidate long FLUSH is non-IMMED and completed after 200 s on
+the wire and in the model. A long BLANK requested 9600 s, completed
+a 400 s minimal BLANK and left the medium empty in both views.
+On the caller-issued IMMED legs BLANK, FLUSH and CLOSE gave prompt
+GOOD, advancing REQUEST SENSE progress during the 150 s model
+operations, terminal completion and matching readback.
+
+| Guest | Leg | Driver | Job | Machine | Model | Exit | Rig verdict |
+|---|---|---|---|---|---|---:|---|
+| 2000 SP4 | spti-close-long | Shipped | `uasburn-2000-spti-close-long-0120-f` | This PC | `56ce264` | 0 | Timed out at 120063 ms on the guest clock. Tagged abort and model abort. |
+| 2000 SP4 | spti-close-long | Candidate | `uasburn-2000-c2-spti-close-long-e` | This PC | `56ce264` | 0 | 300 s track and session CLOSE by direct SPTI, GOOD and readback. |
+| 2000 SP4 | spti-close-buffered | Shipped | `uasburn-2000-spti-close-buffered-0120-f` | This PC | `56ce264` | 0 | Timed out at 120053 ms on the guest clock. Tagged abort and model abort. |
+| 2000 SP4 | spti-close-buffered | Candidate | `uasburn-2000-g-spti-close-buffered` | Second machine | `56ce264` | 0 | 300 s track and session CLOSE by buffered SPTI, GOOD and readback. |
+| 2000 SP4 | spti-flush-long | Candidate | `uasburn-2000-f-spti-flush-long` | This PC | `56ce264` | 0 | 200 s FLUSH with a 480 s SPTI budget, GOOD and 512-block compare. |
+| 2000 SP4 | spti-blank-long | Candidate | `uasburn-2000-g-spti-blank-long` | Third machine | `56ce264` | 0 | 400 s minimal BLANK, GOOD and empty media. |
+| 2000 SP4 | spti-immed | Candidate | `uasburn-2000-f-spti-immed` | This PC | `56ce264` | 0 | Prompt GOOD, advancing progress, full model delays and 512-block compare. |
+| 2000 SP4 | cancel-mid-close | Candidate | `uasburn-2000-c2-cancel-mid-close` | This PC | `56ce264` | 0 | `ERROR_OPERATION_ABORTED` in 10 ms from cancel, tagged ABORT TASK and model busy-abort. |
+| 2000 SP4 | sibling-lun | Candidate | `uasburn-2000-f-sibling-lun` | Second machine | `56ce264` | 0 | 395 guest loops and 3558 traced LUN 1 writes during the 200 s CLOSE TRACK. CLOSE and optical readback also passed. |
+| 2000 SP4 | sibling-blank | Candidate | `uasburn-2000-j-sibling-blank` | Third machine | `56ce264` | 0 | 725 guest loops and 6527 traced LUN 1 writes during the 400 s minimal BLANK. BLANK returned GOOD and left empty media. |
+| 2000 SP4 | sibling-blank-hs | Shipped | `uasburn-2000-0120-sibling-blank-hs-fb` | Third machine | `56ce264` | 0 | HELD through the 100 s synchronous BLANK. 0 guest loops and 0 captured LUN 1 completions during BLANK. |
+| 2000 SP4 | sibling-blank-hs | Candidate | `uasburn-2000-m-sibling-blank-hs` | Second machine | `56ce264` | 0 | 784 guest loops and 7054 traced LUN 1 writes on tag 3 during the 400 s minimal BLANK. BLANK returned GOOD and left empty media. |
+| 2000 SP4 | sibling-lun-hs | Candidate | `uasburn-2000-m-sibling-lun-hs` | This PC | `56ce264` | 0 | 377 guest loops and 3396 traced LUN 1 writes on tag 3 during the 200 s CLOSE TRACK. CLOSE and optical readback also passed. |
+| 2000 SP4 | unplug-mid-close | Candidate | `uasburn-2000-f-unplug-mid-close` | This PC | `56ce264` | 0 | Removal during live CLOSE, model abort, guest stayed up and returned without GOOD within 60 s. |
+| 2000 SP4 | native-writer-260 | Candidate | `uasburn-2000-c2-native-writer-260` | This PC | `56ce264` | 0 | Direct SPTI with a 260 s budget. 200 s FLUSH, close, 512-block compare and saved session. |
+| XP SP3 | spti-close-long | Shipped | `uasburn-xp-close-0120b` | This PC | `abb6a48` | 0 | Timed out at 120063 ms on the guest clock. Tagged abort and model abort. |
+| XP SP3 | spti-close-long | Candidate | `uasburn-xp-f-spti-close-long` | Second machine | `56ce264` | 0 | 300 s track and session CLOSE by direct SPTI, GOOD and readback. |
+| XP SP3 | spti-close-buffered | Shipped | `uasburn-xp-closebuf-0120b` | This PC | `abb6a48` | 0 | Timed out at 120625 ms on the guest clock. Tagged abort and model abort. |
+| XP SP3 | spti-close-buffered | Candidate | `uasburn-xp-f-spti-close-buffered` | Second machine | `56ce264` | 0 | 300 s track and session CLOSE by buffered SPTI, GOOD and readback. |
+| XP SP3 | spti-flush-long | Candidate | `uasburn-xp-f-spti-flush-long` | Second machine | `56ce264` | 0 | 200 s FLUSH with a 480 s SPTI budget, GOOD and 512-block compare. |
+| XP SP3 | spti-blank-long | Candidate | `uasburn-xp-c2-spti-blank-long` | This PC | `abb6a48` | 0 | 400 s minimal BLANK, GOOD and empty media. |
+| XP SP3 | spti-immed | Candidate | `uasburn-xp-c2-spti-immed` | This PC | `abb6a48` | 0 | Prompt GOOD, advancing progress, full model delays and 512-block compare. |
+| XP SP3 | cancel-mid-close | Candidate | `uasburn-xp-c2-cancel-mid-close` | This PC | `abb6a48` | 0 | `ERROR_OPERATION_ABORTED` in 62 ms from cancel, tagged ABORT TASK and model busy-abort. |
+| XP SP3 | sibling-lun | Candidate | `uasburn-xp-f-sibling-lun` | Second machine | `56ce264` | 0 | 388 guest loops and 3491 traced LUN 1 writes during the 200 s CLOSE TRACK. CLOSE and optical readback also passed. |
+| XP SP3 | sibling-blank | Candidate | `uasburn-xp-j-sibling-blank` | Second machine | `56ce264` | 0 | 764 guest loops and 6875 traced LUN 1 writes during the 400 s minimal BLANK. BLANK returned GOOD and left empty media. |
+| XP SP3 | sibling-blank-hs | Shipped | `uasburn-xp-0120-sibling-blank-hs-fb` | This PC | `56ce264` | 0 | HELD through the 100 s synchronous BLANK. 0 guest loops and 0 captured LUN 1 completions during BLANK. |
+| XP SP3 | sibling-blank-hs | Candidate | `uasburn-xp-k-sibling-blank-hs` | This PC | `56ce264` | 0 | 672 guest loops and 6051 traced LUN 1 writes on tag 3 during the 400 s minimal BLANK. BLANK returned GOOD and left empty media. |
+| XP SP3 | sibling-lun-hs | Candidate | `uasburn-xp-m-sibling-lun-hs` | This PC | `56ce264` | 0 | 330 guest loops and 2969 traced LUN 1 writes on tag 3 during the 200 s CLOSE TRACK. CLOSE and optical readback also passed. |
+| XP SP3 | unplug-mid-close | Candidate | `uasburn-xp-c2-unplug-mid-close` | This PC | `abb6a48` | 0 | Removal during live CLOSE, model abort, guest stayed up and returned without GOOD within 60 s. |
+| XP SP3 | imapiv1-burn | Candidate | `uasburn-xp-g-imapiv1-burn` | This PC | `56ce264` | 0 | IMAPI v1 CD-R burn, closed session and two matching files read through the drive letter. |
+| XP SP3 | native-writer-260 | Candidate | `uasburn-xp-g-native-writer-260` | Second machine | `56ce264` | 0 | IMAPI v1 CD-R burn, closed session, two file compares and a completed 200 s model FLUSH (IMMED clear). |
+| 7 | spti-close-long | Shipped | `uasburn-7-close-0120b` | This PC | `abb6a48` | 0 | Timed out at 120979 ms on the guest clock. Tagged abort and model abort. |
+| 7 | spti-close-long | Candidate | `uasburn-7-c2-spti-close-long` | This PC | `abb6a48` | 0 | 300 s track and session CLOSE by direct SPTI, GOOD and readback. |
+| 7 | spti-close-buffered | Shipped | `uasburn-7-closebuf-0120b` | This PC | `abb6a48` | 0 | Timed out at 120323 ms on the guest clock. Tagged abort and model abort. |
+| 7 | spti-close-buffered | Candidate | `uasburn-7-c2-spti-close-buffered` | This PC | `abb6a48` | 0 | 300 s track and session CLOSE by buffered SPTI, GOOD and readback. |
+| 7 | spti-flush-long | Candidate | `uasburn-7-f-spti-flush-long` | Second machine | `56ce264` | 0 | 200 s FLUSH with a 480 s SPTI budget, GOOD and 512-block compare. |
+| 7 | spti-blank-long | Candidate | `uasburn-7-c2-spti-blank-long` | This PC | `abb6a48` | 0 | 400 s minimal BLANK, GOOD and empty media. |
+| 7 | spti-immed | Candidate | `uasburn-7-c2-spti-immed` | This PC | `abb6a48` | 0 | Prompt GOOD, advancing progress, full model delays and 512-block compare. |
+| 7 | cancel-mid-close | Candidate | `uasburn-7-i-cancel-mid-close` | This PC | `56ce264` | 0 | Optical class-path reading. Synchronous cancel attempt, normal GOOD after 200 s, no live CLOSE abort. |
+| 7 | sibling-lun | Candidate | `uasburn-7-c2-sibling-lun` | This PC | `abb6a48` | 0 | 367 guest loops and 3317 traced LUN 1 writes during the 200 s CLOSE TRACK. CLOSE and optical readback also passed. |
+| 7 | sibling-blank | Candidate | `uasburn-7-j-sibling-blank` | Second machine | `56ce264` | 0 | 741 guest loops and 6683 traced LUN 1 writes during the 400 s minimal BLANK. BLANK returned GOOD and left empty media. |
+| 7 | sibling-blank-hs | Shipped | `uasburn-7-0120-sibling-blank-hs-fb` | Second machine | `56ce264` | 0 | HELD through the 100 s synchronous BLANK. 0 guest loops and 0 captured LUN 1 completions during BLANK. |
+| 7 | sibling-blank-hs | Candidate | `uasburn-7-k-sibling-blank-hs` | This PC | `56ce264` | 0 | 650 guest loops and 5870 traced LUN 1 writes on tag 3 during the 400 s minimal BLANK. BLANK returned GOOD and left empty media. |
+| 7 | sibling-lun-hs | Candidate | `uasburn-7-m-sibling-lun-hs` | Second machine | `56ce264` | 0 | 333 guest loops and 3011 traced LUN 1 writes on tag 3 during the 200 s CLOSE TRACK. CLOSE and optical readback also passed. |
+| 7 | unplug-mid-close | Candidate | `uasburn-7-c2-unplug-mid-close` | This PC | `abb6a48` | 0 | Removal during live CLOSE, model abort, guest stayed up and returned without GOOD within 60 s. |
+| 7 | imapi2-burn | Candidate | `uasburn-7-f-imapi2-burn` | Second machine | `56ce264` | 0 | IMAPI2 CD-R burn, closed session and two matching files read through the drive letter. |
+| 7 | imapi2-erase | Candidate | `uasburn-7-c2-imapi2-erase` | This PC | `abb6a48` | 0 | IMAPI2 CD-RW erase and empty media. |
+| 7 | native-writer-260 | Candidate | `uasburn-7-f-native-writer-260` | Second machine | `56ce264` | 0 | IMAPI2 CD-R burn, closed session, two file compares and a completed 200 s model FLUSH (IMMED clear). |
+
+Shipped jobs cover the two CLOSE clamp forms and the High Speed BLANK
+sibling control. The XP IMAPI v1 helper and Windows 7 IMAPI2 script
+give application burn or erase evidence. Their verdicts carry no
+caller-timeout credit. In particular, `native-writer-260` uses an
+explicit 260 s direct SPTI request on Windows 2000. On XP and 7 the same leg name denotes application burns. The rig
+observed a completed non-IMMED model FLUSH there and did not measure
+the kernel ingress path or the caller's timeout.
+
+The drive-letter probes report QEMU MMC Writer, port 2, path 0,
+target 0 and LUN 0. The adapter property reported 1048576 bytes,
+257 physical pages and alignment mask 0 in the checked probes.
+The legacy capability request on the letter returned error 1
+and the attempt to open the SCSI port for inquiry returned error 2.
+These results establish access through the class drive letter.
+Separate port access by bus address remains unverified. The sibling
+probe reported the mounted disk at the same port, path and target,
+LUN 1. The candidate sibling verdicts combine successful guest
+write, flush and read loops with LUN 1 writes completed inside the
+optical command interval and matched in the trace and USB capture.
+
+The `sibling-blank` leg sent synchronous minimal BLANK (IMMED clear)
+by direct SPTI with a 480 s caller budget. On each guest the 400 s
+model delay ended with GOOD on the wire, and the guest and saved
+model state showed empty media. The writer used `profile=cdrw`,
+`media=closed` and `blank-ms=400000`, with the default
+`poll-while-busy=on`. The writer serializes foreground commands at
+LUN 0 and permits busy-state probes. The disk at LUN 1 accepts
+commands while the writer is busy.
+
+The xHCI rig attaches `usb-uas` to root port 1 with four USB 2 and four
+USB 3 ports enabled. Rechecking that attachment with the same
+emulator executable reported 5000 Mb/s (SuperSpeed). The guest
+verdicts leave the stream grant unmeasured.
+
+The High Speed emulator legs attach `usb-uas` to the host's `usb-ehci`
+controller. In all nine jobs the trace showed a High Speed port and
+no events with a nonzero stream ID. The writer model is `56ce264`, with the
+executable SHA-256 given above and `poll-while-busy=off`. The shipped
+0.1.2.0 controls held LUN 1 for the whole 100 s synchronous minimal
+BLANK (IMMED clear) on all three guests. Each logged 0 guest loops
+and 0 captured LUN 1 completions inside BLANK.
+
+The candidate with SHA-256
+`b882ba6baf1bd50e6e8f70cda27738c36753024651db9cbb7fc153b63311345e`
+completed sibling reads, writes and flushes during the 400 s
+synchronous BLANK and the 200 s synchronous CLOSE TRACK. The trace
+identified the reserved sibling tag 3. In Windows 2000 SP4, XP SP3
+and 7 order, the guest loops numbered 784, 672 and 650 during BLANK
+and 377, 330 and 333 during CLOSE. The candidate BLANKs returned GOOD
+with empty media, and the candidate CLOSE legs completed with matching
+optical readback.
+
+### Superseded attempts
+
+- The original XP and 7 shipped `close-0120` and `closebuf-0120`
+  jobs exited 1. The model lacked the observed REPORT KEY response.
+  On XP, aborting a separate busy MODE SENSE request hit a USB
+  packet-cancel assertion before the target CLOSE finished. On 7,
+  later tag reuse hid a successful abort from the verdict.
+  The model fixed packet cancellation, busy probes and REPORT KEY.
+  The rig retained the boot captures, collected binding and hashes
+  before CLOSE and retired tags on successful ABORT TASK. All four
+  `0120b` reruns passed.
+- XP's c2 direct and buffered CLOSE verdicts rejected guest-clock
+  drift. XP and 7 c2 FLUSH checks had to isolate the scripted FLUSH
+  from shutdown traffic and preserve complete captured packets.
+  Windows 2000 f BLANK and buffered CLOSE also failed the earlier
+  clock comparison. The revised verdict anchors duration to the
+  wire and terminal model event and allows the measured guest-clock
+  disagreement within its tolerance. The f or g reruns above passed.
+  The XP and 7 `cand1-close` passes preceded the recorded CLOSE reruns.
+- XP and Windows 2000 c2 sibling jobs did not have a readable
+  mounted LUN 1 at the start. Waiting for its volume and assigning
+  an unused letter when needed let each f rerun read, write and
+  flush during the live CLOSE.
+- The c2 XP IMAPI v1 and 7 IMAPI2 application burn failures were
+  superseded after the model accepted the observed XA Form 1
+  track-at-once write parameters. Both XP f application jobs still
+  exited before burning because recorder discovery found no match.
+  The g jobs passed after bounded rediscovery by drive association.
+- Windows 7 c2 and f overlapped cancellation attempts failed to
+  establish a pending request that the helper could cancel. The g
+  timer call found no matching request and the CLOSE ended GOOD.
+  The h synchronous attempt also ended GOOD and failed the old
+  cancelled-handback verdict. The i rerun applies the class-path
+  verdict, with full wire and model completion and separate call
+  timings. See the [cancel reading below](#windows-7-optical-class-path-cancellation-reading).
+- Six staged `-e` jobs on the second and third machines stopped
+  before guest install because the emulator keymap was absent.
+  Staging the complete emulator tree fixed the launch failure.
+  Other replaced submissions were cancelled in the queue, and the
+  XP c3 native-writer job was cancelled during boot setup. A dry
+  launch also failed on the second machine because its configured
+  interpreter was unavailable. The later staging checks and guest
+  jobs completed there. These attempts supplied no optical result.
+
+### Final host rerun and outstanding readings
+
+At `dd5c9321` the UAS front-end, UAS transport and CD/DVD host suites,
+the UAS front-end build, the import, text and roadmap checks, and the
+UAS INF self-test each exited 0. The run reported zero warnings.
+The x86 rebuild and import floors, amd64 import list, and step A and
+B coverage are recorded above. Integration of the implementation
+branch is pending.
+
+Remaining guest work includes Vista, XP Explorer and IMAPI v1 erase,
+Windows 7 DVD+RW and raw IDiscRecorder2Ex, and a third-party recorder.
+There is no guest FORMAT or post-format reburn, or shipped long
+BLANK/FORMAT/FLUSH or unplug control. The removal leg exercised surprise removal
+during CLOSE. Orderly removal, replug and media verification, query
+and forced power still need guest readings. Sibling service during
+synchronous FORMAT at High Speed and SuperSpeed remains owed, along
+with the SuperSpeed sibling BLANK control with exactly two streams.
+The single-command controls for unqualified and qualified identities
+remain owed, including private IMMED and terminal polling with a
+qualified identity, profile and operation form. The shipping
+qualification table is empty under the recorded decision. Windows 7 has the optical class-path
+cancel-attempt reading. A direct-PDO cancel fixture has not been built.
+
+## Windows 7 optical class-path cancellation reading
+
+Task 4.12-R and [record 0083, section 5](../design/0083-uas-optical-burning-nt.md#5-cancel-removal-and-power).
+These are emulator readings with the RDC xHCI package and MMC writer
+model. The candidate RDCUAS.SYS SHA-256 was
+`b882ba6baf1bd50e6e8f70cda27738c36753024651db9cbb7fc153b63311345e`.
+
+- `uasburn-7-i-cancel-mid-close` exited 0 as the optical class-path
+  reading. The synchronous IOCTL entered at tick 16114 and
+  CancelSynchronousIo entered at 26130, 10016 ms later. Both
+  returned at 216139 (190009 ms after the cancel call began).
+  Both APIs returned success, and the IOCTL returned SCSI GOOD.
+  The USB capture has GOOD on CLOSE TRACK tag 0x000f after
+  200001 ms and no ABORT TASK for that live tag. The model ended
+  GOOD after 200001 ms without aborting CLOSE. This result reads
+  the Windows 7 optical class path. The direct-PDO cancel routine
+  has no Windows 7 guest proof.
+- `uasburn-7-h-cancel-mid-close`, synchronous SPTI through the
+  Windows 7 optical drive letter. The IOCTL entered at tick 14788.
+  CancelSynchronousIo entered at 24804, 10016 ms into the IOCTL.
+  Both returned at 214813, 190009 ms after cancellation was attempted.
+  The cancel API returned success and the IOCTL returned success,
+  error 0 and SCSI GOOD. The USB capture shows GOOD on CLOSE TRACK
+  tag 0x000e after 200001 ms and no task-management IU. The model
+  logged one busy-start and one busy-end with GOOD after 200001 ms
+  and no busy-abort or command-abort. The original run failed
+  because its verdict and helper required a cancelled IOCTL.
+- `uasburn-7-g-cancel-mid-close`, overlapped SPTI. DeviceIoControl
+  took 200009 ms to report ERROR_IO_PENDING. CancelIoEx entered at
+  tick 23977, 10031 ms into the call, and returned ERROR_NOT_FOUND.
+  The log has no separate cancel-return tick. Handback was GOOD.
+  The capture shows GOOD on CLOSE tag 0x0010 after about 200 s and
+  no task-management IU. The model ended GOOD after 200001 ms.
+  The earlier local `uasburn-7-c2-cancel-mid-close` reading also
+  completed GOOD after about 200 s on tag 0x000f with no
+  task-management IU or model abort.
+- `uasburn-xp-c2-cancel-mid-close` and
+  `uasburn-2000-c2-cancel-mid-close` used the same candidate.
+  CancelIo gave ERROR_OPERATION_ABORTED handback in 62 ms on XP
+  and 10 ms on 2000, with an ABORT TASK naming the live tag and
+  model busy-abort on each.
+  Those legs and the host tests provide the section 5 cancel proof.
+
+Microsoft documents that direct SPTI is routed through an existing
+class driver and that legacy SPTI calls are synchronous. CancelSynchronousIo
+targets the issuing thread's pending synchronous I/O, and a cancel
+routine is called for the particular IRP being cancelled. The readings
+support the Windows 7 class path synchronously re-issuing the request:
+the application IRP is distinct from the PDO's IRP, and cancellation
+of the application request was not propagated to the live PDO request.
+The capture shows transport behavior and does not identify the class
+stack's internal wait routine or trace the two IRP addresses.
+
+- [Direct SPTI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_pass_through_direct)
+- [Legacy SPTI](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_scsi_pass_through)
+- [CancelSynchronousIo](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelsynchronousio)
+- [IoCancelIrp](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-iocancelirp)
+
+## High Speed writer package hash evidence
+
+The Windows 2000, XP and 7 `uasburn-*-k-sibling-lun-hs` emulator jobs and the
+Windows 2000 `uasburn-2000-k-sibling-blank-hs` job failed only
+`driver-hashes`. Their results report the candidate UAS digest from the
+guest and contain no host function-package hashes. The refresh logs record
+removals from the jobs mirror during these runs. The refresh scripts prune
+destination-only driver, INF and executable files, and the per-job package
+directories were empty after the runs. The logs record removal counts
+without file names. Queue refresh pruning removed the live packages on
+the other machines. The final `m` jobs in the table supersede those four
+`k` jobs. The rerun rig staged live packages outside the refreshed tree
+and snapshotted their hashes before boot. All four reruns passed
+`driver-hashes` and exited 0.
+
+The host fixture in `tests/guests/winwdm/test_fdrigs.py` snapshots a staged
+driver, INF and helpers, removes the package and checks that the guest
+driver hashes still pass. It also checks that a missing snapshot entry,
+a missing snapshot file and a mismatched guest driver hash fail with the
+corresponding reasons. The XP CLOSE and Windows 2000 BLANK dry runs select
+EHCI and a package under the VM run-stage directory.
+
+## NT late handback
+
+Record 0086's host tests exercise provisional ownership and final lower
+handback. The UAS engine test initially failed on MSVC 6.0 and Open
+Watcom 2. With the change, streamless and streamed cases covered read
+and write requests, duplicate notifications, an outstanding lower
+request with no handback, device loss, and handback after detach.
+Each compiler reported 4819 checks and no failures in the engine
+suite.
+
+The WDM front-end suite ran on MSVC 6.0, Open Watcom 2, and WDK 7.1
+amd64. It observed one failed upper IRP completion and release of both
+device references after the unit's parent pointer was cleared. The URB
+adapter suite ran on the same compilers. It observed one handback after
+unbind or after the provisional callback returned, even when the
+lower IRP returned inside that callback. Both cases released all
+adapter allocations when the last IRP returned.
+
+The WDM build produced the x86 and amd64 drivers and the x86 IOS PDR.
+The x86 import check passed against both Windows 98 export floors. The
+PDR link reported zero warnings. No guest or hardware run was made
+with these images.

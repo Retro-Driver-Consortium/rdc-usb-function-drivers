@@ -5,11 +5,11 @@
 # driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-aues.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants]
+#       [-NoMutants] [-AlterJobs <n>]
 #
 # The test: tests\host\rdcuautp.c, the engine on fake isochronous rows (the
 # fake lower edge tests\host\rdcuclfl.c, with the frame query and each
@@ -36,6 +36,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -62,7 +63,7 @@ $NL = "`r`n"
 # replacement) of rdcuaues.c.
 $Mutants = @(
     @{ Name = "v1-ff-gone-cancel"; Rule = "a gone source or unasked synch cancel is retried";
-       Edits = @(, @("        } else if (!stop && (st == RDCUCL_E_CANCELLED || st == RDCUCL_E_GONE)) {", "        } else if (0) {")) },
+       Edits = @(, @("            EsFail(es, st);$NL        } else if (!stop && (st == RDCUCL_E_CANCELLED || st == RDCUCL_E_GONE)) {$NL", "")) },
     @{ Name = "v1-ff-version"; Rule = "UAC2 enables feed-forward";
        Edits = @(, @("*ff = (BOOLEAN)(cfg->Version == 1 && cfg->Capture && sync == 2 &&", "*ff = (BOOLEAN)(cfg->Capture && sync == 2 &&")) },
     @{ Name = "v1-ff-capacity"; Rule = "too small a synch endpoint accepted";
@@ -82,11 +83,11 @@ $Mutants = @(
     @{ Name = "v1-ff-partial-lost"; Rule = "partial synch delivery treated as lost";
        Edits = @(, @("good && EsFailedPackets(s) < s->Packets", "good && EsFailedPackets(s) == 0")) },
     @{ Name = "v1-ff-badframe"; Rule = "refused synch start frame ignores resync";
-       Edits = @(, @("                if (st == RDCUCL_E_BAD_FRAME)$NL                    es->Rec.Resync = 1;", "                if (0)$NL                    es->Rec.Resync = 1;")) },
+       Edits = @(, @("                if (st == RDCUCL_E_BAD_FRAME)$NL                    es->Rec.Resync = 1;$NL", "")) },
     @{ Name = "v1-ff-watchdog"; Rule = "incoming feedback watchdog applied to feed-forward";
        Edits = @(, @("if (!stop && es->FbPipe != NULL && !es->Feedforward && !es->FbOffNow)", "if (!stop && es->FbPipe != NULL && !es->FbOffNow)")) },
     @{ Name = "v1-mpo-out-unpadded"; Rule = "OUT audio sent without padding";
-       Edits = @(, @("if (es->MpoOut && n != 0)$NL                n = es->Capacity;", "if (0)$NL                n = es->Capacity;")) },
+       Edits = @(, @("            if (es->MpoOut && n != 0)$NL                n = es->Capacity;$NL", "")) },
     @{ Name = "v1-mpo-out-null-padded"; Rule = "null cadence intervals padded";
        Edits = @(, @("if (es->MpoOut && n != 0)", "if (es->MpoOut)")) },
     @{ Name = "v1-mpo-out-silence"; Rule = "padding contains nonzero bytes";
@@ -122,7 +123,7 @@ $Mutants = @(
     @{ Name = "lost-at-once"; Rule = "one lost interval ends the stream";
        Edits = @(, @("        if (es->LostRun >= es->LostLimit)", "        if (es->LostRun >= 1)")) },
     @{ Name = "lost-never"; Rule = "lost intervals never end the stream";
-       Edits = @(, @("        if (es->LostRun >= es->LostLimit)", "        if (0)")) },
+       Edits = @(, @("        if (es->LostRun >= es->LostLimit)$NL            EsFail(es, refused ? RDCUCL_E_BAD_FRAME : st);$NL", "")) },
     @{ Name = "lost-run-kept"; Rule = "a good transfer does not end a run of lost ones";
        Edits = @(, @("    else if (good)$NL        es->LostRun = 0;", "    else if (good)$NL        ;")) },
     @{ Name = "no-lag-frame"; Rule = "no bus frame read before a submission while a lag is suspected";
@@ -132,7 +133,8 @@ $Mutants = @(
     @{ Name = "frame-unknown-dropped"; Rule = "an ASAP transfer's start frame not marked unknown";
        Edits = @(, @("    x->StartFrame = asap ? RDCUCL_FRAME_UNKNOWN : start;", "    x->StartFrame = start;")) },
     @{ Name = "stale-frame-used"; Rule = "a frame read too long ago used for the resync";
-       Edits = @(, @("            else if (RdcuUacPlanResyncAhead(frame, age, &ahead))$NL                EsResync(es, ahead);", "            else$NL                EsResync(es, frame);")) },
+       Edits = @(@("    ULONG i, pending = 0, frame = 0, t0, age, ahead;$NL", "    ULONG i, pending = 0, frame = 0, t0, age;$NL"),
+                 @("            else if (RdcuUacPlanResyncAhead(frame, age, &ahead))$NL                EsResync(es, ahead);$NL", "            else$NL                EsResync(es, frame);$NL")) },
     @{ Name = "hold-unbounded"; Rule = "a resync held for ever";
        Edits = @(, @("    if (!stop && es->HoldOn &&", "    if (!stop && 0 &&")) },
     @{ Name = "fb-refused-ends"; Rule = "a feedback transfer refused for its start frame ends the stream";
@@ -142,13 +144,13 @@ $Mutants = @(
     @{ Name = "fb-values-dropped"; Rule = "feedback values never reach the cadence";
        Edits = @(, @("            r = RdcuUacDetectPacket(&es->Detect, &es->Rate, s->Buf, s->BufBytes,", "            r = RdcuUacDetectPacket(&es->Detect, &es->Rate, s->Buf, 0,")) },
     @{ Name = "loss-ignored"; Rule = "a feedback loss under the default policy plays on";
-       Edits = @(, @("        if (loss == UAC_LOSS_STOP) {", "        if (0) {")) },
+       Edits = @(, @("        if (loss == UAC_LOSS_STOP) {$NL            EsFail(es, RDCUCL_E_TIMEOUT);$NL            stop = TRUE;$NL        }$NL", "")) },
     @{ Name = "grow-no-room"; Rule = "no transfer allocated or stated for the growth";
        Edits = @(, @("    pl->QueueMax = cfg->Grow ? ring : n;", "    pl->QueueMax = n;")) },
     @{ Name = "ring-grow-past"; Rule = "the growth goes past the host's ring";
        Edits = @(, @("    pl->QueueMax = cfg->Grow ? ring : n;", "    pl->QueueMax = cfg->Grow ? RDCUAU_ES_DATA_MAX : n;")) },
     @{ Name = "ring-not-lowered"; Rule = "the planned queue not lowered to the host's ring";
-       Edits = @(, @("    if (n > ring)$NL        n = ring;", "    if (0)$NL        n = ring;")) },
+       Edits = @(, @("    if (n > ring)$NL        n = ring;$NL", "")) },
     @{ Name = "ring-small-taken"; Rule = "a ring under three transfers started";
        Edits = @(, @("    if (ring < 2)$NL        return RDCUCL_E_PARAM;", "    if (ring < 1)$NL        return RDCUCL_E_PARAM;")) },
     @{ Name = "ring-no-eighth"; Rule = "a transfer counted without the fastest feedback's eighth";
@@ -174,7 +176,12 @@ $Mutants = @(
     @{ Name = "cancel-unasked-ignored"; Rule = "a cancel nobody asked for taken as nothing";
        Edits = @(, @("    } else if (!stop && st != RDCUCL_OK) {$NL        EsFail(es, st);$NL    }$NL}", "    } else if (!stop && st != RDCUCL_OK && st != RDCUCL_E_CANCELLED) {$NL        EsFail(es, st);$NL    }$NL}")) },
     @{ Name = "hold-not-read-again"; Rule = "a resync run after the hold ran out during its frame read";
-       Edits = @(, @("            else if (RdcuUacPlanHoldExpired(es->Rec.Resync,$NL                                            (unsigned long)(RdcuClClockMs() - es->HoldAt)))", "            else if (0)")) },
+       Edits = @(, @(("            else if (RdcuUacPlanHoldExpired(es->Rec.Resync,",
+                 "                                            (unsigned long)(RdcuClClockMs() - es->HoldAt)))",
+                 "                /* the hold ran out while the frame was read: read",
+                 "                   again before the resync, as uacusb.c's worker does */",
+                 "                EsFail(es, RDCUCL_E_TIMEOUT);",
+                 "" -join $NL), "")) },
     @{ Name = "hold-renewed"; Rule = "each pass owes a whole new hold";
        Edits = @(, @("        return age <= UAC_RESYNC_WAIT_MS ? UAC_RESYNC_WAIT_MS + 1 - age : 1;", "        return UAC_RESYNC_WAIT_MS + 1;")) },
     @{ Name = "kept-restarted"; Rule = "an engine with a kept transfer started again";
@@ -207,19 +214,20 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs -ForcedInclude $WatchRefs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs -ForcedInclude $WatchRefs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt "-fi=$WatchRefs" @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt "-fi=$WatchRefs" @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -263,7 +271,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -297,7 +305,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuautp:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

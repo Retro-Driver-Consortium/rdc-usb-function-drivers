@@ -6,11 +6,11 @@
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
 #   msvc6o2   MSVC 6.0 /O2, x86 (msvc6 uses /Od)
 #   wdk7      WDK 7.1, amd64
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-midi.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants]
+#       [-NoMutants] [-AlterJobs <n>]
 #
 # The tests: tests\host\rdcumdtp.c, the codec and the descriptor model,
 # tests\host\rdcumdte.c, the engine, on the fake host of the contract's
@@ -40,6 +40,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -80,7 +81,7 @@ $Mutants = @(
     @{ File = "rdcumdum"; Name = "ump-gtb"; Rule = "GTB protocol lost";
        Edits = @(, @("if (!*proto) *proto = (UCHAR)(p[8] >= 0x11 ? 2 : 1);", "if (!*proto) *proto = 1;")) },
     @{ File = "rdcumdum"; Name = "ump-blocks"; Rule = "active blocks ignored";
-       Edits = @(, @("if (s->fb[k].active == 0x81 && n < max)", "if (0)")) },
+       Edits = @(, @("        if (s->fb[k].active == 0x81 && n < max) {$NL            if (n != k) s->fb[n] = s->fb[k];$NL            n++;$NL        }$NL", "        ;$NL")) },
     @{ File = "rdcumden"; Name = "w-stalled-in"; Rule = "WINUSB 1.4-pre: a stalled input is not submitted again";
        Edits = @(, @("        } else {$NL            mask = Fail(p, st, TRUE);$NL        }$NL        wake = TRUE;$NL    }$NL    s->Busy = FALSE;", "        } else if (st != RDCUCL_E_STALL) {$NL            mask = Fail(p, st, TRUE);$NL        }$NL        wake = TRUE;$NL    }$NL    s->Busy = FALSE;")) },
     @{ File = "rdcumden"; Name = "w-stalled-in-halt"; Rule = "the same, the halt never cleared";
@@ -88,7 +89,7 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "w-out-ring-drop"; Rule = "WINUSB 1.4-pre: what a full output ring cannot hold dropped, success answered";
        Edits = @(, @("    *used = n;$NL    RdcuClUnlock(inst->Host, tok);$NL    if (n != 0)", "    *used = size;$NL    RdcuClUnlock(inst->Host, tok);$NL    if (n != 0)")) },
     @{ File = "rdcumden"; Name = "w-error-at-once"; Rule = "WINUSB 1.4-pre: an input error submitted again at once";
-       Edits = @(, @("        if (status != RDCUCL_E_STALL || p->Errors > 1)", "        if (0)")) },
+       Edits = @(, @("        if (status != RDCUCL_E_STALL || p->Errors > 1)$NL            p->RetryAt += RDCUMD_RETRY_MS;$NL", "")) },
     @{ File = "rdcumden"; Name = "out-ring-overrun"; Rule = "a write past the ring accepted";
        Edits = @(, @("    n = q->Run ? RDCUMD_RING - q->Count : 0;$NL    if (n >= size)", "    n = q->Run ? RDCUMD_RING : 0;$NL    if (n >= size)")) },
     @{ File = "rdcumden"; Name = "out-partial-odd"; Rule = "a partial write of any size";
@@ -100,7 +101,7 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "in-ring-partial"; Rule = "a part of an event put in a full ring";
        Edits = @(, @("        if (n > RDCUMD_RING - q->Count) {", "        if (q->Count >= RDCUMD_RING) {")) },
     @{ File = "rdcumden"; Name = "in-ring-none"; Rule = "a full input ring overrun";
-       Edits = @(, @("        if (n > RDCUMD_RING - q->Count) {", "        if (0) {")) },
+       Edits = @(, @("        if (n > RDCUMD_RING - q->Count) {$NL            q->Lost++;$NL            inst->Stats.InLost++;$NL            continue;$NL        }$NL", "")) },
     @{ File = "rdcumden"; Name = "cable-mask"; Rule = "a cable the endpoint lacks accepted";
        Edits = @(, @("(1U << p->Cables) - 1, data);", "0xFFFFU, data);")) },
     @{ File = "rdcumden"; Name = "cable-port"; Rule = "every event to the first port";
@@ -114,7 +115,7 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "in-one-slot"; Rule = "the second transfer of an input never submitted";
        Edits = @(, @("    for (k = 0; k < RDCUMD_SLOTS; k++) {$NL        s = &p->Slot[k];$NL        tok", "    for (k = 0; k < 1; k++) {$NL        s = &p->Slot[k];$NL        tok")) },
     @{ File = "rdcumden"; Name = "in-no-resubmit"; Rule = "an input not submitted after its data";
-       Edits = @(, @("    if (st == RDCUCL_OK)$NL        StartIn(p);", "    if (0)$NL        StartIn(p);")) },
+       Edits = @(, @("    if (st == RDCUCL_OK)$NL        StartIn(p);$NL", "")) },
     @{ File = "rdcumden"; Name = "in-over-halt"; Rule = "a halted pipe submitted on";
        Edits = @(, @("                     p->Dead || p->Halted || p->Retry || p->Cancelling ||", "                     p->Dead || p->Retry || p->Cancelling ||")) },
     @{ File = "rdcumden"; Name = "retry-ignored"; Rule = "a waiting pipe submitted on";
@@ -122,9 +123,10 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "cancelling-ignored"; Rule = "a pipe whose transfer is being ended submitted on";
        Edits = @(, @("                     p->Dead || p->Halted || p->Retry || p->Cancelling ||", "                     p->Dead || p->Halted || p->Retry ||")) },
     @{ File = "rdcumden"; Name = "stall-twice"; Rule = "two ends of one stall counted as two";
-       Edits = @(, @("        if (waiting)$NL            return 0;", "        if (0)$NL            return 0;")) },
+       Edits = @(@("    BOOLEAN waiting = (BOOLEAN)(p->Halted || p->Retry);$NL$NL", "    BOOLEAN waiting = (BOOLEAN)(p->Halted || p->Retry);$NL$NL    (void)waiting;$NL"),
+                 @("        if (waiting)$NL            return 0;$NL", "")) },
     @{ File = "rdcumden"; Name = "stall-never-dead"; Rule = "an input that always stalls tried for ever";
-       Edits = @(, @("        if (p->Errors >= RDCUMD_ERRORS_MAX)", "        if (0)")) },
+       Edits = @(, @("        if (p->Errors >= RDCUMD_ERRORS_MAX)$NL            p->Dead = TRUE;$NL", "")) },
     @{ File = "rdcumden"; Name = "errors-kept"; Rule = "a good transfer does not end a row of failures";
        Edits = @(, @("        inst->Stats.RxBytes += size;$NL        p->Errors = 0;", "        inst->Stats.RxBytes += size;")) },
     @{ File = "rdcumden"; Name = "stall-slow"; Rule = "the first stall waits";
@@ -140,15 +142,22 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "work-forgets"; Rule = "Work does not say when it owes";
        Edits = @(, @("    if (!owed)$NL        return RDCUCL_WORK_IDLE;", "    if (1)$NL        return RDCUCL_WORK_IDLE;")) },
     @{ File = "rdcumden"; Name = "clear-ignored"; Rule = "a clear that failed taken as done";
-       Edits = @(, @("                if (st != RDCUCL_OK)$NL                    mask = Fail(p, st, TRUE);", "                if (0)$NL                    mask = Fail(p, st, TRUE);")) },
+       Edits = @(, @("                if (st != RDCUCL_OK)$NL                    mask = Fail(p, st, TRUE);$NL", "")) },
     @{ File = "rdcumden"; Name = "cancel-ends-input"; Rule = "a cancel nobody asked for ends the input";
-       Edits = @(, @("            if (!p->Halted)$NL                mask = Fail(p, st, FALSE);", "            if (0)$NL                mask = Fail(p, st, FALSE);")) },
+       Edits = @(, @("            if (!p->Halted)$NL                mask = Fail(p, st, FALSE);$NL", "")) },
     @{ File = "rdcumden"; Name = "refused-in"; Rule = "a refused input submit forgotten";
-       Edits = @(, @("        if (!inst->Paused && !inst->Resetting)$NL            mask = Fail(p, st, FALSE);", "        if (0)$NL            mask = Fail(p, st, FALSE);")) },
+       Edits = @(, @("        if (!inst->Paused && !inst->Resetting)$NL            mask = Fail(p, st, FALSE);$NL", "")) },
     @{ File = "rdcumden"; Name = "refused-lost"; Rule = "a refused output submit loses its packets";
        Edits = @(, @("        else if (!inst->Paused)$NL            ended = Fail(p, st, FALSE);", "        else if (!inst->Paused) {$NL            p->Packets = 0;$NL            ended = Fail(p, st, FALSE);$NL        }")) },
     @{ File = "rdcumden"; Name = "out-stall-lost"; Rule = "the packets of a stalled output lost";
-       Edits = @(, @("    } else if (st == RDCUCL_E_STALL && sent == 0 && !inst->Stop &&", "    } else if (0 && sent == 0 && !inst->Stop &&")) },
+       Edits = @(, @(("    } else if (st == RDCUCL_E_STALL && sent == 0 && !inst->Stop &&",
+                 "               !inst->Resetting) {",
+                 "        /* a function that answers STALL has not taken the data (USB 2.0",
+                 "           8.4.6.3): the packets are kept, and sent again once the halt is",
+                 "           cleared */",
+                 "        mask = Fail(p, st, TRUE);",
+                 "        wake = TRUE;",
+                 "" -join $NL), "")) },
     @{ File = "rdcumden"; Name = "out-io-twice"; Rule = "the packets of a bus error sent twice";
        Edits = @(, @("    } else if (st == RDCUCL_E_STALL && sent == 0 && !inst->Stop &&", "    } else if (st == RDCUCL_E_IO && sent == 0 && !inst->Stop &&")) },
     @{ File = "rdcumden"; Name = "out-lost-silent"; Rule = "a lost output event not counted on its port";
@@ -166,19 +175,29 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "deferred-no-wake"; Rule = "the deferred entry does not wake Work";
        Edits = @(, @("            RdcuClWakeWork(inst->Host);$NL            continue;", "            continue;")) },
     @{ File = "rdcumden"; Name = "stop-no-wait"; Rule = "a stop does not wait for its transfer";
-       Edits = @(@("        busy = (BOOLEAN)(p->Slot[0].Busy && !p->Kept && p->Seq == seq);", "        busy = FALSE;"), @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {", "    while (0) {")) },
+       Edits = @(@("        busy = (BOOLEAN)(p->Slot[0].Busy && !p->Kept && p->Seq == seq);$NL", "        busy = FALSE;$NL"),
+                 @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {$NL        RdcuClUnlock(inst->Host, tok);$NL        Pause(inst);$NL        tok = RdcuClLock(inst->Host);$NL    }$NL", "")) },
     @{ File = "rdcumden"; Name = "stop-any-transfer"; Rule = "a stop waits for a later transfer too";
        Edits = @(, @("        busy = (BOOLEAN)(p->Slot[0].Busy && !p->Kept && p->Seq == seq);", "        busy = p->Slot[0].Busy;")) },
     @{ File = "rdcumden"; Name = "stop-no-cancel"; Rule = "a stop that timed out leaves the transfer";
-       Edits = @(@("    if (busy && handle != NULL) {", "    if (0) {"), @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {", "    while (0) {")) },
+       Edits = @(@(("    if (busy && handle != NULL) {",
+                   "        p->Cancelling = TRUE;",
+                   "        RdcuClUnlock(inst->Host, tok);",
+                   "        CancelOut(p, handle);",
+                   "        tok = RdcuClLock(inst->Host);",
+                   "    }",
+                   "" -join $NL), ""),
+                 @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {$NL        RdcuClUnlock(inst->Host, tok);$NL        Pause(inst);$NL        tok = RdcuClLock(inst->Host);$NL    }$NL", "")) },
     @{ File = "rdcumden"; Name = "stop-keeps-ring"; Rule = "a stop keeps the ring";
        Edits = @(, @("            q->Head = 0;$NL            q->Count = 0;$NL", "")) },
     @{ File = "rdcumden"; Name = "stop-keeps-encoder"; Rule = "a stop keeps a message cut in two";
-       Edits = @(, @("            if (!input)$NL                (void)RdcuMdEncoderInit", "            if (0)$NL                (void)RdcuMdEncoderInit")) },
+       Edits = @(, @("            if (!input)$NL                (void)RdcuMdEncoderInit(&q->Encoder, inst->Map.Out[port].Cable);$NL", "")) },
     @{ File = "rdcumden"; Name = "stop-keeps-kept"; Rule = "a stop leaves the packets to be sent again";
-       Edits = @(, @("        dropped = DropKept(p, port);", "        dropped = 0;")) },
+       Edits = @(@("    BOOLEAN busy;$NL$NL", "    BOOLEAN busy;$NL$NL    (void)DropKept;$NL"),
+                 @("        dropped = DropKept(p, port);$NL", "        dropped = 0;$NL")) },
     @{ File = "rdcumden"; Name = "stop-drops-all"; Rule = "a stop drops the other ports' packets too";
-       Edits = @(, @("        if (p->Owner[k] == port)$NL            continue;", "        if (1)$NL            continue;")) },
+       Edits = @(@("    ULONG k, n = 0, i, dropped;$NL$NL", "    ULONG k, n = 0, i, dropped;$NL$NL    (void)port;$NL"),
+                 @("        if (p->Owner[k] == port)$NL            continue;$NL", "        continue;$NL")) },
     @{ File = "rdcumden"; Name = "pause-silent"; Rule = "packets a pause loses not told";
        Edits = @(, @("        inst->OutPort[port].Lost += dropped;", "        ;")) },
     @{ File = "rdcumden"; Name = "pause-drops"; Rule = "a pause drops the ring";
@@ -248,9 +267,10 @@ $Mutants = @(
     @{ File = "rdcumden"; Name = "starting-out"; Rule = "an output submission not counted";
        Edits = @(, @("    SubmitOut(p);$NL    tok = RdcuClLock(host);$NL    p->Starting--;", "    p->Starting--;$NL    SubmitOut(p);$NL    tok = RdcuClLock(host);")) },
     @{ File = "rdcumden"; Name = "stop-detach-busy"; Rule = "a stop of an instance being detached leaves the transfer";
-       Edits = @(@("    if (busy && handle != NULL) {", "    if (busy && waited == RDCUCL_WAIT_TIMED_OUT && handle != NULL) {"), @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {", "    while (0) {")) },
+       Edits = @(@("    if (busy && handle != NULL) {$NL", "    if (busy && waited == RDCUCL_WAIT_TIMED_OUT && handle != NULL) {$NL"),
+                 @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {$NL        RdcuClUnlock(inst->Host, tok);$NL        Pause(inst);$NL        tok = RdcuClLock(inst->Host);$NL    }$NL", "")) },
     @{ File = "rdcumden"; Name = "stop-reset-busy"; Rule = "a stop whose cancel a device reset refused leaves the transfer";
-       Edits = @(, @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {", "    while (0) {")) },
+       Edits = @(, @("    while (p->Slot[0].Busy && !p->Kept && p->Seq == seq) {$NL        RdcuClUnlock(inst->Host, tok);$NL        Pause(inst);$NL        tok = RdcuClLock(inst->Host);$NL    }$NL", "")) },
     @{ File = "rdcumden"; Name = "open-interval"; Rule = "an interval stated at the open";
        Edits = @(, @("        caps.Interval = 0; ", "        caps.Interval = 1; ")) },
     @{ File = "rdcumden"; Name = "kept-drain"; Rule = "a stop waits for a kept output transfer";
@@ -270,7 +290,7 @@ $Mutants = @(
     @{ File = "rdcumdpk"; Name = "pk-cable"; Rule = "the cable not in the packet";
        Edits = @(, @("    out[0]=(unsigned char)((s->Cable << 4) | cin);", "    out[0]=(unsigned char)cin;")) },
     @{ File = "rdcumdpk"; Name = "pk-dec-cable"; Rule = "a packet of any cable decoded";
-       Edits = @(, @("|| !(cables & (1u<<(p[0]>>4)))) return 0;", ") return 0;")) },
+       Edits = @(, @("    if (!p || !data || length!=4 || !(cables & (1u<<(p[0]>>4)))) return 0;$NL", "    (void)cables;$NL    if (!p || !data || length!=4 ) return 0;$NL")) },
     @{ File = "rdcumdpk"; Name = "pk-dec-size"; Rule = "a code index of the wrong size";
        Edits = @(, @("{0,0,2,3,3,1,2,3,3,3,3,3,2,2,3,1}", "{0,0,2,3,3,1,2,3,3,3,3,3,3,2,3,1}")) },
     @{ File = "rdcumdds"; Name = "ds-bounds"; Rule = "a descriptor past the end accepted";
@@ -282,7 +302,7 @@ $Mutants = @(
     @{ File = "rdcumdds"; Name = "ds-iso"; Rule = "an isochronous endpoint accepted";
        Edits = @(, @("((p[3] & 3) != 2 && (p[3] & 3) != 3) || mp < 4) continue;", "mp < 4) continue;")) },
     @{ File = "rdcumdds"; Name = "ds-names"; Rule = "the external jack's name not found";
-       Edits = @(, @("if (q[6 + 2 * s] == id) { name = str[k]; break; }", "if (0) { name = str[k]; break; }")) },
+       Edits = @(, @("                    for (s = 0; s < q[5]; s++) if (q[6 + 2 * s] == id) { name = str[k]; break; }$NL", "                    for (s = 0; s < q[5]; s++) ;$NL")) },
     @{ File = "rdcumdds"; Name = "ds-ports"; Rule = "a cable of an endpoint left without a port";
        Edits = @(, @("c < e->Cables && *ports < RDCUMD_MAX_PORTS; c++", "c + 1 < e->Cables && *ports < RDCUMD_MAX_PORTS; c++")) },
     @{ File = "rdcumdds"; Name = "ds-mark"; Rule = "the mark left off a name";
@@ -325,22 +345,23 @@ function Build-Test {
             # The WDK /MD import library targets the OS CRT, which lacks _set_abort_behavior.
             $opts = @(if ($C -eq "msvc6") { "/Od" } elseif ($C -eq "msvc6o2") { "/O2" } else { "/O2", "/MD", "/DRDCU_TEST_LEGACY_CRT" })
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($opts -join ' ') $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($opts -join ' ') $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @opts @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @opts @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @opts @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @opts @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image
         # this build did not make (a failed build that could not replace an
         # older one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -395,7 +416,7 @@ foreach ($c in $Compiler) {
                 continue
             }
             $targs = @(); if ($TestArgs.ContainsKey($t)) { $targs = $TestArgs[$t] }
-            try { $outText = & $exe @targs 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe @targs 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -433,7 +454,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcumdte:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
@@ -448,7 +469,7 @@ foreach ($c in $Compiler) {
                 $tsrc = @($Tests["rdcumdt2"] | ForEach-Object { if ($_ -eq "$Midi\$($mu.File).c") { $mfile } else { $_ } })
                 $texe = Build-Test $c $tdir "rdcumdt2" $tsrc
                 if ($texe -eq "") { return @{ M = "UMP build failed"; U = $null } }
-                try { & $texe | ForEach-Object { Write-Host "   $_" }; $trc = $LASTEXITCODE } finally { Exit-TestLock $texe }
+                try { Invoke-HostTestImage $texe | ForEach-Object { Write-Host "   $_" }; $trc = $LASTEXITCODE } finally { Exit-TestLock $texe }
                 if ($trc -eq 0) { return @{ M = "not caught in UMP"; U = $null } }
                 Write-Host ("{0} mutant {1}: caught in rdcumdt2" -f $c, $mu.Name)
             }
@@ -463,7 +484,7 @@ foreach ($c in $Compiler) {
             }
             $uargs = $TestArgs["rdcumdtu"]
             $ErrorActionPreference = "Continue"
-            try { $uout = @(& $uexe @uargs 2>&1 | ForEach-Object { "$_" }); $urc = $LASTEXITCODE } finally { Exit-TestLock $uexe }
+            try { $uout = @(Invoke-HostTestImage $uexe @uargs 2>&1 | ForEach-Object { "$_" }); $urc = $LASTEXITCODE } finally { Exit-TestLock $uexe }
             $ErrorActionPreference = "Stop"
             $usum = ($uout | Where-Object { $_ -match "^(rdcumdtu:|FAIL)" } | Select-Object -Last 1)
             if ($urc -eq 0) {

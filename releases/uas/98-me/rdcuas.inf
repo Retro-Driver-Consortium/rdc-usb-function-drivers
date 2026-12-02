@@ -14,13 +14,12 @@
 ; and later, makes a device for each logical unit, which the system's own
 ; storage INFs bind (disk.inf, cdrom.inf); nothing here installs those.
 ;
-; Two install paths, as in xhciuas.inf from the xHCI98 3.6.0.0 snapshot.
-; Windows 98 and ME read the
-; undecorated sections and load the driver through *NTKERN and NTMPDriver,
-; with no upper filter (roadmap question 596: the units are this driver's own
-; upper path there, not NUSB's); an x86 NT system reads the .NTx86 sections
-; and an x64 one the .NTamd64 sections, each installing a kernel service of
-; the image built for it (scripts\build-uasfe.ps1), packaged by architecture.
+; Windows 98 and ME load rdcuas.sys through *NTKERN and NTMPDriver.
+; The only release model uses the driver's own I/O Supervisor path.
+; The retained Windows Map sections set the hardware key for lab binding
+; with the installed Microsoft USB mapper (design records 0082 and 0085).
+; x86 NT uses .NTx86 and x64 NT uses .NTamd64, each installing a kernel
+; service for its architecture.
 ;
 ; A drive's own settings (design record 0046, section 4; question 1019):
 ; RdcUsbUasNoAtaPassThrough and RdcUsbUasFastReset, each 0, in the device's
@@ -45,12 +44,14 @@ Signature="$CHICAGO$"
 Class=USB
 ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
 Provider=%Provider%
-DriverVer=11/30/2026,0.1.1.0
+DriverVer=12/02/2026,0.1.2.0
 CatalogFile.NTamd64=rdcuas.cat
 
 [Manufacturer]
 %Provider%=UasModels,NTamd64
 
+; Two matching models make Windows 98 SE show a driver choice page.
+; For Windows Map lab binding, use Have Disk with lab\rdcuasmp.inf.
 [UasModels]
 %UasDesc%=Uas.Dev,USB\Class_08&SubClass_06&Prot_62
 
@@ -84,6 +85,17 @@ AddReg=Uas.Param98.AddReg
 [Uas.Param98.AddReg]
 HKR,,RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00
 HKR,,RdcUsbUasFastReset,0x00000003,00,00,00,00
+
+[Uas.MapDev]
+AddReg=Uas.AddReg
+CopyFiles=Uas.CopyFiles
+
+[Uas.MapDev.HW]
+AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg
+
+[Uas.Map.HW.AddReg]
+HKR,,upperfilters,0,"USBNTMAP.SYS"
+HKR,,RdcUsbUasMapper,0x00000001,01,00,00,00
 
 ; --- Windows 2000 and every later NT system ---------------------------------
 
@@ -128,3 +140,4 @@ Provider="Retro Driver Consortium"
 DiskName="RDC USB Attached SCSI Driver Disk"
 UasDesc="USB Attached SCSI Storage (RDC)"
 UasSvcDesc="USB Attached SCSI Driver (RDC)"
+UasMapDesc="USB Attached SCSI Storage, Windows Map (RDC)"

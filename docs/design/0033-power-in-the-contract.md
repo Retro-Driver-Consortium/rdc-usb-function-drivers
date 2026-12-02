@@ -45,6 +45,11 @@ Each bit is proven at `Suspend`'s return, not at some step before it. `RDCUCL_SU
 
 The UAS core answers `QUIET | KEEP` where xHCI98 declares, after the same proof in one hold of the lock (3871-3889); `QUIET` where a final proof of the same kind finds nothing in flight and nothing admitted but it would not declare; and 0 where the drain did not end or that proof fails. A later `Suspend` ends the earlier answer's promise at its entry: as xHCI98's stacked hold lifts its seal and sends the new phase's flushes (3806-3812, 3854), the core may reach the device again, and the host takes only the new answer. The counts of flushes answered and refused, which xHCI98 puts in the declaration's value, are the engine's counters, read through the UAS core's own interface (`RdcuUasStats`), not the contract's.
 
+Amended by [record 0078](0078-uas-removable-resume-identity.md) (maintainers' D2).
+The original xHCI98 rule failed the identity check for a removable LUN with
+a medium. Record 0078 permits that LUN to qualify for KEEP on a strong
+identity and adds the LBA 0 check for every present medium, fixed included.
+
 ### 2.2 What Resume is told, and what it answers (question 648)
 
 **Proposed:**

@@ -9,7 +9,7 @@
   "uas_entry.c",
   "uas_mem.c"
  ],
- "engine": "src/class/uas/rdcuasxp.c",
+ "engine": "src/basic/uas/rdcuasxp.c",
  "classes": {
   "core": [
    "E",
@@ -142,7 +142,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasPostData",
-   "note": "the data transfer on a stream is the streamed sub-step"
+   "note": "the streamed sub-step sends data on the tag stream; record 0083 tracks shared data direction ownership and uses the qualified private FORMAT list"
   },
   {
    "file": "uas_xport.c",
@@ -282,7 +282,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasFinish",
-   "note": "its failure noted into the engine ring (uasFailNote; record 0037, section 17.3)"
+   "note": "record 0037 notes failure in the engine ring; record 0083 retires matching optical generations and advances reserve retries or private acknowledgement at handback"
   },
   {
    "file": "uas_xport.c",
@@ -317,7 +317,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasPump",
-   "note": "the sleep hold and a logical unit's locked queue are the power sub-step"
+   "note": "the sleep hold and a logical unit's locked queue are the power sub-step; record 0083 adds private optical tag roles, sibling retry and ordered polling"
   },
   {
    "file": "uas_xport.c",
@@ -334,7 +334,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasStatusIu",
-   "note": "the drive's refusal of ATA PASS-THROUGH recorded for its unit (UasAtaRefusal), the settings sub-step"
+   "note": "the settings sub-step records SAT refusal; record 0083 separates MMC BLANK and gates shared streamless data by READY and direction"
   },
   {
    "file": "uas_xport.c",
@@ -342,7 +342,8 @@
    "line": 1172,
    "class": "E",
    "place": "core",
-   "carries": "uasXferDone"
+   "carries": "uasXferDone",
+   "note": "record 0083 uses command handback to admit a sibling and data handback to release its direction"
   },
   {
    "file": "uas_xport.c",
@@ -446,7 +447,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasTmf",
-   "note": "RdcuClEventWait on an event in the slot; the stream proof flag is the streamed sub-step"
+   "note": "RdcuClEventWait on an event in the slot; record 0079 clips scoped waits, and record 0083 reserves the management role and records nexus progress when an automatic TMF expires"
   },
   {
    "file": "uas_xport.c",
@@ -623,7 +624,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasRecoveryNext",
-   "note": "the close of a unit is none of its: the close does its recovery inline (record 0012, section 5)"
+   "note": "a unit close recovers inline (record 0012, section 5); record 0083 skips deferred reset debt so aborts and command expiry can run"
   },
   {
    "file": "uas_xport.c",
@@ -776,7 +777,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasInternalCommandAs",
-   "note": "its deadline taken as the command's time; with the deadline of the sleep hold or the wake check, through uasDeadlineCommand"
+   "note": "its deadline taken as the command's time; with the deadline of the sleep hold or the wake check, through uasDeadlineCommand; Record 0078 appends data storage for a large internal read to the command allocation. The same completion owns both, including after a timeout."
   },
   {
    "file": "uas_xport.c",
@@ -878,7 +879,8 @@
    "line": 3580,
    "class": "E",
    "place": "core",
-   "carries": "uasIdCommand"
+   "carries": "uasIdCommand",
+   "note": "Record 0078 budgets the LBA 0 read through this same attention retry and deadline."
   },
   {
    "file": "uas_xport.c",
@@ -886,7 +888,8 @@
    "line": 3613,
    "class": "E",
    "place": "core",
-   "carries": "uasIdPage"
+   "carries": "uasIdPage",
+   "note": "Record 0078 reads the selected advertised page whole, uses only byte 3 for the page 80h length, permits zero-length page 83h designators and treats a blank unit serial as absent."
   },
   {
    "file": "uas_xport.c",
@@ -894,7 +897,8 @@
    "line": 3650,
    "class": "E",
    "place": "core",
-   "carries": "uasReadId"
+   "carries": "uasReadId",
+   "note": "Record 0078 selects the VPD or USB serial, normalizes capacity, and reads and hashes LBA 0 for a present medium. The USB serial lookup is shared per phase. The START UNIT and ready wait in uas_xport.c lines 3741-3754 carry into uasReadCapacityId on wake only. Capture omits that wait and reads identity after the flush (uas_xport.c lines 3844-3867, carried by uasSuspendTurn)."
   },
   {
    "file": "uas_xport.c",
@@ -903,7 +907,7 @@
    "class": "E",
    "place": "core",
    "carries": "uasSuspend",
-   "note": "cls_suspend, less the bus requests (record 0012, section 8; record 0033, section 2.1): the withdrawal and the declaration are the front end's, from the answer's QUIET and KEEP"
+   "note": "cls_suspend, less the bus requests (record 0012, section 8; record 0033, section 2.1): the withdrawal and the declaration are the front end's, from the answer's QUIET and KEEP; Record 0078 takes the baseline after each flush in uasSuspendTurn and carries forward a medium change from the flush, including on a stacked hold."
   },
   {
    "file": "uas_xport.c",
@@ -936,7 +940,8 @@
    "line": 3945,
    "class": "E",
    "place": "core",
-   "carries": "uasMediumCheck"
+   "carries": "uasMediumCheck",
+   "note": "Record 0078 compares the strong identity of every open unit within the wake deadline before refreshing records or releasing I/O. The capacity read retains the bounded ready wait and START UNIT at wake."
   },
   {
    "file": "uas_xport.c",
@@ -1037,7 +1042,7 @@
    "class": "B",
    "place": "front end",
    "task": "4.5",
-   "note": "the notes written back by UasNoteDword and UasNotePolicy in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+   "note": "the notes written back by UasNoteDword and UasNotePolicy in src/basic/uas/rdcuasbw.c (record 0046 section 4)"
   },
   {
    "file": "uas_fdo.c",
@@ -1046,7 +1051,7 @@
    "class": "B",
    "place": "front end",
    "task": "4.5",
-   "note": "the notes written back by UasNoteDword and UasNotePolicy in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+   "note": "the notes written back by UasNoteDword and UasNotePolicy in src/basic/uas/rdcuasbw.c (record 0046 section 4)"
   },
   {
    "file": "uas_fdo.c",
@@ -1055,7 +1060,7 @@
    "class": "W",
    "place": "front end",
    "task": "4.5",
-   "note": "the drive's own transfer limit read by UasTakeLimit and UasReadLimit in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+   "note": "the drive's own transfer limit read by UasTakeLimit and UasReadLimit in src/basic/uas/rdcuasbw.c (record 0046 section 4)"
   },
   {
    "file": "uas_fdo.c",
@@ -1064,7 +1069,7 @@
    "class": "W",
    "place": "front end",
    "task": "4.5",
-   "note": "the drive's own transfer limit read by UasTakeLimit and UasReadLimit in src/class/uas/rdcuasbw.c (record 0046 section 4)"
+   "note": "the drive's own transfer limit read by UasTakeLimit and UasReadLimit in src/basic/uas/rdcuasbw.c (record 0046 section 4)"
   },
   {
    "file": "uas_fdo.c",

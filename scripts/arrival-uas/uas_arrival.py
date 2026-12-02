@@ -16,6 +16,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "arrival"))
+from candidate_history import candidate_bytes  # noqa: E402
 from snapshot import check_plan  # noqa: E402
 PLAN = os.path.join(HERE, "candidate-xhci98-uas.json")
 RANGE_MAP = os.path.join(HERE, "uas-ranges.json")
@@ -208,6 +209,8 @@ def engine_errors(m, source_text, engine_text):
 
 
 def read_repo(rel):
+    if rel.startswith("candidate/"):
+        return candidate_bytes(rel).decode("ascii")
     p = os.path.join(REPO_ROOT, rel)
     if not os.path.isfile(p):
         return None

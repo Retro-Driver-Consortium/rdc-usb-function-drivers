@@ -1,6 +1,6 @@
 /* ntddstor.h - the storage property query for the host test of the UAS
  * WDM front end's small kernel (tests/host/uaswdm/wdm.h): the names
- * src/class/uas/rdcuaspd.c reads, by their documented meaning; the layouts
+ * src/basic/uas/rdcuaspd.c reads, by their documented meaning; the layouts
  * are not Windows'.
  *
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.

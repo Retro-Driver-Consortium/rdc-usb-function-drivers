@@ -1,5 +1,7 @@
 # The HID core's absolute pointers carried from usb-wdm-free's absptr
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of the change of design record 0010 (roadmap task 6.5): what usb-wdm-free's `absptr` does for absolute pointers carried into the HID core of `src/hid`. Host tests on the build host, with two compilers each in both signedness modes of plain `char`, and the bare-metal harness on QEMU; single readings, the harness's emulator readings. No device was read.
 
 ## What was run

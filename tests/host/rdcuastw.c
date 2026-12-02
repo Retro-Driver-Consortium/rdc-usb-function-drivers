@@ -1,8 +1,8 @@
 /*
  * rdcuastw.c - host vectors for the UAS WDM front end's pure part
- * (src/class/uas/rdcuaswp.c): the storage ids of a unit's device, and
+ * (src/basic/uas/rdcuaswp.c): the storage ids of a unit's device, and
  * pass-through and SMART. Built and run by scripts/test-uas.ps1 with MSVC
- * 6.0 and Open Watcom 2, linked with src/class/uas/rdcuaswp.c, rdcuasdc.c
+ * 6.0 and Open Watcom 2, linked with src/basic/uas/rdcuaswp.c, rdcuasdc.c
  * and rdcuasiu.c.
  *
  * Arrived from test/test_uas.c in the xHCI98 3.6.0.0 snapshot, by the range map
@@ -22,8 +22,8 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "../../src/class/uas/rdcuaswp.h"
-#include "../../src/class/uas/rdcuasdc.h"
+#include "../../src/basic/uas/rdcuaswp.h"
+#include "../../src/basic/uas/rdcuasdc.h"
 #include "rdcuasth.h"
 
 /* ------------------------------------------------------------------ */

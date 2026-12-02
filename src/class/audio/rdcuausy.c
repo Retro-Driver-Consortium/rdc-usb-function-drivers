@@ -3,11 +3,6 @@
    and interpolates up, which halves the work on slow machines. */
 #include "rdcuauen.h"
 #include "rdcuaust.h"
-#ifdef _MSC_VER
-/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of int narrowed
-   by assignment */
-#pragma warning(disable: 4244)
-#endif
 
 #define NVOICE      32
 #define PEAK        6500            /* full-scale amplitude of one voice */
@@ -185,7 +180,7 @@ static s32 ibuf[64 * 2];
 static int ilen, ipos;
 static s32 prevl, prevr;
 static u8 half;
-static u8 running_status;
+static int running_status;
 static u8 sysex;
 static u8 mbuf[3];
 static int mlen;
@@ -302,8 +297,8 @@ static void note_on(int ch, int note, int vel)
         v->on = 1;
         v->p = &patches[chs[ch].prog];
         v->base = note_inc(note);
-        v->cst = v->p->catk ? ST_ATK : ST_DEC;
-        v->mst = v->p->matk ? ST_ATK : ST_DEC;
+        v->cst = (u8)(v->p->catk ? ST_ATK : ST_DEC);
+        v->mst = (u8)(v->p->matk ? ST_ATK : ST_DEC);
         v->cenv = v->cout = v->p->catk ? 0 : ENV_ONE;
         v->menv = v->mout = v->p->matk ? 0 : ENV_ONE;
         v->cdelta = ENV_ONE / (s32)tsteps[v->p->catk];
@@ -482,7 +477,7 @@ void synth_midi(const u8 *msg, int len)
         } else {
             if (!mlen) {
                 if (!running_status) continue;
-                mbuf[0] = running_status;
+                mbuf[0] = (u8)running_status;
                 mlen = 1;
             }
             mbuf[mlen++] = b;

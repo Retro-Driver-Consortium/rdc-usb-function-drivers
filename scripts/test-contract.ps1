@@ -5,7 +5,7 @@
 # each compiler's own C library (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 # Then the three headers of src\include, compile-only (roadmap task 1.2;
 # questions 906 to 908): each header compiled as a host file includes it,
@@ -17,7 +17,7 @@
 # them; a kit not found fails the run.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-contract.ps1
-#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-NoMutants]
+#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-NoMutants] [-AlterJobs <n>]
 #       [-HeaderKit msvc6,w2k,nt4,wdk71,ow] [-W2kDdk <dir>] [-Nt4Ddk <dir>] [-Wdk <dir>] [-NoHeaders]
 #
 # The base types are supplied by src\include\rdcutypes.h.
@@ -54,6 +54,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -139,8 +140,8 @@ function Get-HeaderJob([string]$K) {
 }
 
 # One compile of rdcuclhdr.c. -MustPass: the compile must succeed with no
-# warning and write its object. Otherwise it is the planted clash and must
-# fail with a line naming ULONG.
+# warning and write its object. The planted compile must fail with an error
+# in rdcuclle.h naming ULONG and emit no warnings.
 function Invoke-HeaderCompile {
     param([hashtable]$J, [string]$Dir, [string]$Name, [string[]]$Defines, [string]$FirstInc, [switch]$MustPass)
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -193,7 +194,12 @@ function Invoke-HeaderCompile {
         Write-Host ("headers {0}: THE PLANTED CLASH WAS NOT CAUGHT" -f $Name)
         return $false
     }
-    if (@($text | Where-Object { $_ -match "ULONG" }).Count -eq 0) {
+    if ($text -match "warning|Warning!") {
+        Write-Host ("headers {0}: the planted compile emitted a warning (see {1})" -f $Name, $log)
+        return $false
+    }
+    $clashError = if ($ow) { 'Error! E\d+:' } else { 'error C\d+:' }
+    if (@($text | Where-Object { $_ -match "\brdcuclle\.h\(\d+\)\s*:\s*$clashError.*\bULONG\b" }).Count -eq 0) {
         Write-Host ("headers {0}: it failed, but not at the planted clash (see {1})" -f $Name, $log)
         return $false
     }
@@ -210,11 +216,12 @@ $Mutants = @(
     @{ Name = "frame-range-unchecked"; Rule = "an explicit start frame out of the range taken";
        Edits = @(, @("        bad = (BOOLEAN)(d >= 1024 || d <= -1024);", "        bad = (BOOLEAN)(d > 1024 || d < -1024);")) },
     @{ Name = "frame-late-unmarked"; Rule = "the packets of frames already passed taken as on time";
-       Edits = @(, @("    if (late != 0)$NL        x->Lower[2] = (PVOID)(size_t)late;", "    if (0)$NL        x->Lower[2] = (PVOID)(size_t)late;")) },
+       Edits = @(, @("    if (late != 0)$NL        x->Lower[2] = (PVOID)(size_t)late;$NL", "")) },
     @{ Name = "frame-not-placed"; Rule = "the frame a transfer was placed at not given back";
-       Edits = @(, @("    if (pipe->Type == 1)$NL        xfer->StartFrame = FAKE_PLACED(xfer);", "    if (0)$NL        xfer->StartFrame = FAKE_PLACED(xfer);")) },
+       Edits = @(, @("    if (pipe->Type == 1)$NL        xfer->StartFrame = FAKE_PLACED(xfer);$NL", "")) },
     @{ Name = "frame-packets-whole"; Rule = "each packet's own status not given";
-       Edits = @(, @("        k->Status = i < FAKE_LATE(x) ? RDCUCL_E_IO : pkt_status != NULL ? pkt_status[i] : RDCUCL_OK;", "        k->Status = i < FAKE_LATE(x) ? RDCUCL_E_IO : RDCUCL_OK;")) },
+       Edits = @(@("    int hostctx = 0;$NL$NL", "    int hostctx = 0;$NL$NL    (void)pkt_status;$NL"),
+                 @("        k->Status = i < FAKE_LATE(x) ? RDCUCL_E_IO : pkt_status != NULL ? pkt_status[i] : RDCUCL_OK;$NL", "        k->Status = i < FAKE_LATE(x) ? RDCUCL_E_IO : RDCUCL_OK;$NL")) },
     @{ Name = "frame-ungated"; Rule = "the frame query answered inside a reset's steps 1 and 2";
        Edits = @(, @("    if (FakeLeGated(FALSE, FALSE))$NL        return RDCUCL_E_BUSY;$NL    if (dev->Gone)$NL        return RDCUCL_E_GONE;$NL    if (FakeLe.FrameStatus", "    if (dev->Gone)$NL        return RDCUCL_E_GONE;$NL    if (FakeLe.FrameStatus")) },
     # the adapter's contract rows (record 0008, section 21)
@@ -227,11 +234,12 @@ $Mutants = @(
     @{ Name = "frame-contract-subframe"; Rule = "the chain's next position inside a frame taken as its frame's start";
        Edits = @(, @(" || (at == p->NextFrame && p->NextUf != 0)) &&", ") &&")) },
     @{ Name = "frame-contract-all-late"; Rule = "a transfer every packet of which is late run";
-       Edits = @(, @("        if (late != 0 && late >= x->PacketCount)$NL            bad = TRUE;$NL        x->Lower[3]", "        if (0)$NL            bad = TRUE;$NL        x->Lower[3]")) },
+       Edits = @(, @("        if (late != 0 && late >= x->PacketCount)$NL            bad = TRUE;$NL", "")) },
     @{ Name = "frame-contract-lead"; Rule = "the packets before the bus frame + 2 taken as on time";
        Edits = @(, @("            if ((LONG)(at + (i * iu) / 8 - bus) < lead)", "            if ((LONG)(at + (i * iu) / 8 - bus) < 0)")) },
     @{ Name = "frame-contract-interval"; Rule = "the packets placed a frame apart whatever the interval";
-       Edits = @(, @("    return FakeLe.Dev.Speed >= RDCUCL_SPEED_HIGH ? (1UL << shift) : (8UL << shift);", "    return 8UL;")) },
+       Edits = @(, @("    ULONG shift = p->Interval >= 1 && p->Interval <= 16 ? p->Interval - 1 : 0;$NL$NL    return FakeLe.Dev.Speed >= RDCUCL_SPEED_HIGH ? (1UL << shift) : (8UL << shift);",
+                    "    (void)p;$NL    return 8UL;")) },
     # RDCUCL_PIPE_CAPS (record 0008, section 6, item 1)
     @{ Name = "caps-transfers-0"; Rule = "an open with Transfers 0 accepted";
        Edits = @(, @("    if (caps == NULL || caps->Transfers == 0 || caps->Transfers > FAKE_PIPE_XFERS_MAX ||", "    if (caps == NULL || caps->Transfers > FAKE_PIPE_XFERS_MAX ||")) },
@@ -259,7 +267,7 @@ $Mutants = @(
     @{ Name = "control-timeout-0"; Rule = "a control timeout of 0 sent";
        Edits = @(, @("    if (timeout_ms == 0)", "    if (0)")) },
     @{ Name = "query-max-control"; Rule = "RDCUCL_Q_MAX_CONTROL not answered";
-       Edits = @(, @("    if (name == RDCUCL_Q_MAX_CONTROL && FakeLe.MaxControl != 0) {", "    if (0) {")) },
+       Edits = @(, @("    if (name == RDCUCL_Q_MAX_CONTROL && FakeLe.MaxControl != 0) {$NL        *value = FakeLe.MaxControl;$NL        return RDCUCL_OK;$NL    }$NL", "")) },
     # Kept transfers (item 6)
     @{ Name = "kept-status"; Rule = "a kept transfer completed as cancelled";
        Edits = @(, @("        status = RDCUCL_E_KEPT;", "        status = RDCUCL_E_CANCELLED;")) },
@@ -274,7 +282,7 @@ $Mutants = @(
     @{ Name = "kept-select"; Rule = "a select with a transfer kept changes the alternate and answers OK";
        Edits = @(, @("    if (kept)$NL        return RDCUCL_E_KEPT;$NL    if (dev->Gone)", "    if (dev->Gone)")) },
     @{ Name = "kept-devreset"; Rule = "a device reset with a transfer kept resets the port";
-       Edits = @(, @("    if (FakeLeResetKept) {", "    if (0) {")) },
+       Edits = @(, @("    if (FakeLeResetKept) {$NL        result = RDCUCL_E_KEPT;$NL    } else if (dev->Gone) {$NL", "    if (dev->Gone) {$NL")) },
     @{ Name = "kept-streams-close"; Rule = "a stream close answers OK with a transfer kept";
        Edits = @(, @("        if (FakeLeDrain(pipes[i], FALSE))", "        if (FakeLeDrain(pipes[i], FALSE) && 0)")) },
     # The interfaces as a set (item 7)
@@ -292,11 +300,13 @@ $Mutants = @(
     @{ Name = "reset-unmarked"; Rule = "the pipes not marked before ResetBegin";
        Edits = @(, @("            FakeLe.Pipes[i].Draining = TRUE;$NL            if (FakeLe.Pipes[i].Kept)", "            if (FakeLe.Pipes[i].Kept)")) },
     @{ Name = "reset-begin-open"; Rule = "step 1 lets every operation through";
-       Edits = @(, @("    if (FakeLe.ResetPhase == FAKE_RESET_BEGIN && !in_begin)", "    if (0)")) },
+       Edits = @(, @("    if (FakeLe.ResetPhase == FAKE_RESET_BEGIN && !in_begin)$NL        return TRUE;$NL", "    (void)in_begin;$NL")) },
     @{ Name = "reset-restore-closed"; Rule = "step 2 refuses the restore's operations";
-       Edits = @(, @("    if (FakeLe.ResetPhase == FAKE_RESET_RESTORE && !in_restore)", "    if (FakeLe.ResetPhase == FAKE_RESET_RESTORE)")) },
+       Edits = @(@("static BOOLEAN FakeLeGated(BOOLEAN in_begin, BOOLEAN in_restore)$NL{$NL", "static BOOLEAN FakeLeGated(BOOLEAN in_begin, BOOLEAN in_restore)$NL{$NL    (void)in_restore;$NL"),
+                 @("    if (FakeLe.ResetPhase == FAKE_RESET_RESTORE && !in_restore)$NL", "    if (FakeLe.ResetPhase == FAKE_RESET_RESTORE)$NL")) },
     @{ Name = "reset-restore-open"; Rule = "step 2 lets cancel, close and pipe reset through";
-       Edits = @(, @("    if (FakeLe.ResetPhase == FAKE_RESET_RESTORE && !in_restore)", "    if (0)")) },
+       Edits = @(@("static BOOLEAN FakeLeGated(BOOLEAN in_begin, BOOLEAN in_restore)$NL{$NL", "static BOOLEAN FakeLeGated(BOOLEAN in_begin, BOOLEAN in_restore)$NL{$NL    (void)in_restore;$NL"),
+                 @("        return TRUE;$NL    if (FakeLe.ResetPhase == FAKE_RESET_RESTORE && !in_restore)$NL", "")) },
     @{ Name = "reset-restore-streams"; Rule = "the streams open refused in step 2";
        Edits = @(, @("    if (FakeLeGated(FALSE, TRUE))$NL        return RDCUCL_E_BUSY;$NL    for (i = 0; i < count; i++)", "    if (FakeLeGated(FALSE, FALSE))$NL        return RDCUCL_E_BUSY;$NL    for (i = 0; i < count; i++)")) },
     @{ Name = "reset-restore-submit"; Rule = "transfers admitted in step 2";
@@ -304,7 +314,7 @@ $Mutants = @(
     @{ Name = "reset-nested"; Rule = "a nested reset answered OK";
        Edits = @(, @("    if (FakeLe.ResetPhase != FAKE_RESET_NONE)$NL        return RDCUCL_E_BUSY;", "    if (FakeLe.ResetPhase != FAKE_RESET_NONE)$NL        return RDCUCL_OK;")) },
     @{ Name = "reset-restore-ignored"; Rule = "a failed restore does not fail the reset";
-       Edits = @(, @("        if (r != RDCUCL_OK)$NL            result = r;", "        if (0)$NL            result = r;")) },
+       Edits = @(, @("        if (r != RDCUCL_OK)$NL            result = r;$NL", "")) },
     @{ Name = "reset-restore-after-failure"; Rule = "the restore run after the port reset failed";
        Edits = @(, @("    if (result == RDCUCL_OK && FakeLe.ResetRestore != NULL) {", "    if (FakeLe.ResetRestore != NULL) {")) },
     @{ Name = "reset-end-result"; Rule = "ResetEnd not told the result";
@@ -317,11 +327,14 @@ $Mutants = @(
     @{ Name = "xc-inside"; Rule = "the transfer completed inside the cancel";
        Edits = @(, @("    FakeLeTarget(c, xfer, FAKE_GEN(xfer));", "    FakeLeUnqueue(p, xfer, FAKE_GEN(xfer)); FakeLeFinish(xfer, RDCUCL_E_CANCELLED, 0);")) },
     @{ Name = "xc-not-ours"; Rule = "a cancel of a transfer not the layer below's recorded";
-       Edits = @(, @("    if (!FakeLeQueued(p, xfer)) {", "    if ((void)sizeof(&FakeLeQueued), 0) {")) },
+       Edits = @(@("    ULONG route, i;$NL$NL", "    ULONG route, i;$NL$NL    (void)FakeLeQueued;$NL"),
+                 @("    if (!FakeLeQueued(p, xfer)) {$NL        FakeLe.InCancel = FALSE;$NL        return;$NL    }$NL", "")) },
     @{ Name = "xc-no-gate"; Rule = "a submit after the cancel queued on the route at once";
-       Edits = @(, @("    if (c != NULL)$NL        FakeLeHold(c, xfer);", "    if (0)$NL        FakeLeHold(c, xfer);")) },
+       Edits = @(@("    struct FakeLeCancel *c;$NL$NL", "    struct FakeLeCancel *c;$NL$NL    (void)FakeLeHold;$NL"),
+                 @("    if (c != NULL)$NL        FakeLeHold(c, xfer);$NL    else$NL        FakeLeEnqueue(p, xfer);$NL", "    FakeLeEnqueue(p, xfer);$NL")) },
     @{ Name = "xc-by-storage"; Rule = "the target set by storage, not by submission";
-       Edits = @(, @("        if (at == x && FAKE_GEN(at) == gen) {", "        if (at == x) {")) },
+       Edits = @(@("static BOOLEAN FakeLeUnqueue(RDCUCL_PIPE *pipe, RDCUCL_XFER *x, ULONG gen)$NL{$NL    RDCUCL_XFER *prev = NULL, *at;$NL$NL", "static BOOLEAN FakeLeUnqueue(RDCUCL_PIPE *pipe, RDCUCL_XFER *x, ULONG gen)$NL{$NL    RDCUCL_XFER *prev = NULL, *at;$NL$NL    (void)gen;$NL"),
+                 @("        if (at == x && FAKE_GEN(at) == gen) {$NL", "        if (at == x) {$NL")) },
     @{ Name = "xc-collateral-stream"; Rule = "a collateral end of another stream's transfer";
        Edits = @(, @("            if (at != xfer && FakeLeRoute(p, at) == route)", "            if (at != xfer)")) },
     @{ Name = "xc-collateral-later"; Rule = "a collateral end of a transfer submitted after the cancel was asked";
@@ -329,16 +342,18 @@ $Mutants = @(
     @{ Name = "xc-collateral-ahead-only"; Rule = "the collateral model limited to the transfers queued ahead of the one named";
        Edits = @(, @("        for (at = p->Head; at != NULL; at = (RDCUCL_XFER *)at->Lower[0])$NL            if (at != xfer && FakeLeRoute(p, at) == route)", "        for (at = p->Head; at != NULL && at != xfer; at = (RDCUCL_XFER *)at->Lower[0])$NL            if (at != xfer && FakeLeRoute(p, at) == route)")) },
     @{ Name = "xc-held-cancel"; Rule = "a cancel of a transfer held at the gate ignored";
-       Edits = @(, @("    if (c != NULL && FakeLeUnhold(c, xfer)) {", "    if ((void)sizeof(&FakeLeUnhold), 0) {")) },
+       Edits = @(@("    ULONG route, i;$NL$NL", "    ULONG route, i;$NL$NL    (void)FakeLeUnhold;$NL"),
+                 @("    if (c != NULL && FakeLeUnhold(c, xfer)) {$NL        xfer->Lower[0] = c->Doomed;$NL        c->Doomed = xfer;$NL        FakeLe.InCancel = FALSE;$NL        return;$NL    }$NL", "")) },
     @{ Name = "xc-acked-hold"; Rule = "an acknowledged pipe not held after the cancel";
-       Edits = @(, @("    if (p->Acked)", "    if (0)")) },
+       Edits = @(, @("    if (p->Acked)$NL        p->Held = TRUE;$NL", "")) },
     @{ Name = "xc-gate-order"; Rule = "the gate's transfers run in reverse order";
        Edits = @(, @("    if (c->HeldTail != NULL)$NL        c->HeldTail->Lower[0] = x;$NL    else$NL        c->HeldHead = x;$NL    c->HeldTail = x;",
                      "    x->Lower[0] = c->HeldHead;$NL    if (c->HeldHead == NULL)$NL        c->HeldTail = x;$NL    c->HeldHead = x;")) },
     @{ Name = "xc-gate-stays"; Rule = "the gate's transfers never run";
-       Edits = @(, @("    while ((x = c->HeldHead) != NULL) {", "    while (0) {")) },
+       Edits = @(, @("    while ((x = c->HeldHead) != NULL) {$NL        c->HeldHead = (RDCUCL_XFER *)x->Lower[0];$NL        FakeLeEnqueue(p, x);$NL    }$NL", "")) },
     @{ Name = "xc-drain-gate"; Rule = "a drain does not end what a gate holds";
-       Edits = @(, @("            x = FakeLeTakeGated(pipe);", "            x = NULL;")) },
+       Edits = @(@("{$NL    RDCUCL_XFER *x;$NL    ULONG i;$NL$NL", "{$NL    RDCUCL_XFER *x;$NL    ULONG i;$NL$NL    (void)FakeLeTakeGated;$NL"),
+                 @("            x = FakeLeTakeGated(pipe);$NL", "            x = NULL;$NL")) },
     @{ Name = "xc-drain-record"; Rule = "a drain does not drop the pipe's cancels";
        Edits = @(, @("            memset(&FakeLe.Cancels[i], 0, sizeof(FakeLe.Cancels[i]));", "            i = i;")) },
     # The host with no thread (record 0002, section 12): rdcuclfh.c,
@@ -362,7 +377,7 @@ $Mutants = @(
     @{ Name = "nt-cancel-drain"; File = "rdcuclfh.c"; Rule = "a drain cut short by the detach";
        Edits = @(, @("        if (cancellable && host", "        if (host")) },
     @{ Name = "nt-sync-kept"; File = "rdcuclfh.c"; Rule = "a synchronization event not consumed by a parked wait";
-       Edits = @(, @("            if (e->Kind == RDCUCL_EVENT_SYNCHRONIZATION)$NL", "            if (0)$NL")) },
+       Edits = @(, @("            if (e->Kind == RDCUCL_EVENT_SYNCHRONIZATION)$NL                e->Signalled = 0;$NL", "")) },
     @{ Name = "nt-time-first"; File = "rdcuclfh.c"; Rule = "the time looked at before the event";
        Edits = @(, @("e->Signalled) {", "e->Signalled && NowMs - start < ms) {")) },
     @{ Name = "nt-ctx-left"; File = "rdcuclfh.c"; Rule = "the host left in work context by a park";
@@ -430,7 +445,8 @@ $Mutants = @(
     @{ Name = "nt-gen-zero"; File = "rdcuclfh.c"; Rule = "a generation of 0 given";
        Edits = @(, @("while (LastGen == 0 || GenHeld", "while (GenHeld")) },
     @{ Name = "nt-gen-held"; File = "rdcuclfh.c"; Rule = "a generation an entry holds given again";
-       Edits = @(, @("|| GenHeld(LastGen));", ");")) },
+       Edits = @(@("                  ULONG count)$NL{$NL", "                  ULONG count)$NL{$NL    (void)GenHeld;$NL"),
+                 @("    while (LastGen == 0 || GenHeld(LastGen));$NL", "    while (LastGen == 0 );$NL")) },
     @{ Name = "nt-gen-held-running"; File = "rdcuclfh.c"; Rule = "a generation an entry running holds given again";
        Edits = @(, @("if (SavedGen[i] == g)", "if (0)")) },
     @{ Name = "nt-gen-held-parked"; File = "rdcuclfh.c"; Rule = "a generation a parked entry holds given again";
@@ -446,7 +462,7 @@ $Mutants = @(
     @{ Name = "op-reset-gone"; File = "rdcuclfl.c"; Rule = "a halt cleared on a device that left in the wait";
        Edits = @(, @("    if (pipe->Dev->Gone)$NL", "    if (0)$NL")) },
     @{ Name = "op-devreset-gone"; File = "rdcuclfl.c"; Rule = "the port reset of a device that left in the wait";
-       Edits = @(, @("    } else if (dev->Gone) {", "    } else if (0) {")) },
+       Edits = @(, @("    } else if (dev->Gone) {$NL        result = RDCUCL_E_GONE;     /* drained, the port not reset */$NL", "")) },
     @{ Name = "op-streams-gone"; File = "rdcuclfl.c"; Rule = "streams opened on a device that left in the wait";
        Edits = @(, @("    if (FakeLe.Dev.Gone)$NL        return RDCUCL_E_GONE;       /* in", "    if (0)$NL        return RDCUCL_E_GONE;       /* in")) },
     @{ Name = "op-streams-gone-before"; File = "rdcuclfl.c"; Rule = "a streams open of a device that is gone waiting";
@@ -460,7 +476,7 @@ $Mutants = @(
     @{ Name = "nt-ready-event"; File = "rdcuclfh.c"; Rule = "the event not a reason to resume";
        Edits = @(, @("Signalled != 0;$NL}", "Signalled > 1;$NL}")) },
     @{ Name = "nt-service-nowait"; File = "rdcuclfh.c"; Rule = "a service that may wait never waiting";
-       Edits = @(, @("    if (Cur != (CLFH_EXEC *)NULL)$NL        (void)ServeWait", "    if (0)$NL        (void)ServeWait")) },
+       Edits = @(, @("    if (Cur != (CLFH_EXEC *)NULL)$NL        (void)ServeWait(host, Cur->ServiceWaitMs, (RDCUCL_EVENT *)NULL, 0);$NL", "(void)host;$NL")) },
     @{ Name = "nt-dmafree-nowait"; File = "rdcuclfh.c"; Rule = "RdcuClDmaFree never waiting";
        Edits = @(, @("    CheckHost(CLFH_SVC_DMA_FREE, host);$NL    ServiceWait(host);$NL", "    CheckHost(CLFH_SVC_DMA_FREE, host);$NL")) },
     @{ Name = "nt-stretch"; File = "rdcuclfh.c"; Rule = "the stretch not begun again at a call";
@@ -470,7 +486,7 @@ $Mutants = @(
     @{ Name = "nt-reset-parked"; File = "rdcuclfh.c"; Rule = "a reset of the fake keeping what is parked";
        Edits = @(, @("            Execs[i]->State = CLFH_EXEC_IDLE;$NL", "")) },
     @{ Name = "nt-jump-budget"; File = "rdcuclfh.c"; Rule = "a jump past the budget's end";
-       Edits = @(, @("if (used < Cur->BudgetMs && Cur->BudgetMs - used < left)", "if (0)")) },
+       Edits = @(, @("        if (used < Cur->BudgetMs && Cur->BudgetMs - used < left)$NL            left = Cur->BudgetMs - used;$NL", "")) },
     @{ Name = "nt-jump-over"; File = "rdcuclfh.c"; Rule = "a jump one millisecond too far";
        Edits = @(, @("    NowMs += left;$NL", "    NowMs += left + 1;$NL")) },
     @{ Name = "nt-jump-hook"; File = "rdcuclfh.c"; Rule = "a jump over a wait that has a hook to run";
@@ -533,11 +549,11 @@ $Mutants = @(
     @{ Name = "query-gated"; File = "rdcuclfl.c"; Test = "rdcuclnt"; Rule = "the stream query stopped by the gate of a reset";
        Edits = @(, @("    *streams = FakeLeStreamsFor(pipes, count);$NL", "    if (FakeLeGated(FALSE, TRUE))$NL        return RDCUCL_E_BUSY;$NL    *streams = FakeLeStreamsFor(pipes, count);$NL")) },
     @{ Name = "detach-deferred"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "a Deferred entered once the detach has begun not recorded";
-       Edits = @(, @("        else if (host->Cancelled)$NL", "        else if (0)$NL")) },
+       Edits = @(, @("        else if (host->Cancelled)$NL            Violate(entry, CLFH_WHY_ENTRY);         /* never once the detach has begun */$NL", "")) },
     @{ Name = "detach-deferred-inside"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "a Deferred recorded inside Detach alone";
        Edits = @(, @("        else if (host->Cancelled)$NL", "        else if (host->WorkDepth > 0 && host->Cancelled)$NL")) },
     @{ Name = "detach-running"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "Detach entered with a Deferred running not recorded";
-       Edits = @(, @("entry == CLFH_ENT_DETACH && host->DeferredDepth > 0)", "0)")) },
+       Edits = @(, @("    else if (entry == CLFH_ENT_DETACH && host->DeferredDepth > 0)$NL        Violate(entry, CLFH_WHY_ENTRY);             /* a Deferred running has returned first */$NL", "")) },
     @{ Name = "detach-unbegun"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "entering Detach not its begin";
        Edits = @(, @("    if (entry == CLFH_ENT_DETACH) {$NL        ClFhDetachBegin(host);$NL", "    if (entry == CLFH_ENT_DETACH) {$NL")) },
     # a detach beside a reset (record 0002, section 11; question 1030)
@@ -546,9 +562,14 @@ $Mutants = @(
     @{ Name = "detreset-detach-party"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "a Detach of an instance inside a reset not ended not recorded";
        Edits = @(, @("(ResetHost != (RDCUCL_HOST *)NULL || host->InReset || ResetParked())", "(ResetHost != (RDCUCL_HOST *)NULL || ResetParked())")) },
     @{ Name = "detreset-entry-detached"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "a reset entry once Detach was entered not recorded";
-       Edits = @(, @("        else if (host->Detached)$NL", "        else if (0)$NL")) },
+       Edits = @(, @("        else if (host->Detached)$NL            Violate(entry, CLFH_WHY_ENTRY);         /* none once its Detach was entered */$NL", "")) },
     @{ Name = "detreset-begin-begun"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "a ResetBegin once the detach has begun not recorded";
-       Edits = @(, @("entry == CLFH_ENT_RESET_BEGIN && host->Cancelled && ResetNo > host->CancelledAt)", "0)")) },
+       Edits = @(, @(("        else if (entry == CLFH_ENT_RESET_BEGIN && host->Cancelled && ResetNo > host->CancelledAt)",
+                 "            Violate(entry, CLFH_WHY_ENTRY);         /* no reset begun for it once its detach has;",
+                 "                                                       one under way when it began, on this stack or",
+                 "                                                       parked, runs to its end */",
+                 "    } else if (host->WorkDepth > 0)",
+                 "" -join $NL), "            } else if (host->WorkDepth > 0)$NL")) },
     @{ Name = "detreset-begin-any"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "every reset entry once the detach has begun recorded";
        Edits = @(, @("entry == CLFH_ENT_RESET_BEGIN && host->Cancelled && ResetNo > host->CancelledAt)", "host->Cancelled)")) },
     @{ Name = "detreset-begin-current"; File = "rdcuclfh.c"; Test = "rdcuclth"; Rule = "a ResetBegin of the reset under way when the detach began recorded";
@@ -605,7 +626,8 @@ $Mutants = @(
     @{ Name = "ut-zero-sign"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the zeros before the sign";
        Edits = @(, @("    if (sign != 0 && zero) {$NL        UtPut(o, sign);$NL    }$NL", "")) },
     @{ Name = "ut-width"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the width ignored";
-       Edits = @(, @("    int fill = width - len - (sign != 0 ? 1 : 0);", "    int fill = 0;")) },
+       Edits = @(@("    int fill = width - len - (sign != 0 ? 1 : 0);$NL", "    int fill = 0;$NL"),
+                 @("$NL    if (sign != 0 && zero) {$NL", "$NL    (void)width;$NL    if (sign != 0 && zero) {$NL")) },
     @{ Name = "ut-room"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the end written past the room";
        Edits = @(, @("    o.Room = size - 1;", "    o.Room = size;")) },
     @{ Name = "ut-null"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a NULL string read";
@@ -613,13 +635,14 @@ $Mutants = @(
     @{ Name = "ut-cut"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a format cut short read past its end";
        Edits = @(, @("        if (*fmt == 0) {$NL            break;          /* a format cut short */$NL        }$NL", "")) },
     @{ Name = "ut-hex-case"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "X in lower case";
-       Edits = @(, @("c == 'X' ? upper : lower", "lower")) },
+       Edits = @(@("    static const char upper[] = `"0123456789ABCDEF`";$NL", ""),
+                 @("            p = UtDigits(t, v, c == 'd' || c == 'u' ? 10 : 16, c == 'X' ? upper : lower);$NL", "            p = UtDigits(t, v, c == 'd' || c == 'u' ? 10 : 16, lower);$NL")) },
     @{ Name = "ut-level"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a line above the level logged";
-       Edits = @(, @("    if (level > RdcuClUtLevel) {$NL        return;$NL    }", "")) },
+       Edits = @(, @("    if (level > RdcuClUtLevel) {$NL        return;$NL    }$NL", "$NL    (void)level;$NL")) },
     @{ Name = "ut-line-end"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the line end left in";
-       Edits = @(, @("    if (n > 0 && line[n - 1] == '\n') {", "    if (0) {")) },
+       Edits = @(, @("    if (n > 0 && line[n - 1] == '\n') {$NL        line[n - 1] = 0;$NL    }$NL", "")) },
     @{ Name = "sx-split"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a transfer not split at MaxLength";
-       Edits = @(, @("        if (part > ctx->MaxLength) {", "        if (0) {")) },
+       Edits = @(, @("        if (part > ctx->MaxLength) {$NL            part = ctx->MaxLength;$NL        }$NL", "")) },
     @{ Name = "sx-zlp-each"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the zero-length packet asked of every part";
        Edits = @(, @("done + part < length ? flags & ~RDCUCL_XF_ZERO_PACKET : flags", "flags")) },
     @{ Name = "sx-short-on"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a part after a short one";
@@ -633,7 +656,7 @@ $Mutants = @(
     @{ Name = "sx-gone-cancel"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the detach set by a transfer cancelled";
        Edits = @(, @("    if (w == RDCUCL_WAIT_CANCELLED) {", "    if (w == RDCUCL_WAIT_CANCELLED || x->Status == RDCUCL_E_CANCELLED) {")) },
     @{ Name = "sx-detach-on"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a part sent after the detach began";
-       Edits = @(, @("        if (ctx->Detached && done < length) {", "        if (0) {")) },
+       Edits = @(, @("        if (ctx->Detached && done < length) {$NL            s = RDCUCL_E_CANCELLED;     /* this part ended by itself; no other */$NL            break;$NL        }$NL", "")) },
     @{ Name = "sx-detach-later"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a later call sent after the detach";
        Edits = @(, @("    if (ctx->Detached) {$NL        return RDCUCL_E_CANCELLED;$NL    }$NL", "")) },
     @{ Name = "sx-kept-later"; File = "rdcuclsx.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "a later call sent after a kept transfer";
@@ -677,22 +700,23 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image
         # this build did not make (a failed build that could not replace an
         # older one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -781,7 +805,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -821,7 +845,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^$($mtest):" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

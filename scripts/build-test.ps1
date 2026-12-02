@@ -95,6 +95,63 @@ function Run([string]$Exe, [string[]]$Arguments) {
     return $text
 }
 
+function Build-UacWdm([string]$Obj, [string[]]$Flags) {
+    # MSVC 6 emits the adjustor thunks in a different order with different
+    # source and include paths. Give it the same path layout in every checkout.
+    $work = Join-Path $Out ("uacwdm-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $drive = $null
+    $buildFailed = $false
+    $links = @{ checkout = $Root; ddk = $Ddk; msvc = $Msvc }
+    $subst = Join-Path ([Environment]::SystemDirectory) "subst.exe"
+    try {
+        foreach ($name in $links.Keys) {
+            New-Item -ItemType Junction -Path (Join-Path $work $name) -Target $links[$name] | Out-Null
+        }
+        # A unique target per build lets parallel builds use different letters.
+        foreach ($letter in "R", "S", "T", "U", "V", "W", "X", "Y", "Z") {
+            $candidate = "${letter}:"
+            $null = & $subst $candidate $work
+            if ($LASTEXITCODE -eq 0) { $drive = $candidate; break }
+        }
+        if (-not $drive) { throw "uacwdm.cpp needs a free drive letter from R to Z" }
+        $checkout = "$drive\checkout"
+        $inc = @("/I$checkout\src\test\audio\uac1", "/I$checkout\src\test\audio\common", "/I$checkout\src\common",
+                 "/I$drive\ddk\inc\ddk", "/I$drive\ddk\inc", "/I$drive\msvc\VC98\Include")
+        Push-Location -LiteralPath $checkout
+        try {
+            [void](Run "$Msvc\VC98\BIN\CL.EXE" ($Flags + $inc + @("/Fo$drive\uacwdm.obj", "$checkout\src\test\audio\common\uacwdm.cpp")))
+        } finally { Pop-Location }
+        Move-Item -LiteralPath (Join-Path $work "uacwdm.obj") -Destination $Obj -Force
+    } catch {
+        $buildFailed = $true
+        throw
+    } finally {
+        $cleanupErrors = @()
+        if ($drive) {
+            try {
+                $null = & $subst $drive /d
+                if ($LASTEXITCODE -ne 0) { throw "could not remove temporary drive $drive (exit $LASTEXITCODE)" }
+            } catch { $cleanupErrors += $_.Exception.Message }
+        }
+        foreach ($name in $links.Keys) {
+            $link = Join-Path $work $name
+            try {
+                if ([IO.Directory]::Exists($link)) { [IO.Directory]::Delete($link) }
+            } catch { $cleanupErrors += $_.Exception.Message }
+        }
+        try { [IO.File]::Delete((Join-Path $work "uacwdm.obj")) }
+        catch { $cleanupErrors += $_.Exception.Message }
+        try { [IO.Directory]::Delete($work) }
+        catch { $cleanupErrors += $_.Exception.Message }
+        if ($cleanupErrors.Count -gt 0) {
+            $message = $cleanupErrors -join ", "
+            if (-not $buildFailed) { throw $message }
+            Write-Warning $message -WarningAction Continue
+        }
+    }
+}
+
 try {
     foreach ($k in @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { [Environment]::SetEnvironmentVariable($k, $null) }
     $env:PATH = "$Msvc\VC98\BIN;$Msvc\Common\MSDev98\Bin;$($old['PATH'])"
@@ -108,7 +165,11 @@ try {
     $objs = @()
     foreach ($s in $srcs) {
         $obj = Join-Path $Out ([System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj")
-        [void](Run "$Msvc\VC98\BIN\CL.EXE" ($flags + $inc + @("/Fo$obj", $s)))
+        if ($s -eq "$Common\uacwdm.cpp") {
+            Build-UacWdm $obj $flags
+        } else {
+            [void](Run "$Msvc\VC98\BIN\CL.EXE" ($flags + $inc + @("/Fo$obj", $s)))
+        }
         $objs += $obj
     }
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Out\rdcuuac1.res", "$Uac1\uac1wdm.rc"))

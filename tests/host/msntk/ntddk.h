@@ -29,7 +29,7 @@ typedef unsigned short USHORT;
 typedef wchar_t WCHAR;
 typedef WCHAR *PWSTR;
 typedef short SHORT, CSHORT;
-typedef unsigned long ULONG, *PULONG;
+typedef unsigned long ULONG, *PULONG, ACCESS_MASK;
 typedef long LONG, NTSTATUS;
 typedef void *PVOID, *HANDLE, **PHANDLE;
 #if defined(_WIN64)
@@ -61,6 +61,7 @@ typedef union { LONGLONG QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
 #define STATUS_NOT_SUPPORTED            ((NTSTATUS)0xC00000BBL)
 #define STATUS_INVALID_PARAMETER        ((NTSTATUS)0xC000000DL)
 #define STATUS_INVALID_DEVICE_REQUEST   ((NTSTATUS)0xC0000010L)
+#define STATUS_OBJECT_TYPE_MISMATCH     ((NTSTATUS)0xC0000024L)
 #define STATUS_OBJECT_NAME_NOT_FOUND    ((NTSTATUS)0xC0000034L)
 #define STATUS_OBJECT_PATH_NOT_FOUND    ((NTSTATUS)0xC000003AL)
 #define STATUS_OBJECT_NAME_COLLISION    ((NTSTATUS)0xC0000035L)
@@ -90,6 +91,7 @@ typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } UNICODE_STRING, *
 
 typedef struct { PUNICODE_STRING ObjectName; ULONG Attributes; } OBJECT_ATTRIBUTES, *POBJECT_ATTRIBUTES;
 #define InitializeObjectAttributes(a, n, f, r, d) ((a)->ObjectName = (n), (a)->Attributes = (f))
+#define OBJ_PERMANENT 0x10
 #define OBJ_CASE_INSENSITIVE 0x40
 #define KEY_QUERY_VALUE 1
 #define KEY_SET_VALUE 2
@@ -144,10 +146,11 @@ typedef struct _DEVICE_OBJECT {
     ULONG AlignmentRequirement;
     PVPB Vpb;
     WCHAR Name[64];                 /* the test's: the name it was made with */
+    int References;
     int Deleted;                    /* the test's */
 } DEVICE_OBJECT, *PDEVICE_OBJECT;
 
-typedef struct { PDEVICE_OBJECT DeviceObject; int References; } FILE_OBJECT, *PFILE_OBJECT;
+typedef struct { PDEVICE_OBJECT DeviceObject; UNICODE_STRING FileName; int References; } FILE_OBJECT, *PFILE_OBJECT;
 
 typedef struct _DRIVER_OBJECT {
     PDEVICE_OBJECT DeviceObject;
@@ -225,7 +228,9 @@ NTSTATUS ZwQueryValueKey(HANDLE Key, PUNICODE_STRING Name, int Class, PVOID Data
 BOOLEAN RtlEqualUnicodeString(PUNICODE_STRING First, PUNICODE_STRING Second, BOOLEAN IgnoreCase);
 NTSTATUS PsTerminateSystemThread(NTSTATUS Status);
 NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJECT *File, PDEVICE_OBJECT *Device);
-void ObDereferenceObject(PFILE_OBJECT File);
+NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, ACCESS_MASK Access, PVOID Type,
+                                   int Mode, PVOID *Object, PVOID Information);
+void ObDereferenceObject(PVOID Object);
 PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, ULONG InLen, PVOID Out,
                                   ULONG OutLen, BOOLEAN Internal, PKEVENT Done, PIO_STATUS_BLOCK Ios);
 NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp);

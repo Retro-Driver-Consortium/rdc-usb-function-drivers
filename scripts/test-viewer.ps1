@@ -1,14 +1,18 @@
 # Run rdcucam.exe's JPEG marker, render and snapshot tests and catch disabled insertion (record 0075).
 # -Out defaults to out\viewer-test.
 #
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-viewer.ps1
+#       [-Msvc <dir>] [-Rebuild] [-Out <dir>]
+#
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
 [CmdletBinding()]
-param([string]$Msvc = "", [string]$Out = "")
+param([string]$Msvc = "", [string]$Out = "", [switch]$Rebuild) # This suite always rebuilds.
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $Msvc) { $Msvc = $env:RDCU_MSVC6 }
 if (-not $Msvc) { throw "No MSVC 6.0: use -Msvc or RDCU_MSVC6" }
@@ -18,26 +22,51 @@ if (-not $Out) { $Out = Join-Path $Root "out\viewer-test" }
 $Dir = (New-Item -ItemType Directory -Force -Path $Out).FullName
 $Video = Join-Path $Root "src\class\video"
 
+$python = Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$pythonDir = Split-Path -Parent $python.Source
 $old = @{}
 foreach ($key in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) {
     $old[$key] = [Environment]::GetEnvironmentVariable($key)
 }
 $vc = Join-Path $Msvc "VC98"
+function Build-ViewerTest([string]$Exe, [string]$Name, [string[]]$CompilerArgs) {
+    $log = [IO.Path]::ChangeExtension($Exe, "build.log")
+    if (Test-Path -LiteralPath $Exe) { Remove-Item -LiteralPath $Exe }
+    # A failed launch can leave the previous native exit code in place.
+    $global:LASTEXITCODE = -1
+    $ErrorActionPreference = "Continue"
+    try {
+        Invoke-HostTestCl (Join-Path $Dir $Exe) /nologo /W3 /WX /O1 /MT "/Fe$Exe" @CompilerArgs *> $log
+    } catch {
+        Set-Content -LiteralPath $log -Value "$_" -ErrorAction Stop
+        $global:LASTEXITCODE = -1
+    } finally {
+        $ErrorActionPreference = "Stop"
+    }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Exe -PathType Leaf) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
+        Get-Content -LiteralPath $log | ForEach-Object { Write-Host "   $_" }
+        throw "$Name failed to build"
+    }
+}
+
 try {
     foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key, $null) }
-    $env:PATH = "$vc\Bin;$Msvc\Common\MSDev98\Bin;$env:SystemRoot\System32"
+    $env:PATH = "$vc\Bin;$Msvc\Common\MSDev98\Bin;$env:SystemRoot\System32;$pythonDir"
     $env:INCLUDE = "$vc\Include"
     $env:LIB = "$vc\Lib"
     Push-Location -LiteralPath $Dir
     try {
-        & "$vc\Bin\CL.EXE" /nologo /W3 /WX /O1 /MT "/I$Video" /Ferdcuvwjt.exe "$Root\tests\host\rdcuvwjt.c" "$Video\rdcuvwjp.c"
-        if ($LASTEXITCODE -ne 0) { throw "Viewer host test failed to build" }
-        & ".\rdcuvwjt.exe"
+        Build-ViewerTest "rdcuvwjt.exe" "Viewer host test" @(
+            "/I$Video", "$Root\tests\host\rdcuvwjt.c", "$Video\rdcuvwjp.c")
+        Invoke-HostTestImage ".\rdcuvwjt.exe"
         if ($LASTEXITCODE -ne 0) { throw "Viewer host test failed" }
 
-        & "$vc\Bin\CL.EXE" /nologo /W3 /WX /O1 /MT /Ferdcuvwrt.exe "$Root\tests\host\rdcuvwrt.c" "$Video\rdcuvwjp.c" kernel32.lib user32.lib gdi32.lib vfw32.lib comdlg32.lib /link /subsystem:console /ignore:4089
-        if ($LASTEXITCODE -ne 0) { throw "Viewer render test failed to build" }
-        & ".\rdcuvwrt.exe"
+        Build-ViewerTest "rdcuvwrt.exe" "Viewer render test" @(
+            "$Root\tests\host\rdcuvwrt.c", "$Video\rdcuvwjp.c",
+            "kernel32.lib", "user32.lib", "gdi32.lib", "vfw32.lib", "comdlg32.lib",
+            "/link", "/subsystem:console", "/opt:noref")
+        Invoke-HostTestImage ".\rdcuvwrt.exe"
         if ($LASTEXITCODE -ne 0) { throw "Viewer render test failed" }
 
         $source = [IO.File]::ReadAllText((Join-Path $Video "rdcuvwjp.c"))
@@ -47,9 +76,9 @@ try {
         # A volatile read keeps the condition and table referenced in the altered build.
         [IO.File]::WriteAllText($altered, $source.Replace($insertion,
             "extra = *(volatile int *)&hasDht ? 0 : sizeof(AnnexKDht); extra = 0;"), [Text.Encoding]::ASCII)
-        & "$vc\Bin\CL.EXE" /nologo /W3 /WX /O1 /MT "/I$Video" /Ferdcuvwjt-no-insert.exe "$Root\tests\host\rdcuvwjt.c" $altered
-        if ($LASTEXITCODE -ne 0) { throw "Altered viewer JPEG test failed to build" }
-        & ".\rdcuvwjt-no-insert.exe"
+        Build-ViewerTest "rdcuvwjt-no-insert.exe" "Altered viewer JPEG test" @(
+            "/I$Video", "$Root\tests\host\rdcuvwjt.c", $altered)
+        Invoke-HostTestImage ".\rdcuvwjt-no-insert.exe"
         if ($LASTEXITCODE -ne 1) { throw "Viewer JPEG test did not reject disabled insertion" }
         Write-Host "OK: viewer JPEG test rejected disabled insertion"
         $global:LASTEXITCODE = 0

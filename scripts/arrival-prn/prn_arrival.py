@@ -52,6 +52,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "arrival"))
+from candidate_history import candidate_bytes  # noqa: E402
 PLAN = os.path.join(HERE, "prn-files.json")
 REWRITES = os.path.join(HERE, "candidate-rewrites.json")
 RANGE_MAP = os.path.join(HERE, "prn-ranges.json")
@@ -167,8 +170,7 @@ def cmd_make(args):
 
 
 def read_manifest(path):
-    with open(path, "rb") as f:
-        lines = lf_lines(f.read())
+    lines = lf_lines(candidate_bytes(path))
     head = lines[0].split("\t")
     if head != MANIFEST_HEAD:
         raise SystemExit("%s: not the manifest's columns" % path)
@@ -182,7 +184,7 @@ def candidate_check(args):
     files as they stand."""
     plan = read_json(PLAN)
     rw = read_rewrites()
-    rows = read_manifest(os.path.join(REPO_ROOT, plan["manifest"]))
+    rows = read_manifest(plan["manifest"])
     by_here = dict((r["file_here"], r) for r in rows)
     fails = []
     total = 0
@@ -205,12 +207,7 @@ def candidate_check(args):
         if (r["source_path"], r["source_commit"], r["source_blob_sha1"], r["source_sha256"]) != \
                 (full, plan["source_commit"], blob, it["sha256"]):
             fails.append("%s: the manifest's source columns are not the plan's" % here)
-        p = os.path.join(REPO_ROOT, here)
-        if not os.path.isfile(p):
-            fails.append("%s: missing" % here)
-            continue
-        with open(p, "rb") as f:
-            dst = f.read()
+        dst = candidate_bytes(here)
         fails += text_rule_errors(here, dst)
         if hashlib.sha256(dst).hexdigest() != r["sha256_here"]:
             fails.append("%s: SHA-256 is not the manifest's" % here)
@@ -331,23 +328,10 @@ class Map(object):
 
 
 def read_candidate(m):
-    out = {}
-    root = os.path.join(REPO_ROOT, m["candidate"])
-    for r in m["ranges"]:
-        s = r["source"]
-        if s in out:
-            continue
-        p = os.path.join(root, s)
-        if os.path.isfile(p):
-            with open(p, "rb") as f:
-                out[s] = lf_lines(f.read())
-    plan = read_json(PLAN)
-    for it in plan["files"]:
-        p = os.path.join(root, it["source"])
-        if it["source"] not in out and os.path.isfile(p):
-            with open(p, "rb") as f:
-                out[it["source"]] = lf_lines(f.read())
-    return out
+    names = {r["source"] for r in m["ranges"]}
+    names.update(it["source"] for it in read_json(PLAN)["files"])
+    return {name: lf_lines(candidate_bytes(m["candidate"] + "/" + name))
+            for name in sorted(names)}
 
 
 def read_dest(dest):

@@ -21,7 +21,7 @@ Historical records preserve the methods and source references used at the time. 
 - **The open points and the questions for the maintainers,** each also a numbered question of `docs/roadmap.md`.
 - **How its counts were taken,** where it gives counts, so that a fresh clone can check them.
 
-A record keeps the paths of this repository it read at its commit. Roadmap task 0.11 moved the device-kind folders by how each part is installed (record 0011, section 2.1): `src/storage`, `src/cdrom`, `src/uas` and `src/hid` are now `src/basic/storage`, `src/basic/cdrom`, `src/class/uas` and `src/basic/hid`, and `src/inf` is now `src/class/inf`; a record that names an old path means the folder now at the new one. A path of another project (xHCI98's `src/uas`, usb-wdm-free's `src/hid/absptr`, `src/storage/usbflop` and the like) did not move.
+A record keeps the paths of this repository it read at its commit. Roadmap task 0.11 moved the device-kind folders by how each part is installed (record 0011, section 2.1): `src/storage`, `src/cdrom`, `src/uas` and `src/hid` are now `src/basic/storage`, `src/basic/cdrom`, `src/basic/uas` and `src/basic/hid`, and `src/inf` is now `src/class/inf`; a record that names an old path means the folder now at the new one. UAS was also read at `src/class/uas` during its earlier placement in the class set. A path of another project (xHCI98's `src/uas`, usb-wdm-free's `src/hid/absptr`, `src/storage/usbflop` and the like) did not move.
 
 A record carries no date, copies no code of another project, names no review tool, reviewer or review round and no development machine by its host name, and states no legal conclusion (`AGENTS.md`).
 
@@ -99,3 +99,12 @@ A record carries no date, copies no code of another project, names no review too
 | [0073](0073-direct-shared-edits-and-arrival-evidence.md) | Direct shared-file edits and snapshot arrival evidence | Decided. Branches edit shared files directly. Own-lineage arrival evidence uses snapshots and hashes. | - |
 | [0075](0075-camera-viewer.md) | Camera viewer from CamCheck | Proposed | 8.6, 8.6-R |
 | [0076](0076-viewer-guest-checks.md) | Camera viewer guest checks | Proposed; checked by an independent review | 8.6-R |
+| [0077](0077-host-test-manifests.md) | Embed and verify Windows host-test process manifests | Required by the maintainers | - |
+| [0078](0078-uas-removable-resume-identity.md) | Keep a removable UAS drive with a medium on a strong identity across controller re-initialization | D2 decided by the maintainers; design written before code | 4.9, 4.9-R |
+| [0079](0079-ios-storage-recovery.md) | IOS storage retries, timeouts and transfer blocks | Proposed. Standing instruction options taken. The shared lower-edge deadline remains open for a separate record. Independent review pending | 1390-1401 |
+| [0080](0080-vxd-links-without-ignored-warnings.md) | Link the storage and UAS VxDs without ignored warnings | Agreed under the maintainers' blanket decision, an independent review agreeing | - |
+| [0082](0082-uas-mapper-mode-9x.md) | Microsoft mapper mode for fixed UAS disks on Windows 98 and ME | Policy decided by the maintainers | 4.10, 4.10-R, 4.11 |
+| [0083](0083-uas-optical-burning-nt.md) | UAS CD/DVD recording on Windows 2000, XP, Vista and 7 | Sections and lines outside the sibling-slot amendment agreed under the maintainers' blanket decision. Sibling-slot amendment proposed, independent review pending | 4.12, 4.12-R |
+| [0084](0084-ios-surprise-removal.md) | Hold IOS teardown during a surprise removal | Proposed. Standing instruction options taken, pending an independent review | 5.9, 5.9-R, 1430-1439 |
+| [0085](0085-uas-single-9x-model.md) | One shipped UAS model on Windows 98 and ME | Taken under the overnight rule, checked by a second opinion; maintainers to confirm | 4.10, 4.10-R |
+| [0086](0086-uas-late-handback.md) | Late handback of kept UAS transfers on NT | Agreed under the blanket decision | |

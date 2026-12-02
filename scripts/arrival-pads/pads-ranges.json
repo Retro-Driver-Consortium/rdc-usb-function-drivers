@@ -437,6 +437,25 @@
   ],
   "edits": [
     {
+      "dest": "scripts/check-padinf.ps1",
+      "source": "xpad98/infchk.ps1",
+      "kind": "replace",
+      "lines": [
+        9,
+        13
+      ],
+      "sha1": "3bfa83b2870ce3bd69e680a42ac5ce5313676c89",
+      "text": [
+        "$ErrorActionPreference = 'Stop'",
+        ". (Join-Path $PSScriptRoot \"host-test-manifest.ps1\")",
+        "$fail = @()",
+        "",
+        "function Ids([string]$set) {",
+        "    $r = Invoke-HostTestImage $Test ids $set"
+      ],
+      "reason": "Verify the embedded asInvoker manifest before querying the test for device IDs (record 0077)."
+    },
+    {
       "dest": "src/manufacturer/gamepad/rdcupad/rdcupad.rc",
       "source": "xpad98/xpad98.rc",
       "kind": "replace",
@@ -1009,6 +1028,18 @@
       "source": "xpad98/xptest.c",
       "kind": "replace",
       "lines": [
+        14,
+        14
+      ],
+      "sha1": "0d02e670a8293a384a0e3619dbb0c7cd2d83a585",
+      "text": [],
+      "reason": "Use one check function with the original call-site expression and line, avoiding a constant loop condition."
+    },
+    {
+      "dest": "tests/host/rdcupdts.c",
+      "source": "xpad98/xptest.c",
+      "kind": "replace",
+      "lines": [
         18,
         18
       ],
@@ -1119,6 +1150,21 @@
         "# (questions 337 and 338)."
       ],
       "reason": "Names here; the ids as questions 337 and 338 have them."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
+      "source": "xpad98/xpad98.h",
+      "kind": "replace",
+      "lines": [
+        11,
+        15
+      ],
+      "sha1": "6d886a6c255e178a392da305d7e170dd10b138c1",
+      "text": [
+        "#include <usbdi.h>",
+        "#include <usbioctl.h>"
+      ],
+      "reason": "The C builds at their configured warning level need no C4200 override."
     },
     {
       "dest": "src/manufacturer/gamepad/rdcupad/rdcupdmd.h",
@@ -2011,6 +2057,29 @@
         " * the list is kept for the INF check. */"
       ],
       "reason": "The comment, as question 337 (b) has it: the ids are no longer left to that driver."
+    },
+    {
+      "dest": "tests/host/rdcupdts.c",
+      "source": "xpad98/xptest.c",
+      "kind": "replace",
+      "lines": [
+        22,
+        23
+      ],
+      "sha1": "7d5d52eac6caf1339ff047ee4f5ef419df7f3b6f",
+      "text": [
+        "static void Check(int ok, int line, const char *expression)",
+        "{",
+        "    checks++;",
+        "    if (!ok) {",
+        "        failures++;",
+        "        printf(\"FAIL %s:%d: %s\\n\", __FILE__, line, expression);",
+        "    }",
+        "}",
+        "",
+        "#define CHECK(c) Check((c) != 0, __LINE__, #c)"
+      ],
+      "reason": "Use one check function with the original call-site expression and line, avoiding a constant loop condition."
     },
     {
       "dest": "tests/host/rdcupdts.c",

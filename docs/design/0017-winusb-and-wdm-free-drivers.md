@@ -530,7 +530,7 @@ Question 475, the frames between them: (a) 16-bit stereo at the function's rate,
 
 ### 10.4 Building
 
-MSVC 6.0 at level 4 warns in `rdcuauen.c` of a constant condition (`SB_ON()`), of an int narrowed by assignment and of an assignment in a condition, and in `rdcuausy.c` of the narrowing; WINUSB 1.4-pre's `build.sh` builds both with Open Watcom's `wcc386` (its lines 32, 57 and 80), and Open Watcom 2 builds them with no warning at `-w3`. So the two files turn those three warnings off for MSVC (`#pragma warning`), each by an edit of the map with its reason, and their lines stay as they arrived. `rdcuaugl.c` and the tests build with no warning on both, as every audio program here. Two of the tests make a stream's values through a function: written inline, MSVC 6.0 at `/O2` built programs whose filling loop left one frame in the ring, a fault of the tests' build and not of the files under test (`docs/testing/audio-engine.md`).
+MSVC 6.0 at level 4 warned in `rdcuauen.c` about the constant Sound Blaster condition, implicit narrowing and assignments in conditions, and in `rdcuausy.c` about narrowing. The arrival turned those warnings off. The range map now records the disabled backend predicate, explicit conversions and separate lookups that let both files build at `/W4 /WX`. WINUSB 1.4-pre's `build.sh` builds both with Open Watcom's `wcc386` (its lines 32, 57 and 80). Two of the tests make a stream's values through a function: written inline, MSVC 6.0 at `/O2` built programs whose filling loop left one frame in the ring, a fault of the tests' build and not of the files under test (`docs/testing/audio-engine.md`).
 
 ### 10.5 The tests (`docs/testing/audio-engine.md`)
 

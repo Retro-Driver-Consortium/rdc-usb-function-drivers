@@ -175,8 +175,8 @@ of Harddisk1 Partition0. The batch still reported ST DRIVE none. The
 native class had made the disk device after the system's boot letter
 assignment. The hosted port now asks for each newly found disk's address
 and partition layout, assigns letters to its own recognized partitions,
-and removes those links on removal. Disk Administrator owns persistent
-assignments.
+and checks the partition before removing a letter. Disk Administrator
+owns persistent assignments.
 
 The IDE-only fixture was prepared from each installed FAT16 base and
 both base hashes stayed unchanged. Each copy read back Atdisk Start 0,
@@ -550,3 +550,57 @@ on one port. Each detach withdraws only its own registrations. The
 port retains its legacy address reply without the service. With the
 service, it refuses the ambiguous port-level GET_ADDRESS. Native class
 address replies need the guest readings in rdc-winwdm task 4.10-R.
+
+### Ownership of a temporary DOS letter
+
+The host model removed the original link after its partition went
+away and after a different partition object appeared at the same
+name. Cleanup preserved a replacement link even when it named the
+same target. It also preserved a replacement during deletion,
+retired an absent name quietly, and retried after a verification or
+deletion failure. When another object type replaced the link, cleanup
+retired its reference and left the replacement in place. A failed
+reference rolled back the new link through its creation handle. When
+rollback also failed, the scan logged both statuses and closed the
+handle. After a failed export lookup, a later arrival retried lookup and
+assigned letters. The model checked that files and link handles were
+closed after each scan and that cleanup never opened a target.
+The NT storage suite passed 212,814 checks on each of three x86 legs
+and 281 checks in its read-only probe. All 235 altered copies were
+caught, including those for failed rollback, discovery retry and
+replacement by a different object type.
+
+`scripts/test-msnl.ps1`, run by `scripts/test-msnt.ps1` after its legs,
+compiled the native resolver with synthetic mapped PE32 images. All 34
+checks passed and all nine altered copies were caught.
+The checks covered headers, export directory and table bounds, names,
+ordinals, forwarded entries, the imported anchor, and the page walk. A
+decoy header with a different anchor was skipped. A real base on page
+256 was accepted, and one page farther away was refused.
+
+With the baseline executable, `scripts/check-msnl-kernels.py` checked
+the following externally held `ntoskrnl.exe` samples. It verifies each
+file's SHA-256, maps the file by section RVA, and compares the resolver's
+addresses with independently read export RVAs. Each sample passed six
+checks on the build host, including the walk to the base and rejection
+of a changed anchor and DOS signature.
+
+| Kernel | SHA-256 | Mapped bytes | ZwLoadDriver RVA |
+|---|---|---:|---:|
+| NT 3.51 | `16a0f9e28f3e8fba93ff5383cb477667a0dc11b5726ca36805c5545836f20fe1` | 768896 | `0x1b500` |
+| NT 4.0 | `50732823246e25e6165cc309aeb6291b062e3c7f2c5cffeb6ee7c21d3b5869af` | 868288 | `0x194c4` |
+
+To repeat the kernel check, run `scripts/check-msnl-kernels.py` with
+the baseline `rdcumslt.exe`, the two kernels in table order and
+`--work` pointing to an existing scratch directory. It maps the
+samples with the Python standard library alone.
+
+The shipping x86 image passed the Windows 98 first and Second Edition
+import floors and the WINWDM surface. The amd64 image passed its import
+list. The rebuilt boot provider contains the new storage image and the
+same xHCI image and boot keys as the hosted NT 4.0 package.
+
+The NT 4.0 on-demand and IDE-only package preflights passed. Guest
+readings on NT 3.51 and NT 4.0 still owe native export discovery,
+letter removal after the target goes away or its name is reused,
+preservation of a reassigned letter, and letter reuse after replug.

@@ -21,7 +21,7 @@ machinery comes from an rdc-usb-windows checkout as in `tests/guests/midi`.
 | `viewcrash.py` | QMP shutdown monitoring, NT crash setup and crash screenshots |
 | `resolve_sel.py` | Offline Win16 selector lookup from a 9x shutdown spin capture |
 | `viewcheck.py`, `test_viewcheck.py` | Viewer evidence checks and host tests |
-| `camsim_big.py`, `camsim_path.py`, `test_camsim_big.py` | Large-configuration camera wrapper, shared candidate lookup and host tests |
+| `camsim_big.py`, `camsim_path.py`, `test_camsim_big.py` | Large-configuration camera wrapper, shared simulator lookup and host tests |
 | `read-copy-prompt.ps1`, `make-view-pictures.ps1` | Copy prompt OCR and generated reference pictures |
 
 ## Native capture reading
@@ -146,8 +146,10 @@ lists the trace artifacts and hashes. A streaming
 viewer reading with the physical Brio on real hardware is still owed.
 
 `--camera uvcsim` plugs the model once by `usb-redir`, using this
-checkout's `candidate/usb-wdm-free/uvc98/uvcsim.py` by default. Stage that
-file at the same candidate-relative path beside the `video` directory.
+checkout's historical usb-wdm-free `uvcsim.py` by default. The rig extracts
+it under `out/arrival/` from local Git history. For a staged rig outside the
+checkout, put `UVCSIM.PY` beside the `video` directory. Existing packages
+can also use the original candidate-relative layout.
 Keep `camsim_path.py` beside the runner and any copy of `camsim_big.py`.
 Use `--model <script>` to supply a model with `Camera` and `yuy2_frame()`
 or a launcher with `camera_for()` and `vector()`, as used by the sweep's
@@ -171,7 +173,7 @@ the build needs an explicit search path.
 Host preflight checks the configuration length. The leg requires a
 successful full-size USB configuration transfer in `uvcsim.jsonl`.
 Before boot, the leg logs the SHA-256 of the model script and its
-candidate dependency. The hashes are also saved in `result.json`.
+simulator dependency. The hashes are also saved in `result.json`.
 
 | System | Base disk | Machine and driver path |
 |---|---|---|

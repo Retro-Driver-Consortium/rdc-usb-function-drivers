@@ -68,7 +68,7 @@ try {
     Write-Ascii $faultLog "error C2143: syntax error"
     Report "an ordinary source error is not a compiler fault" (-not (Test-CompilerFault $faultLog))
     Report "a missing build log is not a compiler fault" (-not (Test-CompilerFault (Join-Path $cd "absent.log")))
-    $compile = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "test-contract.ps1") | Where-Object { $_ -match 'if \(-not \$reuse\).*& cl.exe' })
+    $compile = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot "test-contract.ps1") | Where-Object { $_ -match 'if \(-not \$reuse\).*Invoke-HostTestCl ' })
     if ($compile.Count -ne 1) { throw "the contract suite's compile clause was not found once" }
     $compile = [scriptblock]::Create($compile[0])
     $reuse = $false
@@ -77,7 +77,7 @@ try {
     $exe = Join-Path $cd "standin.exe"
     $Dir = $cd
     $log = $faultLog
-    function cl.exe {
+    function Invoke-HostTestCl {
         $script:compilerCalls++
         if ($script:compilerCalls -eq 1 -or $script:secondFault) {
             "fatal error $script:diagnostic`: planted"
@@ -99,7 +99,7 @@ try {
         $script:secondFault = $true
         . $compile
         Report "a second compiler fault fails without a third compile" ($script:compilerCalls -eq 2 -and $built -eq 1)
-    } finally { Remove-Item -LiteralPath Function:cl.exe }
+    } finally { Remove-Item -LiteralPath Function:Invoke-HostTestCl }
     $src = Join-Path $cd "src"
     $kit = Join-Path $cd "kit"
     $ch = Join-Path $src "dep.h"

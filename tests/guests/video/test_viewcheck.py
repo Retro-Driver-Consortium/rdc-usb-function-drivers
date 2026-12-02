@@ -954,7 +954,7 @@ class ViewChecks(unittest.TestCase):
                     model.write_text(source, encoding="ascii")
                     with self.assertRaisesRegex(ValueError, "cannot probe camera model model.py"):
                         run_view.probe_model(str(model))
-        size, ids, _ = run_view.probe_model(str(run_view.DEFAULT_MODEL))
+        size, ids, _ = run_view.probe_model(str(run_view.simulator_path(run_view.__file__)))
         self.assertEqual(size, 38400)
         self.assertEqual(ids, struct.pack("<HH", run_view.CAMERA_VID, run_view.CAMERA_PID))
 

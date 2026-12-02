@@ -5,7 +5,7 @@
 # library (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-aufe.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
@@ -32,6 +32,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
@@ -57,11 +58,14 @@ $Mutants = @(
     @{ Name = "mixer-no-render-mute"; Rule = "render MUTE node absent";
        Edits = @(, @("last = FeMixerNode(out, RDCUAU_FE_MUTE, 0);", "last = FeMixerNode(out, RDCUAU_FE_SUM, 0);")) },
     @{ Name = "mixer-gain-skipped"; Rule = "gain not applied before wire conversion";
-       Edits = @(, @("if (gain != 0) RdcuUacVolScale", "if (0) RdcuUacVolScale")) },
+       Edits = @(, @(("        if (gain != 0) RdcuUacVolScale(bytes, n, (unsigned int)wire->WireSubslot,",
+                 "                                      (unsigned int)wire->Channels, gain, UAC_VOL_CHANNELS);",
+                 "" -join $NL), "")) },
     @{ Name = "rank-ascending"; Rule = "playback's ranges not 48 kHz and 44.1 kHz first";
-       Edits = @(, @("    return rate == 48000UL ? 0UL : rate == 44100UL ? 1UL : 2UL;", "    return 0UL;")) },
+       Edits = @(@("static unsigned long FeRank(unsigned long capture, unsigned long rate)$NL{$NL", "static unsigned long FeRank(unsigned long capture, unsigned long rate)$NL{$NL    (void)rate;$NL"),
+                 @("    return rate == 48000UL ? 0UL : rate == 44100UL ? 1UL : 2UL;$NL", "    return 0UL;$NL")) },
     @{ Name = "rank-capture-48"; Rule = "capture's ranges ranked as playback's";
-       Edits = @(, @("    if (capture)$NL        return 0;$NL    return rate", "    if (0)$NL        return 0;$NL    return rate")) },
+       Edits = @(, @("    if (capture)$NL        return 0;$NL", "    (void)capture;$NL")) },
     @{ Name = "pick-pin-format"; Rule = "a converted format picked by its pin format, not the wire's";
        Edits = @(, @("f->Channels, f->WireSubslot,$NL                                UAC_PLAN_BITS(f->FormatTag, f->WireBits),", "f->Channels, f->Subslot,$NL                                f->Bits,")) },
     @{ Name = "offer-skipped"; Rule = "a converted format offered at a rate the native one carries";
@@ -75,7 +79,7 @@ $Mutants = @(
     @{ Name = "extensible-24"; Rule = "a 24-bit container answered as a plain WAVEFORMATEX";
        Edits = @(, @("out->Channels > 2 || out->Container != 16 ||", "out->Channels > 2 ||")) },
     @{ Name = "admit-channels"; Rule = "a client range of fewer channels admitted";
-       Edits = @(, @("    if (maxChannels != 0xFFFFFFFFUL && maxChannels < o->Channels)", "    if (0)")) },
+       Edits = @(, @("    if (maxChannels != 0xFFFFFFFFUL && maxChannels < o->Channels)$NL        return 0;$NL", "    (void)maxChannels;$NL")) },
     @{ Name = "parse-blockalign"; Rule = "a block align that does not fit taken";
        Edits = @(, @("        w->BlockAlign != w->Channels * (container / 8) ||", "")) },
     @{ Name = "parse-mask-count"; Rule = "more positions than channels taken";
@@ -83,9 +87,9 @@ $Mutants = @(
     @{ Name = "fill-not-cleared"; Rule = "a byte taken from the ring not cleared";
        Edits = @(, @("        FeZero(buffer + r->Filled, part);", "        ;")) },
     @{ Name = "position-completed"; Rule = "playback's completions reported as its position";
-       Edits = @(, @("    return capture ? r->Completed : r->Filled;", "    return r->Completed;")) },
+       Edits = @(, @("    return capture ? r->Completed : r->Filled;$NL", "    (void)capture;$NL    return r->Completed;$NL")) },
     @{ Name = "room-no-floor"; Rule = "a ring under 16 KB";
-       Edits = @(, @("    if (want < RDCUAU_FE_RING_MIN)$NL        want = RDCUAU_FE_RING_MIN;", "    if (0)$NL        want = RDCUAU_FE_RING_MIN;")) },
+       Edits = @(, @("    if (want < RDCUAU_FE_RING_MIN)$NL        want = RDCUAU_FE_RING_MIN;$NL", "")) },
     @{ Name = "notify-every"; Rule = "every completion notifies";
        Edits = @(, @("        notify = n >= r->NotifyBytes;", "        notify = 1;")) },
     @{ Name = "write-no-notify"; Rule = "capture's writes never notify";
@@ -101,15 +105,16 @@ $Mutants = @(
     @{ Name = "time-no-rest"; Rule = "the part second dropped from the time";
        Edits = @(, @("    FeMul(rest, 10000000UL, &ph, &pl);", "    ph = 0;$NL    pl = 0;")) },
     @{ Name = "categories-render"; Rule = "RENDER claimed by a capture-only device";
-       Edits = @(, @("(render ? RDCUAU_FE_CAT_RENDER : 0UL)", "RDCUAU_FE_CAT_RENDER")) },
+       Edits = @(, @("    return RDCUAU_FE_CAT_AUDIO | (render ? RDCUAU_FE_CAT_RENDER : 0UL) |$NL", "    (void)render;$NL    return RDCUAU_FE_CAT_AUDIO | RDCUAU_FE_CAT_RENDER |$NL")) },
     @{ Name = "links-pin-to-pin"; Rule = "two filter pins joined with no node between taken";
        Edits = @(, @("        if (l->FromNode == FN && l->ToNode == FN)$NL            return RDCUAU_FE_TOPO_PIN_TO_PIN;", "        if (0)$NL            return RDCUAU_FE_TOPO_PIN_TO_PIN;")) },
     @{ Name = "hold-quiet"; Rule = "the remove hold not waiting out a quiet time";
-       Edits = @(, @("    return streams != 0 || busy != 0 || quietMs < RDCUAU_FE_REMOVE_QUIET_MS;", "    return streams != 0 || busy != 0;")) },
+       Edits = @(@("                       unsigned long heldMs)$NL{$NL", "                       unsigned long heldMs)$NL{$NL    (void)quietMs;$NL"),
+                 @("    return streams != 0 || busy != 0 || quietMs < RDCUAU_FE_REMOVE_QUIET_MS;$NL", "    return streams != 0 || busy != 0;$NL")) },
     @{ Name = "take-power"; Rule = "the remove hold taken for a device powered down";
-       Edits = @(, @("    return d0 != 0 && (streams != 0", "    return (streams != 0")) },
+       Edits = @(, @("    return d0 != 0 && (streams != 0 || opens != 0 || busy != 0);$NL", "    (void)d0;$NL    return (streams != 0 || opens != 0 || busy != 0);$NL")) },
     @{ Name = "wake-surprised"; Rule = "D0 asked after a surprise removal";
-       Edits = @(, @("    return old != 0 && surprised == 0 && down != 0;", "    return old != 0 && down != 0;")) }
+       Edits = @(, @("    return old != 0 && surprised == 0 && down != 0;$NL", "    (void)surprised;$NL    return old != 0 && down != 0;$NL")) }
 )
 
 function Build-Test {
@@ -132,19 +137,20 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs -ForcedInclude $WatchRefs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs -ForcedInclude $WatchRefs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt "-fi=$WatchRefs" @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt "-fi=$WatchRefs" @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -188,7 +194,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -223,7 +229,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuautf:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

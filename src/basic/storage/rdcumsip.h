@@ -45,6 +45,7 @@ extern "C" {
 
 /* IOR statuses (IOR.H). */
 #define RDCUMS_IP_S_SUCCESS         0x00U
+#define RDCUMS_IP_S_RETRIED         0x01U  /* IORS_SUCCESS_WITH_RETRY, the 98 DDK's IOR.H 642 */
 #define RDCUMS_IP_S_MEDIA_ERROR     0x14U
 #define RDCUMS_IP_S_INVALID_COMMAND 0x16U
 #define RDCUMS_IP_S_NO_DEVICE       0x17U

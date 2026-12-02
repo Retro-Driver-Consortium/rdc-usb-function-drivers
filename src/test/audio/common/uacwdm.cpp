@@ -10,15 +10,16 @@
 #include <initguid.h>
 #include <portcls.h>
 extern "C" {
-#pragma warning(push)
-#pragma warning(disable:4200) /* flexible arrays in the kit's USB headers */
 #if defined(_AMD64_)
 #include <usb.h>
 #else
+/* Windows 2000 DDK usbdi.h includes usbioctl.h, which declares zero-sized arrays. */
+#pragma warning(push)
+#pragma warning(disable:4200)
 #include <usbdi.h>
+#pragma warning(pop)
 #endif
 #include <usbioctl.h>
-#pragma warning(pop)
 #include "uacdesc.h"
 #include "rdcuplat.h"
 #include "uacusb.h"

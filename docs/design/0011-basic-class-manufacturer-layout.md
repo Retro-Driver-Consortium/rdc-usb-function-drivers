@@ -1,6 +1,6 @@
 # 0011 - The layout split: basic device kinds, other device classes, and manufacturer-specific drivers
 
-**Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). Section 2.1 records the maintainers' layout choices and the later placement of UAS in the class set. The original record was agreed as it stood under the maintainers' blanket decision (maintainers: "Existing and future"). The move is made by roadmap task 0.11.** It proposes how `src` and the INF-only packages are split into sets that the installer of rdc-usb-windows treats differently, how every path that names this repository's folders follows, and what a later rename of the repository touches. Its questions are roadmap questions 78 to 87; questions 78, 79, 81 and 84 carry the maintainers' answers, and 80, 82, 83 and 85 to 87 are decided under the maintainers' standing instruction; its move is roadmap task 0.11. Nothing in this record is a maintainers' decision unless it is quoted as one.
+**Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). Section 2.1 records the maintainers' layout choices and the return of UAS to the basic set. The original record was agreed as it stood under the maintainers' blanket decision (maintainers: "Existing and future"). The move is made by roadmap task 0.11.** It proposes how `src` and the INF-only packages are split into sets that the installer of rdc-usb-windows treats differently, how every path that names this repository's folders follows, and what a later rename of the repository touches. Its questions are roadmap questions 78 to 87; questions 78, 79, 81 and 84 carry the maintainers' answers, and 80, 82, 83 and 85 to 87 are decided under the maintainers' standing instruction; its move is roadmap task 0.11. Nothing in this record is a maintainers' decision unless it is quoted as one.
 
 ## Decided
 
@@ -104,10 +104,11 @@ The rule (question 83, (a)): **an item goes by how the device reaches the driver
 
 ### 2.1 Three sets (question 78, (a), answered by the maintainers: "Three sets (Recommended)")
 
-By the maintainers' later decision, relayed with the two-archive release decision, UAS is in the class set, offered and not installed by default; a drive uses Windows' own Bulk-Only driver unless the user picks UAS. Roadmap task 0.11 moves `src/basic/uas` to `src/class/uas` with paths alone and matching before and after readings (`docs/testing/layout-move.md`). The tree below records the first split.
-Roadmap question 1331 records the later change to the installer default.
+UAS moves back to the basic set at `src/basic/uas` (maintainers). This supersedes roadmap question 1331, which kept UAS in the class set and tied its default to the initial xHCI choice (maintainers: "The UAS box is ticked by default when the user picked the USB 3.0 (xHCI) option at the start of the installer. Otherwise it starts unticked.").
 
-Decided since (roadmap question 1331): UAS stays in the class set. In rdc-usb-windows' installer the UAS default follows the USB 3 (xHCI) driver choice on the Components page (maintainers: "The UAS box is ticked by default when the user picked the USB 3.0 (xHCI) option at the start of the installer. Otherwise it starts unticked."). The `/nouas` switch clears the UAS selection, and the installer excludes the UAS driver on Windows 8 to 10.
+The installer copies UAS by default and stages the RDC driver only where Windows has no UAS driver of its own. It stages RDC UAS on Windows 98, ME, 2000, XP, Vista and 7. Windows 8 to 11 keep Windows' UASPStor driver.
+
+The earlier move from `src/basic/uas` to `src/class/uas` under task 0.11 and its before and after readings are recorded in `docs/testing/layout-move.md`. The tree shows the current UAS placement.
 
 ```
 src/
@@ -117,7 +118,7 @@ src/
   basic/
     storage/            now src/storage
     cdrom/              now src/cdrom
-    uas/                now src/uas
+    uas/                UAS core, WDM front end and I/O Supervisor bridge
     hid/                now src/hid; the PenPartner kept in it
     standin/            the HID class stand-in (task 6.3)
   class/
@@ -184,6 +185,8 @@ Counted at `01f9079` by the search of the last section, for the folders that mov
 
 The move is made as one commit with no change of content but paths (`git mv` and the path edits above), the arrival checks of each map and every host test run before and after with the same results, and the test record saying so.
 
+The return of UAS to `src/basic/uas` moves the entire folder and updates the build, INF checks, import list, host and guest test paths, arrival maps and evidence, and current documentation. The `scripts/build.ps1` image table and manifest self-test classify `rdcuas.sys`, `rdcuas.inf`, `rdcuasio.pdr` and `rdcuasio.inf` as basic. The driver sources and INFs keep their contents. The C and header edits are limited to paths in test includes and comments. The UAS and storage host suites, arrival check, INF self-test, build self-test, and text and lists checks verify the move.
+
 ## 4. What names a path here from the other repositories
 
 Every reference found at the commits of "What was read", outside documents first.
@@ -215,7 +218,7 @@ Every reference found at the commits of "What was read", outside documents first
 
 The installer is rdc-usb-windows's (its tasks 11.9 and 13.5, and the bundling choice above); this is what this repository asks of it.
 
-- **Basic and class:** copied by default, in every package, as the maintainers' bundling choice and their question ("Class are meant to be copied by default no?") have it. **Staged and bound only where the system has no driver of its own** for the kind, for the basic set as the maintainers state it (maintainers: "Basic drivers will only be staged by installer if the existing system does not have it."), and for the class set alike, by the three ways of rdc-usb-windows's record 0012, section 11.5: a driver not for the system (its family, version or architecture, or a file or binding it needs absent) is left out and not copied; where Windows' own driver, or the user's NUSB on 98 SE as its task 11.21 finds it, serves the device, shown by an INF on the system whose models bind the device's ids (a driver file alone is no evidence), this project's driver is copied only, neither staged nor bound, for the user to choose by hand; where nothing serves the kind, it is staged and bound, so that a device plugged in later finds it. For the basic set this means, for example, `usbstor.sys` with `usbstor.inf` on ME and 2000 and later keeps Bulk-Only disks, and Windows' UAS driver on 8 and later keeps UAS (where the UAS driver is not offered at all). Which INF Windows is offered automatically on which system, and which waits for a reading, is decided by question 27 as (a), and the system and dependency gate of the INF-only packages is question 76's; both apply inside "always installed", per INF and system. How the bundling choice and question 27 meet is for rdc-usb-windows's record of the bundling.
+- **Basic and class:** copied by default, in every package, as the maintainers' bundling choice and their question ("Class are meant to be copied by default no?") have it. **Staged and bound only where the system has no driver of its own** for the kind, for the basic set as the maintainers state it (maintainers: "Basic drivers will only be staged by installer if the existing system does not have it."), and for the class set alike, by the three ways of rdc-usb-windows's record 0012, section 11.5: a driver not for the system (its family, version or architecture, or a file or binding it needs absent) is left out and not copied; where Windows' own driver, or the user's NUSB on 98 SE as its task 11.21 finds it, serves the device, shown by an INF on the system whose models bind the device's ids (a driver file alone is no evidence), this project's driver is copied only, neither staged nor bound, for the user to choose by hand; where nothing serves the kind, it is staged and bound, so that a device plugged in later finds it. For the basic set this means, for example, `usbstor.sys` with `usbstor.inf` on ME and 2000 and later keeps Bulk-Only disks, and Windows' UASPStor driver keeps UAS on Windows 8 to 11 (section 2.1). Which INF Windows is offered automatically on which system, and which waits for a reading, is decided by question 27 as (a), and the system and dependency gate of the INF-only packages is question 76's; both apply inside "always installed", per INF and system. How the bundling choice and question 27 meet is for rdc-usb-windows's record of the bundling.
 - **Manufacturer:** not copied by default, as the maintainers' question has it ("Only manufacturer ones not?"), and offered as their answer to question 84 has it (maintainers: "(c) Both (Recommended)"): the manufacturer drivers whose ids match a device present are listed by name, unticked, and one unticked box takes the rest, for devices to be plugged in later. Nothing of the set is installed unless the user ticks it. What this repository adds for the installer: each manufacturer driver's or list's ids and the name to show, in its folder; a list that takes a device from a driver already serving it (`absptr`'s, `usbmidi`'s) says so beside its name, so the page can say it too (the wording is the maintainers'). A Realtek network driver, if one is ever carried, leaves the packages once WINLAN exists (question 87).
 
 ## 6. A later rename of the repository

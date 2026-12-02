@@ -21,9 +21,8 @@ The image builders inherit only the whole build's private temporary folder;
 they do not repeat a compile on a compiler fault.
 
 The image manifest gains a fifth column, set, from an explicit image-name
-table: basic, class, manufacturer or test. UAS is in the class set. Under
-the maintainers' original two-zip decision, UAS was offered as an opt-in.
-Roadmap question 1331 records the current installer default. Rig programs
+table: basic, class, manufacturer or test. UAS is in the basic set (record 0011,
+section 2.1). Rig programs
 are test. An unknown image fails collection naming the image.
 No device code, arrival map, contract or image build flags change.
 

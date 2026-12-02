@@ -109,6 +109,8 @@ static int Ctx;                 /* the transport's context, its address checked 
 static int BadCall;             /* a command given outside work context or with a lock held */
 static UCHAR Written[0x20000];  /* the writes' data, one after another */
 static ULONG WrittenLen;
+static int TimedSplit;
+static int SplitFirstProgress;
 static ULONG WriteLba[4];       /* each write's first block */
 static int NWrites;
 static UCHAR NoSenseKey;        /* the key a REQUEST SENSE answers with */
@@ -143,6 +145,8 @@ static UCHAR Pattern(UCHAR unit, ULONG at)
     return (UCHAR)((at * 7) ^ (at >> 9) ^ (unit * 0x31));
 }
 
+static ULONG ProbeDelay;
+
 static void XtCommand(void *Context, RDCUMS_XCMD *c)
 {
     XT_UNIT *u;
@@ -166,6 +170,25 @@ static void XtCommand(void *Context, RDCUMS_XCMD *c)
         NSeen++;
     }
     c->SenseLength = 0;
+    if (TimedSplit != 0 && c->Timed) {
+        c->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        if (c->Cdb[0] == 0x03) {
+            c->Proof.Flags |= RDCUST_PROGRESS;
+        } else if (c->Cdb[0] == 0x2A) {
+            if (TimedSplit++ == 1) {
+                if (SplitFirstProgress) {
+                    c->Proof.Flags |= RDCUST_PROGRESS;
+                }
+            } else {
+                c->Proof.Flags |= RDCUST_UNCERTAIN;
+                Answer(c, RDCUMS_S_ERROR, 0x02, 0);
+                return;
+            }
+        }
+    }
+    if (c->ProbeGeneration != 0 && ProbeDelay != 0) {
+        ClFhAdvance(ProbeDelay);
+    }
     if (GoneAfter >= 0 && NSeen - 1 >= GoneAfter) {
         Answer(c, RDCUMS_S_NO_DEVICE, 0, 0);
         return;
@@ -457,6 +480,454 @@ static UCHAR Big[0x200200];
 /* The cases                                                          */
 /* ------------------------------------------------------------------ */
 
+static ULONG Qualified;
+static ULONG Proved;
+static ULONG RejectQualification;
+
+static BOOLEAN XtQualify(void *Context, ULONG Gen, BOOLEAN Release)
+{
+    CHECK(Context == &Ctx && Gen == 41, "Context == &Ctx && Gen == 41");
+    if (Release) {
+        Proved++;
+    }
+    return (BOOLEAN)(!RejectQualification);
+}
+
+static void XtQualified(RDCUMS_INST *inst, ULONG gen)
+{
+    CHECK(inst == Inst && gen == 41, "inst == Inst && gen == 41");
+    Qualified++;
+}
+
+static ULONG QualifyRound(void)
+{
+    ULONG nb = 0;
+    ULONG result;
+
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    result = RdcuMsClass.Work(Inst, &nb);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    ClFhSetContext(CLFH_CTX_WORK);
+    if (result == RDCUCL_WORK_IDLE) {
+        return 0;
+    }
+    CHECK(result == RDCUCL_WORK_PASS_DONE, "result == RDCUCL_WORK_PASS_DONE");
+    return nb;
+}
+
+static void TestQualification(void)
+{
+    static const ULONG retry[] = { 1000, 5000, 15000, 30000, 60000 };
+    ULONG start;
+    ULONG i;
+    int n;
+    int mode;
+
+    for (mode = 0; mode <= 6; mode++) {
+        Start(2);
+        Units[0].Rmb = 0;
+        Units[1].Rmb = (UCHAR)(mode == 3 ? 0x80 : 0);
+        Xp.Qualification = XtQualify;
+        CHECK(Attach() == RDCUCL_OK, "Attach() == RDCUCL_OK");
+        Qualified = Proved = 0;
+        RejectQualification = (ULONG)(mode == 5);
+        ProbeDelay = (mode == 4) ? 5000UL : 0;
+        CHECK(RdcuMsStartQualification(Inst, 41, XtQualified), "RdcuMsStartQualification(Inst, 41, XtQualified)");
+        CHECK(!RdcuMsStartQualification(Inst, 42, XtQualified), "!RdcuMsStartQualification(Inst, 42, XtQualified)");
+        n = NSeen;
+        start = RdcuClClockMs();
+        if (mode <= 1) {
+            for (i = 0; i < sizeof(retry) / sizeof(retry[0]); i++) {
+                Arm(0, RDCUMS_S_ERROR, 0x02, 0x02, 0x04, 18, 0);
+                Force.Sense[13] = 0x07; /* operation in progress */
+                CHECK(QualifyRound() == start + retry[i], "QualifyRound() == start + retry[i]");
+                CHECK(Qualified == 0 && NSeen == n + (int)i + 1, "Qualified == 0 && NSeen == n + (int)i + 1");
+                if (mode == 0) {
+                    ClFhSetClock(start + retry[i] - 1);
+                    CHECK(QualifyRound() == start + retry[i], "QualifyRound() == start + retry[i]");
+                    CHECK(NSeen == n + (int)i + 1, "NSeen == n + (int)i + 1");
+                }
+                ClFhSetClock(start + retry[i]);
+            }
+            if (mode == 1) {
+                Arm(0, RDCUMS_S_ERROR, 0x02, 0x02, 0x04, 18, 0);
+                Force.Sense[13] = 0x01;
+            }
+        } else if (mode == 2) {
+            Units[1].Last++; /* another media geometry on an affected LUN */
+        } else if (mode == 6) {
+            Arm(0, RDCUMS_S_ERROR, 0x02, 0x06, 0x29, 18, 0);
+        }
+        CHECK(QualifyRound() == 0, "QualifyRound() == 0");
+        if (mode == 6) {
+            CHECK(Qualified == 1 && Proved == 1 && NSeen == n + 5,
+                  "reset UNIT ATTENTION is consumed before probing capacity");
+        } else if (mode == 0) {
+            CHECK(Qualified == 1 && Proved == 1 && NSeen == n + 9, "Qualified == 1 && Proved == 1 && NSeen == n + 9");
+        } else {
+            CHECK(Qualified == 0 && Proved == 0, "Qualified == 0 && Proved == 0");
+            n = NSeen;
+            ClFhAdvance(70000UL);
+            CHECK(QualifyRound() == 0 && NSeen == n, "QualifyRound() == 0 && NSeen == n");
+        }
+        ProbeDelay = 0;
+        Finish(0, __LINE__);
+    }
+}
+
+static UCHAR CbiOp;
+static int CbiBadReset;
+static int CbiRejectWrite;
+static int CbiFailWriteData;
+static ULONG CbiResets;
+static ULONG CbiProbes;
+
+static RDCUCL_STATUS CbiTestControl(const UCHAR *setup, PVOID buffer, ULONG want, ULONG *n)
+{
+    const UCHAR *cdb = (const UCHAR *)buffer;
+
+    if (setup[0] != 0x21 || setup[1] != 0 || want != 12 || cdb == NULL) {
+        return RDCUCL_E_STALL;
+    }
+    *n = want;
+    CbiOp = cdb[0];
+    if (CbiOp == 0x2A && CbiRejectWrite) {
+        CbiRejectWrite = 0;
+        *n = 0;
+        return RDCUCL_E_STALL;
+    }
+    if (CbiOp == 0x1D && cdb[1] == 0x04) {
+        CbiResets++;
+    } else if (CbiOp == 0x00 || CbiOp == 0x25) {
+        CbiProbes++;
+    }
+    return RDCUCL_OK;
+}
+
+static void CbiTestWait(RDCUCL_HOST *host, PVOID context)
+{
+    RDCUCL_PIPE *pipe;
+    RDCUCL_XFER *x;
+    UCHAR *data;
+    int i;
+
+    (void)host;
+    (void)context;
+    for (i = 0; i < FAKE_PIPES; i++) {
+        pipe = &FakeLe.Pipes[i];
+        x = pipe->Head;
+        if (!pipe->InUse || x == NULL) {
+            continue;
+        }
+        if (CbiOp == 0x2A && CbiFailWriteData != 0 && pipe->Type == 2) {
+            CHECK(FakeLeComplete(pipe, CbiFailWriteData == 1 ? RDCUCL_E_STALL : RDCUCL_E_IO, 0),
+                  "CBI model fails the write data phase without a byte count");
+            return;
+        }
+        data = (UCHAR *)x->Buffer;
+        memset(data, 0, x->Length);
+        if (pipe->Type == 3) {
+            if (CbiOp == 0x1D && CbiBadReset == 2) {
+                CHECK(FakeLeComplete(pipe, RDCUCL_E_TIMEOUT, 0),
+                      "CBI model times out reset completion");
+                return;
+            }
+            if (CbiOp == 0x1D && CbiBadReset) {
+                data[1] = 1;
+            }
+        } else if (CbiOp == 0x12 && x->Length >= 36) {
+            data[4] = 31;
+        } else if (CbiOp == 0x25 && x->Length >= 8) {
+            data[3] = 31;
+            data[6] = 2;    /* 512 bytes */
+        } else if (CbiOp == 0x5A && x->Length >= 8) {
+            data[1] = 6;
+        } else if (CbiOp == 0x03 && x->Length >= 18) {
+            if (CbiFailWriteData == 1) {
+                SenseOf(data, 0x0B, 0, 0);
+            } else {
+                SenseOf(data, 6, 0x29, 0);
+            }
+        }
+        CHECK(FakeLeComplete(pipe, RDCUCL_OK, x->Length), "CBI model completes submitted transfer");
+    }
+}
+
+static void TestCbiQualification(void)
+{
+    static const UCHAR cfg[] = {
+        9, 2, 39, 0, 1, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 3, 8, 6, 0, 0,
+        7, 5, 0x81, 2, 64, 0, 0,
+        7, 5, 0x02, 2, 64, 0, 0,
+        7, 5, 0x83, 3, 2, 0, 1
+    };
+    int fail;
+
+    for (fail = 0; fail <= 1; fail++) {
+        Start(1);
+        FakeLe.Config = cfg;
+        FakeLe.ConfigLength = sizeof(cfg);
+        FakeLe.ControlAnswer = CbiTestControl;
+        Host.WaitHook = CbiTestWait;
+        CbiBadReset = fail;
+        CbiResets = CbiProbes = 0;
+        ClFhEnter(&Host, CLFH_ENT_ATTACH);
+        CHECK(RdcuMsClass.Attach(&Host, FakeLeDev(), 0, &Inst) == RDCUCL_OK,
+              "native CBI attach");
+        ClFhLeave(&Host, CLFH_ENT_ATTACH);
+        ClFhSetContext(CLFH_CTX_WORK);
+        CHECK(NArrived == 1 && CbiResets == 0, "CBI attach reads fixed medium");
+        if (Inst != NULL) {
+            Qualified = Proved = 0;
+            CbiProbes = 0;
+            CHECK(RdcuMsStartQualification(Inst, 41, XtQualified),
+                  "CBI qualification starts");
+            CHECK(QualifyRound() == 0 && CbiResets == 1 && FakeLe.PipeResets == 3,
+                  "CBI qualification sends command block reset and restores three pipes");
+            CHECK(fail ? (Qualified == 0 && CbiProbes == 0) :
+                         (Qualified == 1 && CbiProbes == 2),
+                  "CBI reset completion must succeed before readiness and capacity");
+            if (!fail) {
+                memset(&Req, 0, sizeof(Req));
+                Req.Unit = Arrived[0];
+                Read10(Req.Cdb, 0, 1);
+                Req.Cdb[0] = 0x2A;
+                Req.CdbLength = 10;
+                Req.Direction = RDCUMS_DIR_OUT;
+                Req.Data = Big;
+                Req.DataLength = 512;
+                Req.Sense = SenseBuf;
+                Req.SenseRoom = sizeof(SenseBuf);
+                Req.Flags = RDCUMS_RQ_TIMED;
+                Req.Timing.AcceptedMs = RdcuClClockMs();
+                Req.Timing.ActiveMs = 20000UL;
+                Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+                CbiRejectWrite = 1;
+                RdcuMsExecute(Inst, &Req);
+                CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                      Req.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK |
+                                          RDCUST_TASK_ENDED | RDCUST_DISPATCHED),
+                      "timed CBI preserves the failed write and learns from reset sense");
+
+                CbiFailWriteData = 1;
+                RdcuMsExecute(Inst, &Req);
+                CHECK((Req.Proof.Flags & (RDCUST_UNCERTAIN | RDCUST_REPLAY_SAFE)) == RDCUST_UNCERTAIN,
+                      "timed CBI: zero reported bytes and ABORTED COMMAND leave a stalled write ambiguous");
+
+                CbiFailWriteData = 2;
+                RdcuMsExecute(Inst, &Req);
+                CHECK((Req.Proof.Flags & (RDCUST_UNCERTAIN | RDCUST_HANDBACK |
+                                          RDCUST_TASK_ENDED)) ==
+                      (RDCUST_UNCERTAIN | RDCUST_HANDBACK | RDCUST_TASK_ENDED),
+                      "CBI reset ends the task but cannot rule out write data");
+
+                CbiBadReset = 2;
+                RdcuMsExecute(Inst, &Req);
+                CHECK((Req.Proof.Flags & RDCUST_TASK_ENDED) == 0 && CbiResets == 3,
+                      "CBI reset timeout leaves no task-end proof");
+                CbiFailWriteData = 0;
+                RdcuMsExecute(Inst, &Req);
+                CHECK(CbiResets == 4 && CbiOp == 0x1D && Req.Status != RDCUMS_S_SUCCESS,
+                      "CBI retries the failed reset before issuing another command");
+                CbiBadReset = 0;
+
+                CbiFailWriteData = 2;
+                FakeLe.PipeCancelStatus = RDCUCL_E_REFUSED;
+                RdcuMsExecute(Inst, &Req);
+                CHECK(Req.Status == RDCUMS_S_ISOLATED &&
+                      (Req.Proof.Flags & (RDCUST_UNCERTAIN | RDCUST_HANDBACK |
+                                          RDCUST_TASK_ENDED | RDCUST_REPLAY_SAFE)) == RDCUST_UNCERTAIN &&
+                      CbiResets == 4,
+                      "timed CBI: failed drain isolates before reset and supplies no handback or task end");
+                CbiFailWriteData = 0;
+            }
+        }
+        Detach();
+        CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+              "CBI qualifier retires the unit and uses the contract's work context");
+    }
+}
+
+static ULONG BotTag;
+static ULONG BotLength;
+static UCHAR BotOp;
+static UCHAR BotKey;
+static UCHAR BotAsc;
+static UCHAR BotAscq;
+static int BotFailed;
+static int BotMoved;
+static int BotCutoff;
+static int BotDeferred;
+static ULONG BotSenseReads;
+static int BotDataPending;
+static int BotRemovable;
+
+static void BotTestWait(RDCUCL_HOST *host, PVOID context)
+{
+    RDCUCL_PIPE *pipe;
+    RDCUCL_XFER *x;
+    RDCUCL_STATUS status;
+    UCHAR *data;
+    ULONG got;
+    int i;
+
+    (void)host;
+    (void)context;
+    for (i = 0; i < FAKE_PIPES; i++) {
+        pipe = &FakeLe.Pipes[i];
+        x = pipe->Head;
+        if (!pipe->InUse || x == NULL) {
+            continue;
+        }
+        data = (UCHAR *)x->Buffer;
+        got = x->Length;
+        status = RDCUCL_OK;
+        if (pipe->Address == 0x02 && got == 31 && RdcuClUtGet32(data) == 0x43425355UL) {
+            BotTag = RdcuClUtGet32(data + 4);
+            BotLength = RdcuClUtGet32(data + 8);
+            BotOp = data[15];
+            BotDataPending = BotLength != 0;
+            if (BotOp == 0x03) {
+                BotSenseReads++;
+            }
+        } else if (BotDataPending) {
+            BotDataPending = 0;
+            if (BotFailed && (BotOp == 0x28 || BotOp == 0x2A)) {
+                got = BotMoved ? got : 0;
+                status = BotFailed == 2 ? RDCUCL_E_IO : RDCUCL_E_STALL;
+            } else if (pipe->Address == 0x81) {
+                memset(data, 0, got);
+                if (BotOp == 0x12 && got >= 36) {
+                    data[1] = (UCHAR)(BotRemovable ? 0x80 : 0);
+                    data[4] = 31;
+                } else if (BotOp == 0x25 && got >= 8) {
+                    data[3] = 31;
+                    data[6] = 2;
+                } else if (BotOp == 0x5A && got >= 8) {
+                    data[1] = 6;
+                } else if (BotOp == 0x03 && got >= 18) {
+                    SenseOf(data, BotKey, BotAsc, BotAscq);
+                    if (BotDeferred) {
+                        data[0] = 0x71;
+                    }
+                }
+            }
+        } else if (pipe->Address == 0x81 && got == 13) {
+            memset(data, 0, got);
+            RdcuClUtPut32(data, 0x53425355UL);
+            RdcuClUtPut32(data + 4, BotTag);
+            if (BotFailed && (BotOp == 0x28 || BotOp == 0x2A)) {
+                RdcuClUtPut32(data + 8, BotLength);
+                data[12] = 1;
+                BotFailed = 0;
+                if (BotCutoff) {
+                    ClFhAdvance(21501UL);
+                }
+            }
+        }
+        CHECK(FakeLeComplete(pipe, status, got), "BOT model completes submitted transfer");
+    }
+}
+
+static void TestBotTimedSense(void)
+{
+    static const UCHAR cfg[] = {
+        9, 2, 32, 0, 1, 1, 0, 0x80, 50,
+        9, 4, 0, 0, 2, 8, 6, 0x50, 0,
+        7, 5, 0x81, 2, 64, 0, 0,
+        7, 5, 0x02, 2, 64, 0, 0
+    };
+    RDCUMS_UNIT_INFO info;
+    ULONG proof;
+    ULONG reads;
+    int i;
+
+    for (i = 0; i < 10; i++) {
+        Start(1);
+        FakeLe.Config = cfg;
+        FakeLe.ConfigLength = sizeof(cfg);
+        Host.WaitHook = BotTestWait;
+        BotFailed = 0;
+        BotRemovable = i >= 3 && i < 9;
+        ClFhEnter(&Host, CLFH_ENT_ATTACH);
+        CHECK(RdcuMsClass.Attach(&Host, FakeLeDev(), 0, &Inst) == RDCUCL_OK,
+              "native BOT attach");
+        ClFhLeave(&Host, CLFH_ENT_ATTACH);
+        ClFhSetContext(CLFH_CTX_WORK);
+        CHECK(NArrived == 1 && Arrived[0] != NULL, "BOT disk is available");
+        if (Inst == NULL || NArrived != 1) {
+            Detach();
+            return;
+        }
+        memset(&Req, 0, sizeof(Req));
+        Req.Unit = Arrived[0];
+        Req.CdbLength = 10;
+        Read10(Req.Cdb, 0, 1);
+        Req.Cdb[0] = (UCHAR)(i == 0 ? 0x28 : 0x2A);
+        Req.Direction = (UCHAR)(i == 0 ? RDCUMS_DIR_IN : RDCUMS_DIR_OUT);
+        Req.SenseRoom = sizeof(SenseBuf);
+        Req.Sense = SenseBuf;
+        Req.Data = Big;
+        Req.DataLength = 512;
+        Req.Flags = RDCUMS_RQ_TIMED;
+        if (i == 9) {
+            RdcuMsUnitInfo(Req.Unit, &info);
+            Req.Flags |= RDCUMS_RQ_STAMPED;
+            Req.Stamp = info.MediumGen;
+        }
+        Req.Timing.AcceptedMs = RdcuClClockMs();
+        Req.Timing.ActiveMs = 20000UL;
+        Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+        BotFailed = i == 8 ? 2 : 1;
+        if (i == 8) {
+            FakeLe.PipeCancelStatus = RDCUCL_E_REFUSED;
+        }
+        BotMoved = i == 4;
+        BotCutoff = i == 3;
+        BotDeferred = i == 6;
+        BotKey = (UCHAR)(i == 2 ? 2 : i == 5 ? 7 : i == 9 ? 0x0B : 6);
+        BotAsc = (UCHAR)(i == 2 ? 4 : i == 5 ? 0x27 : i == 7 ? 0x28 : i == 9 ? 0 : 0x29);
+        BotAscq = (UCHAR)(i == 2 ? 1 : 0);
+        reads = BotSenseReads;
+        RdcuMsExecute(Inst, &Req);
+        proof = Req.Proof.Flags;
+        if (i == 8) {
+            CHECK(Req.Status == RDCUMS_S_ISOLATED && BotSenseReads == reads &&
+                  (proof & (RDCUST_UNCERTAIN | RDCUST_HANDBACK |
+                            RDCUST_TASK_ENDED | RDCUST_REPLAY_SAFE)) == RDCUST_UNCERTAIN,
+                  "timed BOT: failed drain isolates without replay, task end or handback");
+            Detach();
+            CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+                  "timed BOT: isolated work retires after the transfer has returned");
+            continue;
+        }
+        CHECK((Req.Status & 0x3F) == RDCUMS_S_ERROR && Req.ScsiStatus == 2 &&
+              Req.Transferred == 0, "timed BOT preserves the original CHECK CONDITION");
+        CHECK((proof & (RDCUST_DISPATCHED | RDCUST_HANDBACK | RDCUST_TASK_ENDED)) ==
+              (RDCUST_DISPATCHED | RDCUST_HANDBACK | RDCUST_TASK_ENDED),
+              "timed BOT preserves failed task evidence through auto-sense");
+        CHECK(((proof & RDCUST_NEVER_STARTED) != 0) == (i < 3),
+              "timed BOT proves no start only with trusted pre-execution sense and no data");
+        CHECK(BotSenseReads == reads + (i == 3 ? 0UL : 1UL) &&
+              ((Req.Status & RDCUMS_S_SENSE_VALID) != 0) == (i != 3),
+              "timed BOT does not renew the budget to fetch sense");
+        if (i == 9) {
+            CHECK((proof & (RDCUST_PROGRESS | RDCUST_UNCERTAIN | RDCUST_REPLAY_SAFE)) == 0,
+                  "timed BOT: clean ABORTED COMMAND with zero data does not make a write replay-safe");
+        }
+        if (i < 3) {
+            ClFhAdvance(100UL);
+            RdcuMsExecute(Inst, &Req);
+            CHECK(Req.Status == RDCUMS_S_SUCCESS && Req.Transferred == 512,
+                  "timed BOT read or write can be retried after a pre-execution rejection");
+        }
+        Detach();
+        CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+              "timed BOT retires the device and uses the contract's work context");
+    }
+}
+
 static void TestRefused(void)
 {
     Start(9);
@@ -552,6 +1023,40 @@ static void TestTransferLimit(void)
     }
 }
 
+static void TestTimedSplit(int firstProgress)
+{
+    Start(1);
+    SplitFirstProgress = firstProgress;
+    Xp.MaxXfer = 65536;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "timed split: attached");
+    if (NArrived == 1) {
+        memset(&Req, 0, sizeof(Req));
+        Req.Unit = Arrived[0];
+        Read10(Req.Cdb, 0, 129);
+        Req.Cdb[0] = 0x2A;
+        Req.CdbLength = 10;
+        Req.Direction = RDCUMS_DIR_OUT;
+        Req.Data = Big;
+        Req.DataLength = 65536UL + 512;
+        Req.Sense = SenseBuf;
+        Req.SenseRoom = sizeof(SenseBuf);
+        Req.Flags = RDCUMS_RQ_TIMED;
+        Req.Timing.AcceptedMs = RdcuClClockMs();
+        Req.Timing.ActiveMs = 20000UL;
+        Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+        TimedSplit = 1;
+        RdcuMsExecute(Inst, &Req);
+        TimedSplit = 0;
+        CHECK((Req.Status & 0x3F) == RDCUMS_S_ERROR && Req.Transferred == 65536 &&
+              (Req.Proof.Flags & (RDCUST_UNCERTAIN | RDCUST_PROGRESS |
+                                  RDCUST_NEVER_STARTED | RDCUST_HANDBACK)) ==
+                    (RDCUST_UNCERTAIN | RDCUST_HANDBACK |
+                     (firstProgress ? RDCUST_PROGRESS : 0UL)),
+              "timed split: sense cannot add or erase write progress or uncertainty");
+    }
+    Finish(0, __LINE__);
+}
+
 static void TestReadWrite(void)
 {
     UCHAR cdb[10];
@@ -632,6 +1137,48 @@ static void TestReadWrite(void)
     Req.TimeoutMs = 5000;
     RdcuMsExecute(Inst, &Req);
     CHECK(Req.Status == RDCUMS_S_SUCCESS && Seen[NSeen - 1].TimeoutMs == 5000, "the request's own bound given");
+    Finish(0, __LINE__);
+}
+
+/* Before the scoped request fields exist, run these through the default
+   bound to record the active-budget discrepancy on the original core. */
+static void TestScopedActiveCaps(void)
+{
+    static const UCHAR cdb[10] = {0x35};
+    static const ULONG caps[] = {20000UL, 55000UL, 60000UL};
+    unsigned int i;
+    int before;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "scoped caps: attach");
+    if (NArrived != 1) {
+        Finish(0, __LINE__);
+        return;
+    }
+    for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        memset(&Req, 0, sizeof(Req));
+        Req.Unit = Arrived[0];
+        memcpy(Req.Cdb, cdb, sizeof(cdb));
+        Req.CdbLength = 10;
+        Req.Direction = RDCUMS_DIR_NONE;
+        Req.Sense = SenseBuf;
+        Req.SenseRoom = sizeof(SenseBuf);
+#if defined(RDCUMS_RQ_TIMED)
+        Req.Flags = RDCUMS_RQ_TIMED;
+        Req.Timing.AcceptedMs = RdcuClClockMs();
+        Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + caps[i] + 20000UL;
+        Req.Timing.ActiveMs = caps[i];
+#endif
+        before = NSeen;
+        RdcuMsExecute(Inst, &Req);
+        CHECK(NSeen == before + 1 && Seen[before].TimeoutMs == caps[i],
+              "scoped caps: transport receives exact active milliseconds");
+        printf("scoped cap: requested %lu ms, transport saw %lu ms\n",
+               caps[i], NSeen == before + 1 ? Seen[before].TimeoutMs : 0UL);
+    }
+    Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_NONE, NULL, 0);
+    CHECK(Seen[NSeen - 1].TimeoutMs == 20000UL,
+          "scoped caps: next untimed request uses its original cap");
     Finish(0, __LINE__);
 }
 
@@ -1008,8 +1555,14 @@ RDCU_TEST_MAIN_VOID(rdcumsxtBody)
     TestRefused();
     TestAttach();
     TestTransferLimit();
+    TestTimedSplit(0);
+    TestTimedSplit(1);
     TestReadWrite();
     TestAnswers();
+    TestScopedActiveCaps();
+    TestQualification();
+    TestCbiQualification();
+    TestBotTimedSense();
     TestCacheFlush();
     TestGoneRefused();
     TestKept();

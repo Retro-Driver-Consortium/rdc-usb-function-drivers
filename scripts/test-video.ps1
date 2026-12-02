@@ -4,11 +4,11 @@
 # each compiler's own C library (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-video.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants]
+#       [-NoMutants] [-AlterJobs <n>] [-NoLegs]
 #
 # The test, tests\host\rdcuvdtc.c, holds the core to its rules on the
 # class-driver contract, over the fake lower edge bound to the fake host
@@ -41,6 +41,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -79,9 +80,14 @@ $Mutants = @(
     @{ Name = "stop-resets-not-awaited"; Rule = "a stop taken during a reset does not wait for every reset begun to end";
        Edits = @(, @("        if (u->ResetsEnded == u->ResetGen) {", "        if (u->ResetGen != 0) {")) },
     @{ Name = "format-21-byte-taken"; Rule = "an uncompressed format descriptor of 21 bytes taken (its bBitsPerPixel one byte past it), as the file arrived";
-       Edits = @(, @("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */", "            if (d[0] < 21) {                 /* a fixed part shorter than the checks need */")) },
+       Edits = @(@("            ULONG fixed = (d[2] == VS_FORMAT_UNCOMPRESSED ? 27 : 28);$NL", ""),
+                 @("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */$NL", "            if (d[0] < 21) {                 /* a fixed part shorter than the checks need */$NL")) },
     @{ Name = "mjpeg-short-taken"; Rule = "an MJPEG format descriptor shorter than its 11-byte fixed part taken, as the file arrived";
-       Edits = @(, @("            if (d[0] < 11) {", "            if (0) {")) },
+       Edits = @(, @(("            if (d[0] < 11) {",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (short)\n`", u->Vid, u->Pid);",
+                 "                break;",
+                 "            }",
+                 "" -join $NL), "")) },
     @{ Name = "get-cur-start"; Rule = "the probe starts from GET_CUR, as usbvideo.c did, not from the camera's defaults (uvc.c, record 0014 section 4)";
        Edits = @(, @("VsCtl(u, GET_DEF, VS_PROBE_CONTROL, probe, plen, NULL) != USB_OK", "VsCtl(u, GET_CUR, VS_PROBE_CONTROL, probe, plen, NULL) != USB_OK")) },
     @{ Name = "def-garbage-kept"; Rule = "what a refused GET_DEF left in the structure kept (against a camera that leaves garbage)";
@@ -111,11 +117,11 @@ $Mutants = @(
     @{ Name = "intervals-unsorted"; Rule = "a discrete interval list kept in the descriptor's order";
        Edits = @(, @("for (j = n; j > 0 && R->Interval[j - 1] > v; j--)", "for (j = n; j > 0 && 0; j--)")) },
     @{ Name = "eof-not-held"; Rule = "the end bit of a payload that goes on taken at once";
-       Edits = @(, @("        if (u->DeferEof) u->PendingEof = 1;", "        if (0) u->PendingEof = 1;")) },
+       Edits = @(, @("        if (u->DeferEof) u->PendingEof = 1;                     /* after the rest of the payload */$NL        else FrameDone(u);$NL", "        FrameDone(u);$NL")) },
     @{ Name = "bulk-no-split"; Rule = "a bulk payload that spans transfers not followed";
-       Edits = @(, @("    if (len == size && u->BulkPayload > len && len >= 2 && p[0] >= 2 && p[0] <= len) {", "    if (0) {")) },
+       Edits = @(, @("    }$NL    if (len == size && u->BulkPayload > len && len >= 2 && p[0] >= 2 && p[0] <= len) {$NL        u->PayloadLeft = u->BulkPayload - len;$NL        u->DeferEof = 1;$NL", "")) },
     @{ Name = "fid-ignored"; Rule = "a new frame id not a new frame";
-       Edits = @(, @("    if (u->FidValid && (fl & 1) != u->Fid) FrameDone(u);", "    if (0) FrameDone(u);")) },
+       Edits = @(, @("    if (u->FidValid && (fl & 1) != u->Fid) FrameDone(u);       /* a new frame began */$NL", "           /* a new frame began */$NL")) },
     @{ Name = "error-bit-ignored"; Rule = "the header's error bit not carried to the frame";
        Edits = @(, @("    if (fl & 0x40) u->FillErr = 1;", "    ;")) },
     @{ Name = "size-ignored"; Rule = "a frame of the wrong size not flagged";
@@ -131,9 +137,14 @@ $Mutants = @(
     @{ Name = "iso-packets-overlap"; Rule = "the packets not back to back (question 833)";
        Edits = @(, @("x->Pkt[i].Offset = i * per;", "x->Pkt[i].Offset = 0;")) },
     @{ Name = "iso-max-ignored"; Rule = "packets beyond the layer below's largest transfer (question 833)";
-       Edits = @(, @("if (maxXfer && npkt * u->Alts[a].Bytes > maxXfer)", "if (0)")) },
+       Edits = @(, @("        if (maxXfer && npkt * u->Alts[a].Bytes > maxXfer) npkt = maxXfer / u->Alts[a].Bytes ? maxXfer / u->Alts[a].Bytes : 1;$NL", "")) },
     @{ Name = "bulk-max-ignored"; Rule = "a bulk transfer beyond the layer below's largest (question 834)";
-       Edits = @(, @("        if (maxXfer && size > maxXfer) {", "        if (0) {")) },
+       Edits = @(, @(("        if (maxXfer && size > maxXfer) {",
+                 "            /* a payload larger than the layer below's transfers: it then spans",
+                 "               several transfers, each ending on a whole number of packets */",
+                 "            size = maxXfer;",
+                 "        }",
+                 "" -join $NL), "")) },
     @{ Name = "bulk-short-error"; Rule = "a short bulk transfer an error (question 834)";
        Edits = @(, @("    } else {$NL        x->X.Flags = RDCUCL_XF_SHORT_OK;$NL    }", "    } else {$NL        x->X.Flags = 0;$NL    }")) },
     @{ Name = "bulk-one-transfer"; Rule = "the bulk pipe stated with one transfer, six given (question 834)";
@@ -141,7 +152,8 @@ $Mutants = @(
     @{ Name = "retry-lost"; Rule = "a refused resubmit not given to Work (question 835)";
        Edits = @(, @("        u->Retry = 1;                                   /* Work tries again */", "        ;")) },
     @{ Name = "retry-not-again"; Rule = "Work not asked again while the resubmit is refused (question 835)";
-       Edits = @(, @("    *NotBefore = RdcuClClockMs() + RETRY_MS;$NL    return RDCUCL_WORK_PASS_DONE;", "    return RDCUCL_WORK_IDLE;")) },
+       Edits = @(@("    BOOLEAN go, retry = FALSE, recover;$NL    ULONG k;$NL", "    BOOLEAN go, retry = FALSE, recover;$NL    ULONG k;$NL    (void)NotBefore;$NL"),
+                 @("    *NotBefore = RdcuClClockMs() + RETRY_MS;$NL    return RDCUCL_WORK_PASS_DONE;$NL", "    return RDCUCL_WORK_IDLE;$NL")) },
     @{ Name = "kept-freed"; Rule = "the buffers a kept transfer may hold freed at the stop (question 835)";
        Edits = @(, @("    if (!u->Kept) FreeBuffers(u);", "    FreeBuffers(u);")) },
     @{ Name = "kept-detach-frees"; Rule = "the instance that holds a kept transfer freed at the detach (question 835)";
@@ -165,13 +177,13 @@ $Mutants = @(
     @{ Name = "order-ignored"; Rule = "completions put together in the order they come, not the order given (question 835)";
        Edits = @(, @("if (u->X[k].Done && u->X[k].Order == u->NextDone) x = &u->X[k];", "if (u->X[k].Done) x = &u->X[k];")) },
     @{ Name = "nested-assembles"; Rule = "a completion that comes while another is put together puts its own together at once (question 835)";
-       Edits = @(, @("    if (u->Assembling) {$NL        RdcuClUnlock(u->Host, tok);$NL        return;$NL    }", "    if (0) {$NL        RdcuClUnlock(u->Host, tok);$NL        return;$NL    }")) },
+       Edits = @(, @("    if (u->Assembling) {$NL        RdcuClUnlock(u->Host, tok);$NL        return;$NL    }$NL", "")) },
     @{ Name = "kept-restart-reused"; Rule = "a restart whose stop found a kept transfer goes on (question 835)";
        Edits = @(, @("    if (u->Kept) return RDCUCL_E_KEPT;             /* the stop found", "    if (0) return RDCUCL_E_KEPT;             /* the stop found")) },
     @{ Name = "control-if-not-given"; Rule = "a control interface not given to the core taken (question 831)";
        Edits = @(, @(" ||$NL        !((info.InterfaceMask[Number / 32] >> (Number % 32)) & 1)", "")) },
     @{ Name = "stop-in-reset-lost"; Rule = "a stop taken during the reset not ended at its end (question 836)";
-       Edits = @(, @("            if (u->Running && !u->Want) {", "            if (0) {")) },
+       Edits = @(, @("            if (u->Running && !u->Want) {$NL                RdcuClUnlock(u->Host, tok);$NL                StopNow(u, TRUE, FALSE);$NL                continue;$NL            }$NL", "")) },
     @{ Name = "detach-no-wait"; Rule = "the detach not waiting out a reset's gate (question 835)";
        Edits = @(, @("    StopNow(u, TRUE, TRUE);", "    StopNow(u, TRUE, FALSE);")) },
     @{ Name = "refused-place-kept"; Rule = "a refused submit's place in the order not given back (question 835)";
@@ -195,7 +207,13 @@ $Mutants = @(
     @{ Name = "component-len-two"; Rule = "white balance component sent and read as two bytes, not four";
        Edits = @(, @("    return (USHORT)(Sel == WINUSB_VCTL_WB_COMP ? 4 : 2);", "    return 2;")) },
     @{ Name = "auto-range-asked"; Rule = "an automatic control asked GET_MIN, GET_MAX and GET_RES, which it need not answer (question 1064)";
-       Edits = @(@("    if (IsAuto(s)) {", "    if (0) {"), @("    if (!IsAuto(s) && s != WINUSB_VCTL_POWERLINE) {", "    if (s != WINUSB_VCTL_POWERLINE) {")) },
+       Edits = @(@(("    if (IsAuto(s)) {",
+                   "        /* SET_CUR, GET_CUR, GET_INFO and GET_DEF alone are mandatory; the value is 0 or 1",
+                   "           (UVC 1.5, Tables 4-33, 4-37, 4-42 and 4-44; question 1064) */",
+                   "        c->Min = 0; c->Max = 1; c->Res = 1;",
+                   "    } else if (s == WINUSB_VCTL_POWERLINE) {",
+                   "" -join $NL), "    if (s == WINUSB_VCTL_POWERLINE) {$NL"),
+                 @("    if (!IsAuto(s) && s != WINUSB_VCTL_POWERLINE) {$NL", "    if (s != WINUSB_VCTL_POWERLINE) {$NL")) },
     @{ Name = "powerline-top-any-version"; Rule = "power line frequency's value 3 taken from a camera of UVC 1.1";
        Edits = @(, @("top = u->Bcd >= 0x0150 ? 3 : 2;", "top = 3;")) },
     @{ Name = "powerline-reversed-taken"; Rule = "power line frequency's range taken with its minimum above its maximum";
@@ -209,7 +227,7 @@ $Mutants = @(
     @{ Name = "info-wrong-request"; Rule = "GET_INFO asked by GET_LEN's code (0x85)";
        Edits = @(, @("#define GET_INFO                0x86", "#define GET_INFO                0x85")) },
     @{ Name = "manual-auto-not-off"; Rule = "a manual set made while its automatic control is on (question 1063)";
-       Edits = @(, @("            if (on != 0) {$NL                r = CtlSet(u, a, 0);", "            if (0) {$NL                r = CtlSet(u, a, 0);")) },
+       Edits = @(, @("            if (on != 0) {$NL                r = CtlSet(u, a, 0);$NL                if (r != USB_OK) return r;$NL            }$NL", "")) },
     @{ Name = "manual-auto-always-set"; Rule = "the automatic control set off by every manual set, though it is off";
        Edits = @(, @("            if (on != 0) {", "            if (1) {")) },
     @{ Name = "manual-mode-not-kept"; Rule = "manual mode not kept for a reset where no set of the automatic control was needed (question 1066)";
@@ -219,7 +237,8 @@ $Mutants = @(
     @{ Name = "restore-auto-on-not-left"; Rule = "a manual control set again while its automatic control was last set on";
        Edits = @(, @("            if (a != 0 && (u->ControlSet & (1UL << a)) && u->ControlValue[a] != 0) continue;", "")) },
     @{ Name = "restore-refusal-ignored"; Rule = "a refused set of the restore not answered by the reset's restore";
-       Edits = @(, @("            if (r != USB_OK && Stop) return r;", "")) },
+       Edits = @(@("    int pass, r;$NL", "    int pass, r;$NL    (void)Stop;$NL"),
+                 @("            if (r != USB_OK && Stop) return r;$NL", "$NL")) },
     # the merge's descriptor checks (record 0044, section 22; questions 1110 to 1118)
     @{ Name = "even-sides-unchecked"; Rule = "a 12-bit frame of odd sides taken (question 1118)";
        Edits = @(, @("        if ((w & 1) || (h & 1)) return 1;      /* the chroma planes halve the sides */", "        ;")) },
@@ -248,25 +267,85 @@ $Mutants = @(
     @{ Name = "still-not-cleared-empty"; Rule = "a header-only still payload marks the next frame (question 1116)";
        Edits = @(, @("    if (u->FillLen == 0) { u->FillStill = 0; return; }", "    if (u->FillLen == 0) { return; }")) },
     @{ Name = "signed-ignored"; Rule = "brightness and hue not signed (question 1117)";
-       Edits = @(, @("    if (s == WINUSB_VCTL_BRIGHTNESS || s == WINUSB_VCTL_HUE) {", "    if (0) {")) },
+       Edits = @(, @(("    if (s == WINUSB_VCTL_BRIGHTNESS || s == WINUSB_VCTL_HUE) {",
+                 "        c->Value = (LONG)(SHORT)(c->Value & 0xFFFF);",
+                 "        c->Min   = (LONG)(SHORT)(c->Min & 0xFFFF);",
+                 "        c->Max   = (LONG)(SHORT)(c->Max & 0xFFFF);",
+                 "        c->Def   = (LONG)(SHORT)(c->Def & 0xFFFF);",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = "getcur-short-ignored"; Rule = "a short GET_CUR of the probe taken as answered (question 1114)";
-       Edits = @(, @("        if (got < plen) {", "        if (0) {")) },
+       Edits = @(, @(("        if (got < plen) {",
+                 "            RdcuClUtLog(RDCUCL_UT_ERR, `"video %04x:%04x: probe rejected: GET_CUR answered %u of %u bytes\n`",",
+                 "                        u->Vid, u->Pid, got, plen);",
+                 "            return USB_ERR_IO;",
+                 "        }",
+                 "" -join $NL), "")) },
     @{ Name = "payload-1-accepted"; Rule = "a probe payload below 2 taken (question 1114)";
-       Edits = @(, @("        if (payload < 2) {", "        if (0) {")) },
+       Edits = @(, @(("        if (payload < 2) {",
+                 "            RdcuClUtLog(RDCUCL_UT_ERR, `"video %04x:%04x: probe rejected: payload %u\n`", u->Vid, u->Pid, payload);",
+                 "            return USB_ERR_PARAM;",
+                 "        }",
+                 "" -join $NL), "")) },
     @{ Name = "frame-index-taken"; Rule = "a frame index 0 or above the count taken (question 1111)";
-       Edits = @(, @("    if (idx == 0 || idx > bNumFrames) {", "    if (0) {")) },
+       Edits = @(@("       before any field of the frame is read */$NL", "       before any field of the frame is read */$NL    (void)bNumFrames;$NL"),
+                 @(("    if (idx == 0 || idx > bNumFrames) {",
+                   "        RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: format %u frame %u left out (index)\n`", u->Vid, u->Pid, u->FmtIdx[f], idx);",
+                   "        return;",
+                   "    }",
+                   "" -join $NL), "")) },
     @{ Name = "frame-seen-taken"; Rule = "a frame index seen before taken again (question 1111)";
-       Edits = @(, @("    for (k = 0; k < F->NumFrames; k++) if (u->FrIdx[f][k] == idx) {", "    for (k = 0; k < F->NumFrames; k++) if (0) {")) },
+       Edits = @(, @(("    for (k = 0; k < F->NumFrames; k++) if (u->FrIdx[f][k] == idx) {",
+                 "        RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: format %u frame %u left out (seen before)\n`", u->Vid, u->Pid, u->FmtIdx[f], idx);",
+                 "        return;",
+                 "    }",
+                 "" -join $NL), "    for (k = 0; k < F->NumFrames; k++) ;$NL")) },
     @{ Name = "format-index-taken"; Rule = "a format index 0 taken (question 1112)";
-       Edits = @(, @("            if (d[3] == 0) {                    /* bFormatIndex 0 */", "            if (0) {                    /* bFormatIndex 0 */")) },
+       Edits = @(, @(("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (short)\n`", u->Vid, u->Pid);",
+                 "                break;",
+                 "            }",
+                 "            if (d[3] == 0) {                    /* bFormatIndex 0 */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (index)\n`", u->Vid, u->Pid);",
+                 "" -join $NL), ("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (short)\n`", u->Vid, u->Pid);",
+                 "" -join $NL))) },
     @{ Name = "format-seen-taken"; Rule = "a format index seen before taken again (question 1112)";
-       Edits = @(, @("            for (k = 0; k < (int)u->Pub.NumFormats; k++) if (u->FmtIdx[k] == d[3]) seen = 1;", "            for (k = 0; k < (int)u->Pub.NumFormats; k++) if (0) seen = 1;")) },
+       Edits = @(, @(("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (short)\n`", u->Vid, u->Pid);",
+                 "                break;",
+                 "            }",
+                 "            if (d[3] == 0) {                    /* bFormatIndex 0 */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (index)\n`", u->Vid, u->Pid);",
+                 "                break;",
+                 "            }",
+                 "            seen = 0;",
+                 "            for (k = 0; k < (int)u->Pub.NumFormats; k++) if (u->FmtIdx[k] == d[3]) seen = 1;",
+                 "" -join $NL), ("            if (d[0] < fixed) {                 /* a fixed part shorter than the checks need */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (short)\n`", u->Vid, u->Pid);",
+                 "                break;",
+                 "            }",
+                 "            if (d[3] == 0) {                    /* bFormatIndex 0 */",
+                 "                RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: a format left out (index)\n`", u->Vid, u->Pid);",
+                 "                break;",
+                 "            }",
+                 "            seen = 0;",
+                 "            for (k = 0; k < (int)u->Pub.NumFormats; k++) ;",
+                 "" -join $NL))) },
     @{ Name = "frame-subtype-taken"; Rule = "a frame under a format of another subtype taken (question 1111)";
        Edits = @(, @("            if ((d[2] == VS_FRAME_UNCOMPRESSED && fmtSub[f] != VS_FORMAT_UNCOMPRESSED) ||", "            if ((0) ||")) },
     @{ Name = "frame-length-taken"; Rule = "a frame of a length other than 26 + 4n or 38 taken (question 1111)";
-       Edits = @(, @("    if (type == 0 ? d[0] != 38 : d[0] != 26 + 4 * type) {", "    if (0) {")) },
+       Edits = @(, @(("    if (type == 0 ? d[0] != 38 : d[0] != 26 + 4 * type) {",
+                 "        RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: format %u frame %u left out (length)\n`", u->Vid, u->Pid, u->FmtIdx[f], idx);",
+                 "        return;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = "frame-bitrate-taken"; Rule = "a frame whose minimum bit rate is above its maximum taken (question 1111)";
-       Edits = @(, @("    if (d[2] != VS_FRAME_FRAME_BASED && GET32(d + 9) > GET32(d + 13)) {", "    if (0) {")) },
+       Edits = @(, @(("    if (d[2] != VS_FRAME_FRAME_BASED && GET32(d + 9) > GET32(d + 13)) {",
+                 "        RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: format %u frame %u left out (bit rate)\n`", u->Vid, u->Pid, u->FmtIdx[f], idx);",
+                 "        return;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = "continuous-min-zero"; Rule = "a continuous range whose minimum is 0 taken (question 1111)";
        Edits = @(, @("mn == 0 || ", "")) },
     @{ Name = "continuous-zero-step"; Rule = "a continuous range whose step is 0 taken (question 1111)";
@@ -278,7 +357,11 @@ $Mutants = @(
     @{ Name = "discrete-zero-kept"; Rule = "a zero discrete value kept (question 1111)";
        Edits = @(, @("            if (v == 0) continue;", "            ;")) },
     @{ Name = "discrete-default-taken"; Rule = "a discrete frame whose default is not among its values taken (question 1111)";
-       Edits = @(, @("        if (!found) {", "        if (0) {")) },
+       Edits = @(, @(("            return;",
+                 "        }",
+                 "        if (!found) {",
+                 "            RdcuClUtLog(RDCUCL_UT_INFO, `"video %04x:%04x: format %u frame %u left out (default)\n`", u->Vid, u->Pid, u->FmtIdx[f], idx);",
+                 "" -join $NL), "")) },
     @{ Name = "bpp-pairing-taken"; Rule = "a GUID whose bits per pixel do not match taken (question 1111)";
        Edits = @(, @("            if (d[2] == VS_FORMAT_UNCOMPRESSED && GuidBpp(d + 5, &want) && d[21] != want) {", "            if (d[2] == VS_FORMAT_UNCOMPRESSED && GuidBpp(d + 5, &want) && 0) {")) },
     @{ Name = "input-header-taken"; Rule = "a VS input header whose length does not match its counts taken (question 1113)";
@@ -300,7 +383,13 @@ $Mutants = @(
     @{ Name = "still-not-cleared-start"; Rule = "the still bit not cleared at the start (question 1116)";
        Edits = @(, @("    u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0; u->FillStill = 0;", "    u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0;")) },
     @{ Name = "probe-interval-taken"; Rule = "a negotiated interval not the frame's taken (question 1114)";
-       Edits = @(, @("        if (interval == 0 || !IntervalOk(u->IvPtr[fi][fr], u->IvCount[fi][fr], interval)) {", "        if ((void)sizeof(&IntervalOk), 0) {")) }
+       Edits = @(@("    int r, a = -1;$NL$NL", "    int r, a = -1;$NL$NL    (void)IntervalOk;$NL"),
+                 @(("        if (interval == 0 || !IntervalOk(u->IvPtr[fi][fr], u->IvCount[fi][fr], interval)) {",
+                   "            RdcuClUtLog(RDCUCL_UT_ERR, `"video %04x:%04x: probe rejected: interval %u not the frame's\n`",",
+                   "                        u->Vid, u->Pid, interval);",
+                   "            return USB_ERR_PARAM;",
+                   "        }",
+                   "" -join $NL), "")) }
 )
 
 function Build-Test {
@@ -324,22 +413,23 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image
         # this build did not make (a failed build that could not replace an
         # older one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -383,7 +473,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -417,7 +507,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuvdtc:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

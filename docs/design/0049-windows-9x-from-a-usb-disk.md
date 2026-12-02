@@ -1,6 +1,6 @@
 # 0049 - Windows 95, 98, 98 SE and ME started from a USB disk: the boot disk's INT 13h after the take-over, its 32-bit path, the shutdown
 
-**Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). The maintainers moved the USB-boot work to release 2 (roadmap questions 1344 to 1346). The probe is here and the optional Own body moved to rdc-usb-windows (its record 0085).** Eighteen questions, roadmap 1128 to 1145, each decided under the maintainers' standing instruction by its recommended option, an independent review agreeing; the maintainers answered four points since (section 12): task 5.6 was originally assigned to release 1, the names of section 9 are accepted, rdc-usb-core's change to the xHCI take-over is to be made with the build, and question 1137 is weighed with WINUSB 1.4-pre's way as a suggestion, not copied. Section 14 records the 98 SE and ME interfaces in questions 1336 to 1340. Its unknowns (section 8) are read in guests before its code is relied on. U1, read first, found Windows started from a USB disk on SeaBIOS not starting before any take-over of ours (the firmware's INT 13h under Windows inferred as the cause), and section 13 moves the VxD's ownership of the boot controller to its `Device_Init` (questions 1140 to 1145).
+**Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). The maintainers moved the USB-boot work to release 2 (roadmap questions 1344 to 1346). The probe is here and the optional Own body moved to rdc-usb-windows (its record 0085).** Eighteen questions, roadmap 1128 to 1145, each decided under the maintainers' standing instruction by its recommended option, an independent review agreeing; the maintainers answered four points since (section 12): task 5.6 was originally assigned to release 1, the names of section 9 are accepted, rdc-usb-core's change to the xHCI take-over is to be made with the build, and question 1137 is weighed with WINUSB 1.4-pre's way as a suggestion, not copied. Section 14 records the 98 SE and ME interfaces in questions 1336 to 1340 and 1349. Its unknowns (section 8) are read in guests before its code is relied on. U1, read first, found Windows started from a USB disk on SeaBIOS not starting before any take-over of ours (the firmware's INT 13h under Windows inferred as the cause), and section 13 moves the VxD's ownership of the boot controller to its `Device_Init` (questions 1140 to 1145).
 
 **Roadmap:** task 5.6 (`docs/roadmap-release-2.md`), which this record answers as a design; record 0027, section 2.6, and record 0034, sections 2.8 and 2.11 (questions 563, 673 and 804), whose rule for a disk the BIOS presents it replaces for the matched disk (section 4); rdc-usb-windows's parts (section 9), which need a record of their own there before their code; rdc-usb-dos's task 11.6 ("Windows 95 started from a USB disk"), which is that repository's own driver and is not changed here.
 
@@ -119,7 +119,7 @@ WINUSB has one component: the VxD that owns the controller also serves INT 13h a
 
 ## 11. Questions
 
-Roadmap questions in `docs/roadmap.md`: 1128 (section 3), 1129 to 1131 (section 5), 1132 and 1133 (section 4), 1134 and 1136 (section 6), 1135 and 1137 (section 7), 1138 (section 9), 1139 (section 10), 1140 to 1145 (section 13), 1146 (section 13.4) and 1336 to 1340 (section 14).
+Roadmap questions in `docs/roadmap.md`: 1128 (section 3), 1129 to 1131 (section 5), 1132 and 1133 (section 4), 1134 and 1136 (section 6), 1135 and 1137 (section 7), 1138 (section 9), 1139 (section 10), 1140 to 1145 (section 13), 1146 (section 13.4) and 1336 to 1340 and 1349 (section 14).
 
 ## 12. The maintainers' answers
 
@@ -367,11 +367,12 @@ and Size, then these entries in order.
   means no claim is needed for it. REFUSED means the VxD did not accept
   the publication and starts no access using that tuple. An unknown
   answer, including ACCEPTED_UNPROVEN_HALT, is a failure and cannot
-  establish the boot path. Ops has Size, CoreVersion and entries DevInfo, Pipe0,
-  Submit, CancelRequest, CancelOne, QueueWork and Acknowledge. Direct
-  core entries use their rdcuhost.h signatures/contexts and must use
-  x86 cdecl; supply cdecl wrappers if the core uses another convention. QueueWork(Host,
-  Device, Request) accepts one request (core status 0) or fails without
+  establish the boot path. The 36-byte Ops prefix has Size, CoreVersion
+  and entries DevInfo, Pipe0, Submit, CancelRequest, CancelOne, QueueWork
+  and Acknowledge. Size 44 adds Resident and Poll as described below.
+  Direct core entries use their rdcuhost.h signatures and contexts. They
+  use x86 cdecl, with wrappers where the core uses another convention.
+  QueueWork(Host, Device, Request) accepts one request (core status 0) or fails without
   callback. Request fields are Size, Operation (1 Open, 2 Close,
   3 SelectConfig, 4 SelectAlt, 5 ResetPipe, 6 ResetDevice), Pipe, Bytes,
   Select, Length, Count, Interface, Alternate, ResetKind, Complete and
@@ -459,6 +460,42 @@ and Size, then these entries in order.
   failure without a success event. No waiting at an interrupts-off AEP
   while a kernel DPC, worker or IRQ would have to run.
 
+#### Resident controller operations (proposed, question 1349)
+
+The link remains version 1, size 52. A VxD that supports the resident
+operations advertises RDCU_MSBV_CAP_RESIDENT (80h), making Capabilities
+FFh. A VxD without that support advertises 7Fh. The controller still
+requires the 7Fh bits and ignores unknown higher bits. It publishes the
+44-byte Ops table only if bit 80h is set and it implements both entries.
+Otherwise it publishes Size 36, the original table. The two entries are
+appended after Acknowledge and use x86 cdecl:
+
+- Resident(Host, Enter) returns ACCEPTED or REFUSED. Enter 1 switches
+  this controller's host services to the resident set. The VxD calls it
+  only during Reverse preparation after the WDM drain and flush. A
+  refusal leaves the WDM owner and its services in place. Enter 0
+  restores normal services on rollback and is legal only before
+  System_Exit. Repeating either request in its resulting state is
+  accepted without another switch.
+- Poll(Host) runs one pass of the controller in the caller's context,
+  delivering completions inline. It returns ACCEPTED in resident mode
+  and REFUSED otherwise. It may be called with interrupts disabled.
+  Hardware waits in Poll and the registered Stop use bounded polled
+  spins, up to two seconds per hardware wait and ten seconds for Stop
+  as a whole (record 0075, section 10.2).
+
+QueueWork opens, closes, selections and resets run in normal mode.
+Reverse prepares its pipes before Resident(Host, 1). In resident mode
+QueueWork refuses without a callback and both cancel entries refuse.
+The resident path uses Submit on the prepared pipes, Poll and the
+registered Stop. Request buffers are linearly contiguous. The host must
+handle their physical mappings.
+
+The VxD checks the published size before accessing either appended entry.
+For a WDM-owned boot controller with Size 36, the VxD returns REFUSED
+from Reverse. The WDM owner stays in place and the route publishes no
+handoff proof. An Own-only route still uses its own polled core.
+
 ### 14.3 IOS and shutdown implementation boundary (question 1338)
 
 The side in rdcumsis tracks reservation, bound WDM, active IOS, draining,
@@ -493,6 +530,30 @@ core work/completion services, and a D0 controller whose routing and
 PCI access remain valid. It must not call NTKERN, use WDM IRPs, depend on
 IRQ/DPC delivery or wait on its workers after System_Exit. U7 must check
 these services and shutdown ordering separately on 98 SE and ME.
+
+Under the proposed resident extension (question 1349), the WDM
+controller driver reserves locked memory at start. The resident host
+uses pushfd/cli locks, a clock that makes no NTKERN call and inline
+completion delivery from Poll. It uses no DPC, IRQ, work thread or IRP.
+FD drains and flushes with its bulk pipes open, then closes admission at
+the URB adapter before calling Reverse. The adapter checks that no lower
+requests or pipe callbacks are owed at the switch. QueueWork Open during
+Reverse preparation borrows the core handles for those same endpoints.
+A link Close releases the borrow. Reverse enters resident mode after
+preparing the service. If acceptance is lost after entry, Reverse
+restores the normal services with Resident(Host, 0) before
+System_Exit, subject to the same fault rule for failed restoration in
+section 14.2. A REFUSED Reverse leaves the WDM pipes usable, so FD
+reopens adapter and service admission. On commit or unknown ownership,
+the adapter gate stays closed.
+
+The host checks cover both table sizes, both capability settings
+and unknown higher bits. The FD host checks exercise Reverse refusal
+and acceptance and count lower stack requests with the adapter gate
+closed and after rollback. The VxD checks the published Ops size. The
+guest readings still need the Windows controller and VxD implementations
+together to check polling and late writes.
+
 The x86 storage front end looks up the link and asks the attached bus for
 the live PDO tuple before it binds. The bind transaction delays IOS child
 publication until a fixed 512-byte Bulk-Only disk with the matched LUN and
@@ -551,11 +612,10 @@ terminal for this session. A subsequent START with that same PDO tuple
 is refused, since the reservation and ownership cannot be re-established
 by PnP START alone.
 A successful Reverse gives the PDR the match and resident service
-together. Its matched I/O leaves the SYS path at publication. A surprise
-removal after Reverse can still make WDM teardown send pipe aborts and
-closes. The rdc-usb-windows producer must complete or refuse those calls
-as stale WDM requests without touching the resident owner's controller,
-waiting for its work, or changing ownership. The
+together. Its matched I/O leaves the SYS path at publication. After a
+committed Reverse, the WDM adapter refuses new transfers and blocks
+synchronous requests to the lower stack. Surprise removal can retire
+the local adapter state without issuing pipe requests. The
 ordinary IOS AER table remains in use until the critical-shutdown AEP
 so other IOS devices can complete their lifecycle. It may still enter
 the SYS after System_Exit and use its kernel locks or queue a DPC.
@@ -602,9 +662,12 @@ FD handoff claim and the Windows controller and Own VxD receipts proving
 the matching handoff version, exact binaries, FD pin, core ABI, chosen
 controller or complete EHCI routing group, and static load prerequisites.
 A registry value, arbitrary matching checksum or probe VxD is no proof.
-No new registry receipt is used. Zero claims no capability. Publish version 1 only after the FD
-U7, adoption, late-write, both-drains and hand-back readings in section
-14.5 on 98 SE and ME with the rdc-usb-windows record 0075 producer.
+No new registry receipt is used. For the release 2 boot handoff on
+98 SE and ME, both x86 descriptors and the receipt publish Bridge 1
+and Handoff 1. Version 1 declares an implemented and host-checked
+FD capability.
+The Windows capability proofs and the guest readings in section 14.5
+are still required.
 
 For reads, emit one ASCII LF-terminated line per successful state
 transition to debug port E9h in the reading build:
@@ -630,11 +693,17 @@ the existing byte output to E9h.
 ### 14.5 Status
 
 The x86 images implement the matched bind, IOS activation and both drains,
-and publish Bridge 0 and Handoff 0. Host tests cover the shared route
+and publish Bridge 1 and Handoff 1. Host tests cover the shared route
 logic, the WDM boot front end and IOS transport accounting. The actual
 PDR queue and DCB glue remain build-only, as detailed in the FD host and
 build record (docs/testing/storage-boot-link.md). The Own VxD, controller-side record 0075 entries, controller and
 Own receipts, and the converter's reader belong to rdc-usb-windows.
+The resident Ops extension is proposed in question 1349. The FD header
+declares it and the host checks read its layout and capability rules.
+FD closes WDM pipe admission at Reverse and reopens it on safe refusal.
+The controller's resident host services and the VxD's use of the
+extension belong to rdc-usb-windows. The RDCU9XFD descriptor fields
+remain Bridge 1 and Handoff 1.
 Release 2 tasks 5.6 and 5.6-R cover that integration and the 98 SE and ME readings:
 U7, matched IOS adoption, late writes, both drains, and firmware
 hand-back with a host comparison of the final write-back, all with the

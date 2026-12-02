@@ -4,11 +4,11 @@
 # with each compiler's own C library (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-printer.ps1
 #       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild]
-#       [-NoMutants] [-TimeoutSec <seconds, 600>]
+#       [-NoMutants] [-AlterJobs <n>] [-TimeoutSec <seconds, 600>]
 #
 # The tests: tests\host\rdcuprtp.c, made from usb-wdm-free's hosttest.c by the
 # range map scripts\arrival-prn\prn-ranges.json, linked with
@@ -42,6 +42,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -69,6 +70,7 @@ $TestInc = @{ "rdcuprwt" = @("$TestDir\prnwdm") + $Inc + @("$Root\src\common") }
 
 # Each mutant: a name, the rule it breaks, and its edits (fragment,
 # replacement) of rdcupren.c (record 0040, section 9.6).
+$NL = "`r`n"
 $Mutants = @(
     @{ Name = 'alt-retry-none'; Rule = 'the transfer size not asked again at the stack''s default';
        Edits = @(, @('        if (st == RDCUCL_E_NOMEM || st == RDCUCL_E_GONE)', '        if (1)')) },
@@ -77,15 +79,20 @@ $Mutants = @(
     @{ Name = 'size-default'; Rule = 'each pipe asked at the stack''s default first';
        Edits = @(, @('    size = SizeOf(dev, RDCUPR_XFER_WANT);', '    size = SizeOf(dev, RDCUPR_XFER_DEFAULT);')) },
     @{ Name = 'size-no-clamp'; Rule = 'RDCUCL_Q_MAX_TRANSFER not heeded';
-       Edits = @(, @('        most != 0 && most < want)', '        most != 0 && most < 0)')) },
+       Edits = @(, @("    if (RdcuClDevQuery(dev, RDCUCL_Q_MAX_TRANSFER, &most) == RDCUCL_OK &&$NL        most != 0 && most < want)$NL        return most;$NL", "    (void)RdcuClDevQuery(dev, RDCUCL_Q_MAX_TRANSFER, &most);$NL")) },
     @{ Name = 'alt-not-selected'; Rule = 'the chosen alternate not selected';
-       Edits = @(, @('    if (inst->Alt.Alternate != 0) {', '    if (0) {')) },
+       Edits = @(, @(("    if (inst->Alt.Alternate != 0) {",
+                 "        st = RdcuClIfSelect(inst->Dev, inst->Alt.Interface, inst->Alt.Alternate);",
+                 "        if (st != RDCUCL_OK)",
+                 "            return st;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = 'quirk-ignored'; Rule = 'the bidirectional quirk not applied';
        Edits = @(, @('                        RdcuPrQuirks((RDCUPR_U16)', '                        0 * RdcuPrQuirks((RDCUPR_U16)')) },
     @{ Name = 'wrong-interface'; Rule = 'the alternate chosen outside the interface the host names';
        Edits = @(, @('        OnlyInterface(cfg, info.ConfigLength, interface_number);', '        OnlyInterface(cfg, info.ConfigLength, 0);')) },
     @{ Name = 'no-data-taken'; Rule = 'data taken on protocol 03 alone';
-       Edits = @(, @('    else if (write && inst->Alt.Protocol == RDCUPR_PROTO_1284_4)', '    else if (0)')) },
+       Edits = @(, @("    else if (write && inst->Alt.Protocol == RDCUPR_PROTO_1284_4)$NL        st = RDCUPR_E_NO_DATA;$NL", "")) },
     @{ Name = 'id-no-fallback'; Rule = 'GET_DEVICE_ID not asked again with the plain interface';
        Edits = @(, @('        if ((st == RDCUCL_OK && *got >= 2) || inst->Alt.Interface == 0)', '        if (1)')) },
     @{ Name = 'id-short-taken'; Rule = 'an id answer under 2 bytes taken';
@@ -95,7 +102,7 @@ $Mutants = @(
     @{ Name = 'id-spec-index'; Rule = 'the alternate left out of GET_DEVICE_ID''s wIndex';
        Edits = @(, @('    ULONG spec = ((ULONG)inst->Alt.Interface << 8) | inst->Alt.Alternate;', '    ULONG spec = ((ULONG)inst->Alt.Interface << 8);')) },
     @{ Name = 'id-wide'; Rule = 'the id''s data stage not cut to RDCUCL_Q_MAX_CONTROL';
-       Edits = @(, @('    if (inst->MaxControl != 0 && cap > inst->MaxControl)', '    if (0)')) },
+       Edits = @(, @("    if (inst->MaxControl != 0 && cap > inst->MaxControl)$NL        cap = inst->MaxControl;$NL", "")) },
     @{ Name = 'reset-no-other'; Rule = 'SOFT_RESET never tried as 23h';
        Edits = @(, @('    st = Class(inst, 0x23, 2,', '    st = Class(inst, 0x21, 2,')) },
     @{ Name = 'reset-other-not-kept'; Rule = 'SOFT_RESET''s 23h form not kept';
@@ -109,9 +116,40 @@ $Mutants = @(
     @{ Name = 'poll-slice'; Rule = 'the status read before 1,500 ms';
        Edits = @(, @('        op->NextPoll = op->SubmitAt + RDCUPR_SLICE_MS;', '        op->NextPoll = op->SubmitAt + 1000UL;')) },
     @{ Name = 'poll-after-end-none'; Rule = 'no status read after a failure or the limit';
-       Edits = @(, @('    if (write && !op->Cancel && !op->Next) {', '    if (0) {')) },
+       Edits = @(, @(("    if (write && !op->Cancel && !op->Next) {",
+                 "        op->Polling = TRUE;",
+                 "        RdcuClUnlock(inst->Host, tok);",
+                 "        (void)ReadStatus(inst, NULL);",
+                 "        tok = RdcuClLock(inst->Host);",
+                 "        op->Polling = FALSE;",
+                 "        if (op->Phase != PH_WORK) {",
+                 "            RdcuClUnlock(inst->Host, tok);",
+                 "            return;",
+                 "        }",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = 'limit-none'; Rule = 'a write never given up';
-       Edits = @(, @('        if (w->Limit != 0 && Reached(now, w->SubmitAt + w->Limit)) {', '        if (0) {')) },
+       Edits = @(@(("        if (w->Limit != 0 && Reached(now, w->SubmitAt + w->Limit)) {",
+                   "            w->GiveUp = TRUE;",
+                   "            cw = AskCancel(&inst->Out);",
+                   "        } else {",
+                   "            if (!w->PollDue && !w->Polling && Reached(now, w->NextPoll)) {",
+                   "                w->PollDue = TRUE;",
+                   "                wake = TRUE;",
+                   "            }",
+                   "            if (!w->PollDue && !w->Polling)",
+                   "                Earliest(&have, &due, w->NextPoll);",
+                   "            if (w->Limit != 0)",
+                   "                Earliest(&have, &due, w->SubmitAt + w->Limit);",
+                   "" -join $NL), "        if (!w->PollDue && !w->Polling && Reached(now, w->NextPoll)) {$NL            w->PollDue = TRUE;$NL            wake = TRUE;$NL"),
+                 @("        }$NL    }$NL    if (!inst->Stop && r->Phase == PH_XFER && !r->GiveUp && !r->Cancel) {$NL", ("        }",
+                   "        if (!w->PollDue && !w->Polling)",
+                   "            Earliest(&have, &due, w->NextPoll);",
+                   "        if (w->Limit != 0)",
+                   "            Earliest(&have, &due, w->SubmitAt + w->Limit);",
+                   "    }",
+                   "    if (!inst->Stop && r->Phase == PH_XFER && !r->GiveUp && !r->Cancel) {",
+                   "" -join $NL))) },
     @{ Name = 'limit-from-start'; Rule = 'the write''s limit from its start, not each transfer''s';
        Edits = @(, @('        op->SubmitAt = RdcuClClockMs();', '        op->SubmitAt = op->Done == 0 ? RdcuClClockMs() : op->SubmitAt;')) },
     @{ Name = 'limit-status'; Rule = 'a write given up ends as cancelled';
@@ -127,7 +165,18 @@ $Mutants = @(
     @{ Name = 'next-during-poll'; Rule = 'the next transfer submitted while the status is read';
        Edits = @(, @('        if (op->Polling || p->Cancelling != 0 || p->Starting != 0) {', '        if (p->Cancelling != 0 || p->Starting != 0) {')) },
     @{ Name = 'next-never'; Rule = 'the next transfer after a status read never submitted';
-       Edits = @(, @('    if (op->Next && !op->Cancel) {', '    if (0) {')) },
+       Edits = @(, @(("    }",
+                 "    if (op->Next && !op->Cancel) {",
+                 "        if (p->Cancelling != 0 || p->Starting != 0 || inst->Resetting) {",
+                 "            /* CancelXfer, Submit or ResetEnd wakes Work again */",
+                 "            RdcuClUnlock(inst->Host, tok);",
+                 "            return;",
+                 "        }",
+                 "        p->Starting++;",
+                 "        RdcuClUnlock(inst->Host, tok);",
+                 "        (void)Submit(inst, write, FALSE);",
+                 "        return;",
+                 "" -join $NL), "")) },
     @{ Name = 'cancel-ignored'; Rule = 'a cancel not marked';
        Edits = @(, @('        op->Cancel = TRUE;', '        op->Cancel = FALSE;')) },
     @{ Name = 'cancel-work-status'; Rule = 'a cancel that Work ends reports the failure';
@@ -153,7 +202,7 @@ $Mutants = @(
     @{ Name = 'detach-owed'; Rule = 'a write Work owed not ended at the detach';
        Edits = @(, @('        End(inst, &inst->W, RDCUCL_E_GONE, &tw);', '        tw.Done = NULL;')) },
     @{ Name = 'kept-reused'; Rule = 'a write taken on a kept transfers pipe';
-       Edits = @(, @('    else if (p->Kept)', '    else if (0)')) },
+       Edits = @(, @("    else if (p->Kept)$NL        st = RDCUCL_E_KEPT;$NL", "")) },
     @{ Name = 'kept-freed'; Rule = 'the instance freed with a kept transfer in it';
        Edits = @(, @('    if (!inst->AnyKept)', '    if (1)')) },
     @{ Name = 'suspend-no-wait'; Rule = 'a suspend that ends a write whose transfer is still in flight';
@@ -161,13 +210,21 @@ $Mutants = @(
     @{ Name = 'paused-taken'; Rule = 'a write taken while asleep';
        Edits = @(@('        st = RDCUCL_E_REFUSED;', '        st = RDCUCL_OK;'), @('        return RDCUCL_E_REFUSED;', '        return RDCUCL_OK;')) },
     @{ Name = 'reset-not-reopened'; Rule = 'the pipes not opened again after a device reset';
-       Edits = @(, @('    return OpenPipes(inst);', '    return RDCUCL_OK;')) },
+       Edits = @(, @("    return OpenPipes(inst);$NL", "    (void)inst;$NL    return RDCUCL_OK;$NL")) },
     @{ Name = 'suspend-quiet-kept'; Rule = 'a suspend answered quiet with a transfer kept';
        Edits = @(, @('    return kept ? 0UL : RDCUCL_SUSPEND_QUIET;', '    return RDCUCL_SUSPEND_QUIET;')) },
     @{ Name = 'cancel-late-lost'; Rule = 'a cancel asked while the transfer is submitted lost';
        Edits = @(, @('        p->CancelLate = TRUE;', '        p->CancelLate = FALSE;')) },
     @{ Name = 'owed-at-once'; Rule = 'a callback made inside a class request';
-       Edits = @(, @('    if (t->Done != NULL && inst->Upcall != 0) {', '    if (0) {')) },
+       Edits = @(, @(("    if (t->Done != NULL && inst->Upcall != 0) {",
+                 "        inst->OwedFn[k] = t->Done;",
+                 "        inst->OwedCtx[k] = t->Context;",
+                 "        inst->OwedMoved[k] = t->Moved;",
+                 "        inst->OwedStatus[k] = status;",
+                 "        t->Done = NULL;",
+                 "        RdcuClWakeWork(inst->Host);",
+                 "    } else if (t->Done != NULL) {",
+                 "" -join $NL), "    if (t->Done != NULL) {$NL")) },
     @{ Name = 'owed-busy'; Rule = 'a write taken while the last one is owed its callback';
        Edits = @(, @('    else if (op->Phase != PH_IDLE || inst->OwedFn[write ? 0 : 1] != NULL)', '    else if (op->Phase != PH_IDLE)')) },
     @{ Name = 'chain-over-submit'; Rule = 'the next transfer submitted while another context is still in its submit';
@@ -194,7 +251,26 @@ $FeMutants = @(
     @{ Name = 'cancel-meets-end'; Rule = 'a cancel that meets a benign end not STATUS_CANCELLED';
        Edits = @(, @('    if (irp->Cancel && (op->AnyCancel || *st == STATUS_SUCCESS || *st == STATUS_CANCELLED)) {', '    if (irp->Cancel && op->AnyCancel) {')) },
     @{ Name = 'gone-mapped-wrong'; Rule = 'a gone write not STATUS_DEVICE_NOT_CONNECTED';
-       Edits = @(, @('        return d->Removed ? STATUS_DEVICE_NOT_CONNECTED : STATUS_DEVICE_NOT_READY;', '        return STATUS_DEVICE_NOT_READY;')) },
+       Edits = @(@("static NTSTATUS WdWriteStatus(WD_DEV *d, RDCUCL_STATUS status)$NL{$NL", "static NTSTATUS WdWriteStatus(WD_DEV *d, RDCUCL_STATUS status)$NL{$NL    (void)d;$NL"),
+                 @(("    switch (status) {",
+                   "    case RDCUCL_OK:",
+                   "        return STATUS_SUCCESS;",
+                   "    case RDCUCL_E_CANCELLED:",
+                   "        return STATUS_CANCELLED;",
+                   "    case RDCUCL_E_GONE:",
+                   "    case RDCUCL_E_KEPT:",
+                   "        return d->Removed ? STATUS_DEVICE_NOT_CONNECTED : STATUS_DEVICE_NOT_READY;",
+                   "    default:",
+                   "" -join $NL), ("    switch (status) {",
+                   "    case RDCUCL_OK:",
+                   "        return STATUS_SUCCESS;",
+                   "    case RDCUCL_E_CANCELLED:",
+                   "        return STATUS_CANCELLED;",
+                   "    case RDCUCL_E_GONE:",
+                   "    case RDCUCL_E_KEPT:",
+                   "        return STATUS_DEVICE_NOT_READY;",
+                   "    default:",
+                   "" -join $NL))) },
     @{ Name = 'read-failed-mapped-wrong'; Rule = 'a read''s failure not STATUS_DEVICE_DATA_ERROR';
        Edits = @(, @('        return STATUS_DEVICE_DATA_ERROR;', '        return STATUS_SUCCESS;')) },
     @{ Name = 'write-nothing-sent'; Rule = 'a write of nothing sent to the engine';
@@ -204,7 +280,16 @@ $FeMutants = @(
     @{ Name = 'cancel-lost'; Rule = 'a cancel lost';
        Edits = @(, @('            op->CancelWanted = TRUE;', '            op->CancelWanted = FALSE;')) },
     @{ Name = 'cancel-before-submit'; Rule = 'a write cancelled before its registration still sent to the engine';
-       Edits = @(, @('    if (Irp->Cancel) {', '    if (FALSE) {')) },
+       Edits = @(, @(("    if (Irp->Cancel) {",
+                 "        /* cancelled before the routine was installed, or as it was: the",
+                 "           operation is never begun; the routine, if the I/O manager has",
+                 "           selected it, still runs before the IRP is completed */",
+                 "        if (IoSetCancelRoutine(Irp, NULL) != NULL) {",
+                 "            op->RoutineOff = TRUE;",
+                 "        }",
+                 "        cancelled = TRUE;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = 'refused-mapped-wrong'; Rule = 'a refused write or read mapped wrongly';
        Edits = @(, @('        return STATUS_INVALID_DEVICE_REQUEST;', '        return STATUS_UNSUCCESSFUL;')) },
     @{ Name = 'writer-exclusivity'; Rule = 'the writer exclusivity broken';
@@ -220,7 +305,20 @@ $FeMutants = @(
     @{ Name = 'sleep-states-shared'; Rule = 'the system''s and the device''s sleep not kept apart';
        Edits = @(, @('        d->Suspended = (BOOLEAN)(d->DevAsleep || d->SysAsleep);', '        d->Suspended = (BOOLEAN)(sl->Parameters.Power.Type == DevicePowerState ? d->DevAsleep : d->SysAsleep);')) },
     @{ Name = 'power-not-drained'; Rule = 'a sleep passed down while a write or a read is in flight';
-       Edits = @(, @('    if ((d->W.Irp != NULL || d->R.Irp != NULL) && d->PowerPend[dev ? 0 : 1] == NULL) {', '    if (FALSE) {')) },
+       Edits = @(, @(("    if ((d->W.Irp != NULL || d->R.Irp != NULL) && d->PowerPend[dev ? 0 : 1] == NULL) {",
+                 "        d->PowerPend[dev ? 0 : 1] = Irp;",
+                 "        IoMarkIrpPending(Irp);",
+                 "        if (d->W.Irp != NULL && !d->W.Ended) {",
+                 "            d->W.CancelWanted = TRUE;",
+                 "        }",
+                 "        if (d->R.Irp != NULL && !d->R.Ended) {",
+                 "            d->R.CancelWanted = TRUE;",
+                 "        }",
+                 "        WdKick(d);",
+                 "        KeReleaseSpinLock(&d->Lock, irql);",
+                 "        return STATUS_PENDING;",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = 'wake-on-failure'; Rule = 'I/O let in by a wake the stack below failed';
        Edits = @(, @("    if (NT_SUCCESS(Irp->IoStatus.Status)) {`r`n        KeAcquireSpinLock(&d->Lock, &irql);`r`n        if (sl->Parameters.Power.Type == DevicePowerState) {", "    if (TRUE) {`r`n        KeAcquireSpinLock(&d->Lock, &irql);`r`n        if (sl->Parameters.Power.Type == DevicePowerState) {")) },
     @{ Name = 'removal-before-drain'; Rule = 'the removal passed down before every request of the device has ended';
@@ -262,6 +360,7 @@ $MutantSets = @(
 function Invoke-Bounded {
     param([string]$Exe)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
+    Assert-HostTestManifest $Exe
     $psi.FileName = $Exe
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
@@ -306,22 +405,23 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 -MT $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX -MT $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX -MT @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt -bm $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt -bm $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt -bm @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -bm @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image
         # this build did not make (a failed build that could not replace an
         # older one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }

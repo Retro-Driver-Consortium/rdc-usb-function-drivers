@@ -115,6 +115,7 @@ int ClFhLogLines;
 int ClFhLogDropped;
 BOOLEAN ClFhLogDrop;
 char ClFhLogLast[256];
+void (*ClFhLogHook)(const char *text);
 
 #define CLFH_DMA_MAX    32
 
@@ -339,6 +340,7 @@ void ClFhReset(void)
     ClFhLogDropped = 0;
     ClFhLogDrop = FALSE;
     ClFhLogLast[0] = '\0';
+    ClFhLogHook = NULL;
 }
 
 void ClFhSetClock(ULONG ms)
@@ -825,6 +827,9 @@ BOOLEAN RdcuClLogLine(const char *text)
     }
     strncpy(ClFhLogLast, text, sizeof(ClFhLogLast) - 1);
     ClFhLogLast[sizeof(ClFhLogLast) - 1] = '\0';
+    if (ClFhLogHook != NULL) {
+        ClFhLogHook(text);
+    }
     ClFhLogLines++;
     return TRUE;
 }

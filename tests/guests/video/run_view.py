@@ -19,7 +19,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from camsim_path import candidate_path
+from camsim_path import simulator_path
 import run_vidg as video
 import viewcheck
 import viewcrash
@@ -142,8 +142,6 @@ SP3_PHASE1_BOOT = re.compile(r"b1(?:-start[0-9]+)?")
 SP3_EHCI_ID = r"PCI\VEN_8086&DEV_24CD&SUBSYS_11001AF4&REV_10"
 RIG = Path(__file__).resolve().parent
 BIG_MODEL = RIG / "camsim_big.py"
-CANDIDATE_MODEL = candidate_path(__file__)
-DEFAULT_MODEL = CANDIDATE_MODEL if CANDIDATE_MODEL.is_file() else RIG.parent / "UVCSIM.PY"
 PICTURES = ("REF.BMP", "REF.JPG")
 APP = ("RDCUCAM.EXE", *PICTURES)
 DRIVER = ("rdcuvdu.sys", "rdcuvdu.inf", "vidgd.exe")
@@ -207,7 +205,7 @@ def simulator_files(path):
     model = Path(path)
     inputs = [model]
     if model.resolve().name.lower() == BIG_MODEL.name:
-        inputs.append(candidate_path(model))
+        inputs.append(simulator_path(model))
     elif model.name.lower() == "vector-camera.py":
         inputs.append(model.resolve().parents[1] / "UVCSIM.PY")
     return inputs
@@ -1298,7 +1296,7 @@ def configure(a):
     required += [str(path) for name, path in inputs.items()
                  if not (name == viewer.name and a.viewer_pending)]
     if a.camera == "uvcsim":
-        a.model = a.model or str(BIG_MODEL if model_options(a) else DEFAULT_MODEL)
+        a.model = a.model or str(BIG_MODEL if model_options(a) else simulator_path(__file__))
         required.extend(map(str, simulator_files(a.model)))
     if inbox_2000:
         required.append(a.restore_usb2)

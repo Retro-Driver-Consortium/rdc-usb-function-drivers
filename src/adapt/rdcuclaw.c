@@ -332,8 +332,9 @@ static const GUID AwCapStreamsGuid = {
 #define AW_S_FREE           0
 #define AW_S_BUSY           1               /* its transfer is the layer below's */
 #define AW_S_QUEUED         2               /* its IRP ended; on the function's done list */
-#define AW_S_KEPT           3               /* not ended by its drain's bound: the stack's for the run */
+#define AW_S_KEPT           3               /* still owned below at the drain deadline */
 #define AW_S_HELD           4               /* accepted on a held pipe, not sent (record 0031, section 16.5) */
+#define AW_S_RETURNED       5               /* a provisional handback queued or delivered */
 
 #define AW_PH_DATA          0
 #define AW_PH_ZLP           1
@@ -354,6 +355,7 @@ struct AwSlot {
     UCHAR               Ended;          /* the IRP has completed, not yet taken */
     UCHAR               CancelAsked;    /* RdcuClXferCancel asked for it */
     UCHAR               Cancelling;     /* cancels holding the IRP in IoCancelIrp */
+    UCHAR               KeepReady;      /* provisional callback has returned */
     UCHAR               NotSent;        /* ended with no request sent: a held transfer cancelled */
 };
 
@@ -369,7 +371,7 @@ struct RdcuClPipe {
     UCHAR               Closing;        /* marked by AwCloseAll */
     UCHAR               Drained;        /* drained by AwCloseAll */
     UCHAR               IdleWait;       /* a drain waits on Idle */
-    UCHAR               Kept;           /* a slot of it kept: its slots and record stay for the run */
+    UCHAR               Kept;           /* this pipe was kept and cannot take more transfers */
     UCHAR               Acked;          /* its streams' READ acknowledged it (record 0031, section 16.7) */
     UCHAR               AckHeld;        /* acknowledged and held after a cancel until a reset (16.5) */
     UCHAR               Reserved;
@@ -420,7 +422,12 @@ struct RdcuClDev {
     BOOLEAN             InEntry;        /* the function's reset entry runs */
     BOOLEAN             Dead;           /* a request or transfer the stack did not end in time:
                                            nothing more is sent (question 931) */
-    ULONG               KeptSlots;      /* slots kept: the function's memory stays for the run */
+    BOOLEAN             Handoff;        /* lower stack reserved for the resident owner */
+    ULONG               Requests;       /* synchronous requests admitted under Lock */
+    ULONG               KeptSlots;      /* retained slots, including callbacks still running */
+    BOOLEAN             Unbound;        /* the unbind handed final freeing to the DPC */
+    void              (*KeepRelease)(PVOID);
+    PVOID               KeepContext;
     ULONG               Phase;          /* AW_RESET_* */
     ULONG               Gen;
     RDCUCL_PIPE        *Pipes;
@@ -768,16 +775,7 @@ static AW_REQ *AwReqNew(RDCUCL_DEV *dev, ULONG urblen, ULONG datalen)
     return r;
 }
 
-/* Lock not held: the function marked dead, so nothing more is sent. */
-static void AwDie(RDCUCL_DEV *dev)
-{
-    KIRQL irql;
-
-    KeAcquireSpinLock(&dev->Lock, &irql);
-    dev->Dead = TRUE;
-    KeReleaseSpinLock(&dev->Lock, irql);
-}
-
+/* Read the failure state before preparing a synchronous request. */
 static BOOLEAN AwDead(RDCUCL_DEV *dev)
 {
     KIRQL irql;
@@ -789,6 +787,36 @@ static BOOLEAN AwDead(RDCUCL_DEV *dev)
     return dead;
 }
 
+RDCUCL_STATUS RdcuClAwHandoff(RDCUCL_DEV *dev, int hold)
+{
+    RDCUCL_PIPE *p;
+    KIRQL irql;
+    RDCUCL_STATUS s = RDCUCL_OK;
+
+    if (!AwDevValid(dev)) {
+        return RDCUCL_E_PARAM;
+    }
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    if (!hold) {
+        dev->Handoff = FALSE;
+    } else if (dev->Dead || dev->DpcBusy || dev->Requests != 0 ||
+               dev->Phase != AW_RESET_NONE) {
+        s = RDCUCL_E_BUSY;
+    } else {
+        for (p = dev->Pipes; p != NULL; p = p->Next) {
+            if (p->Pending != 0 || p->Holds != 0 || p->Closing) {
+                s = RDCUCL_E_BUSY;
+                break;
+            }
+        }
+        if (s == RDCUCL_OK) {
+            dev->Handoff = TRUE;
+        }
+    }
+    KeReleaseSpinLock(&dev->Lock, irql);
+    return s;
+}
+
 /* Sends a request's IRP and waits for it, at most timeout_ms (0: the
    adapter's own bound, AW_REQ_MS) from the moment it is sent, the time
    IoCallDriver took counted in it; at that time the IRP is cancelled
@@ -796,7 +824,8 @@ static BOOLEAN AwDead(RDCUCL_DEV *dev)
    ended, its status in *nt, the block the caller's to read and free.
    FALSE: it did not end; it is left to the stack, which frees the block
    by its completion whenever that comes, and the function is marked dead
-   (question 931). Context: work. */
+   (question 931). During handoff the unsent block is freed here.
+   Context: work. */
 static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *timed_out, NTSTATUS *nt)
 {
     LARGE_INTEGER due;
@@ -806,6 +835,15 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
     ULONGLONG took;
     ULONGLONG bound;
 
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    if (dev->Handoff) {
+        KeReleaseSpinLock(&dev->Lock, irql);
+        *nt = STATUS_DEVICE_NOT_CONNECTED;
+        ExFreePool(r);
+        return FALSE;
+    }
+    dev->Requests++;
+    KeReleaseSpinLock(&dev->Lock, irql);
     if (timeout_ms == 0) {
         timeout_ms = AW_REQ_MS;
     }
@@ -836,7 +874,10 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
             }
             KeReleaseSpinLock(&r->Lock, irql);
             if (!ended) {
-                AwDie(dev);
+                KeAcquireSpinLock(&dev->Lock, &irql);
+                dev->Dead = TRUE;
+                dev->Requests--;
+                KeReleaseSpinLock(&dev->Lock, irql);
                 return FALSE;
             }
         }
@@ -846,6 +887,9 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
     KeAcquireSpinLock(&r->Lock, &irql);
     KeReleaseSpinLock(&r->Lock, irql);
     *nt = r->Irp->IoStatus.Status;
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    dev->Requests--;
+    KeReleaseSpinLock(&dev->Lock, irql);
     return TRUE;
 }
 
@@ -1417,13 +1461,33 @@ static void AwV1Let(RDCUCL_DEV *dev)
 
 static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2);
 
+static void AwPipeFree(RDCUCL_PIPE *p);
+
 static void AwDevFree(RDCUCL_DEV *dev)
 {
+    RDCUCL_PIPE *p;
+    void (*release)(PVOID) = dev->KeepRelease;
+    PVOID context = dev->KeepContext;
+
+    while (dev->Closed != NULL) {
+        p = dev->Closed;
+        dev->Closed = p->Next;
+        AwPipeFree(p);
+    }
     if (dev->Config != NULL) {
         ExFreePool(dev->Config);
     }
     dev->Magic = 0;
     ExFreePool(dev);
+    if (release != NULL) {
+        release(context);
+    }
+}
+
+void RdcuClAwKeepHandbacks(RDCUCL_DEV *dev, void (*release)(PVOID), PVOID context)
+{
+    dev->KeepContext = context;
+    dev->KeepRelease = release;
 }
 
 RDCUCL_STATUS RdcuClAwBind(struct _DEVICE_OBJECT *lower, const ULONG *mask, RDCUCL_DEV **out)
@@ -1997,10 +2061,16 @@ RDCUCL_STATUS RdcuClPipeOpen(RDCUCL_DEV *dev, const UCHAR *endpoint,
    inside a submit or a cancel, rdcuclle.h). */
 static void AwQueue(RDCUCL_DEV *dev, AW_SLOT *s)
 {
-    if (s->State != AW_S_BUSY || !s->Ended || s->InSubmit || s->Cancelling != 0) {
+    if (!s->Ended || s->InSubmit || s->Cancelling != 0) {
         return;
     }
-    s->State = AW_S_QUEUED;
+    if (s->State == AW_S_KEPT && s->KeepReady) {
+        s->State = AW_S_RETURNED;
+    } else if (s->State == AW_S_BUSY) {
+        s->State = AW_S_QUEUED;
+    } else {
+        return;
+    }
     s->Next = NULL;
     if (dev->DoneTail != NULL) {
         dev->DoneTail->Next = s;
@@ -2209,8 +2279,8 @@ RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
     p = x->Pipe;
     dev = p->Dev;
     KeAcquireSpinLock(&dev->Lock, &irql);
-    /* a function marked dead admits nothing more (question 931) */
-    r = dev->Dead ? RDCUCL_E_REFUSED : RdcuClAuAdmit(&p->Au, x);
+    /* A dead function or a boot handoff admits no further transfers. */
+    r = (dev->Dead || dev->Handoff) ? RDCUCL_E_REFUSED : RdcuClAuAdmit(&p->Au, x);
     if (r == RDCUCL_OK && p->Free == NULL) {
         /* not reached: Transfers admitted at most, a slot each, freed
            before its Complete runs */
@@ -2406,11 +2476,39 @@ static void AwFinish(AW_SLOT *s)
     KeReleaseSpinLock(&dev->Lock, irql);
 }
 
+/* The pipe stays dead. Reclaim this slot's storage without sending any
+   more traffic or retiring it from the drain's count a second time. */
+static void AwHandback(AW_SLOT *s)
+{
+    RDCUCL_DEV *dev = s->Pipe->Dev;
+    RDCUCL_XFER *x = s->Xfer;
+    RDCUCL_STATUS st;
+    KIRQL irql;
+
+    st = RdcuClAuMapStatus((ULONG)s->Irp->IoStatus.Status,
+                          (ULONG)s->Urb->UrbHeader.Status, RDCUCL_AU_HOW_NONE);
+    ExFreePool(s->Irp);
+    ExFreePool(s->Urb);
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    s->Irp = NULL;
+    s->Urb = NULL;
+    s->Xfer = NULL;
+    KeReleaseSpinLock(&dev->Lock, irql);
+    x->Status = st == RDCUCL_E_GONE ? RDCUCL_E_HANDBACK_GONE : RDCUCL_E_HANDBACK;
+    x->Actual = 0;
+    x->Complete(x);
+
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    --dev->KeptSlots;
+    KeReleaseSpinLock(&dev->Lock, irql);
+}
+
 static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
 {
     RDCUCL_DEV *dev = (RDCUCL_DEV *)ctx;
     AW_SLOT *s;
     KIRQL irql;
+    BOOLEAN freeIt;
 
     (void)dpc;
     (void)a1;
@@ -2422,11 +2520,15 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
             /* the last touch of the function: a drain or an unbind may
                free it once this is seen */
             dev->DpcBusy = FALSE;
+            freeIt = (BOOLEAN)(dev->Unbound && dev->KeptSlots == 0);
             if (dev->DpcWait) {
                 dev->DpcWait = FALSE;
                 (void)KeSetEvent(&dev->DpcIdle, IO_NO_INCREMENT, FALSE);
             }
             KeReleaseSpinLock(&dev->Lock, irql);
+            if (freeIt) {
+                AwDevFree(dev);
+            }
             return;
         }
         dev->DoneHead = s->Next;
@@ -2434,7 +2536,11 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
             dev->DoneTail = NULL;
         }
         KeReleaseSpinLock(&dev->Lock, irql);
-        AwFinish(s);
+        if (s->State == AW_S_RETURNED) {
+            AwHandback(s);
+        } else {
+            AwFinish(s);
+        }
     }
 }
 
@@ -2510,10 +2616,9 @@ void RdcuClXferCancel(RDCUCL_XFER *x)
 /* Drains                                                             */
 /* ------------------------------------------------------------------ */
 
-/* Lock held: the slots of p the stack holds and nothing else does, taken
-   as kept (question 932): never finished, sent or freed again, their IRP
-   and URB the stack's for the run; each one's transfer onto *list, through
-   the slot's Next. The function is marked dead. The count of slots kept. */
+/* Lock held. Put the slots still owned by the stack on *list, through
+   Next. Stop traffic on the function even if the stack returns a slot
+   later. Only an opted-in binding can reclaim a kept slot. */
 static ULONG AwKeep(RDCUCL_PIPE *p, AW_SLOT **list)
 {
     RDCUCL_DEV *dev = p->Dev;
@@ -2600,21 +2705,27 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
             kept = s->Next;
             KeAcquireSpinLock(&dev->Lock, &irql);
             x = s->Xfer;
-            s->Xfer = NULL;
+            if (dev->KeepRelease == NULL) {
+                s->Xfer = NULL;
+            }
             RdcuClAuRetire(&p->Au);
             KeReleaseSpinLock(&dev->Lock, irql);
-            x->Status = RDCUCL_E_KEPT;
+            x->Status = dev->KeepRelease != NULL ? RDCUCL_E_KEPT_PENDING : RDCUCL_E_KEPT;
             x->Actual = 0;
             if (p->Au.Type == RDCUCL_AU_EP_ISOCH) {
                 /* a transfer that did not run: every packet has its status
                    and no bytes (rdcuclle.h, as AwFinish gives them) */
                 for (i = 0; i < x->PacketCount; i++) {
-                    x->Packets[i].Status = RDCUCL_E_KEPT;
+                    x->Packets[i].Status = x->Status;
                     x->Packets[i].Actual = 0;
                 }
             }
             x->Complete(x);
             KeAcquireSpinLock(&dev->Lock, &irql);
+            if (dev->KeepRelease != NULL) {
+                s->KeepReady = 1;
+                AwQueue(dev, s);
+            }
             p->Pending--;
             AwIdleCheck(p);
             KeReleaseSpinLock(&dev->Lock, irql);
@@ -2645,9 +2756,8 @@ static RDCUCL_STATUS AwStreamsCloseReq(RDCUCL_PIPE *p)
     return AwUrbRun(p->Dev, IOCTL_INTERNAL_USB_SUBMIT_URB, &urb, NULL, 0, 0, FALSE, 0);
 }
 
-/* Closes a drained pipe: its slots freed, or kept with the stack's for
-   the run where one of them is kept (question 932), its record kept,
-   closed, on the function's closed list until the unbind.
+/* Close a drained pipe. A pipe with a kept slot lives on the closed list
+   until unbind and any supported handback have ended.
    Context: work; lock not held. */
 static void AwClose(RDCUCL_PIPE *p)
 {
@@ -2971,7 +3081,7 @@ RDCUCL_STATUS RdcuClDevReset(RDCUCL_DEV *dev, ULONG kind)
     /* 1. The gate: no nested reset; every pipe marked draining before any
        entry runs */
     KeAcquireSpinLock(&dev->Lock, &irql);
-    if (dev->Phase != AW_RESET_NONE) {
+    if (dev->Handoff || dev->Phase != AW_RESET_NONE) {
         KeReleaseSpinLock(&dev->Lock, irql);
         return RDCUCL_E_BUSY;
     }
@@ -3334,6 +3444,8 @@ void RdcuClAwUnbind(RDCUCL_DEV *dev)
 {
     KIRQL irql;
     BOOLEAN wait;
+    BOOLEAN freeIt;
+    RDCUCL_PIPE *kept = NULL;
 
     if (!AwDevValid(dev)) {
         return;
@@ -3356,16 +3468,17 @@ void RdcuClAwUnbind(RDCUCL_DEV *dev)
     if (wait) {
         (void)KeWaitForSingleObject(&dev->DpcIdle, Executive, KernelMode, FALSE, NULL);
     }
-    /* the closed pipes' records last; a pipe with a slot kept stays, its
-       record and slots with it, and so does the function, whose lock the
-       completion of a kept slot takes whenever the stack ends it (question
-       932): each handle unlisted, so that none is taken again */
+    /* Unlist every handle. A kept pipe and the function's lock must
+       survive any lower completions that are still outstanding. */
     while (dev->Closed != NULL) {
         RDCUCL_PIPE *p = dev->Closed;
         dev->Closed = p->Next;
         AwUnlistPipe(p);
         p->Magic = 0;
-        if (!p->Kept) {
+        if (p->Kept) {
+            p->Next = kept;
+            kept = p;
+        } else {
             ExFreePool(p);
         }
     }
@@ -3373,7 +3486,12 @@ void RdcuClAwUnbind(RDCUCL_DEV *dev)
        the stack (record 0031, section 16.4) */
     AwV1Let(dev);
     AwUnlistDev(dev);
-    if (dev->KeptSlots == 0) {
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    dev->Closed = kept;
+    dev->Unbound = TRUE;
+    freeIt = (BOOLEAN)(dev->KeptSlots == 0 && !dev->DpcBusy);
+    KeReleaseSpinLock(&dev->Lock, irql);
+    if (freeIt) {
         AwDevFree(dev);
     }
 }

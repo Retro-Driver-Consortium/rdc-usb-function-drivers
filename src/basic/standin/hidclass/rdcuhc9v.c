@@ -1,7 +1,7 @@
 /*
  * rdcuhc9v.c - the VxD calls of the keyboard and pointer upper side of the
  * HID class stand-in on Windows 95 (design record 0035, section 2.1;
- * question 676): every call the image makes to VMM, VKD and VMOUSE, each an
+ * question 676): every call the image makes to VMM, VKD, VMOUSE and SHELL, each an
  * int 20h site in the form the DDK's VxDCall emits (CD 20 and the service
  * dword). The VMM enters the System VM event and the two VMOUSE service
  * hooks. x86 alone, and entered only once the platform helper has said VMM (record
@@ -10,15 +10,22 @@
  * through RDCU95_VXD, which the WDM file fills.
  *
  * The service numbers, the control block's fields, the flags and the
- * registers are the Windows 95 DDK's (INC32\VMM.INC, VKD.INC, VMD.INC;
+ * registers are the Windows 95 DDK's (INC32\VMM.INC, VKD.INC, VMD.INC, SHELL.INC;
  * DOCS\DESGUIDE\MOUSE.DOC, KEYCNT.DOC), stated here by value, nothing of
  * the kit included:
  *
  *   Get_VMM_Version            00010000h   AX the version
+ *   Get_Cur_VM_Handle          00010001h   EBX the current VM
  *   Get_Sys_VM_Handle          00010003h   EBX the system VM
  *   Call_Priority_VM_Event     00010014h   EAX boost, EBX VM, ECX flags,
  *                                          EDX reference, ESI callback,
  *                                          EDI time-out
+ *   Simulate_Far_Call          00010048h   ECX selector, EDX offset
+ *   Begin_Nest_Exec            00010083h   EBX VM, EBP client frame
+ *   Resume_Exec                00010085h   EBX VM, EBP client frame
+ *   End_Nest_Exec              00010086h   EBX VM, EBP client frame
+ *   Save_Client_State          0001008Dh   EDI saved frame
+ *   Restore_Client_State       0001008Eh   ESI saved frame
  *   Hook_Device_Service        00010090h   EAX service, ESI hook body;
  *                                          carry set on failure
  *   VMM_GetSystemInitState     00010111h   EAX the state
@@ -26,6 +33,7 @@
  *                                          when full, ECX the bytes left
  *   VKD_Get_Kbd_Owner          000D0008h   EBX the focus VM
  *   VMD_Get_Version            000C0000h   AX the version, carry clear
+ *   VMD_Get_Mouse_Owner        000C0002h   EBX the mouse owner
  *   VMD_Post_Pointer_Message   000C0003h   ESI, EDI motion, AL buttons,
  *                                          EDX a Mouse_Instance
  *   VMD_Set_Mouse_Data         000C0006h   AH type, AL IRQ, EBX BallPoint
@@ -35,16 +43,22 @@
  *   VMD_Manipulate_Pointer_Message (hook) 000C0008h   AL status,
  *                                          EDX Mouse_Instance, ESI/EDI motion
  *   VMD_Set_Middle_Button (hook) 000C0009h  BL status, BH middle result
- *   VMD_Post_Absolute_Pointer_Message  000C000Bh   ESI, EDI position,
- *                                          AL buttons
+ *   _SHELL_CallAtAppyTime      0017000Eh   C stack: callback, reference,
+ *                                          flags, optional timeout
+ *   _SHELL_LoadLibrary         00170015h   C stack: module name
+ *   _SHELL_FreeLibrary         00170016h   C stack: module handle
+ *   _SHELL_GetProcAddress      00170017h   C stack: module handle, export
+ *
+ * The VMM client-state services below follow VMM.INC and the VPOSTD
+ * sample's service order, as recorded in record 0035, section 2.5.
  *
  * As WINUSB 1.4-pre's src/vxd/vxdent.asm (SHA-256 be73461f...) makes the
  * same calls (vmm_priority_event, vkd_force_keys, vkd_kbd_owner,
  * vmm_init_state, thk_vmevent): High_Pri_Device_Boost with
  * PEF_Wait_For_STI and PEF_Always_Sched, and an event entry that keeps
  * every register and clears the direction flag; nothing of its code is
- * taken. Each call out keeps EBX, ESI, EDI and EBP; the VMM rewrites each
- * site in place at its first call (rdc-winwdm record 0020, section 3.9).
+ * taken. Each C-callable wrapper keeps EBX, ESI, EDI and EBP. The VMM
+ * rewrites each site in place at its first call (rdc-winwdm record 0020, section 3.9).
  *
  * Built with MSVC 6.0 and the Windows 2000 DDK in the x86 image alone.
  *
@@ -52,13 +66,15 @@
  */
 
 #include "rdcuhc9p.h"
+#include <stddef.h>
 
 #if !defined(_M_IX86)
 #error rdcuhc9v.c is built for x86 alone
 #endif
 
-/* VMM.INC's High_Pri_Device_Boost (1000h) and PEF_WAIT_FOR_STI | PEF_ALWAYS_SCHED (9) are written
-   in Rdcu95VAskMouse's site, where a C suffix would not assemble */
+/* VMM.INC: keep USER out of a critical section and nested execution. */
+#define V9_EVENT_FLAGS (0x01 | 0x02 | 0x08 | 0x40) /* PEF_WAIT_FOR_STI,
+    PEF_WAIT_NOT_CRIT, PEF_ALWAYS_SCHED, PEF_WAIT_NOT_NESTED_EXEC */
 #define V9_BIOS_SHIFT               0x417UL         /* the BIOS shift byte, at 0:0417h */
 
 /* VMD.INC's MIF_Alloc, MIF_Active, MIF_Detected and MIF_OTHERMOUSE */
@@ -86,7 +102,28 @@ typedef struct V9CbS {
     ULONG  VmStatus;
     ULONG  HighLinear;
 } V9_CB;
+/* VMM.INC Client_Reg_Struc, including its alternate return frame. */
+typedef struct V9ClientRegsS {
+    ULONG Edi, Esi, Ebp, Reserved, Ebx, Edx, Ecx, Eax, Error, Eip;
+    USHORT Cs, CsPad;
+    ULONG Flags, Esp;
+    USHORT Ss, SsPad, Es, EsPad, Ds, DsPad, Fs, FsPad, Gs, GsPad;
+    ULONG AltEip;
+    USHORT AltCs, AltCsPad;
+    ULONG AltFlags, AltEsp;
+    USHORT AltSs, AltSsPad, AltEs, AltEsPad, AltDs, AltDsPad;
+    USHORT AltFs, AltFsPad, AltGs, AltGsPad;
+} V9_CLIENT_REGS;
 #pragma pack(pop)
+
+typedef char V9ClientRegsLayout[
+    sizeof(V9_CLIENT_REGS) == 0x6C &&
+    offsetof(V9_CLIENT_REGS, Edi) == 0 &&
+    offsetof(V9_CLIENT_REGS, Esi) == 4 &&
+    offsetof(V9_CLIENT_REGS, Ebx) == 0x10 &&
+    offsetof(V9_CLIENT_REGS, Edx) == 0x14 &&
+    offsetof(V9_CLIENT_REGS, Ecx) == 0x18 &&
+    offsetof(V9_CLIENT_REGS, Eax) == 0x1C ? 1 : -1];
 
 /* The side's own, named by every relative post (record 0035, section 2.5) */
 static V9_MOUSE_INSTANCE V9Instance = { V9_MI_FLAGS, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -527,9 +564,12 @@ static int V9ShouldAnnounceMiddle(ULONG Buttons, ULONG MapChain)
     return (Buttons & RDCU95_VMD_MIDDLE) != 0 && MapChain != 0;
 }
 
+static ULONG V9PostedButtons;
+
 void Rdcu95VPostRel(void *Ctx, LONG DeltaX, LONG DeltaY, ULONG Buttons)
 {
     (void)Ctx;
+    V9PostedButtons = Buttons;
     if (V9ShouldAnnounceMiddle(Buttons, V9MapChain)) {
         V9AnnounceMiddle();
     }
@@ -554,26 +594,253 @@ void Rdcu95VPostRel(void *Ctx, LONG DeltaX, LONG DeltaY, ULONG Buttons)
     }
 }
 
-void Rdcu95VPostAbs(void *Ctx, LONG X, LONG Y, ULONG Buttons)
+enum V9LookupState { V9_LOOKUP_IDLE, V9_LOOKUP_PENDING, V9_LOOKUP_FALLBACK };
+static enum V9LookupState V9Lookup;
+static ULONG V9UserMouse;
+static int V9TabletKnown;
+static LONG V9TabletX, V9TabletY;
+static const char V9UserModule[] = "USER.EXE";
+static const char V9UserEntry[] = "MOUSE_EVENT";
+
+static void __cdecl V9ResolveMouse(ULONG Ref)
 {
-    (void)Ctx;
+    ULONG module, proc = 0;
     _asm {
         push ebx
         push esi
         push edi
         push ebp
-        mov esi, X
-        mov edi, Y
-        mov eax, Buttons
+        push offset V9UserModule
         int 20h
-        _emit 0x0B
+        _emit 0x15
         _emit 0x00
-        _emit 0x0C
+        _emit 0x17
+        _emit 0x00
+        add esp, 4
+        pop ebp
+        pop edi
+        pop esi
+        pop ebx
+        mov module, eax
+    }
+    if (module >= 32) {
+        _asm {
+            push ebx
+            push esi
+            push edi
+            push ebp
+            push offset V9UserEntry
+            push module
+            int 20h
+            _emit 0x17
+            _emit 0x00
+            _emit 0x17
+            _emit 0x00
+            add esp, 8
+            pop ebp
+            pop edi
+            pop esi
+            pop ebx
+            mov proc, eax
+
+            push ebx
+            push esi
+            push edi
+            push ebp
+            push module
+            int 20h
+            _emit 0x16
+            _emit 0x00
+            _emit 0x17
+            _emit 0x00
+            add esp, 4
+            pop ebp
+            pop edi
+            pop esi
+            pop ebx
+        }
+    }
+    V9UserMouse = (proc >> 16) != 0 ? proc : 0;
+    V9Lookup = V9UserMouse != 0 ? V9_LOOKUP_IDLE : V9_LOOKUP_FALLBACK;
+    Rdcu95ResumeMouse((RDCU95_INPUT *)Ref);
+}
+
+static __declspec(naked) void __cdecl V9ResolveMouseEntry(ULONG Ref)
+{
+    (void)Ref;
+    _asm {
+        cld
+        push dword ptr [esp+4]
+        call V9ResolveMouse
+        add esp, 4
+        ret
+    }
+}
+
+static int V9RequestMouse(RDCU95_INPUT *Input)
+{
+    ULONG queued;
+
+    _asm {
+        push ebx
+        push esi
+        push edi
+        push ebp
+        push 0
+        push 0
+        push Input
+        push offset V9ResolveMouseEntry
+        int 20h
+        _emit 0x0E
+        _emit 0x00
+        _emit 0x17
+        _emit 0x00
+        add esp, 16
+        pop ebp
+        pop edi
+        pop esi
+        pop ebx
+        mov queued, eax
+    }
+    return queued != 0;
+}
+
+/* USER's Mouse_Event takes normalized axes in BX/CX. Its absolute
+   move bit is in AH, beyond the Win95 VMOUSE absolute service's AL. */
+static void V9CallUserMouse(LONG X, LONG Y)
+{
+    V9_CLIENT_REGS state;
+    ULONG proc = V9UserMouse;
+    _asm {
+        push ebx
+        push esi
+        push edi
+        push ebp
+        lea edi, state
+        push edi
+        mov esi, X
+        mov ecx, Y
+        push proc
+        push ecx
+        push esi
+        int 20h                 ; Get_Cur_VM_Handle
+        _emit 0x01
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        mov edi, [esp+12]      ; saved frame address
+        mov ebp, [ebx+8]       ; CB_Client_Pointer
+        push ebx
+        push ebp
+        int 20h                 ; Save_Client_State
+        _emit 0x8D
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        pop ebp
+        pop ebx
+        push ebx
+        push ebp
+        int 20h                 ; Begin_Nest_Exec
+        _emit 0x83
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        pop ebp
+        pop ebx
+        pop dword ptr [ebp+10h] ; Client_EBX
+        pop dword ptr [ebp+18h] ; Client_ECX
+        mov dword ptr [ebp+1Ch], 8001h ; Client_EAX: absolute move
+        mov dword ptr [ebp+14h], 0 ; Client_EDX
+        mov dword ptr [ebp], 0 ; Client_EDI
+        mov dword ptr [ebp+4], 0 ; Client_ESI
+        pop ecx
+        movzx edx, cx
+        shr ecx, 16
+        push ebx
+        push ebp
+        int 20h                 ; Simulate_Far_Call
+        _emit 0x48
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        pop ebp
+        pop ebx
+        push ebx
+        push ebp
+        int 20h                 ; Resume_Exec
+        _emit 0x85
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        pop ebp
+        pop ebx
+        push ebx
+        push ebp
+        int 20h                 ; End_Nest_Exec
+        _emit 0x86
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        pop ebp
+        pop ebx
+        pop esi
+        int 20h                 ; Restore_Client_State
+        _emit 0x8E
+        _emit 0x00
+        _emit 0x01
         _emit 0x00
         pop ebp
         pop edi
         pop esi
         pop ebx
+    }
+}
+
+static ULONG V9MouseOwner(void)
+{
+    ULONG vm;
+
+    _asm {
+        push ebx
+        push esi
+        push edi
+        push ebp
+        int 20h
+        _emit 0x02
+        _emit 0x00
+        _emit 0x0C
+        _emit 0x00
+        mov vm, ebx
+        pop ebp
+        pop edi
+        pop esi
+        pop ebx
+    }
+    return vm;
+}
+
+void Rdcu95VPostAbs(void *Ctx, LONG X, LONG Y, ULONG Buttons)
+{
+    LONG dx = 0, dy = 0;
+
+    if (V9MouseOwner() != Rdcu95VSysVm(Ctx)) {
+        V9TabletKnown = 0;
+    } else {
+        if (V9UserMouse != 0) {
+            V9CallUserMouse(X, Y);
+        } else if (V9TabletKnown) {
+            /* The VMOUSE absolute service cannot carry USER's absolute
+               flag. Use relative motion in steps of 256 tablet units. */
+            dx = X / 256 - V9TabletX / 256;
+            dy = Y / 256 - V9TabletY / 256;
+        }
+        V9TabletX = X;
+        V9TabletY = Y;
+        V9TabletKnown = 1;
+    }
+    if (dx != 0 || dy != 0 || Buttons != V9PostedButtons) {
+        Rdcu95VPostRel(Ctx, dx, dy, Buttons);
     }
 }
 
@@ -584,7 +851,18 @@ void Rdcu95VPostAbs(void *Ctx, LONG X, LONG Y, ULONG Buttons)
 /* The event's body: the reference data is the side the table's Ctx names */
 static void __cdecl V9EventBody(RDCU95_INPUT *In)
 {
-    Rdcu95MouseTurn(In);
+    int defer = V9UserMouse == 0 && V9Lookup != V9_LOOKUP_FALLBACK;
+
+    if (V9Lookup == V9_LOOKUP_FALLBACK) {
+        V9Lookup = V9_LOOKUP_IDLE;
+    }
+    if (Rdcu95MouseTurn(In, defer) && V9Lookup == V9_LOOKUP_IDLE) {
+        V9Lookup = V9_LOOKUP_PENDING;
+        if (!V9RequestMouse(In)) {
+            V9Lookup = V9_LOOKUP_FALLBACK;
+            Rdcu95ResumeMouse(In);
+        }
+    }
 }
 
 /* Entered by the VMM with EBX the VM, EDX the reference data, EBP the client registers: every
@@ -615,7 +893,7 @@ void Rdcu95VAskMouse(void *Ctx)
         push ebp
         mov eax, 1000h          ; High_Pri_Device_Boost
         mov ebx, sys
-        mov ecx, 9              ; PEF_WAIT_FOR_STI | PEF_ALWAYS_SCHED
+        mov ecx, V9_EVENT_FLAGS
         mov edx, Ctx
         lea esi, V9EventEntry
         xor edi, edi

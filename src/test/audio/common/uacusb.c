@@ -5,16 +5,16 @@
  * published WDM/USB headers. No kit sample, vendor implementation or
  * binary code was used.
  */
+/* Keep the clock walk's line ranges in test-audio.ps1 in step with this file. */
+
 #include <wdm.h>
-#pragma warning(push)
-#pragma warning(disable:4200)
 #if defined(_AMD64_)
 #include <usb.h>
 #else
 #include <usbdi.h>
 #endif
 #include <usbioctl.h>
-#pragma warning(pop)
+
 #include "rdcuplat.h"
 #include "uacusb.h"
 #include "uacrate.h"
@@ -648,7 +648,7 @@ static BOOLEAN UnityMultiplier(UAC_DEV *d, UCHAR id)
     ULONG size = 2, size2 = 2;
     if (!NT_SUCCESS(EntityRequest(d, id, 1, 1, 1, 0, a, &size)) || size != 2) return FALSE;
     if (!NT_SUCCESS(EntityRequest(d, id, 1, 1, 2, 0, b, &size2)) || size2 != 2) return FALSE;
-    return (a[0] | (a[1] << 8)) == (b[0] | (b[1] << 8)) && (a[0] | a[1]);
+    return (BOOLEAN)((a[0] | (a[1] << 8)) == (b[0] | (b[1] << 8)) && (a[0] | a[1]));
 }
 
 /* Walk from a clock entity towards its sources. With rate 0, collect every
@@ -965,7 +965,7 @@ static BOOLEAN PathFreeClaims(UAC_DEV *d, const UAC_CLOCK_PATH *path, ULONG coun
         if (c && c->Value != path->Pin[i]) return FALSE;
     }
     c = FindClaim(d, source);
-    return !c || c->Value == rate;
+    return (BOOLEAN)(!c || c->Value == rate);
 }
 
 /* With the gate active the claim table is also under ClaimLock (29.5.2),

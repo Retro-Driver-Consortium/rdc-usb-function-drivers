@@ -11,7 +11,6 @@
  * The configuration descriptors here are synthetic, shaped as design 5.1
  * expects each family; M0's captured descriptors are to replace them.
  */
-#pragma warning(disable:4127)  /* the CHECK macro's while (0) */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -19,8 +18,16 @@
 
 static int failures, checks;
 
-#define CHECK(c) do { checks++; if (!(c)) { failures++; \
-    printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+static void Check(int ok, int line, const char *expression)
+{
+    checks++;
+    if (!ok) {
+        failures++;
+        printf("FAIL %s:%d: %s\n", __FILE__, line, expression);
+    }
+}
+
+#define CHECK(c) Check((c) != 0, __LINE__, #c)
 
 /* ------------------------------------------------------------------ */
 /* A small HID report descriptor reader, independent of rdcupdrp.c, to   */

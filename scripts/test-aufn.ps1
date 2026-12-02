@@ -1,13 +1,18 @@
 # test-aufn.ps1 - record 0050, section 15: the function table on the
 # fake lower edge bound to the fake host. Child wrappers forward to the
-# real cores and inject individual restore failures. Four compiler legs;
-# altered copies of the included table must fail the suite. Run through
-# the lane's build runner, as test-aucore.ps1 is run.
+# real cores and inject individual restore failures. Four compiler legs,
+# with Open Watcom at -we. Altered copies of the table must fail the suite.
+# Run through the build runner as test-aucore.ps1 is run.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-aufn.ps1
+#       [-NoMutants] [-Rebuild] [-Out <dir>]
+#
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
 [CmdletBinding()]
 param(
     [switch]$NoMutants,
+    [switch]$Rebuild, # This suite always rebuilds.
     [string]$Out = ""
 )
 
@@ -15,6 +20,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # RDCU_WDK71 wins when set; else tools\WinDDK71.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
@@ -79,13 +85,12 @@ function Build-W {
     $incs = @($Audio, $Inc, $H, $Midi)
     if ($From -ne "") { $incs = @($From) + $incs }
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -bt=nt "-fi=$WatchRefs" @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
-        $warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if ($warn.Count -gt 0) { $code = 1 }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt "-fi=$WatchRefs" @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W3 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -94,7 +99,7 @@ function Build-W {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { & $Exe $XpX4 $WholeX4 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe $XpX4 $WholeX4 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 

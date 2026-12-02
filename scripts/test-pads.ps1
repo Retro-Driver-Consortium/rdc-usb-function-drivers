@@ -6,20 +6,20 @@
 #      and with Open Watcom 2 (-wx -we);
 #      and tests\host\rdcupdwt.c on its front end, with a small kernel of the
 #      test's own (tests\host\padwdm), with MSVC 6.0 (/W3 /WX, /Od and /O2)
-#      and Open Watcom 2 (-w2 -we);
+#      and Open Watcom 2 (-w3 -we);
 #   2. the INF check, scripts\check-padinf.ps1, against the device table;
 #   3. the simulator tests\pads\rdcupdem.py against the driver's own parsers,
 #      built as a library by WDK 7.1's amd64 compiler (tests\pads\
 #      rdcupdsm.py, Python 3), when WDK 7.1 is there (RDCU_WDK71, else
 #      tools\WinDDK71); else a line says it was not run;
 #   4. the deliberately broken copies: each mutant below is one source file
-#      with one fragment replaced, built with MSVC 6.0 /Od and run; each must
+#      with one fragment replaced, built with MSVC 6.0 /Od /WX and run; each must
 #      fail. A fragment that is not in its file once fails the run. And five
 #      altered copies of the INFs' text, each of which the INF check must
 #      refuse.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-pads.ps1
-#       [-RequireSim] [-NoMutants] [-Out <dir>]
+#       [-RequireSim] [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # -RequireSim fails the run when WDK 7.1 is not there; -NoMutants skips step 4.
 # Every test is built at every run. No guest, no USB device. Exit 0 when all
@@ -29,6 +29,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$RequireSim,
     [switch]$NoMutants,
     [string]$Out = "",
@@ -38,6 +39,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -100,15 +102,15 @@ $Mutants = @(
     @{ Name = "y-sign"; Rule = "a wired pad's Y not turned over"; File = "rdcupdxu.c";
        Old = "pad->LY = Inv(Le16(data + 8));"; New = "pad->LY = Le16(data + 8);" },
     @{ Name = "short-packet"; Rule = "a short packet read past its end"; File = "rdcupdxu.c";
-       Old = "if (len < XUSB_MIN || data[0] != 0x00)"; New = "if (data[0] != 0x00)" },
+       Old = "if (len < XUSB_MIN || data[0] != 0x00)"; New = "(void)len;`r`n    if (data[0] != 0x00)" },
     @{ Name = "no-pad-data"; Rule = "a receiver's data taken with no pad in the slot"; File = "rdcupdxu.c";
-       Old = "if (!pad->Present)"; New = "if (0)" },
+       Old = "    if (!pad->Present)`r`n        return ev;      /* Linux drops data while no input device exists */`r`n"; New = "" },
     @{ Name = "ack-seq"; Rule = "the Guide acknowledgement without the pad's sequence number"; File = "rdcupdgi.c";
        Old = "ack[2] = data[2];"; New = "" },
     @{ Name = "guide-lost"; Rule = "Guide let go by an input report"; File = "rdcupdgi.c";
        Old = "b = (XU16)(pad->Buttons & XP_B_GUIDE);"; New = "b = 0;" },
     @{ Name = "init-pid"; Rule = "another pad's start packet sent"; File = "rdcupdgi.c";
-       Old = "if (p->Pid != 0 && p->Pid != pid)"; New = "if (0)" },
+       Old = "if (p->Pid != 0 && p->Pid != pid)`r`n            continue;"; New = "(void)pid;" },
     @{ Name = "family"; Rule = "a pad given another family"; File = "rdcupddt.c";
        Old = "{ 0x2DC8, 0x3106, XP_FAM_X360,"; New = "{ 0x2DC8, 0x3106, XP_FAM_GIP," },
     @{ Name = "composite"; Rule = "a device with a standard-class function taken whole"; File = "rdcupdcf.c";
@@ -116,13 +118,13 @@ $Mutants = @(
     @{ Name = "alternates"; Rule = "an alternate setting taken for an interface"; File = "rdcupdcf.c";
        Old = "if (d[3] != 0) {"; New = "if (d[3] == 99) {" },
     @{ Name = "subset"; Rule = "the fallback selection listing every interface"; File = "rdcupdcf.c";
-       Old = "if (drivenOnly && !driven)"; New = "if (0)" },
+       Old = "if (drivenOnly && !driven)`r`n            continue;"; New = "(void)drivenOnly;`r`n        (void)driven;" },
     @{ Name = "axis-range"; Rule = "a 16-bit axis that Windows 98 SE reads as signed"; File = "rdcupdrp.c";
        Old = "Put(&b, 0x26); Put(&b, 0xFF); Put(&b, 0x7F);"; New = "Put(&b, 0x26); Put(&b, 0xFF); Put(&b, 0xFF);" },
     @{ Name = "axis-half"; Rule = "an axis value past its range"; File = "rdcupdrp.c";
        Old = "v >>= 1;"; New = "" },
     @{ Name = "rx-on-9x"; Rule = "Rx and Ry on Windows 98 SE and ME"; File = "rdcupdrp.c";
-       Old = "Win9xUsages(usage, n);"; New = ";" },
+       Old = "Win9xUsages(usage, n);"; New = "Win9xUsages(usage, 0);" },
     @{ Name = "guide-off"; Rule = "a button counted that the options left out"; File = "rdcupdrp.c";
        Old = "lay->NumButtons = 10 + (opt->GuideButton ? 1 : 0)"; New = "lay->NumButtons = 11" }
 )
@@ -130,9 +132,8 @@ $Mutants = @(
 function Build-Pads {
     # Builds the test in $Dir with $Compiler ("msvc6" with $Opt, or "ow2");
     # $Replaced is a source's name and $With its altered copy. Returns the
-    # image's path, or "" on a failure. -NoWarnStop: a warning does not stop
-    # the build (a mutant may leave a name unused).
-    param([string]$Dir, [string]$Compiler, [string]$Opt = "", [string]$Replaced = "", [string]$With = "", [switch]$NoWarnStop, [switch]$Front)
+    # image's path, or "" on a failure.
+    param([string]$Dir, [string]$Compiler, [string]$Opt = "", [string]$Replaced = "", [string]$With = "", [switch]$Front)
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     $name = if ($Front) { "rdcupdwt" } else { "rdcupdts" }
     $exe = Join-Path $Dir "$name.exe"
@@ -150,18 +151,18 @@ function Build-Pads {
         $env:INCLUDE = "$m\VC98\INCLUDE"
         $env:LIB = "$m\VC98\LIB"
         [string[]]$warn = if ($Front) { @("/W3", "/DRDCU_PLAT_HOST") } else { @("/W4") }
-        if (-not $NoWarnStop) { $warn += "/WX" }
-        & cl.exe /nologo @warn $Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo @warn $Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }
+        Invoke-HostTestCl $exe /nologo /WX @warn $Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /WX @warn $Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }
     } else {
         $env:PATH = "$wbin;$($oldEnv['PATH'])"
         $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
         $env:LIB = ""
-        $warn = if ($Front) { @("-w2", "-dRDCU_PLAT_HOST") } else { "-wx" }
-        & wcl386.exe -zq $warn -we -bt=nt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log
+        $warn = if ($Front) { @("-w3", "-dRDCU_PLAT_HOST") } else { "-wx" }
+        Invoke-HostTestWcl $exe -zq $warn -we -bt=nt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log
     }
     $code = $LASTEXITCODE
     $ErrorActionPreference = $old
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -189,6 +190,7 @@ try {
         $exe = Build-Pads (Join-Path $Out ($b.C + $b.O.Trim('/'))) $b.C $b.O
         if ($exe -eq "") { Write-Host "${label}: BUILD FAILED"; $bad = $true; continue }
         if ($b.C -eq "msvc6") { $testExe = $exe }
+        Assert-HostTestManifest $exe
         $text = @(Run-Text $exe)
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host "${label}: exit $rc"
@@ -199,6 +201,7 @@ try {
         $label = ("{0} rdcupdwt {1}" -f $b.C, $b.O).Trim()
         $exe = Build-Pads (Join-Path $Out ("w" + $b.C + $b.O.Trim('/'))) $b.C $b.O -Front
         if ($exe -eq "") { Write-Host "${label}: BUILD FAILED"; $bad = $true; continue }
+        Assert-HostTestManifest $exe
         $text = @(Run-Text $exe)
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host "${label}: exit $rc"
@@ -230,15 +233,21 @@ try {
         foreach ($s in $Sources) {
             $o = Join-Path $dir ([System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj")
             $text = @(Run-Text "$wb\cl.exe" @("/nologo", "/c", "/O2", "/W3", "/WX", "/GS-", "/Zl", "/Fo$o", "$Pad\$s"))
-            if ($rc -ne 0) { $text | ForEach-Object { Write-Host "   $_" }; $ok = $false }
+            if ($rc -ne 0 -or $text -match "warning|Warning!") {
+                $text | ForEach-Object { Write-Host "   $_" }
+                $ok = $false
+            }
             $objs += $o
         }
         $exports = @("XpX360Parse", "XpX360wParse", "XpGipParse", "XpGipNextInit", "XpParseConfig", "XpX360Led",
                      "XpX360wLed", "XpX360wPresence", "XpLedForPlayer", "XpFindDevice", "XpPadReset") | ForEach-Object { "/EXPORT:$_" }
         $dll = Join-Path $dir "rdcupdco.dll"
         if ($ok) {
-            $text = @(Run-Text "$wb\link.exe" (@("/nologo", "/DLL", "/NOENTRY", "/NODEFAULTLIB", "/MACHINE:X64", "/OUT:$dll") + $exports + $objs))
-            if ($rc -ne 0) { $text | ForEach-Object { Write-Host "   $_" }; $ok = $false }
+            $text = @(Run-Text "$wb\link.exe" (@("/nologo", "/WX", "/DLL", "/NOENTRY", "/NODEFAULTLIB", "/MACHINE:X64", "/OUT:$dll") + $exports + $objs))
+            if ($rc -ne 0 -or $text -match "warning|Warning!") {
+                $text | ForEach-Object { Write-Host "   $_" }
+                $ok = $false
+            }
         }
         if (-not $ok) { Write-Host "simulator: BUILD FAILED"; $bad = $true }
         else {
@@ -267,8 +276,9 @@ try {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             $copy = Join-Path $dir $mu.File
             [System.IO.File]::WriteAllText($copy, $text, (New-Object System.Text.ASCIIEncoding))
-            $exe = Build-Pads $dir "msvc6" "/Od" $mu.File $copy -NoWarnStop -Front:$front
+            $exe = Build-Pads $dir "msvc6" "/Od" $mu.File $copy -Front:$front
             if ($exe -eq "") { Write-Host "mutant $($mu.Name): BUILD FAILED"; return "build failed" }
+            Assert-HostTestManifest $exe
             $mout = @(Run-Text $exe)
             $said = @($mout | Where-Object { $_ -match "^FAIL .*:\d+:" })
             if ($rc -eq 0 -or $said.Count -eq 0) {
@@ -294,7 +304,9 @@ try {
             $tree = Join-Path $Out $mu.Name
             $td = Join-Path $tree "src\manufacturer\gamepad\rdcupad"
             New-Item -ItemType Directory -Force -Path $td, (Join-Path $tree "scripts") | Out-Null
-            Copy-Item -LiteralPath "$PSScriptRoot\check-padinf.ps1" -Destination (Join-Path $tree "scripts")
+            foreach ($f in @("check-padinf.ps1", "host-test-manifest.ps1", "check_host_manifest.py")) {
+                Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $tree "scripts")
+            }
             Get-ChildItem -LiteralPath $Pad -Filter "*.inf" | Copy-Item -Destination $td
             $text = [System.IO.File]::ReadAllText("$td\$($mu.File)")
             if (-not $text.Contains($mu.Old)) { Write-Host "mutant $($mu.Name): its line is not in $($mu.File)"; $bad = $true; continue }

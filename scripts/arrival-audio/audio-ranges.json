@@ -604,9 +604,31 @@
    "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
    "lines": [
     1,
+    7
+   ],
+   "sha1": "45c24ce73cfc4af00ef0f87fa1f232515c501f4e",
+   "dest": "src/class/audio/rdcuauwa.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "lines": [
+    8,
+    12
+   ],
+   "sha1": "ab32e9bffe2c0cc64e5194fb55903191bcb2a271",
+   "dest": "src/class/audio/rdcuauwt.h",
+   "class": "core",
+   "place": null
+  },
+  {
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "lines": [
+    13,
     93
    ],
-   "sha1": "c4fb34c07161437ab51d1107e534ed61b8faec14",
+   "sha1": "1ca82211187f63b20016784fcb067ee62f9315b4",
    "dest": "src/class/audio/rdcuauwa.h",
    "class": "core",
    "place": null
@@ -4775,6 +4797,20 @@
    "source": "candidate/usb-wdm-free/audio-tests/uac2/ratetest.c",
    "kind": "replace",
    "lines": [
+    10,
+    14
+   ],
+   "sha1": "2d4b3ca3b256af91fa6d2ce7c7e2ffe480f6837d",
+   "text": [
+    "#include \"rdcuauwk.h\""
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "tests/host/rdcuautr.c",
+   "source": "candidate/usb-wdm-free/audio-tests/uac2/ratetest.c",
+   "kind": "replace",
+   "lines": [
     210,
     210
    ],
@@ -4844,6 +4880,176 @@
     "RDCU_TEST_MAIN_ARGS(rdcuaut1Body)"
    ],
    "reason": "Use the host test entry that suppresses crash dialogs during altered-copy tests."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwt.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    8,
+    12
+   ],
+   "sha1": "ab32e9bffe2c0cc64e5194fb55903191bcb2a271",
+   "text": [
+    "/* SPDX-License-Identifier: GPL-2.0-or-later",
+    " * Copyright (C) 2026 Yeo Kheng Meng",
+    " * Monotonic 100 ns clock used for audio feedback deadlines.",
+    " */",
+    "#ifndef RDCUAUWT_H",
+    "#define RDCUAUWT_H",
+    "#ifdef _MSC_VER",
+    "typedef unsigned __int64 UAC_WATCH_TICK;",
+    "#else",
+    "typedef unsigned long long UAC_WATCH_TICK;",
+    "#endif",
+    "#endif"
+   ],
+   "reason": "Make the watchdog clock type available without defining the watchdog functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    13,
+    13
+   ],
+   "sha1": "607906ef7cdc8e740611e94df5ef102bad31aabb",
+   "text": [
+    "#include \"rdcuauwt.h\"",
+    "#ifndef RDCU_UAC_WATCH_DEFINITION",
+    "#define RDCU_UAC_WATCH_DEFINITION static",
+    "#endif",
+    "#define UAC_FEEDBACK_TIMEOUT_100NS 2000000u"
+   ],
+   "reason": "Use the shared clock type and allow host tests to choose the watchdog linkage."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    18,
+    18
+   ],
+   "sha1": "4c1936faad8d0a8d6071fa22a52b95850a49204a",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackExpired(UAC_WATCH_TICK now,UAC_WATCH_TICK last)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    31,
+    31
+   ],
+   "sha1": "b03e103ab38b2282db4af71a079e126011aa6c54",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackLate(UAC_WATCH_TICK now,UAC_WATCH_TICK last,int active)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    42,
+    42
+   ],
+   "sha1": "c8ffd1be03c38619648b91f5951b9e391d469d60",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackStale(unsigned long unusableUs,int active)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    49,
+    49
+   ],
+   "sha1": "e806fd2f8dd65dbb0494448a0033af0eb14f448e",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION unsigned long RdcuUacFeedbackPacketUs(int highSpeed,unsigned int interval)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    60,
+    60
+   ],
+   "sha1": "b4590bfe31b9218fd06863af010c88c40b24e972",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackStaleBus(unsigned long unusableUs,unsigned long quietUs,int active)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    72,
+    72
+   ],
+   "sha1": "3db71d73084b8ad17c941c436314b75856799e0d",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackStaleBoth(UAC_WATCH_TICK now,UAC_WATCH_TICK last,unsigned long unusableUs,"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    82,
+    82
+   ],
+   "sha1": "f72c0efd24af90819ba85f49fce911db2648980d",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackAfter(unsigned long stamp,unsigned long from)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    87,
+    87
+   ],
+   "sha1": "2226f91870c4c2b395b4793e2bd43b41bbf3abf3",
+   "text": [
+    "RDCU_UAC_WATCH_DEFINITION unsigned long RdcuUacFeedbackAdd(unsigned long unusableUs,unsigned long n,unsigned long packetUs)"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
+  },
+  {
+   "dest": "src/class/audio/rdcuauwa.h",
+   "source": "candidate/usb-wdm-free/audio/common/uacwatch.h",
+   "kind": "replace",
+   "lines": [
+    93,
+    93
+   ],
+   "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+   "text": [
+    "#undef RDCU_UAC_WATCH_DEFINITION",
+    "#endif"
+   ],
+   "reason": "Allow the host tests to define the shared watchdog helpers without unused local functions."
   }
  ],
  "fact_comparison": {

@@ -84,13 +84,24 @@ typedef ULONG (*RDCUCL_AW_SIZE)(PVOID context, const UCHAR *device, ULONG ceilin
 RDCUCL_STATUS RdcuClAwBindSized(struct _DEVICE_OBJECT *lower, const ULONG *mask,
                                 RDCUCL_AW_SIZE size, PVOID context, RDCUCL_DEV **dev);
 
+/* Before opening pipes, in work context. The binding owns the context
+   until unbind and the last provisional handback have both finished.
+   The release callback can run in work or deferred context. */
+void RdcuClAwKeepHandbacks(RDCUCL_DEV *dev, void (*release)(PVOID), PVOID context);
+
 /* Ends a function: every pipe still open marked draining before any
-   completion runs, then drained and closed; the function freed (the
-   image stays held for the session). The configuration is not unselected: the device may have left, and the bus
+   completion runs, then drained and closed. The function is freed once
+   it has no kept slots. The image stays held for the session.
+   The configuration is not unselected: the device may have left, and the bus
    unconfigures a device it removes. Not from a reset entry: refused,
    nothing done (the host unbinds after RdcuClDevReset has returned).
    Context: work; no lock held. May wait. */
 void RdcuClAwUnbind(RDCUCL_DEV *dev);
+
+/* Close lower-stack admission on an idle adapter while retaining its
+   open pipes for the boot handoff. Reopen only after confirmed rollback.
+   The caller serializes this with unbind. Context: work. */
+RDCUCL_STATUS RdcuClAwHandoff(RDCUCL_DEV *dev, int hold);
 
 /* A function's reset entries: rdcuclen.h's ResetBegin, ResetRestore and
    ResetEnd, with the meaning rdcuclac.h gives RDCUCL_AC_RESET_OPS, given to

@@ -8,10 +8,11 @@
 # sections exist.
 param([Parameter(Mandatory)][string]$Test)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 $fail = @()
 
 function Ids([string]$set) {
-    $r = & $Test ids $set
+    $r = Invoke-HostTestImage $Test ids $set
     if ($LASTEXITCODE) { throw "rdcupdts ids $set failed" }
     return @($r | ForEach-Object { $_.Trim().ToUpperInvariant() } | Where-Object { $_ })
 }

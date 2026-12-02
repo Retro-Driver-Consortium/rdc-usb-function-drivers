@@ -5,15 +5,15 @@
 # (a host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #   wdk64     WDK 7.1's amd64 compiler (RDCU_WDK71, else tools\WinDDK71)
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-serial.ps1
 #       [-Compiler msvc6,ow[,wdk64]] [-Out <dir>]
-#       [-Rebuild] [-NoMutants]
+#       [-Rebuild] [-NoMutants] [-AlterJobs <n>]
 #
 # First the core and the modules compiled alone with the most warnings of each
-# compiler (cl -W4, wcc386 -wx), none allowed. Then the tests:
+# compiler (cl /W4 /WX, wcc386 -wx -we). Then the tests:
 #   rdcusrtv  tests\host\rdcusrtv.c, usb-wdm-free's acmhost.c less the vectors
 #             of the trace formatter, with the list of the four modules,
 #             tests\host\rdcusrtm.c, linked with the core and the modules;
@@ -21,8 +21,7 @@
 #             with the core alone;
 #   rdcusrtn  the same file with RDCUSRTH_NONE: no module built in;
 #   rdcusrto  the same file with RDCUSRTH_FTDI: the FTDI module alone.
-# Open Watcom's W201 (unreachable code) is off for the tests alone: a check of
-# two constants in usb-wdm-free's vectors. The engine's:
+# Open Watcom builds the host tests with -we. The engine's:
 #   rdcusrte  tests\host\rdcusrte.c, the engine (rdcusrpt.c, rdcusrcl.c) on the
 #             fake serial devices of rdcusrfd.c, the fake lower edge and the fake
 #             host, linked with the core and the modules.
@@ -57,6 +56,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -120,23 +120,30 @@ $FakeFiles = @("rdcusrte.c", "rdcusrfd.c", "rdcuclfl.c", "rdcuclfb.c", "rdcuclfh
 $EngineInc = @($Fake, "$Root\tests\host", $Core, "$Root\src\include")
 
 # Each mutant: a name, the file, the rule it breaks, and its edits (fragment, replacement).
+$NL = "`r`n"
 $Mutants = @(
     @{ Name = "walk-past-end"; File = "rdcusrac.c"; Rule = "a descriptor longer than what is left walked";
        Edits = @(, @("if (dlen < 2 || dlen > *total - off)", "if (dlen < 2)")) },
     @{ Name = "union-swapped"; File = "rdcusrac.c"; Rule = "a Union that names the pair the wrong way round not followed";
        Edits = @(, @("dataNum = uCtl; haveData = 1;", "haveData = 0;")) },
     @{ Name = "call-mgmt"; File = "rdcusrac.c"; Rule = "Call Management's data interface not followed";
-       Edits = @(, @("if (!haveData && haveCm && cmData != c->If.Number) {", "if (0) {")) },
+       Edits = @(, @("        }$NL        if (!haveData && haveCm && cmData != c->If.Number) {$NL            dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;$NL", "")) },
     @{ Name = "vendor-notify"; File = "rdcusrac.c"; Rule = "the first interface's interrupt endpoint not taken for the PL2303";
-       Edits = @(, @("} else if (notifyFromFirst && firstIntr >= 0) {", "} else if (0) {")) },
+       Edits = @(@("    AC_U8 firstIntrIf = 0;$NL$NL", "    AC_U8 firstIntrIf = 0;$NL$NL    (void)notifyFromFirst;$NL"),
+                 @(("        } else if (notifyFromFirst && firstIntr >= 0) {",
+                   "            f->NotifyEp = alts[firstIntr].EpAddr[firstIntrIf];",
+                   "            f->NotifyInterval = alts[firstIntr].EpInterval[firstIntrIf];",
+                   "            f->NotifyMax = alts[firstIntr].EpMax[firstIntrIf];",
+                   "" -join $NL), "")) },
     @{ Name = "notify-truncated"; File = "rdcusrac.c"; Rule = "a notification cut short read";
        Edits = @(, @("if (h[0] != 0xA1 || wlen > len - *off - 8) {", "if (h[0] != 0xA1) {")) },
     @{ Name = "notify-foreign"; File = "rdcusrac.c"; Rule = "another interface's notification taken";
-       Edits = @(, @("h[1] == 0x20 && AcLe16(h + 4) == commIf && wlen >= 2", "h[1] == 0x20 && wlen >= 2")) },
+       Edits = @(@("                 AC_U16 *state)$NL{$NL", "                 AC_U16 *state)$NL{$NL    (void)commIf;$NL"),
+                 @("        if (h[1] == 0x20 && AcLe16(h + 4) == commIf && wlen >= 2) {$NL", "        if (h[1] == 0x20 && wlen >= 2) {$NL")) },
     @{ Name = "dcb-half-applied"; File = "rdcusrac.c"; Rule = "a refused setting leaving another applied";
        Edits = @(, @("    if ((mask & AC_mParity) && req->Parity > 4)", "    if (mask & AC_mBaudRate) cur->BaudRate = req->BaudRate;`r`n    if ((mask & AC_mParity) && req->Parity > 4)")) },
     @{ Name = "rx-overrun"; File = "rdcusrac.c"; Rule = "a byte stored in a full receive queue";
-       Edits = @(, @("        if (*q->Count >= *q->Size)", "        if (0)")) },
+       Edits = @(, @("        if (*q->Count >= *q->Size)$NL            break;                          /* full: the rest stays queued */$NL", "                                  /* full: the rest stays queued */$NL")) },
     @{ Name = "tx-xoff"; File = "rdcusrac.c"; Rule = "bytes sent while XOFF holds";
        Edits = @(, @("if (!(flow->Status & (AC_fXoffHold | AC_fCtsHold)) && AcQueueOk(q)) {", "if (AcQueueOk(q)) {")) },
     @{ Name = "hook-first-only"; File = "rdcusrch.c"; Rule = "only the first module's rows looked at";
@@ -144,7 +151,8 @@ $Mutants = @(
     @{ Name = "hook-module"; File = "rdcusrch.c"; Rule = "the family's module taken from the list's head";
        Edits = @(, @("        if (RdcuSrModules[i]->Family == family)", "        if (family != 0)")) },
     @{ Name = "hook-data-null"; File = "rdcusrch.c"; Rule = "a step given no data";
-       Edits = @(, @("        data = zero;", "        data = 0;")) },
+       Edits = @(@("    static const AC_U8 zero[8] = { 0 };$NL", ""),
+                 @("        data = zero;$NL", "        data = 0;$NL")) },
     @{ Name = "hook-rate-unclamped"; File = "rdcusrch.c"; Rule = "a module's rate asked with a rate outside the limits";
        Edits = @(, @("    if (rate > c->Limits.MaxBaud) rate = c->Limits.MaxBaud;", "")) },
     @{ Name = "hook-states-stale"; File = "rdcusrch.c"; Rule = "the states' count not cleared for a module with no framing";
@@ -171,19 +179,25 @@ $Mutants = @(
     @{ Name = "pl2303-cts"; File = "rdcusrpl.c"; Rule = "CTS read inverted";
        Edits = @(, @("((b & 0x80) ? 0 : AC_SS_NOCTS)", "((b & 0x80) ? AC_SS_NOCTS : 0)")) },
     @{ Name = "cp210x-poll-same"; File = "rdcusrcp.c"; Rule = "an unchanged modem status reported again";
-       Edits = @(, @("if (!(c->Flags & AC_CF_STATE) || st != c->LastState) {", "if (1) {")) },
+       Edits = @(, @(("            if (!(c->Flags & AC_CF_STATE) || st != c->LastState) {",
+                 "                c->Flags |= AC_CF_STATE;",
+                 "                c->LastState = st;",
+                 "                *state = st;",
+                 "                return AC_STEP_DONE | AC_STEP_STATE;",
+                 "            }",
+                 "" -join $NL), "            c->Flags |= AC_CF_STATE;$NL            c->LastState = st;$NL            *state = st;$NL            return AC_STEP_DONE | AC_STEP_STATE;$NL")) },
     @{ Name = "cp210x-sci-break"; File = "rdcusrcp.c"; Rule = "the CP2105's second interface given a break";
-       Edits = @(, @("return !(c->Part == AC_CP_2105 && c->Iface == 1);", "return 1;")) },
+       Edits = @(, @("    return !(c->Part == AC_CP_2105 && c->Iface == 1);$NL", "    (void)c;$NL    return 1;$NL")) },
     @{ Name = "ch341-round"; File = "rdcusrcx.c"; Rule = "the nearer of the two divisors not taken";
        Edits = @(, @("    if (16 * CH341_CLKRATE / (clk_div * div) - 16 * rate >=", "    if (16 * CH341_CLKRATE / (clk_div * div) - 16 * rate <")) },
     @{ Name = "ch341-prescaler"; File = "rdcusrcx.c"; Rule = "the clock divider not taken from the prescaler";
        Edits = @(, @("    clk_div = 1UL << (12 - 3 * ps - 1);", "    clk_div = 1UL << (12 - 3 * ps);")) },
     @{ Name = "ch341-even"; File = "rdcusrcx.c"; Rule = "bit 2 left set with an even divisor";
-       Edits = @(, @("    if (fact == 1 && div % 2 == 0) {", "    if (0) {")) },
+       Edits = @(, @("    if (fact == 1 && div % 2 == 0) {$NL        div /= 2;$NL        fact = 0;$NL    }$NL", "")) },
     @{ Name = "ch341-version-bit"; File = "rdcusrcx.c"; Rule = "the no-buffering bit a version above 0x27 needs not set";
-       Edits = @(, @("    if (c->Part > CH341_VER_NO_BUFFER)", "    if (0)")) },
+       Edits = @(, @("    if (c->Part > CH341_VER_NO_BUFFER)$NL        v |= 0x80;                     /* no buffered mode after 0x27 */$NL", "                         /* no buffered mode after 0x27 */$NL")) },
     @{ Name = "ch341-old-lcr"; File = "rdcusrcx.c"; Rule = "the line control sent to a version before 0x30";
-       Edits = @(, @("    if (c->Part < CH341_VER_LCR)`r`n        return AC_STEP_DONE;", "    if (0)`r`n        return AC_STEP_DONE;")) },
+       Edits = @(, @("    if (c->Part < CH341_VER_LCR)$NL        return AC_STEP_DONE;$NL", "    (void)c;$NL")) },
     @{ Name = "ch341-data-bits"; File = "rdcusrcx.c"; Rule = "eight data bits not given their LCR value";
        Edits = @(, @("    else if (bits != 5) lcr |= 0x03;", "    else if (bits != 9) lcr |= 0x03;")) },
     @{ Name = "ch341-parity"; File = "rdcusrcx.c"; Rule = "space parity given mark alone";
@@ -199,21 +213,22 @@ $Mutants = @(
     @{ Name = "ch341-version-zero"; File = "rdcusrcx.c"; Rule = "a failed version read taken as version 0";
        Edits = @(, @("        if (*step == 1 && ok && inLen >= 2) {`r`n            c->Part = in[0];", "        if (*step == 1) {`r`n            c->Part = (AC_U8)((ok && inLen >= 2) ? in[0] : 0);")) },
     @{ Name = "ch341-init-once"; File = "rdcusrcx.c"; Rule = "a failed set-up transfer not sent again";
-       Edits = @(, @("            if (!CxAgain(c, step))`r`n                return AC_STEP_DONE | AC_STEP_FAIL;", "            if (1)`r`n                return AC_STEP_DONE | AC_STEP_FAIL;")) },
+       Edits = @(, @("            if (!CxAgain(c, step))$NL                return AC_STEP_DONE | AC_STEP_FAIL;$NL            return CxInitX(c, *step, s);$NL", "            return AC_STEP_DONE | AC_STEP_FAIL;$NL")) },
     @{ Name = "ch341-init-nofail"; File = "rdcusrcx.c"; Rule = "a set-up that still fails taken as done, the port started";
        Edits = @(, @("                return AC_STEP_DONE | AC_STEP_FAIL;", "                return AC_STEP_DONE;")) },
     @{ Name = "ch341-tries-bound"; File = "rdcusrcx.c"; Rule = "a failed transfer sent again more than three times";
        Edits = @(, @("    if (c->Tries + 1 >= CH341_TRIES) {", "    if (c->Tries + 1 >= 9) {")) },
     @{ Name = "ch341-coding-once"; File = "rdcusrcx.c"; Rule = "a failed divisor write not sent again";
-       Edits = @(, @("        Lc(data, &lc);`r`n        if (*step > 0 && !ok) {", "        Lc(data, &lc);`r`n        if (0) {")) },
+       Edits = @(, @("        Lc(data, &lc);$NL        if (*step > 0 && !ok) {$NL            if (!CxAgain(c, step))$NL                return AC_STEP_DONE;$NL        } else {$NL", "        Lc(data, &lc);$NL        {$NL")) },
     @{ Name = "ch341-coding-on"; File = "rdcusrcx.c"; Rule = "the line control sent after a divisor that still failed";
        Edits = @(, @("                return AC_STEP_DONE;`r`n        } else {`r`n            c->Tries = 0;`r`n        }`r`n        return CxCodingX", "                c->Tries = 0;`r`n        } else {`r`n            c->Tries = 0;`r`n        }`r`n        return CxCodingX")) },
     @{ Name = "ch341-open-once"; File = "rdcusrcx.c"; Rule = "a failed write of an open not sent again";
-       Edits = @(, @("            if (!CxAgain(c, step))`r`n                return AC_STEP_DONE;`r`n        } else {`r`n            c->Tries = 0;`r`n        }`r`n        return CxOpenX", "            if (1)`r`n                return AC_STEP_DONE;`r`n        } else {`r`n            c->Tries = 0;`r`n        }`r`n        return CxOpenX")) },
+       Edits = @(, @("        }$NL        if (*step > 0 && !ok) {$NL            if (!CxAgain(c, step))$NL                return AC_STEP_DONE;$NL", "        }$NL        if (*step > 0 && !ok) {$NL            return AC_STEP_DONE;$NL")) },
     @{ Name = "ch341-limited-factor"; File = "rdcusrcx.c"; Rule = "a restricted part given the factor below prescaler 3";
-       Edits = @(, @("    if (div < 9 || div > 255 || (limited && ps < 3)) {", "    if (div < 9 || div > 255) {")) },
+       Edits = @(@("    int ps;$NL$NL", "    int ps;$NL$NL    (void)limited;$NL"),
+                 @("    if (div < 9 || div > 255 || (limited && ps < 3)) {$NL", "    if (div < 9 || div > 255) {$NL")) },
     @{ Name = "ch341-limited-break"; File = "rdcusrcx.c"; Rule = "a restricted part offered BREAK";
-       Edits = @(, @("    return !(c->Flags & AC_CF_CHLIMIT);", "    return 1;")) },
+       Edits = @(, @("    return !(c->Flags & AC_CF_CHLIMIT);$NL", "    (void)c;$NL    return 1;$NL")) },
     @{ Name = "ch341-probe-ignored"; File = "rdcusrcx.c"; Rule = "the BREAK register's stalled read not taken as a restricted part";
        Edits = @(, @("            c->Flags |= AC_CF_CHLIMIT;", "            c->Flags &= (AC_U8)~AC_CF_CHLIMIT;")) },
     @{ Name = "ch341-probe-anyfail"; File = "rdcusrcx.c"; Rule = "a BREAK probe that timed out taken as a restricted part";
@@ -233,9 +248,10 @@ $Mutants = @(
     @{ Name = "xon-zero"; File = "rdcusrac.c"; Rule = "an XON limit of 0 that never owes the XON";
        Edits = @(, @(" || *q->Count == 0)) {", ")) {")) },
     @{ Name = "walk-table-first"; File = "rdcusrac.c"; Rule = "a full table's useless alternates kept";
-       Edits = @(, @("                    if (AcUseful(&alts[i])) {", "                    if (1) {")) },
+       Edits = @(@("    int n = 0, i, k;$NL$NL", "    int n = 0, i, k;$NL$NL    (void)AcUseful;$NL"),
+                 @("                    if (AcUseful(&alts[i])) {$NL", "                    {$NL")) },
     @{ Name = "walk-iso-endpoints"; File = "rdcusrac.c"; Rule = "isochronous endpoints taking a bulk pair's places";
-       Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&`r`n                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {", "            if (a->NumEps < AC_MAX_EPS) {")) },
+       Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {$NL", "            (void)type;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
     @{ Name = "run-not-rechecked"; File = "rdcusrpt.c"; Rule = "a run that makes what was owed after its session closed";
        Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list);`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list);`r`n    if (!p->RunActive)")) },
     @{ Name = "run-beside-run"; File = "rdcusrpt.c"; Rule = "a run begun beside another";
@@ -243,7 +259,13 @@ $Mutants = @(
     @{ Name = "token-ignored"; File = "rdcusrpt.c"; Rule = "a stale token taken for the run in progress";
        Edits = @(, @("p->RunActive && run == p->Run);", "p->RunActive);")) },
     @{ Name = "close-no-wait"; File = "rdcusrpt.c"; Rule = "a close from work that does not wait for a run";
-       Edits = @(, @("    while (!mine && p->Closing && p->RunActive) {", "    while (0) {")) },
+       Edits = @(, @(("    while (!mine && p->Closing && p->RunActive) {",
+                 "        RdcuClUnlock(p->Host, t);",
+                 "        if (RdcuClSleep(p->Host, 1) == RDCUCL_WAIT_CANCELLED)",
+                 "            RdcuClStall(50);            /* the instance is being detached: its waits are over */",
+                 "        t = RdcuClLock(p->Host);",
+                 "    }",
+                 "" -join $NL), "")) },
     @{ Name = "close-waits-once"; File = "rdcusrpt.c"; Rule = "a close that looks at the run in progress no more than once";
        Edits = @(, @("    while (!mine && p->Closing && p->RunActive) {", "    if (!mine && p->Closing && p->RunActive) {")) },
     @{ Name = "detach-no-going-wait"; File = "rdcusrpt.c"; Rule = "Detach not waiting for a submit on its way";
@@ -267,17 +289,22 @@ $Mutants = @(
     @{ Name = "op-coalesced"; File = "rdcusrpt.c"; Rule = "a control operation taken into the one before it";
        Edits = @(, @("    if (p->OpCount >= limit)`r`n        return FALSE;", "    if (p->OpCount >= limit)`r`n        return FALSE;`r`n    if (p->OpCount > 1 && op == UCOP_CONTROL && p->Ops[(p->OpHead + p->OpCount - 1) % UC_OPS].Op == op) {`r`n        p->Ops[(p->OpHead + p->OpCount - 1) % UC_OPS].Value = value;`r`n        return TRUE;`r`n    }")) },
     @{ Name = "op-before-owed"; File = "rdcusrpt.c"; Rule = "an operation queued ahead of a setting held back";
-       Edits = @(, @("    } else if (!UcSettingsOwed(p) && UcAddOp(", "    } else if (UcAddOp(")) },
+       Edits = @(@("    long rc = RDCUSR_E_FULL;$NL$NL", "    long rc = RDCUSR_E_FULL;$NL$NL    (void)UcSettingsOwed;$NL"),
+                 @("    } else if (!UcSettingsOwed(p) && UcAddOp(p, code, op->Value, op->Data, limit)) {$NL", "    } else if (UcAddOp(p, code, op->Value, op->Data, limit)) {$NL")) },
     @{ Name = "setting-lost"; File = "rdcusrpt.c"; Rule = "a setting a full queue held back never queued";
        Edits = @(, @("            UcOweSettings(p, UC_OPS - UC_OPS_RESERVED);`r`n    }`r`n    p->OpStep = 0;", "            ;`r`n    }`r`n    p->OpStep = 0;")) },
     @{ Name = "close-loses-line"; File = "rdcusrpt.c"; Rule = "a close that drops the line a full queue held back";
        Edits = @(, @("        UcOweSettings(p, UC_OPS - 3);`r`n", "")) },
     @{ Name = "out-before-config"; File = "rdcusrpt.c"; Rule = "a chip's bytes sent ahead of its settings";
-       Edits = @(, @(" && !p->Out.Kept && !UcConfigPending(p)) {", " && !p->Out.Kept) {")) },
+       Edits = @(@("    BOOLEAN last = FALSE;$NL    RDCUCL_TOKEN t = RdcuClLock(p->Host);$NL$NL", "    BOOLEAN last = FALSE;$NL    RDCUCL_TOKEN t = RdcuClLock(p->Host);$NL$NL    (void)UcConfigPending;$NL"),
+                 @("            !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p)) {$NL", "            !UcXferBusy(&p->Out) && !p->Out.Kept) {$NL")) },
     @{ Name = "in-before-open"; File = "rdcusrpt.c"; Rule = "a chip read before its open has run";
        Edits = @(, @("if (!p->RxHalted && !p->OpenPending && p->InPipe != NULL) {", "if (!p->RxHalted && p->InPipe != NULL) {")) },
     @{ Name = "poll-after-close"; File = "rdcusrpt.c"; Rule = "a status poll that outlives its session";
-       Edits = @(@("    p->PollDue = FALSE;`r`n    p->PollArmed = FALSE;`r`n}", "}"), @("        if (UcLive(p)) {`r`n            if (AcChipPolls", "        if (!p->Gone) {`r`n            if (AcChipPolls"), @("    if (p->PollDue && p->OpCount == 0 && p->Open && !p->Closing) {", "    if (p->PollDue && p->OpCount == 0) {"), @("        (ro.Value != p->OpenGen || (p->OpStep == 0 && (!p->Open || p->Closing))))", "        0)")) },
+       Edits = @(@("    p->PollDue = FALSE;$NL    p->PollArmed = FALSE;$NL", "(void)p;$NL"),
+                 @("    if (p->PollDue && p->OpCount == 0 && p->Open && !p->Closing) {$NL", "    if (p->PollDue && p->OpCount == 0) {$NL"),
+                 @("        (ro.Value != p->OpenGen || (p->OpStep == 0 && (!p->Open || p->Closing))))$NL", "        0)$NL"),
+                 @("        p->PollArmed = FALSE;$NL        if (UcLive(p)) {$NL", "        p->PollArmed = FALSE;$NL        if (!p->Gone) {$NL")) },
     @{ Name = "reset-forever"; File = "rdcusrpt.c"; Rule = "a halted pipe reset without end";
        Edits = @(, @("if (p->RxHalted && p->RxResets < UC_RESET_TRIES) rx", "if (p->RxHalted) rx")) },
     @{ Name = "interval-asked"; File = "rdcusrpt.c"; Rule = "an interval asked other than the descriptor's";
@@ -293,13 +320,15 @@ $Mutants = @(
     @{ Name = "note-not-joined"; File = "rdcusrpt.c"; Rule = "a notification split over two packets lost (S3)";
        Edits = @(, @("        if (p->NoteLen < need)`r`n            break;", "        if (p->NoteLen < need) {`r`n            p->NoteLen = 0;`r`n            break;`r`n        }")) },
     @{ Name = "note-short-kept"; File = "rdcusrpt.c"; Rule = "a notification cut short joined to the next";
-       Edits = @(, @("    if (short_packet)`r`n        p->NoteLen = 0;", "    if (0)`r`n        p->NoteLen = 0;")) },
+       Edits = @(@("    ULONG off, i;$NL$NL", "    ULONG off, i;$NL$NL    (void)short_packet;$NL"),
+                 @("    if (short_packet)$NL        p->NoteLen = 0;                 /* cut short by the device */$NL", "                     /* cut short by the device */$NL")) },
     @{ Name = "resume-no-restore"; File = "rdcusrpt.c"; Rule = "a resume that does not send the line state again";
        Edits = @(, @("            p->ResendPending = TRUE;", "")) },
     @{ Name = "asleep-sends"; File = "rdcusrpt.c"; Rule = "operations sent while asleep";
        Edits = @(, @("    if (p->Suspended || p->Gone)`r`n        goto none;", "    if (p->Gone)`r`n        goto none;")) },
     @{ Name = "open-while-closing"; File = "rdcusrpt.c"; Rule = "a session opened while the last one's close still runs";
-       Edits = @(, @("!p->RunActive && p->ClosesLeft == 0 && !UcDataBusy(p) &&", "!p->RunActive &&")) },
+       Edits = @(@("    long rc = RDCUSR_E_BUSY;$NL$NL", "    long rc = RDCUSR_E_BUSY;$NL$NL    (void)UcDataBusy;$NL"),
+                 @("    } else if (!p->Open && !p->RunActive && p->ClosesLeft == 0 && !UcDataBusy(p) &&$NL", "    } else if (!p->Open && !p->RunActive &&$NL")) },
     @{ Name = "attach-leaks"; File = "rdcusrcl.c"; Rule = "a failed attach that leaves a port";
        Edits = @(, @("        UcStopPorts(inst);`r`n        goto fail;", "        goto fail;")) },
     @{ Name = "attach-foreign"; File = "rdcusrcl.c"; Rule = "a function taken whose interfaces are not all the core's";
@@ -330,23 +359,24 @@ function Build-Test {
         if ($C -ne "ow") {
             $i = @($inc | ForEach-Object { "-I$_" })
             if ($Def -ne "") { $i += "-D$Def" }
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
             if ($Def -ne "") { $i += "-d$Def" }
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -wcd=201 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -wcd=201 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
         # The stamp, written only when this build made the image. An image this
         # build did not make (a failed build that could not replace an older
         # one) is a failed build.
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -386,6 +416,7 @@ function Invoke-Tests {
                 # outlives the bound is a difference detected. The unaltered
                 # run is never bounded.
                 $so = "$exe.out"; $se = "$exe.err"
+                Assert-HostTestManifest $exe
                 $pr = Start-AltParProgram $exe $so $se
                 if (-not $pr.WaitForExit($script:RunLimit * 1000)) {
                     $timedOut = $true
@@ -396,7 +427,7 @@ function Invoke-Tests {
                 Complete-AltParProgram $pr
                 $o = @(Get-Content -LiteralPath $so, $se -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
             } else {
-                $o = @(& $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+                $o = @(Invoke-HostTestImage $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
             }
         } finally { Exit-TestLock $exe }
         if ($timedOut) { $script:How = "caught (timed out after $($script:RunLimit) s)"; return 1 }
@@ -452,8 +483,8 @@ foreach ($c in $Compiler) {
             $obj = Join-Path $strict ($f -replace "\.c$", ".obj")
             if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj }
             $ErrorActionPreference = "Continue"
-            if ($c -eq "ow") { $o = @(& wcc386.exe -zq -wx -bt=nt "-i=$Core" "-i=$Root\src\include" "-fo=$obj" $Files[$f] 2>&1 | ForEach-Object { "$_" }) }
-            else { & cl.exe -nologo -c -W4 "-I$Core" "-I$Root\src\include" "-Fo$obj" $Files[$f] *> "$obj.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$obj.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$obj.log", (Get-CompilerFault "$obj.log")); & cl.exe -nologo -c -W4 "-I$Core" "-I$Root\src\include" "-Fo$obj" $Files[$f] *> "$obj.log" }; $o = @(Get-Content -LiteralPath "$obj.log") }
+            if ($c -eq "ow") { $o = @(& wcc386.exe -zq -wx -we -bt=nt "-i=$Core" "-i=$Root\src\include" "-fo=$obj" $Files[$f] 2>&1 | ForEach-Object { "$_" }) }
+            else { & cl.exe -nologo -c -W4 /WX "-I$Core" "-I$Root\src\include" "-Fo$obj" $Files[$f] *> "$obj.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$obj.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$obj.log", (Get-CompilerFault "$obj.log")); & cl.exe -nologo -c -W4 /WX "-I$Core" "-I$Root\src\include" "-Fo$obj" $Files[$f] *> "$obj.log" }; $o = @(Get-Content -LiteralPath "$obj.log") }
             $rc = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             $said = @($o | Where-Object { $_ -match "warning|Warning!|error|Error!" })

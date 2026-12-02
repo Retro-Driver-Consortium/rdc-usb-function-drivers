@@ -1,5 +1,7 @@
 # The SCSI command helpers, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 What was run for design record 0025 (task 2.2, its last part) on the build host: no guest, no machine, no emulator, no device. Host-only; not visible in a guest: no core calls the helpers yet (record 0025, section 3). Sources: this branch, at the working files' bytes (CRLF):
 
 | File | SHA-256 |

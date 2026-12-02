@@ -11,6 +11,9 @@ import re
 import subprocess
 import sys
 
+sys.dont_write_bytecode = True
+from candidate_history import SNAPSHOT, candidate_blobs, candidate_bytes, git
+
 ROOT = Path(__file__).resolve().parents[2]
 CANDIDATE_ROOTS = ("candidate/usbnt", "candidate/winusb-1.4-pre", "candidate/xhci98")
 CORE_MANIFESTS = ("src/basic/cdrom/ARRIVAL-cdrom.tsv", "src/basic/hid/ARRIVAL-hid.tsv")
@@ -19,7 +22,7 @@ HISTORICAL_ROW_COUNTS = {
     "WINUSB 1.2": 4,
     "WINUSB 1.4 NT line (1.3 snapshot)": 13,
     "WINUSB 1.4-pre": 41,
-    "xHCI98 3.6.0.0": 16,
+    "xHCI98 3.6.0.0": 17,
     "usb-wdm-free 0.1.12": 1,
 }
 
@@ -29,6 +32,10 @@ def blob_id(raw):
 
 
 def rows(path):
+    name = path.relative_to(ROOT).as_posix()
+    if name.startswith("candidate/"):
+        lines = candidate_bytes(name).decode("ascii").splitlines()
+        return list(csv.DictReader(lines, delimiter="\t"))
     with path.open(encoding="ascii", newline="") as stream:
         return list(csv.DictReader(stream, delimiter="\t"))
 
@@ -57,13 +64,16 @@ def check_manifest(path, expected=None, *, blob_column="arrived_blob_sha1"):
                 raise ValueError("source differs from plan: " + name)
             if item[2] and row["source_sha256"] != item[2]:
                 raise ValueError("source SHA-256 differs from plan: " + name)
-        raw = (ROOT / name).read_bytes()
+        historical = name.startswith("candidate/")
+        raw = (candidate_bytes(name, row[blob_column]) if historical
+               else (ROOT / name).read_bytes())
+        location = "historical" if historical else "checkout"
         if hashlib.sha256(raw).hexdigest() != row["sha256_here"]:
-            raise ValueError("checkout SHA-256 differs: " + name)
+            raise ValueError(location + " SHA-256 differs: " + name)
         lf = raw.replace(b"\r\n", b"\n")
         if blob_id(lf) != row[blob_column]:
-            raise ValueError("checkout blob differs: " + name)
-        if name.startswith("candidate/"):
+            raise ValueError(location + " blob differs: " + name)
+        if historical:
             for original in {raw, lf}:
                 sha = hashlib.sha256(original).hexdigest()
                 blob = blob_id(original)
@@ -88,7 +98,7 @@ def check_plan(path):
         if len(expected) != plan.get("count", len(plan["files"])):
             raise ValueError("duplicate or missing plan paths")
         check_manifest(ROOT / plan["manifest"], expected)
-    except (ValueError, OSError, KeyError) as error:
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
         print("FAIL " + str(error))
         return 1
     return 0
@@ -105,26 +115,26 @@ def check_historical(name, sha256, blob):
 
 
 def historical_paths(paths):
-    changes = subprocess.check_output(
-        ["git", "--no-lazy-fetch", "log", "-m", "--format=", "--raw",
-         "--no-abbrev", "--no-renames", "HEAD", "--", *sorted(paths)], cwd=ROOT)
+    # Check the original snapshot and arrivals committed after it.
+    changes = git(SNAPSHOT, "log", "-m", "--format=", "--raw",
+                  "--no-abbrev", "--no-renames", SNAPSHOT, "HEAD", "--", *sorted(paths))
     return {(name, blob) for line in changes.decode("ascii").splitlines() if line
             for info, name in [line.split("\t", 1)] for blob in info.split()[2:4]}
 
 
 def main():
     try:
+        prefixes = tuple(root + "/" for root in CANDIDATE_ROOTS)
+        files = sorted(name for name in candidate_blobs() if name.startswith(prefixes))
         candidates = set()
-        for folder in CANDIDATE_ROOTS:
-            for path in sorted((ROOT / folder).rglob("ARRIVAL.tsv")):
-                names = check_manifest(path)
+        for name in files:
+            if Path(name).name == "ARRIVAL.tsv":
+                names = check_manifest(ROOT / name)
                 if candidates & names:
-                    raise ValueError("candidate listed in two manifests: " + str(path))
+                    raise ValueError("candidate listed in two manifests: " + name)
                 candidates.update(names)
-        files = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", *CANDIDATE_ROOTS], cwd=ROOT).decode("ascii").split("\0")
-        tracked = {name for name in files if name and
-                   Path(name).name not in {"README.md", "ARRIVAL.tsv", "HELD.tsv"}}
+        tracked = {name for name in files
+                   if Path(name).name not in {"README.md", "ARRIVAL.tsv", "HELD.tsv"}}
         if candidates != tracked:
             raise ValueError("candidate manifest coverage differs: " +
                              ", ".join(sorted(candidates ^ tracked)))
@@ -147,7 +157,9 @@ def main():
                 raise ValueError("duplicate arrival evidence: " + str(key))
             seen.add(key)
             if (row["arrival_path"], row["arrived_blob_sha1"]) not in paths:
-                raise ValueError("blob not found at arrival path: " + row["arrival_path"])
+                raise ValueError("blob not found at arrival path %s in local arrival history. "
+                                 "Check that the full snapshot history is available."
+                                 % row["arrival_path"])
             check_historical(row["arrival_path"], row["arrived_crlf_sha256"], row["arrived_blob_sha1"])
         print("local historical arrivals: %d rows" % len(evidence))
     except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:

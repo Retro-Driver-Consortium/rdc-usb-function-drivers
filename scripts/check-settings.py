@@ -400,6 +400,8 @@ def run_self_test():
                    ["RdcUsbBar"], "escapes decoded")
     failures += eq(list(scan_c_literals('const char *s = "RdcUsbSerialMinPort";')),
                    ["RdcUsbSerialMinPort"], "a literal in code")
+    failures += eq(list(scan_c_literals('FdReadOne(key, "RdcUsbUasMapper", &mapper);')),
+                   ["RdcUsbUasMapper"], "UAS mapper hardware-key read")
     return failures
 
 

@@ -1,12 +1,12 @@
 /*
  * rdcuastd.c - host vectors for the UAS transport engine's decisions
- * (src/class/uas/rdcuasdc.c): the sense fold, the vital product data list, the
+ * (src/basic/uas/rdcuasdc.c): the sense fold, the vital product data list, the
  * medium identity, ATA PASS-THROUGH answered for a drive set so, the faster
  * reset, the timeout with the status in, the give-up, a drive's own refusal
  * replayed, the stream recovery, the recovery phase and the streams
  * handshake's verdict, and the telemetry's buckets (record 0037, section
  * 17.4). Built and run by scripts/test-uas.ps1 with MSVC 6.0
- * and Open Watcom 2, linked with src/class/uas/rdcuasdc.c and rdcuasiu.c, beside
+ * and Open Watcom 2, linked with src/basic/uas/rdcuasdc.c and rdcuasiu.c, beside
  * deliberately broken copies of rdcuasdc.c that it must fail.
  *
  * Arrived from test/test_uas.c in the xHCI98 3.6.0.0 snapshot, by the range map
@@ -22,7 +22,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "../../src/class/uas/rdcuasdc.h"
+#include "../../src/basic/uas/rdcuasdc.h"
 #include "rdcuasth.h"
 
 static int td_bytes_eq(const UCHAR *a, const UCHAR *b, ULONG n)
@@ -119,10 +119,11 @@ static void id_fixed(UAS_LUN_ID *id)
 {
     memset(id, 0, sizeof(*id));
     id->Read = 1;
+    id->SerialSource = UAS_ID_SERIAL_80;
     id->SerialLength = 4;
     memcpy(id->Serial, "S123", 4);
-    id->DevIdLength = 8;
-    memcpy(id->DevId, "\x01\x03\x00\x04\x50\x01\x02\x03", 8);
+    id->BlockCrcValid = 1;
+    id->BlockCrc = 0x12345678UL;
     id->CapState = UAS_ID_CAP_VALID;
     id->Cap[7] = 0xFF;
     id->Cap[10] = 0x02;
@@ -142,8 +143,11 @@ static void test_id_match(void)
     now.SerialLength = 3;
     CHECK_EQ(UasIdMatch(&was, &now), 0, "a serial of another length");
     id_fixed(&now);
-    now.DevId[7] = 0x04;
-    CHECK_EQ(UasIdMatch(&was, &now), 0, "another designator");
+    now.BlockCrc++;
+    CHECK_EQ(UasIdMatch(&was, &now), 0, "another LBA 0 CRC");
+    id_fixed(&now);
+    now.BlockCrcValid = 0;
+    CHECK_EQ(UasIdMatch(&was, &now), 0, "missing LBA 0 CRC");
     id_fixed(&now);
     now.Cap[7] = 0xFE;
     CHECK_EQ(UasIdMatch(&was, &now), 0, "another capacity");
@@ -164,18 +168,19 @@ static void test_id_match(void)
     was.Read = 0;
     CHECK_EQ(UasIdMatch(&was, &now), 0, "a record never read");
     id_fixed(&was);
-    was.SerialLength = 0;
-    now.SerialLength = 0;
-    CHECK_EQ(UasIdMatch(&was, &now), 1, "the designator page alone");
-    was.DevIdLength = 0;
-    now.DevIdLength = 0;
-    CHECK_EQ(UasIdMatch(&was, &now), 0, "neither page: fails safe");
+    was.MediumChanged = 1;
+    CHECK_EQ(UasIdMatch(&was, &now), 0, "attention 28h at sleep");
+    id_fixed(&was);
+    was.SerialSource = UAS_ID_SERIAL_83;
+    now.SerialSource = UAS_ID_SERIAL_83;
+    CHECK_EQ(UasIdMatch(&was, &now), 1, "the designator page selected");
+    now.SerialSource = UAS_ID_SERIAL_USB;
+    CHECK_EQ(UasIdMatch(&was, &now), 0, "the source changed");
+    was.SerialSource = 0;
+    now.SerialSource = 0;
+    CHECK_EQ(UasIdMatch(&was, &now), 0, "no serial source");
     id_fixed(&was);
     id_fixed(&now);
-    was.DevIdLength = 0;
-    CHECK_EQ(UasIdMatch(&was, &now), 0,
-             "a page that appeared since the record");
-    id_fixed(&was);
     now.CapState = UAS_ID_CAP_NO_MEDIUM;
     CHECK_EQ(UasIdMatch(&was, &now), 0, "a fixed disk with no medium now");
     id_fixed(&now);
@@ -187,16 +192,18 @@ static void test_id_match(void)
     id_fixed(&now);
     was.Removable = 1;
     now.Removable = 1;
-    CHECK_EQ(UasIdMatch(&was, &now), 0,
-             "removable with a medium: fails safe, however alike");
+    CHECK_EQ(UasIdMatch(&was, &now), 1, "same removable medium");
     was.CapState = UAS_ID_CAP_NO_MEDIUM;
     now.CapState = UAS_ID_CAP_NO_MEDIUM;
     CHECK_EQ(UasIdMatch(&was, &now), 1, "removable, empty both times");
     now.CapState = UAS_ID_CAP_VALID;
     CHECK_EQ(UasIdMatch(&was, &now), 0, "removable, a medium inserted");
+    now.CapState = UAS_ID_CAP_NO_MEDIUM;
     now.Removable = 0;
     CHECK_EQ(UasIdMatch(&was, &now), 0, "the removable bit changed");
     CHECK_EQ(UasIdMatch(NULL, &now), 0, "no record");
+    CHECK_EQ(UasIdBlockCrc((const UCHAR *)"123456789", 9), 0x8A1D76C4UL,
+             "record 0094 shared block and big-endian length");
 }
 
 /*

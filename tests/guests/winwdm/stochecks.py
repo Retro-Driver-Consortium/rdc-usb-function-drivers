@@ -1187,7 +1187,8 @@ def w95_msc_checks(system, t):
     out.append(yes(j(2), "host-compare", hc is not None and hc.get("equal") is True,
                    "the file written, read on the host from the stick's image: %s" % hc))
     if t.get("native_b3"):
-        marker = st_line(com, "B3")
+        # COMMAND.COM can echo the space before the COM1 redirection.
+        marker = (st_line(com, "B3") or "").rstrip(" \t")
         out.append(yes(j(3), "native-probe", marker == "ST B3 native", marker or "no ST B3 native line"))
     if t.get("copy_only"):
         for word in ("COPY", "READBACK"):

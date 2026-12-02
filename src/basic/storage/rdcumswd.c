@@ -37,6 +37,10 @@
 #include "rdcuclwh.h"
 #include "rdcumswd.h"
 
+#if defined(RDCUMS_WD_BOOT)
+#include "rdcuclaw.h"
+#endif
+
 #if defined(RDCUMS_WD_IOS)
 #include "rdcumsbl.h"
 /* The receipt locates this pointer-free const block in the x86 file. */
@@ -1015,6 +1019,8 @@ static VOID WdBootShutdown(PVOID Context)
     LARGE_INTEGER tick;
 
     int draining;
+    int held = 0;
+    RDCUCL_DEV *dev = RdcuClWhDev(d->Host);
 
     KeAcquireSpinLock(&WdListLock, &irql);
     draining = pdr != NULL && !b->Detaching && RdcuMsBrDrain(&b->Route, 0);
@@ -1043,8 +1049,10 @@ static VOID WdBootShutdown(PVOID Context)
             (void)KeDelayExecutionThread(KernelMode, FALSE, &tick);
         }
         if (idle > 0 && !b->Kept && WdBootLive(b) &&
-            RdcuMsBrFlush(&b->Route, WdBootFlush, b) && WdBootLive(b) &&
-            RdcuMsBrReverse(&b->Route, b->Link, &service, &context)) {
+            RdcuMsBrFlush(&b->Route, WdBootFlush, b) && WdBootLive(b)) {
+            held = RdcuClAwHandoff(dev, 1) == RDCUCL_OK;
+        }
+        if (held && WdBootLive(b) && RdcuMsBrReverse(&b->Route, b->Link, &service, &context)) {
             pdr->Publish(&b->Route, b->Link, service, context);
         } else {
             BOOLEAN resume;
@@ -1052,6 +1060,12 @@ static VOID WdBootShutdown(PVOID Context)
             KeAcquireSpinLock(&WdListLock, &irql);
             resume = (BOOLEAN)(!b->Detaching && b->Route.State != RDCUMS_BR_FAULTED &&
                                idle >= 0 && !b->Kept);
+            KeReleaseSpinLock(&WdListLock, irql);
+            if (resume && held) {
+                resume = (BOOLEAN)(RdcuClAwHandoff(dev, 0) == RDCUCL_OK);
+            }
+            KeAcquireSpinLock(&WdListLock, &irql);
+            resume = (BOOLEAN)(resume && !b->Detaching);
             b->Route.State = RDCUMS_BR_FAULTED;
             b->Open = resume;
             b->Serving = b->Open;

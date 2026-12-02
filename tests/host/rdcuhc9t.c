@@ -785,7 +785,7 @@ static void TestPointerOff(void)
     EQ(MouseTypeCalls + MouseDataCalls, 0, "ptr off: VMOUSE not asked where it does not answer");
     Ptr(&p, UMOU_LEFT_DOWN, 3, 4, 0);
     EQ(AskMouseN, 0, "ptr off: no event asked for");
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 0, "ptr off: nothing posted");
     Rdcu95PtrLeave(&In, &p);
     Rdcu95KbdArrive(&In, &k);
@@ -843,28 +843,28 @@ static void TestButtons(void)
     Ptr(&p2, UMOU_LEFT_DOWN, 0, 0, 0);
     Ptr(&p1, UMOU_LEFT_UP, 0, 0, 0);
     EQ(AskMouseN, 1, "buttons: one event at a time");
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 1, "buttons: one change, one post");
     PostIs(0, 0, 0, 0, RDCU95_VMD_LEFT, "buttons: left held by the second while the first let go");
     Ptr(&p2, UMOU_LEFT_UP, 0, 0, 0);
     EQ(AskMouseN, 2, "buttons: after the event, another asked for");
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     PostIs(1, 0, 0, 0, 0, "buttons: let go by the last");
     PostN = 0;
 
     Ptr(&p1, UMOU_RIGHT_DOWN, 0, 0, 0);
     Ptr(&p2, UMOU_MIDDLE_DOWN, 0, 0, 0);
     Ptr(&p1, UMOU_B4_DOWN | UMOU_B5_DOWN | UMOU_WHEEL, 0, 0, 0);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 2, "buttons: two changes, buttons 4 and 5 and the wheel none");
     PostIs(0, 0, 0, 0, RDCU95_VMD_RIGHT, "buttons: right in bit 4");
     PostIs(1, 0, 0, 0, RDCU95_VMD_RIGHT | RDCU95_VMD_MIDDLE, "buttons: middle in bit 3");
     PostN = 0;
     Rdcu95PtrLeave(&In, &p1);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     PostIs(0, 0, 0, 0, RDCU95_VMD_MIDDLE, "buttons: a pointer leaving lets its buttons go");
     Rdcu95PtrLeave(&In, &p2);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     PostIs(1, 0, 0, 0, 0, "buttons: the last leaving lets go");
     PostN = 0;
 
@@ -876,18 +876,18 @@ static void TestButtons(void)
         Ptr(&p1, UMOU_LEFT_UP, 0, 0, 0);
     }
     Ptr(&p1, 0, 2, 2, 0);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 6, "order: each change its own post");
     PostIs(0, 0, 7, -1, RDCU95_VMD_LEFT, "order: the motion with the first change");
     PostIs(1, 0, 0, 0, 0, "order: then the release");
     PostIs(5, 0, 0, 0, 0, "order: the last release last");
     PostN = 0;
     Ptr(&p1, 0, 4, 0, 0);
-    Rdcu95MouseTurn(&In);
+    EQ(Rdcu95MouseTurn(&In, 1), 0, "relative motion does not wait for USER lookup");
     EQ(PostN, 1, "order: motion alone, one post");
     PostIs(0, 0, 4, 0, 0, "order: with the buttons held now");
     PostN = 0;
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 0, "order: nothing gathered, nothing posted");
 
     /* the queue full: the newest replaced */
@@ -896,20 +896,20 @@ static void TestButtons(void)
         Ptr(&p1, UMOU_LEFT_UP, 0, 0, 0);
     }
     Ptr(&p1, UMOU_RIGHT_DOWN, 0, 0, 0);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, RDCU95_BTNQ, "full: sixteen posts kept");
     PostIs(0, 0, 0, 0, RDCU95_VMD_LEFT, "full: the oldest kept");
     PostIs(14, 0, 0, 0, RDCU95_VMD_LEFT, "full: the fifteenth kept");
     PostIs(15, 0, 0, 0, RDCU95_VMD_RIGHT, "full: the newest in the last place, the buttons held now");
     PostN = 0;
     Ptr(&p1, UMOU_RIGHT_UP, 0, 0, 0);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     PostN = 0;
 
     /* the motion held to the posts' range */
     Ptr(&p1, 0, 0x7FFFFFF0L, -0x7FFFFFF0L, 0);
     Ptr(&p1, 0, 0x100, -0x100, 0);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     PostIs(0, 0, 0x7FFFFFFFL, -0x7FFFFFFFL, 0, "sum: held to the 32-bit range");
     PostN = 0;
     Rdcu95PtrLeave(&In, &p1);
@@ -927,29 +927,75 @@ static void TestAbsolute(void)
     Ptr(&tab, UMOU_LEFT_DOWN, 100, 200, 1);
     Ptr(&mou, UMOU_RIGHT_DOWN, 0, 0, 0);
     EQ(AskMouseN, 1, "abs: one System VM event for two changes");
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
+    EQ(PostN, 1, "abs: VMOUSE can consume the first transition before the next");
+    EQ(AskMouseN, 2, "abs: another event for the next transition");
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 2, "abs: one post for each change");
     PostIs(0, 1, 100, 200, RDCU95_VMD_LEFT, "abs: the position with the tablet's press");
     PostIs(1, 1, 100, 200, RDCU95_VMD_LEFT | RDCU95_VMD_RIGHT, "abs: the last post with both held");
     PostN = 0;
     Ptr(&tab, 0, 300, 400, 1);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 1, "abs: a move alone, one post");
     PostIs(0, 1, 300, 400, RDCU95_VMD_LEFT | RDCU95_VMD_RIGHT, "abs: with the buttons held now");
     PostN = 0;
     Ptr(&tab, 0, 10, 20, 1);
     Ptr(&mou, 0, 3, 3, 0);
-    Rdcu95MouseTurn(&In);
+    Rdcu95MouseTurn(&In, 0);
     EQ(PostN, 2, "abs: a position and relative motion, two posts");
     PostIs(0, 1, 10, 20, RDCU95_VMD_LEFT | RDCU95_VMD_RIGHT, "abs: the position first");
     PostIs(1, 0, 3, 3, RDCU95_VMD_LEFT | RDCU95_VMD_RIGHT, "abs: then the motion");
     PostN = 0;
+    Ptr(&tab, UMOU_LEFT_UP, 30, 40, 1);
+    Ptr(&mou, 0, -4, 2, 0);
+    Rdcu95MouseTurn(&In, 0);
+    EQ(PostN, 1, "abs: finish the button post before relative motion");
+    PostIs(0, 1, 30, 40, RDCU95_VMD_RIGHT, "abs: leave the other pointer's button held");
+    Rdcu95MouseTurn(&In, 0);
+    PostIs(1, 0, -4, 2, RDCU95_VMD_RIGHT, "abs: resume the queued relative motion");
+    PostN = 0;
     Rdcu95PtrLeave(&In, &tab);
     Rdcu95PtrLeave(&In, &mou);
-    Rdcu95MouseTurn(&In);
-    EQ(PostN, 2, "abs: both let go");
-    PostIs(1, 0, 0, 0, 0, "abs: nothing held at the end");
+    Rdcu95MouseTurn(&In, 0);
+    EQ(PostN, 1, "abs: the remaining pointer lets go");
+    PostIs(0, 0, 0, 0, 0, "abs: nothing held at the end");
     PostN = 0;
+}
+
+static void TestDeferredAbsolute(void)
+{
+    RDCU95_PTR tab;
+    RDCU95_PTR mou;
+
+    Fresh(RDCU95_ON_POINTER);
+    Rdcu95PtrArrive(&In, &tab, 2);
+    Rdcu95PtrArrive(&In, &mou, 3);
+    Ptr(&tab, 0, 100, 200, 1);
+    Ptr(&mou, UMOU_LEFT_DOWN, 3, 4, 0);
+    EQ(Rdcu95MouseTurn(&In, 1), 1, "lookup: first position is deferred");
+    EQ(PostN, 1, "lookup: mixed relative motion and press drain");
+    PostIs(0, 0, 3, 4, RDCU95_VMD_LEFT, "lookup: relative press keeps its motion");
+    EQ(In.MousePending, 0, "lookup: release the scheduled-event slot");
+
+    Ptr(&tab, 0, 300, 400, 1);
+    Ptr(&mou, UMOU_LEFT_UP, -2, 1, 0);
+    EQ(AskMouseN, 2, "lookup: later relative input can schedule another turn");
+    EQ(Rdcu95MouseTurn(&In, 1), 1, "lookup: still deferred without a callback");
+    PostIs(1, 0, -2, 1, 0, "lookup: release and motion still drain");
+    EQ(PostN, 2, "lookup: only relative posts while waiting");
+
+    Rdcu95ResumeMouse(&In);
+    Rdcu95ResumeMouse(&In);
+    EQ(AskMouseN, 3, "lookup: callback queues exactly one waiting turn");
+    Rdcu95MouseTurn(&In, 0);
+    PostIs(2, 1, 100, 200, 0, "lookup: keep the first deferred position");
+    EQ(PostN, 3, "lookup: replay the first position in its own turn");
+    EQ(AskMouseN, 4, "lookup: queue another turn for the latest position");
+    Rdcu95MouseTurn(&In, 0);
+    PostIs(3, 1, 300, 400, 0, "lookup: deliver the latest coalesced position");
+    Rdcu95ResumeMouse(&In);
+    EQ(AskMouseN, 4, "lookup: no event when no position is waiting");
 }
 
 #include "rdcunopt.h"
@@ -967,6 +1013,7 @@ RDCU_TEST_MAIN_VOID(rdcuhc9tBody)
     TestTold();
     TestButtons();
     TestAbsolute();
+    TestDeferredAbsolute();
     /* the context rules over the whole run */
     EQ(LockFaults, 0, "the lock always taken once at a time and released");
     EQ(CallLocked, 0, "no call of the table made with the lock held");

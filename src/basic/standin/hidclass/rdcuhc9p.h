@@ -59,8 +59,8 @@
    a VM. ForceKeys: VKD_Force_Keys, answering the bytes it did not take. SetLeds: the lights to
    every keyboard (RdcuHcSetLeds), ULED_* bits. AskKeys: the side's DPC queued. AskMouse: the System
    VM event scheduled, whose callback calls Rdcu95MouseTurn. MouseType: VMD_Get_Mouse_Data's type.
-   MouseData: VMD_Set_Mouse_Data. PostRel, PostAbs: VMD_Post_Pointer_Message and
-   VMD_Post_Absolute_Pointer_Message */
+   MouseData: VMD_Set_Mouse_Data. PostRel and PostAbs give relative and absolute input.
+   Both take the current merged VMOUSE button state. */
 typedef struct Rdcu95VxdS {
     void   *Ctx;
     ULONG   (*Lock)(void *Ctx);
@@ -116,7 +116,10 @@ typedef struct Rdcu95InputS {
     LONG    Dy;
     LONG    AbsX;
     LONG    AbsY;
+    LONG    DeferredX;
+    LONG    DeferredY;
     UCHAR   AbsNew;
+    UCHAR   AbsDeferred;
     UCHAR   MousePending;               /* a System VM event scheduled */
 } RDCU95_INPUT;
 
@@ -162,8 +165,10 @@ void  Rdcu95PtrLeave(RDCU95_INPUT *In, RDCU95_PTR *P);
    scheduled */
 void  Rdcu95Pointer(RDCU95_INPUT *In, RDCU95_PTR *P, const USB_MOUSE_EVENT *E);
 
-/* The System VM event, not held: what was gathered posted to VMOUSE */
-void  Rdcu95MouseTurn(RDCU95_INPUT *In);
+/* The System VM event posts buttons and relative motion, returning nonzero if it
+   deferred absolute motion. Application time resumes that motion when lookup ends. */
+int   Rdcu95MouseTurn(RDCU95_INPUT *In, int DeferAbsolute);
+void  Rdcu95ResumeMouse(RDCU95_INPUT *In);
 
 /* rdcuhc9v.c, x86 alone, entered only where the platform helper has said VMM: Get_VMM_Version's
    answer; whether VMOUSE answers VMD_Get_Version; the table's VxD entries (the WDM file gives

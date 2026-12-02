@@ -1,7 +1,7 @@
-/* rdcuaubc.c - the clock vectors on usb-wdm-free's clock walk as it arrived
+/* rdcuaubc.c - the clock vectors on the repository's copy of the clock walk
  * (design record 0017, sections 3.3, 3.8 and 5; roadmap task 7.6): the walk,
- * the claims and the set sequence of src/test/audio/common/uacusb.c, its own
- * lines unchanged, run on the fake device of rdcuauvx.h, with the vectors of
+ * the claims and the set sequence copied from src/test/audio/common/uacusb.c
+ * run on the fake device of rdcuauvx.h, with the vectors of
  * defects 1, 3, 4 and 8 from the WINUSB 1.4-pre readings in record 0017.
  * rdcuauvt.c runs the vectors on the merged core's clock module. What the
  * walk does is stated here, so each check passes on the file as it stands.

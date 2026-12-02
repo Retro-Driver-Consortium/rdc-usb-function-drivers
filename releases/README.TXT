@@ -1,5 +1,5 @@
 RDC USB function drivers (rdc-usb-function-drivers), Retro Driver Consortium
-Release 1 (0.1.1.0), 2026-11-30
+Release 1, version 0.1.2.0
 
 The USB class drivers of the Retro Driver Consortium for Windows 98 Second
 Edition and later, x86 and x64. They are normally installed by the installer
@@ -24,7 +24,7 @@ already has.
                      (not for general use; see its README.TXT)
   tools\            the camera viewer rdcucam.exe (x86 with Video for Windows)
 
-The rdc-usb-windows 0.1.1.0 installer offers the audio driver in
+The rdc-usb-windows 0.1.2.0 installer offers the audio driver in
 USBDRV\audio with its option unticked.
 
 The webcam driver rdcuvdu.sys and the viewer rdcucam.exe are installed by

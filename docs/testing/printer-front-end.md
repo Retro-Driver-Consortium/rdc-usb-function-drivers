@@ -1,5 +1,7 @@
 # The printer front end, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0040, section 10: the Windows 98 front end `rdcuprwd.c` (`rdcuprn.sys`), its host test `tests/host/rdcuprwt.c` over a small kernel of the test's own with its races on real threads (`tests/host/rdcuprrc.h`), and the test's altered copies. Host tests only: no controller, no system, no device; host-only, not visible in a guest.
 
 ## What was run

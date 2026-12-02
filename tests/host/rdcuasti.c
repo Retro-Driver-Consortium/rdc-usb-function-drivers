@@ -1,6 +1,6 @@
 /*
  * rdcuasti.c - host vectors for the pure part of the UAS core
- * (src/class/uas/rdcuasiu.c): the information unit encoders and the parser, the
+ * (src/basic/uas/rdcuasiu.c): the information unit encoders and the parser, the
  * SAM LUN field, the tag allocator, the configuration walk for the UAS
  * alternate setting and its Pipe Usage descriptors, the REPORT LUNS parse,
  * the status fold and the CDB direction table. Built and run by
@@ -23,7 +23,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "../../src/class/uas/rdcuasiu.h"
+#include "../../src/basic/uas/rdcuasiu.h"
 #include "rdcuasth.h"
 
 static int bytes_eq(const UCHAR *a, const UCHAR *b, ULONG n)

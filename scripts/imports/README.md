@@ -2,7 +2,9 @@
 
 The lists `scripts/check-imports.ps1` reads (roadmap tasks 0.4 and 0.10): one `<binary>.imports` per WDM binary, and `win98-first.exports` and `win98-second.exports`, the exports of Windows 98 first edition and Second Edition a driver may import. One `module!function` per line; `#` comments and blank lines are ignored. `rdcuuac1.imports` is the test set's `uac1` (record 0015); `rdcupad.imports` and `rdcupad.amd64.imports` are the game pad driver's two images (record 0018), the second read by `-Amd64` with no Windows 98 list; `rdcuhdu.imports` is this project's HID minidriver (record 0036), whose build also holds it to `winwdm-surface.exports`. `hidclass.imports` is the HID class stand-in's image (record 0023, section 10); `rdcumsc.imports` and `rdcumsc.amd64.imports` are the storage front end's two images (record 0029, sections 9.5 and 11.9); `rdcumidi.imports` and `rdcumidi.amd64.imports` are the MIDI front end's two images (record 0020, section 7.6); `rdcuaud.imports` and `rdcuaud.amd64.imports` are the audio core's PortCls front end's two images (record 0043, section 12.10); `rdcuprn.imports` is the printer front end's one x86 image (record 0040, section 10); `winwdm-surface.exports`, the names both of rdc-winwdm's loaders give a driver, taken from rdc-winwdm's `docs/testing/wdm-10-surface/coverage.csv` with the source hashes in its header, is read by `scripts/build-hidclass.ps1` and, for the x86 image of the storage front end, by `scripts/build-msfe.ps1`, not by `check-imports.ps1`. `win98-first.exports` and `win98-second.exports` hold the kernel's modules from rdc-usb-windows's gap analysis `portcls.sys`, `hidclass.sys` and `stream.sys`; their heads say from where and what is not in them yet (roadmap question 253).
 
-The shared x86 storage image also binds `ZwLoadDriver`. WDMHOST.SYS
-resolves the live kernel's own export on hosted NT. WINWDM.386 supplies
-a refusal stub on Windows 95. The storage image calls it on the late NT
-path. Both Windows 98 export lists include the name.
+The shared x86 storage image checks three imports beside the common
+surface. WINWDM.386 supplies `ZwWaitForSingleObject` from its scheduler,
+`ZwLoadDriver` from its refusal stub, and `RtlUnwind` from the stage-2
+loader's SEH table. Hosted NT uses the system or host wait routine and
+the live kernel's load and unwind exports. All three names are in both
+Windows 98 lists.

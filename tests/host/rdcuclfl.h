@@ -183,6 +183,7 @@ struct FakeLeState {
     /* What the test sets. */
     const UCHAR    *Device;         /* the device descriptor RdcuClDevInfo answers, 18 bytes; NULL the fake's own */
     ULONG           StreamsLimit;   /* the layer below's streams limit, 0 none */
+    BOOLEAN         LateKeep;       /* report provisional ownership */
     BOOLEAN         HcFlagged;      /* the controller's restriction */
     RDCUCL_STATUS   RefuseNext;     /* the next submit refused with this status, if not OK */
     ULONG           NoBwInterface;  /* if_select of this interface ... */
@@ -328,6 +329,7 @@ BOOLEAN FakeLeCompleteStream(RDCUCL_PIPE *pipe, ULONG stream,
    it with RDCUCL_E_KEPT. FALSE when there is none or the pipe is not
    open. */
 BOOLEAN FakeLeKeep(RDCUCL_PIPE *pipe);
+void FakeLeNotify(RDCUCL_XFER *xfer, RDCUCL_STATUS status);
 
 /* The hardware part of every cancel recorded (record 0012, section 4.4,
    steps 4 and 5), run as the layer below's work: in work context, each

@@ -5,10 +5,10 @@
 # host test is not driver code):
 #
 #   msvc6     MSVC 6.0 (RDCU_MSVC6), x86
-#   ow        Open Watcom 2's wcl386 (WATCOM), x86
+#   ow        Open Watcom 2's wcl386 -we (WATCOM), x86
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-videofl.ps1
-#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-NoMutants]
+#       [-Compiler msvc6,ow] [-Out <dir>] [-Rebuild] [-NoMutants] [-AlterJobs <n>]
 #
 # First the policy alone: rdcuvdfl.c compiled with the compiler told to take
 # no header from its kit (MSVC -X, Open Watcom -x, INCLUDE empty), so that a
@@ -38,6 +38,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -85,7 +86,8 @@ $Mutants = @(
     @{ Name = "uninitialize-cancellable"; Rule = "SRB_UNINITIALIZE_DEVICE cancelled";
        Edits = @(, @("           f->Slot[i].Command==UVFLOW_UNINITIALIZE) return UVFLOW_BUSY;", "           0) return UVFLOW_BUSY;")) },
     @{ Name = "release-before-join"; Rule = "the uninitialize released without the worker's end and the callbacks' rundown";
-       Edits = @(, @("    if(!joined || !drained) return UVFLOW_BUSY;", "    ;")) },
+       Edits = @(@("int UvFlowAfterJoin(UVFLOW *f,int joined,int drained,UVFLOW_COMPLETION *done)$NL{$NL    UVOWN_ENTRY entry;$NL", "int UvFlowAfterJoin(UVFLOW *f,int joined,int drained,UVFLOW_COMPLETION *done)$NL{$NL    UVOWN_ENTRY entry;$NL    (void)joined;$NL    (void)drained;$NL"),
+                 @("    if(!joined || !drained) return UVFLOW_BUSY;$NL", "    ;$NL")) },
     @{ Name = "teardown-before-reads"; Rule = "a teardown run while reads are still held, one of them still being mapped among them";
        Edits = @(, @("        if(Teardown(slot->Command,slot->State) && f->Own.Reads) return UVFLOW_OK;", "        ;")) },
     @{ Name = "close-not-reserved"; Rule = "no slot kept for SRB_CLOSE_STREAM beyond the ordinary requests";
@@ -131,19 +133,20 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" $srcs $inc "-nologo -W3 $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" $srcs $inc "-zq -w3 -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { & wcl386.exe -zq -w3 -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })
-        if (-not $reuse) { Set-TestStamp $exe $stamp $since $built $log -Hold }
-        if (-not $reuse -and -not (Test-TestBuilt $exe $since $built)) {
+        if ($script:Warn.Count -ne 0) { $built = 1 }
+        if (-not $reuse -or $script:Warn.Count -ne 0) { Set-TestStamp $exe $stamp $since $built $log -Hold }
+        if ($built -ne 0 -or (-not $reuse -and -not (Test-TestBuilt $exe $since $built))) {
             Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
             return ""
         }
@@ -171,9 +174,9 @@ function Get-AloneFault {
         $env:INCLUDE = ""
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
-            & cl.exe -nologo -W3 -X -c "-I$Video" "-Fo$obj" $Src *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 -X -c "-I$Video" "-Fo$obj" $Src *> $log }
+            & cl.exe -nologo -W3 /WX -X -c "-I$Video" "-Fo$obj" $Src *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 /WX -X -c "-I$Video" "-Fo$obj" $Src *> $log }
         } else {
-            & wcc386.exe -zq -w3 -x "-i=$Video" "-fo=$obj" $Src *> $log
+            & wcc386.exe -zq -w3 -we -x "-i=$Video" "-fo=$obj" $Src *> $log
         }
         $rc = $LASTEXITCODE
     } finally {
@@ -271,7 +274,7 @@ foreach ($c in $Compiler) {
             $bad = $true
             continue
         }
-        try { $outText = & $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+        try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
         $outText | ForEach-Object { Write-Host "   $_" }
         Write-Host ("{0} rdcuvdtl: exit {1}, {2} build warnings" -f $c, $rc, $script:Warn.Count)
         $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -305,7 +308,7 @@ foreach ($c in $Compiler) {
             # and its runtime's report on standard error must not stop this
             # script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(& $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuvdtl:|FAIL|Assertion)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {

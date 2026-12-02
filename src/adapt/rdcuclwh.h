@@ -82,6 +82,9 @@ RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values,
 RDCUCL_STATUS RdcuClWhStart(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
                             const ULONG *mask, ULONG interface_number);
 
+/* Before Start. The class handles the late-handback transfer statuses. */
+void RdcuClWhEnableHandback(RDCUCL_HOST *host);
+
 /* As RdcuClWhStart, with a size callback passed to RdcuClAwBindSized. */
 RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
                                  const ULONG *mask, ULONG interface_number,

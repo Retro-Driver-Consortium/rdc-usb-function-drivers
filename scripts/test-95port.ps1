@@ -9,7 +9,7 @@
 # fail by failed checks.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-95port.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # This repository supplies rdcutypes.h. Every test is built at every
 # run. Exit 0 when each leg built with no warning and passed and every
@@ -20,6 +20,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -28,6 +29,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -49,6 +51,17 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-95por
 
 # Each altered copy: the file, a name, the fragment and its replacement.
 $Mutants = @(
+    @{ File = "rdcuhc9p.c"; Name = "absolute-blocks-relative"; Old = '    absNew = In->AbsNew;'; New = ('    if (In->AbsNew && DeferAbsolute) { v->Unlock(v->Ctx, lk); return 1; }' + [Environment]::NewLine + '    absNew = In->AbsNew;') },
+    @{ File = "rdcuhc9p.c"; Name = "absolute-first-position-lost"; Old = "DeferAbsolute && !In->AbsDeferred"; New = "DeferAbsolute" },
+    @{ File = "rdcuhc9p.c"; Name = "absolute-duplicate-resume"; Old = "In->AbsNew && !In->MousePending;"; New = "In->AbsNew;" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-refusal-wedges-lookup"; Old = "if (!V9RequestMouse(In)) {"; New = "if (V9RequestMouse(In)) {" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-no-fallback-motion"; Old = "} else if (V9TabletKnown) {"; New = "} else if (!V9TabletKnown) {" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-windows-button-stuck"; Old = "V9TabletKnown = 0;"; New = "V9TabletKnown = 0; return;" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-user-during-critical-section"; Old = "mov ecx, V9_EVENT_FLAGS"; New = "mov ecx, 49h" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-appy-direction-flag"; Old = "        cld`r`n        push dword ptr [esp+4]"; New = "        nop`r`n        push dword ptr [esp+4]" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-client-state-shifted"; Old = "        int 20h                 ; Restore_Client_State"; New = ('        add esi, 4' + [Environment]::NewLine + '        int 20h                 ; Restore_Client_State') },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-move-bit-lost"; Old = "[ebp+1Ch], 8001h"; New = "[ebp+1Ch], 1" },
+    @{ File = "rdcuhc9v.c"; Name = "absolute-dos-focus"; Old = "V9MouseOwner() != Rdcu95VSysVm(Ctx)"; New = "V9MouseOwner() == Rdcu95VSysVm(Ctx)" },
     @{ File = "rdcuhc9v.c"; Name = "middle-count-without-hook"; Old = " && MapChain != 0;"; New = " || MapChain != 0;" },
     @{ File = "rdcuhc9v.c"; Name = "middle-count-on-release"; Old = "(Buttons & RDCU95_VMD_MIDDLE) != 0 && MapChain"; New = "(Buttons & RDCU95_VMD_MIDDLE) == 0 && MapChain" },
     @{ File = "rdcuhc9v.c"; Name = "middle-foreign-call"; Old = "cmp eax, dword ptr [V9MiddleReturn]"; New = "cmp eax, eax" },
@@ -77,8 +90,8 @@ $Mutants = @(
     @{ File = "rdcuhc9p.c"; Name = "buttons-one-holder"; Old = "        if (In->BtnCount[i] != 0) {"; New = "        if (In->BtnCount[i] == 1) {" },
     @{ File = "rdcuhc9p.c"; Name = "btnq-oldest"; Old = "In->BtnQ[RDCU95_BTNQ - 1] = g;"; New = "In->BtnQ[0] = g;" },
     @{ File = "rdcuhc9p.c"; Name = "sum-unheld"; Old = "        return RDCU95_MOTION_MAX;"; New = "        return 0;" },
-    @{ File = "rdcuhc9p.c"; Name = "abs-first-buttons"; Old = "v->PostAbs(v->Ctx, ax, ay, q[i]);"; New = "v->PostAbs(v->Ctx, ax, ay, q[0]);" },
-    @{ File = "rdcuhc9p.c"; Name = "abs-no-buttons"; Old = "v->PostAbs(v->Ctx, ax, ay, given);"; New = "v->PostAbs(v->Ctx, ax, ay, 0);" },
+    @{ File = "rdcuhc9p.c"; Name = "abs-first-buttons"; Old = "given = (UCHAR)(n == 0 ? In->Given : In->BtnQ[0]);"; New = "given = (UCHAR)(n == 0 ? In->Given : In->BtnQ[n - 1]);" },
+    @{ File = "rdcuhc9p.c"; Name = "abs-no-buttons"; Old = "n == 0 ? given : q[0]"; New = "n == 0 ? 0 : q[0]" },
     @{ File = "rdcuhc9p.c"; Name = "motion-dropped"; Old = "v->PostRel(v->Ctx, dx, dy, q[i]);"; New = "v->PostRel(v->Ctx, 0, 0, q[i]);" },
     @{ File = "rdcuhc9p.c"; Name = "event-twice"; Old = "    if (any && !In->MousePending) {"; New = "    if (any) {" },
     @{ File = "rdcuhc9p.c"; Name = "told-always"; Old = "if (first && v->MouseType(v->Ctx) == RDCU95_VMD_TYPE_UNDEFINED) {"; New = "if (first) {" },
@@ -116,16 +129,17 @@ function Build-Test {
     }
     if ($Tool -eq "cl") {
         $i = @($inc | ForEach-Object { "/I$_" })
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
         if ($code -ne 0 -and (Test-CompilerFault $log)) {
             Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log))
-            $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
+            $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
         }
     } else {
         $i = @($inc | ForEach-Object { "-i=$_" })
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @i "-fe=$exe" "-fo=$Dir\" $Test $srcP $srcK } $log
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @i "-fe=$exe" "-fo=$Dir\" $Test $srcP $srcK } $log
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -141,9 +155,10 @@ function Build-HookTest {
     if ($Over -ne "") { $includes = @("/I$Over") + $includes }
     $log = Join-Path $Dir "rdcuhc9x.build.log"
     $code = Invoke-Quiet {
-        & cl.exe /nologo /W4 /WX /MD /O2 @includes "/Fo$Dir\" "/Fe$exe" $test /link /INCREMENTAL:NO
+        Invoke-HostTestCl $exe /nologo /W4 /WX /MD /O2 @includes "/Fo$Dir\" "/Fe$exe" $test /link /INCREMENTAL:NO
     } $log
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | Write-Host
         return ""
     }
@@ -154,7 +169,7 @@ function Run-Test {
     param([string]$Exe)
     $e = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $text = @(& $Exe 2>&1 | ForEach-Object { "$_" })
+    $text = @(Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
     $ErrorActionPreference = $e
     return @{ Code = $code; Text = $text }

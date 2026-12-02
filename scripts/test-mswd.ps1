@@ -16,7 +16,7 @@
 # (record 0034, section 2.16; questions 1120 to 1122).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-mswd.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Exit 0 when each test built with no warning
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
@@ -26,6 +26,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -34,6 +35,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -46,7 +48,7 @@ if ($Out -eq "") { $Out = Join-Path $Root "out\mswd-test" }
 # A full path: the altered copies run in working folders of their own (altpar.ps1).
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $Storage = Join-Path $Root "src\basic\storage"
-$Uas = Join-Path $Root "src\class\uas"
+$Uas = Join-Path $Root "src\basic\uas"
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
@@ -60,6 +62,11 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-mswd.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "boot-bridge-unavailable"; File = "rdcumswd.c"; Old = "RDCU_MSBV_DESCRIPTOR_INIT(RDCU_MSBV_ROLE_SYS)"; New = "{RDCU_MSBV_DESCRIPTOR_MAGIC, RDCU_MSBV_DESCRIPTOR_SIZE, RDCU_MSBV_DESCRIPTOR_VERSION, RDCU_MSBV_ROLE_SYS, 0, RDCU_MSBV_HANDOFF_VERSION}" },
+    @{ Name = "boot-handoff-unavailable"; File = "rdcumswd.c"; Old = "RDCU_MSBV_DESCRIPTOR_INIT(RDCU_MSBV_ROLE_SYS)"; New = "{RDCU_MSBV_DESCRIPTOR_MAGIC, RDCU_MSBV_DESCRIPTOR_SIZE, RDCU_MSBV_DESCRIPTOR_VERSION, RDCU_MSBV_ROLE_SYS, RDCU_MSBV_BRIDGE_VERSION, 0}" },
+    @{ Name = "boot-reverse-with-live-urbs"; File = "rdcumswd.c"; Old = "held = RdcuClAwHandoff(dev, 1) == RDCUCL_OK;"; New = "held = 1;" },
+    @{ Name = "boot-refusal-keeps-urbs-closed"; File = "rdcumswd.c"; Old = "resume = (BOOLEAN)(RdcuClAwHandoff(dev, 0) == RDCUCL_OK);"; New = "(void)0;" },
+    @{ Name = "boot-commit-reopens-urbs"; File = "rdcumswd.c"; Old = "            pdr->Publish(&b->Route, b->Link, service, context);"; New = "            (void)RdcuClAwHandoff(dev, 0);`r`n            pdr->Publish(&b->Route, b->Link, service, context);" },
     @{ Name = "boot-serving-d3-forwarded"; File = "rdcumswd.c"; Old = "if (protect && boot->MinorFunction"; New = "if (protect && WdBoot.ShuttingDown && boot->MinorFunction" },
     @{ Name = "boot-idle-sampled-first"; File = "rdcumswd.c"; Old = "            if (pdr->Idle()) {`r`n                idle = RdcuMsIsBootIdle(b->Record);"; New = "            idle = RdcuMsIsBootIdle(b->Record);`r`n            if (pdr->Idle()) {" },
     @{ Name = "boot-flush-kept-unmasked"; File = "rdcumswd.c"; Old = "else if ((req.Status & 0x3FU) == RDCUMS_S_KEPT)"; New = "else if (req.Status == RDCUMS_S_KEPT)" },
@@ -280,11 +287,12 @@ function Build-One {
     # the test's kernel before any kit's
     $incs = @($KFake, $Uas, $Storage, $Adapt, $Common, $Inc)
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -293,7 +301,7 @@ function Build-One {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { & $Exe 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 

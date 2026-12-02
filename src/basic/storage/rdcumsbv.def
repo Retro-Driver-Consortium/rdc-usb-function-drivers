@@ -6,14 +6,14 @@
 ; has it. Loaded statically by a device= line in SYSTEM.INI's [386Enh];
 ; every section is locked, since its hook, time-outs and events run in any
 ; context VMM calls them in.
+; Separate the COFF section attributes into three locked LE objects
+; so LINK does not merge incompatible sections (record 0080).
 VXD RDCUMSBV
 DESCRIPTION 'RDC USB storage boot disk VxD (probe)'
 SEGMENTS
-    _LTEXT  CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    _LDATA  CLASS 'LCODE' PRELOAD NONDISCARDABLE
     _TEXT   CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    _DATA   CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    CONST   CLASS 'LCODE' PRELOAD NONDISCARDABLE
-    _BSS    CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _DATA   CLASS 'LDATA' PRELOAD NONDISCARDABLE
+    _BSS    CLASS 'LDATA' PRELOAD NONDISCARDABLE
+    CONST   CLASS 'LCONST' PRELOAD NONDISCARDABLE
 EXPORTS
     _RDCUMSBV_DDB @1

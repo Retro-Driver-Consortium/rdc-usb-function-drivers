@@ -87,17 +87,25 @@ typedef struct _RDCUMS_IS_IO RDCUMS_IS_IO;
 /* The side's own block for a request given to the unit core (question
    706): the request, its sense and, after the block, Room bytes for its
    data, so that nothing the controller may reach is the I/O Supervisor's.
-   Nonpaged; freed with the IOP's answer, or kept for the session when the
-   request comes back RDCUMS_S_KEPT. An IOP the side answers itself while
-   the core holds its request (its time-out, its unit's leaving; questions
-   934 and 935) leaves its block to the core, Io then NULL: the block is
-   freed, or kept, when the core answers it. */
+   A timed out or removed IOP leaves the block with the core, Io then
+   NULL. A kept completion retires the block for the session. */
 typedef struct _RDCUMS_IS_BLK {
     RDCUMS_REQ      Req;
     RDCUMS_IS_IO   *Io;
-#if defined(RDCUMS_WD_BOOT)
     RDCUMS_IS_REC  *Record;
+    struct _RDCUMS_IS_BLK *Next;
+#if defined(RDCUMS_WD_BOOT)
+    int             BootTracked;
 #endif
+    long            DispatchClaim;
+    long            LadderClaims; /* single recovery ladder across this IOP */
+    volatile long   Launched;
+    volatile long   DispatchClosed;
+    long            Refs;          /* reserve/worker reference and transport notices */
+    int             ReturnKept;
+    int             ReserveRetired; /* counted as missing while private ownership remains */
+    int             TransportKept;
+    struct _RDCUMS_IS_BLK *HandbackNext;
     unsigned long   Room;
     unsigned char   Sense[18];
     unsigned char   Pad[2];
@@ -122,7 +130,25 @@ struct _RDCUMS_IS_IO {
     unsigned long   ToldSeq;        /* a CHANGED's sequence number, 0 for none */
     RDCUMS_IP_CUR   Cur;
     unsigned long   PieceBytes;
-    unsigned char  *Bounce;         /* an SRB's data in a list, bounced */
+    unsigned long   PieceStarted;
+    unsigned long   AcceptedMs;
+    unsigned long   Attempt;
+    unsigned long   DeadlineMs;
+    unsigned long   ActiveMs;
+    unsigned long   RetryCredit;
+    unsigned long   ReserveSince;
+    unsigned long   WakeGeneration;
+    unsigned char   ReserveWait;
+    unsigned long   PortUntil;
+    unsigned char   PortWait;
+    unsigned long   TimingId;      /* assigned at DPC registration; zero on the legacy route */
+    unsigned char   Replayed;
+    unsigned char   PieceRetried;
+    unsigned char   GivenOnce;     /* a device launch won before a continuation */
+    unsigned char   SrbScatter;
+    unsigned char   Retries;
+    unsigned char   MediumRetried;
+    unsigned char   Recovered;
     RDCUMS_FS_PLAN  Plan;
     RDCUMS_REQ      Req;            /* the request as built, Data the IOP's own address;
                                        given to the core as a copy in Blk */
@@ -141,12 +167,12 @@ typedef struct _RDCUMS_IS_ENV {
     void          (*Unlock)(void);
     /* the ingress list (interlocked, any IRQL) and the side's DPC */
     void          (*Push)(RDCUMS_IS_IO *Io);
-    RDCUMS_IS_IO *(*Pop)(void);
+    RDCUMS_IS_IO *(*Pop)(RDCUMS_IS_REC *Rec);
     void          (*Kick)(void);
     /* interlocked counts, any IRQL: the new value */
     long          (*Inc)(long *P);
     long          (*Dec)(long *P);
-    /* nonpaged memory, at DISPATCH_LEVEL or below */
+    /* Nonpaged memory: allocate in work, free at DISPATCH_LEVEL or below. */
     void         *(*Alloc)(unsigned long Bytes);
     void          (*Free)(void *P);
     /* a short wait in work context */
@@ -177,8 +203,21 @@ typedef struct _RDCUMS_IS_ENV {
     void          (*Done)(RDCUMS_IS_IO *Io);
     /* a line of the log */
     void          (*Log)(const char *What, unsigned long A, unsigned long B);
-    /* a line of the probe build alone (question 807), nothing otherwise */
+    /* a line of the probe or E9 build (questions 807 and 1437) */
     void          (*Trace)(const char *What, unsigned long A, unsigned long B);
+    /* Monotonic milliseconds. Callable at any IRQL without the side
+       lock at ingress, and at DISPATCH_LEVEL with the side lock. */
+    unsigned long (*Now)(void);
+    /* Restore the owned IOP's timer, DISPATCH_LEVEL or below, the lock held. */
+    void          (*Rearm)(void *Iop);
+    /* Schedule reserve work without waiting, DISPATCH_LEVEL or below, lock held. */
+    void          (*QueueWork)(void);
+    /* Delay a retry in work context, the lock not held. */
+    void          (*RetryPause)(unsigned long Ms);
+    /* Associated drive letters and the non-forced IFSMgr removal query.
+       IOS event context, no side lock held. */
+    unsigned long (*Drives)(const void *Dcb);
+    long          (*QueryVolume)(unsigned int Drive);
 #ifdef RDCUMS_PROBE
     /* the probe build alone (design record 0049, section 8, U2): VMM's
        VMM_GetSystemInitState, for the inquiry's line */
@@ -201,6 +240,21 @@ typedef struct _RDCUMS_IS_AEP {
                                        the side */
 } RDCUMS_IS_AEP;
 
+#define RDCUMS_IS_IOR_STATUSES (RDCUMS_IP_S_WRITE_PROTECT + 1U)
+
+typedef struct _RDCUMS_IS_COUNTS {
+    long Iops;
+    long Retries;
+    long Recovered;
+    long Errors[RDCUMS_IS_IOR_STATUSES];
+    long SrbErrors;
+    long TimerRearms;
+    long TimeoutRearms;
+    long Timeouts;
+    long BlockWaits;
+    long KeptBlocks;
+} RDCUMS_IS_COUNTS;
+
 /* A unit's record. */
 struct _RDCUMS_IS_REC {
     RDCUMS_IS_REC  *Next;
@@ -210,7 +264,8 @@ struct _RDCUMS_IS_REC {
     void           *Dcb;
     unsigned int    Kind;
     unsigned char   Number;
-    unsigned char   Closed;
+    volatile unsigned char Closed;
+    volatile unsigned char Draining; /* the DCB is being removed */
     unsigned char   State;          /* RDCUMS_IS_ST_* */
     unsigned char   Served;         /* medium ready and of the kind's block size */
     unsigned char   Writeable;
@@ -227,16 +282,37 @@ struct _RDCUMS_IS_REC {
     unsigned long   PublishedSeq;
     RDCUMS_CW       Watch;
     long            Calls;          /* calls of IOS into the side for it */
+    void           *Ingress[2];     /* the VxD part's interlocked list head */
+    long            DrainAnswers;   /* 17h answers while Draining */
     long            Outstanding;    /* IOPs not yet called back */
 #if defined(RDCUMS_WD_BOOT)
     long            Transport;      /* blocks left to asynchronous completion */
     unsigned char   Kept;
     unsigned char   BootPin;        /* calibrated DCB may outlive NTKERN */
 #endif
+    /* The CD acknowledgement reserve, under the side's lock. A busy
+       header pins the record until the private sense clear completes. */
+    RDCUMS_IS_BLK  *AckBlock;
+    int             AckBusy;      /* the current header is borrowed */
+    int             AckInUse;     /* all borrowed headers pin the record */
+    int             AckRefill;
+    RDCUMS_IS_BLK  *FreeBlocks;
+    RDCUMS_IS_IO   *WaitHead;
+    RDCUMS_IS_IO   *WaitTail;
+    unsigned int    Blocks;
+    unsigned int    InUse;
+    int             Refill;
     long            Submitting;     /* submissions in progress */
+    unsigned long   WakeReserved;
+    unsigned long   HoldingIo;      /* timed predecessor through callback, side lock */
+    unsigned long   FenceGen;    /* device qualification generation, side lock */
+    unsigned long   FenceStamp;  /* medium at the time admission closed */
+    int             FenceStarted;
+    int             FenceUnsafe;
     RDCUMS_IS_IO   *Given;          /* IOPs given to the unit core and not come back, under the
                                        side's lock: answered by the side itself at their time-out
                                        or the unit's leaving (questions 934 and 935) */
+    RDCUMS_IS_COUNTS Counts;
     RDCUMS_IP_DCB   Fields;
     RDCUMS_UNIT_INFO Info;          /* at the arrival */
 };
@@ -251,14 +327,25 @@ struct _RDCUMS_IS_REC {
 /* The side's table for the front end (rdcumswd.h). */
 extern const RDCUMS_WD_SIDE RdcuMsIsSide;
 
-/* Once, before the side is chosen: the environment. */
-void RdcuMsIsInit(const RDCUMS_IS_ENV *Env);
+/* Once, before the side is chosen. DiskRetry is for the NTKERN route. */
+void RdcuMsIsInit(const RDCUMS_IS_ENV *Env, int DiskRetry);
+
+/* Before accepting requests, lock not held. The NTKERN route supplies a
+   one-shot timer. Program is called from DPC or work with the side lock
+   held. A delay of zero disarms it. */
+void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs));
+
+/* Timer DPC, side lock not held. Never runs the calldown body. */
+void RdcuMsIsWatchdog(void);
 
 /* The request routine's work, Io filled by the VxD part (section 2.4). */
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io);
 
 /* The side's DPC. */
 void RdcuMsIsDpc(void);
+
+/* Replenish the nonpaged reserve in work context. Takes the side's lock. */
+void RdcuMsIsWork(void);
 
 /* An event of the I/O Supervisor for the side, passed by the port driver
    file (section 2.12). The AEP result. */

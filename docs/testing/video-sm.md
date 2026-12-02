@@ -1,5 +1,7 @@
 # The webcam's WDM file, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0044, sections 16 and 17: the webcam front end's WDM file (`src/class/video/rdcuvdsm.c`), the stream class minidriver of `rdcuvdu.sys`, and its host test. Host test only: a stream class, a kernel, a WDM host, a video core, a format table and a controls map of the test's own; no system, no camera, nothing in a guest. The image `rdcuvdu.sys` is built by `scripts/build-video.ps1` (record 0044, step 5; x86, its header and import checks passing, a build-host reading), not read in a guest.
 
 ## What was run

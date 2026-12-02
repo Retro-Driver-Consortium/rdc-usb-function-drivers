@@ -14,7 +14,11 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / 'candidate/usb-wdm-free/usbcom'))
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / 'scripts' / 'arrival'))
+from candidate_history import simulator_file
+
+sys.path.insert(0, str(simulator_file('candidate/usb-wdm-free/usbcom/acmemu.py').parent))
 import acmemu
 
 ID_TEXT = b'MFG:RDC;MDL:SIMULATED;CMD:RAW;DES:SIMULATED printer;'

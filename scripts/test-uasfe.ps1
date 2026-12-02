@@ -1,6 +1,6 @@
 # test-uasfe.ps1 - the host tests of the UAS WDM front end (design record
 # 0037, section 11; question 705): tests\host\rdcuastf.c, the field map
-# src\class\uas\rdcuasfm.c over the storage front end's SRB part
+# src\basic\uas\rdcuasfm.c over the storage front end's SRB part
 # (src\basic\storage\rdcumsfs.c) and the UAS core's direction table
 # (rdcuasiu.c); and tests\host\rdcuaswt.c, the front end's rdcuasfd.c and
 # rdcuaspd.c over the test's small kernel (tests\host\uaswdm) with a WDM
@@ -13,12 +13,12 @@
 # RDCU_WDK71 (else tools\WinDDK71) holds the WDK 7.1, with its amd64 compiler; run on the build
 # host; then the altered copies of rdcuasfm.c, rdcuasfd.c and rdcuaspd.c,
 # each built into both tests, of which at least one must fail; and
-# tests\host\rdcuastb.c, the bus's records (src\class\uas\rdcuasbr.c, record
+# tests\host\rdcuastb.c, the bus's records (src\basic\uas\rdcuasbr.c, record
 # 0037, section 17.5) with UasFailPack (rdcuasdc.c) and rdcuasiu.c, the
 # altered copies of rdcuasbr.c built into it and into rdcuaswt.c's test.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-uasfe.ps1
-#       [-NoMutants] [-MutantSeconds <n>] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-MutantSeconds <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Exit 0 when each test built with no warning
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
@@ -36,7 +36,9 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
+    [switch]$MapperOnly,
     [ValidateRange(1, 2147483)][int]$MutantSeconds = 60,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -45,6 +47,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -57,7 +60,8 @@ if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test
 if ($Out -eq "") { $Out = Join-Path $Root "out\uasfe-test" }
 # A full path: the altered copies run in working folders of their own (altpar.ps1).
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
-$Uas = Join-Path $Root "src\class\uas"
+$Uas = Join-Path $Root "src\basic\uas"
+$Cdrom = Join-Path $Root "src\basic\cdrom"
 $Storage = Join-Path $Root "src\basic\storage"
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
@@ -66,22 +70,25 @@ $Host_ = Join-Path $Root "tests\host"
 $KFake = Join-Path $Root "tests\host\uaswdm"
 # Each test: its name, its own file, the units it links (file -> folder) and its include folders.
 $Tests = @(
+    @{ Name = "rdcuomct"; Main = "$Host_\rdcuomct.c";
+       Units = [ordered]@{ "rdcuomc.c" = $Cdrom };
+       Incs = @($Cdrom, $Inc, $Host_) },
     # Arrived policy vectors also exercise altered copies of rdcuaswp.c.
     @{ Name = "rdcuastw"; Main = "$Host_\rdcuastw.c";
-       Units = [ordered]@{ "rdcuaswp.c" = $Uas; "rdcuasdc.c" = $Uas; "rdcuasiu.c" = $Uas };
+       Units = [ordered]@{ "rdcuaswp.c" = $Uas; "rdcuomc.c" = $Cdrom; "rdcuasdc.c" = $Uas; "rdcuasiu.c" = $Uas };
        Lax = @("rdcuaswp.c", "rdcuasdc.c");
-       Incs = @($Uas, $Inc, $Host_) },
+       Incs = @($Uas, $Cdrom, $Inc, $Host_) },
     @{ Name = "rdcuastf"; Main = "$Host_\rdcuastf.c";
        Units = [ordered]@{ "rdcuasfm.c" = $Uas; "rdcumsfs.c" = $Storage; "rdcuasiu.c" = $Uas };
        Incs = @($Uas, $Storage, $Inc, $Host_) },
     @{ Name = "rdcuaswt"; Main = "$Host_\rdcuaswt.c";
        Units = [ordered]@{ "rdcuasfd.c" = $Uas; "rdcuasbw.c" = $Uas; "rdcuaspd.c" = $Uas; "rdcuasfv.c" = $Uas; "rdcuasfm.c" = $Uas; "rdcumsfs.c" = $Storage;
-                           "rdcuaswp.c" = $Uas; "rdcuasdc.c" = $Uas; "rdcuasiu.c" = $Uas; "rdcuclut.c" = $Common; "rdcuasbr.c" = $Uas };
+                           "rdcuaswp.c" = $Uas; "rdcuomc.c" = $Cdrom; "rdcuasdc.c" = $Uas; "rdcuasiu.c" = $Uas; "rdcuclut.c" = $Common; "rdcuasbr.c" = $Uas };
        # arrived token for token from xHCI98 (record 0046, section 6.1): built at the level its own suite
        # (test-uas.ps1) and the image (build-uasfe.ps1) build it, /W3, its implicit narrowing and the SMART
        # plan's variable set in each case that reads it being xHCI98's text, which /W4 names
        Lax = @("rdcuaswp.c", "rdcuasdc.c");
-       Incs = @($KFake, $Uas, $Storage, $Adapt, $Common, $Inc, $Host_) },
+       Incs = @($KFake, $Uas, $Cdrom, $Storage, $Adapt, $Common, $Inc, $Host_) },
     # the bus's records (record 0037, section 17.5), UasFailPack's arrived file at /W3 as above
     @{ Name = "rdcuastb"; Main = "$Host_\rdcuastb.c";
        Units = [ordered]@{ "rdcuasbr.c" = $Uas; "rdcuasdc.c" = $Uas; "rdcuasiu.c" = $Uas };
@@ -93,8 +100,36 @@ $m = $env:RDCU_MSVC6
 if (-not $m) { Write-Host "test-uasfe.ps1: RDCU_MSVC6 not set"; exit 1 }
 if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-uasfe.ps1: no MSVC 6.0 at $m"; exit 1 }
 
+$NL = "`r`n"
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "pdo-rundown-parent-cleared-early"; File = "rdcuaspd.c"; Old = '    (void)InterlockedCompareExchange(&pdo->Unlinking, 1, 0);'; New = '    pdo->Fdo = NULL; (void)InterlockedCompareExchange(&pdo->Unlinking, 1, 0);' },
+    @{ Name = "optical-stop-no-rundown"; File = "rdcuasfd.c"; Old = '        FdOpticalRemove(fdo, (BOOLEAN)(sl->MinorFunction == IRP_MN_SURPRISE_REMOVAL));'; New = '        if (sl->MinorFunction == IRP_MN_SURPRISE_REMOVAL) FdOpticalRemove(fdo, TRUE);' },
+    @{ Name = "optical-query-stop-no-veto"; File = "rdcuasfd.c"; Old = ('    case IRP_MN_QUERY_STOP_DEVICE:' + $NL + '        if (!RdcuPlatIsVmm()) {'); New = ('    case IRP_MN_QUERY_STOP_DEVICE:' + $NL + '        if (sl->MinorFunction != IRP_MN_QUERY_STOP_DEVICE && !RdcuPlatIsVmm()) {') },
+    @{ Name = "optical-rundown-stale-abort"; File = "rdcuaspd.c"; Old = ('cmd->Victim->OpticalLong &&' + $NL + '                cmd->Victim->InEngine'); New = 'cmd->Victim->OpticalLong' },
+    @{ Name = "optical-rundown-cutoff"; File = "rdcuasfd.c"; Old = 'bound.QuadPart = -(LONGLONG)(100000000UL - elapsed);'; New = 'bound.QuadPart = -(LONGLONG)(1200000000UL - elapsed);' },
+    @{ Name = "optical-ignore-background"; File = "rdcuasfd.c"; Old = '(fdo->Inst != NULL && RdcuUasOpticalBusy(fdo->Inst))'; New = '(fdo->Inst == NULL && RdcuUasOpticalBusy(fdo->Inst))' },
+    @{ Name = "optical-drop-paging"; File = "rdcuaspd.c"; Old = 'cmd->Req.Flags |= RDCUUAS_RF_PAGING;'; New = 'cmd->Req.Flags &= ~RDCUUAS_RF_PAGING;' },
+    @{ Name = "optical-forced-power"; File = "rdcuasfd.c"; Old = 'optical = FdOpticalBusy(fdo);'; New = 'optical = (BOOLEAN)!FdOpticalBusy(fdo);' },
+    @{ Name = "mmc-qualification-format"; File = "rdcuomc.c"; Old = 'OmEqual(row->Format, format, formatLength)'; New = 'OmEqual(row->Format, format, 4)' },
+    @{ Name = "mmc-qualification-flush"; File = "rdcuomc.c"; Old = 'RdcuOmTerminalPersistence && event'; New = 'RdcuOmTerminalPersistence && tur' },
+    @{ Name = "optical-old-clamp"; File = "rdcuaspd.c"; Old = 'PdOpticalTimeout(cmd, cmd->PtPlan.RawTimeout);'; New = 'PdOpticalTimeout(cmd, cmd->PtPlan.Timeout);' },
+    @{ Name = "optical-native-clamp"; File = "rdcuaspd.c"; Old = 'PdOpticalTimeout(cmd, srb->TimeOutValue);'; New = 'PdOpticalTimeout(cmd, 0);' },
+    @{ Name = "optical-pre-cancel"; File = "rdcuaspd.c"; Old = 'cancel = irp->Cancel;'; New = 'cancel = FALSE;' },
+    @{ Name = "optical-no-abort"; File = "rdcuaspd.c"; Old = '    cmd->PassCancelled = TRUE;'; New = '    cmd->PassReady = FALSE;' },
+    @{ Name = "optical-query-admit"; File = "rdcuasfd.c"; Old = ('            if (busy) {' + $NL + '                PoStartNextPowerIrp(irp);'); New = ('            if (busy && hold == 0) {' + $NL + '                PoStartNextPowerIrp(irp);') },
+    @{ Name = "mmc-immed-reject-cdb-byte"; File = "rdcuomc.c"; Old = 'field[1] == 0 && field[2] == 1 &&'; New = 'field[1] == 0 && field[2] != 0 &&' },
+    @{ Name = "mmc-deferred-incomplete"; File = "rdcuomc.c"; Old = 'bytes >= 8 && sense[7] <= bytes - 8 &&'; New = 'bytes >= 8 &&' },
+    @{ Name = "mmc-probe-any-value"; File = "rdcuomc.c"; Old = '(reply[form->Offset] & form->Mask) == form->Expected);'; New = '(reply[form->Offset] & form->Mask) <= form->Mask);' },
+    @{ Name = "mmc-shared-immed"; File = "rdcuomc.c"; Old = 'cdb[1] & row->ImmedMask'; New = 'cdb[1] & 2' },
+    @{ Name = "mmc-zero"; File = "rdcuomc.c"; Old = 'seconds > policy->Ceiling ? policy->Ceiling : seconds'; New = 'seconds == 0 || seconds > policy->Ceiling ? policy->Ceiling : seconds' },
+    @{ Name = "mmc-pdt"; File = "rdcuomc.c"; Old = 'if (pdt != RDCU_OM_PDT)'; New = 'if (pdt == 0x1F)' },
+    @{ Name = "mmc-format-offset"; File = "rdcuomc.c"; Old = 'format[8] >> 2'; New = 'format[7] >> 2' },
+    @{ Name = "mmc-format-immed"; File = "rdcuomc.c"; Old = 'format[1] & 2'; New = 'cdb[1] & 2' },
+    @{ Name = "mmc-qualification-identity"; File = "rdcuomc.c"; Old = 'OmEqual(row->Identity, identity, RDCU_OM_ID_BYTES)'; New = 'OmEqual(row->Identity, identity, 24)' },
+    @{ Name = "mmc-qualification-profile"; File = "rdcuomc.c"; Old = 'row->Profile == profile'; New = 'row->Profile != 0' },
+    @{ Name = "mmc-qualification-stale"; File = "rdcuomc.c"; Old = '|| !profileFresh ||'; New = '|| (profileFresh && cdbLength == 0) ||' },
+    @{ Name = "mmc-qualification-form"; File = "rdcuomc.c"; Old = 'OmEqual(row->Cdb, cdb, cdbLength)'; New = 'OmEqual(row->Cdb, cdb, 1)' },
     @{ Name = "policy-grid"; File = "rdcuaswp.c"; Old = '(reply->CommandBytes % UAS_BR_POLICY_STEP_BYTES) != 0'; New = '(reply->CommandBytes % UAS_BR_POLICY_STEP_BYTES) == 0' },
     @{ Name = "policy-reserved"; File = "rdcuaswp.c"; Old = 'if (reply->Reserved[i] != 0)'; New = 'if (reply->Reserved[i] == 99)' },
     @{ Name = "devlim-no-bus"; File = "rdcuaswp.c"; Old = 'if (busSource != UAS_BR_TELE_SRC_BUS)'; New = 'if (busSource == 99)' },
@@ -114,9 +149,9 @@ $Mutants = @(
     @{ Name = "fd-policy-count-malformed"; File = "rdcuasbw.c"; Old = '            br->PolicyMalformed++;'; New = '            br->PolicyMalformed += 0;' },
     @{ Name = "fd-policy-count-transport"; File = "rdcuasbw.c"; Old = '            br->PolicyTransport++;'; New = '            br->PolicyTransport += 0;' },
     @{ Name = "policy-keep-64k"; File = "rdcuaswp.c"; Old = 'ios ? UAS_POLICY_FALLBACK_BYTES : RDCUUAS_COMMAND_MAX'; New = 'ios ? UAS_POLICY_FALLBACK_BYTES : UAS_POLICY_FALLBACK_BYTES' },
-    @{ Name = "policy-vmm-unbounded"; File = "rdcuasbw.c"; Old = 'RdcuPlatIsVmm() != 0'; New = 'RdcuPlatIsVmm() && 0' },
+    @{ Name = "policy-vmm-unbounded"; File = "rdcuasbw.c"; Old = 'RdcuPlatIsVmm() && !policy->Mapper'; New = 'RdcuPlatIsVmm() && 0' },
     @{ Name = "policy-adapter-ignored"; File = "rdcuaswp.c"; Old = 'pipeCeiling < commandCeiling ? pipeCeiling : commandCeiling'; New = 'pipeCeiling > commandCeiling ? pipeCeiling : commandCeiling' },
-    @{ Name = "fd-policy-missing"; File = "rdcuasfd.c"; Old = 'RDCUCL_WH_IF_MATCH, UasWdmPolicy, &policy'; New = 'RDCUCL_WH_IF_MATCH, NULL, &policy' },
+    @{ Name = "fd-policy-missing"; File = "rdcuasfd.c"; Old = 'RDCUCL_WH_IF_MATCH, FdPolicy, &policy'; New = 'RDCUCL_WH_IF_MATCH, policy.Lower == NULL ? FdPolicy : NULL, &policy' },
     @{ Name = "br-policy-source"; File = "rdcuasbr.c"; Old = '    w[UAS_BR_TELE_POLICY_SOURCE] = br->PolicySource;'; New = '    w[UAS_BR_TELE_POLICY_SOURCE] = UAS_BR_TELE_SRC_UNASKED;' },
     @{ Name = "br-policy-count-unsupported"; File = "rdcuasbr.c"; Old = '    w[UAS_BR_TELE_UNSUPPORTED] = br->PolicyUnsupported;'; New = '    w[UAS_BR_TELE_UNSUPPORTED] = 0;' },
     @{ Name = "br-policy-count-malformed"; File = "rdcuasbr.c"; Old = '    w[UAS_BR_TELE_MALFORMED] = br->PolicyMalformed;'; New = '    w[UAS_BR_TELE_MALFORMED] = 0;' },
@@ -133,9 +168,9 @@ $Mutants = @(
     @{ Name = "fm-in-mdl-offset"; File = "rdcuasfm.c"; Old = '    if (offset > byteCount) {'; New = '    if (offset > byteCount + 0x10000UL) {' },
     @{ Name = "fm-at-once-busy"; File = "rdcuasfm.c"; Old = ('        return RDCUUAS_FM_ST_DEVICE_BUSY;' + "`r`n" + '    case RDCUUAS_SRB_NO_DEVICE:' + "`r`n" + '        return RDCUUAS_FM_ST_NO_SUCH_DEVICE;' + "`r`n" + '    default:'); New = ('        return RDCUUAS_FM_ST_INVALID_REQUEST;' + "`r`n" + '    case RDCUUAS_SRB_NO_DEVICE:' + "`r`n" + '        return RDCUUAS_FM_ST_NO_SUCH_DEVICE;' + "`r`n" + '    default:') },
     @{ Name = "fd-bind-before-down"; File = "rdcuasfd.c"; Old = ('        s = FdDownWait(fdo, irp);' + "`r`n" + '        if (NT_SUCCESS(s)) {' + "`r`n" + '            s = FdBind(fdo);' + "`r`n" + '        }'); New = ('        s = FdBind(fdo);' + "`r`n" + '        if (NT_SUCCESS(s)) {' + "`r`n" + '            s = FdDownWait(fdo, irp);' + "`r`n" + '        }') },
-    @{ Name = "fd-interface-zero"; File = "rdcuasfd.c"; Old = 'NULL, RDCUCL_WH_IF_MATCH, UasWdmPolicy, &policy);'; New = 'NULL, 0, UasWdmPolicy, &policy);' },
+    @{ Name = "fd-interface-zero"; File = "rdcuasfd.c"; Old = 'NULL, RDCUCL_WH_IF_MATCH, FdPolicy, &policy);'; New = 'NULL, 0, FdPolicy, &policy);' },
     @{ Name = "fd-image-not-given"; File = "rdcuasfd.c"; Old = '    RdcuClAwImage(driver);'; New = '    (void)0;' },
-    @{ Name = "fd-units-under-vmm"; File = "rdcuasfd.c"; Old = ('    if (RdcuPlatIsVmm()) {' + "`r`n" + '        for'); New = ('    if (fdo->UnitCount == 0xFFFFFFFFUL) {' + "`r`n" + '        for') },
+    @{ Name = "fd-units-under-vmm"; File = "rdcuasfd.c"; Old = ('    if (!UasFeSrbChildren(fdo)) {' + "`r`n" + '        for'); New = ('    if (fdo->UnitCount == 0xFFFFFFFFUL) {' + "`r`n" + '        for') },
     @{ Name = "fd-no-invalidate"; File = "rdcuasfd.c"; Old = '        IoInvalidateDeviceRelations(fdo->Pdo, BusRelations);'; New = '' },
     @{ Name = "fd-unit-not-kept"; File = "rdcuasfd.c"; Old = 'fdo->Units[j]->Lun != info->Lun[i]'; New = 'fdo->Units[j]->Lun != 0xFFFFFFFFUL' },
     @{ Name = "fd-absent-present"; File = "rdcuasfd.c"; Old = '        fdo->Units[j]->Present = seen[j];'; New = '        fdo->Units[j]->Present = TRUE;' },
@@ -155,7 +190,7 @@ $Mutants = @(
     @{ Name = "fd-end-not-initialized"; File = "rdcuasfd.c"; Old = ('    KeInitializeEvent(&fdo->Ended, NotificationEvent, FALSE);' + "`r`n"); New = '' },
     @{ Name = "fd-join-object-kept"; File = "rdcuasfd.c"; Old = ('        ObDereferenceObject(fdo->ThreadObj);' + "`r`n"); New = '' },
     @{ Name = "fd-kept-deleted"; File = "rdcuasfd.c"; Old = ('        if (!fdo->Kept) {' + "`r`n" + '            IoDeleteDevice(fdo->Self);'); New = ('        if (fdo->Kept || !fdo->Kept) {' + "`r`n" + '            IoDeleteDevice(fdo->Self);') },
-    @{ Name = "fd-remove-not-unbound"; File = "rdcuasfd.c"; Old = ('        fdo->Removed = TRUE;' + "`r`n" + '        FdUnbind(fdo);'); New = '        fdo->Removed = TRUE;' },
+    @{ Name = "fd-remove-not-unbound"; File = "rdcuasfd.c"; Old = ('        FdOpticalRemove(fdo, FALSE);' + $NL + '        FdUnbind(fdo);'); New = '        FdOpticalRemove(fdo, FALSE);' },
     @{ Name = "fd-power-iocalldriver"; File = "rdcuasfd.c"; Old = '    s = PoCallDriver(fdo->Lower, irp);'; New = '    s = IoCallDriver(fdo->Lower, irp);' },
     @{ Name = "fd-thread-failure-kept"; File = "rdcuasfd.c"; Old = ('        RdcuClWhStop(host);' + "`r`n" + '        RdcuClWhDelete(host);' + "`r`n" + '        return STATUS_INSUFFICIENT_RESOURCES;'); New = '        return STATUS_INSUFFICIENT_RESOURCES;' },
     @{ Name = "pd-data-offset"; File = "rdcuaspd.c"; Old = '    return sys + offset;'; New = '    return sys;' },
@@ -216,8 +251,9 @@ $Mutants = @(
     @{ Name = "fd-serial-space-kept"; File = "rdcuasfd.c"; Old = '(ch > 0x20 && ch < 0x7F) ? ch'; New = '(ch >= 0x20 && ch < 0x7F) ? ch' },
     @{ Name = "fd-serial-wide-kept"; File = "rdcuasfd.c"; Old = '(ch > 0x20 && ch < 0x7F) ? ch'; New = '(ch > 0x20 && ch < 0x7FFF) ? ch' },
     @{ Name = "pd-engine-refusal-error"; File = "rdcuaspd.c"; Old = 'UasPdEndCmd(cmd, st == RDCUCL_E_PARAM ? RDCUUAS_SRB_INVALID_REQUEST :'; New = 'UasPdEndCmd(cmd, st == RDCUCL_E_PARAM ? RDCUUAS_SRB_ERROR :' },
-    @{ Name = "pd-closed-held"; File = "rdcuaspd.c"; Old = '    if (inst == NULL || !pdo->Open) {'; New = '    if (inst == NULL) {' },
-    @{ Name = "pd-stopped-held"; File = "rdcuaspd.c"; Old = '    if (inst == NULL || !pdo->Open) {'; New = '    if (!pdo->Open) {' },
+    @{ Name = "pd-closed-held"; File = "rdcuaspd.c"; Old = '    if (inst == NULL || !pdo->Open || fdo->OpticalStopping) {'; New = '    if (inst == NULL || fdo->OpticalStopping) {' },
+    @{ Name = "optical-stop-admission"; File = "rdcuaspd.c"; Old = '    if (inst == NULL || !pdo->Open || fdo->OpticalStopping) {'; New = '    if (inst == NULL || !pdo->Open) {' },
+    @{ Name = "pd-stopped-held"; File = "rdcuaspd.c"; Old = '    if (inst == NULL || !pdo->Open || fdo->OpticalStopping) {'; New = '    if (!pdo->Open || fdo->OpticalStopping) {' },
     @{ Name = "pd-close-admits"; File = "rdcuaspd.c"; Old = ('    pdo->Open = FALSE;' + "`r`n"); New = '' },
     @{ Name = "pd-orphan-kept"; File = "rdcuaspd.c"; Old = '                deleteIt = (BOOLEAN)!pdo->Kept;'; New = '                deleteIt = FALSE;' },
     @{ Name = "pd-open-refusal-ignored"; File = "rdcuaspd.c"; Old = ('        if (st != RDCUCL_OK) {' + "`r`n" + '            /* the engine takes'); New = ('        if (st == 99) {' + "`r`n" + '            /* the engine takes') },
@@ -241,26 +277,26 @@ $Mutants = @(
     @{ Name = "fd-power-up-not-asked"; File = "rdcuasfd.c"; Old = '        fdo->ResumeCheck = TRUE;'; New = '        fdo->ResumeCheck = FALSE;' },
     @{ Name = "fd-power-low-kept-at-start"; File = "rdcuasfd.c"; Old = ('    fdo->PowerLow = 0;' + "`r`n"); New = '' },
     @{ Name = "fd-power-asleep-kept"; File = "rdcuasfd.c"; Old = ('    fdo->Asleep = FALSE;' + "`r`n" + '    fdo->JoinThread = IoIsWdmVersionAvailable(1, 0x10);'); New = '    fdo->JoinThread = IoIsWdmVersionAvailable(1, 0x10);' },
-    @{ Name = "fd-power-up-hold-kept"; File = "rdcuasfd.c"; Old = ('    FdRelease(fdo);' + "`r`n" + '    return STATUS_SUCCESS;'); New = '    return STATUS_SUCCESS;' },
+    @{ Name = "fd-power-up-hold-kept"; File = "rdcuasfd.c"; Old = ('    FdRelease(fdo);' + $NL + '    return STATUS_SUCCESS;' + $NL + '}' + $NL + $NL + 'static NTSTATUS FdPowerUpSystem'); New = ('    return STATUS_SUCCESS;' + $NL + '}' + $NL + $NL + 'static NTSTATUS FdPowerUpSystem') },
     @{ Name = "fd-power-sleep-hold-kept"; File = "rdcuasfd.c"; Old = ('    (void)PoCallDriver(fdo->Lower, irp);' + "`r`n" + '    FdRelease(fdo);'); New = '    (void)PoCallDriver(fdo->Lower, irp);' },
     @{ Name = "fd-power-sleep-no-next"; File = "rdcuasfd.c"; Old = ('    PoStartNextPowerIrp(irp);' + "`r`n" + '    /* copied, not skipped'); New = '    /* copied, not skipped' },
     @{ Name = "fd-power-up-no-next"; File = "rdcuasfd.c"; Old = ('    KeReleaseSpinLock(&fdo->Lock, irql);' + "`r`n" + '    PoStartNextPowerIrp(irp);' + "`r`n" + '    if (wake) {'); New = ('    KeReleaseSpinLock(&fdo->Lock, irql);' + "`r`n" + '    if (wake) {') },
     @{ Name = "fd-power-down-dropped"; File = "rdcuasfd.c"; Old = ('                FdSleep(fdo, down);' + "`r`n"); New = ('                (void)FdSleep;' + "`r`n") },
-    @{ Name = "fd-power-device-ignored"; File = "rdcuasfd.c"; Old = '        } else if (sl->Parameters.Power.Type == DevicePowerState &&'; New = '        } else if (sl->Parameters.Power.Type == (POWER_STATE_TYPE)99 &&' },
-    @{ Name = "fd-power-up-unmarked"; File = "rdcuasfd.c"; Old = '    if (irp->PendingReturned) {'; New = '    if (irp->PendingReturned == 2) {' },
+    @{ Name = "fd-power-device-ignored"; File = "rdcuasfd.c"; Old = ('        } else if (sl->Parameters.Power.Type == DevicePowerState &&' + $NL + '                   sl->Parameters.Power.State.DeviceState >= PowerDeviceD0) {'); New = ('        } else if (sl->Parameters.Power.Type == (POWER_STATE_TYPE)99 &&' + $NL + '                   sl->Parameters.Power.State.DeviceState >= PowerDeviceD0) {') },
+    @{ Name = "fd-power-up-unmarked"; File = "rdcuasfd.c"; Old = ('    if (irp->PendingReturned) {' + $NL + '        IoMarkIrpPending(irp);' + $NL + '    }' + $NL + '    KeAcquireSpinLock(&fdo->Lock, &irql);'); New = ('    if (irp->PendingReturned == 2) {' + $NL + '        IoMarkIrpPending(irp);' + $NL + '    }' + $NL + '    KeAcquireSpinLock(&fdo->Lock, &irql);') },
     @{ Name = "fd-power-down-not-low"; File = "rdcuasfd.c"; Old = 'fdo->PowerLow |= i == 0 ? UAS_FE_LOW_SYSTEM : UAS_FE_LOW_DEVICE;'; New = 'fdo->PowerLow |= 0;' },
     @{ Name = "fd-power-down-before-wake"; File = "rdcuasfd.c"; Old = 'resume = (BOOLEAN)(fdo->ResumeCheck && fdo->PowerLow == 0);'; New = 'resume = FALSE;' },
     @{ Name = "fd-stop-keeps-declaration"; File = "rdcuasfd.c"; Old = '    RdcuClWhPowerWithdraw(host, &fdo->BusPower);'; New = '    (void)host;' },
-    @{ Name = "fd-power-up-not-cleared"; File = "rdcuasfd.c"; Old = ('        fdo->PowerLow &= ~low;' + "`r`n" + '    }' + "`r`n" + '    wake ='); New = ('        fdo->PowerLow &= ~(low & 0UL);' + "`r`n" + '    }' + "`r`n" + '    wake =') },
+    @{ Name = "fd-power-up-not-cleared"; File = "rdcuasfd.c"; Old = ('        fdo->PowerLow &= ~low;' + $NL + '        fdo->OpticalQuery &= ~low;' + $NL + '    }'); New = ('        fdo->PowerLow &= ~(low & 0UL);' + $NL + '        fdo->OpticalQuery &= ~low;' + $NL + '    }') },
     @{ Name = "fd-power-up-failed-cleared"; File = "rdcuasfd.c"; Old = '    if (NT_SUCCESS(irp->IoStatus.Status)) {'; New = '    if (irp != NULL) {' },
     @{ Name = "fd-power-sleep-skipped"; File = "rdcuasfd.c"; Old = ('    IoCopyCurrentIrpStackLocationToNext(irp);' + "`r`n" + '    (void)PoCallDriver'); New = ('    IoSkipCurrentIrpStackLocation(irp);' + "`r`n" + '    (void)PoCallDriver') },
     @{ Name = "fd-power-up-cleared-at-dispatch"; File = "rdcuasfd.c"; Old = '        } else if (!queued) {'; New = '        } else {' },
     @{ Name = "fd-power-up-routine-swapped"; File = "rdcuasfd.c"; Old = 'slot == 0 ? FdPowerUpSystem : FdPowerUpDevice'; New = 'slot == 0 ? FdPowerUpDevice : FdPowerUpSystem' },
     @{ Name = "pd-paging-read-refused"; File = "rdcuaspd.c"; Old = '    cmd->Fs.HasData = (srb->DataBuffer != NULL || irp->MdlAddress != NULL) ? 1 : 0;'; New = '    cmd->Fs.HasData = (srb->DataBuffer != NULL) ? 1 : 0;' },
     @{ Name = "pd-refused-unbounded"; File = "rdcuaspd.c"; Old = '        if (seen >= UAS_REFUSALS_LOGGED) {'; New = '        if (seen >= 0x7FFFFFFFL) {' },
-    @{ Name = "pd-refused-control-silent"; File = "rdcuaspd.c"; Old = '        PdRefused(pdo, "device control (code, in, out)", sl->Parameters.DeviceIoControl.IoControlCode, inLength,'; New = '        PdRefused(pdo, "device control (code, in, out)", 0, inLength,' },
+    @{ Name = "pd-refused-control-silent"; File = "rdcuaspd.c"; Old = '            PdRefused(pdo, "device control (code, in, out)", code, inLength,'; New = '        PdRefused(pdo, "device control (code, in, out)", 0, inLength,' },
     @{ Name = "pd-refused-mdl-silent"; File = "rdcuaspd.c"; Old = '            if (bad) {'; New = '            if (!bad && bad) {' },
-    @{ Name = "pd-port-number"; File = "rdcuaspd.c"; Old = '        address->PortNumber = (UCHAR)fdo->PortNumber;'; New = '        address->PortNumber = 0;' },
+    @{ Name = "pd-port-number"; File = "rdcuaspd.c"; Old = '        address->PortNumber = (UCHAR)(fdo->Mapper ? 0 : fdo->PortNumber);'; New = '        address->PortNumber = 0;' },
     @{ Name = "fd-settings-none"; File = "rdcuasfd.c"; Old = '    values = FdSettings(fdo, &RdcuUasClass);'; New = '    values = (fdo == NULL) ? FdSettings(fdo, &RdcuUasClass) : NULL;' },
     @{ Name = "fd-settings-driver-key"; File = "rdcuasfd.c"; Old = 'IoOpenDeviceRegistryKey(fdo->Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_READ, &key)'; New = 'IoOpenDeviceRegistryKey(fdo->Pdo, PLUGPLAY_REGKEY_DRIVER, KEY_READ, &key)' },
     @{ Name = "fd-settings-own-device"; File = "rdcuasfd.c"; Old = 'IoOpenDeviceRegistryKey(fdo->Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_READ, &key)'; New = 'IoOpenDeviceRegistryKey(fdo->Self, PLUGPLAY_REGKEY_DEVICE, KEY_READ, &key)' },
@@ -289,17 +325,17 @@ $Mutants = @(
     @{ Name = "pd-pt-kept-completed"; File = "rdcuaspd.c"; Old = ('    if (status == RDCUUAS_SRB_KEPT) {' + "`r`n" + '        RdcuClUtLog'); New = ('    if (status == 0xFFUL) {' + "`r`n" + '        RdcuClUtLog') },
     @{ Name = "pd-pt-sense-unread"; File = "rdcuaspd.c"; Old = '    senseLength = ((req->SrbStatus & RDCUUAS_SRB_AUTOSENSE_VALID) != 0) ? req->SenseLength : 0;'; New = '    senseLength = 0;' },
     @{ Name = "pd-pt-timeout-status"; File = "rdcuaspd.c"; Old = ('    case UAS_PTR_TIMEOUT:' + "`r`n" + '        return STATUS_IO_TIMEOUT;'); New = ('    case UAS_PTR_TIMEOUT:' + "`r`n" + '        return STATUS_IO_DEVICE_ERROR;') },
-    @{ Name = "pd-pt-largest"; File = "rdcuaspd.c"; Old = '(fdo->MaxTransfer != 0) ? fdo->MaxTransfer : 65536UL,'; New = '0xFFFFFFFFUL,' },
-    @{ Name = "pd-pt-mapfail-locked"; File = "rdcuaspd.c"; Old = ('            PdPassRelease(cmd);' + "`r`n" + '            PdCmdPut(cmd);'); New = '            PdCmdPut(cmd);' },
-    @{ Name = "pd-pt-refused-locked"; File = "rdcuaspd.c"; Old = ('        PdPassRelease(cmd);' + "`r`n" + '        (void)UasFeComplete(cmd->Irp, RdcuUasFmAtOnce'); New = '        (void)UasFeComplete(cmd->Irp, RdcuUasFmAtOnce' },
+    @{ Name = "pd-pt-largest"; File = "rdcuaspd.c"; Old = 'RdcuUasFmTransfer(fdo->Mapper, fdo->MaxTransfer),'; New = '0xFFFFFFFFUL,' },
+    @{ Name = "pd-pt-mapfail-locked"; File = "rdcuaspd.c"; Old = ('            PdPassRelease(cmd);' + "`r`n" + '            UasPdCmdPut(cmd);'); New = '            UasPdCmdPut(cmd);' },
+    @{ Name = "pd-pt-refused-locked"; File = "rdcuaspd.c"; Old = ('        PdPassRelease(cmd);' + $NL + '        (void)UasFeComplete(cmd->Irp, srbStatus'); New = '        (void)UasFeComplete(cmd->Irp, srbStatus' },
     @{ Name = "pd-smart-version-noata"; File = "rdcuaspd.c"; Old = '        if (stats.NoAtaPassThrough) {'; New = '        if (stats.FastReset) {' },
     @{ Name = "pd-smart-no-reply"; File = "rdcuaspd.c"; Old = ('        PdSiocReply(buf, err, bytes);' + "`r`n"); New = '' },
     @{ Name = "pd-smart-no-data"; File = "rdcuaspd.c"; Old = 'PdPassSubmit(fdo, cmd, cmd->Smart.Cdb, 16, cmd->Data,'; New = 'PdPassSubmit(fdo, cmd, cmd->Smart.Cdb, 16, NULL,' },
     @{ Name = "pd-smart-plan-ignored"; File = "rdcuaspd.c"; Old = '    if (err != UAS_SMART_NO_ERROR) {'; New = '    if (err == 0xFFUL) {' },
-    @{ Name = "pd-name-not-secure"; File = "rdcuaspd.c"; Old = 'FILE_DEVICE_MASS_STORAGE, FILE_DEVICE_SECURE_OPEN, FALSE,'; New = 'FILE_DEVICE_MASS_STORAGE, 0, FALSE,' },
+    @{ Name = "pd-name-not-secure"; File = "rdcuaspd.c"; Old = '&u, FILE_DEVICE_MASS_STORAGE, characteristics, FALSE,'; New = '&u, FILE_DEVICE_MASS_STORAGE, characteristics & ~FILE_DEVICE_SECURE_OPEN, FALSE,' },
     @{ Name = "pd-name-collision-ignored"; File = "rdcuaspd.c"; Old = '        if (s != STATUS_OBJECT_NAME_COLLISION) {'; New = '        if (s == STATUS_OBJECT_NAME_COLLISION) {' },
     @{ Name = "pd-name-no-fallback"; File = "rdcuaspd.c"; Old = '        s = IoCreateDevice(UasFeDriver, sizeof(UAS_PDO), NULL, FILE_DEVICE_MASS_STORAGE, 0, FALSE, &self);'; New = '        s = STATUS_UNSUCCESSFUL;' },
-    @{ Name = "pd-port-none"; File = "rdcuaspd.c"; Old = ('        if (fdo->PortDev == NULL) {' + "`r`n" + '            s = STATUS_INVALID_DEVICE_REQUEST;' + "`r`n" + '            break;' + "`r`n" + '        }' + "`r`n"); New = '' },
+    @{ Name = "pd-port-none"; File = "rdcuaspd.c"; Old = ('        if (fdo->PortDev == NULL && !fdo->Mapper) {' + "`r`n" + '            s = STATUS_INVALID_DEVICE_REQUEST;' + "`r`n" + '            break;' + "`r`n" + '        }' + "`r`n"); New = '' },
     @{ Name = "br-no-turn"; File = "rdcuasbr.c"; Old = '    if (br->FailTurn && brFails(br, s, f, li)) {'; New = '    if (br->FailTurn && !br->FailTurn && brFails(br, s, f, li)) {' },
     @{ Name = "br-bind-not-owed"; File = "rdcuasbr.c"; Old = ('    br->FailOwed = TRUE;' + "`r`n" + '    br->FailTurn = FALSE;' + "`r`n" + '}'); New = ('    br->FailTurn = FALSE;' + "`r`n" + '}') },
     @{ Name = "br-v1-never"; File = "rdcuasbr.c"; Old = '        if (answer == UAS_BR_ANS_REFUSED && !br->FailV1) {'; New = '        if (answer == UAS_BR_ANS_REFUSED && br->FailV1 && !br->FailV1) {' },
@@ -321,6 +357,77 @@ $Mutants = @(
     @{ Name = "fd-tele-block-kept"; File = "rdcuasfd.c"; Old = ('    if (fdo->Tele != NULL) {' + "`r`n" + '        ExFreePool(fdo->Tele);' + "`r`n" + '        fdo->Tele = NULL;' + "`r`n" + '    }' + "`r`n" + '    fdo->ThreadRuns = FALSE;'); New = '    fdo->ThreadRuns = FALSE;' },
     @{ Name = "pd-not-program"; File = "rdcuaspd.c"; Old = '    cmd->Req.Flags = RDCUUAS_RF_PROGRAM;'; New = '    cmd->Req.Flags = 0;' }
 )
+
+$crlf = "`r`n"
+$MapperMutants = @(
+    @{ Name = "mapper-latch"; File = "rdcuasfd.c"; Old = ('if (fdo->MapperLatched)'); New = ('if (fdo->MapperLatched && found && value == fdo->MapperValue)') },
+    @{ Name = "mapper-nt"; File = "rdcuasfd.c"; Old = ('(RdcuPlatIsVmm() && value == 1)'); New = ('(value == 1)') },
+    @{ Name = "mapper-family"; File = "rdcuasfd.c"; Old = ('(!RdcuPlatIsVmm() || fdo->Mapper)'); New = ('(!RdcuPlatIsVmm() || fdo->MapperValue == 2)') },
+    @{ Name = "mapper-publication"; File = "rdcuasfd.c"; Old = ('fdo->Mapper && !UasFeMapperPublishes(info->Inquiry[i])'); New = ('fdo->Mapper && info->Inquiry[i][0] == 0x7F') },
+    @{ Name = "mapper-qualifier"; File = "rdcuasfm.c"; Old = ('(inquiry[0] >> 5) != 0'); New = ('(inquiry[0] >> 5) == 7') },
+    @{ Name = "mapper-removable"; File = "rdcuasfm.c"; Old = ('(inquiry[1] & 0x80) != 0'); New = ('(inquiry[1] & 0x01) != 0') },
+    @{ Name = "mapper-simplified"; File = "rdcuasfm.c"; Old = ('type == 0x00 || type == 0x0E'); New = ('type == 0x00 || type == 0x05') },
+    @{ Name = "mapper-size"; File = "rdcuasfm.c"; Old = ('mapper && maxTransfer > RDCUUAS_FM_MAP_TRANSFER'); New = ('mapper && maxTransfer < RDCUUAS_FM_MAP_TRANSFER') },
+    @{ Name = "mapper-engine-size"; File = "rdcuasbw.c"; Old = ('RdcuPlatIsVmm() && !policy->Mapper'); New = ('RdcuPlatIsVmm() || policy->Mapper') },
+    @{ Name = "mapper-characteristics"; File = "rdcuaspd.c"; Old = ('RdcuPlatIsVmm() ? 0 : FILE_DEVICE_SECURE_OPEN'); New = ('RdcuPlatIsVmm() ? FILE_DEVICE_SECURE_OPEN : 0') },
+    @{ Name = "mapper-address"; File = "rdcuaspd.c"; Old = ('fdo->PortDev == NULL && !fdo->Mapper'); New = ('fdo->PortDev == NULL') },
+    @{ Name = "mapper-port"; File = "rdcuaspd.c"; Old = ('(UCHAR)(fdo->Mapper ? 0 : fdo->PortNumber)'); New = ('(UCHAR)fdo->PortNumber') },
+    @{ Name = "mapper-ioctl"; File = "rdcuaspd.c"; Old = ('if (fdo->Mapper && PdMapperRefuseIoctl(pdo, fdo, code))'); New = ('if (fdo->Mapper && code != IOCTL_SCSI_MINIPORT && PdMapperRefuseIoctl(pdo, fdo, code))') },
+    @{ Name = "mapper-ioctl-once"; File = "rdcuaspd.c"; Old = ('pdo->MapperIoctls |= bit;'); New = ('pdo->MapperIoctls &= ~bit;') },
+    @{ Name = "mapper-unknown"; File = "rdcuaspd.c"; Old = ('"rdcuaspd: mapper unit %lu unknown IOCTL %08lx'); New = ('"rdcuaspd: mapper unit %lu control %08lx') },
+    @{ Name = "mapper-diagnostics"; File = "rdcuaspd.c"; Old = ('pdo->MapperSrbs < 16'); New = ('pdo->MapperSrbs < 17') },
+    @{ Name = "mapper-bus-cap"; File = "rdcuasbw.c"; Old = 'policy->Mapper && bytes > busBytes'; New = 'policy->Mapper && bytes < busBytes' },
+    @{ Name = "mapper-bus-mode"; File = "rdcuasbw.c"; Old = 'policy->Mapper && bytes > busBytes'; New = 'bytes > busBytes' },
+    @{ Name = "mapper-pipe-cap"; File = "rdcuasfm.c"; Old = 'mapper && pipeCeiling > RDCUUAS_FM_MAP_COMMAND'; New = 'mapper && pipeCeiling < RDCUUAS_FM_MAP_COMMAND' },
+    @{ Name = "mapper-pipe-mode"; File = "rdcuasfm.c"; Old = 'mapper && pipeCeiling > RDCUUAS_FM_MAP_COMMAND'; New = '!mapper && pipeCeiling > RDCUUAS_FM_MAP_COMMAND' },
+    @{ Name = "mapper-policy-cap"; File = "rdcuasfd.c"; Old = 'RdcuUasFmPipeCeiling(policy->Mapper, ceiling)'; New = 'RdcuUasFmPipeCeiling((BOOLEAN)!policy->Mapper, ceiling)' },
+    @{ Name = "mapper-admit-mode"; File = "rdcuasfm.c"; Old = 'if (mapper) {'; New = 'if (!mapper) {' },
+    @{ Name = "mapper-admit-ceiling"; File = "rdcuasfm.c"; Old = 'if (length > maxTransfer)'; New = 'if (length >= maxTransfer)' },
+    @{ Name = "mapper-admit-device"; File = "rdcuasfm.c"; Old = 'if (length > maxTransfer)'; New = 'if (length > RDCUUAS_FM_MAP_COMMAND && length > maxTransfer)' },
+    @{ Name = "mapper-advertised-boundary"; File = "rdcuasfm.c"; Old = 'length > RDCUUAS_FM_MAP_TRANSFER'; New = 'length >= RDCUUAS_FM_MAP_TRANSFER' },
+    @{ Name = "mapper-effective-ceiling"; File = "rdcuaspd.c"; Old = 'RdcuUasFmAdmit(fdo->Mapper, fdo->MaxTransfer, srb->DataTransferLength)'; New = 'RdcuUasFmAdmit(fdo->Mapper, RDCUUAS_FM_MAP_COMMAND, srb->DataTransferLength)' },
+    @{ Name = "mapper-refuse-before-map"; File = "rdcuaspd.c"; Old = 'if (size == RDCUUAS_FM_REFUSE_SIZE)'; New = 'if (size == RDCUUAS_FM_REFUSE_SIZE && irp->MdlAddress == NULL)' },
+    @{ Name = "mapper-refuse-log"; File = "rdcuaspd.c"; Old = 'if (PdMapperLog(pdo, &pdo->MapperRefused))'; New = 'if (PdMapperLog(pdo, &pdo->MapperLarge))' },
+    @{ Name = "mapper-large-log"; File = "rdcuaspd.c"; Old = 'size == RDCUUAS_FM_ADMIT_LARGE && PdMapperLog(pdo, &pdo->MapperLarge)'; New = 'size == RDCUUAS_FM_ADMIT_LARGE && PdMapperLog(pdo, &pdo->MapperRefused)' },
+    @{ Name = "mapper-queue-depth"; File = "rdcuaspd.c"; Old = 'depth = pdo->MapperOutstanding;'; New = 'depth = pdo->MapperOutstanding + 1;' },
+    @{ Name = "mapper-queue-refused"; File = "rdcuaspd.c"; Old = 'PdMapperHandback(cmd->Pdo);'; New = 'PdMapperHandback(cmd->Pdo); cmd->Pdo->MapperOutstanding++;' },
+    @{ Name = "mapper-queue-complete"; File = "rdcuaspd.c"; Old = ('    if (fdo->Mapper) {' + $crlf + '        PdMapperHandback(pdo);'); New = ('    if (!fdo->Mapper) {' + $crlf + '        PdMapperHandback(pdo);') },
+    @{ Name = "mapper-queue-alloc"; File = "rdcuaspd.c"; Old = ('        if (fdo->Mapper) {' + $crlf + '            PdMapperHandback(pdo);'); New = ('        if (!fdo->Mapper) {' + $crlf + '            PdMapperHandback(pdo);') },
+    @{ Name = "mapper-queue-admit"; File = "rdcuaspd.c"; Old = 'pdo->MapperOutstanding += admit;'; New = 'pdo->MapperOutstanding += !admit;' },
+    @{ Name = "mapper-mdl-trace-mode"; File = "rdcuaspd.c"; Old = ('    if (fdo->Mapper) {' + $crlf + '        PdMapperData('); New = ('    if (!fdo->Mapper) {' + $crlf + '        PdMapperData(') },
+    @{ Name = "mapper-mdl-missing"; File = "rdcuaspd.c"; Old = 'state = mdl == NULL ? "no MDL"'; New = 'state = mdl != NULL ? "no MDL"' },
+    @{ Name = "mapper-mdl-nonpaged"; File = "rdcuaspd.c"; Old = '(flags & MDL_SOURCE_IS_NONPAGED_POOL) != 0 ? "nonpaged"'; New = '(flags & MDL_SOURCE_IS_NONPAGED_POOL) != 0 ? "mapped"' },
+    @{ Name = "mapper-mdl-mapped"; File = "rdcuaspd.c"; Old = '(flags & MDL_MAPPED_TO_SYSTEM_VA) != 0 ? "mapped"'; New = '(flags & MDL_MAPPED_TO_SYSTEM_VA) != 0 ? "unmapped"' },
+    @{ Name = "mapper-cancel"; File = "rdcuaspd.c"; Old = ('(unsigned)cancel,'); New = ('(unsigned)!cancel,') },
+    @{ Name = "mapper-abort-arrival"; File = "rdcuaspd.c"; Old = ('ABORT_COMMAND for SRB %p'); New = ('abort for SRB %p') },
+    @{ Name = "mapper-active-cap"; File = "rdcuasfm.c"; Old = ('timeout != 0 && timeout < active'); New = ('timeout != 0 && timeout > active') },
+    @{ Name = "mapper-cache10"; File = "rdcuasfm.c"; Old = ('opcode == 0x35 || opcode == 0x91'); New = ('opcode == 0x36 || opcode == 0x91') },
+    @{ Name = "mapper-cache16"; File = "rdcuasfm.c"; Old = ('opcode == 0x35 || opcode == 0x91'); New = ('opcode == 0x35 || opcode == 0x92') },
+    @{ Name = "mapper-start-stop"; File = "rdcuasfm.c"; Old = ('opcode == 0x1B || afterResume'); New = ('opcode == 0x1A || afterResume') },
+    @{ Name = "mapper-resume"; File = "rdcuasfm.c"; Old = ('opcode == 0x1B || afterResume'); New = ('opcode == 0x1B && afterResume') },
+    @{ Name = "mapper-resume-once"; File = "rdcuaspd.c"; Old = ('fdo->MapperAfterResume = FALSE;'); New = ('fdo->MapperAfterResume = TRUE;') },
+    @{ Name = "mapper-total"; File = "rdcuasfd.c"; Old = ('now - cmd->AdmitTick >= cmd->MapperTotal * 10000000UL'); New = ('now - cmd->AdmitTick > cmd->MapperTotal * 10000000UL') },
+    @{ Name = "mapper-wait"; File = "rdcuasfd.c"; Old = ('NULL) != STATUS_SUCCESS) {'); New = ('NULL) == STATUS_TIMEOUT) {') },
+    @{ Name = "mapper-invalidation"; File = "rdcuasfd.c"; Old = ('if (!RdcuPlatIsVmm()) {' + $crlf + '        IoInvalidateDeviceRelations'); New = ('if (UasFeSrbChildren(fdo)) {' + $crlf + '        IoInvalidateDeviceRelations') },
+    @{ Name = "mapper-unread"; File = "rdcuasfm.c"; Old = ('if (inquiry == NULL || (inquiry[0] >> 5) != 0 || (inquiry[1] & 0x80) != 0) {'); New = ('if (inquiry == NULL) { return TRUE; }' + $crlf + '    if ((inquiry[0] >> 5) != 0 || (inquiry[1] & 0x80) != 0) {') },
+    @{ Name = "mapper-tick-call-ref"; File = "rdcuasfd.c"; Old = ('cmd->MapperAborted = TRUE;' + $crlf + '                    (void)InterlockedIncrement(&cmd->Refs);'); New = ('cmd->MapperAborted = TRUE;') },
+    @{ Name = "mapper-tick-abort-ref"; File = "rdcuasfd.c"; Old = ('(void)InterlockedIncrement(&cmd->Refs);' + $crlf + '                    victim = cmd;'); New = ('victim = cmd;') },
+    @{ Name = "mapper-tick-failed-abort-put"; File = "rdcuasfd.c"; Old = ('!= RDCUCL_OK) {' + $crlf + '            UasPdCmdPut(victim);'); New = ('!= RDCUCL_OK) {') },
+    @{ Name = "mapper-submit-ref"; File = "rdcuaspd.c"; Old = ('(void)InterlockedIncrement(&cmd->Refs);' + $crlf + '    }' + $crlf + '    fdo->Users++;'); New = ('}' + $crlf + '    fdo->Users++;') },
+    @{ Name = "mapper-submitted"; File = "rdcuasfd.c"; Old = ('cmd->MapperSubmitted && !cmd->MapperAborted'); New = ('!cmd->MapperAborted') },
+    @{ Name = "mapper-thread-tick"; File = "rdcuasfd.c"; Old = ('fdo->Mapper || (fdo->Tele != NULL && !fdo->Br.TeleOff)'); New = ('(fdo->Tele != NULL && !fdo->Br.TeleOff)') },
+    @{ Name = "mapper-wake-set"; File = "rdcuasfd.c"; Old = ('fdo->MapperAfterResume = TRUE;'); New = ('fdo->MapperAfterResume = FALSE;') },
+    @{ Name = "mapper-wake-clear"; File = "rdcuasfd.c"; Old = ('fdo->MapperAfterResume = FALSE;' + $crlf + '                KeReleaseSpinLock'); New = ('fdo->MapperAfterResume = TRUE;' + $crlf + '                KeReleaseSpinLock') },
+    @{ Name = "mapper-unbind-guard"; File = "rdcuasfd.c"; Old = ('if (!UasFeSrbChildren(fdo)) {' + $crlf + '        UasFvUnbind(fdo);'); New = ('if (RdcuPlatIsVmm()) {' + $crlf + '        UasFvUnbind(fdo);') },
+    @{ Name = "mapper-gone-guard"; File = "rdcuasfd.c"; Old = ('if (!UasFeSrbChildren(fdo)) {' + $crlf + '            UasFvGone(fdo);'); New = ('if (RdcuPlatIsVmm()) {' + $crlf + '            UasFvGone(fdo);') },
+    @{ Name = "mapper-bus-relations"; File = "rdcuasfd.c"; Old = ('sl->Parameters.QueryDeviceRelations.Type == BusRelations && UasFeSrbChildren(fdo)'); New = ('UasFeSrbChildren(fdo)') },
+    @{ Name = "mapper-completion-gate"; File = "rdcuaspd.c"; Old = ('fdo->Mapper && (cancel || aborted'); New = ('fdo->Mapper && (RDCUUAS_SRB_STATUS(req->SrbStatus) == RDCUUAS_SRB_SUCCESS || cancel || aborted') },
+    @{ Name = "mapper-diagnostic-cap"; File = "rdcuaspd.c"; Old = ('*count < 16'); New = ('*count < 17') },
+    @{ Name = "mapper-deadline-log-cap"; File = "rdcuasfd.c"; Old = ('pdo->MapperDeadlines < 16'); New = ('pdo->MapperDeadlines < 17') },
+    @{ Name = "mapper-abort-once"; File = "rdcuasfd.c"; Old = ('cmd->MapperAborted = TRUE;'); New = ('cmd->MapperAborted = FALSE; cmd->AdmitTick = now; cmd->MapperTotal = 1;') }
+)
+if ($MapperOnly) { $Mutants = $MapperMutants }
+else { $Mutants += $MapperMutants }
 
 function Invoke-Quiet {
     # Runs a script block with errors of native programs not stopping the run.
@@ -346,7 +453,7 @@ function Build-One {
     foreach ($u in $T.Units.Keys) {
         if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $u))) { $src = Join-Path $From $u } else { $src = Join-Path $T.Units[$u] $u }
         if ($lax -contains $u) {
-            # an arrived unit compiled on its own at /W3 (-w3 with Open Watcom), its object linked
+            # An arrived unit compiled separately with /W3 /WX or -w3 -we, then linked.
             $o = Join-Path $obj ([System.IO.Path]::GetFileNameWithoutExtension($u) + ".obj")
             $olog = "$log.$u.txt"
             if ($Tool -eq "ow") {
@@ -354,7 +461,8 @@ function Build-One {
             } else {
                 $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX /c @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fo$o" $src *> $olog; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $olog)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $olog, (Get-CompilerFault $olog)); & cl.exe /nologo /W3 /WX /c @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fo$o" $src *> $olog }; $LASTEXITCODE }
             }
-            if ($code -ne 0 -or -not (Test-Path -LiteralPath $o)) {
+            if ($code -ne 0 -or -not (Test-Path -LiteralPath $o) -or
+                (Select-String -LiteralPath $olog -Pattern "warning|Warning!" -Quiet)) {
                 Get-Content -LiteralPath $olog | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
                 return ""
             }
@@ -364,11 +472,12 @@ function Build-One {
         }
     }
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @($T.Incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$obj\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($T.Incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$obj\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$obj\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -380,10 +489,11 @@ function Run-One {
     # stopped after that long and TimedOut is set (its own process only).
     param([string]$Exe, [int]$Seconds = 0)
     if ($Seconds -le 0) {
-        $text = @(Invoke-Quiet { & $Exe 2>&1 | ForEach-Object { "$_" } })
+        $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
         return @{ Code = $LASTEXITCODE; Text = $text; TimedOut = $false }
     }
     $psi = New-Object System.Diagnostics.ProcessStartInfo
+    Assert-HostTestManifest $Exe
     $psi.FileName = $Exe
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
@@ -440,7 +550,8 @@ try {
         # for one that did not end in time; altpar.ps1).
         $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
             param($mu)
-            $text = [System.IO.File]::ReadAllText((Join-Path $Uas $mu.File))
+            $source = if ($mu.File -eq "rdcuomc.c") { $Cdrom } else { $Uas }
+            $text = [System.IO.File]::ReadAllText((Join-Path $source $mu.File))
             $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
             if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
             if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }

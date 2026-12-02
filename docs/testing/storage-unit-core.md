@@ -1,5 +1,7 @@
 # The storage core split: the unit core and the slot layer
 
+The earlier reading that compiled each part alone used `cl -W3 -c` (without `/WX`) and `wcc386 -w4`. Current host-test scripts build with Open Watcom `-we` and MSVC `/WX`.
+
 Readings of design record 0016, section 6, step 5 (section 18; roadmap tasks 3.3 and 3.6): `src/basic/storage/rdcumsco.c`, the unit core, with its interface `rdcumsun.h`, and `rdcumssl.c`, the slot layer, on rdc-usb-core's interim seam. Build-host readings against device models, and the storage harness on QEMU, emulator readings. Single readings unless said.
 
 ## What was run

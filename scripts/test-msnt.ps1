@@ -8,12 +8,13 @@
 # tests\host\rdcumsnt.c. Built with MSVC 6.0 (x86: /W4 /WX, as C with /Za,
 # unoptimized and with /O2) and with Open Watcom 2's wcl386; run on the
 # build host; a separate read-only probe build checks the cache SRB reply.
-# The altered copies of the port or slot layer must each fail. No amd64
+# The altered copies of the port or slot layer must each fail. Then
+# scripts\test-msnl.ps1 tests the native link export resolver. No amd64
 # leg: the side is x86 alone, as no NT before Windows 2000 runs a
 # 64-bit image (rdcumswd.h), and rdcumsnp.c refuses to build for one.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msnt.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is
 # built at every run. Exit 0 when each test built with no warning and
@@ -24,6 +25,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -32,6 +34,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -42,7 +45,7 @@ if ($Out -eq "") { $Out = Join-Path $Root "out\msnt-test" }
 # A full path: the altered copies run in working folders of their own (altpar.ps1).
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $Storage = Join-Path $Root "src\basic\storage"
-$Uas = Join-Path $Root "src\class\uas"
+$Uas = Join-Path $Root "src\basic\uas"
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
@@ -87,7 +90,7 @@ $Mutants = @(
     @{ Name = "class-alias-creates-after-pull"; File = "rdcumsnp.c"; Old = ('if (!NtScanReadyNow()) {' + "`r`n" + '        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class %s alias deferred'); New = ('if (!NtBegun) {' + "`r`n" + '        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class %s alias deferred') },
     @{ Name = "placeholder-unrecognized-partition"; File = "rdcumsnp.c"; Old = 'part.PartitionLength.QuadPart <= 0 || !NtLetterType(&part)'; New = 'part.PartitionLength.QuadPart <= 0' },
     @{ Name = "placeholder-new-medium-refresh"; File = "rdcumsnp.c"; Old = ('if (!NtSlotMedium(Slot, &current) || current != Gen) {' + "`r`n" + '            break;'); New = ('if (!NtSlotMedium(Slot, &current)) {' + "`r`n" + '            break;') },
-    @{ Name = "placeholder-new-medium-letter"; File = "rdcumsnp.c"; Old = ('if (!NtSlotMedium(Slot, &current) || current != Gen) {' + "`r`n" + '            return;'); New = ('if (!NtSlotMedium(Slot, &current)) {' + "`r`n" + '            return;') },
+    @{ Name = "placeholder-new-medium-letter"; File = "rdcumsnp.c"; Old = ('if (!NtSlotMedium(Slot, &current) || current != Gen) {' + "`r`n" + '        return;'); New = ('if (!NtSlotMedium(Slot, &current)) {' + "`r`n" + '        return;') },
     @{ Name = "placeholder-kept-with-ready-media"; File = "rdcumssl.c"; Old = ('        s->PhDeferred = (UCHAR)Ready;' + "`r`n" + '        s->Ph = 0;'); New = ('        s->PhDeferred = (UCHAR)Ready;' + "`r`n" + '        s->Ph |= 0;') },
     @{ Name = "placeholder-over-ready-slot"; File = "rdcumssl.c"; Old = 'Slots[i].Ph = (UCHAR)!ready;'; New = 'Slots[i].Ph = 1;' },
     @{ Name = "placeholder-lost-on-empty-reader"; File = "rdcumssl.c"; Old = 'if (!Ready && IsDiskType(s->Type))'; New = 'if (!Ready && !IsDiskType(s->Type))' },
@@ -188,11 +191,11 @@ $Mutants = @(
     @{ Name = "letter-layout-no-memory-unlogged"; File = "rdcumsnp.c"; Old = "cannot allocate Harddisk%u partition layout"; New = "layout allocation failed" },
     @{ Name = "letter-partition-number-zero"; File = "rdcumsnp.c"; Old = "part->PartitionNumber != 0 && "; New = "" },
     @{ Name = "letter-partition-linked-twice"; File = "rdcumsnp.c"; Old = "NtLetters[i].Part == Part && NtLetters[i].Disk == Disk"; New = "NtLetters[i].Part == Part && NtLetters[i].Disk != Disk" },
-    @{ Name = "letter-ignores-new-medium"; File = "rdcumsnp.c"; Old = " || gen != link->MediaGen"; New = "" },
+    @{ Name = "letter-ignores-new-medium"; File = "rdcumsnp.c"; Old = " && gen == link->MediaGen"; New = "" },
     @{ Name = "letter-skips-early-cleanup"; File = "rdcumsnp.c"; Old = "    NtCleanLetters();`r`n    NtRescan("; New = "    NtRescan(" },
     @{ Name = "letter-skips-late-cleanup"; File = "rdcumsnp.c"; Old = "    NtCleanLetters();`r`n    NtFinishRescan();"; New = "    NtFinishRescan();" },
     @{ Name = "letter-create-error-ignored"; File = "rdcumsnp.c"; Old = "if (st != STATUS_SUCCESS) {`r`n            RdcuClUtLog(RDCUCL_UT_ERR, `"rdcumsnp: cannot create DOS letter"; New = "if (st == STATUS_INVALID_PARAMETER) {`r`n            RdcuClUtLog(RDCUCL_UT_ERR, `"rdcumsnp: cannot create DOS letter" },
-    @{ Name = "letter-delete-error-forgotten"; File = "rdcumsnp.c"; Old = "if (NT_SUCCESS(st) || st == STATUS_OBJECT_NAME_NOT_FOUND"; New = "if (NT_SUCCESS(st) || st == STATUS_IO_DEVICE_ERROR || st == STATUS_OBJECT_NAME_NOT_FOUND" },
+    @{ Name = "letter-delete-error-forgotten"; File = "rdcumsnp.c"; Old = "if (NT_SUCCESS(st)) {`r`n                    RdcuClUtLog(RDCUCL_UT_INFO, `"rdcumsnp: DOS letter %c: released"; New = "if (NT_SUCCESS(st) || st == STATUS_IO_DEVICE_ERROR) {`r`n                    RdcuClUtLog(RDCUCL_UT_INFO, `"rdcumsnp: DOS letter %c: released" },
     @{ Name = "class-empty-version-accepted"; File = "rdcumsnp.c"; Old = "value->DataLength < sizeof(WCHAR) ||"; New = "value->DataLength == 1 ||" },
     @{ Name = "letter-same-port-info"; File = "rdcumsnp.c"; Old = 'valid && addr.PortNumber != NtPortNumber ? RDCUCL_UT_INFO : RDCUCL_UT_ERR'; New = 'RDCUCL_UT_INFO' },
     @{ Name = "letter-foreign-port-error"; File = "rdcumsnp.c"; Old = "valid && addr.PortNumber != NtPortNumber ? RDCUCL_UT_INFO : RDCUCL_UT_ERR"; New = "RDCUCL_UT_ERR" },
@@ -205,16 +208,26 @@ $Mutants = @(
     @{ Name = "letter-no-huge-whole-disk"; File = "rdcumsnp.c"; Old = "first->PartitionType == PARTITION_HUGE"; New = "first->PartitionType == PARTITION_FAT_12" },
     @{ Name = "letter-no-fat12-partition"; File = "rdcumsnp.c"; Old = "Part->PartitionType == PARTITION_FAT_12 || "; New = "" },
     @{ Name = "letter-no-fat-whole-disk"; File = "rdcumsnp.c"; Old = "first->PartitionType == PARTITION_FAT_16"; New = "first->PartitionType == PARTITION_FAT_12" },
-    @{ Name = "letter-no-whole-disk"; File = "rdcumsnp.c"; Old = "NtLinkPartition(N, 0, addr.TargetId, gen);"; New = "NtLinkPartition(N, 1, addr.TargetId, gen);" },
+    @{ Name = "letter-no-whole-disk"; File = "rdcumsnp.c"; Old = "NtLinkPartition(N, 0, addr.TargetId, gen, File->DeviceObject->DriverObject);"; New = "NtLinkPartition(N, 1, addr.TargetId, gen, File->DeviceObject->DriverObject);" },
     @{ Name = "letter-on-foreign-port"; File = "rdcumsnp.c"; Old = "addr.PortNumber != NtPortNumber || "; New = "" },
     @{ Name = "letter-short-layout"; File = "rdcumsnp.c"; Old = "layout->PartitionCount <= (bytes - header) / sizeof(PARTITION_INFORMATION)"; New = "layout->PartitionCount <= 128" },
     @{ Name = "letter-ignores-recognized"; File = "rdcumsnp.c"; Old = "Part->RecognizedPartition &&"; New = "" },
     @{ Name = "letter-assigns-container"; File = "rdcumsnp.c"; Old = "Part->PartitionType == PARTITION_HUGE || Part->PartitionType == PARTITION_IFS"; New = "Part->PartitionType == 0x05 || Part->PartitionType == PARTITION_IFS" },
     @{ Name = "letter-stops-before-z"; File = "rdcumsnp.c"; Old = "#define NT_LETTERS      24"; New = "#define NT_LETTERS      23" },
-    @{ Name = "letter-ignores-collision"; File = "rdcumsnp.c"; Old = "st = IoCreateSymbolicLink(&name, &target);`r`n        if (st == STATUS_OBJECT_NAME_COLLISION)"; New = "st = IoCreateSymbolicLink(&name, &target);`r`n        if (st == STATUS_OBJECT_NAME_NOT_FOUND)" },
-    @{ Name = "letter-after-pull"; File = "rdcumsnp.c"; Old = "if (!NtSlotMedium(Slot, &current) || current != Gen) {`r`n            return;"; New = "if (NtSlotMedium(Slot, &current) && current != Gen) {`r`n            return;" },
+    @{ Name = "letter-ignores-collision"; File = "rdcumsnp.c"; Old = "st = NtLinkRoutines.Create(&handle, DELETE, &attrs, &target);`r`n        if (st == STATUS_OBJECT_NAME_COLLISION)"; New = "st = NtLinkRoutines.Create(&handle, DELETE, &attrs, &target);`r`n        if (st == STATUS_OBJECT_NAME_NOT_FOUND)" },
+    @{ Name = "letter-after-pull"; File = "rdcumsnp.c"; Old = "if (!NtSlotMedium(Slot, &current) || current != Gen) {`r`n        return;"; New = "if (NtSlotMedium(Slot, &current) && current != Gen) {`r`n        return;" },
     @{ Name = "letter-removal-not-queued"; File = "rdcumsnp.c"; Old = "    NtQueueRescan(0);"; New = "" },
-    @{ Name = "letter-removal-leaks"; File = "rdcumsnp.c"; Old = "st = IoDeleteSymbolicLink(&name);"; New = "st = STATUS_SUCCESS;" },
+    @{ Name = "letter-replacement-deleted"; File = "rdcumsnp.c"; Old = 'if (object != link->Object)'; New = 'if (object == NULL)' },
+    @{ Name = "letter-dangling-target-forgotten"; File = "rdcumsnp.c"; Old = 'st = NtLinkRoutines.Open(&handle, DELETE, &attrs);'; New = 'st = NtLinkRoutines.Open(&handle, DELETE, &attrs); if (NT_SUCCESS(st)) { PFILE_OBJECT file; PDEVICE_OBJECT device; NTSTATUS target = IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, &file, &device); if (NT_SUCCESS(target)) { ObDereferenceObject(file); } else { (void)ZwClose(handle); st = target; } }' },
+    @{ Name = "letter-reused-target-forgotten"; File = "rdcumsnp.c"; Old = 'ObDereferenceObject(object); /* The handle keeps it alive. */'; New = 'ObDereferenceObject(object); { PFILE_OBJECT file; PDEVICE_OBJECT device; if (NT_SUCCESS(IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, &file, &device))) { if (file->DeviceObject->Flags & DO_VERIFY_VOLUME) object = NULL; ObDereferenceObject(file); } }' },
+    @{ Name = "letter-reassignment-unlogged"; File = "rdcumsnp.c"; Old = "if (object != link->Object) {`r`n                    RdcuClUtLog(RDCUCL_UT_INFO, `"rdcumsnp: DOS letter %c: reassigned, left in place"; New = "if (object != link->Object) {`r`n                    RdcuClUtLog(RDCUCL_UT_INFO, `"rdcumsnp: DOS letter %c: verification changed" },
+    @{ Name = "letter-absent-reported-as-error"; File = "rdcumsnp.c"; Old = "if (st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {`r`n            NtForgetLetter(link);"; New = "if (st == STATUS_NO_SUCH_DEVICE) {`r`n            NtForgetLetter(link);" },
+    @{ Name = "letter-lookup-error-forgotten"; File = "rdcumsnp.c"; Old = "        RdcuClUtLog(RDCUCL_UT_ERR, `"rdcumsnp: cannot verify DOS letter"; New = "        NtForgetLetter(link);`r`n        RdcuClUtLog(RDCUCL_UT_ERR, `"rdcumsnp: cannot verify DOS letter" },
+    @{ Name = "letter-removal-leaks"; File = "rdcumsnp.c"; Old = "                st = NtLinkRoutines.MakeTemporary(handle);"; New = "                st = STATUS_SUCCESS;" },
+    @{ Name = "letter-delete-by-name"; File = "rdcumsnp.c"; Old = "                st = NtLinkRoutines.MakeTemporary(handle);"; New = "                st = IoDeleteSymbolicLink(&name);" },
+    @{ Name = "letter-rollback-failure-unlogged"; File = "rdcumsnp.c"; Old = "if (!NT_SUCCESS(rollback))"; New = "if (!NT_SUCCESS(rollback) && rollback == STATUS_SUCCESS)" },
+    @{ Name = "letter-discovery-never-retries"; File = "rdcumsnp.c"; Old = "if ((work & NtScanDisk) && NtLinkRoutines.Create == NULL &&"; New = "if ((work & NtScanDisk) && NtLinkRoutines.Create == NULL && !NtLinkDiscoveryLogged &&" },
+    @{ Name = "letter-type-replacement-retained"; File = "rdcumsnp.c"; Old = 'if (st == STATUS_OBJECT_TYPE_MISMATCH) {'; New = 'if (st == STATUS_OBJECT_TYPE_MISMATCH && st == STATUS_SUCCESS) {' },
     @{ Name = "uas-caps-legacy"; File = "rdcumsnp.c"; Old = "caps->MaximumTransferLength = bytes;"; New = "caps->MaximumTransferLength = 0x100000;" },
     @{ Name = "uas-caps-pages"; File = "rdcumsnp.c"; Old = "caps->MaximumPhysicalPages = bytes / PAGE_SIZE + 1;"; New = "caps->MaximumPhysicalPages = bytes / PAGE_SIZE;" },
     @{ Name = "uas-wrapper-missing"; File = "rdcumsnp.c"; Old = "        return &NtUasClass;"; New = "        return Base;" },
@@ -309,11 +322,12 @@ function Build-One {
     # layer that rdcumsns.c includes
     $incs = @($KFake, $Uas, $Storage, $Adapt, $Common, $Inc)
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -322,7 +336,7 @@ function Build-One {
 
 function Run-One {
     param([string]$Exe, [string[]]$RunArgs = @())
-    $text = @(Invoke-Quiet { & $Exe @RunArgs 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe @RunArgs 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -400,6 +414,12 @@ try {
 } finally {
     foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }
 }
+
+# The native link export resolver the side calls, with its own altered copies.
+$msnlArgs = @("-Out", (Join-Path $Out "msnl"))
+if ($NoMutants) { $msnlArgs += "-NoMutants" }
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-msnl.ps1") @msnlArgs
+if ($LASTEXITCODE -ne 0) { Write-Host "msnl: FAILED"; $bad = $true }
 
 if ($bad) { exit 1 }
 exit 0

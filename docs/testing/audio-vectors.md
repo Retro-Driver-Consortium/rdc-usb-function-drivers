@@ -7,7 +7,7 @@ Readings of design record 0017, sections 4 and 5 (roadmap tasks 7.6 and 7.8): on
 - **This repository:** branch `wt/audiocore`.
 - **usb-wdm-free:** commit `8f8ad83c33aa0f3f916b4b37bfa3caf1bdbee30b`: the candidates in this repository; and, read from a clone as blobs, each held to its SHA-256, `logi0a64.bin` and the recorded levels of its simulated devices `hs24` and `x4full` (questions 356 and 384; no recorded level of `cx31993m`).
 - **WINUSB 1.4-pre:** `src/nt/src/usbaudio.c` (SHA-256 `8602cc4890096b1f8198ad589657dd03fa4b0c186adab2a9a615e0f440e1aab0`) and the seven headers it includes, checked by SHA-256 in the former WINUSB replay of `scripts/test-audio.ps1` (question 382). Record 0073 retired this replay.
-- **Compilers:** MSVC 6.0 `/W4 /WX /MD`, `/Od` and `/O2`; Open Watcom 2 `wcl386 -w3`; `usbaudio.c` with Open Watcom alone (it needs a 64-bit type by a name MSVC 6.0 does not have).
+- **Compilers in that reading:** MSVC 6.0 `/W4 /WX /MD`, `/Od` and `/O2`; Open Watcom 2 `wcl386 -w3`; `usbaudio.c` with Open Watcom alone (it needs a 64-bit type by a name MSVC 6.0 does not have).
 - **The vectors** (`tests/host/rdcuauvx.h`): layouts of USB Audio 1.0 and 2.0 built from the specifications' tables, the captured sets (`tests/host/captured`), and a fake device that answers the class requests.
 
 ## The arrival
@@ -42,12 +42,14 @@ The historical WINUSB replay on `usbaudio.c` ran 44 checks. Each states what the
 
 ## The clock vectors on the base's walk (task 7.6)
 
-The clock walk, its claims and its set sequence are in `uacusb.c`, a kernel file, which `rdcuaubt` does not build. `rdcuaubc` runs them as the file has them: `scripts/test-audio.ps1` (part `base`) writes the walk's lines of `src/test/audio/common/uacusb.c` (SHA-256 `676581b2bd794884cd0c87daf59744c5250b3df1a5e9917b5a755f2bcd0262f0`, checked before each run), lines 32-33, 182, 197-212, 578-789, 812-843, 938-1038 and 1093-1162, the USB Audio 2.0 branches, unchanged and each under a `#line` of the file's own numbering, after `tests/host/rdcuaubk.h`, which is written here and supplies what they need of the kernel: 32-bit `ULONG` on every compiler, a class request answered by the fake device of `rdcuauvx.h` in place of a URB, the gate inactive (a null gate here; `uacusb.c` has it inactive always on 98 SE and ME, its lines 263-264), and a stand-in `UAC_USB` holding only the members `SetClock` uses. Each check states what the walk does, so it passes on the file as it stands.
+The clock walk, its claims and its set sequence are in `uacusb.c`, a kernel file, which `rdcuaubt` does not build. `rdcuaubc` runs them as the file has them: `scripts/test-audio.ps1` (part `base`) copies the walk's lines from the repository's `src/test/audio/common/uacusb.c` (SHA-256 `c637912aba2a5a0a2a795df9fa7d88b08841a82fb14fd4d81607b535aa5f8894`, checked before each run), lines 32-33, 182, 197-212, 578-789, 812-843, 938-1038 and 1093-1162, the USB Audio 2.0 branches, unchanged and each under a `#line` of the file's own numbering, after `tests/host/rdcuaubk.h`, which is written here and supplies what they need of the kernel: 32-bit `ULONG` on every compiler, a class request answered by the fake device of `rdcuauvx.h` in place of a URB, the gate inactive (a null gate here; `uacusb.c` has it inactive always on 98 SE and ME, its lines 263-264), and a stand-in `UAC_USB` holding only the members `SetClock` uses. The two BOOLEAN casts recorded in the uac1 arrival map are at lines 651 and 968 of the repository file. They resolve MSVC's C4244 conversion warning at its source.
 
-- **Branch:** `wt/lanea`. **Compilers:** MSVC 6.0 `/W4 /WX /MD`, `/Od` and `/O2` (the walk's level 4 conversion warning C4244 disabled in `rdcuaubk.h`: its source builds it at `/W3`, `candidate/usb-wdm-free/audio/uac1/build.cmd` line 131), Open Watcom 2 `wcl386 -w3`; gcc with the address and undefined-behaviour sanitizers stopping at the first fault, while iterating.
-- **Result:** 752 checks, exit 0, no warning, with each.
+- **This repository:** branch `wt/fd-wclean`, commit `6155eb94265f58e93b8e1a4a4577a4b7f68520a8`.
+- **Compilers:** MSVC 6.0 `/W4 /WX /MD`, `/Od` and `/O2`, and Open Watcom 2 `wcl386 -w3 -we`.
+- **Result:** 752 checks, exit 0, no warnings on each compiler leg.
+- **Earlier reading:** The `wt/lanea` run also passed 752 checks while iterating with gcc and the address and undefined-behaviour sanitizers stopping at the first fault.
 
-| Vector | usb-wdm-free's walk, as arrived |
+| Vector | The repository's clock walk |
 |---|---|
 | Defect 1, and every triple of six extreme values (216) | Ends within four requests, no rate outside 8 to 384 kHz; the endless range gives no rate |
 | A step wider than the span from below 8 kHz | No rate invented |
@@ -102,7 +104,7 @@ The carried tests, after these changes: every program with each compiler, exit 0
 
 ## The modules written here (task 7.8, record 0017, sections 9.5 to 9.10)
 
-`rdcuauvn` (feedback and implicit feedback), 550,973 checks; `rdcuauvm` (volume corrections, capture writes, pacing), 79,083; `rdcuauv3` (USB Audio 3.0 and BADD), 10,813: each with MSVC 6.0 `/Od` and `/O2`, Open Watcom, and gcc with the address and undefined-behaviour sanitizers stopping at the first fault; exit 0, no warning but Open Watcom's W202 for functions of the shared headers `rdcuauvx.h` and `rdcuauwa.h` a program does not use, which `test-audio.ps1` excluded from the warning count for this reading. The Open Watcom leg now counts W202 as a build warning and fails if it occurs. A check is an assertion; most are made in loops over values.
+`rdcuauvn` (feedback and implicit feedback), 550,973 checks; `rdcuauvm` (volume corrections, capture writes, pacing), 79,083; `rdcuauv3` (USB Audio 3.0 and BADD), 10,813: each with MSVC 6.0 `/Od` and `/O2`, Open Watcom, and gcc with the address and undefined-behaviour sanitizers stopping at the first fault; exit 0, no warning but Open Watcom's W202 for functions of the shared headers `rdcuauvx.h` and `rdcuauwa.h` a program does not use, which `test-audio.ps1` excluded from the warning count for this reading. The Open Watcom leg now counts W202 as a build warning and fails if it occurs. The suite uses `-w3 -we` for Open Watcom and `/W4 /WX` for MSVC 6.0. It builds the host programs with each selected compiler and the altered copies with the first selected compiler, MSVC 6.0 `/Od` by default. A check is an assertion; most are made in loops over values.
 
 | Vector | The modules |
 |---|---|

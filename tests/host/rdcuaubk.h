@@ -1,9 +1,9 @@
-/* rdcuaubk.h - what the clock walk of usb-wdm-free's uacusb.c, as it arrived
- * (src/test/audio/common/uacusb.c), needs of the kernel, so that the walk
- * runs on the build host (design record 0017, sections 3.3 and 5; roadmap
- * task 7.6). scripts/test-audio.ps1 writes the walk's lines of that file,
- * held to its SHA-256 and unchanged, after this header into one unit that
- * tests/host/rdcuaubc.c includes.
+/* rdcuaubk.h - the kernel definitions the clock walk needs to run on the
+ * build host (design record 0017, sections 3.3 and 5; roadmap task 7.6).
+ * scripts/test-audio.ps1 checks the SHA-256 of the repository's
+ * src/test/audio/common/uacusb.c and copies the walk's lines unchanged
+ * after this header into a unit that tests/host/rdcuaubc.c includes.
+ * The walk includes the two BOOLEAN casts recorded in the uac1 arrival map.
  *
  * Written here, not taken from a kit: the types are the sizes the walk
  * reads them at on x86 (ULONG 32 bits on every compiler, so the walk's sums
@@ -22,12 +22,6 @@
 #include <string.h>
 #include "uacdesc.h"
 #include "rdcuauvx.h"
-#ifdef _MSC_VER
-/* The walk's own lines at this compiler's level 4: a comparison returned as
- * BOOLEAN. Its source builds it at /W3 (usb-wdm-free's uac1 build.cmd), where
- * the conversion is not reported; nothing of it is changed here. */
-#pragma warning(disable : 4244)
-#endif
 
 typedef unsigned char UCHAR, *PUCHAR, BOOLEAN;
 typedef unsigned short USHORT;

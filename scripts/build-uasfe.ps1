@@ -1,6 +1,6 @@
 # build-uasfe.ps1 - the WDM build of the UAS driver's image (design record
 # 0030; record 0037, sections 1 and 11; roadmap task 4.3; question 705):
-# the front end src\class\uas\rdcuasfd.c and rdcuaspd.c with its field
+# the front end src\basic\uas\rdcuasfd.c and rdcuaspd.c with its field
 # map rdcuasfm.c, ids rdcuaswp.c and the bus's records rdcuasbr.c (record
 # 0037, section 17.5), the UAS engine rdcuasxp.c with its
 # decisions rdcuasdc.c and pure part rdcuasiu.c, the storage front end's
@@ -17,7 +17,7 @@
 # bridge's rdcumsib.c and its VxD part rdcumsiv.c), every x86 source
 # compiled with RDCUMS_IB_UAS for the UAS image's names (rdcumsib.h); and
 # the port driver file rdcuasio.pdr, rdcumsio.c and rdcumsib.c compiled
-# with RDCUMS_IB_UAS and linked by LINK /VXD with src\class\uas\
+# with RDCUMS_IB_UAS and linked by LINK /VXD with src\basic\uas\
 # rdcuasio.def. Not packaged by this script.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-uasfe.ps1
@@ -72,6 +72,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot "vxd-link.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 # RDCU_WDK71 wins when set; else tools\WinDDK71.
@@ -89,10 +90,11 @@ $LogFlags = @()
 if ($LogE9) { $LogFlags = @("/DRDCUCL_LOG_E9") }
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
+$Cdrom = Join-Path $Root "src\basic\cdrom"
 $Storage = Join-Path $Root "src\basic\storage"
-$Uas = Join-Path $Root "src\class\uas"
+$Uas = Join-Path $Root "src\basic\uas"
 $Inc = Join-Path $Root "src\include"
-$Sources = @("$Uas\rdcuasfd.c", "$Uas\rdcuaspd.c", "$Uas\rdcuasfm.c", "$Uas\rdcuaswp.c", "$Uas\rdcuasbw.c", "$Uas\rdcuasbr.c", "$Uas\rdcuasxp.c",
+$Sources = @("$Cdrom\rdcuomc.c", "$Uas\rdcuasrp.c", "$Uas\rdcuasfd.c", "$Uas\rdcuaspd.c", "$Uas\rdcuasfm.c", "$Uas\rdcuaswp.c", "$Uas\rdcuasbw.c", "$Uas\rdcuasbr.c", "$Uas\rdcuasxp.c",
              "$Uas\rdcuasdc.c", "$Uas\rdcuasiu.c", "$Storage\rdcumsfs.c", "$Common\rdcuclut.c", "$Common\rdcuclsx.c",
              "$Common\rdcuplat.c", "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 # The x86 image alone: the units on 98 and ME (record 0047).
@@ -106,14 +108,13 @@ function Fail([string]$m) { Write-Host "build-uasfe.ps1: $m"; exit 1 }
 
 if (-not $Msvc) { Fail "no MSVC 6.0: -Msvc or RDCU_MSVC6" }
 $W98Lib = "$Ddk98\all\LIBS_DDK"
-. (Join-Path $PSScriptRoot "vxd-version.ps1")
-$vxdTools = Get-VxdVersionTools $Ddk98
+$python = if ($env:RDCU_PYTHON) { $env:RDCU_PYTHON } else { "python" }
+$python = (Get-Command $python -CommandType Application -ErrorAction Stop).Source
 $need = @("$Msvc\VC98\BIN\CL.EXE", "$Msvc\VC98\BIN\LINK.EXE", "$Msvc\Common\MSDev98\Bin\MSPDB60.DLL",
           "$Ddk\bin\rc.exe", "$Ddk\inc\wdm.h", "$Ddk\inc\usbdi.h", "$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib",
           "$W98Lib\LIB_I386_FREE_WDM.LIB", "$W98Lib\LIB_I386_FREE_HAL.LIB", "$W98Lib\LIB_I386_FREE_NTOSKRNL.LIB",
           "$Wdk\bin\x86\amd64\cl.exe", "$Wdk\bin\x86\rc.exe", "$Wdk\inc\ddk\wdm.h", "$Wdk\inc\ddk\usbbusif.h", "$Wdk\inc\api\usbdi.h",
-          "$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib", "$Inc\rdcutypes.h",
-          $vxdTools.DosBox, $vxdTools.Rc, $vxdTools.Attach)
+          "$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib", "$Inc\rdcutypes.h")
 foreach ($f in $need) { if (-not (Test-Path -LiteralPath $f)) { Fail "missing $f" } }
 $Msvc = (Resolve-Path -LiteralPath $Msvc).Path
 $Ddk = (Resolve-Path -LiteralPath $Ddk).Path
@@ -179,7 +180,7 @@ try {
               "/DCONDITION_HANDLING=1", "/DNT_UP=1", "/DNT_INST=0", "/DWIN32=100", "/D_NT1X_=100", "/DWINNT=1",
               "/D_WIN32_WINNT=0x0500", "/DWIN32_LEAN_AND_MEAN=1", "/DDEVL=1", "/Oxs", "/DDBG=0",
               "/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include",
-              "/I$Uas", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
+              "/I$Uas", "/I$Cdrom", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
@@ -195,9 +196,7 @@ try {
 
     # The port driver file (record 0047, section 7): the storage image's
     # rdcumsio.c and rdcumsib.c under the UAS image's names, no kit header,
-    # every section locked by rdcuasio.def; LINK's warnings of sections
-    # merged with other attributes (4078) and of the module's own name for
-    # its output (4070) are the VxD link's, as build-msfe.ps1 has them.
+    # three locked LE objects (record 0080).
     $cfio = @("/nologo", "/c", "/W4", "/WX", "/Gz", "/Gs", "/GF", "/Zp8", "/Zl", "/Oxs", "/I$Storage", "/I$Inc", "/DRDCUMS_IB_UAS")
     $pobjs = @()
     foreach ($s in @("$Storage\rdcumsio.c", "$Storage\rdcumsib.c")) {
@@ -205,10 +204,11 @@ try {
         [void](Run "$vc\CL.EXE" ($cfio + @("/Fo$o", $s) + $LogFlags))
         $pobjs += $o
     }
-    [void](Run "$vc\LINK.EXE" (@("/nologo", "/VXD", "/IGNORE:4078,4070", "/NODEFAULTLIB", "/DEF:$Uas\$Pdr.def",
-        "/MAP:$Dir86\$Pdr.map", "/OUT:$Dir86\$Pdr.pdr") + $pobjs))
-    foreach ($x in @("$Pdr.lib", "$Pdr.exp")) { if (Test-Path -LiteralPath "$Dir86\$x") { Remove-Item -LiteralPath "$Dir86\$x" -Force } }
-    Add-VxdVersion "$Dir86\$Pdr.pdr" "$Uas\$Pdr.rc" "$Inc\rdcuver.h" $vxdTools $Dir86 $script:log
+    $linked = "$Dir86\RDCUASIO.VXD"
+    Link-CheckedVxd "$vc\LINK.EXE" $linked "$Dir86\$Pdr.map" (@("/DEF:$Uas\$Pdr.def") + $pobjs)
+    Move-Item -LiteralPath $linked -Destination "$Dir86\$Pdr.le"
+    [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Pdr.res", "$Uas\$Pdr.rc"))
+    [void](Run $python @("-B", "$PSScriptRoot\vxd-version.py", "$Dir86\$Pdr.le", "$Dir86\$Pdr.res", "$Dir86\$Pdr.pdr"))
     $pdrHead = (Run "$vc\DUMPBIN.EXE" @("/headers", "$Dir86\$Pdr.pdr")) -join "`n"
     if ($pdrHead -notmatch "(?m)^File Type: VXD") { throw "$Pdr.pdr: not a VxD" }
     # DUMPBIN reads no LE tables: the LE header's own, by its offsets (the
@@ -236,7 +236,7 @@ try {
     $env:PATH = "$wb;$Wdk\bin\x86;$($old['PATH'])"
     $cf64 = @("/nologo", "/c", "/W3", "/WX", "/GS-", "/Gy", "/GF", "/Zl", "/D_AMD64_=1", "/DAMD64=1", "/D_WIN64=1",
               "/DNTDDI_VERSION=0x05020000", "/D_WIN32_WINNT=0x0502", "/DWINVER=0x0502", "/DWIN32_LEAN_AND_MEAN=1", "/Oxs", "/DDBG=0",
-              "/I$Wdk\inc\ddk", "/I$Wdk\inc\api", "/I$Wdk\inc\crt", "/I$Uas", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
+              "/I$Wdk\inc\ddk", "/I$Wdk\inc\api", "/I$Wdk\inc\crt", "/I$Uas", "/I$Cdrom", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
     $objs = @()
     foreach ($s in $Sources) {
         $o = "$Dir64\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
@@ -250,6 +250,9 @@ try {
         @("$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib")))
     Check-Headers "$wb\link.exe" @("/dump") "$Dir64\$Image.sys" @("(?m)^\s*8664 machine", "(?m)^\s*5\.02 subsystem version", "(?m)^\s*1 subsystem \(Native\)")
 } catch {
+    if (Test-Path -LiteralPath "$Dir86\$Pdr.pdr") {
+        Remove-Item -LiteralPath "$Dir86\$Pdr.pdr" -Force
+    }
     Write-Host "build-uasfe.ps1: $($_.Exception.Message)"
     exit 1
 } finally {

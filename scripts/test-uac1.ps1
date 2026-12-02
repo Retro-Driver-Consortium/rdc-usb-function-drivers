@@ -5,7 +5,7 @@
 # (/W4 /WX /MD, once /Od and once /O2), and run on the build host.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-uac1.ps1
-#       [-WdmFreeDir <usb-wdm-free clone>] [-BuiltIn] [-NoMutants] [-Out <dir>]
+#       [-WdmFreeDir <usb-wdm-free clone>] [-BuiltIn] [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # The three captured descriptor files it reads are not tracked here. They
 # are read from a clone of usb-wdm-free (-WdmFreeDir, else RDCU_WDMFREE, else
@@ -27,6 +27,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [string]$WdmFreeDir = "",
     [switch]$BuiltIn,
     [switch]$NoMutants,
@@ -37,6 +38,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -115,10 +117,11 @@ function Build-Uac1 {
     foreach ($s in $Sources) { if ($s -eq $Replaced) { $srcs += $With } else { $srcs += "$Root\src\test\audio\$s" } }
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    & cl.exe /nologo /W4 /WX /MD $Opt /DUAC_V1=1 "/I$Uac1" "/I$Common" "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX /MD $Opt /DUAC_V1=1 "/I$Uac1" "/I$Common" "/Fe$exe" "/Fo$Dir\" @srcs *> $log }
+    Invoke-HostTestCl $exe /nologo /W4 /WX /MD $Opt /DUAC_V1=1 "/I$Uac1" "/I$Common" "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /MD $Opt /DUAC_V1=1 "/I$Uac1" "/I$Common" "/Fe$exe" "/Fo$Dir\" @srcs *> $log }
     $code = $LASTEXITCODE
     $ErrorActionPreference = $old
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Where-Object { $_ -match "error|warning" } | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -137,7 +140,7 @@ try {
         $exe = Build-Uac1 (Join-Path $Out $opt) "/$opt"
         if ($exe -eq "") { Write-Host "msvc6 rdcuuac1t /$opt`: BUILD FAILED"; $bad = $true; continue }
         $ErrorActionPreference = "Continue"
-        $text = @(& $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+        $text = @(Invoke-HostTestImage $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
         $ErrorActionPreference = "Stop"
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host ("msvc6 rdcuuac1t /{0}: exit {1}" -f $opt, $rc)
@@ -161,7 +164,7 @@ try {
             $exe = Build-Uac1 $dir "/Od" $mu.File $copy
             if ($exe -eq "") { Write-Host "mutant $($mu.Name): BUILD FAILED"; return "build failed" }
             $ErrorActionPreference = "Continue"
-            $mout = @(& $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+            $mout = @(Invoke-HostTestImage $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             $said = @($mout | Where-Object { $_ -match "^FAIL line" })
             if ($rc -eq 0 -or $said.Count -eq 0) {

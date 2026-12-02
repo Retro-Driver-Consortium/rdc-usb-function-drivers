@@ -258,6 +258,24 @@ def self_test(version):
         if not wide:
             bad_le = fixture_image(fixture(version, wide), le_ordinal=2)
             cases.append(("invalid LE version resource record", bad_le))
+            # The IOS port drivers have subtype 0. The release checker
+            # enforces subtypes only for sound drivers, so exercise the
+            # subtype check directly on the resource extracted from LE.
+            sound = fixture_image(fixture(version, wide, subtype=VFT2_DRV_SOUND))
+            port = fixture_image(fixture(version, wide, subtype=0))
+            check_image(port, version, "rdcumsio.pdr")
+            port_resource, = le_resources(port, 64)
+            check_resource(port_resource, wide, version, 0)
+            valid += 1
+            sound_resource, = le_resources(sound, 64)
+            try:
+                check_resource(sound_resource, wide, version, 0)
+            except ValueError as exc:
+                if str(exc) != "FILESUBTYPE is 0x9, expected 0x0":
+                    raise
+                faults += 1
+            else:
+                raise ValueError("self-test: wrong LE FILESUBTYPE passed")
         named_cases = [(reason, image, "") for reason, image in cases]
         if wide:
             sound = fixture_image(fixture(version, wide, subtype=VFT2_DRV_SOUND), pe_magic)

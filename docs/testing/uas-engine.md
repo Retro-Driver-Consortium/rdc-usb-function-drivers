@@ -1,5 +1,7 @@
 # The UAS core's transport engine, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0012, section 14, step 4, its first sub-step: the streamless transport of the UAS core's engine (`src/basic/uas/rdcuasxp.c`, `rdcuasif.h`), its suite on the fake UAS device, its deliberately broken copies, and the correspondence map's check. This first sub-step was read on the build host. See [the later WDM front-end readings](uas-front-end.md) for guest coverage.
 
 ## What was run
@@ -433,3 +435,41 @@ Both BOT images, before and after the UAS change, had the 1 MiB file's
 payload in contiguous clusters and a zero next-cluster entry for its
 starting cluster in both FAT copies. The cause of the missing BOT
 metadata is open. The mixed-I/O leg did not remove the device.
+
+## Standby identity (record 0078)
+
+On the build host, the new fake-device power tests in `test-uas.ps1`
+failed against the unchanged core under MSVC 6.0 and Open Watcom 2,
+with zero build warnings. The old core refused a removable LUN with a
+medium at suspend and did not reject changed LBA 0 data on a fixed LUN.
+
+With the change, the streamless and streamed cases read each open LUN's
+identity after its cache flush and let held I/O complete on an unchanged
+medium. The cases exercised VPD 80h, 83h and USB serial precedence, blank
+and failed VPD, the control-transfer size limit, empty readers, capacity
+and block-length changes, changed LBA 0 in one of two open LUNs, and
+complete, short, oversized and timed-out block reads. Matching blocks
+include 512 and 4096 bytes. A reported medium change (28h), including one
+consumed by a first or stacked flush, prevents retention. A reset
+attention (29h) was retried. Failed wake checks ended the held request
+once with NO_DEVICE and asked for a cycle. SAME released the hold
+without an identity read.
+
+The strong-identity cases ran on both streamless and streamed transports.
+A fixed LUN returned NOT READY 04h/01h at wake, accepted START UNIT and
+passed verification after the 500 ms poll interval. A stopped LUN
+returning 04h/02h at capture received no START UNIT. The cases also
+accepted page 80h with a nonzero reserved byte 2 and page 83h with a
+zero-length designator before a usable one. A truncated USB serial
+could not establish a baseline, and an otherwise matching descriptor
+returned at the wake deadline failed verification.
+
+The full UAS core suites passed with zero warnings on both compilers.
+Each caught all 133 engine and all 36 decision altered copies.
+The WDM adapter and host suite (`test-urbad.ps1`) also exercised same and
+changed bus epochs through the real UAS engine on a fake streamless
+removable unit. The UAS front end, storage SRB, storage WDM front end
+and both storage upper-side host suites passed. The x86 and amd64
+`rdcuas.sys` images built with zero warnings. The x86 import check
+passed on both Windows 98 export lists, and the amd64 import check
+passed against its own list. Guest readings are task 4.9-R.

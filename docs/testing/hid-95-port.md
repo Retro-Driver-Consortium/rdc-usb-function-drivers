@@ -1,8 +1,8 @@
 # The Windows 95 keyboard and pointer upper side: its part with no system header and the image
 
-Readings of design record 0035, steps 1 and 2 (roadmap task 6.4, its Windows 95 half): the side's part with no system header, `src/basic/standin/hidclass/rdcuhc9p.c`, on a fake of its table of VxD calls; and `HIDCLASS.SYS` built with the side's VxD calls (`rdcuhc9v.c`) and its branch in the WDM file. The original runs below were build-host readings. The V4 emulator readings use the HID minidriver from record 0023, step 4, to reach the stand-in.
+Readings of design record 0035, steps 1 and 2 (roadmap task 6.4, its Windows 95 half): the side's part with no system header, `src/basic/standin/hidclass/rdcuhc9p.c`, on a fake of its table of VxD calls; and `HIDCLASS.SYS` built with the side's VxD calls (`rdcuhc9v.c`) and its branch in the WDM file. The host suites and earlier image builds are recorded below. The V4 and V5 emulator readings use the HID minidriver from record 0023, step 4, to reach the stand-in.
 
-## What was run
+## Original build-host readings
 
 - **This repository:** branch `wt/clsnext23`: the host test at `90e310e` (`src/basic/standin/hidclass/rdcuhc9p.c`, `rdcuhc9p.h`, `rdcuhcnk.c`, `rdcuhcnp.h`, `rdcuhcnq.h`, `tests/host/rdcuhc9t.c`, `scripts/test-95port.ps1`); the image at `e59c952`, which changes from `90e310e` only `rdcuhc9v.c` (EBP kept across each site), `rdcuhcwd.c` (the timer set by a key only where it is not set already) and documents.
 - **rdc-usb-core:** its `src/include/rdcutypes.h` alone, from a clone at `ef1986f`, given as `-CoreDir`.
@@ -11,7 +11,7 @@ Readings of design record 0035, steps 1 and 2 (roadmap task 6.4, its Windows 95 
 - **The image,** by `scripts/build-hidclass.ps1` on the second build host with MSVC 6.0, the Windows 2000 DDK's `wdm.h` and `wdm.lib`, and the Windows 98 DDK's import libraries; `rdcuhc9v.obj` disassembled by MSVC 6.0's `DUMPBIN /disasm`.
 - `scripts/test-ntport.ps1`, without its altered copies, at `97cccf1` (the NT side and `rdcuhcnk.c` unchanged by this branch): 266 checks and 0 failures on each of its five legs, the layout check compiled for x86 and amd64, 2 of 2 altered headers refused.
 
-## The test
+### The original host test
 
 `tests/host/rdcuhc9t.c` over a fake of `RDCU95_VXD`: VMM's init state, the system and the focus VM and each one's `CB_VM_Status` and BIOS shift byte; `VKD_Force_Keys` taking as many bytes as a check asks and recording each byte it took and the most offered at once; the lights given; the DPC and the System VM event asked for; VMOUSE's mouse type, `VMD_Set_Mouse_Data` and its posts. The fake's lock counts a second take and a release not held, and every other call of the table made with the lock held.
 
@@ -36,11 +36,11 @@ Readings of design record 0035, steps 1 and 2 (roadmap task 6.4, its Windows 95 
 
 The suite is a step of `scripts/build.ps1` (`docs/build-and-test.md`, "Building"), so every build runs these legs on the build host.
 
-## Altered copies
+### Original altered copies
 
 31 copies of the part, each with one rule broken, built with MSVC 6.0 (`/Za /Od`), the whole part copied beside the altered file: 31 caught, each by failed checks (exit 1, a `FAIL:` line and the summary with failures). In `rdcuhc9p.c` (30): the room owed to other keys' breaks ignored; Pause owing room; a second keyboard's modifier given again; a modifier's break given at the first release; a break whose make was refused given; a repeat owing room again; a leaving keyboard's keys made instead of let go; a leaving keyboard's modifiers kept; the bytes VKD did not take dropped; VKD called with the lock held; the gate's init state ignored; the gate's "being created" ignored; the lights' focus VM read before the gate; the lights' "being created" ignored; the lights given at every turn; Caps Lock given as Num Lock; Print Screen's break with the make's fake shift; E1 written as E0; the break bit lost; a button held by two pointers not given; the newest change replacing the oldest; motion not held to its range; every absolute post with the first change's buttons; an absolute move alone posted with no buttons; the motion dropped from the first post; a second System VM event asked while one is scheduled; VMOUSE told though it has a mouse; two buttons told as three; VMM 3.00 taken; the pointer side chosen though VMOUSE does not answer. In `rdcuhc9p.h` (1): 32 bytes offered at once instead of 64.
 
-## The image
+### Original image
 
 `scripts/build-hidclass.ps1` at `e59c952`, exit 0: `x86\hidclass.sys`, 52,224 bytes, SHA-256 `8a5d4b38bce50ba612f638b0d75872616782f845e4cee204bee5f97dc9d42f5e`; its headers, its one export and its imports checked as `docs/testing/hid-standin-wdm.md` describes, the import check "1 binaries within their lists and both Windows 98 floors"; 41 imports, the 40 of that record and `ntoskrnl.exe!KeInsertQueueDpc`, which is in both Windows 98 lists and in `winwdm-surface.exports`. Earlier builds at `97cccf1` (52,128 bytes) and `0e8a820` (52,160 bytes, the 41 imports listed by `DUMPBIN /imports`) passed the same checks. The disassembly below is of `rdcuhc9v.obj` at `0e8a820`, the file unchanged since.
 
@@ -65,14 +65,60 @@ and `HT BTN m=0` in that order.
 
 The passing image was built at `e2bdbb16`, 55,168 bytes, SHA-256
 `8cf864a9853506673e4b490115dbc9d56d47c489021ec36551a7c0c88fc487cf`.
-Both runs passed after the media preflight. The relative fixture leaves
-the absolute middle path, a cold boot with USB attached and other mouse
-minidrivers open.
+Both runs passed after the media preflight. Absolute tablet middle,
+a cold boot with USB attached and other mouse minidrivers remain open.
 
-The follow-up MSVC 6.0 x86 hooks leg in `scripts/test-95port.ps1` runs
-`tests/host/rdcuhc9x.c` with a fake two-button mapper and native middle
-chain. It exercises matching and unrelated service callers, down, up,
-held motion, native chaining, the linked hook prefixes, and the pure
-count and posting gate. It does not execute the actual service install
-or post. Five altered copies cover the two posting conditions, the
-return-address guard, the prefix's chain cell and port retention.
+## V5 absolute USB tablet on Windows 95
+
+G20 ran once each on RTM and OSR2 in QEMU with xHCI and WINWDM.386.
+Both runs recorded tablet positions (160,120) and (479,240), left
+down/up at (320,240), position (191,143) while a windowed DOS box had
+focus, and (255,335) after focus returned. Both entered full-screen
+DOS without an observed Windows pointer position in that phase. No
+INT 33h position or simultaneous hold across two USB devices was sampled.
+The media preflight also read the first position on each base.
+
+The image at `f3b5dd2b` was 56,096 bytes, SHA-256
+`99b27f38b7cd7e0f5a335315c45009f67cb87a06b8504dd0c8884d7656048e3e`.
+Its host suite recorded 297 checks per portable leg, 35 x86 service
+checks and 39 of 39 altered copies caught.
+
+## Host readings for lookup recovery and focus changes
+
+`scripts/test-95port.ps1` passed 319 checks per portable leg (MSVC 6.0
+C `/Za /Od`, C `/Za /O2`, C++ `/O2`, Open Watcom 2 x86 and WDK 7.1
+amd64) and 75 checks in the MSVC 6.0 x86 service fixture. It caught all
+47 altered copies with failed checks. The portable test reads mixed
+buttons and motion while SHELL is pending, replay of the first deferred
+tablet position before the latest, and one event on resumption. With
+the preceding implementation, the expanded tests failed on input
+draining, first-position replay, lookup recovery and the owner change.
+
+The x86 fixture runs the linked VMOUSE hooks against fake chains and
+emulates the SHELL, VMOUSE and VMM services at their call sites. It
+checks application-time refusal, missing export, relative fallback
+motion, retry, DF at callback entry, nonvolatile registers across the
+SHELL and VMM calls, the System VM event flags, release across an owner
+change and the full 108-byte client-frame save and restore. The axes
+are checked as dwords, including both endpoints, and the extra USER
+arguments are checked for zero. Guest readings exercise the retail
+service tables and their calling conventions.
+
+`scripts/build-hidclass.ps1` passed the x86 Native 4.00 image, single
+export and import checks. The 56,576-byte staged image has SHA-256
+`1d07213059558169731153eabe4f4b8d0d867ecd085c04178a0ec3f09cdc3b8b`.
+The rebuild from the final source differs only in the COFF timestamp,
+the export directory timestamp and the PE checksum.
+
+## V4 and V5 after lookup recovery
+
+One shared preflight checked the staged xHCI media for the relative
+mouse and read the first tablet position (160,120) on both 95 bases.
+Four QEMU xHCI readings then used the 56,576-byte image above, one
+reading per case and release. RTM and OSR2 each passed all 18 V5
+assertions and all 14 V4 assertions. Each tablet run repeated the
+positions and left-button pair in the earlier V5 readings and
+observed eight tablet interrupt-IN completions. Each relative run
+read USER's left, right and middle down/up pairs in sequence. The
+full-screen DOS and simultaneous-hold sampling limits remain as
+described above.

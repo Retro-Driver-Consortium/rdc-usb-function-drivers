@@ -1,16 +1,19 @@
-"""Host-only checks for the StoreJet policies and hosted hub topology."""
+"""Host-only checks for StoreJet, hosted hub topology and UAS optical burning."""
 
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
 import argparse
 import json
+import os
 import re
 import shutil
 import struct
+import subprocess
+import sys
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from hashlib import shake_256
+from hashlib import sha256, shake_256
 from types import SimpleNamespace
 from uuid import uuid4
 from unittest.mock import Mock, call, patch
@@ -19,6 +22,7 @@ import hubtopo as h
 import run_clswdm as cls
 import stochecks as sc
 import stowdm as sw
+import uasburn as burn
 
 
 def storejet():
@@ -371,16 +375,86 @@ def storejet_prepare_error(run):
     a = SimpleNamespace(windows="windows", port=47200, case="uas", system="xp", controller="xhci",
                         base="base", pkg="storage", e0cm="e0cm", winpkg="controller", winusb=None,
                         storejet_policy="force", expect_bytes=None, run=str(run / "storejet"))
-    reading = Mock()
-    reading.prepare.side_effect = ValueError("StoreJet leg text changed")
+    directory = Path(a.run) / "xp"
+    image = directory / "disc.raw"
+    reading = Mock(dir=str(directory), cleanup_proc=None)
+
+    def prepare_error():
+        directory.mkdir()
+        image.touch()
+        raise ValueError("StoreJet leg text changed")
+
+    class Parent:
+        def prepare(self):
+            directory.mkdir()
+            image.write_bytes(b"another reading")
+            raise SystemExit("%s exists already: a reading starts from a new folder" % self.dir)
+
+    cls = sw.make_reading(SimpleNamespace(Reading=Parent), None)
+    collision = cls.__new__(cls)
+    collision.dir = str(directory)
+
+    exists = os.path.exists
     with (patch.object(sw, "load_windows", return_value=(None, None)),
           patch.object(sw, "winpkg_kind", return_value="rdcu"),
           patch.object(sw, "make_reading", return_value=Mock(return_value=reading)),
-          patch.object(sw.os.path, "exists", return_value=True), patch.object(sw.os, "listdir", return_value=[]),
-          patch.object(sw.os, "makedirs"), redirect_stdout(StringIO()) as stdout):
-        assert sw.cmd_leg(a) == 4
+          patch.object(sw.os.path, "exists", side_effect=lambda path: exists(path) if Path(path).is_absolute() else True),
+          patch.object(sw.time, "sleep"), redirect_stdout(StringIO()) as stdout):
+        reading.prepare.side_effect = prepare_error
+        remove = os.remove
+
+        def busy_once(path):
+            if Path(path) == image and not busy_once.retried:
+                busy_once.retried = True
+                raise PermissionError("fixture file still open")
+            remove(path)
+
+        busy_once.retried = False
+        with patch.object(sw.os, "remove", side_effect=busy_once):
+            assert sw.cmd_leg(a) == 4
         assert "StoreJet leg text changed" in stdout.getvalue()
-    reading.setup_boot.assert_not_called()
+        assert "fixture file still open" in stdout.getvalue() and not image.exists()
+        directory.rmdir()
+        for create_images in (False, True):
+            def prepare_exit():
+                if create_images:
+                    directory.mkdir()
+                    image.touch()
+                raise SystemExit("fixture preparation stopped")
+
+            reading.prepare.side_effect = prepare_exit
+            try:
+                sw.cmd_leg(a)
+            except SystemExit as exc:
+                assert exc.code == "fixture preparation stopped"
+            else:
+                raise AssertionError("preparation exit was swallowed")
+            assert not image.exists()
+        directory.rmdir()
+        reading.prepare.side_effect = collision.prepare
+        try:
+            sw.cmd_leg(a)
+        except FileExistsError:
+            pass
+        else:
+            raise AssertionError("folder ownership refusal was swallowed")
+        assert image.read_bytes() == b"another reading"
+        image.unlink()
+        directory.rmdir()
+
+        def prepare():
+            directory.mkdir()
+            image.touch()
+
+        reading.prepare.side_effect = prepare
+        reading.texts.side_effect = RuntimeError("fixture report failed")
+        try:
+            sw.cmd_leg(a)
+        except RuntimeError as exc:
+            assert str(exc) == "fixture report failed"
+        else:
+            raise AssertionError("report error was swallowed")
+        assert not image.exists()
 
 
 def storejet_real_bot(run):
@@ -453,7 +527,8 @@ def storejet_real_bot(run):
                             base=str(e0cm), pkg=str(pkg), e0cm=str(e0cm), winpkg=str(winpkg), winusb=winusb,
                             qemu="qemu-system-x86_64", device="storejet", storejet_policy=policy,
                             expect_bytes=None, run=str(dest))
-        reading = Mock(dir=str(dest), boots=["b1", "b2"], policy_boots={"st1": {"tag": "b2", "usb": usb}})
+        dest = dest / system
+        reading = Mock(dir=str(dest), cleanup_proc=None, boots=["b1", "b2"], policy_boots={"st1": {"tag": "b2", "usb": usb}})
         reading.leg.return_value = True
         reading.texts.return_value = {"com": com, "logs": logs, "host": {}}
         capture = dest / "usbhost-b2.pcap"
@@ -583,6 +658,891 @@ def storejet_real_bot(run):
                                   "pcap": str(run / "usbhost-b2.pcap")}, allow_error=True)
 
 
+def sibling_readiness(run):
+    guest = burn.guest_leg(sw.leg_text("nt", "uasburn", "xp", "rdcu"), "xp", "sibling-lun",
+                           sw.sub_once, sw.DISK_ASSIGN_NT)
+    phase = guest[guest.index(">COM1 echo " + burn.PROBE_BEGIN):guest.index(r"echo x>%XL%\P3.ON")]
+    timeout = burn.SIBLING_FAILURE + "readable TESTDATA.BIN on writer LUN 1 unavailable in 300 s"
+    assert phase.index("sibling-ready") < phase.index("sibling 0 480")
+    assert timeout in phase and sw.DISK_ASSIGN_NT in phase
+    checks = burn.evaluate("sibling-lun", False, [burn.PROBE_BEGIN, timeout, burn.PROBE_EXIT + "1"],
+                           "", "", None, "", system="xp")
+    assert ("4.12-R", "guest-exit", False, timeout) in checks
+    if os.name != "nt":
+        return
+    for scenario, polls in (("late", 4), ("assign", 4), ("never", 7)):
+        sibling_readiness_case(run, phase, timeout, scenario, polls)
+    print("Sibling readiness fixtures passed (late volume, DiskPart assignment, timeout without CLOSE)")
+
+
+def sibling_readiness_case(run, phase, timeout, scenario, polls):
+    # Run the generated phase with deterministic responses from the probe and
+    # DiskPart. The probe fails each time until the mock volume can be read.
+    probe = r"""@echo off
+if "%1"=="sibling-ready" goto probe
+echo CLOSE TRACK
+if not defined READY echo CLOSE before sibling readiness
+if not defined READY exit /b 1
+exit /b 0
+:probe
+set /a POLLS+=1
+echo BR sibling-start=123456
+if %POLLS% GTR 1 if not "%2"=="123456" exit /b 3
+if "%SCENARIO%"=="never" if %POLLS% GEQ 7 exit /b 2
+if "%SCENARIO%"=="late" if %POLLS% GEQ 4 set READY=1
+if "%SCENARIO%"=="assign" if defined ASSIGNED if %POLLS% GEQ 4 set READY=1
+if defined READY exit /b 0
+if "%SCENARIO%"=="assign" if not defined ASSIGNED if %POLLS% GEQ 3 echo BR sibling-disk=4
+exit /b 1
+"""
+    diskpart = r"""@echo off
+fc /b %2 expected.txt >NUL
+if errorlevel 1 exit /b 1
+set ASSIGNED=1
+echo successfully assigned
+"""
+    phase = phase.replace('"%BURN%"', r'call .\probe.cmd').replace("diskpart /s", r"call .\assign.cmd /s")
+    phase = phase.replace("ping -n 6 127.0.0.1", "ver").replace(r"if exist S:\NUL", "if exist occupied")
+    phase = phase.replace(">COM1", ">>serial.txt")
+    folder = run / ("sibling-" + scenario)
+    (folder / "system32").mkdir(parents=True)
+    (folder / "system32/diskpart.exe").touch()
+    (folder / "probe.cmd").write_text(probe)
+    (folder / "assign.cmd").write_text(diskpart)
+    (folder / "expected.txt").write_text("select disk 4\nselect partition 1\nassign letter=S\nlist volume\n")
+    (folder / "case.cmd").write_text(
+        "@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\nset XL=.\n"
+        f"set SystemRoot=.\nset SCENARIO={scenario}\nset POLLS=0\nset READY=\nset ASSIGNED=\n"
+        + phase + ">>serial.txt echo polls=%POLLS%\nexit /b 0\n:send\nexit /b 0\n")
+    result = subprocess.run([os.environ["COMSPEC"], "/d", "/c", r".\case.cmd"], cwd=folder,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, (scenario, result.stdout, result.stderr)
+    serial = (folder / "serial.txt").read_text().splitlines()
+    assert f"polls={polls}" in serial and "CLOSE before sibling readiness" not in serial, serial
+    assert ("CLOSE TRACK" in serial) == (scenario != "never"), serial
+    assert (timeout in serial) == (scenario == "never"), serial
+    assert burn.PROBE_EXIT + ("1" if scenario == "never" else "0") in serial, serial
+    if scenario == "assign":
+        assert "successfully assigned" in (folder / "DPA.TXT").read_text()
+    else:
+        assert not (folder / "DP2.TXT").exists()
+
+
+def uas_writer(run):
+    sibling_readiness(run)
+    def event(kind, op, duration, elapsed, start, immed=0, status=0, track=0):
+        return (f"ms={start + elapsed} {kind} opcode=0x{op:02x} lun=0 lba={track} len=0 immed={immed} "
+                f"duration_ms={duration} elapsed_ms={elapsed} held_ms=0 status={status} sense=0x000000\n")
+
+    def pair(op, duration, start, elapsed=None, immed=0, track=0):
+        if elapsed is None:
+            return event("busy-start", op, duration, 0, start, immed, -1, track) + event(
+                "busy-end", op, duration, duration, start, immed, track=track)
+        return event("busy-start", op, duration, 0, start, immed, -1, track) + event(
+            "busy-abort", op, duration, elapsed, start, immed, -1, track)
+
+    def command(name, ms, timeout=480, good=True, error=0, start=1000, spti="direct", immed=0):
+        op, function = {"close-track": (0x5b, 1), "unplug-close": (0x5b, 1), "close-session": (0x5b, 2),
+                        "blank": (0xa1, 1), "flush": (0x35, 0), "write": (0x2a, 0),
+                        "read": (0x28, 0), "request-sense": (0x03, 0)}.get(name, (0, 0))
+        return (f"BR cmd={name} opcode={op} function={function} immed={immed} spti={spti} timeout={timeout} start={start} ms={ms} ioctl={int(good)} "
+                f"error={error} scsi=00")
+
+    def poll(sense):
+        return [command("tur", 1, 10, False, 1117), command("request-sense", 1, 10),
+                f"BR poll sense={sense} progress=100",
+                f"BR poll sense={sense} progress=1000", command("tur", 1, 10)]
+
+    def transcript(candidate):
+        if burn.PROBE_BEGIN in candidate:
+            return candidate
+        exits = [line for line in candidate if line.startswith("E0 EXIT burner ")]
+        return [burn.PROBE_BEGIN] + [line for line in candidate if line not in exits] + exits
+
+    def results(leg, candidate, events, state, base=False, cut=None, trace="", wire=None, system=None):
+        if wire is None:
+            wire = clamp_wire if base else wires.get(leg, ())
+        checks = burn.evaluate(leg, base, transcript(candidate), events, state, cut, trace, wire, system=system)
+        verdicts = {}
+        for _, name, passed, _ in checks:
+            verdicts[name] = verdicts.get(name, True) and passed
+        return verdicts
+
+    duplicates = [("4.12-R", "close", False, "first close"),
+                  ("4.12-R", "close", True, "second close")]
+    with patch.object(burn, "evaluate", return_value=duplicates):
+        assert not results("spti-close-long", [], "", "", wire=())["close"]
+
+    start = ["BR drive=E: vendor=QEMU product=MMC Writer", "BR address port=0 path=0 target=0 lun=0",
+             "BR capabilities max=65536 alignment=0x0", "BR adapter max=65536 alignment=0x0",
+             "BR port-match=1 buses=1 bytes=100"]
+    success = start + ["BR PASS", "E0 EXIT burner 0"]
+    failure = start + ["BR FAIL", "E0 EXIT burner 1"]
+    write = "ms=1 write lun=0 lba=0 blocks=512 test=0\n"
+    disc = "[disc]\nsessions=1\nnwa=512\n"
+    content = ["BR verify PASS mib=1 lba=0"]
+    closes = [command("close-track", 200010), command("close-session", 200010)]
+    close_model = pair(0x5b, 200000, 1000, track=1) + pair(0x5b, 200000, 202000)
+    long_closes = [command("close-track", 300010), command("close-session", 300010)]
+    long_model = pair(0x5b, 300000, 1000, track=1) + pair(0x5b, 300000, 302000)
+    buffered = [command("close-track", 300010, spti="buffered"), command("close-session", 300010, spti="buffered")]
+    sibling_drive = "BR sibling-drive F: port=0 path=0 target=0 lun=1"
+    fixtures = {
+        "spti-close-long": (success + long_closes + content, write + long_model, disc),
+        "spti-close-buffered": (success + buffered + content, write + long_model, disc),
+        "spti-flush-long": (success + [command("flush", 200010)] + content, write + pair(0x35, 200000, 1000), disc),
+        "spti-blank-long": (success + [command("blank", 300663, 9600), "BR disc state=0 last-session=0"],
+                            event("busy-start", 0xa1, 400000, 0, 1000, status=-1) +
+                            event("busy-end", 0xa1, 400000, 400020, 1000), "nwa=0\nsessions=0\n"),
+        "spti-immed": (
+            success + [command("blank", 15, immed=1)] + poll("02/04/07") +
+            [command("flush", 20, immed=1)] + poll("02/04/08") +
+            [command("close-track", 20, immed=1)] + poll("02/04/07") +
+            [command("close-session", 20, immed=1)] + poll("02/04/07") + content,
+            write + pair(0xa1, 150000, 1000, immed=1) + pair(0x35, 150000, 152000, immed=1) +
+            pair(0x5b, 150000, 303000, immed=1, track=1) + pair(0x5b, 150000, 454000, immed=1), disc),
+        "cancel-mid-close": (success + ["BR io-entry cmd=close-track tick=1000",
+                                        "BR io-submit cmd=close-track ok=0 error=997 result=pending ms=0",
+                                        "BR io-wait-start cmd=close-track stage=before-cancel tick=1000 timeout_ms=10000",
+                                        "BR io-wait cmd=close-track stage=before-cancel result=258 error=0 ms=10000",
+                                        "BR cancel-call cmd=close-track api=CancelIo tick=11000 ok=1 error=0",
+                                        "BR io-wait-start cmd=close-track stage=handback tick=11000 timeout_ms=30000",
+                                        "BR io-wait cmd=close-track stage=handback result=0 error=0 ms=200",
+                                        command("close-track", 10200, good=False, error=995),
+                                        "BR cancel completion_ms=200 status=995"],
+                             pair(0x5b, 200000, 1000, 10200, track=1), ""),
+        "unplug-mid-close": (success + [command("unplug-close", 3200, good=False, error=1167),
+                                        "BR unplug alive error=1167 ms=3200"], pair(0x5b, 200000, 1000, 3000, track=1), ""),
+        "sibling-lun": (success + closes + content + [sibling_drive] +
+                        [f"BR sibling start={n} ms=7 ok=1" for n in (1500, 2500, 3500)],
+                        write + close_model, disc),
+        "imapi2-erase": (success + ["IM erase PASS ms=10010", "BR disc state=0 last-session=0"],
+                         pair(0xa1, 10000, 1000, immed=1), "nwa=0\nsessions=0\n"),
+    }
+    files = ["IM burn PASS"] + [f"BR file-verify PASS {name}" for name in burn.FILES]
+    for name in ("imapi2-burn", "imapiv1-burn", "native-writer-260"):
+        fixtures[name] = (success + files, write + pair(0x35, 200000, 1000), disc)
+    cut = {"pulled": True}
+    def usb_record(ms, event, ep, iu):
+        usb = bytearray(64)
+        usb[8:12] = bytes((ord(event), 3, ep, 4))
+        size = len(usb) + len(iu)
+        return struct.pack("<4I", ms // 1000, (ms % 1000) * 1000, size, size) + usb + iu
+
+    def wire_command(ms, tag, op, byte1=0, byte2=0, lun=0, track=0):
+        return usb_record(ms, "S", 1, bytes((1, 0, 0, tag, 0, 0, 0, 0, 0, lun)) +
+                          bytes(6) + bytes((op, byte1, byte2, 0, 0, track)) + bytes(10))
+
+    def capture(*records):
+        path = run / "writer.pcap"
+        path.write_bytes(struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 4160, 220) + b"".join(records))
+        return burn.wire_requests(path)
+
+    def status(ms, tag, scsi=0):
+        return usb_record(ms, "C", 0x82, bytes((3, 0, 0, tag, 0, 0, scsi)) + bytes(9))
+
+    def abort(ms, tag):
+        return usb_record(ms, "S", 1, bytes((5, 0, 0, 31, 1, 0, 0, tag)) + bytes(8))
+
+    def response(ms, tag=31, code=0):
+        return usb_record(ms, "C", 0x82, bytes((4, 0, 0, tag, 0, 0, 0, code)))
+
+    def close(ms, tag, function, immed=0):
+        return wire_command(ms, tag, 0x5b, immed, function, track=int(function == 1))
+
+    def close_records(delay):
+        return (close(1000, 7, 1), status(1000 + delay, 7),
+                close(2000 + delay, 8, 2), status(2000 + 2 * delay, 8))
+
+    sibling_records = tuple(record for t, tag in zip((1500, 2500, 3500), (9, 10, 11))
+                            for record in (wire_command(t, tag, 0x2a, lun=1), status(t + 5, tag)))
+    sibling_trace = "".join(f"usb_uas_command dev 4, tag 0x{tag:x}, lun 1, lun64 0x00010000-0x00000000\n"
+                            f"usb_uas_scsi_complete dev 4, tag 0x{tag:x}, status 0x0, residue 0\n"
+                            for tag in (9, 10, 11))
+    trace_close = ("usb_uas_command dev 4, tag 0x7, lun 0, lun64 0x00000000-0x00000000\n"
+                   "scsi_req_parsed target 0 lun 0 tag 7 command 91 dir 0 length 0\n")
+    trace_done = "usb_uas_scsi_complete dev 4, tag 0x7, status 0x0, residue 0\n"
+    trace = trace_close + sibling_trace + trace_done
+    long_wire = capture(*close_records(300000))
+    clamp_wire = capture(close(1000, 7, 1), abort(122000, 7))
+    wires = {
+        "spti-close-long": long_wire,
+        "spti-close-buffered": long_wire,
+        "spti-flush-long": capture(wire_command(1000, 7, 0x35), status(201000, 7)),
+        "spti-blank-long": capture(wire_command(1000, 7, 0xa1, 1), status(401022, 7)),
+        "spti-immed": capture(wire_command(1000, 7, 0xa1, 0x11), status(1015, 7),
+                              wire_command(152000, 7, 0x35, 2), status(152020, 7),
+                              close(303000, 7, 1, 1), status(303020, 7),
+                              close(454000, 7, 2, 1), status(454020, 7)),
+        "cancel-mid-close": capture(close(1000, 7, 1), abort(11200, 7), response(11210)),
+        "unplug-mid-close": capture(close(1000, 7, 1)),
+        "sibling-lun": capture(close_records(200000)[0], *sibling_records, *close_records(200000)[1:]),
+    }
+    for name, (serial, log, state) in fixtures.items():
+        assert all(results(name, serial, log, state, cut=cut, trace=trace).values()), name
+        assert not all(results(name, serial, "", state, cut=cut, trace=trace).values()), name
+        assert not all(results(name, [], log, state, cut=cut, trace=trace).values()), name
+
+    for leg, form, guest_ms, wire_ms in (
+        ("spti-close-long", "direct", (299719, 290656), (300004, 300003)),
+        ("spti-close-buffered", "buffered", (299907, 291250), (300009, 300001)),
+    ):
+        serial = [burn.PROBE_BEGIN] + start + [
+            command(name, ms, spti=form) for name, ms in zip(("close-track", "close-session"), guest_ms)
+        ] + content + ["BR PASS", "E0 EXIT burner 0"]
+        captured = capture(close(1000, 7, 1), status(1000 + wire_ms[0], 7),
+                           close(302000, 8, 2), status(302000 + wire_ms[1], 8))
+        assert all(results(leg, serial, write + long_model, disc, wire=captured).values()), leg
+        assert not results(leg, serial, write + close_model, disc, wire=captured)["close"]
+        assert not results(leg, serial, write + long_model, disc,
+                           wire=capture(*close_records(250000)))["close"]
+        assert not results(leg, serial, write + long_model, disc,
+                           wire=capture(close(1000, 7, 1), abort(121000, 7), response(121010)))["close"]
+        for ms in (194000, 406000):
+            slipped = [line.replace(f"ms={guest_ms[1]} ", f"ms={ms} ") for line in serial]
+            assert not results(leg, slipped, write + long_model, disc, wire=captured)["close"]
+
+    flush_serial = [burn.PROBE_BEGIN] + start + [
+        command("write", 0),
+        command("flush", 196750), command("close-track", 2000), command("close-session", 2000),
+        command("read", 0),
+    ] + content + ["BR PASS", "E0 EXIT burner 0"]
+    flush_script = (wire_command(950, 8, 0x2a), status(951, 8),
+                    wire_command(1000, 9, 0x35), status(201005, 9),
+                    close(201062, 13, 1), status(203063, 13),
+                    close(203129, 16, 2), status(205130, 16),
+                    wire_command(205200, 11, 0x28), status(205201, 11))
+    flush_model = (write + pair(0x35, 200000, 1000) + pair(0x5b, 2000, 201062, track=1)
+                   + pair(0x5b, 2000, 203129))
+    teardown = wire_command(211000, 10, 0x35)
+    flush_wire = capture(*flush_script, teardown)
+    assert all(results("spti-flush-long", flush_serial,
+                       flush_model + event("busy-start", 0x35, 200000, 0, 211000, status=-1),
+                       disc, wire=flush_wire).values())
+    assert results("spti-flush-long", flush_serial, flush_model + pair(0x35, 200000, 211000),
+                   disc, wire=capture(*flush_script, teardown, status(411000, 10)))["flush"]
+    assert not results("spti-flush-long", flush_serial, flush_model + pair(0x35, 200000, 211000),
+                       disc, wire=capture(*flush_script[:4], wire_command(201030, 10, 0x35),
+                                          *flush_script[4:]))["flush"]
+    assert not results("spti-flush-long", flush_serial, flush_model + pair(0x35, 200000, 205155),
+                       disc, wire=capture(*flush_script[:-2], wire_command(205155, 10, 0x35),
+                                          *flush_script[-2:]))["flush"]
+    assert results("spti-flush-long", flush_serial + [command("flush", 196750)],
+                   flush_model + pair(0x35, 200000, 211000), disc,
+                   wire=capture(*flush_script, teardown, status(411000, 10)))["flush"]
+
+    inline = [burn.PROBE_BEGIN] + start + [
+        "BR io-submit cmd=close-track ok=1 error=0 result=inline",
+        command("close-track", 199993), "BR FAIL", "E0 EXIT burner 1",
+    ]
+    checks = burn.evaluate("cancel-mid-close", False, inline, pair(0x5b, 200000, 1000, track=1),
+                           "", None, "", capture(close(1000, 15, 1), status(201008, 15)))
+    assert any(name == "cancel" and not passed and "RIG" in detail and "inline" in detail
+               for _, name, passed, detail in checks)
+    serial, log, state = fixtures["cancel-mid-close"]
+    for prefix in ("BR io-submit ", "BR io-wait ", "BR cancel-call ", "BR cancel "):
+        assert not results("cancel-mid-close", [line for line in serial if not line.startswith(prefix)],
+                           log, state)["cancel"], prefix
+    assert not results("cancel-mid-close", serial, log, state,
+                       wire=capture(close(1000, 7, 1), abort(11200, 8)))["cancel"]
+    def cancel_result(rows, model=log, wire=wires["cancel-mid-close"], system="7"):
+        return next((passed, detail) for _, name, passed, detail in
+                    burn.evaluate("cancel-mid-close", False, transcript(rows), model, state, None, "",
+                                  wire, system=system) if name == "cancel")
+
+    sync = success + [
+        "BR io-entry cmd=close-track tick=1000",
+        "BR io-wait-start cmd=close-track stage=before-cancel tick=1000 timeout_ms=10000",
+        "BR io-wait cmd=close-track stage=before-cancel result=258 error=0 ms=10000",
+        "BR cancel-entry cmd=close-track api=CancelSynchronousIo tick=11000",
+        "BR cancel-return cmd=close-track api=CancelSynchronousIo tick=11020 ok=1 error=0",
+        "BR io-return cmd=close-track tick=11200 ok=0 error=995",
+        command("close-track", 10200, good=False, error=995),
+        "BR cancel completion_ms=200 status=995",
+    ]
+    assert cancel_result(sync)[0]
+    for system in ("xp", "2000"):
+        assert cancel_result(serial, system=system)[0]
+        assert not cancel_result(sync, system=system)[0]
+    assert not cancel_result(serial)[0]
+
+    def assert_rig(rows, reason, **kwargs):
+        passed, detail = cancel_result(rows, **kwargs)
+        assert not passed and "RIG" in detail and reason in detail, detail
+        return detail
+
+    missed = [row.replace("tick=11020 ok=1 error=0", "tick=11020 ok=0 error=1168")
+              for row in sync]
+    normal = [row.replace("tick=11200 ok=0 error=995", "tick=201010 ok=1 error=0")
+                 .replace("tick=11020 ok=1 error=0", "tick=201010 ok=1 error=0")
+              for row in sync[:-2]] + [command("close-track", 200010),
+                                      "BR cancel completion_ms=190010 status=0"]
+    normal_model = pair(0x5b, 200000, 1000, track=1)
+    normal_wire = capture(close(1000, 7, 1), status(201010, 7))
+    passed, detail = cancel_result(normal, model=normal_model, wire=normal_wire)
+    assert passed, detail
+    assert ("class path withholds user-mode cancel on Windows 7; section 5 cancel proof "
+            "comes from XP and 2000 guest legs and the host tests") in detail
+    for tick in (1000, 11000, 201010):
+        assert str(tick) in detail, detail
+    assert not cancel_result(normal, wire=normal_wire)[0]
+    model_abort = event("command-abort", 0x5b, 200000, 10200, 1000, status=-1, track=1)
+    start_row, end_row = normal_model.splitlines(keepends=True)
+    assert not cancel_result(normal, model=start_row + model_abort + end_row, wire=normal_wire)[0]
+    assert not cancel_result(normal, model=normal_model, wire=capture(
+        close(1000, 7, 1), abort(11200, 7), status(201010, 7)))[0]
+    for old, new in (("error=0", "error=5"), ("scsi=00", "scsi=02")):
+        broken = [row.replace(old, new) if row.startswith("BR cmd=close-track") else row for row in normal]
+        assert not cancel_result(broken, model=normal_model, wire=normal_wire)[0]
+    for prefix in ("BR cancel-entry", "BR cancel-return", "BR io-return"):
+        assert not cancel_result([row for row in normal if not row.startswith(prefix)],
+                                 model=normal_model, wire=normal_wire)[0]
+    assert not cancel_result([row.replace("tick=201010 ok=1 error=0", "tick=201010 ok=0 error=5")
+                              if row.startswith("BR cancel-return") else row for row in normal],
+                             model=normal_model, wire=normal_wire)[0]
+    assert_rig(missed, "error=1168")
+    for system in ("xp", "2000"):
+        assert not cancel_result(normal, model=normal_model, wire=normal_wire, system=system)[0]
+    assert_rig([row for row in sync if not row.startswith(("BR io-return", "BR cancel completion"))],
+               "no synchronous IOCTL return")
+    assert_rig([row.replace("tick=11200", "tick=41000") for row in sync], "bounded 995 handback")
+    assert_rig([row.replace("tick=11000", "tick=31000") for row in sync], "deadline")
+    assert_rig([row.replace("tick=11200", "tick=10999") for row in sync], "bounded 995 handback")
+    # The issuing thread can return while the cancel API is still returning.
+    assert cancel_result([row.replace("tick=11020", "tick=11210") for row in sync])[0]
+    assert not cancel_result(sync, model=pair(0x5b, 200000, 1000, track=1))[0]
+    assert not cancel_result(sync, wire=capture(close(1000, 7, 1), abort(11200, 8)))[0]
+    assert not cancel_result(sync, wire=capture(close(1000, 7, 1), abort(31000, 7), response(31010)))[0]
+    for name in burn.WRITE_APP:
+        serial, log, state = fixtures[name]
+        checks = burn.evaluate(name, False, serial, log, state, None, "")
+        assert any("no caller-timeout credit" in detail for _, _, passed, detail in checks if passed)
+    for name in ("imapiv1-burn", "native-writer-260"):
+        discovery = ["IM discovery attempt=31 elapsed_ms=60000",
+                     'IM recorder index=1 vendor="QEMU" product="MMC Writer" id="WRITER" path="" path_hr=80004005',
+                     "IM recorders count=1 matched=0 next_hr=00000001", "IM select hr=80004005",
+                     "IM discovery FAIL RIG - recorder for D: unavailable hr=80004005"]
+        checks = burn.evaluate(name, False, transcript(failure + discovery), "", "", None, "", system="xp")
+        for probe_name in ("guest-exit", "filesystem"):
+            detail = next(detail for _, check_name, passed, detail in checks if check_name == probe_name and not passed)
+            assert "RIG" in detail and "count=1 matched=0" in detail and "path_hr=80004005" in detail
+    assert "flush-test 0 480" in burn.batch("xp", "spti-flush-long")
+    early = pair(0x5b, 300000, 1000, 121000, track=1)
+    clamped = failure + [command("close-track", 120800, good=False, error=121)]
+    assert all(results("spti-close-long", clamped, early, "", base=True).values())
+    submit = (close(1000, 7, 1), abort(122000, 7))
+    reuse = wire_command(123000, 7, 0x35)
+    retired = capture(*submit, response(122010), reuse, status(123010, 7))
+    assert results("spti-close-long", clamped, early, "", base=True, wire=retired)["clamp"]
+    retired_pcap = (run / "writer.pcap").read_bytes()
+    # A crash during the next packet must preserve the complete records.
+    next_record = wire_command(124000, 8, 0x35)
+    for tail in (next_record[:10], next_record[:-1]):
+        (run / "writer.pcap").write_bytes(retired_pcap + tail)
+        assert burn.wire_requests(run / "writer.pcap") == retired
+    for records in ((), (response(122010, code=5),), (response(122010, tag=30),),
+                    (reuse, response(123010))):
+        live = capture(*submit, *records, reuse)
+        assert not results("spti-close-long", clamped, early, "", base=True, wire=live)["clamp"]
+    unsupported = event("command-unsupported", 0xa4, 0, 0, 1, status=2)
+    replay = results("spti-close-long", clamped, early + unsupported, "", base=True, wire=retired)
+    assert replay["clamp"] and not replay["writer-log"]
+    assert not results("spti-close-buffered", clamped, early, "", base=True)["clamp"]
+    buffered_clamp = failure + [command("close-track", 120800, good=False, error=121, spti="buffered")]
+    assert all(results("spti-close-buffered", buffered_clamp, early, "", base=True).values())
+    assert not results("spti-close-long", buffered_clamp, early, "", base=True)["clamp"]
+    reset = failure + [command("close-track", 120800, good=False, error=1117)]
+    assert not results("spti-close-long", reset, early, "", base=True)["clamp"]
+    close_start = early.splitlines(keepends=True)[0]
+    completed = event("busy-end", 0x5b, 300000, 121000, 1000, status=2, track=1)
+    completed_other = event("busy-end", 0x5b, 300000, 121000, 1000, status=2, track=0)
+    assert len(burn.operation_pairs(burn.model_events(close_start + completed), 0x5b, 0, 300000)) == 1
+    assert not burn.operation_pairs(burn.model_events(close_start + completed_other), 0x5b, 0, 300000)
+    assert not results("spti-close-long", clamped, early + completed, "", base=True)["clamp"]
+    assert not results("spti-close-long", clamped, early + completed_other, "", base=True)["clamp"]
+    assert not results("spti-close-long", clamped, write + long_model, "", base=True)["clamp"]
+    assert not results("spti-close-long", clamped, early, "", base=True,
+                       wire=capture(close(1000, 7, 1), abort(122000, 8)))["clamp"]
+    assert not results("spti-flush-long", clamped, early, "", base=True)["clamp"]
+    # The 200 s model of the earlier rig is not the 300 s close the record asks for.
+    assert not results("spti-close-long", clamped, pair(0x5b, 200000, 1000, 121000), "", base=True)["clamp"]
+    assert not results("spti-close-long", success + closes + content, write + close_model, disc)["close"]
+    # The buffered leg needs the buffered form on both closes.
+    assert not results("spti-close-buffered", success + long_closes + content, write + long_model, disc)["close"]
+    split_form = success + long_closes + [command("close-track", 1, spti="buffered"),
+                                           command("close-session", 1, spti="buffered")]
+    assert not results("spti-close-buffered", split_form, write + long_model, disc)["close"]
+    same_function = capture(close(1000, 7, 1), status(301000, 7), close(302000, 8, 1), status(602000, 8))
+    assert not results("spti-close-long", success + long_closes + content,
+                       write + long_model.replace("lba=0", "lba=1"), disc, wire=same_function)["close"]
+    assert not results("spti-close-long", clamped, early, "")["guest-exit"]
+    assert not results("spti-close-long", success, early, "", base=True)["guest-exit"]
+    assert not results("spti-close-long", success + long_closes + content,
+                       write + long_model + "ms=3 command-unsupported opcode=0xff lun=0\n", disc)["writer-log"]
+    assert not results("spti-close-long", success + long_closes + content,
+                       write + long_model.replace("elapsed_ms=300000", "elapsed_ms=119999"), disc)["close"]
+    guest, log, state = fixtures["spti-immed"]
+    i = guest.index(command("close-session", 20, immed=1))
+    assert not results("spti-immed", guest[:i + 1] + guest[i + 6:], log, state)["immed-close"]
+    guest, log, state = fixtures["unplug-mid-close"]
+    assert not results("unplug-mid-close", guest, log, state, cut={"pulled": False})["unplug"]
+    guest, log, state = fixtures["sibling-lun"]
+    assert not results("sibling-lun", guest, log, state, trace="")["sibling"]
+    blocked = [x.replace("ms=7 ok=1", "ms=201000 ok=1") for x in guest]
+    assert not results("sibling-lun", blocked, log, state, trace=trace)["sibling"]
+    assert not results("sibling-lun", guest, log, state, trace=trace.splitlines()[0])["sibling"]
+    assert not results("sibling-lun", guest, log, state, trace=trace_close + trace_done + sibling_trace)["sibling"]
+    late = capture(*close_records(200000), wire_command(403000, 9, 0x2a, lun=1), status(403010, 9))
+    assert not results("sibling-lun", guest, log, state, trace=trace, wire=late)["sibling"]
+    for other in ("BR sibling-drive F: port=0 path=0 target=0 lun=0", "BR sibling-drive F: port=1 path=0 target=0 lun=1",
+                  "BR sibling-drive F: error=5"):
+        assert not results("sibling-lun", [other if x == sibling_drive else x for x in guest], log, state,
+                           trace=trace)["sibling"], other
+    assert not results("sibling-lun", [x for x in guest if x != sibling_drive], log, state, trace=trace)["sibling"]
+
+    # The three loop completions and their matching writes all need to
+    # fit inside the 400 s BLANK, even when the guest clock runs slow.
+    guest, log, state = fixtures["spti-blank-long"]
+    guest = [row.replace("timeout=9600", "timeout=480") for row in guest] + [
+        sibling_drive, *[f"BR sibling start={n} ms=7 ok=1" for n in (1500, 2500, 3500)]]
+    blank_start = wire_command(1000, 7, 0xa1, 1)
+    blank_done = status(401022, 7)
+    blank_wire = capture(blank_start, *sibling_records, blank_done)
+    trace_blank = trace_close.replace("command 91 ", "command 161 ")
+    blank_trace = trace_blank + sibling_trace + trace_done
+    leg = "sibling-blank"
+    verdict = results(leg, guest, log, state, trace=blank_trace, wire=blank_wire, system="2000")
+    assert verdict.get("blank") and verdict.get("sibling") and all(verdict.values()), verdict
+
+    def blank_sibling(candidate=guest, trace=blank_trace, wire=blank_wire):
+        verdict = results(leg, candidate, log, state, trace=trace, wire=wire)
+        assert verdict["blank"], verdict
+        return verdict["sibling"]
+
+    no_loops = [row for row in guest if not row.startswith("BR sibling ")]
+    assert not blank_sibling(no_loops, trace_blank + trace_done, capture(blank_start, blank_done))
+    assert not blank_sibling(trace=trace_blank + sibling_trace + trace_done,
+                             wire=capture(blank_start, *sibling_records[::2], blank_done))
+    assert not blank_sibling(trace=trace_blank + "".join(sibling_trace.splitlines(keepends=True)[::2]) + trace_done)
+    assert not blank_sibling([row.replace("start=3500 ms=7", "start=3500 ms=300000") for row in guest])
+    assert not blank_sibling(trace=trace_blank + sibling_trace + trace_done,
+                             wire=capture(blank_start, *sibling_records[:-1], blank_done, status(401023, 11)))
+    before, last_done = sibling_trace.rstrip().rsplit("\n", 1)
+    assert not blank_sibling(trace=trace_blank + before + "\n" + trace_done + last_done + "\n")
+    assert not results(leg, guest, log, "nwa=0\nsessions=1\n", trace=blank_trace, wire=blank_wire)["blank"]
+    for system in ("2000", "xp", "7"):
+        assert burn.compatible(system, leg)
+        body = burn.batch(system, leg, sw.DISK_ASSIGN_NT)
+        assert body.index("sibling-ready") < body.index("sibling-blank 0 480 >COM1")
+    assert any("profile=cdrw,media=closed,blank-ms=400000" in arg
+               for arg in burn.devices(run, leg, run / "sibling.qcow2", "b2"))
+    print("Sibling BLANK fixtures passed (completed, missing, unfinished and late loops)")
+
+    attach = ("usb_port_attach bus 0, port 1, devspeed high+super, portspeed high\n"
+              "usb_ehci_port_attach attach port #0, owner ehci, device USB Attached SCSI HBA\n")
+    hs_sibling = ("usb_uas_command dev 4, tag 0x3, lun 1, lun64 0x00010000-0x00000000\n"
+                  "usb_uas_write_ready dev 4, tag 0x3\n"
+                  "usb_uas_scsi_complete dev 4, tag 0x3, status 0x0, residue 0\n")
+    hs_records = tuple(record for t in (1500, 2500, 3500)
+                       for record in (wire_command(t, 3, 0x2a, lun=1), status(t + 5, 3)))
+    hs_writer = trace_blank.replace("0x7", "0x1").replace("tag 7 ", "tag 1 ")
+    hs_done = trace_done.replace("0x7", "0x1")
+    hs_trace = attach + hs_writer + hs_sibling * 3 + hs_done
+    hs_start, hs_end = wire_command(1000, 1, 0xa1, 1), status(401022, 1)
+    hs_wire = capture(hs_start, *hs_records, hs_end)
+    verdict = results("sibling-blank-hs", guest, log, state, trace=hs_trace, wire=hs_wire)
+    assert {"blank", "sibling", "high-speed-streamless"} <= verdict.keys() and all(verdict.values()), verdict
+    for invalid in (hs_trace.replace("portspeed high", "portspeed high+super"),
+                    hs_trace.replace("device USB Attached SCSI HBA", "device USB Disk"),
+                    hs_trace.replace(attach, ""),
+                    hs_trace + "usb_xhci_xfer_start 0x100: slotid 1, epid 7, streamid 2\n",
+                    hs_trace + "usb_xhci_ep_kick slotid 1, epid 4, streamid 1\n"):
+        assert not results("sibling-blank-hs", guest, log, state, trace=invalid, wire=hs_wire)["high-speed-streamless"]
+    unreserved = tuple(record for t in (1500, 2500, 3500)
+                       for record in (wire_command(t, 2, 0x2a, lun=1), status(t + 5, 2)))
+    for invalid, wire in ((attach + hs_writer + hs_done + hs_sibling * 3, hs_wire),
+                          (hs_trace, capture(hs_start, *hs_records[:-1], hs_end, status(401023, 3))),
+                          (hs_trace.replace("usb_uas_write_ready", "other"), hs_wire),
+                          (hs_trace.replace(hs_done, "usb_uas_reset dev 4\n" + hs_done), hs_wire),
+                          (hs_trace.replace("0x3", "0x2"), capture(hs_start, *unreserved, hs_end))):
+        check = results("sibling-blank-hs", guest, log, state, trace=invalid, wire=wire)
+        assert check["blank"] and not check["sibling"], check
+    print("High Speed sibling BLANK fixtures passed (attachment, streams, reserve and overlap)")
+
+    # A slow guest clock is acceptable. PCAP record order decides which
+    # completion came first even when two records have the same timestamp.
+    leg_hs = "sibling-blank-hs"
+    held_serial = [row.replace("ms=300663", "ms=76000") for row in no_loops]
+    late_loop = "BR sibling start=1500 ms=76000 ok=1"
+    held_serial += [late_loop]
+    held_model = pair(0xa1, 100000, 1000)
+    held_end = status(101022, 1)
+    late_write = wire_command(101022, 1, 0x2a, lun=1), status(101022, 1)
+    held_wire = capture(hs_start, held_end, *late_write)
+    held_trace = attach + hs_writer + hs_done + hs_sibling.replace("0x3", "0x1")
+
+    def blocked_verdict(serial=held_serial, wire=held_wire, trace=held_trace, disc=state, events=held_model):
+        return results(leg_hs, serial, events, disc, base=True, trace=trace, wire=wire)
+
+    check = blocked_verdict()
+    assert {"blank", "sibling", "high-speed-streamless", "guest-exit"} <= check.keys() and all(check.values()), check
+    assert not results(leg_hs, held_serial, held_model, state, trace=held_trace, wire=held_wire)["blank"]
+    normal_loop = "BR sibling start=1500 ms=7 ok=1"
+    assert not blocked_verdict(held_serial + [normal_loop])["sibling"]
+    assert not blocked_verdict(held_serial[:-1])["sibling"]
+    assert not blocked_verdict(wire=capture(hs_start, held_end))["sibling"]
+    early_read = wire_command(900, 2, 0x28, lun=1), status(101022, 2)
+    early_wire = capture(early_read[0], hs_start, early_read[1], held_end, *late_write)
+    assert not blocked_verdict(wire=early_wire)["sibling"]
+    assert not blocked_verdict(held_serial + [normal_loop], early_wire)["sibling"]
+    assert not blocked_verdict(trace=held_trace.replace("portspeed high", "portspeed super"))["high-speed-streamless"]
+    assert not blocked_verdict(disc="nwa=0\nsessions=1\n")["blank"]
+    assert not blocked_verdict(events=log)["blank"]  # the 400 s candidate model
+    assert not blocked_verdict(wire=capture(hs_start, status(121000, 1)))["blank"]
+
+    failed_loop = "BR sibling start=1500 ms=9800 ok=0"
+    disturbed_serial = failure + [command("blank", 10400, good=False, error=121), sibling_drive, failed_loop]
+    disturbed_model = pair(0xa1, 100000, 1000, 10400)
+    tagged_abort = capture(hs_start, abort(11400, 1), response(11410))
+    reset_trace = attach + hs_writer + "usb_uas_reset dev 4\n"
+    reset_wire = capture(hs_start)
+
+    def disturbed(serial=disturbed_serial, wire=tagged_abort, trace=attach + hs_writer, events=disturbed_model):
+        return blocked_verdict(serial, wire, trace, disc="", events=events)
+
+    assert all(disturbed().values())
+    assert all(disturbed(wire=reset_wire, trace=reset_trace).values())
+    model_start = disturbed_model.splitlines(keepends=True)[0]
+    failed_wire = capture(hs_start, abort(11300, 1), status(11400, 1, 2))
+    assert all(disturbed(wire=failed_wire, events=model_start).values())
+    assert all(disturbed(wire=capture(hs_start, status(11400, 1, 2)), trace=reset_trace, events=model_start).values())
+    assert not disturbed(serial=disturbed_serial[:-1])["sibling"]
+    assert not disturbed(serial=disturbed_serial[:-1] + ["BR sibling start=11500 ms=1 ok=0"])["sibling"]
+    assert not disturbed(serial=disturbed_serial + [normal_loop])["sibling"]
+    assert not disturbed(wire=capture(hs_start, *hs_records[:2], abort(11400, 1)))["sibling"]
+    assert not disturbed(wire=capture(hs_start, abort(11400, 2)))["blank"]
+    assert not disturbed(wire=reset_wire)["blank"]
+    assert not disturbed(wire=reset_wire, trace=reset_trace.replace("reset dev 4", "reset dev 5"))["blank"]
+    assert not disturbed(wire=reset_wire, trace=attach + hs_writer + hs_done + "usb_uas_reset dev 4\n")["blank"]
+    assert not disturbed(wire=reset_wire, trace=attach + "usb_uas_reset dev 4\n" + hs_writer)["blank"]
+    assert not disturbed(wire=capture(hs_start, held_end), events=held_model)["blank"]
+    assert not disturbed(wire=capture(hs_start, abort(121000, 1)), events=model_start)["blank"]
+    # Reset may release the tag and the disk can reuse it on the same USB address.
+    reused = capture(hs_start, *late_write)
+    assert all(disturbed(wire=reused, trace=reset_trace).values())
+    falsely_passed = [row.replace("BR FAIL", "BR PASS").replace("E0 EXIT burner 1", "E0 EXIT burner 0")
+                      for row in disturbed_serial]
+    assert not disturbed(serial=falsely_passed)["guest-exit"]
+    assert not disturbed(trace=hs_writer)["high-speed-streamless"]
+    print("Shipped High Speed BLANK control fixtures passed (HELD, DISTURBED by abort or reset, normal progress rejected)")
+
+    close_guest, close_log, close_state = fixtures["sibling-lun"]
+    hs_close = hs_writer.replace("command 161 ", "command 91 ")
+    close_capture = capture(close(1000, 1, 1), *hs_records, status(201000, 1),
+                            close(202000, 2, 2), status(402000, 2))
+    verdict = results("sibling-lun-hs", close_guest, close_log, close_state,
+                      trace=attach + hs_close + hs_sibling * 3 + hs_done, wire=close_capture)
+    assert {"close", "sibling", "high-speed-streamless"} <= verdict.keys() and all(verdict.values()), verdict
+
+    assert 'blank 0 9600 1 >COM1' in burn.batch("xp", "spti-blank-long")
+    guest, log, state = fixtures["spti-blank-long"]
+    assert not results("spti-blank-long", guest, log, state, wire=())["blank"]
+    assert not results("spti-blank-long", guest, log, state,
+                       wire=capture(wire_command(1000, 7, 0xa1, 0), status(401000, 7)))["blank"]
+
+    assert not results("spti-blank-long", guest, log, state,
+                       wire=capture(wire_command(1000, 7, 0xa1, 1), status(301663, 7)))["blank"]
+    assert not results("spti-blank-long", [row.replace("ms=300663", "ms=200000") for row in guest],
+                       log, state)["blank"]
+    assert not results("spti-blank-long", guest, pair(0xa1, 400000, 1000, 300000), state)["blank"]
+    assert not results("spti-blank-long", guest, log, "nwa=0\nsessions=1\n")["blank"]
+    lagged, log, state = fixtures["spti-close-buffered"]
+    lagged = [row.replace("ms=300010", "ms=197724") if row.startswith("BR cmd=close-track ") else row
+              for row in lagged]
+    assert results("spti-close-buffered", lagged, log, state, system="2000")["close"]
+
+    # Windows 2000's native-writer job uses direct SPTI with a 260 s budget.
+    # An application transcript or the usual 480 s SPTI budget cannot pass it.
+    serial, model, state = fixtures["spti-flush-long"]
+    ordinary_flush = command("flush", 200010)
+    raw_flush = command("flush", 200010, timeout=260)
+    raw_serial = [raw_flush if line == ordinary_flush else line for line in serial]
+    raw_wire = wires["spti-flush-long"]
+    raw_result = results("native-writer-260", raw_serial, model, state, wire=raw_wire, system="2000")
+    assert all(raw_result.values()) and raw_result["flush"] and raw_result["content"]
+    assert "filesystem" not in raw_result and "model-flush" not in raw_result
+    assert not results("native-writer-260", serial, model, state, wire=raw_wire, system="2000")["flush"]
+    assert not results("native-writer-260", *fixtures["native-writer-260"], system="2000")["flush"]
+
+    assert {leg for leg in burn.LEGS if burn.compatible("2000", leg)} == {
+        "spti-close-long", "spti-close-buffered", "spti-flush-long", "spti-blank-long", "spti-immed",
+        "native-writer-260", "cancel-mid-close", "unplug-mid-close", "sibling-lun", "sibling-blank",
+        "sibling-lun-hs", "sibling-blank-hs",
+    }
+
+    control_args = burn.devices(run, leg_hs, run / "sibling.qcow2", "b2", fail_before=True)
+    assert any("blank-ms=100000" in arg and "poll-while-busy=off" in arg for arg in control_args)
+    assert any("blank-ms=400000" in arg for arg in burn.devices(run, leg_hs, run / "sibling.qcow2", "b2"))
+    for close_leg in burn.CLAMP_LEGS:
+        assert burn.devices(run, close_leg, None, "b2", fail_before=True) == burn.devices(run, close_leg, None, "b2")
+
+    # Check the actual guest script and emulator arguments without a launch.
+    for leg in burn.LEGS:
+        system = "xp" if leg == "imapiv1-burn" else "7"
+        args = burn.devices(run, leg, run / "sibling.qcow2", "b2")
+        next_args = burn.devices(run, leg, run / "sibling.qcow2", "b3")
+        assert sum(x.startswith("usb-uas,id=stdev,bus=xh.0,port=1,pcap=") for x in args) == 1
+        assert args[1].endswith("writer-b2.pcap") and next_args[1].endswith("writer-b3.pcap")
+        assert sum("scsi-mmcw," in x and "lun=0" in x and "state-file=" in x for x in args) == 1
+        assert any("lun=1" in x for x in args) == (leg in burn.SIBLING_LEGS)
+        assert any("poll-while-busy=off" in x for x in args) == (leg in burn.HS_LEGS)
+        body = burn.batch(system, leg, sw.DISK_ASSIGN_NT)
+        assert "E0 EXIT burner" in body
+        probe = body.index("E0 BEGIN burner")
+        for evidence in ("findstr", "writer-binding-before", "tree-beforeburn", "writer-hashes"):
+            assert body.index(evidence) < probe
+        if burn.LEGS[leg][0]:
+            assert burn.LEGS[leg][0] in body
+        elif leg != "imapi2-erase":
+            assert body.count("fc /b ") == len(burn.FILES)
+    assert burn.firmware(["-accel", "tcg", "-m", "1024"], "bios", "xp") == [
+        "-L", "bios", "-accel", "whpx", "-m", "1024"]
+    assert burn.firmware(["-machine", "pc,acpi=off", "-cpu", "pentium3,-apic",
+                          "-device", "ide-hd,drive=hd0,bus=ide.0,unit=0",
+                          "-device", sw.CONTROLLERS["xhci"], "-boot", "order=c"], "bios", "2000") == [
+        "-L", "bios", "-accel", "tcg", "-machine", "pc,acpi=off", "-cpu", "pentium3,-apic",
+        "-device", "ide-hd,drive=hd0,bus=ide.0,unit=0", "-device", sw.CONTROLLERS["xhci"], "-boot", "order=c"]
+
+    # The clamp requires a Win32 timeout. Neither CHECK CONDITION nor GOOD
+    # from a successful IOCTL earns clamp credit, even near 120 s.
+    sensed = failure + [command("close-track", 120800).replace("scsi=00", "scsi=02")]
+    assert not results("spti-close-long", sensed, early, "", base=True)["clamp"]
+    assert not results("spti-close-long", failure + [command("close-track", 120800)], early, "",
+                       base=True)["clamp"]
+    assert not results("spti-close-long", clamped, early.replace("elapsed_ms=121000", "elapsed_ms=90000"), "",
+                       base=True)["clamp"]
+
+    # Phase 2 of the real storage leg is replaced once, on every system and leg the case allows.
+    for leg in burn.LEGS:
+        for system in ("2000", "xp", "7"):
+            if not burn.compatible(system, leg):
+                continue
+            high_speed = leg in burn.HS_LEGS
+            text = burn.guest_leg(sw.leg_text("nt", "uasburn", system, False if high_speed else "rdcu"), system, leg,
+                                  sw.sub_once, sw.DISK_ASSIGN_NT)
+            assert (r'WINPKG\tools\rdcuinst\RDCUINST.EXE' in text) == (not high_speed)
+            assert ("drivers\\usbehci.sys" in text) == high_speed
+            assert text.count("E0 EXIT burner") >= 1 and "call :stick st1" not in text, (leg, system)
+            assert "E0 PHASE 2 uasburn" in text and text.index("E0 EXIT install 0") < text.index("BURN="), leg
+            marker = r"echo x>%XL%\P3.ON"
+            assert text.count(marker) == 1
+            assert text.index("E0 BEGIN burner") < text.index("E0 EXIT burner") < text.index(marker)
+            assert text.index(marker) < text.index("echo E0 END>COM1")
+            assert ("RDCUIMV1.EXE" in text) == burn.needs_v1(system, leg), (leg, system)
+            if system == "2000":
+                assert r'C:\E0\UASPKG' in text
+                assert r'"%XC%:\E0CM.EXE" tree' in text and text.count('"%BURN%" binding ') == 1
+                assert not re.search(r"(?im)^\s*(?:reg(?:\.exe)?|sc(?:\.exe)?)\s", text)
+                assert "imapi" not in text.lower() and "RDCUBRN.JS" not in text
+                if leg == "native-writer-260":
+                    assert '"%BURN%" flush-test 0 260' in text
+    try:
+        burn.guest_leg(sw.leg_text("nt", "uas", "xp", "rdcu").replace(burn.PHASE2, ""), "xp",
+                       "spti-close-long", sw.sub_once, sw.DISK_ASSIGN_NT)
+        raise AssertionError("a leg without phase 2 was accepted")
+    except ValueError:
+        pass
+
+    digest = "ab" * 32
+    hashes = burn.guest_hashes(f"BR sha256={digest} path=C:\\WINDOWS\\system32\\drivers\\RDCUAS.SYS\r\n"
+                               "BR hash-error=2 path=C:\\WINDOWS\\system32\\drivers\\imapi.sys\r\n")
+    assert hashes == {"rdcuas.sys": digest}, hashes
+
+    # An XP boot can send all stack evidence before it returns a probe result.
+    def block(name, *lines):
+        return [f"E0 LOG-BEGIN {name}", *lines, f"E0 LOG-END {name}"]
+
+    evidence = ["E0 PHASE 2 uasburn"]
+    evidence += block("tree-beforeburn", r"6 | status=0180200A | problem=0 | USB\VID_46F4&PID_0003\1 | UAS")
+    evidence += block("writer-binding-before", "Service REG_SZ cdrom", "BR PASS")
+    evidence += block("writer-hashes", *(f"BR sha256={digest} path=C:\\Drivers\\{name}"
+                                        for name in ("rdcuas.sys", "rdcuxhci.sys", "cdrom.sys")), "BR PASS")
+    b2 = run / "serial-b2.log"
+    b2.write_text("\n".join(evidence + transcript(clamped)), encoding="ascii")
+    (run / "serial-b3.log").write_text("\n".join(evidence + transcript(success)), encoding="ascii")
+    (run / "writer-b2.pcap").write_bytes(retired_pcap)
+    (run / "writer-b3.pcap").write_bytes(b"")
+    (run / "writer.log").write_text(early + unsupported, encoding="ascii")
+    rec = {"system": "xp", "leg": "spti-close-long", "fail_before": True, "boots": ["b2", "b3"],
+           "binaries_sha256": {"function-package/rdcuas.sys": digest,
+                               "controller-package/nt-x86/rdcuxhci.sys": digest}}
+
+    def writer_results():
+        reading = burn.guest_reading(run, rec["boots"])
+        assert reading[0] == "b2"
+        return {row["check"]: row for row in sw.writer_checks(
+            rec, {"com": [], "host": {"cut": None}}, run, reading)}
+
+    checks = writer_results()
+    for name in ("clamp", "guest-exit", "uas-started", "optical-class", "driver-hashes"):
+        assert checks[name]["verdict"] == "pass", checks[name]
+    assert checks["writer-log"]["verdict"] == "fail"
+    package = run / "writer-package"
+    package.mkdir()
+    payloads = {"RDCUAS.SYS": b"driver", "RDCUAS.INF": b"inf", "RDCUBRN.EXE": b"helper",
+                "RDCUIMV1.EXE": b"imapi helper"}
+    for name, content in payloads.items():
+        (package / name).write_bytes(content)
+    qemu = run / "qemu.exe"
+    qemu.write_bytes(b"qemu")
+    controller = run / "controller-package"
+    (controller / "nt-x86").mkdir(parents=True)
+    (controller / "nt-x86" / "rdcuxhci.sys").write_bytes(b"hcd")
+    args = SimpleNamespace(pkg=package, winpkg=controller, qemu_bios=None, qemu=qemu, e0cm=qemu)
+    with patch.object(sw, "static_dlls", return_value={}):
+        sw.save_writer_hashes(args, qemu, run)
+    for name in payloads:
+        (package / name).unlink()
+    package.rmdir()
+    rec["binaries_sha256"] = sw.read_writer_hashes(run)
+    for name, content in payloads.items():
+        assert rec["binaries_sha256"]["function-package/" + name] == sha256(content).hexdigest()
+    driver_hash = sha256(payloads["RDCUAS.SYS"]).hexdigest()
+    snapshot_log = "\n".join(evidence + transcript(clamped))
+    snapshot_log = snapshot_log.replace(f"{digest} path=C:\\Drivers\\rdcuas.sys",
+                                        f"{driver_hash} path=C:\\Drivers\\rdcuas.sys")
+    snapshot_log = snapshot_log.replace(f"{digest} path=C:\\Drivers\\rdcuxhci.sys",
+                                        f"{sha256(b'hcd').hexdigest()} path=C:\\Drivers\\rdcuxhci.sys")
+    b2.write_text(snapshot_log, encoding="ascii")
+    assert writer_results()["driver-hashes"]["verdict"] == "pass"
+    b2.write_text(snapshot_log.replace(driver_hash, digest), encoding="ascii")
+    check = writer_results()["driver-hashes"]
+    assert check["verdict"] == "fail" and "guest hash mismatch for rdcuas.sys" in check["why"], check
+    b2.write_text(snapshot_log, encoding="ascii")
+    rec["binaries_sha256"].pop("function-package/RDCUAS.SYS")
+    check = writer_results()["driver-hashes"]
+    assert check["verdict"] == "fail" and "snapshot hash missing for rdcuas.sys" in check["why"], check
+    (run / "binaries-sha256.json").unlink()
+    rec["binaries_sha256"] = sw.read_writer_hashes(run)
+    check = writer_results()["driver-hashes"]
+    assert check["verdict"] == "fail" and "snapshot hash missing for rdcuas.sys" in check["why"], check
+    rec["binaries_sha256"] = {"function-package/rdcuas.sys": digest,
+                              "controller-package/nt-x86/rdcuxhci.sys": digest}
+    b2.write_text("\n".join(evidence + transcript(clamped)), encoding="ascii")
+    for boot in rec["boots"]:
+        (run / f"cmdline-{boot}.txt").write_text("qemu -accel tcg\n", encoding="ascii")
+        (run / f"accel-{boot}.txt").write_text("tcg (tcg forced)\n", encoding="ascii")
+    assert writer_results()["whpx"]["verdict"] == "fail"
+    rec["system"] = "2000"
+    assert writer_results()["tcg"]["verdict"] == "pass"
+    (run / "cmdline-b3.txt").write_text("qemu -accel tcg -accel whpx\n", encoding="ascii")
+    assert writer_results()["tcg"]["verdict"] == "fail"
+    rec["system"] = "xp"
+    (run / "writer-b2.pcap").write_bytes(b"")
+    (run / "writer-b3.pcap").write_bytes(retired_pcap)
+    assert writer_results()["clamp"]["verdict"] == "fail"
+
+    b2.write_text("\n".join(evidence + transcript(start)), encoding="ascii")
+    (run / "serial-b3.log").write_text("E0 BOOT nt\nE0 END already\n", encoding="ascii")
+    (run / "host.log").write_text("    657 s  boot b2 ended (exit 3221226505)\n", encoding="ascii")
+    assert writer_results()["qemu-crash"]["verdict"] == "fail"
+    assertion = 'usb_uas_cancel_io: assertion failed: (!"canceled usb packet not found")'
+    (run / "qemu-b2.err").write_text(assertion, encoding="ascii")
+    checks = writer_results()
+    assert "3221226505" in checks["qemu-crash"]["why"] and assertion in checks["qemu-crash"]["why"]
+    assert checks["guest-exit"]["verdict"] == checks["clamp"]["verdict"] == "fail"
+    for name in ("uas-started", "optical-class", "driver-hashes"):
+        assert checks[name]["verdict"] == "pass", checks[name]
+    (run / "host.log").unlink()
+    assert writer_results()["qemu-crash"]["verdict"] == "fail"
+    print("UAS optical writer fixtures passed (including both High Speed legs and the shipped clamp control)")
+
+
+def pe_image(imports, pe32_plus=True, name_rva=None):
+    """A minimal PE image: one section (RVA 0x1000, file offset 0x200) holding
+    the import descriptors and the DLL names."""
+    opt_size = 240 if pe32_plus else 224
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x20b if pe32_plus else 0x10b)
+    dirs = 112 if pe32_plus else 96
+    struct.pack_into("<I", opt, dirs - 4, 16)
+    struct.pack_into("<II", opt, dirs + 8, 0x1000, 20 * (len(imports) + 1))
+    body = bytearray(0x200)
+    names = 20 * (len(imports) + 1)
+    for i, dll in enumerate(imports):
+        rva = 0x1000 + names if name_rva is None else name_rva
+        struct.pack_into("<5I", body, 20 * i, 0, 0, 0, rva, 0x1100)
+        body[names:names + len(dll) + 1] = dll.encode("ascii") + b"\0"
+        names += len(dll) + 1
+    head = bytearray(0x40)
+    head[:2] = b"MZ"
+    struct.pack_into("<I", head, 0x3c, 0x40)
+    coff = struct.pack("<HHIIIHH", 0x8664 if pe32_plus else 0x14c, 1, 0, 0, 0, opt_size, 0x22)
+    section = struct.pack("<8sIIIIIIHHI", b".idata", 0x200, 0x1000, 0x200, 0x200, 0, 0, 0, 0, 0xc0000040)
+    image = head + b"PE\0\0" + coff + opt + section
+    return bytes(image + bytes(0x200 - len(image)) + body)
+
+
+def qemu_inventory(run):
+    """Both import graphs, unresolved names and malformed images."""
+    for plus in (True, False):
+        assert sw.pe_imports(pe_image(["libglib-2.0-0.dll", "KERNEL32.dll"], plus)) == [
+            "libglib-2.0-0.dll", "KERNEL32.dll"]
+    assert sw.pe_imports(pe_image([])) == []
+    good = pe_image(["a.dll"])
+    opt, sec = 0x58, 0x58 + 240
+    short_optional = bytearray(good)
+    struct.pack_into("<H", short_optional, 0x54, 2)
+    short_optional[opt + 2:opt + 42] = good[sec:sec + 40]
+    short_directory = bytearray(good)
+    struct.pack_into("<I", short_directory, opt + 124, 39)
+    straddling = bytearray(good)
+    struct.pack_into("<I", straddling, sec + 16, 39)
+    trailing_name = bytearray(pe_image(["a.dll"], name_rva=0x11fd))
+    trailing_name[-3:] = b"xyz"
+    trailing_name += b"\0"
+    for bad in (b"", b"MZ", good[:0x40] + b"NE\0\0" + good[0x44:], good[:0x180], good[:0x210],
+                pe_image(["a.dll"], name_rva=0x5000), good[:0x200] + b"\1" * 0x200,
+                short_optional, short_directory, straddling, trailing_name):
+        try:
+            sw.pe_imports(bad)
+            raise AssertionError("bad PE bytes accepted")
+        except ValueError:
+            pass
+    exe_dir, on_path, system = run / "qemu", run / "ucrt64", run / "Windows"
+    for d in (exe_dir, on_path, system / "System32"):
+        d.mkdir(parents=True)
+    exe = exe_dir / "qemu-system-x86_64.exe"
+    exe.write_bytes(pe_image(["libglib-2.0-0.dll", "KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll",
+                              "libbeside.dll", "nowhere.dll"]))
+    (exe_dir / "libbeside.dll").write_bytes(pe_image(["libglib-2.0-0.dll", "qemu-system-x86_64.exe"]))
+    (on_path / "libglib-2.0-0.dll").write_bytes(pe_image(["libintl-8.dll", "kernel32.dll"]))
+    (on_path / "libintl-8.dll").write_bytes(b"not a PE image")
+    (on_path / "KERNEL32.dll").write_bytes(b"a copy on PATH is not the one loaded")
+    (system / "System32" / "KERNEL32.dll").write_bytes(pe_image([]))
+    path = os.pathsep.join([str(system / "System32"), "", str(on_path)])
+    img = exe_dir / "qemu-img.exe"
+    img.write_bytes(pe_image(["img-only.dll"]))
+    (on_path / "img-only.dll").write_bytes(pe_image(["img-leaf.dll", "img-missing.dll"]))
+    (on_path / "img-leaf.dll").write_bytes(pe_image([]))
+    got = sw.static_dlls((str(exe), str(img)), path, str(system))
+    want = {"qemu-dll/libbeside.dll", "qemu-dll/libglib-2.0-0.dll", "qemu-dll/libintl-8.dll",
+            "qemu-dll/img-only.dll", "qemu-dll/img-leaf.dll", "qemu-dll-error/libintl-8.dll",
+            "qemu-dll-unresolved/nowhere.dll", "qemu-dll-unresolved/img-missing.dll"}
+    assert set(got) == want, got
+    assert got["qemu-dll/libintl-8.dll"] == sw.sc_sha(on_path / "libintl-8.dll")
+    assert got["qemu-dll-error/libintl-8.dll"].startswith("ValueError"), got
+    assert list(got) == sorted(got) and got == sw.static_dlls((str(exe), str(img)), path, str(system))
+    assert set(sw.static_dlls((str(exe), str(img)), "", str(system))) == {
+        "qemu-dll/libbeside.dll", "qemu-dll-unresolved/libglib-2.0-0.dll",
+        "qemu-dll-unresolved/nowhere.dll", "qemu-dll-unresolved/img-only.dll"}
+    exe.write_bytes(b"MZ")
+    assert set(sw.static_dlls((str(exe),), path, str(system))) == {"qemu-dll-error/qemu-system-x86_64.exe"}
+    if sys.platform == "win32":
+        assert "kernel32.dll" in [n.lower() for n in sw.pe_imports(Path(sys.executable).read_bytes())]
+    print("QEMU static DLL inventory fixtures passed")
+
+
 def source_ids(core, windows, model):
     def macro(file, name):
         return re.search(r'^#define\s+' + name + r'\s+"([^"]+)"', file.read_text(), re.M)[1].replace("\\\\", "\\")
@@ -630,6 +1590,8 @@ if __name__ == "__main__":
         run_errors(run)
         storejet_prepare_error(run)
         storejet_real_bot(run)
+        uas_writer(run)
+        qemu_inventory(run)
     finally:
         if run.resolve().parent == work:
             shutil.rmtree(run)

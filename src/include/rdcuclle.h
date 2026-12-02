@@ -138,6 +138,9 @@ typedef LONG RDCUCL_STATUS;
 #define RDCUCL_E_NOBW           (-14L)  /* if_select, pipe_open: the periodic endpoints do not fit */
 #define RDCUCL_E_KEPT           (-15L)  /* kept by the layer below for the rest of the run (the drain rule) */
 #define RDCUCL_E_BAD_FRAME      (-16L)  /* isochronous: refused whole for its start frame (draft 0.3) */
+#define RDCUCL_E_KEPT_PENDING   (-17L)  /* a kept transfer with a possible later handback */
+#define RDCUCL_E_HANDBACK       (-18L)  /* the stack has returned a provisional keep */
+#define RDCUCL_E_HANDBACK_GONE  (-19L)  /* handback after device loss */
 
 /* ------------------------------------------------------------------ */
 /* The handles                                                        */
@@ -273,6 +276,13 @@ typedef struct RdcuClIsoPacket {
  * every transfer completed, and a core that saw RDCUCL_E_KEPT keeps its
  * instance memory that holds a kept transfer or buffer instead of
  * freeing it.
+ *
+ * A host and adapter may opt in together to late handback. The first
+ * Complete then reports RDCUCL_E_KEPT_PENDING and keeps ownership below.
+ * A second Complete reports RDCUCL_E_HANDBACK or RDCUCL_E_HANDBACK_GONE,
+ * Actual 0, after the lower request ends and the first Complete returns.
+ * This returns ownership and may run after detach. The binding keeps
+ * the host valid until then. Drain return values are unchanged.
  */
 typedef void (*RDCUCL_XFER_DONE)(RDCUCL_XFER *xfer);
 
@@ -286,9 +296,9 @@ typedef void (*RDCUCL_XFER_DONE)(RDCUCL_XFER *xfer);
  *
  * Ownership: from an accepted RdcuClXferSubmit until its Complete starts,
  * the transfer and its buffer belong to the layer below; before, and once
- * Complete has returned, to the core, except a transfer completed with
- * RDCUCL_E_KEPT, which stays the layer below's (the drain rule). A
- * refused submit (any status but RDCUCL_OK) runs no Complete and the
+ * Complete has returned, to the core, except for RDCUCL_E_KEPT and
+ * RDCUCL_E_KEPT_PENDING (the drain rule). A provisional keep returns
+ * ownership at the start of its handback callback. A refused submit (any status but RDCUCL_OK) runs no Complete and the
  * transfer is the core's at once (record 0002, section 1, "A refused
  * submit").
  *

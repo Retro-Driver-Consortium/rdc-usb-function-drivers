@@ -2,7 +2,7 @@
 # Own copy from rdc-usb-core scripts/arrival-usbnt/ranges.py, SHA-256 8b55f76cf621ccf2ec6f95bc9786178de426b6dd5d8027a2096a8917d69f17b9; notices retained.
 """Check, show or materialize ranges from a source map.
 
-A map can supply tracked local_sources or a pinned source_commit from
+A map can supply historical or tracked local_sources or a pinned source_commit from
 a checkout named by source_repo or --source-repo. Use --map FILE to
 choose a map, or --self-test to check the shared range logic.
 """
@@ -19,6 +19,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 TOOLS = os.path.join(REPO_ROOT, "scripts", "arrival")
+sys.dont_write_bytecode = True
+sys.path.insert(0, TOOLS)
+from candidate_history import candidate_bytes  # noqa: E402
 # Local empty map: FD has no upstream USBNT arrival map beside this tool.
 EMPTY_MAP = os.path.join(TOOLS, "renames-storage-candidate.json")
 KINDS = ("insert", "delete", "replace")
@@ -455,8 +458,13 @@ def read_plan(map_path, repo=None):
         raise MapError("the map needs local sources or a pinned checkout")
     for name in m["sources"]:
         if local is not None:
-            with open(os.path.join(REPO_ROOT, local[name]), encoding="ascii") as source:
-                sources[name] = split_lines(source.read())
+            path = local[name]
+            if path.startswith("candidate/"):
+                raw = candidate_bytes(path).decode("ascii")
+            else:
+                with open(os.path.join(REPO_ROOT, path), encoding="ascii") as source:
+                    raw = source.read()
+            sources[name] = split_lines(raw.replace("\r\n", "\n"))
         else:
             sources[name] = split_lines(git_source(repo, m["source_commit"], name))
     return Plan(m, sources)

@@ -1,5 +1,7 @@
 # The HID core's precision touchpads and what WINUSB's hid.c adds
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of the change of design record 0005, section 10 (roadmap task 6.2): WINUSB 1.2's touchpad code arrived in `src/hid/rdcuhdtp.c` and used by the core, and four behaviours of WINUSB's `hid.c` taken into the core. Host tests on the build host, with two compilers each in both signedness modes of plain `char`; single readings. No device, emulator or harness was read.
 
 ## What was run

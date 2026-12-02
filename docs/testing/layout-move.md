@@ -80,3 +80,25 @@ The repository checks passed: `scripts/check-text.ps1` (1,173 files, all ASCII w
 ### Not run for this move
 
 No guest, emulator, bare-metal harness, real controller or device reading is made for this path-only change. No unrelated arrival or host suite, full `scripts/build.ps1`, or check self-test is run; the nine runs above are the move's targeted before and after readings. The existing UAS engine suite catches deliberate loops with its own timeout; these are altered-copy verdicts, not timeouts of the unaltered tests. rdc-usb-windows's `scripts/build-class.ps1` still names `src/basic/uas`; that repository takes `src/class/uas` when it moves its pin, in its own commit. Its build and rdc-usb-dos's build are not run here.
+
+## UAS returned to the basic set
+
+The build host read the move from 777a81fe to the source layout in record
+0011, section 2.1. Git blob IDs matched for all 26 moved files other than
+the README. The C and header diffs outside the moved folder changed only
+the paths in test includes and comments.
+
+The UAS and URB adapter suites (test-uas.ps1, test-uasfe.ps1 and
+test-urbad.ps1) passed. The storage suites test-msxp.ps1, test-msnt.ps1,
+test-mswd.ps1, test-msbi.ps1, test-msbm.ps1, test-msbr.ps1, test-msbs.ps1,
+test-msbv.ps1, test-msfe.ps1, test-msis.ps1 and test-msnl.ps1 passed, as
+did test-rtsx.ps1, test-cardrd.ps1 and test-scsicmd.ps1. The host builds
+used MSVC 6.0, Open Watcom 2 and WDK 7.1 for the legs each suite supports.
+There were zero compiler warnings. The retired test-storage.ps1 was
+removed with the interim seam (record 0016, section 20).
+
+The UAS arrival check found zero failures. The UAS INF and INF catalog
+self-tests caught all 23 and 7 altered copies, respectively. The text
+and lists checks passed. The whole-build self-test passed all nine
+cases, including the manifest row and set checks for the UAS files.
+These were build-host readings. No guest or UAS image build was run.

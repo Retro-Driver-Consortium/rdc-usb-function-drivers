@@ -3,6 +3,7 @@
  * See rdcuaufb.h.
  */
 #include "rdcuaufb.h"
+#include "rdcuauwa.h"
 
 void RdcuUacLossInit(UAC_LOSS *l, unsigned int policy, int highSpeed, unsigned int interval,
                      UAC_WATCH_TICK now)

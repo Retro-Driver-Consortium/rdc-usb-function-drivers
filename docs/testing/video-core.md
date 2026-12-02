@@ -1,5 +1,7 @@
 # The video core, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0041: the video core (`src/class/video`), its arrival and its host test, then its move onto the class-driver contract (section 7). Host tests only: no controller, no system, no camera and no emulator, so nothing here streams from a device.
 
 ## On the contract (record 0041, section 7)

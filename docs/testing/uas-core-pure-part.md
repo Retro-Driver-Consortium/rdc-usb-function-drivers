@@ -1,5 +1,7 @@
 # The UAS core's pure part, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0006: the information-unit part of xHCI98 3.6.0.0's UAS driver, arrived in `src/uas`, built and run on the build host with its host vectors, with two compilers; and the arrival's checks.
 
 ## What was run

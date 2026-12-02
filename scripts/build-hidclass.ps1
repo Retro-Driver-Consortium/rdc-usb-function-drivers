@@ -136,14 +136,14 @@ try {
         @("$Ddk\libfre\i386\wdm.lib")))
     # The import library and export file the link writes beside the image are not the build's.
     foreach ($x in @("hidclass.lib", "hidclass.exp")) { if (Test-Path -LiteralPath "$Dir\$x") { Remove-Item -LiteralPath "$Dir\$x" -Force } }
-    $headers = (Run "$vc\DUMPBIN.EXE" @("/nologo", "/headers", $Sys)) -join "`n"
+    $headers = (Run "$vc\DUMPBIN.EXE" @("/headers", $Sys)) -join "`n"
     foreach ($w in @("(?m)^\s*14C machine", "(?m)^\s*4\.00 subsystem version", "(?m)^\s*1 subsystem \(Native\)")) {
         if ($headers -notmatch $w) { throw "hidclass.sys: its headers do not read $w" }
     }
     # The exports: HidRegisterMinidriver alone (record 0023, section 2.1).
     $names = @()
     $inTable = $false
-    foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/nologo", "/exports", $Sys))) {
+    foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/exports", $Sys))) {
         if ($t -match '^\s+ordinal\s+hint\s+RVA\s+name') { $inTable = $true; continue }
         if ($inTable -and $t -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)') { $names += $Matches[1] }
         elseif ($inTable -and $t -match '^\s*Summary') { $inTable = $false }
@@ -153,7 +153,7 @@ try {
     # both of rdc-winwdm's loaders give.
     $declared = @{}
     foreach ($l in @("WDM", "HAL")) {
-        foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/nologo", "/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
+        foreach ($t in (Run "$vc\DUMPBIN.EXE" @("/exports", "$W98Lib\LIB_I386_FREE_$l.LIB"))) {
             if ($t -match '^\s+[_@]?(\w+)(@\d+)?\s*$') { $declared[$Matches[1]] = 1 }
         }
     }

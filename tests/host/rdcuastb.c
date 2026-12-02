@@ -1,6 +1,6 @@
 /*
  * rdcuastb.c - host vectors for the bus's two records of the UAS WDM front
- * end (src/class/uas/rdcuasbr.c; design record 0037, section 17.5;
+ * end (src/basic/uas/rdcuasbr.c; design record 0037, section 17.5;
  * roadmap question 1096), linked with rdcuasdc.c (UasFailPack) and
  * rdcuasiu.c: the words of the telemetry and of the failure record against
  * the bus's layout (rdc-usb-windows src/include/rdcu_xfer.h), the turns

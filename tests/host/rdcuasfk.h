@@ -76,6 +76,7 @@ typedef struct FkTask {
     ULONG           Tag;
     ULONG           Lun;
     UCHAR           Cdb[16];
+    ULONG           Due;            /* final answer withheld until this clock time */
     ULONG           Act;
     ULONG           Phase;          /* 0 new, 1 waiting for its data, 2 answered */
     ULONG           Length;         /* the data phase the CDB asks, 0 none */
@@ -91,6 +92,17 @@ typedef struct FkIu {
 
 typedef struct FkDev {
     /* what the test sets */
+    UCHAR           Pdt[FK_LUNS];   /* standard INQUIRY type by LUN-list index */
+    ULONG           RefuseUntil;    /* clean TUR refusals on logical unit 1 */
+    UCHAR           RefuseStatus;
+    UCHAR           CurrentProfile;
+    UCHAR           DiscStatus;
+    UCHAR           PersistenceEvent;
+    UCHAR           DeferredCode;
+    BOOLEAN         RejectBlankImmed;
+    BOOLEAN         HoldDataOut;
+    BOOLEAN         VerifySharedLimit;
+    UCHAR           FormatData[12];
     ULONG           LunCount;       /* REPORT LUNS lists these */
     ULONG           LunList[FK_LUNS];
     UCHAR           Qualifier[FK_LUNS]; /* INQUIRY byte 0's peripheral qualifier */
@@ -101,6 +113,10 @@ typedef struct FkDev {
     ULONG           TmfLunReset;    /* FK_TMF_* for LOGICAL UNIT RESET */
     ULONG           RefuseCode;     /* FK_ACT_REFUSE's response code */
     ULONG           ShortBy;
+    BOOLEAN         DelayFinalOnly;
+    ULONG           DelayMs;        /* final status delay for DelayOpcode */
+    UCHAR           DelayOpcode;
+    UCHAR           ProgressAscq;   /* TUR ASC 04h with this qualifier */
     ULONG           ReportFails;    /* REPORT LUNS answered CHECK CONDITION this many times */
     BOOLEAN         TickInHook;     /* the hook runs the core's tick when due */
     BOOLEAN         Off;            /* the hook does nothing */
@@ -128,6 +144,22 @@ typedef struct FkDev {
        of the script; SYNCHRONIZE CACHE is answered by SyncAct. */
     ULONG           IdGen;          /* changed: another medium, or another drive */
     ULONG           LastLba;        /* FkReset: 0x0001FFFF */
+    BOOLEAN         Removable;
+    BOOLEAN         NoMedium;
+    BOOLEAN         NoPage80;
+    BOOLEAN         NoPage83;
+    BOOLEAN         Blank80;
+    UCHAR           Page80Reserved;
+    BOOLEAN         EmptyDesignator;
+    UCHAR           FailVpd;
+    UCHAR           AttentionOp;
+    UCHAR           AttentionAsc;
+    UCHAR           NotReadyAscq;   /* ASC 04h on READ CAPACITY until START UNIT */
+    ULONG           BlockLength;    /* zero selects the normal 512 bytes */
+    ULONG           ReadAct;
+    ULONG           ChangedLun;     /* one plus the LUN with changed LBA 0 */
+    ULONG           FirstRead;
+    ULONG           FirstSync;
     BOOLEAN         NoVpd;          /* INQUIRY with EVPD answered ILLEGAL REQUEST */
     UCHAR           Reserved2[3];
     ULONG           SyncAct;        /* FK_ACT_NORMAL, _CHECK or _SILENT */
@@ -141,6 +173,7 @@ typedef struct FkDev {
     ULONG           LiveMax;        /* commands live at once, at most */
     ULONG           BadIus;
     ULONG           LastTag;
+    UCHAR           LastCdb[16];
     ULONG           LastCdb0;
     UCHAR           WriteData[512];
     ULONG           WriteLength;
@@ -151,6 +184,7 @@ typedef struct FkDev {
     ULONG           Attention[FK_LUNS]; /* by LunList's place: UNIT ATTENTIONs still owed */
     ULONG           Turs;           /* TEST UNIT READY commands taken */
     ULONG           Syncs;          /* SYNCHRONIZE CACHE (10) commands taken */
+    ULONG           Starts;         /* START STOP UNIT with START set, LOEJ clear */
     ULONG           CapReads;       /* READ CAPACITY (10) commands taken */
     ULONG           VpdReads;       /* INQUIRY commands with EVPD taken */
     ULONG           Looks;          /* the hook's runs since FkReset: one per virtual ms of the

@@ -5,17 +5,16 @@
  */
 #ifndef RDCUAUWA_H
 #define RDCUAUWA_H
-#ifdef _MSC_VER
-typedef unsigned __int64 UAC_WATCH_TICK;
-#else
-typedef unsigned long long UAC_WATCH_TICK;
+#include "rdcuauwt.h"
+#ifndef RDCU_UAC_WATCH_DEFINITION
+#define RDCU_UAC_WATCH_DEFINITION static
 #endif
 #define UAC_FEEDBACK_TIMEOUT_100NS 2000000u
 /* Preserve the existing strict >200ms boundary. A backward observation
  * is not elapsed time. Current interrupt time cannot normally go backward;
  * do not turn an unsigned underflow into an immediate false timeout.
  */
-static int RdcuUacFeedbackExpired(UAC_WATCH_TICK now,UAC_WATCH_TICK last)
+RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackExpired(UAC_WATCH_TICK now,UAC_WATCH_TICK last)
 {
     return now>=last && now-last>UAC_FEEDBACK_TIMEOUT_100NS;
 }
@@ -28,7 +27,7 @@ static int RdcuUacFeedbackExpired(UAC_WATCH_TICK now,UAC_WATCH_TICK last)
  * rate has arrived the 200 ms rule above applies unchanged.
  */
 #define UAC_FEEDBACK_START_TIMEOUT_100NS 10000000u
-static int RdcuUacFeedbackLate(UAC_WATCH_TICK now,UAC_WATCH_TICK last,int active)
+RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackLate(UAC_WATCH_TICK now,UAC_WATCH_TICK last,int active)
 {
     if(active) return RdcuUacFeedbackExpired(now,last);
     return now>=last && now-last>UAC_FEEDBACK_START_TIMEOUT_100NS;
@@ -39,14 +38,14 @@ static int RdcuUacFeedbackLate(UAC_WATCH_TICK now,UAC_WATCH_TICK last,int active
  * A time in which the stack held every URB and none came back, or the
  * guest's clock jumped, is not counted against the device. Stale past
  * 200 ms once the stream has had a valid value, 1 s before. */
-static int RdcuUacFeedbackStale(unsigned long unusableUs,int active)
+RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackStale(unsigned long unusableUs,int active)
 {
     return unusableUs>(active?UAC_FEEDBACK_TIMEOUT_100NS:UAC_FEEDBACK_START_TIMEOUT_100NS)/10u;
 }
 /* One feedback packet's service time in microseconds: at High Speed
  * 125 << (bInterval - 1) (bInterval 1 to 4: one packet a serviced
  * microframe, one a frame at 4), at Full Speed one frame. */
-static unsigned long RdcuUacFeedbackPacketUs(int highSpeed,unsigned int interval)
+RDCU_UAC_WATCH_DEFINITION unsigned long RdcuUacFeedbackPacketUs(int highSpeed,unsigned int interval)
 {
     if(!highSpeed) return 1000u;
     if(interval<1) interval=1;
@@ -57,7 +56,7 @@ static unsigned long RdcuUacFeedbackPacketUs(int highSpeed,unsigned int interval
  * the data URBs that came back since the last usable feedback packet
  * (feedback held, or coming back unusable, while data plays). Stale when
  * either is. */
-static int RdcuUacFeedbackStaleBus(unsigned long unusableUs,unsigned long quietUs,int active)
+RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackStaleBus(unsigned long unusableUs,unsigned long quietUs,int active)
 {
     return RdcuUacFeedbackStale(unusableUs>quietUs?unusableUs:quietUs,active);
 }
@@ -69,7 +68,7 @@ static int RdcuUacFeedbackStaleBus(unsigned long unusableUs,unsigned long quietU
  * packets' service time and ended the stream within 0.3 s); interrupt time
  * alone counts a time in which the stack held every URB (7 under its own
  * EHCI). The earlier of the two never decides. */
-static int RdcuUacFeedbackStaleBoth(UAC_WATCH_TICK now,UAC_WATCH_TICK last,unsigned long unusableUs,
+RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackStaleBoth(UAC_WATCH_TICK now,UAC_WATCH_TICK last,unsigned long unusableUs,
                                 unsigned long quietUs,int active)
 {
     return RdcuUacFeedbackLate(now,last,active) && RdcuUacFeedbackStaleBus(unusableUs,quietUs,active);
@@ -79,15 +78,16 @@ static int RdcuUacFeedbackStaleBoth(UAC_WATCH_TICK now,UAC_WATCH_TICK last,unsig
  * from: only one that came back after it (the worker retires feedback
  * first, so a backlog of older data is retired after newer feedback).
  * Modulo 2^32. */
-static int RdcuUacFeedbackAfter(unsigned long stamp,unsigned long from)
+RDCU_UAC_WATCH_DEFINITION int RdcuUacFeedbackAfter(unsigned long stamp,unsigned long from)
 {
     return (long)(stamp-from)>0;
 }
 /* unusableUs after a URB of n packets came back unusable, saturated. */
-static unsigned long RdcuUacFeedbackAdd(unsigned long unusableUs,unsigned long n,unsigned long packetUs)
+RDCU_UAC_WATCH_DEFINITION unsigned long RdcuUacFeedbackAdd(unsigned long unusableUs,unsigned long n,unsigned long packetUs)
 {
     unsigned long add=n*packetUs;
     if(packetUs&&add/packetUs!=n) return 0xfffffffful;
     return unusableUs>0xfffffffful-add?0xfffffffful:unusableUs+add;
 }
+#undef RDCU_UAC_WATCH_DEFINITION
 #endif

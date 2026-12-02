@@ -13,7 +13,7 @@
 # rdcuhdmw.c and rdcuhdco.c, each of which must fail.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-hidmini.ps1
-#       [-NoMutants] [-Out <dir>] [-TimeoutSec <seconds>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>] [-TimeoutSec <seconds>]
 #
 # Each program is given TimeoutSec seconds (60 by default); one still running
 # then is ended: a test that does so fails, an altered copy that does so is
@@ -27,6 +27,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [ValidateRange(1, 3600)]
@@ -37,6 +38,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -132,14 +134,15 @@ function Build-One {
     }
     $incs = $t.Incs
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
         # /Za with MSVC 6.0 alone ("cl"): the WDK 7.1's own headers ("cl64") are not strict C
         $warn = $t.Warn
         if ($Tool -eq "cl") { $warn += $t.Za }
-        $code = Invoke-Quiet { & cl.exe /nologo @warn @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo @warn @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo @warn @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo @warn @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -153,6 +156,7 @@ function Run-One {
     param([string]$Exe)
     $runOut = "$Exe.run.log"
     $runErr = "$Exe.run.err"
+    Assert-HostTestManifest $Exe
     $p = Start-AltParProgram $Exe $runOut $runErr
     if ($p.WaitForExit($TimeoutSec * 1000)) {
         $p.WaitForExit()

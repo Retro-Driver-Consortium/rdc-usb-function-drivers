@@ -18,7 +18,6 @@ import run_view
 
 
 UVC = sim.uvc
-CANDIDATE = Path("candidate/usb-wdm-free/uvc98/uvcsim.py")
 
 
 def parse(blob):
@@ -47,38 +46,26 @@ class Transport:
 
 
 class ConfigDescriptors(unittest.TestCase):
-    def test_candidate_path_for_repository_and_staged_rig(self):
+    def test_simulator_files_for_staged_wrapper(self):
         with tempfile.TemporaryDirectory() as work:
-            root = Path(work).resolve()
-            repository = root / "tests/guests/video" / run_view.BIG_MODEL.name
-            staged = root / "distribution/rigs/video" / run_view.BIG_MODEL.name
-            ancestor_candidate = root / CANDIDATE
-            staged_candidate = staged.parent.parent / CANDIDATE
-            for path, contents in ((ancestor_candidate, b"ancestor"), (staged_candidate, b"staged")):
-                path.parent.mkdir(parents=True)
-                path.write_bytes(contents)
-            for wrapper, expected in ((repository, ancestor_candidate), (staged, staged_candidate)):
-                with self.subTest(wrapper=wrapper):
-                    self.assertEqual(sim.candidate_path(wrapper), expected)
-                    self.assertEqual(run_view.simulator_files(wrapper), [wrapper, expected])
-
-    def test_simulator_files_for_copied_wrapper(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work).resolve()
-            rig = root / "tests/guests/video"
+            rig = Path(work).resolve() / "rigs" / "video"
             rig.mkdir(parents=True)
             wrapper = rig / run_view.BIG_MODEL.name
             shutil.copyfile(sim.__file__, wrapper)
             shutil.copyfile(Path(sim.__file__).with_name("camsim_path.py"), rig / "camsim_path.py")
-            candidate = root / CANDIDATE
-            candidate.parent.mkdir(parents=True)
-            shutil.copyfile(UVC.__file__, candidate)
+            model = rig.parent / "UVCSIM.PY"
+            shutil.copyfile(UVC.__file__, model)
             loaded = runpy.run_path(str(wrapper))["uvc"]
-            self.assertEqual(Path(loaded.__file__).resolve(), candidate)
-            self.assertEqual(run_view.simulator_files(wrapper), [wrapper, candidate])
+            self.assertEqual(Path(loaded.__file__).resolve(), model)
+            self.assertEqual(run_view.simulator_files(wrapper), [wrapper, model])
             isolated = subprocess.run([sys.executable, "-I", "-B", str(wrapper), "--help"],
                                       capture_output=True, text=True, timeout=15)
             self.assertEqual(isolated.returncode, 0, isolated.stderr)
+
+            legacy = rig.parent / "candidate/usb-wdm-free/uvc98/uvcsim.py"
+            legacy.parent.mkdir(parents=True)
+            model.rename(legacy)
+            self.assertEqual(run_view.simulator_files(wrapper), [wrapper, legacy])
 
     def test_totals_and_interface_associations(self):
         for yuy2_only in (False, True):
@@ -123,7 +110,7 @@ class ConfigDescriptors(unittest.TestCase):
     def test_viewer_model_options(self):
         args = SimpleNamespace(config_total=2453, audio_stub=True, yuy2_only=True)
         self.assertEqual(run_view.model_options(args), ["--config-total", "2453", "--audio-stub", "--yuy2-only"])
-        self.assertEqual(run_view.CANDIDATE_MODEL, Path(UVC.__file__).resolve())
+        self.assertEqual(sim.simulator_path(sim.__file__), Path(UVC.__file__).resolve())
         self.assertEqual(run_view.simulator_files(run_view.BIG_MODEL),
                          [run_view.BIG_MODEL, Path(UVC.__file__).resolve()])
         size, ids, config = run_view.probe_model(str(run_view.BIG_MODEL), 2453, True, True)

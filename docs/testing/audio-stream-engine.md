@@ -1,5 +1,7 @@
 # The audio stream engine and draft 0.3's bus frame query, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0043 (roadmap task 7.10, step 1) and of record 0008, section 20, and record 0031, section 15 (draft 0.3's bus frame query and the isochronous completion). Host programs only: no device, no emulator, no driver loaded. Host-only, not visible in a guest: no driver links the engine or sends the frame query until the PortCls front end of record 0043, section 8.
 
 ## What was run
@@ -11,7 +13,7 @@ Readings of design record 0043 (roadmap task 7.10, step 1) and of record 0008, s
 
 ## The stream engine: `tests/host/rdcuautp.c` (`scripts/test-aues.ps1`)
 
-207 checks, 0 failures, with MSVC 6.0 and with Open Watcom 2, no warning but Open Watcom's notes of `rdcuauwa.h`'s unused static deadline helpers (W202), which the script excluded from the warning count for this reading. The Open Watcom leg now counts W202 as a build warning and fails if it occurs. The cases are record 0043, section 7's. Among the readings:
+207 checks, 0 failures, with MSVC 6.0 and with Open Watcom 2, no warning but Open Watcom's notes of `rdcuauwa.h`'s unused static deadline helpers (W202), which the script excluded from the warning count for this reading. The current Open Watcom leg builds with `-w3 -we`. See [host suites with warnings as errors](host-warnings.md). The cases are record 0043, section 7's. Among the readings:
 
 | Case | Read |
 |---|---|

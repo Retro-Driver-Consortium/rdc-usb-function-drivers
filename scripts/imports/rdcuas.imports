@@ -1,4 +1,4 @@
-# rdcuas.imports - what rdcuas.sys (the UAS driver: the WDM front end src/class/uas/rdcuasfd.c and
+# rdcuas.imports - what rdcuas.sys (the UAS driver: the WDM front end src/basic/uas/rdcuasfd.c and
 # rdcuaspd.c with the UAS engine, the SRB part, the helpers of src/common and the URB adapter and WDM
 # host of src/adapt; design record 0037; in the x86 image also the storage unit core and the I/O
 # Supervisor side, design record 0047) may import on x86, for scripts/check-imports.ps1.
@@ -11,11 +11,14 @@ hal.dll!KfReleaseSpinLock
 ntoskrnl.exe!DbgPrint
 ntoskrnl.exe!ExAllocatePoolWithTag
 ntoskrnl.exe!ExFreePool
+ntoskrnl.exe!ExQueueWorkItem
 ntoskrnl.exe!ExfInterlockedInsertTailList
 ntoskrnl.exe!ExfInterlockedRemoveHeadList
 ntoskrnl.exe!InterlockedCompareExchange
 ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedExchange
 ntoskrnl.exe!InterlockedIncrement
+ntoskrnl.exe!IoAcquireCancelSpinLock
 ntoskrnl.exe!IoAllocateMdl
 ntoskrnl.exe!IoAttachDeviceToDeviceStack
 ntoskrnl.exe!IoCancelIrp
@@ -29,6 +32,7 @@ ntoskrnl.exe!IoInitializeIrp
 ntoskrnl.exe!IoInvalidateDeviceRelations
 ntoskrnl.exe!IoIsWdmVersionAvailable
 ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoReleaseCancelSpinLock
 ntoskrnl.exe!IofCallDriver
 ntoskrnl.exe!IofCompleteRequest
 ntoskrnl.exe!KeCancelTimer

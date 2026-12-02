@@ -55,6 +55,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "arrival-test-uac1"))
 sys.dont_write_bytecode = True
 import uac1_arrival as base  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "arrival"))
+from candidate_history import candidate_bytes  # noqa: E402
 from snapshot import check_plan  # noqa: E402
 
 PLAN = os.path.join(HERE, "audio-files.json")
@@ -246,8 +247,7 @@ def held_rows(plan):
 
 
 def read_table(path, head):
-    with open(path, "rb") as f:
-        lines = base.lf_lines(f.read())
+    lines = base.lf_lines(candidate_bytes(path))
     if lines[0].split("\t") != head:
         raise SystemExit("%s: not the table's columns" % path)
     return [l.split("\t") for l in lines[1:] if l]
@@ -259,8 +259,8 @@ def engine_check(args):
     fails = []
     if len(plan["files"]) != plan["count"]:
         fails.append("the plan lists %d files, not %d" % (len(plan["files"]), plan["count"]))
-    rows = dict((r[0], r) for r in read_table(os.path.join(REPO_ROOT, plan["manifest"]), ENGINE_HEAD))
-    if read_table(os.path.join(REPO_ROOT, plan["held_list"]), HELD_HEAD) != held_rows(plan):
+    rows = dict((r[0], r) for r in read_table(plan["manifest"], ENGINE_HEAD))
+    if read_table(plan["held_list"], HELD_HEAD) != held_rows(plan):
         fails.append("%s: not the plan's held ranges" % plan["held_list"])
     total = 0
     for it in plan["files"]:
@@ -272,12 +272,7 @@ def engine_check(args):
             continue
         if [r[1], *r[4:8]] != [it["source"], it["sha256"], str(it["lines"]), str(n), str(it["lines"] - n)]:
             fails.append("%s: the manifest's source columns are not the plan's" % here)
-        p = os.path.join(REPO_ROOT, here)
-        if not os.path.isfile(p):
-            fails.append("%s: missing" % here)
-            continue
-        with open(p, "rb") as f:
-            dst = f.read()
+        dst = candidate_bytes(here, r[-1])
         fails += base.text_rule_errors(here, dst)
         if hashlib.sha256(dst).hexdigest() != r[8]:
             fails.append("%s: SHA-256 is not the manifest's" % here)
@@ -299,13 +294,7 @@ def engine_check(args):
 
 def read_sources(m):
     """Every file the map names, by its path from the root."""
-    out = {}
-    for s in m["files"]:
-        p = os.path.join(REPO_ROOT, s)
-        if os.path.isfile(p):
-            with open(p, "rb") as f:
-                out[s] = base.lf_lines(f.read())
-    return out
+    return {name: base.lf_lines(candidate_bytes(name)) for name in m["files"]}
 
 
 def map_errors(m, sources):

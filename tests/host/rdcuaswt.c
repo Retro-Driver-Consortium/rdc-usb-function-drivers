@@ -1,6 +1,6 @@
 /*
  * rdcuaswt.c - the host test of the UAS WDM front end (design record 0037,
- * section 11; question 705): src/class/uas/rdcuasfd.c and rdcuaspd.c over
+ * section 11; question 705): src/basic/uas/rdcuasfd.c and rdcuaspd.c over
  * a small kernel of the test's own (tests/host/uaswdm), with a WDM host, a
  * UAS engine, a platform helper and a driver below of the test's in place
  * of rdcuclwh.c, rdcuasxp.c and rdcuplat.c; linked with the real field map
@@ -51,9 +51,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <setjmp.h>
-#ifdef _MSC_VER
-#pragma warning(disable: 4324)  /* jmp_buf's alignment pads TTHREAD on amd64 */
-#endif
 #include <wdm.h>
 #include <srb.h>
 #include <ntddstor.h>
@@ -213,11 +210,12 @@ typedef struct {
     int Ended;
     int Refs;
     int HandleOpen;
-    jmp_buf Jb;
 } TTHREAD;
 
 #define THREADS_MAX 64
 static TTHREAD threads[THREADS_MAX];
+/* A separate array lets the CRT set the alignment of each jump buffer. */
+static jmp_buf threadJumps[THREADS_MAX];
 static int threadCount;
 static TTHREAD *inThread;
 static int failThread;
@@ -231,7 +229,7 @@ static void RunThread(TTHREAD *t)
         return;
     }
     inThread = t;
-    if (setjmp(t->Jb) == 0) {
+    if (setjmp(threadJumps[t - threads]) == 0) {
         t->Routine(t->Ctx);
     }
     inThread = prev;
@@ -292,6 +290,8 @@ NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER inte
    not signalled ends by its timeout at once, the time moved by it. */
 static ULONGLONG fakeNow = (ULONGLONG)1000000000;
 static int secondsToRun;
+static int unsatisfiedWait;
+static void (*rundownWaitHook)(PKEVENT event);
 static int timedWaits;          /* waits that ended by a timeout other than a second's */
 
 ULONGLONG KeQueryInterruptTime(void)
@@ -320,11 +320,18 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
         return STATUS_SUCCESS;
     }
     check(e->Kind == EVENT_KIND, "a wait on an initialized event");
+    if (rundownWaitHook != NULL) {
+        rundownWaitHook(e);
+    }
     if (!e->Signalled && inThread == NULL) {
         /* only a thread of the test's can signal it */
         RunThreads();
     }
     if (e->Signalled) {
+        if (unsatisfiedWait) {
+            unsatisfiedWait = 0;
+            return (NTSTATUS)-1;
+        }
         if (e->Type == SynchronizationEvent) {
             e->Signalled = 0;
         }
@@ -340,7 +347,7 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
         return STATUS_TIMEOUT;
     }
     if (inThread != NULL) {
-        longjmp(inThread->Jb, 1);
+        longjmp(threadJumps[inThread - threads], 1);
     }
     check(0, "a wait on an event nothing can signal");
     return STATUS_SUCCESS;
@@ -377,7 +384,7 @@ NTSTATUS PsTerminateSystemThread(NTSTATUS s)
     check(inThread != NULL, "a thread ends itself");
     if (inThread != NULL) {
         inThread->Ended = 1;
-        longjmp(inThread->Jb, 2);
+        longjmp(threadJumps[inThread - threads], 2);
     }
     return STATUS_SUCCESS;
 }
@@ -820,6 +827,26 @@ static NTSTATUS LowerTele(PIRP irp)
     return s;
 }
 
+static KSPIN_LOCK cancelLock;
+
+PDRIVER_CANCEL IoSetCancelRoutine(PIRP irp, PDRIVER_CANCEL routine)
+{
+    PDRIVER_CANCEL old = irp->CancelRoutine;
+
+    irp->CancelRoutine = routine;
+    return old;
+}
+
+VOID IoAcquireCancelSpinLock(KIRQL *irql)
+{
+    KeAcquireSpinLock(&cancelLock, irql);
+}
+
+VOID IoReleaseCancelSpinLock(KIRQL irql)
+{
+    KeReleaseSpinLock(&cancelLock, irql);
+}
+
 BOOLEAN IoCancelIrp(PIRP irp)
 {
     if (irp == policyHeld) {
@@ -829,6 +856,19 @@ BOOLEAN IoCancelIrp(PIRP irp)
             IofCompleteRequest(irp, 0);
         }
         return TRUE;
+    }
+    if (irp != teleHeld) {
+        PDRIVER_CANCEL routine;
+
+        IoAcquireCancelSpinLock(&irp->CancelIrql);
+        irp->Cancel = TRUE;
+        routine = IoSetCancelRoutine(irp, NULL);
+        if (routine != NULL) {
+            routine(NULL, irp);
+            return TRUE;
+        }
+        IoReleaseCancelSpinLock(irp->CancelIrql);
+        return FALSE;
     }
     teleCancels++;
     if (irp == teleHeld && teleCancelEnds) {
@@ -1195,6 +1235,11 @@ RDCUCL_STATUS RdcuClWhStart(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower, con
     return hostStartAnswer;
 }
 
+void RdcuClWhEnableHandback(RDCUCL_HOST *host)
+{
+    (void)host;
+}
+
 RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
                                  const ULONG *mask, ULONG interface_number,
                                  RDCUCL_AW_SIZE size, PVOID context)
@@ -1205,6 +1250,11 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
     }
     return RdcuClWhStart(host, lower, mask, interface_number);
 }
+
+static RDCUUAS_REQ *mapperAbortCtl;
+static int holdOpticalAbort;
+static ULONGLONG opticalAbortAt;
+static RDCUUAS_REQ *opticalAbortCtl;
 
 void RdcuClWhStop(RDCUCL_HOST *host)
 {
@@ -1227,6 +1277,24 @@ void RdcuClWhStop(RDCUCL_HOST *host)
         EngDone(engQ[engN - 1], RDCUUAS_SRB_NO_DEVICE, 0, 0, 0);
     }
     EngEndWaiting(-1, RDCUUAS_SRB_NO_DEVICE);
+    if (mapperAbortCtl != NULL) {
+        RDCUUAS_REQ *ctl = mapperAbortCtl;
+        long blocks = allocated;
+
+        mapperAbortCtl = NULL;
+        check(((UAS_CMD *)ctl->Context)->Refs == 1,
+              "REMOVE returned the victim and left the abort reference alive");
+        ctl->SrbStatus = RDCUUAS_SRB_NO_DEVICE;
+        ctl->Complete(ctl);
+        check(allocated == blocks - 1, "abort handback during REMOVE frees the command");
+    }
+    if (opticalAbortCtl != NULL) {
+        RDCUUAS_REQ *ctl = opticalAbortCtl;
+
+        opticalAbortCtl = NULL;
+        ctl->SrbStatus = RDCUUAS_SRB_NO_DEVICE;
+        ctl->Complete(ctl);
+    }
     memset(lunHeld, 0, sizeof(lunHeld));
     host->Started = 0;
 }
@@ -1422,10 +1490,18 @@ RDCUCL_STATUS RdcuClWhPowerWake(RDCUCL_HOST *host, RDCUCL_WH_POWER *power)
     return resumeAnswer;
 }
 
+static int checkMapperSubmitRef;
+static int completeMapperSubmit;
+
 RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
 {
     check(inst == &theInst, "a submit on the instance");
     check(locksHeld == 0, "no spin lock held over a submit");
+    if (checkMapperSubmitRef) {
+        const UAS_CMD *cmd = (const UAS_CMD *)req->Context;
+
+        check(cmd->Refs == 2, "mapper submit holds the command across inline completion");
+    }
     submits++;
     if (submitAnswer != RDCUCL_OK) {
         return submitAnswer;
@@ -1439,6 +1515,18 @@ RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
         return RDCUCL_OK;
     }
     EngStart(req);
+    if (completeMapperSubmit) {
+        int before = aborts;
+        UAS_CMD *cmd = (UAS_CMD *)req->Context;
+
+        fakeNow += 400000000;
+        secondsToRun = 1;
+        RunThreads();
+        secondsToRun = 0;
+        check(aborts == before, "the tick skips a command while Submit is on the stack");
+        EngDone(req, RDCUUAS_SRB_SUCCESS, 0, req->Length, 0);
+        check(cmd->Refs == 1, "inline completion left only the mapper submit reference");
+    }
     return RDCUCL_OK;
 }
 
@@ -1499,6 +1587,35 @@ RDCUCL_STATUS RdcuUasReleaseLun(RDCUCL_INST *inst, ULONG lun)
 }
 
 static RDCUUAS_REQ *lastVictim;
+static int holdMapperAbort;
+static RDCUCL_STATUS mapperAbortAnswer = RDCUCL_OK;
+
+void RdcuUasDepart(RDCUCL_INST *inst)
+{
+    check(inst == &theInst && locksHeld == 0, "departure is fenced outside the FDO lock");
+    Note("gone");
+}
+
+static BOOLEAN engineOpticalBusy;
+
+/* Context: fixture dispatch or work. Lock: FDO lock held. */
+BOOLEAN RdcuUasOpticalBusy(RDCUCL_INST *inst)
+{
+    check(inst == &theInst && locksHeld == 1, "background query pins the engine under FDO lock");
+    return engineOpticalBusy;
+}
+
+void RdcuUasHoldDispatch(RDCUCL_INST *inst)
+{
+    check(inst == &theInst && locksHeld == 0, "forced power fences outside the FDO lock");
+    engHolding = 1;
+}
+
+void RdcuUasSealDispatch(RDCUCL_INST *inst)
+{
+    check(inst == &theInst && locksHeld == 0 && engHolding,
+          "forced power checks for quiet after dispatch is held");
+}
 
 RDCUCL_STATUS RdcuUasAbort(RDCUCL_INST *inst, RDCUUAS_REQ *victim, RDCUUAS_REQ *ctl)
 {
@@ -1507,6 +1624,22 @@ RDCUCL_STATUS RdcuUasAbort(RDCUCL_INST *inst, RDCUUAS_REQ *victim, RDCUUAS_REQ *
     check(inThread != NULL, "an abort made on the front end's thread");
     aborts++;
     lastVictim = victim;
+    if (holdOpticalAbort) {
+        opticalAbortAt = fakeNow;
+        opticalAbortCtl = ctl;
+        return RDCUCL_OK;
+    }
+    if (holdMapperAbort || mapperAbortAnswer != RDCUCL_OK) {
+        check(((UAS_CMD *)ctl->Context)->Refs == 3,
+              "the tick owns both a call reference and an abort handback reference");
+    }
+    if (mapperAbortAnswer != RDCUCL_OK) {
+        return mapperAbortAnswer;
+    }
+    if (holdMapperAbort) {
+        mapperAbortCtl = ctl;
+        return RDCUCL_OK;
+    }
     if (!EngHas(victim)) {
         ctl->SrbStatus = RDCUUAS_SRB_ABORT_FAILED;
         ctl->Complete(ctl);
@@ -2699,6 +2832,184 @@ void RdcuUasFailures(RDCUCL_INST *inst, RDCUUAS_FAILS *fails)
     *fails = failsAnswer;
 }
 
+/* Dispatch at the PDO and inspect the request handed to the engine. */
+static void TestOpticalTimeout(void)
+{
+    PIRP irp;
+    UCHAR *b;
+    RDCUUAS_REQ *r;
+    TSRB *t;
+    unsigned i;
+    unsigned at = PT_NATIVE ? 36 : 28;
+
+    for (i = 0; i < 3; ++i) {
+        irp = PtIrp(i == 1 ? IOCTL_SCSI_PASS_THROUGH_DIRECT : IOCTL_SCSI_PASS_THROUGH,
+                    0x5B, 2, 0, i == 1, PT_NATIVE);
+        b = (UCHAR *)irp->AssociatedIrp.SystemBuffer;
+        b[6] = 10;
+        b[at + 2] = 2;
+        Put32(b + 16, 480);
+        check(Send(Unit(i == 2 ? 0 : 1)->Self, irp) == STATUS_PENDING, "optical CLOSE submitted");
+        r = Newest();
+        check(r->TimeoutS == (i == 2 ? 120UL : 480UL),
+              "buffered and direct optical CLOSE retain 480 seconds, disk keeps 120");
+        check(r->CdbLength == 10 && memcmp(r->Cdb, b + at, 10) == 0, "CLOSE CDB unchanged");
+        EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 0, 0);
+        check(irp->Completed == 1 && Get32(b + 16) == 480, "CLOSE caller timeout unchanged");
+        free(irp);
+    }
+    for (i = 0; i < 4; ++i) {
+        t = NewSrb(SRB_FUNCTION_EXECUTE_SCSI);
+        t->Srb.CdbLength = 10;
+        t->Srb.Cdb[0] = (UCHAR)(i == 0 ? 0x35 : 0x43);
+        t->Srb.TimeOutValue = i == 0 ? 260UL : (i == 1 ? 360UL : 361UL);
+        check(SendSrb(Unit(i == 3 ? 0 : 1), t) == STATUS_PENDING, "native optical SRB submitted");
+        r = Newest();
+        check(r->TimeoutS == (i == 0 ? 260UL : (i == 3 ? 361UL : 360UL)),
+              "native writer keeps 260 seconds and clamps 361 only on optical");
+        EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 0, 0);
+        FreeSrb(t);
+    }
+}
+
+/* Inspect both SPTI layouts after validation and native writer SRBs. */
+static void TestOpticalForms(void)
+{
+    static const UCHAR op[] = { 0x43, 0x51, 0x43, 0x43, 0xA1, 0x5B };
+    static const ULONG caller[] = { 240, 240, 360, 361, 9600, 0 };
+    static const ULONG chosen[] = { 240, 240, 360, 360, 9600, 30 };
+    unsigned i, direct;
+    unsigned at = PT_NATIVE ? 36 : 28;
+    PIRP irp;
+    UCHAR *b;
+    RDCUUAS_REQ *r;
+    TSRB *t;
+
+    for (direct = 0; direct < 2; ++direct) {
+        for (i = 0; i < sizeof(op); ++i) {
+            irp = PtIrp(direct ? IOCTL_SCSI_PASS_THROUGH_DIRECT : IOCTL_SCSI_PASS_THROUGH,
+                        op[i], 2, 0, (int)direct, PT_NATIVE);
+            b = (UCHAR *)irp->AssociatedIrp.SystemBuffer;
+            b[6] = (UCHAR)(op[i] == 0xA1 ? 12 : 10);
+            if (op[i] == 0xA1) {
+                b[at + 1] = 1;    /* partial BLANK, nonzero starting address */
+                b[at + 2] = 0x20;
+            }
+            Put32(b + 16, caller[i]);
+            check(Send(Unit(1)->Self, irp) == STATUS_PENDING, "optical form submitted");
+            r = Newest();
+            check(r->TimeoutS == chosen[i] && (r->Flags & RDCUUAS_RF_NT_OPTICAL) != 0 &&
+                  memcmp(r->Cdb, b + at, b[6]) == 0, "SPTI form budget and unchanged CDB");
+            EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 0, 0);
+            check(irp->Completed == 1 && Get32(b + 16) == caller[i], "SPTI header timeout unchanged");
+            free(irp);
+        }
+    }
+    for (i = 0; i < 2; ++i) {
+        t = NewSrb(SRB_FUNCTION_EXECUTE_SCSI);
+        t->Srb.CdbLength = 10;
+        t->Srb.Cdb[0] = (UCHAR)(i == 0 ? 0x2A : 0x43);
+        t->Srb.TimeOutValue = 260;
+        t->Srb.DataTransferLength = 16;
+        t->Srb.DataBuffer = t->Data;
+        t->Srb.SrbFlags = (i == 0 ? SRB_FLAGS_DATA_OUT : SRB_FLAGS_DATA_IN);
+        if (i == 0) {
+            t->Irp->Flags |= IRP_PAGING_IO;
+        }
+        check(SendSrb(Unit(1), t) == STATUS_PENDING, "ordinary native writer SRB submitted");
+        check((Newest()->Flags & RDCUUAS_RF_PAGING) == (i == 0 ? RDCUUAS_RF_PAGING : 0),
+              "paging flag follows native IRP");
+        r = Newest();
+        check(r->TimeoutS == 260 && r->Length == 16 && r->Buffer == t->Data,
+              "native WRITE and READ TOC retain 260 seconds and caller mapping");
+        EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 0, 16);
+        FreeSrb(t);
+    }
+}
+
+/* A direct FORMAT's classification never takes ownership of its data. */
+static void TestOpticalDirectCancel(void)
+{
+    static const UCHAR format[] = { 0, 0, 0, 8, 0, 0, 0, 0, 0x98, 0, 0, 0 };
+    PIRP irp = PtIrp(IOCTL_SCSI_PASS_THROUGH_DIRECT, 0x04, 0, sizeof(format), 1, PT_NATIVE);
+    UCHAR *b = (UCHAR *)irp->AssociatedIrp.SystemBuffer;
+    RDCUUAS_REQ *r;
+    int prior = mdlsLocked;
+
+    b[6] = 6;
+    b[(PT_NATIVE ? 36 : 28) + 1] = 0x11;
+    Put32(b + 16, 20000);
+    memcpy(ptUser, format, sizeof(format));
+    check(Send(Unit(1)->Self, irp) == STATUS_PENDING, "direct FORMAT submitted");
+    r = Newest();
+    check(r->TimeoutS == 14400 && r->Buffer == ptUser && mdlsLocked == prior + 1 &&
+          memcmp(r->Buffer, format, sizeof(format)) == 0, "FORMAT keeps the original mapped parameter list");
+    (void)IoCancelIrp(irp);
+    check(irp->Completed == 0 && mdlsLocked == prior + 1, "cancel cannot release a mapped FORMAT buffer");
+    RunThreads();
+    check(irp->Completed == 1 && irp->IoStatus.Status == STATUS_CANCELLED && mdlsLocked == prior,
+          "FORMAT cancel unlocks pages after engine handback");
+    free(irp);
+}
+
+/* On a live optical command, verify ownership at the PDO/engine seam. */
+static void TestOpticalCancel(void)
+{
+    UAS_PDO *pdo = Unit(1);
+    PIRP irp;
+    PIRP query;
+    RDCUUAS_REQ *r;
+    UCHAR *b;
+    int before;
+    unsigned i;
+
+    for (i = 0; i < 4; ++i) {
+        irp = PtIrp(IOCTL_SCSI_PASS_THROUGH, 0x5B, 2, 0, 0, PT_NATIVE);
+        b = (UCHAR *)irp->AssociatedIrp.SystemBuffer;
+        b[6] = 10;
+        Put32(b + 16, 480);
+        irp->Cancel = (BOOLEAN)(i == 0);
+        before = aborts;
+        if (i == 3) {
+            lunHeld[pdo->Lun] = 1;
+        }
+        check(Send(pdo->Self, irp) == STATUS_PENDING, "optical SPTI pending");
+        if (i == 0 && irp->Completed != 0) {
+            check(irp->IoStatus.Status == STATUS_CANCELLED && aborts == before,
+                  "pre-cancelled SPTI never submits an abort");
+        } else {
+            r = i == 3 ? NewestWaiting() : Newest();
+            if (i != 0) {
+                query = NewIrp(IRP_MJ_POWER, IRP_MN_QUERY_POWER);
+                query->Stack[query->Cur].Parameters.Power.Type = SystemPowerState;
+                query->Stack[query->Cur].Parameters.Power.State.SystemState = PowerSystemSleeping3;
+                check(Send(fdoDev, query) == STATUS_DEVICE_BUSY, "burn vetoes downward query power");
+                free(query);
+            }
+            if (i == 1 || i == 3) {
+                (void)IoCancelIrp(irp);
+                check(irp->Completed == 0, "cancel leaves the pending IRP with the engine");
+                RunThreads();
+                check(aborts == before + 1 && irp->Completed == 1 &&
+                      irp->IoStatus.Status == STATUS_CANCELLED, "SPTI abort completes only at engine handback");
+            } else if (i == 2) {
+                (void)IoCancelIrp(irp);
+                EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 0, 0);
+                RunThreads();
+                check(irp->Completed == 1 && irp->IoStatus.Status == STATUS_SUCCESS,
+                      "real completion wins the cancel race");
+            } else {
+                check(FALSE, "pre-cancelled SPTI never submits");
+            }
+            if (!irp->Completed) {
+                EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 0, 0);
+            }
+        }
+        free(irp);
+        lunHeld[pdo->Lun] = 0;
+    }
+}
+
 static void TestPassThrough(void)
 {
     PIRP irp;
@@ -3622,6 +3933,313 @@ static void TestRemoveAbsentUnit(void)
     check(lastDeleted == self && Fdo()->UnitCount == 2, "the withdrawn unit deleted and unlinked");
 }
 
+/* Context: host fixture. Locks: none held. */
+static void TestBackgroundPower(void)
+{
+    PIRP query;
+    UAS_PDO *pdo;
+
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "background optical add");
+    fdoDev = lastSource;
+    InfoUnits(2);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "background optical start");
+    pdo = Unit(1);
+    engineOpticalBusy = TRUE;
+    query = NewIrp(IRP_MJ_POWER, IRP_MN_QUERY_POWER);
+    query->Stack[query->Cur].Parameters.Power.Type = DevicePowerState;
+    query->Stack[query->Cur].Parameters.Power.State.DeviceState = PowerDeviceD3;
+    check(Send(fdoDev, query) == STATUS_DEVICE_BUSY, "acknowledged writer vetoes query D3");
+    free(query);
+    check(Pnp(fdoDev, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_DEVICE_BUSY,
+          "acknowledged writer vetoes query remove");
+    check(Pnp(fdoDev, IRP_MN_QUERY_STOP_DEVICE) == STATUS_DEVICE_BUSY,
+          "acknowledged writer vetoes query stop");
+    engineOpticalBusy = FALSE;
+    check(Pnp(fdoDev, IRP_MN_QUERY_STOP_DEVICE) == STATUS_SUCCESS,
+          "query stop succeeds after protection retires");
+    check(Pnp(fdoDev, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS,
+          "query remove succeeds after protection retires");
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "background FDO removal");
+    check(Pnp(pdo->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "background optical child removal");
+}
+
+/* Context: host fixture. Locks: none held. */
+static void TestOpticalQueryVeto(void)
+{
+    PIRP query;
+    UAS_PDO *pdo;
+
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "optical query add");
+    fdoDev = lastSource;
+    InfoUnits(2);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "optical query start");
+    pdo = Unit(1);
+    query = PowerIrp(SystemPowerState, PowerSystemSleeping3);
+    query->Stack[query->Cur].MinorFunction = IRP_MN_QUERY_POWER;
+    query->IoStatus.Status = STATUS_SUCCESS;
+    check(Send(fdoDev, query) == STATUS_SUCCESS && Fdo()->OpticalQuery == UAS_FE_LOW_SYSTEM,
+          "successful S3 query holds optical admission");
+    free(query);
+
+    query = PowerIrp(SystemPowerState, PowerSystemSleeping3);
+    query->Stack[query->Cur].MinorFunction = IRP_MN_QUERY_POWER;
+    query->IoStatus.Status = STATUS_DEVICE_BUSY;
+    check(Send(fdoDev, query) == STATUS_DEVICE_BUSY && Fdo()->OpticalQuery == 0,
+          "a lower veto of a repeated S3 query releases the optical hold");
+    free(query);
+
+    query = PowerIrp(DevicePowerState, PowerDeviceD3);
+    query->Stack[query->Cur].MinorFunction = IRP_MN_QUERY_POWER;
+    query->IoStatus.Status = STATUS_SUCCESS;
+    check(Send(fdoDev, query) == STATUS_SUCCESS && Fdo()->OpticalQuery == UAS_FE_LOW_DEVICE,
+          "successful D3 query holds optical admission");
+    free(query);
+
+    engineOpticalBusy = TRUE;
+    query = PowerIrp(DevicePowerState, PowerDeviceD3);
+    query->Stack[query->Cur].MinorFunction = IRP_MN_QUERY_POWER;
+    check(Send(fdoDev, query) == STATUS_DEVICE_BUSY && Fdo()->OpticalQuery == 0,
+          "a local D3 veto releases the optical hold");
+    free(query);
+    engineOpticalBusy = FALSE;
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "optical query remove");
+    check(Pnp(pdo->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "optical query child removal");
+}
+
+/* Context: host fixture. Locks: none held. */
+static void TestOpticalSleepHandback(void)
+{
+    PIRP irp[2];
+    PIRP power;
+    UAS_PDO *pdo;
+    UCHAR *b;
+    RDCUUAS_REQ *victim;
+    ULONGLONG started;
+    int prior, i, beforeSuspend;
+
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "optical sleep add");
+    fdoDev = lastSource;
+    InfoUnits(2);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "optical sleep start");
+    pdo = Unit(1);
+    for (i = 0; i < 2; ++i) {
+        irp[i] = PtIrp(IOCTL_SCSI_PASS_THROUGH, 0x5B, 2, 0, 0, PT_NATIVE);
+        b = (UCHAR *)irp[i]->AssociatedIrp.SystemBuffer;
+        b[6] = 10;
+        Put32(b + 16, 480);
+        check(Send(pdo->Self, irp[i]) == STATUS_PENDING, "two live optical requests");
+    }
+    victim = Newest();
+    prior = aborts;
+    beforeSuspend = suspends;
+    started = fakeNow;
+    power = PowerIrp(SystemPowerState, PowerSystemSleeping3);
+    check(Send(fdoDev, power) == STATUS_PENDING, "forced S3 queues");
+    RunThreads();
+    check(power->Completed == 1 && aborts == prior + 1 && lastVictim == victim &&
+          irp[1]->Completed == 1 && irp[0]->Completed == 0 && fakeNow == started,
+          "forced S3 waits for the chosen abort's handback only");
+    check(Fdo()->Asleep && engHolding && !Fdo()->BusPower.Declared && suspends == beforeSuspend,
+          "forced S3 holds dispatch without declaring outstanding work quiet");
+    free(power);
+    check(Pnp(fdoDev, IRP_MN_SURPRISE_REMOVAL) == STATUS_SUCCESS, "optical sleeping device surprise removal");
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "optical sleeping device removal");
+    check(irp[0]->Completed == 1 && irp[1]->Completed == 1, "each optical request returns once");
+    free(irp[0]);
+    free(irp[1]);
+    check(Pnp(pdo->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "optical sleep child removal");
+}
+
+static UAS_PDO *rundownPdo;
+static UAS_FDO *rundownFdo;
+
+/* Let a held dispatch leave while the parent waits for its reference. */
+static void FinishPdoRundown(PKEVENT event)
+{
+    PIRP newer;
+
+    if (event != &rundownPdo->Idle) {
+        return;
+    }
+    rundownWaitHook = NULL;
+    check(rundownPdo->Fdo == rundownFdo, "an admitted PDO dispatch retains its parent through rundown");
+    newer = NewIrp(IRP_MJ_CREATE, 0);
+    check(Send(rundownPdo->Self, newer) == STATUS_NO_SUCH_DEVICE,
+          "PDO rundown blocks admission even with its parent still linked");
+    free(newer);
+    check(InterlockedDecrement(&rundownPdo->Busy) == 0, "the last held PDO dispatch leaves");
+    (void)KeSetEvent(event, IO_NO_INCREMENT, FALSE);
+}
+
+/* Context: host fixture. Locks: none held. */
+static void TestPdoRundown(void)
+{
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "PDO rundown add");
+    fdoDev = lastSource;
+    InfoUnits(2);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "PDO rundown start");
+    rundownFdo = Fdo();
+    rundownPdo = Unit(1);
+    (void)InterlockedIncrement(&rundownPdo->Busy);
+    rundownWaitHook = FinishPdoRundown;
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "PDO rundown parent removal");
+    check(rundownWaitHook == NULL && rundownPdo->Fdo == NULL,
+          "PDO unlink follows dispatch rundown");
+    check(Pnp(rundownPdo->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "PDO rundown child removal");
+}
+
+/* Context: host fixture. Locks: none held. */
+static void TestDiskStop(void)
+{
+    UAS_PDO *pdo;
+    TSRB *lock;
+    TSRB *read;
+
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "disk stop add");
+    fdoDev = lastSource;
+    InfoUnits(1);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "disk stop start");
+    pdo = Unit(0);
+    lock = NewSrb(SRB_FUNCTION_LOCK_QUEUE);
+    check(SendSrb(pdo, lock) == STATUS_SUCCESS, "disk queue locked");
+    FreeSrb(lock);
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "disk stop");
+
+    read = NewRead(16, 0, 0);
+    (void)SendSrb(pdo, read);
+    check(read->Irp->Completed == 1 && read->Srb.SrbStatus == RDCUUAS_SRB_NO_DEVICE,
+          "a held disk request after stop returns no device");
+    FreeSrb(read);
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "disk stop remove");
+    check(Pnp(pdo->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "disk stop child removal");
+}
+
+static void CheckOpticalStopAdmission(PKEVENT event)
+{
+    PIRP irp;
+    UCHAR *b;
+    int before = submits;
+
+    (void)event;
+    rundownWaitHook = NULL;
+    irp = PtIrp(IOCTL_SCSI_PASS_THROUGH, 0x5B, 2, 0, 0, PT_NATIVE);
+    b = (UCHAR *)irp->AssociatedIrp.SystemBuffer;
+    b[6] = 10;
+    Put32(b + 16, 480);
+    (void)Send(Unit(1)->Self, irp);
+    check(irp->Completed == 1 && irp->IoStatus.Status == STATUS_NO_SUCH_DEVICE && submits == before,
+          "optical stop fences admission before waiting for the abort");
+    free(irp);
+}
+
+/* A withheld abort/handback consumes the FD phase, not the burn budget. */
+static void TestOpticalRemoval(void)
+{
+    PIRP irp;
+    UCHAR *b;
+    UAS_PDO *pdo;
+    ULONGLONG started;
+    ULONG i;
+    int prior;
+    PIRP power;
+
+    for (i = 0; i != 4; ++i) {
+        check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "optical removal add");
+        fdoDev = lastSource;
+        InfoUnits(2);
+        check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "optical removal start");
+        pdo = Unit(1);
+        irp = PtIrp(IOCTL_SCSI_PASS_THROUGH, 0x5B, 2, 0, 0, PT_NATIVE);
+        b = (UCHAR *)irp->AssociatedIrp.SystemBuffer;
+        b[6] = 10;
+        Put32(b + 16, 480);
+        check(Send(pdo->Self, irp) == STATUS_PENDING, "optical removal has a live writer");
+        check(Pnp(fdoDev, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_DEVICE_BUSY, "writer vetoes query remove");
+        started = fakeNow;
+        prior = aborts;
+        holdOpticalAbort = 1;
+        if (i == 2) {
+            int beforeSuspend = suspends;
+            RDCUUAS_REQ *victim = Newest();
+            PIRP retired = PtIrp(IOCTL_SCSI_PASS_THROUGH, 0x5B, 2, 0, 0, PT_NATIVE);
+
+            b = (UCHAR *)retired->AssociatedIrp.SystemBuffer;
+            b[6] = 10;
+            Put32(b + 16, 480);
+            check(Send(pdo->Self, retired) == STATUS_PENDING, "a second optical request is pending");
+            (void)IoCancelIrp(retired);
+            EngDone(Newest(), RDCUUAS_SRB_ABORTED, 0, 0, 0);
+            check(retired->Completed == 1 && retired->IoStatus.Status == STATUS_CANCELLED,
+                  "a queued control can outlive its completed victim");
+
+            (void)IoCancelIrp(irp);
+            power = PowerIrp(SystemPowerState, PowerSystemSleeping3);
+            check(Send(fdoDev, power) == STATUS_PENDING, "forced S3 queues even with a writer");
+            RunThreads();
+            check(power->Completed == 1 && fakeNow - started == 100000000UL &&
+                  aborts == prior + 1 && suspends == beforeSuspend && irp->Completed == 0,
+                  "forced S3 forwards at the optical cutoff without a second flush");
+            check(lastVictim == victim && opticalAbortAt == started,
+                  "rundown picks the live writer before waiting on handback");
+            free(retired);
+            free(power);
+            started = fakeNow;
+        }
+        if (i == 0) {
+            check(Pnp(fdoDev, IRP_MN_SURPRISE_REMOVAL) == STATUS_SUCCESS, "optical surprise removal");
+            check(aborts == prior && fakeNow - started < 100000000UL, "gone writer needs no TMF or timed FD wait");
+            check(strstr(trail, "gone hoststop") != NULL, "mark the nexus gone before host teardown");
+        }
+        if (i == 3) {
+            rundownWaitHook = CheckOpticalStopAdmission;
+            check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "forced optical stop");
+            check(rundownWaitHook == NULL, "optical stop reached its wait");
+            check(aborts == prior + 1 && fakeNow - started == 100000000UL,
+                  "forced optical stop runs bounded abort before unbinding");
+            check(strstr(trail, "gone hoststop") != NULL, "stop departs before host teardown");
+        }
+        check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "optical actual remove");
+        if (i == 1) {
+            check(aborts == prior + 1 && fakeNow - started == 100000000UL,
+                  "optical orderly rundown stops waiting at ten seconds");
+        }
+        holdOpticalAbort = 0;
+        check(irp->Completed == 1 && irp->IoStatus.Status == STATUS_NO_SUCH_DEVICE &&
+              opticalAbortCtl == NULL, "detach hands back the active request and its abort once");
+        free(irp);
+        check(Pnp(pdo->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "remove optical child");
+    }
+}
+
+/* The engine retired its count before the PDO was unlinked. Its final
+   callback still has to write the SRB and return the upper IRP. */
+static void TestLateSrb(void)
+{
+    UAS_PDO *pdo = Unit(0);
+    UAS_FDO *fdo = Fdo();
+    long unitRefs = pdo->Self->Refs;
+    long parentRefs = fdo->Self->Refs;
+    TSRB *t = NewRead(64, 1, 0);
+    RDCUUAS_REQ *req;
+
+    (void)SendSrb(pdo, t);
+    req = Newest();
+    EngTake(req);
+    check(t->Irp->Completed == 0 && t->Irp->Pending &&
+          pdo->Self->Refs == unitRefs + 1 && fdo->Self->Refs == parentRefs + 1,
+          "late SRB: pending, both device objects referenced");
+    pdo->Fdo = NULL;
+    req->SrbStatus = RDCUUAS_SRB_NO_DEVICE;
+    req->Complete(req);
+    pdo->Fdo = fdo;
+    check(t->Irp->Completed == 1 && t->Irp->IoStatus.Status == STATUS_NO_SUCH_DEVICE &&
+          t->Srb.SrbStatus == RDCUUAS_SRB_NO_DEVICE && t->Srb.DataTransferLength == 0,
+          "late SRB: handback completes the retained IRP once after unlink");
+    check(pdo->Active == NULL && pdo->Self->Refs == unitRefs && fdo->Self->Refs == parentRefs,
+          "late SRB: the active entry and both device references are released");
+    FreeSrb(t);
+}
+
 static void TestKeptAndRemove(void)
 {
     TSRB *k;
@@ -4041,6 +4659,428 @@ static void TestVmm(void)
     free(irp);
     check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "the removal under VMM");
     platVmm = 0;
+}
+
+static void TestMapper(void)
+{
+    static const ULONG denied[] = {
+        IOCTL_SCSI_PASS_THROUGH, IOCTL_SCSI_PASS_THROUGH_DIRECT,
+        IOCTL_ATA_PASS_THROUGH, IOCTL_ATA_PASS_THROUGH_DIRECT, IOCTL_SCSI_MINIPORT
+    };
+    union {
+        STORAGE_PROPERTY_QUERY q;
+        STORAGE_ADAPTER_DESCRIPTOR a;
+        SCSI_ADDRESS address;
+    } buf;
+    PIRP irp;
+    PDEVICE_RELATIONS rel;
+    UAS_PDO *pdo;
+    TSRB *t;
+    TSRB *abort;
+    RDCUUAS_REQ *r;
+    ULONG_PTR got;
+    unsigned int i;
+    int was;
+    long blocks;
+    long devices;
+    PDEVICE_OBJECT firstChild;
+    PDEVICE_OBJECT secondChild;
+    PUCHAR large;
+    PUCHAR aligned;
+    TSRB *probe;
+    RDCUUAS_REQ *sample;
+    unsigned int bytes;
+    int mapped;
+#if !defined(_WIN64)
+    int gone;
+#endif
+
+    platVmm = 1;
+#if !defined(_WIN64)
+    sideOffered = 1;
+    UasFvBegin(&driver, NULL);
+    check(UasFvOn(), "the IOS side is available during mapper START and REMOVE");
+#endif
+    policyStatus = STATUS_SUCCESS;
+    policyBytes = 2097152;
+    InfoUnits(5);
+    lunInfo.Inquiry[2][0] = 0x0E;
+    lunInfo.Inquiry[3][1] = 0x80;
+    lunInfo.Inquiry[4][0] = 0x20;
+    RegSet(0, "RdcUsbUasMapper", REG_BINARY, 4, 1);
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "mapper function added");
+    fdoDev = lastSource;
+    invalidations = 0;
+    logText[0] = 0;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "mapper START");
+    check(Fdo()->Mapper && Fdo()->PortDev == NULL && Fdo()->MsHost == NULL &&
+          Fdo()->UnitCount == 2 && invalidations == 0 &&
+          strstr(logText, "mapper mode, RdcUsbUasMapper 1 (hardware key)") != NULL &&
+          strstr(logText, "mapper omits unit 1, type 05") != NULL &&
+          strstr(logText, "mapper omits unit 3, type 00, RMB 1") != NULL,
+          "mapper exposes only fixed disks and does not invalidate at START");
+    if (Fdo()->UnitCount != 2) {
+        exit(1);
+    }
+    Fdo()->Br.TeleOff = TRUE;   /* The abort deadline must tick without telemetry. */
+    pdo = Unit(1);
+    check(pdo->Lun == 2 && pdo->Self->Characteristics == 0 &&
+          (pdo->Self->Flags & DO_POWER_PAGABLE) != 0 && (fdoDev->Flags & DO_POWER_PAGABLE) != 0,
+          "mapper PDO characteristics and power flags");
+    irp = NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_DEVICE_RELATIONS);
+    irp->Stack[irp->Cur].Parameters.QueryDeviceRelations.Type = BusRelations;
+    check(Send(fdoDev, irp) == STATUS_SUCCESS, "mapper BusRelations answered");
+    rel = (PDEVICE_RELATIONS)irp->IoStatus.Information;
+    check(rel != NULL && rel->Count == 2 && rel->Objects[0] == Unit(0)->Self &&
+          rel->Objects[1] == pdo->Self, "only fixed disks reported to the mapper");
+    if (rel != NULL) {
+        for (i = 0; i < rel->Count; i++) {
+            rel->Objects[i]->Refs--;
+        }
+        ExFreePool(rel);
+    }
+    free(irp);
+    irp = NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_DEVICE_RELATIONS);
+    irp->Stack[irp->Cur].Parameters.QueryDeviceRelations.Type = TargetDeviceRelation;
+    (void)Send(fdoDev, irp);
+    check(irp->IoStatus.Information == 0 && lowerSaw == NULL,
+          "the mapper leaves non-bus relations to the lower device");
+    free(irp);
+
+    Fdo()->PortNumber = 17;
+    check(Control(pdo, IOCTL_SCSI_GET_ADDRESS, &buf, 0, sizeof(buf.address), &got) == STATUS_SUCCESS &&
+          got == sizeof(buf.address) && buf.address.Length == sizeof(buf.address) &&
+          buf.address.PortNumber == 0 && buf.address.PathId == 0 && buf.address.TargetId == 0 &&
+          buf.address.Lun == 2, "mapper address is 0/0/0/LUN");
+    buf.q.PropertyId = StorageAdapterProperty;
+    buf.q.QueryType = PropertyStandardQuery;
+    check(Control(pdo, IOCTL_STORAGE_QUERY_PROPERTY, &buf, sizeof(buf.q), sizeof(buf), &got) == STATUS_SUCCESS &&
+          buf.a.MaximumTransferLength == 65536 && Fdo()->MaxTransfer == 262144 &&
+          selectedBytes == 262144 && noteValues[0] == 262144,
+          "the advertisement is clamped and the engine limit remains available");
+    for (i = 0; i < sizeof(denied) / sizeof(denied[0]); i++) {
+        logText[0] = 0;
+        check(Control(pdo, denied[i], &buf, 0, 0, &got) == STATUS_INVALID_DEVICE_REQUEST && got == 0 &&
+              strstr(logText, "denied IOCTL") != NULL, "first denied mapper IOCTL logged");
+        logText[0] = 0;
+        check(Control(pdo, denied[i], &buf, 0, 0, &got) == STATUS_INVALID_DEVICE_REQUEST &&
+              strstr(logText, "denied IOCTL") == NULL, "repeated denial is silent");
+    }
+    for (i = 0; i < 17; i++) {
+        logText[0] = 0;
+        check(Control(pdo, 0x00070000UL, &buf, 0, 0, &got) == STATUS_INVALID_DEVICE_REQUEST &&
+              (strstr(logText, "unknown IOCTL 00070000") != NULL) == (i < 16),
+              "unknown mapper IOCTL diagnostics stop after 16");
+        abort = NewSrb(SRB_FUNCTION_ABORT_COMMAND);
+        logText[0] = 0;
+        (void)SendSrb(pdo, abort);
+        check((strstr(logText, "ABORT_COMMAND") != NULL) == (i < 16),
+              "mapper abort arrival diagnostics stop after 16");
+        FreeSrb(abort);
+    }
+
+    checkMapperSubmitRef = 1;
+    large = (PUCHAR)malloc(262656 + 2 * PAGE_SIZE);
+    aligned = (PUCHAR)(((ULONG_PTR)large + PAGE_SIZE - 1) & ~((ULONG_PTR)PAGE_SIZE - 1));
+    mapped = maps;
+    was = submits;
+    failMap = 1;
+    for (i = 0; i < 17; i++) {
+        probe = NewRead(262656, 1, 0);
+        probe->Mdl.Va = probe->Mdl.Backing = (PVOID)aligned;
+        probe->Mdl.ByteCount = 262656;
+        probe->Srb.DataBuffer = aligned;
+        logText[0] = 0;
+        check(SendSrb(Unit(0), probe) == STATUS_INVALID_DEVICE_REQUEST &&
+              probe->Srb.SrbStatus == RDCUUAS_SRB_INVALID_REQUEST &&
+              maps == mapped && submits == was && Unit(0)->MapperOutstanding == 0,
+              "oversize mapper SRB refused before mapping or submission");
+        check((strstr(logText, "refused 262656 bytes above engine limit 262144") != NULL) == (i < 16),
+              "mapper refusal diagnostics stop after 16");
+        check((strstr(logText, "MDL flags 0000 unmapped VA offset 000 data offset 000 bytes 262656 depth 0") != NULL) == (i < 16),
+              "first 16 incoming SRBs are traced even when refused by size");
+        FreeSrb(probe);
+    }
+    failMap = 0;
+    probe = NewRead(66048, 0, 0);
+    probe->Srb.DataBuffer = large;
+    logText[0] = 0;
+    check(SendSrb(Unit(0), probe) == STATUS_PENDING && strstr(logText, "exceeds 64 KiB") != NULL,
+          "exhausting the refusal log leaves a separate large-SRB diagnostic");
+    sample = Newest();
+    if (sample == NULL) {
+        exit(1);
+    }
+    EngDone(sample, RDCUUAS_SRB_SUCCESS, 0, 66048, 0);
+    FreeSrb(probe);
+
+    t = NewRead(65537, 0, 0);
+    t->Srb.DataBuffer = large;
+    t->Srb.TimeOutValue = 0;
+    t->Irp->Cancel = TRUE;
+    logText[0] = 0;
+    check(SendSrb(pdo, t) == STATUS_PENDING, "a command above the advertisement reaches the engine");
+    r = Newest();
+    if (r == NULL) {
+        exit(1);
+    }
+    check(r->Length == 65537 && r->TimeoutS == 20 && strstr(logText, "exceeds 64 KiB") != NULL &&
+          strstr(logText, "MDL flags 0000 no MDL") != NULL && strstr(logText, "bytes 65537 depth 0") != NULL,
+          "oversize and no-MDL diagnostics with ordinary timeout");
+    for (i = 0; i < 17; i++) {
+        bytes = (i == 0) ? 65536 : (i == 1) ? 66048 : 262144;
+        probe = NewRead(bytes, 1, 0);
+        probe->Mdl.Va = aligned + 0x23;
+        probe->Mdl.ByteCount = 262144 + 512;
+        probe->Mdl.Backing = aligned + 0x23;
+        probe->Mdl.MappedSystemVa = aligned + 0x23;
+        probe->Srb.DataBuffer = aligned + 0x45;
+        probe->Mdl.MdlFlags = (USHORT)((i == 0) ? MDL_MAPPED_TO_SYSTEM_VA :
+                                      (i == 1) ? MDL_SOURCE_IS_NONPAGED_POOL : 0);
+        mapped = maps;
+        logText[0] = 0;
+        check(SendSrb(pdo, probe) == STATUS_PENDING, "mapper boundary SRB reaches the engine");
+        sample = Newest();
+        if (sample == NULL || sample == r) {
+            exit(1);
+        }
+        check(sample->Length == bytes && sample->Buffer == aligned + 0x45 &&
+              maps == mapped + (i >= 2) && pdo->MapperOutstanding == 2,
+              "mapper maps only an unmapped MDL and admits the full SRB");
+        check((strstr(logText, "exceeds 64 KiB") != NULL) == (i > 0 && i < 16),
+              "large mapper diagnostics stop after 16");
+        check((strstr(logText, "MDL flags") != NULL) == (i < 15), "MDL diagnostics stop after 16");
+        if (i < 15) {
+            check(strstr(logText, i == 0 ? "MDL flags 0001 mapped" :
+                                  i == 1 ? "MDL flags 0004 nonpaged" : "MDL flags 0000 unmapped") != NULL &&
+                  strstr(logText, "VA offset 023 data offset 045") != NULL &&
+                  strstr(logText, "depth 1") != NULL, "mapper logs incoming MDL, page offsets and existing queue depth");
+        }
+        EngDone(sample, RDCUUAS_SRB_SUCCESS, 0, bytes, 0);
+        check(probe->Irp->Completed == 1 && pdo->MapperOutstanding == 1, "completion returns one admission");
+        FreeSrb(probe);
+    }
+    probe = NewRead(512, 1, 0);
+    failMap = 1;
+    check(SendSrb(pdo, probe) == STATUS_DEVICE_BUSY && probe->Srb.SrbStatus == RDCUUAS_SRB_BUSY &&
+          pdo->MapperOutstanding == 1, "a simulated NULL mapping returns BUSY and releases its admission");
+    failMap = 0;
+    FreeSrb(probe);
+    probe = NewRead(512, 0, 0);
+    failAlloc = 1;
+    check(SendSrb(pdo, probe) == STATUS_DEVICE_BUSY && probe->Srb.SrbStatus == RDCUUAS_SRB_BUSY &&
+          pdo->MapperOutstanding == 1, "command allocation failure returns BUSY and releases its admission");
+    failAlloc = 0;
+    FreeSrb(probe);
+    pdo->MapperDeadlines = 15;
+    blocks = allocated - 1;
+    holdMapperAbort = 1;
+    was = aborts;
+    secondsToRun = 39;
+    RunThreads();
+    check(aborts == was && t->Irp->Completed == 0, "no mapper abort before the total age");
+    secondsToRun = 1;
+    logText[0] = 0;
+    RunThreads();
+    check(aborts == was + 1 && t->Irp->Completed == 0 && lastVictim == r &&
+          mapperAbortCtl != NULL && strstr(logText, "reached 40 s, abort") != NULL,
+          "at the deadline log and ask once while retaining the IRP");
+    secondsToRun = 2;
+    RunThreads();
+    check(aborts == was + 1 && t->Irp->Completed == 0, "no repeated abort or early completion");
+    logText[0] = 0;
+    EngDone(r, RDCUUAS_SRB_ABORTED, 0, 0, 0);
+    check(t->Irp->Completed == 1 && strstr(logText, "Cancel 1") != NULL &&
+          Newest() == NULL, "engine handback completes exactly once with cancellation logged");
+    if (mapperAbortCtl != NULL) {
+        mapperAbortCtl->Complete(mapperAbortCtl);
+    }
+    mapperAbortCtl = NULL;
+    holdMapperAbort = 0;
+    check(allocated == blocks, "abort handback released the last reference");
+    FreeSrb(t);
+    free(large);
+
+    irp = PowerIrp(SystemPowerState, PowerSystemSleeping3);
+    (void)Send(fdoDev, irp);
+    RunThreads();
+    free(irp);
+    irp = PowerIrp(SystemPowerState, PowerSystemWorking);
+    (void)Send(fdoDev, irp);
+    RunThreads();
+    free(irp);
+    for (i = 0; i < 17; i++) {
+        t = NewRead(512, 1, 0);
+        t->Srb.TimeOutValue = 0;
+        logText[0] = 0;
+        (void)SendSrb(pdo, t);
+        r = Newest();
+        if (r == NULL) {
+            exit(1);
+        }
+        check(r->TimeoutS == (i == 0 ? 55UL : 20UL), "resume allowance is used once");
+        check(strstr(logText, "MDL flags") == NULL, "MDL diagnostics stay at the cap");
+        EngDone(r, RDCUUAS_SRB_SUCCESS, 0, 512, 0);
+        check(strstr(logText, "completed, Cancel") == NULL, "ordinary mapper completions are silent");
+        FreeSrb(t);
+    }
+
+    irp = PowerIrp(SystemPowerState, PowerSystemSleeping3);
+    (void)Send(fdoDev, irp);
+    RunThreads();
+    free(irp);
+    resumeAnswer = RDCUCL_E_GONE;
+    irp = PowerIrp(SystemPowerState, PowerSystemWorking);
+    (void)Send(fdoDev, irp);
+    RunThreads();
+    free(irp);
+    resumeAnswer = RDCUCL_OK;
+
+    blocks = allocated;
+    t = NewRead(512, 1, 0);
+    t->Srb.TimeOutValue = 0;
+    (void)SendSrb(pdo, t);
+    r = Newest();
+    check(r != NULL && r->TimeoutS == 20, "a failed wake clears the resume allowance");
+    was = aborts;
+    mapperAbortAnswer = RDCUCL_E_GONE;
+    secondsToRun = 41;
+    logText[0] = 0;
+    RunThreads();
+    mapperAbortAnswer = RDCUCL_OK;
+    check(aborts == was + 1 && strstr(logText, "reached 40 s, abort") == NULL &&
+          t->Irp->Completed == 0 && ((UAS_CMD *)r->Context)->Refs == 1,
+          "a failed deadline abort stays quiet at the cap and releases both tick references");
+    EngDone(r, RDCUUAS_SRB_TIMEOUT, 0, 0, 0);
+    check(t->Irp->Completed == 1 && allocated == blocks &&
+          strstr(logText, "Cancel 0") != NULL, "timed-out handback completes once and frees the command");
+    FreeSrb(t);
+
+    for (i = 0; i < 15; i++) {
+        ULONG result = i == 0 ? RDCUUAS_SRB_SUCCESS : i == 1 ? RDCUUAS_SRB_TIMEOUT : RDCUUAS_SRB_ABORTED;
+
+        t = NewRead(512, 1, 0);
+        t->Irp->Cancel = (BOOLEAN)(i == 0);
+        (void)SendSrb(pdo, t);
+        logText[0] = 0;
+        EngDone(Newest(), result, 0, 0, 0);
+        check((strstr(logText, i == 0 ? "Cancel 1" : "Cancel 0") != NULL) == (i < 14),
+              "cancelled, timed-out and aborted completion diagnostics stop after 16");
+        FreeSrb(t);
+    }
+
+    t = NewRead(512, 1, 0);
+    completeMapperSubmit = 1;
+    (void)SendSrb(pdo, t);
+    completeMapperSubmit = 0;
+    check(t->Irp->Completed == 1 && allocated == blocks, "inline submit handback releases the command");
+    FreeSrb(t);
+
+#if !defined(_WIN64)
+    /* Seed the IOS slot so an erroneous mapper STOP call is observable. */
+    check(RdcuClWhCreate(&RdcuMsClass, NULL, &Fdo()->MsHost) == RDCUCL_OK,
+          "a stopped IOS host for the mapper STOP guard");
+#endif
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "mapper STOP");
+#if !defined(_WIN64)
+    check(Fdo()->MsHost != NULL, "mapper STOP skips the IOS unbind");
+    UasFvUnbind(Fdo());
+#endif
+    RegSet(0, "RdcUsbUasMapper", REG_DWORD, 4, 0);
+    limitFound = 1;
+    limitType = REG_DWORD;
+    limitLength = 4;
+    limitValue = 131072;
+    logText[0] = 0;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && Fdo()->Mapper && Unit(1) == pdo &&
+          strstr(logText, "changed RdcUsbUasMapper 0 ignored") != NULL, "restart keeps the mapper family");
+    check(Fdo()->MaxTransfer == 131072 && noteValues[0] == 131072, "mapper honors a smaller device limit");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "stop after mapper device-limit read");
+    policyBytes = 98304;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && Fdo()->MaxTransfer == 98304 &&
+          noteValues[0] == 98304 && noteValues[1] == UAS_BR_TELE_SRC_BUS,
+          "a mapper device override cannot raise the bus limit");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "stop after mapper bus-limit read");
+    policyBytes = 2097152;
+    limitFound = 0;
+    pipeCeiling = 32768;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && Fdo()->MaxTransfer == 32768 &&
+          noteValues[0] == 32768, "mapper honors a smaller pipe limit");
+    probe = NewRead(33280, 1, 0);
+    probe->Mdl.ByteCount = 33280;
+    mapped = maps;
+    failMap = 1;
+    check(SendSrb(pdo, probe) == STATUS_INVALID_DEVICE_REQUEST &&
+          probe->Srb.SrbStatus == RDCUUAS_SRB_INVALID_REQUEST && maps == mapped,
+          "PDO refuses above the smaller engine limit even below the advertisement");
+    failMap = 0;
+    FreeSrb(probe);
+    pipeCeiling = RDCUUAS_COMMAND_MAX;
+    t = NewRead(512, 1, 0);
+    (void)SendSrb(pdo, t);
+    holdMapperAbort = 1;
+    secondsToRun = 40;
+    RunThreads();
+    holdMapperAbort = 0;
+    check(mapperAbortCtl != NULL && t->Irp->Completed == 0 &&
+          ((UAS_CMD *)mapperAbortCtl->Context)->Refs == 2,
+          "the tick returned while the original command and its abort remain outstanding");
+    blocks = allocated;
+    devices = devicesAlive;
+    firstChild = Unit(0)->Self;
+    secondChild = pdo->Self;
+#if !defined(_WIN64)
+    gone = sideGone;
+#endif
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "mapper REMOVE with an abort held");
+    check(t->Irp->Completed == 1 && t->Srb.SrbStatus == RDCUUAS_SRB_NO_DEVICE &&
+          mapperAbortCtl == NULL && allocated < blocks && devicesAlive == devices - 1,
+          "parent REMOVE drains the victim and the abort and leaves the children for their own REMOVE");
+    check(Pnp(firstChild, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          Pnp(secondChild, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS && devicesAlive == devices - 3,
+          "both mapper children can be removed after the parent");
+    FreeSrb(t);
+    checkMapperSubmitRef = 0;
+#if !defined(_WIN64)
+    check(sideGone == gone, "mapper REMOVE skips the IOS Gone callback");
+    sideOffered = 0;
+    UasFvBegin(&driver, NULL);
+#endif
+
+    RegSet(0, "RdcUsbUasMapper", REG_DWORD, 2, 1);
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "new VMM function added");
+    fdoDev = lastSource;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && !Fdo()->Mapper &&
+          Fdo()->UnitCount == 0, "malformed mapper value leaves own-IOS selected");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "own-IOS STOP");
+    RegSet(0, "RdcUsbUasMapper", REG_DWORD, 4, 1);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && !Fdo()->Mapper &&
+          Fdo()->UnitCount == 0, "a later mapper setting cannot switch an own-IOS parent");
+    check(Fdo()->MaxTransfer == 65536, "own-IOS engine stays at 64 KiB");
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "own-IOS parent removed");
+    platVmm = 0;
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "NT function added");
+    fdoDev = lastSource;
+    logText[0] = 0;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && !Fdo()->Mapper &&
+          Fdo()->MaxTransfer == 2097152 &&
+          strstr(logText, "RdcUsbUasMapper ignored on NT") != NULL, "NT ignores the mapper value and keeps its engine limit");
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "NT parent removed");
+    regCount = 0;
+    policyStatus = STATUS_NOT_SUPPORTED;
+    policyBytes = 1048576;
+}
+
+static void TestWaitSignal(void)
+{
+    KEVENT event;
+    int was = pauses;
+
+    KeInitializeEvent(&event, SynchronizationEvent, TRUE);
+    unsatisfiedWait = 1;
+    UasFeWaitSignal(&event);
+    check(!event.Signalled && pauses == was + 1 && lastPause == -10000,
+          "an anomalous wait retries after one millisecond and takes the signal");
 }
 
 /* Two function devices and the storage front end's NT side side by side
@@ -4480,6 +5520,10 @@ RDCU_TEST_MAIN_VOID(rdcuaswtBody)
     TestOtherSrbs();
     TestControl();
     TestPassThrough();
+    TestOpticalTimeout();
+    TestOpticalForms();
+    TestOpticalDirectCancel();
+    TestOpticalCancel();
     TestOpens();
     TestPower();
     TestPowerSleep();
@@ -4488,8 +5532,11 @@ RDCU_TEST_MAIN_VOID(rdcuaswtBody)
     TestStopRestart();
     TestSerialStarts();
     TestRemoveAbsentUnit();
+    TestLateSrb();
     TestKeptAndRemove();
     TestVmm();
+    TestMapper();
+    TestWaitSignal();
 #if !defined(_WIN64)
     TestVmmSide();
 #endif
@@ -4498,6 +5545,12 @@ RDCU_TEST_MAIN_VOID(rdcuaswtBody)
     TestJoin98();
     TestTelemetry();
     TestPolicy();
+    TestDiskStop();
+    TestOpticalRemoval();
+    TestBackgroundPower();
+    TestOpticalQueryVeto();
+    TestOpticalSleepHandback();
+    TestPdoRundown();
     check(hostsLive == 0, "no host left");
 
     printf("rdcuaswt: %d checks, %d failures\n", checks, failures);

@@ -1,6 +1,6 @@
 /* srb.h - the SCSI request block for the host test of the UAS WDM front
  * end's small kernel (tests/host/uaswdm/wdm.h): the fields and numbers
- * src/class/uas/rdcuaspd.c reads, at the values srb.h of the Windows 2000
+ * src/basic/uas/rdcuaspd.c reads, at the values srb.h of the Windows 2000
  * DDK gives them (record 0029, section "What was read"); the layout is not
  * Windows'.
  *

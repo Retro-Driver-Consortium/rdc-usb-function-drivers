@@ -262,24 +262,24 @@
    "reason": "The file's name here and its origin, as the storage core's files carry theirs (record 0017, section 10.1)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     4,
-    5
+    6
    ],
-   "sha1": "d46df3f8e2cce32de31da0db2b1e317e6ac9a145",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
+   "sha1": "1af6dc31d8c585e6c2653cb70537ec9c70dcb2a4",
    "text": [
     "#include \"rdcuauen.h\"",
     "#include \"rdcuausr.h\"",
-    "#ifdef _MSC_VER",
-    "/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of a constant",
-    "   condition (SB_ON), of int narrowed by assignment and of assignment in a condition */",
-    "#pragma warning(disable: 4127 4244 4706)",
-    "#endif"
+    "/* The host of this engine does not provide Sound Blaster emulation. */",
+    "static int sb_on(void)",
+    "{",
+    "    return 0;",
+    "}"
    ],
-   "reason": "The headers by their names here (record 0017, section 10.1); three of MSVC 6.0's level-4 warnings off for this file, which WINUSB 1.4-pre builds with Open Watcom alone and which Open Watcom 2 builds with no warning at -w3, so that its lines stay as they arrived (record 0017, section 10.4)."
+   "reason": "The headers by their names here (record 0017, section 10.1). The disabled backend predicate replaces the constant Sound Blaster condition."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -390,6 +390,51 @@
    "reason": "The cache flush through the host's table: CPUID, CLFLUSH and WBINVD are the host's (record 0017, section 10.2; question 474)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    386,
+    386
+   ],
+   "sha1": "d88ff99beb097df9b1031ccd9336317587859378",
+   "text": [
+    "        dst[i * 2 + 1] = (s16)(s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l);"
+   ],
+   "reason": "Convert the promoted integer explicitly at the narrowing assignment."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    454,
+    454
+   ],
+   "sha1": "24869253522ae6b870a68ae4827efdd389e99864",
+   "text": [
+    "        r = ringp(s);",
+    "        if (!r) continue;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    476,
+    476
+   ],
+   "sha1": "3121ebef811aa604f72ec23a3cc934c222eae808",
+   "text": [
+    "        if (!s->used || s->dir || s->dev != a->index) continue;",
+    "        r = ringp(s);",
+    "        if (!r) continue;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+  },
+  {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
     490,
@@ -402,6 +447,38 @@
     "    u32 ms = h->latms ? h->latms : (lowlat ? host.latlow : host.lat) + h->adapt;"
    ],
    "reason": "The default latency from the host's table, in place of plat_mode: WINUSB 1.4-pre's 70 ms in its VxD, 40 and 400 ms on DOS are the table's values for those hosts (record 0017, section 10.2; question 474)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    505,
+    505
+   ],
+   "sha1": "f8b04921ec7d1fac7158f998f73036ffa2f8a018",
+   "text": [
+    "        if (!s->used || !s->running || s->dir || s->dev != a->index || s->rt || s->ds) continue;",
+    "        r = ringp(s);",
+    "        if (!r) continue;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    546,
+    546
+   ],
+   "sha1": "894573f60747515128fffd1ba4d010762f057bc9",
+   "text": [
+    "        if (!s->used || !s->rt || s->dev != a->index) continue;",
+    "        r = ringp(s);",
+    "        if (!r) continue;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -430,6 +507,22 @@
    "reason": "The engine's log line left out: the contract's log takes a finished line (rdcuclsv.h, RdcuClLogLine) and the engine has no formatter (record 0017, section 10.2; question 474)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    658,
+    658
+   ],
+   "sha1": "e7dfe8e1e785c3b14cda69ff288026b46299224f",
+   "text": [
+    "            if (!s->used || !s->running || !s->dir || s->dev != a->index) continue;",
+    "            r = ringp(s);",
+    "            if (!r) continue;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+  },
+  {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
     680,
@@ -444,6 +537,48 @@
     "    if (h->running || a->gone || !h->size || !h->rate) return;"
    ],
    "reason": "The one place every start of a direction passes: a direction its device does not have (a function attached again with one side only, or a device given with one ring) is not started, so neither the service's modulo by the ring's size nor the synthesizer's rate set from it is ever reached with 0 (record 0017, section 10.1)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    707,
+    707
+   ],
+   "sha1": "4aae5fd82e33845eb6381ae73e3527503820d3e4",
+   "text": [
+    "           (!dir && a->index == rt_dev && sb_on());"
+   ],
+   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    717,
+    717
+   ],
+   "sha1": "4aae5fd82e33845eb6381ae73e3527503820d3e4",
+   "text": [
+    "           (!dir && a->index == rt_dev && sb_on());"
+   ],
+   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    735,
+    735
+   ],
+   "sha1": "6146554de549c3329f3c845b264ba4aed0f9fb7e",
+   "text": [
+    "        if (a->index == rt_dev && sb_on() && !a->out.running) hw_start(a, 0);"
+   ],
+   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -546,6 +681,66 @@
    "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1017,
+    1017
+   ],
+   "sha1": "311832e8d1a1f6f6ee1542d47344e46639373edc",
+   "text": [
+    "    if (!s || s->ds != DS_SECONDARY) return;",
+    "    a = adev_get(s->dev);",
+    "    if (!a || a->gone) return;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1065,
+    1065
+   ],
+   "sha1": "5796ba977caa2c170b0e60bb62d82fd736678b8b",
+   "text": [
+    "    if (!s) return;",
+    "    a = adev_get(s->dev);",
+    "    if (!a || s->rate == rate) return;"
+   ],
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1141,
+    1141
+   ],
+   "sha1": "be43ce59b5453bf555b095410b7d7292790f8e2c",
+   "text": [
+    "        if (!f || f->gone || !f->fastpoll || (f == a && sb_on())) continue;"
+   ],
+   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1145,
+    1145
+   ],
+   "sha1": "724abf10b2561b2da48366df8ea386e0c4fdcf49",
+   "text": [
+    "    if (!a || a->gone || !sb_on()) return;"
+   ],
+   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
+  },
+  {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
     1162,
@@ -592,18 +787,20 @@
    "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     932,
     932
    ],
    "sha1": "606f047f17bceb119c13d9a89947a285f00e88e8",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
    "text": [
-    "    if (!s || !(a = adev_get(s->dev)) || a->gone || !AE_HAS(a, 0)) return -1;"
+    "    if (!s) return -1;",
+    "    a = adev_get(s->dev);",
+    "    if (!a || a->gone || !AE_HAS(a, 0)) return -1;"
    ],
-   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+   "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1). Separate the lookup from the condition while preserving short-circuit evaluation."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -808,21 +1005,21 @@
    "reason": "As above: the value a parameter, the saved settings the host's (question 473); and the source no longer given to a device that is gone, as the volumes and the mute are not, so that a function detached is not called; the source is kept and given to it when it is registered again (record 0017, section 10.1)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     1255,
     1259
    ],
    "sha1": "c9f64bd03401faacf4e87dcc9ad18b1656a4c1e3",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
    "text": [
-    "            a->mute = val != 0;",
+    "            a->mute = (u8)(val != 0);",
     "            if (a->ops->set_vol && !a->gone) a->ops->set_vol(a, MX_MASTER, hwval(a, MX_MASTER));",
     "        }",
     "        *ret = a->mute;"
    ],
-   "reason": "As above (question 473)."
+   "reason": "As above (question 473). Convert the promoted integer explicitly at the narrowing assignment."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -991,24 +1188,62 @@
    "reason": "The file's name here and its origin (record 0017, section 10.1)."
   },
   {
+   "dest": "src/class/audio/rdcuausy.c",
    "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "kind": "replace",
    "lines": [
     4,
     5
    ],
    "sha1": "9f3e959522159a910563a79a6571bb8869d25416",
-   "dest": "src/class/audio/rdcuausy.c",
-   "kind": "replace",
    "text": [
     "#include \"rdcuauen.h\"",
-    "#include \"rdcuaust.h\"",
-    "#ifdef _MSC_VER",
-    "/* the file as WINUSB 1.4-pre has it, for Open Watcom: MSVC 6.0's level 4 warns of int narrowed",
-    "   by assignment */",
-    "#pragma warning(disable: 4244)",
-    "#endif"
+    "#include \"rdcuaust.h\""
    ],
-   "reason": "The headers by their names here; one of MSVC 6.0's level-4 warnings off for this file, as rdcuauen.c (record 0017, section 10.4)."
+   "reason": "The headers by their names here. Explicit conversions below replace the warning override."
+  },
+  {
+   "dest": "src/class/audio/rdcuausy.c",
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "kind": "replace",
+   "lines": [
+    183,
+    183
+   ],
+   "sha1": "fd418a5a57117ffd21e53535b4ed14e44dad6563",
+   "text": [
+    "static int running_status;"
+   ],
+   "reason": "Store the MIDI running status in the integer type of the status selection expression."
+  },
+  {
+   "dest": "src/class/audio/rdcuausy.c",
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "kind": "replace",
+   "lines": [
+    300,
+    301
+   ],
+   "sha1": "bf7c17414af7157413ba38d5d270a568014c5940",
+   "text": [
+    "        v->cst = (u8)(v->p->catk ? ST_ATK : ST_DEC);",
+    "        v->mst = (u8)(v->p->matk ? ST_ATK : ST_DEC);"
+   ],
+   "reason": "Convert the promoted integer explicitly at the narrowing assignment."
+  },
+  {
+   "dest": "src/class/audio/rdcuausy.c",
+   "source": "candidate/winusb-1.4-pre/audio/synth.c",
+   "kind": "replace",
+   "lines": [
+    480,
+    480
+   ],
+   "sha1": "2adeafe7f5a0f87b8b552c3d13db871f6bdea9cd",
+   "text": [
+    "                mbuf[0] = (u8)running_status;"
+   ],
+   "reason": "Convert the running-status value to a byte when writing it into the MIDI message."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/synth.c",

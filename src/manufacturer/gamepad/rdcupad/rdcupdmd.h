@@ -8,11 +8,8 @@
 #define RDCUPDMD_H
 
 #include <wdm.h>
-#pragma warning(push)
-#pragma warning(disable:4200)   /* zero-sized arrays in usbdi.h */
 #include <usbdi.h>
 #include <usbioctl.h>
-#pragma warning(pop)
 #include <hidclass.h>
 #include "rdcupdco.h"
 

@@ -6,7 +6,7 @@
 # nowhere, and DriverEntry reads the facts before anything else.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-plat.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Exit 0 when each test built with no
 # warning and passed, every altered copy was caught and the uses hold; 1
@@ -16,6 +16,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -24,6 +25,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -81,10 +83,11 @@ function Build-Plat {
     if ($With -eq "") { $With = Join-Path $Plat "rdcuplat.c" }
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    & cl.exe /nologo /W4 /WX /DRDCU_PLAT_HOST @Opt "/I$Plat" "/Fe$exe" "/Fo$Dir\" $Test $With *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe /nologo /W4 /WX /DRDCU_PLAT_HOST @Opt "/I$Plat" "/Fe$exe" "/Fo$Dir\" $Test $With *> $log }
+    Invoke-HostTestCl $exe /nologo /W4 /WX /DRDCU_PLAT_HOST @Opt "/I$Plat" "/Fe$exe" "/Fo$Dir\" $Test $With *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /DRDCU_PLAT_HOST @Opt "/I$Plat" "/Fe$exe" "/Fo$Dir\" $Test $With *> $log }
     $code = $LASTEXITCODE
     $ErrorActionPreference = $old
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -95,7 +98,7 @@ function Run-Plat {
     param([string]$Exe)
     $e = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $text = @(& $Exe 2>&1 | ForEach-Object { "$_" })
+    $text = @(Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
     $ErrorActionPreference = $e
     return @{ Code = $code; Text = $text }

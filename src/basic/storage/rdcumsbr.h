@@ -84,7 +84,7 @@ int RdcuMsBrExit(RDCUMS_BR *Route, const RDCU_MSBV_LINK *Link,
                  RDCU_MSBV_SERVICE Service, void *Context, RDCUMS_BR_BYTE Out);
 
 struct _RDCUMS_IP_IOR;
-/* The locked IOS calldown uses the same block planner as the WDM path. */
+/* The locked IOS calldown uses direct pieces of the scatter list. */
 unsigned int RdcuMsBrRequest(RDCUMS_BR *Route, RDCU_MSBV_SERVICE Service, void *Context,
                              const struct _RDCUMS_IP_IOR *Ior, ULONG MaxXfer);
 

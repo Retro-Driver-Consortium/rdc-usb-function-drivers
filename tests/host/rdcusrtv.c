@@ -288,6 +288,7 @@ static void TestLine(void)
     AC_U8 lc[7];
     AC_DCB d, r;
     AC_LINE line;
+    size_t dcbSize = sizeof(d);
 
     AcEncodeLineCoding(115200, 0, 0, 8, lc);
     CHECK(lc[0] == 0x00 && lc[1] == 0xC2 && lc[2] == 0x01 && lc[3] == 0x00);
@@ -300,7 +301,7 @@ static void TestLine(void)
     CHECK(AcMapBaud(0xFF23) == 128000 && AcMapBaud(0xFF27) == 256000);
     CHECK(AcMapBaud(0xFF19) == 0 && AcMapBaud(0xFF1A) == 0);
     CHECK(AcMapBaud(1200) == 1200 && AcMapBaud(921600) == 921600 && AcMapBaud(0) == 0);
-    CHECK(sizeof(AC_DCB) == 48);
+    CHECK(dcbSize == 48);
 
     AcDefaultDcb(&d, 4096);
     AcDcbToLine(&d, &line);

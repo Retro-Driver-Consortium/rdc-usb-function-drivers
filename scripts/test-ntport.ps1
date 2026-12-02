@@ -11,7 +11,7 @@
 # that it must refuse.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-ntport.ps1
-#       [-NoMutants] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # This repository supplies rdcutypes.h. Every test is built at every
 # run. Exit 0 when each leg built with no warning and passed, every altered
@@ -22,6 +22,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0
@@ -30,6 +31,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
+. (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -137,16 +139,17 @@ function Build-Test {
     }
     if ($Tool -eq "cl") {
         $i = @($inc | ForEach-Object { "/I$_" })
-        $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
         if ($code -ne 0 -and (Test-CompilerFault $log)) {
             Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log))
-            $code = Invoke-Quiet { & cl.exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
+            $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @i "/Fe$exe" "/Fo$Dir\" $Test $srcP $srcK } $log
         }
     } else {
         $i = @($inc | ForEach-Object { "-i=$_" })
-        $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt @Opt @i "-fe=$exe" "-fo=$Dir\" $Test $srcP $srcK } $log
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @i "-fe=$exe" "-fo=$Dir\" $Test $srcP $srcK } $log
     }
-    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
+        (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {
         Get-Content -LiteralPath $log | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }
         return ""
     }
@@ -157,7 +160,7 @@ function Run-Test {
     param([string]$Exe)
     $e = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $text = @(& $Exe 2>&1 | ForEach-Object { "$_" })
+    $text = @(Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
     $ErrorActionPreference = $e
     return @{ Code = $code; Text = $text }
@@ -185,7 +188,16 @@ function Build-Layout {
     $env:PATH = "$Bin;$w\bin\x86;$($oldEnv['PATH'])"
     $env:INCLUDE = ""
     $env:LIB = ""
-    return (Invoke-Quiet { & (Join-Path $Bin "cl.exe") /nologo /c /W4 /WX @Def @i "/Fo$Dir\rdcuhcnl.obj" $Layout } (Join-Path $Dir "rdcuhcnl.build.log"))
+    $log = Join-Path $Dir "rdcuhcnl.build.log"
+    $code = Invoke-Quiet { & (Join-Path $Bin "cl.exe") /nologo /c /W4 /WX @Def @i "/Fo$Dir\rdcuhcnl.obj" $Layout } $log
+    $text = @(Get-Content -LiteralPath $log)
+    # The layout assertions use arrays with a negative size on mismatch.
+    return @{
+        Code = $code
+        Warning = [bool]($text -match "warning|Warning!")
+        Mismatch = [bool]($text -match 'rdcuhcnl\.c\(\d+\)\s*:\s*error C2118:')
+        Log = $log
+    }
 }
 
 $bad = $false
@@ -255,9 +267,12 @@ try {
         $targets = @(@{ Name = "x86"; Bin = "$w\bin\x86\x86"; Def = @("/D_X86_=1", "/Di386=1") },
                      @{ Name = "amd64"; Bin = "$w\bin\x86\amd64"; Def = @("/D_AMD64_=1", "/D_WIN64=1") })
         foreach ($t in $targets) {
-            $code = Build-Layout (Join-Path $Out ("layout-" + $t.Name)) $t.Bin $t.Def
-            Write-Host "layout-$($t.Name): compile exit $code"
-            if ($code -ne 0) { $bad = $true }
+            $result = Build-Layout (Join-Path $Out ("layout-" + $t.Name)) $t.Bin $t.Def
+            Write-Host "layout-$($t.Name): compile exit $($result.Code)"
+            if ($result.Code -ne 0 -or $result.Warning) {
+                Get-Content -LiteralPath $result.Log | ForEach-Object { Write-Host "   $_" }
+                $bad = $true
+            }
         }
         $refused = 0
         $head = [System.IO.File]::ReadAllText((Join-Path $Part "rdcuhcnp.h"))
@@ -267,8 +282,11 @@ try {
             $dir = Join-Path $Out ("layout-mutant-" + $lm.Name)
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $dir "rdcuhcnp.h"), $head.Substring(0, $at) + $lm.New + $head.Substring($at + $lm.Old.Length), (New-Object System.Text.ASCIIEncoding))
-            $code = Build-Layout $dir $targets[0].Bin $targets[0].Def $dir
-            if ($code -eq 0) { Write-Host "altered header $($lm.Name): NOT REFUSED"; $bad = $true } else { $refused++ }
+            $result = Build-Layout $dir $targets[0].Bin $targets[0].Def $dir
+            if ($result.Code -eq 0 -or $result.Warning -or -not $result.Mismatch) {
+                Write-Host "altered header $($lm.Name): layout mismatch not proved (see $($result.Log))"
+                $bad = $true
+            } else { $refused++ }
         }
         Write-Host "altered headers: $refused of $($LayoutMutants.Count) refused by the layout check"
     }

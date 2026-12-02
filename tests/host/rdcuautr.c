@@ -7,11 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "rdcuaura.h"
-/* rdcuauwa.h is a header of static helpers; this test uses only the
- * wall-clock ones (watchtest.c covers the bus-time ones), so MSVC 6.0
- * /W4 would refuse the unused rest (C4505). */
-#pragma warning(disable: 4505)
-#include "rdcuauwa.h"
+#include "rdcuauwk.h"
 
 static unsigned int checks;
 static void Verify(int result,unsigned int line,const char *expression)

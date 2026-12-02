@@ -1,5 +1,7 @@
 # The webcam front end's request policy, on the build host
 
+Open Watcom commands recorded without -we are from earlier runs. Current host-test scripts use `-we`.
+
 Readings of design record 0044, sections 14 and 15: the requests' policy and ownership of the webcam front end (`src/class/video/rdcuvdfl.c`, `rdcuvdfl.h`), its arrival from `uvc98` and its host test. Host test only: no stream class, no system, no camera; the WDM file that uses the policy (record 0044, step 4) is not made, so nothing here runs in a guest.
 
 ## What was run

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-# check-uasinf.py - the UAS driver INF, src/class/uas/rdcuas.inf
-# (design record 0052, sections 2 and 3): ASCII and CRLF, the single class
-# line, referenced sections, hardware settings and string keys.
+# check-uasinf.py - the shipped and lab UAS INFs (records 0052 and 0085):
+# ASCII and CRLF, class models, referenced sections, hardware settings,
+# string keys and agreement of the shared sections.
 #
-#   python -B scripts/check-uasinf.py               check the INF
-#   python -B scripts/check-uasinf.py --self-test   check it, then each
-#                                                   altered copy of it, each
-#                                                   of which must be caught
+#   python -B scripts/check-uasinf.py               check both INFs
+#   python -B scripts/check-uasinf.py --self-test   also check altered copies
 #
 # No file of Windows is read here.
 #
@@ -20,7 +18,9 @@ import re
 import sys
 
 DEFAULT_INF = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "..", "src", "class", "uas", "rdcuas.inf")
+                           "..", "src", "basic", "uas", "rdcuas.inf")
+
+DEFAULT_LAB_INF = os.path.join(os.path.dirname(DEFAULT_INF), "lab", "rdcuasmp.inf")
 
 CLASS_ID = "USB\\Class_08&SubClass_06&Prot_62"
 MANUFACTURER_VALUE = "UasModels,NTamd64"
@@ -30,11 +30,14 @@ MANUFACTURER_VALUE = "UasModels,NTamd64"
 CATALOG = "rdcuas.cat"
 
 # The INF binds the class line alone by the maintainers' decision
-# (record 0052, section 2). Each entry is (install section, compatible id).
-DRIVES = (("Uas.Dev", CLASS_ID),)
+# (record 0052, section 2). Each entry is (string key, section, compatible id).
+OWN_MODEL = ("%uasdesc%", "uas.dev", CLASS_ID.casefold())
+MAP_MODEL = ("%uasmapdesc%", "uas.mapdev", CLASS_ID.casefold())
+MODEL_SECTIONS = ("uasmodels", "uasmodels.ntamd64")
+MAP_DESC = '"USB Attached SCSI Storage, Windows Map (RDC)"'
 
 REQUIRED_SECTIONS = (
-    "Uas.Dev", "Uas.Dev.HW",
+    "Uas.Dev", "Uas.Dev.HW", "Uas.MapDev", "Uas.MapDev.HW", "Uas.Map.HW.AddReg",
     "Uas.Dev.NTx86", "Uas.Dev.NTx86.Services", "Uas.Dev.NTx86.HW",
     "Uas.Dev.NTamd64", "Uas.Dev.NTamd64.Services", "Uas.Dev.NTamd64.HW",
     "Uas.Param98.AddReg", "Uas.ParamNt.AddReg",
@@ -53,11 +56,16 @@ PARAMNT_ADDREG = (
 SETTINGS = (
     ("Uas.Param98.AddReg", PARAM98_ADDREG),
     ("Uas.ParamNt.AddReg", PARAMNT_ADDREG),
+    ("Uas.Map.HW.AddReg", (
+        'upperfilters,0,"USBNTMAP.SYS"',
+        "RdcUsbUasMapper,0x00000001,01,00,00,00",
+    )),
 )
 
 # The AddReg section each device hardware section must name.
 HW_ADDREG = (
     ("Uas.Dev.HW", "Uas.Param98.AddReg"),
+    ("Uas.MapDev.HW", "Uas.Map.HW.AddReg,Uas.Param98.AddReg"),
     ("Uas.Dev.NTx86.HW", "Uas.ParamNt.AddReg"),
     ("Uas.Dev.NTamd64.HW", "Uas.ParamNt.AddReg"),
 )
@@ -65,8 +73,8 @@ HW_ADDREG = (
 KEY_RE = re.compile(r"%([^%\r\n]+)%")
 
 
-def check_bytes(data, label):
-    """Returns (checks made, failures) for the bytes of one INF."""
+def check_bytes(data, label, lab=False):
+    """Return the check count, failures and shared section content of one INF."""
     checks = [0]
     fails = []
 
@@ -95,7 +103,7 @@ def check_bytes(data, label):
             break
     want(not fails, "the text is ASCII with CRLF and no other control byte")
     if fails:
-        return checks[0], fails
+        return checks[0], fails, {}
 
     text = data.decode("ascii")
     lines = text.split("\r\n")
@@ -167,33 +175,25 @@ def check_bytes(data, label):
              "[Version]: catalog keys %r, expected CatalogFile.NTamd64=%s alone"
              % (cats, CATALOG))
 
-    # [UasModels] and [UasModels.NTamd64]: the same model lines as DRIVES.
-    expected_models = [(d[0], d[1]) for d in DRIVES]
-    for sec in ("UasModels", "UasModels.NTamd64"):
+        driverver = [v for (_, k, v) in version if k.casefold() == "driverver"]
+        want(len(driverver) == 1 and
+             re.fullmatch(r"@DRIVERVER_DATE@,[0-9]+(?:\.[0-9]+){3}", driverver[0]),
+             "[Version]: expected one DriverVer with the build date token and version")
+
+    wanted_models = ([MAP_MODEL], []) if lab else ([OWN_MODEL], [OWN_MODEL])
+    for sec, expected in zip(MODEL_SECTIONS, wanted_models):
         model_entries = entries(sec)
         want(model_entries is not None, "no [%s]" % sec)
         if model_entries is None:
             continue
-        got = []
-        wellformed = True
-        for (number, key, value) in model_entries:
-            if key.casefold() != "%uasdesc%":
-                want(False, "[%s] line %d: key %r, expected %%UasDesc%%"
-                     % (sec, number, key))
-                wellformed = False
-                continue
-            parts = [p.strip() for p in value.split(",")]
-            if len(parts) != 2 or not parts[0] or not parts[1]:
-                want(False, "[%s] line %d: %r, expected section,id"
-                     % (sec, number, value))
-                wellformed = False
-                continue
-            got.append((parts[0], parts[1]))
-        if wellformed:
-            want([(s.casefold(), i.casefold()) for (s, i) in got]
-                 == [(s.casefold(), i.casefold()) for (s, i) in expected_models],
-                 "[%s]: models %r, expected %r"
-                 % (sec, got, expected_models))
+        got = [(key.casefold(), *(part.strip().casefold() for part in value.split(",")))
+               for (_, key, value) in model_entries]
+        want(got == expected, "[%s]: models %r, expected %r" % (sec, got, expected))
+
+    want(norm(entries("Uas.MapDev")) == [("addreg", "uas.addreg"), ("copyfiles", "uas.copyfiles")],
+         "[Uas.MapDev] shares the own-IOS driver loader and copy list")
+    want(not any(sec.startswith("uas.mapdev.nt") for sec in sections),
+         "mapper install sections are undecorated only")
 
     # No other USB id may appear in any section or field.
     for mid in re.findall(r'USB\\[^\s,;"%]+', active, re.IGNORECASE):
@@ -255,6 +255,8 @@ def check_bytes(data, label):
     want(strings is not None, "no [Strings]")
     if strings is not None:
         defined = set(k.casefold() for (_, k, _) in strings)
+        want([v for (_, k, v) in strings if k.casefold() == "uasmapdesc"] == [MAP_DESC],
+             "[Strings]: expected the approved mapper description")
         # %12% and its like are the system's own strings, not [Strings] keys.
         used = set(m.casefold() for m in KEY_RE.findall(active)
                    if not m.isdigit())
@@ -262,7 +264,24 @@ def check_bytes(data, label):
              "every %%key%% used is defined; missing %s"
              % sorted(used - defined))
 
-    return checks[0], fails
+    # The validated shipped INF supplies the common table for the lab INF.
+    # Keep string values case-sensitive and ignore line numbers.
+    shared = {sec: [(key, value) for _, key, value in info["entries"]]
+              for sec, info in sections.items() if sec not in MODEL_SECTIONS}
+    return checks[0], fails, shared
+
+
+def check_pair(shipped, lab, labels):
+    shipped_count, shipped_fails, shipped_sections = check_bytes(shipped, labels[0])
+    lab_count, lab_fails, lab_sections = check_bytes(lab, labels[1], lab=True)
+    checks = shipped_count + lab_count
+    fails = shipped_fails + lab_fails
+    if not fails:
+        for section in sorted(shipped_sections.keys() | lab_sections.keys()):
+            checks += 1
+            if shipped_sections.get(section) != lab_sections.get(section):
+                fails.append("%s: [%s] differs from %s" % (labels[1], section, labels[0]))
+    return checks, fails
 
 
 def replace(data, old, new):
@@ -303,7 +322,27 @@ def add_model_line(data, line):
 
 
 # Each altered copy is a function of the INF's bytes; each must be caught.
+MAP_LINE = b"%UasMapDesc%=Uas.MapDev,USB\\Class_08&SubClass_06&Prot_62"
+OWN_LINE = b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_62"
+
 MUTANTS = (
+    ("mapper model line present again (second match for the id)",
+     lambda d: add_model_line(d, MAP_LINE)),
+    ("second own-IOS line for the same id",
+     lambda d: add_model_line(d, OWN_LINE)),
+    ("mapper model placed first",
+     lambda d: add_line_before(d, OWN_LINE, MAP_LINE)),
+    ("mapper model added on NT",
+     lambda d: add_line_before(d, b"[SourceDisksNames]", MAP_LINE)),
+    ("mapper loader missing", lambda d: remove_line(d, b"[Uas.MapDev]")),
+    ("mapper hardware settings bypassed",
+     lambda d: replace(d, b"AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg", b"AddReg=Uas.AddReg")),
+    ("upper filter removed", lambda d: remove_line(d, b'HKR,,upperfilters,0,"USBNTMAP.SYS"')),
+    ("mapper value disabled",
+     lambda d: replace(d, b"RdcUsbUasMapper,0x00000001,01", b"RdcUsbUasMapper,0x00000001,00")),
+    ("mapper value set to preserve the existing value",
+     lambda d: replace(d, b"RdcUsbUasMapper,0x00000001", b"RdcUsbUasMapper,0x00000003")),
+    ("mapper description changed", lambda d: replace(d, b"Windows Map (RDC)", b"Mapper (RDC)")),
     ("a Prot_50 class line added",
      lambda d: add_model_line(
          d, b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_50")),
@@ -372,63 +411,85 @@ MUTANTS = (
 )
 
 
+LAB_MUTANTS = (
+    ("own-IOS model added", lambda d: add_model_line(d, OWN_LINE)),
+    ("Map model duplicated", lambda d: add_model_line(d, MAP_LINE)),
+    ("Map model missing", lambda d: remove_line(d, MAP_LINE)),
+    ("Map model uses own-IOS install section",
+     lambda d: replace(d, b"%UasMapDesc%=Uas.MapDev,", b"%UasMapDesc%=Uas.Dev,")),
+    ("Map model added on amd64",
+     lambda d: add_line_before(d, b"[SourceDisksNames]", MAP_LINE)),
+    ("Map filter removed", lambda d: remove_line(d, b'HKR,,upperfilters,0,"USBNTMAP.SYS"')),
+    ("source disk changed", lambda d: replace(d, b"rdcuas.sys=1", b"rdcuas.sys=2")),
+    ("destination changed",
+     lambda d: replace(d, b"DefaultDestDir=10,System32", b"DefaultDestDir=11,System32")),
+    ("extra CopyFiles entry", lambda d: add_line_before(d, b"[Strings]", b"extra.sys")),
+    ("disk label changed", lambda d: replace(d, b"Driver Disk", b"Lab Disk")),
+    ("version changed",
+     lambda d: replace(d, b"DriverVer=@DRIVERVER_DATE@,", b"DriverVer=@DRIVERVER_DATE@,99")),
+    ("DriverVer token changed",
+     lambda d: replace(d, b"@DRIVERVER_DATE@", b"@OTHER_DATE@")),
+    ("catalog changed", lambda d: replace(d, b"rdcuas.cat", b"rdcuasmp.cat")),
+    ("extra section", lambda d: d + b"[Extra]\r\n"),
+)
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
-        description="Check the UAS driver INF, rdcuas.inf (record 0052).")
+        description="Check the shipped and lab UAS driver INFs (record 0085).")
     parser.add_argument("--inf", default=DEFAULT_INF,
-                        help="the INF to check")
+                        help="the shipped INF to check")
+    parser.add_argument("--lab-inf", default=DEFAULT_LAB_INF,
+                        help="the Map lab INF to check")
     parser.add_argument("--self-test", action="store_true",
                         help="also check altered copies, each of which must "
                              "be caught")
     args = parser.parse_args(argv)
 
-    path = os.path.normpath(args.inf)
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError as error:
-        print("FAIL: cannot read %s: %s" % (path, error))
-        return 1
-
-    label = os.path.basename(path)
-    checks, fails = check_bytes(data, label)
-    for failure in fails:
-        print("FAIL: " + failure)
-    if not args.self_test:
-        if fails:
-            print("check-uasinf: %d checks, %d failures" % (checks, len(fails)))
+    paths = [os.path.normpath(path) for path in (args.inf, args.lab_inf)]
+    labels = [os.path.basename(path) for path in paths]
+    pair = []
+    for path in paths:
+        try:
+            with open(path, "rb") as handle:
+                pair.append(handle.read())
+        except OSError as error:
+            print("FAIL: cannot read %s: %s" % (path, error))
             return 1
-        print("OK: check-uasinf: %s, %d checks, no failures" % (label, checks))
+
+    checks, fails = check_pair(*pair, labels)
+    if fails:
+        for failure in fails:
+            print("FAIL: " + failure)
+        print("FAIL: check-uasinf: %d checks, %d failures" % (checks, len(fails)))
+        return 1
+    print("OK: check-uasinf: %s, %d checks, no failures" % (", ".join(labels), checks))
+    if not args.self_test:
         return 0
 
     bad = 0
-    if fails:
-        print("FAIL: the INF itself: %d failures" % len(fails))
-        bad += 1
     caught = 0
-    for name, mutate in MUTANTS:
-        try:
-            altered = mutate(data)
-        except (ValueError, TypeError) as error:
-            print("FAIL: altered copy %r could not be made: %s"
-                  % (name, error))
-            bad += 1
-            continue
-        _, altered_fails = check_bytes(altered, "altered copy: " + name)
-        if altered_fails:
-            caught += 1
-        else:
-            print("FAIL: altered copy %r passed the check" % name)
-            bad += 1
-    total = len(MUTANTS)
-    if bad:
-        print("FAIL: check-uasinf self-test: %d checks on the INF, %d "
-              "failures; %d of %d altered copies caught"
-              % (checks, len(fails), caught, total))
-        return 1
-    print("OK: check-uasinf self-test: %d checks on the INF, no failures; "
-          "%d of %d altered copies caught" % (checks, caught, total))
-    return 0
+    for index, mutants in enumerate((MUTANTS, LAB_MUTANTS)):
+        for name, mutate in mutants:
+            name = "%s: %s" % (labels[index], name)
+            altered = pair.copy()
+            try:
+                altered[index] = mutate(pair[index])
+            except (ValueError, TypeError) as error:
+                print("FAIL: altered copy %r could not be made: %s" % (name, error))
+                bad += 1
+                continue
+            _, altered_fails = check_pair(*altered, labels)
+            if altered_fails:
+                caught += 1
+            else:
+                print("FAIL: altered copy %r passed the check" % name)
+                bad += 1
+    total = len(MUTANTS) + len(LAB_MUTANTS)
+    status = "FAIL" if bad else "OK"
+    print("%s: check-uasinf self-test: %d of %d altered copies caught"
+          % (status, caught, total))
+    return int(bool(bad))
 
 
 if __name__ == "__main__":

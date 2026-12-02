@@ -14,6 +14,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "arrival"))
+from candidate_history import candidate_bytes  # noqa: E402
 from snapshot import check_plan  # noqa: E402
 PLAN = os.path.join(HERE, "rtsx-files.json")
 RANGE_MAP = os.path.join(HERE, "rtsx-ranges.json")
@@ -156,23 +157,10 @@ class Map(object):
 
 
 def read_candidate(m):
-    out = {}
-    root = os.path.join(REPO_ROOT, m["candidate"])
-    for r in m["ranges"]:
-        s = r["source"]
-        if s in out:
-            continue
-        p = os.path.join(root, s)
-        if os.path.isfile(p):
-            with open(p, "rb") as f:
-                out[s] = lf_lines(f.read())
-    plan = read_json(PLAN)
-    for it in plan["files"]:
-        p = os.path.join(root, it["name"])
-        if it["name"] not in out and os.path.isfile(p):
-            with open(p, "rb") as f:
-                out[it["name"]] = lf_lines(f.read())
-    return out
+    names = {r["source"] for r in m["ranges"]}
+    names.update(it["name"] for it in read_json(PLAN)["files"])
+    return {name: lf_lines(candidate_bytes(m["candidate"] + "/" + name))
+            for name in sorted(names)}
 
 
 def read_dest(dest):

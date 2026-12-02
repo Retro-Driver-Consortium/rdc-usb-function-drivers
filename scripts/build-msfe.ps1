@@ -105,6 +105,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot "vxd-link.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -134,7 +135,8 @@ if ($ReadOnlyProbe) { $ProbeFlags += @("/DRDCUMS_READ_ONLY_PROBE") }
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Storage = Join-Path $Root "src\basic\storage"
-$Uas = Join-Path $Root "src\class\uas"
+$Uas = Join-Path $Root "src\basic\uas"
+$Cdrom = Join-Path $Root "src\basic\cdrom"
 $Rtsx = Join-Path $Root "src\manufacturer\storage\rtsxusb"
 $Inc = Join-Path $Root "src\include"
 $Sources = @("$Storage\rdcumswd.c", "$Storage\rdcumsco.c", "$Common\rdcuclut.c", "$Common\rdcuclsx.c",
@@ -144,25 +146,24 @@ $Sources = @("$Storage\rdcumswd.c", "$Storage\rdcumsco.c", "$Common\rdcuclut.c",
 # The x86 image alone: the NT side (record 0029, section 11) and the I/O
 # Supervisor side (record 0034), with the UAS engine and its two-host
 # path under RDCUMS_WD_UAS (record 0057).
-$Sources86 = $Sources + @("$Storage\rdcumsnp.c", "$Storage\rdcumsns.c", "$Storage\rdcumsfs.c",
+$Sources86 = $Sources + @("$Storage\rdcumsnp.c", "$Storage\rdcumsnl.c", "$Storage\rdcumsns.c", "$Storage\rdcumsfs.c",
                           "$Storage\rdcumsis.c", "$Storage\rdcumsip.c", "$Storage\rdcumsiv.c",
                           "$Storage\rdcumsib.c", "$Storage\rdcumsbr.c", "$Storage\rdcumsbk.c", "$Storage\rdcumsuw.c", "$Uas\rdcuasxp.c",
                           "$Uas\rdcuasiu.c", "$Uas\rdcuasdc.c", "$Uas\rdcuasmu.c",
-                          "$Uas\rdcuaswp.c", "$Uas\rdcuasbw.c")
+                          "$Uas\rdcuaswp.c", "$Uas\rdcuasbw.c", "$Uas\rdcuasrp.c", "$Cdrom\rdcuomc.c")
 $Image = "rdcumsc"
 
 function Fail([string]$m) { Write-Host "build-msfe.ps1: $m"; exit 1 }
 
 if (-not $Msvc) { Fail "no MSVC 6.0: -Msvc or RDCU_MSVC6" }
 $W98Lib = "$Ddk98\all\LIBS_DDK"
-. (Join-Path $PSScriptRoot "vxd-version.ps1")
-$vxdTools = Get-VxdVersionTools $Ddk98
+$python = if ($env:RDCU_PYTHON) { $env:RDCU_PYTHON } else { "python" }
+$python = (Get-Command $python -CommandType Application -ErrorAction Stop).Source
 $need = @("$Msvc\VC98\BIN\CL.EXE", "$Msvc\VC98\BIN\LINK.EXE", "$Msvc\Common\MSDev98\Bin\MSPDB60.DLL",
           "$Ddk\bin\rc.exe", "$Ddk\inc\wdm.h", "$Ddk\inc\usbdi.h", "$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib",
           "$W98Lib\LIB_I386_FREE_WDM.LIB", "$W98Lib\LIB_I386_FREE_HAL.LIB", "$W98Lib\LIB_I386_FREE_NTOSKRNL.LIB",
           "$Wdk\bin\x86\amd64\cl.exe", "$Wdk\bin\x86\rc.exe", "$Wdk\inc\ddk\wdm.h", "$Wdk\inc\ddk\usbbusif.h", "$Wdk\inc\api\usbdi.h",
-          "$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib", "$Inc\rdcutypes.h",
-          $vxdTools.DosBox, $vxdTools.Rc, $vxdTools.Attach)
+          "$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib", "$Inc\rdcutypes.h")
 foreach ($f in $need) { if (-not (Test-Path -LiteralPath $f)) { Fail "missing $f" } }
 $Msvc = (Resolve-Path -LiteralPath $Msvc).Path
 $Ddk = (Resolve-Path -LiteralPath $Ddk).Path
@@ -230,7 +231,9 @@ function Surface([string]$List) {
     # (src/host/hkernel3.c, lines 1-4 and 225), WINWDM.386's own
     # (src/kernel/vxd_sched.c, line 1089).
     # ZwLoadDriver binds to the native NT export or Windows 95's refusal stub.
-    $surface = @{ "ntoskrnl.exe!zwwaitforsingleobject" = 1; "ntoskrnl.exe!zwloaddriver" = 1 }
+    # The NT resolver's exception handler calls RtlUnwind. WINWDM supplies
+    # it in its own SEH table; the hosted NT kernels export it themselves.
+    $surface = @{ "ntoskrnl.exe!zwwaitforsingleobject" = 1; "ntoskrnl.exe!zwloaddriver" = 1; "ntoskrnl.exe!rtlunwind" = 1 }
     foreach ($l in [System.IO.File]::ReadAllLines("$Root\scripts\imports\winwdm-surface.exports")) {
         $t = $l.Trim()
         if ($t -ne "" -and -not $t.StartsWith("#")) { $surface[$t.ToLowerInvariant()] = 1 }
@@ -244,8 +247,8 @@ function Surface([string]$List) {
 
 function Supplied-95([string]$List) {
     # What WINWDM.386 supplies on Windows 95 (record 0034, section 1): the
-    # stage-2 column of rdc-winwdm's surface, or its scheduler's export
-    # table for a name not of the WDM 1.0 floor.
+    # stage-2 column of rdc-winwdm's surface and the tables supplying
+    # the storage image's additional imports.
     $csv = Join-Path $WinWdm "docs\testing\wdm-10-surface\coverage.csv"
     $sched = Join-Path $WinWdm "src\kernel\vxd_sched.c"
     if (-not (Test-Path -LiteralPath $csv) -or -not (Test-Path -LiteralPath $sched)) {
@@ -261,6 +264,12 @@ function Supplied-95([string]$List) {
     $table = [System.IO.File]::ReadAllText($sched)
     $loadStub = (Test-Path -LiteralPath $wdm) -and
         ([System.IO.File]::ReadAllText($wdm) -match '\{\s*"ZwLoadDriver",\s*\(PVOID\)zwLoadDriver\s*\}')
+    $seh = Join-Path $WinWdm "src\kernel\vxd_sehx.c"
+    $loader = Join-Path $WinWdm "src\kernel\vxd_loader.c"
+    $sehHandler = (Test-Path -LiteralPath $seh) -and (Test-Path -LiteralPath $loader) -and
+        ([System.IO.File]::ReadAllText($seh) -match '\bWkSehExports\[\]\s*=\s*\{(?:(?!\}\s*;)[\s\S])*?\{\s*"RtlUnwind",\s*\(PVOID\)WkRtlUnwind\s*\}') -and
+        ([System.IO.File]::ReadAllText($loader) -match '\bstage2Exports\[\]\s*=\s*\{[^}]*\bWkSehExports\s*,') -and
+        ([System.IO.File]::ReadAllText($loader) -match '\bWkLoaderLookupTables\(stage2Exports\s*,')
     $n = 0
     foreach ($l in [System.IO.File]::ReadAllLines($List)) {
         if ($l -notmatch '^[^#!]+!(\w+)$') { continue }
@@ -283,9 +292,13 @@ function Supplied-95([string]$List) {
                 throw "build-msfe.ps1: rdc-winwdm source lacks the ZwLoadDriver export entry"
             }
         }
+        if ($name -eq "RtlUnwind" -and -not $sehHandler) {
+            throw "build-msfe.ps1: rdc-winwdm stage-2 imports lack the RtlUnwind binding"
+        }
         if (-not $yes.ContainsKey($name) -and $table -notmatch ('\{\s*"' + $name + '"') -and
-            -not ($name -eq "ZwLoadDriver" -and $loadStub)) {
-            throw "${Image}.imports: $name is not supplied by WINWDM.386 (coverage.csv, vxd_sched.c, vxd_wdm.c)"
+            -not ($name -eq "ZwLoadDriver" -and $loadStub) -and
+            -not ($name -eq "RtlUnwind" -and $sehHandler)) {
+            throw "${Image}.imports: $name is not supplied by WINWDM.386 (coverage.csv, vxd_sched.c, vxd_wdm.c, vxd_sehx.c, vxd_loader.c)"
         }
         $n++
     }
@@ -318,7 +331,7 @@ try {
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
-        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT", "/DRDCUMS_WD_UAS", "/I$Uas", "/Fo$o", $s) + $ProbeFlags))
+        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT", "/DRDCUMS_WD_UAS", "/I$Uas", "/I$Cdrom", "/Fo$o", $s) + $ProbeFlags))
         $objs += $o
     }
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Storage\$Image.rc"))
@@ -330,10 +343,8 @@ try {
     Surface "$Root\scripts\imports\$Image.imports"
     Supplied-95 "$Root\scripts\imports\$Image.imports"
 
-    # The port driver file (record 0034, section 2.12): its own C files, no
-    # kit header, every section locked by rdcumsio.def; LINK's warnings of
-    # sections merged with other attributes (4078) and of the module's own
-    # name for its output (4070) are the VxD link's.
+    # The port driver file (record 0034, section 2.12): its own C files,
+    # no kit header, three locked LE objects (record 0080).
     $cfio = @("/nologo", "/c", "/W4", "/WX", "/Gz", "/Gs", "/GF", "/Zp8", "/Zl", "/Oxs", "/I$Storage", "/I$Inc", "/I$Common", "/DRDCUMS_PDR_BOOT")
     $pobjs = @()
     foreach ($s in @("$Storage\rdcumsio.c", "$Storage\rdcumsib.c", "$Storage\rdcumsbr.c", "$Storage\rdcumsbk.c", "$Storage\rdcumsip.c", "$Common\rdcuscmd.c")) {
@@ -341,10 +352,12 @@ try {
         [void](Run "$vc\CL.EXE" ($cfio + @("/Fo$o", $s) + $ProbeFlags))
         $pobjs += $o
     }
-    [void](Run "$vc\LINK.EXE" (@("/nologo", "/VXD", "/IGNORE:4078,4070", "/NODEFAULTLIB", "/DEF:$Storage\rdcumsio.def",
-        "/INCLUDE:_RdcuMsBootPdr", "/MAP:$Dir86\rdcumsio.map", "/OUT:$Dir86\rdcumsio.pdr") + $pobjs))
-    foreach ($x in @("rdcumsio.lib", "rdcumsio.exp")) { if (Test-Path -LiteralPath "$Dir86\$x") { Remove-Item -LiteralPath "$Dir86\$x" -Force } }
-    Add-VxdVersion "$Dir86\rdcumsio.pdr" "$Storage\rdcumsio.rc" "$Inc\rdcuver.h" $vxdTools $Dir86 $script:log
+    $linked = "$Dir86\RDCUMSIO.VXD"
+    Link-CheckedVxd "$vc\LINK.EXE" $linked "$Dir86\rdcumsio.map" (
+        @("/DEF:$Storage\rdcumsio.def", "/INCLUDE:_RdcuMsBootPdr") + $pobjs)
+    Move-Item -LiteralPath $linked -Destination "$Dir86\rdcumsio.le"
+    [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\rdcumsio.res", "$Storage\rdcumsio.rc"))
+    [void](Run $python @("-B", "$PSScriptRoot\vxd-version.py", "$Dir86\rdcumsio.le", "$Dir86\rdcumsio.res", "$Dir86\rdcumsio.pdr"))
     $pdrHead = (Run "$vc\DUMPBIN.EXE" @("/headers", "$Dir86\rdcumsio.pdr")) -join "`n"
     if ($pdrHead -notmatch "(?m)^File Type: VXD") { throw "rdcumsio.pdr: not a VxD" }
     # DUMPBIN reads no LE tables: the LE header's own, by its offsets (the
@@ -386,6 +399,9 @@ try {
         @("$Wdk\lib\wnet\amd64\ntoskrnl.lib", "$Wdk\lib\wnet\amd64\hal.lib")))
     Check-Headers "$wb\link.exe" @("/dump") "$Dir64\$Image.sys" @("(?m)^\s*8664 machine", "(?m)^\s*5\.02 subsystem version", "(?m)^\s*1 subsystem \(Native\)")
 } catch {
+    if (Test-Path -LiteralPath "$Dir86\rdcumsio.pdr") {
+        Remove-Item -LiteralPath "$Dir86\rdcumsio.pdr" -Force
+    }
     Write-Host "build-msfe.ps1: $($_.Exception.Message)"
     exit 1
 } finally {

@@ -1,0 +1,106 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; rdcuasmp.inf - Windows Map lab binding for rdcuas.sys (record 0085).
+; Prepare this template for Have Disk as described in record 0085.
+; Setup and the release packages omit this file.
+; ASCII only, CRLF line endings.
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[Version]
+Signature="$CHICAGO$"
+Class=USB
+ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
+Provider=%Provider%
+DriverVer=@DRIVERVER_DATE@,0.1.2.0
+CatalogFile.NTamd64=rdcuas.cat
+
+[Manufacturer]
+%Provider%=UasModels,NTamd64
+
+[UasModels]
+%UasMapDesc%=Uas.MapDev,USB\Class_08&SubClass_06&Prot_62
+
+[UasModels.NTamd64]
+
+[SourceDisksNames]
+1=%DiskName%,rdcuas.sys,,
+
+[SourceDisksFiles]
+rdcuas.sys=1
+
+[DestinationDirs]
+DefaultDestDir=10,System32\Drivers
+Uas.CopyFiles=10,System32\Drivers
+
+; --- Windows 98 and ME ------------------------------------------------------
+
+[Uas.Dev]
+AddReg=Uas.AddReg
+CopyFiles=Uas.CopyFiles
+
+[Uas.AddReg]
+HKR,,DevLoader,,*NTKERN
+HKR,,NTMPDriver,,rdcuas.sys
+
+; The device's hardware key (Enum\USB\...): the drive's settings, no filter.
+[Uas.Dev.HW]
+AddReg=Uas.Param98.AddReg
+
+[Uas.Param98.AddReg]
+HKR,,RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00
+HKR,,RdcUsbUasFastReset,0x00000003,00,00,00,00
+
+[Uas.MapDev]
+AddReg=Uas.AddReg
+CopyFiles=Uas.CopyFiles
+
+[Uas.MapDev.HW]
+AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg
+
+[Uas.Map.HW.AddReg]
+HKR,,upperfilters,0,"USBNTMAP.SYS"
+HKR,,RdcUsbUasMapper,0x00000001,01,00,00,00
+
+; --- Windows 2000 and every later NT system ---------------------------------
+
+[Uas.Dev.NTx86]
+CopyFiles=Uas.CopyFiles
+
+[Uas.Dev.NTx86.Services]
+AddService=rdcuas,0x00000002,Uas.AddService
+
+; The device's hardware key (its Device Parameters key): the same settings.
+[Uas.Dev.NTx86.HW]
+AddReg=Uas.ParamNt.AddReg
+
+[Uas.Dev.NTamd64]
+CopyFiles=Uas.CopyFiles
+
+[Uas.Dev.NTamd64.Services]
+AddService=rdcuas,0x00000002,Uas.AddService
+
+[Uas.Dev.NTamd64.HW]
+AddReg=Uas.ParamNt.AddReg
+
+[Uas.ParamNt.AddReg]
+HKR,,RdcUsbUasNoAtaPassThrough,0x00010003,0
+HKR,,RdcUsbUasFastReset,0x00010003,0
+
+[Uas.AddService]
+DisplayName=%UasSvcDesc%
+ServiceType=1                       ; SERVICE_KERNEL_DRIVER
+StartType=3                         ; SERVICE_DEMAND_START
+ErrorControl=1                      ; SERVICE_ERROR_NORMAL
+ServiceBinary=%12%\rdcuas.sys
+LoadOrderGroup=Base
+
+; --- Files ------------------------------------------------------------------
+
+[Uas.CopyFiles]
+rdcuas.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+DiskName="RDC USB Attached SCSI Driver Disk"
+UasDesc="USB Attached SCSI Storage (RDC)"
+UasSvcDesc="USB Attached SCSI Driver (RDC)"
+UasMapDesc="USB Attached SCSI Storage, Windows Map (RDC)"

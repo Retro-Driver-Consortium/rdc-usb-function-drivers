@@ -184,7 +184,7 @@ The real Transcend StoreJet, ASMedia 174C:5106, offers Bulk-Only at interface 0 
 
 Every successful alternate-0 choice, the set mask, class-table comparisons, bind, pipe operations and core selection stay unchanged. No contract or INF change is needed. This supersedes only the no-match outcome of question 630. Record 0037, section 2's inference about every bound UAS interface having protocol 62h at alternate 0 is disproved by this observation.
 
-**Checked on the build host:** the matcher suite uses the captured configuration, the storage class row, alternate-0 preference over an earlier alternate-1 match, an alternate outside the set and malformed input before a later match. An altered copy removes the preference. The engine suite passes the StoreJet through the matcher before Attach at SuperSpeed and High Speed, checking alternate 1, Pipe Usage routing, streams and discovery. The WDM host suite checks the match reaching Attach and SELECT_CONFIGURATION at alternate 0 followed by SELECT_INTERFACE at alternate 1 with four pipes. The original matcher must refuse the StoreJet cases; the one-pass matcher must fail the preference case. The scripts and images are recorded in `docs/testing/uas-front-end.md`. The later [real-drive High Speed guest readings](../testing/uas-front-end.md#real-drive-high-speed-passes) passed. The physical StoreJet's streamed SuperSpeed UAS reading was blocked on the Windows QEMU host and is deferred to [release 2 task 4.8](../roadmap-release-2.md#phase-4---uas). [The StoreJet test record](../testing/storejet-release-1.md#superspeed-uas-attempt-on-the-windows-test-host)
+**Checked on the build host:** the matcher suite uses the captured configuration, the storage class row, alternate-0 preference over an earlier alternate-1 match, an alternate outside the set and malformed input before a later match. An altered copy removes the preference. The engine suite passes the StoreJet through the matcher before Attach at SuperSpeed and High Speed, checking alternate 1, Pipe Usage routing, streams and discovery. The WDM host suite checks the match reaching Attach and SELECT_CONFIGURATION at alternate 0 followed by SELECT_INTERFACE at alternate 1 with four pipes. The original matcher must refuse the StoreJet cases; the one-pass matcher must fail the preference case. The scripts and images are recorded in `docs/testing/uas-front-end.md`. The later [real-drive High Speed guest readings](../testing/uas-front-end.md#real-drive-high-speed-passes) passed. The [physical StoreJet's streamed SuperSpeed UAS reading](../testing/storejet-release-1.md#superspeed-uas-attempt-on-the-windows-test-host) was blocked on the Windows QEMU host and is deferred to [release 2 task 4.8](../roadmap-release-2.md#phase-4---uas).
 
 ## 10. Questions
 
@@ -479,35 +479,73 @@ the empty slot seen first, the checks follow the medium attention,
 geometry and numbered partition reads, including a pull during the
 refresh.
 
-The thread tries the DOS names C: through Z: in order. Both Windows 98
-export lists lack ZwOpenSymbolicLinkObject. On the sampled NT kernels
-IoCreateSymbolicLink calls ZwCreateSymbolicLinkObject with attributes
-50h and returns its status (NT 3.51 at 52064h, NT 4.0 at 606A4h).
+The thread tries the DOS names C: through Z: in order. It opens the
+named partition with FILE_READ_ATTRIBUTES, checks its class driver
+and rechecks the slot's media generation before claiming a letter.
+On the sampled NT kernels IoCreateSymbolicLink calls
+ZwCreateSymbolicLinkObject with attributes 50h and returns its status
+(NT 3.51 at 52064h, NT 4.0 at 606A4h).
 The atomic create and collision check is accepted under the maintainers'
-standing instruction. Only a successful creation gives the driver a
-link to track. It remembers each link with the slot's media generation
-and removes it by name when the slot loses that medium. The shared
-import surface cannot open and query the link object, so an external
-replacement under the same name may be deleted on removal. The port
-is pinned for system lifetime after a successful start. The system
-assigns letters on the boot route. A late letter can be reused after
-cleanup while the old volume awaits verification, or can occupy a
-letter reserved in the DISK key for an absent volume. Disk Administrator
-handles persistent assignments.
+standing instruction.
+The scan calls the native create directly to get a handle to the
+object it created. The thread takes an object reference
+and closes the handle. The reference preserves the identity without
+keeping the name open after another owner removes it.
+
+When the generation leaves, ZwOpenSymbolicLinkObject opens the DOS
+link itself with DELETE access. A missing name is retired quietly.
+A different object, including a new link to the same partition name,
+is left alone and logged. If the reference matches, the thread calls
+ZwMakeTemporaryObject on that handle and closes it. This removes the
+name when its last handle closes, as IoDeleteSymbolicLink does. The
+operation names the opened object, so a concurrent replacement is
+safe. The partition can be gone or its name reused. Cleanup sends
+no create request to the partition or to a replacement target.
+The thread logs a failed check or delete and retries at a later
+scan. If pinning the new link fails, the thread makes it temporary
+through its creation handle before closing it and logs any rollback
+failure. If both calls fail, the permanent link can remain until
+reboot. The partition owner check and link creation are separate
+operations, so the partition name can change between them.
+
+The native link routines are absent from the Windows 98 import floor,
+and the host control device has no routine lookup service. The hosted
+NT scan reads the resident kernel's PE export directory, finding its
+image from the native ZwLoadDriver import. The bounded search accepts
+only a PE32 image that exports that same entry at that same address.
+The search reads at most 256 pages (1 MiB) backwards from the stub and
+stops at a fault or the bottom of the kernel address range. The mapped
+image size becomes available only once a candidate header is found;
+it bounds export reads at that point. The supported host contract
+provides no loaded-module enumeration. The fixed limit bounds probes
+of unrelated pages and covers both sampled kernels (see
+[NT storage readings](../testing/storage-nt-side.md)). A stub farther
+from the header leaves temporary letters unavailable.
+The three native link routines add no static imports. A failed lookup
+is logged once, and a subsequent disk scan can retry. Removal-only
+scans do not discover exports. The lookup and all DOS name operations
+run on the passive NT scan thread outside the slot gate.
+The port is pinned for system lifetime after a successful start. The
+system assigns letters on the boot route. A late letter can be reused
+after cleanup while the old volume awaits verification, or can occupy
+a letter reserved in the DISK key for an absent volume. Disk
+Administrator handles persistent assignments.
 
 Host checks cover native service validation, matching the OS version,
 post-load discovery, bounds and notices during and after dispatch, class
-ownership, partition selection, occupied letters and cleanup. Guest
-readings still owe both late paths on NT 3.51 and NT 4.0, their boot
-route, and I/O and removal after the letter arrives. The first IDE-only
-reading checks whether the boot-loaded class can run DriverEntry again
-or reports already-loaded without publishing a disk. Also watch for a
-scan thread waiting in ZwLoadDriver if the I/O manager serializes class
-loading against WDMHOST's own startup load. The replug reading checks
-link reuse and repeated scans. The on-demand msc-stick and IDE-only
-legs allow up to eight rescans to catch a notice loop during native
-media probing. The IDE-only leg can discover a disk during the class
-load, with zero rescans.
+ownership, partition selection, occupied letters and cleanup. The cleanup
+checks cover an original, dangling or reused partition target, replacement
+by another link even to the same target, a missing name, an open failure
+and a retry. Guest readings still owe both late paths on NT 3.51 and
+NT 4.0, their boot route, and I/O and removal after the letter arrives.
+The first IDE-only reading checks whether the boot-loaded class can run
+DriverEntry again or reports already-loaded without publishing a disk.
+Also watch for a scan thread waiting in ZwLoadDriver if the I/O manager
+serializes class loading against WDMHOST's own startup load. The replug
+reading checks link reuse and repeated scans. The on-demand msc-stick
+and IDE-only legs allow up to eight rescans to catch a notice loop
+during native media probing. The IDE-only leg can discover a disk
+during the class load, with zero rescans.
 
 In the IDE-only rig, RUN.CMD requests the stick only after HOSTCTL start
 succeeds and the startup hold ends. The poller and evaluator read the
@@ -595,7 +633,25 @@ The slot layer reads one setting, `RdcUsbStorageMaxDisks` (`UsbScsiInit`: the sl
 
 ### 11.9 The imports (question 664)
 
-The x86 image now links `rdcumsnp.c`, `rdcumsns.c` and `rdcumsfs.c`; `scripts/imports/rdcumsc.imports` gains five rows (`KeGetCurrentIrql`, `IoCreateSymbolicLink`, `IoDeleteSymbolicLink`, `MmMapLockedPages`, `RtlInitUnicodeString`), 43 in all, each in both Windows 98 lists. Since `WDMHOST.SYS` hosts the image on NT 3.1 to 4.0 and `WINWDM.386` on Windows 95, `scripts/build-msfe.ps1` also holds each x86 row to `scripts/imports/winwdm-surface.exports`, the names both of rdc-winwdm's loaders give a driver (taken from rdc-winwdm's coverage table with the source hashes in the list header), or to the one name beside it that both give, `ZwWaitForSingleObject`, read in rdc-winwdm's source at the commit the script names. (a) The surface check on the x86 image (recommended: a name neither loader gives fails the build, not a guest); (b) the Windows 98 lists alone; (c) a list of the side's own.
+The x86 image links the NT side, slot and SRB code and native link
+resolver. Its import list has 61 rows, all within both Windows 98
+export floors. The build checks each row against
+`scripts/imports/winwdm-surface.exports`, the names both rdc-winwdm
+loaders give a driver (from rdc-winwdm's coverage table with the source
+hashes in the list header), or one of the three names supplied beside
+that table:
+
+- `ZwWaitForSingleObject` is supplied by the NT kernel or the NT 3.1
+  host, and by the WINWDM.386 scheduler on Windows 95.
+- `ZwLoadDriver` is supplied by the NT kernel. On Windows 95 the build
+  checks the WINWDM.386 refusal stub and its source ancestry.
+- `RtlUnwind`, used by the resolver's exception handling, is supplied by
+  the NT kernel. On Windows 95 the build requires its entry in
+  `WkSehExports` and checks that the stage-2 loader searches that table.
+
+The alternatives in question 664 were (a) check the shared surface at
+build time (recommended), (b) check the Windows 98 lists alone, or
+(c) use an import list for the NT side alone.
 
 ### 11.10 How task 5.2 is checked (question 665)
 

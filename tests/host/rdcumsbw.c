@@ -493,6 +493,7 @@ static struct {
     int Csws;
     int Datas;
     int BotResets;
+    int FailBotReset;
     int MaxLuns;
     int Held;
     int BadFlags;
@@ -961,6 +962,10 @@ static NTSTATUS ModDispatch(PDEVICE_OBJECT d, PIRP irp)
             if (urb->UrbControlVendorClassRequest.Request == 0xFF) {
                 Trail("X");
                 Mod.BotResets++;
+                if (Mod.FailBotReset) {
+                    BusEndUrb(irp, urb, USBD_STATUS_STALL_PID, STATUS_UNSUCCESSFUL);
+                    return STATUS_UNSUCCESSFUL;
+                }
                 if ((urb->UrbControlVendorClassRequest.TransferFlags & USBD_TRANSFER_DIRECTION_IN) != 0 ||
                     urb->UrbControlVendorClassRequest.TransferBufferLength != 0 ||
                     urb->UrbControlVendorClassRequest.Index != 0) {
@@ -1417,6 +1422,46 @@ static void TestRecovery(void)
     CHECK(Allocs == base && LocksHeld == 0 && DpcHead == NULL, "recovery: no memory, lock or DPC left");
 }
 
+static unsigned long QualifiedBot;
+
+static void BotQualified(RDCUMS_INST *Inst, ULONG Gen)
+{
+    CHECK(Inst == CoreInst && Gen == 71, "BOT qualifier reports the current device generation");
+    QualifiedBot++;
+}
+
+static void TestQualification(void)
+{
+    ULONG nb;
+    int fail;
+    long base = Allocs;
+
+    for (fail = 0; fail <= 1; fail++) {
+        Fresh();
+        Mod.FailBotReset = fail;
+        QualifiedBot = 0;
+        ModClear();
+        CHECK(RdcuMsStartQualification(CoreInst, 71, BotQualified),
+              "BOT qualification arms one private generation");
+        (void)RdcuMsClass.Work(CoreInst, &nb);
+        if (fail) {
+            CHECK(QualifiedBot == 0 && Mod.BotResets == 1 && TRAIL("X ri ro"),
+                  "failed BOT reset leaves the fence set even with both pipe clears");
+            Rw(0x28, 3, 1, 0);
+            Exec();
+            CHECK(Rq.R.Status != RDCUMS_S_SUCCESS && Mod.Trail[0] == 0,
+                  "ordinary command cannot send on an unqualified transport");
+        } else {
+            CHECK(QualifiedBot == 1 && Mod.BotResets == 1 && TRAIL("X ri ro C S C D S"),
+                  "successful BOT reset and complete probes release the gate");
+            ReadOk("qualified Bulk-Only");
+        }
+        Done();
+        CHECK(Allocs == base && LocksHeld == 0 && DpcHead == NULL,
+              "BOT qualification releases its work on detach");
+    }
+}
+
 static void TestTimeout(void)
 {
     long base = Allocs;
@@ -1796,6 +1841,7 @@ RDCU_TEST_MAIN_ARGS(rdcumsbwBody)
     TestShort();
     TestStall();
     TestRecovery();
+    TestQualification();
     TestTimeout();
     TestCacheFlush();
     TestDetach();
