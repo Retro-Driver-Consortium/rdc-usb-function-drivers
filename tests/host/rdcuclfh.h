@@ -293,6 +293,8 @@ extern ULONG ClFhStalls;                    /* RdcuClStall calls since ClFhReset
    test of code that stalls for what another processor would do: the hook
    does it, so that the stall ends on a host of one thread. */
 extern void (*ClFhStallHook)(void);
+extern void (*ClFhBeforeLock)(void); /* observes a context switch before the lock is taken */
+extern void (*ClFhAfterUnlock)(void); /* observes a context switch after the lock is released */
 
 /* Memory. */
 extern ULONG ClFhCallLimit;                 /* services called in the whole run, beyond which it exits 3; 0 none */

@@ -54,6 +54,7 @@
 #include <wdm.h>
 #include <srb.h>
 #include <ntddstor.h>
+#include "rdcumsip.h"
 #include <ntddscsi.h>
 #include "rdcuasfe.h"
 #include "rdcumsis.h"
@@ -424,20 +425,29 @@ typedef struct { const char *Name; ULONG Type; ULONG Length; UCHAR Data[8]; } TV
 static TREGKEY regKey = { REGKEY_KIND, 0 };
 static TVALUE regValues[4];
 static int regCount;
+static TVALUE machineValues[3];
+static int machineCount;
+static int machineQueries;
+static int platVmm;
 static int failRegOpen;
 static int regOpens;
 static ULONG lastRegWhich;
 static PDEVICE_OBJECT lastRegDev;
 
+static void RegValue(TVALUE *entry, const char *name, ULONG type, ULONG length, ULONG value)
+{
+    entry->Name = name;
+    entry->Type = type;
+    entry->Length = length;
+    entry->Data[0] = (UCHAR)value;
+    entry->Data[1] = (UCHAR)(value >> 8);
+    entry->Data[2] = (UCHAR)(value >> 16);
+    entry->Data[3] = (UCHAR)(value >> 24);
+}
+
 static void RegSet(int i, const char *name, ULONG type, ULONG length, ULONG value)
 {
-    regValues[i].Name = name;
-    regValues[i].Type = type;
-    regValues[i].Length = length;
-    regValues[i].Data[0] = (UCHAR)value;
-    regValues[i].Data[1] = (UCHAR)(value >> 8);
-    regValues[i].Data[2] = (UCHAR)(value >> 16);
-    regValues[i].Data[3] = (UCHAR)(value >> 24);
+    RegValue(&regValues[i], name, type, length, value);
     if (regCount < i + 1) {
         regCount = i + 1;
     }
@@ -485,12 +495,49 @@ NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG index, ULONG type
     return STATUS_INVALID_PARAMETER;
 }
 
+static int RegNameIs(const WCHAR *wide, const char *ascii)
+{
+    ULONG i;
+    for (i = 0; ascii[i] != 0 && wide[i] == (WCHAR)ascii[i]; i++) { }
+    return wide[i] == 0 && ascii[i] == 0;
+}
+
 NTSTATUS RtlQueryRegistryValues(ULONG relative, const WCHAR *path, RTL_QUERY_REGISTRY_TABLE *table,
                                PVOID context, PVOID environment)
 {
     static const char prefix[] = "usbstor\\";
     ULONG i;
     (void)environment;
+    check(locksHeld == 0 && curIrql == PASSIVE_LEVEL, "registry queries run at passive");
+    if (relative == RTL_REGISTRY_HANDLE || relative == RTL_REGISTRY_SERVICES) {
+        TVALUE *values = regValues;
+        int count = regCount;
+        int j;
+
+        check(table[1].QueryRoutine == NULL &&
+              table[0].Flags == (RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_NOEXPAND),
+              "field setting requests one raw required value");
+        if (relative == RTL_REGISTRY_SERVICES) {
+            check(RegNameIs(path, "RdcUsb"), "field settings directly under Services\\RdcUsb");
+            values = machineValues;
+            count = machineCount;
+            machineQueries++;
+        } else {
+            check((HANDLE)path == &regKey && regKey.Open, "field setting uses the open device key");
+        }
+        for (j = 0; j < count; j++) {
+            TVALUE *v = &values[j];
+            if (v->Name != NULL && RegNameIs(table[0].Name, v->Name)) {
+                return table[0].QueryRoutine(table[0].Name, v->Type, v->Data, v->Length,
+                                             context, table[0].EntryContext);
+            }
+        }
+        if (relative == RTL_REGISTRY_HANDLE && platVmm) {
+            (void)table[0].QueryRoutine(table[0].Name, REG_NONE, NULL, 0,
+                                        context, table[0].EntryContext);
+        }
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
     check(relative == RTL_REGISTRY_CONTROL, "limit relative to Control");
     for (i = 0; i < 8; i++) { check(path[i] == prefix[i], "usbstor path prefix"); }
     check(path[16] == 0 && table[1].QueryRoutine == NULL, "VID/PID path and terminated table");
@@ -1046,11 +1093,14 @@ struct RdcuClInst { int Magic; };
 
 /* The engine's settings, by the names and defaults of rdcuasxp.c's table
    (record 0046, section 4). */
-static const RDCUCL_SETTING testSettings[2] = {
+static const RDCUCL_SETTING testSettings[5] = {
     { "RdcUsbUasNoAtaPassThrough", 0, 0, 1 },
-    { "RdcUsbUasFastReset", 0, 0, 1 }
+    { "RdcUsbUasFastReset", 0, 0, 1 },
+    { "RdcUsbUasMaxCommands", 0, 0, 0xFFFFFFFFUL },
+    { "RdcUsbUasFixedTag", 0, 0, 1 },
+    { "RdcUsbUasMaxPieceKB", 0, 0, 0xFFFFFFFFUL }
 };
-const RDCUCL_CLASS RdcuUasClass = { 0, "uas", NULL, 0, testSettings, 2 };
+const RDCUCL_CLASS RdcuUasClass = { 0, "uas", NULL, 0, testSettings, 5 };
 
 static struct RdcuClInst theInst;
 static int failHostCreate;
@@ -1061,7 +1111,7 @@ static ULONG lastIfNumber;
 static PDEVICE_OBJECT lastBindLower;
 static const RDCUCL_CLASS *lastClass;
 static int lastValuesGiven;         /* the front end gave values, copied below */
-static ULONG lastValueCopy[2];
+static ULONG lastValueCopy[5];
 
 static RDCUUAS_REQ *engQ[32];
 static int engN;
@@ -1171,16 +1221,15 @@ void RdcuClAwImage(struct _DRIVER_OBJECT *drv)
 
 RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values, RDCUCL_HOST **host)
 {
+    ULONG i;
+
     check(locksHeld == 0, "no spin lock held over the host's create");
     Note("hostcreate");
     lastClass = cls;
     lastValuesGiven = (values != NULL);
-    lastValueCopy[0] = 0xEEEEEEEEUL;
-    lastValueCopy[1] = 0xEEEEEEEEUL;
-    if (values != NULL) {
-        /* the host copies them (rdcuclwh.h); the front end frees its own */
-        lastValueCopy[0] = values[0];
-        lastValueCopy[1] = values[1];
+    /* The host copies them (rdcuclwh.h); the front end frees its own. */
+    for (i = 0; i < cls->SettingCount; i++) {
+        lastValueCopy[i] = values != NULL ? values[i] : 0xEEEEEEEEUL;
     }
     if (failHostCreate) {
         return RDCUCL_E_NOMEM;
@@ -1735,7 +1784,6 @@ BOOLEAN RdcuClLogLine(const char *text)
     return TRUE;
 }
 
-static int platVmm;
 
 void __stdcall RdcuPlatInit(const unsigned short *path, unsigned int bytes)
 {
@@ -1975,6 +2023,74 @@ static void StartRefused(void)
     check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_UNSUCCESSFUL, "a start whose attach is refused");
 }
 
+static void TestFieldSettings(void)
+{
+    static const char *names[] = {
+        "RdcUsbUasMaxCommands", "RdcUsbUasFixedTag", "RdcUsbUasMaxPieceKB"
+    };
+    static const char *machineLogs[] = {
+        "RdcUsbUasMaxCommands 3 (machine key)",
+        "RdcUsbUasFixedTag 1 (machine key)",
+        "RdcUsbUasMaxPieceKB 16 (machine key)"
+    };
+    static const char *deviceLogs[] = {
+        "RdcUsbUasMaxCommands 1 (hardware key)",
+        "RdcUsbUasFixedTag 0 (hardware key)",
+        "RdcUsbUasMaxPieceKB 32 (hardware key)"
+    };
+    static const ULONG fromMachine[] = { 3, 1, 16 };
+    static const ULONG fromDevice[] = { 1, 0, 32 };
+    int oldVmm = platVmm;
+    int mode, missing, i;
+
+    machineCount = 3;
+    for (mode = 0; mode < 2; mode++) {
+        platVmm = mode;
+        for (missing = 0; missing <= 3; missing++) {
+            regCount = 0;
+            machineQueries = 0;
+            logText[0] = 0;
+            for (i = 0; i < 3; i++) {
+                RegValue(&machineValues[i], names[i], mode ? REG_BINARY : REG_DWORD, 4, fromMachine[i]);
+                RegSet(i, i == missing ? NULL : names[i], REG_DWORD, 4, fromDevice[i]);
+            }
+            StartRefused();
+            check(machineQueries == (missing < 3 ? 1 : 0), "only the absent switch queries Services");
+            for (i = 0; i < 3; i++) {
+                check(lastValueCopy[RDCUUAS_SET_MAX_COMMANDS + i] ==
+                      (i == missing ? fromMachine[i] : fromDevice[i]), "each switch resolves independently");
+                check(strstr(logText, i == missing ? machineLogs[i] : deviceLogs[i]) != NULL,
+                      "startup reports each switch's source");
+            }
+        }
+
+        RegSet(0, names[0], REG_BINARY, 2, 7);
+        machineQueries = 0;
+        logText[0] = 0;
+        StartRefused();
+        check(lastValueCopy[RDCUUAS_SET_MAX_COMMANDS] == 0 && machineQueries == 0 &&
+              strstr(logText, "RdcUsbUasMaxCommands 0 (default)") != NULL,
+              "a malformed device value takes the built-in default without fallback");
+
+        failRegOpen = 1;
+        machineQueries = 0;
+        StartRefused();
+        check(machineQueries == 3, "all field settings check Services if the device key cannot open");
+        for (i = 0; i < 3; i++) {
+            check(lastValueCopy[RDCUUAS_SET_MAX_COMMANDS + i] == fromMachine[i],
+                  "machine switch applies with no device key");
+        }
+        failRegOpen = 0;
+    }
+    platVmm = oldVmm;
+    regCount = 0;
+    machineCount = 0;
+    StartRefused();
+    for (i = 0; i < 3; i++) {
+        check(lastValueCopy[RDCUUAS_SET_MAX_COMMANDS + i] == 0, "both keys absent use the default");
+    }
+}
+
 static void TestSettings(void)
 {
     long before = allocated;
@@ -2021,7 +2137,7 @@ static void TestSettings(void)
     StartRefused();
     check(!lastValuesGiven, "no memory for the values: the host given none");
     failAlloc = 0;
-    regCount = 0;
+    TestFieldSettings();
     hostStartAnswer = RDCUCL_OK;
     check(allocated == before, "the values freed after the host copied them");
 }
@@ -4328,6 +4444,8 @@ static void TestKeptAndRemove(void)
 #if !defined(_WIN64)
 
 static int sideOffered;
+static int sideNtkern;
+static int sideAsyncEnabled;
 static int sideAsked;
 static PVOID sideDriver;
 static const unsigned short *sidePath;
@@ -4419,6 +4537,24 @@ const RDCUMS_WD_SIDE *RdcuMsIvSide(void *driver, const unsigned short *path, uns
     sidePath = path;
     sideBytes = bytes;
     return sideOffered ? &testSide : NULL;
+}
+
+int RdcuMsIvIsBootSide(const RDCUMS_WD_SIDE *side)
+{
+    return side == &testSide && sideNtkern;
+}
+
+void RdcuMsIsEnableAsyncDisk(void)
+{
+    sideAsyncEnabled++;
+}
+
+void RdcuUasMuSubmit(void *context, const RDCUMS_XCMD *cmd, RDCUMS_XDONE done, void *arg)
+{
+    (void)context;
+    (void)cmd;
+    (void)done;
+    (void)arg;
 }
 
 static char fakeUnits[RDCUUAS_MAX_LUNS];
@@ -4550,6 +4686,8 @@ static void TestVmmSide(void)
     check(enteredAtAttach == &theInst, "the engine's instance admitted before the unit core's attach");
     check(Fdo()->Mu.Fe == (PVOID)Fdo() && Fdo()->Mu.Count == 2 && xportSeen.Units == 2 && xportSeen.MaxXfer == 65536,
           "the transport over the engine's two units, its largest command the engine's");
+    check(xportSeen.Submit == NULL && sideAsyncEnabled == 0,
+          "WINWDM own-IOS keeps the worker path");
     check(xportSeen.Vendor == 0x0781 && xportSeen.Product == 0x5581, "the device's vendor and product for the log");
     check(sideArrived == 2 && sideFeOther == 0, "each unit's arrival told the side with the function device");
     check(Fdo()->UnitCount == 0, "no unit device of the front end's under VMM");
@@ -4584,6 +4722,21 @@ static void TestVmmSide(void)
     check(strcmp(seq, "estop ustop detach left left udelete gone ") == 0,
           "the engine stopped, then the unit core's host, its units left, deleted, then the side's Gone");
     check(sideLeft == 2 && sideGone == 1 && sideFeOther == 0, "every unit left, the side's children gone with the device");
+
+    sideNtkern = 1;
+    UasFvBegin(&driver, NULL);
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "a function device on NTKERN");
+    fdoDev = lastSource;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "start on NTKERN");
+    check(xportSeen.Submit == RdcuUasMuSubmit && sideAsyncEnabled == 1,
+          "NTKERN VMM enables deferred pieces on both ends");
+    made = lowerCalls;
+    check(Pnp(fdoDev, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          Pnp(fdoDev, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          lowerCalls == made + 2 && !engHolding && xportSeen.Submit == RdcuUasMuSubmit,
+          "NTKERN query and cancel remove pass through without closing deferred admission");
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "remove the NTKERN device");
+    sideNtkern = 0;
 
     /* a unit core's host that does not start: unpublished, deleted, the
        device running on */
@@ -5395,6 +5548,42 @@ static void TestTelemetry(void)
 }
 
 
+#if !defined(_WIN64)
+static void TestIosPieceRead(ULONG maxBytes)
+{
+    static UCHAR data[69632];
+    RDCUMS_IP_IOR ior;
+    RDCUMS_IP_CUR cursor;
+    RDCUMS_IP_PIECE piece;
+    unsigned int result;
+    ULONG pieces = 0;
+    ULONG blocks;
+    ULONG nextLba = 0;
+    ULONG lba;
+
+    memset(&ior, 0, sizeof(ior));
+    ior.Func = RDCUMS_IP_READ;
+    ior.Count = sizeof(data) / 4096;
+    ior.Buffer = data;
+    check(RdcuMsIpBegin(&ior, 4096, &cursor) == RDCUMS_IP_GO, "begin the large IOS read");
+    while ((result = RdcuMsIpNext(&ior, 4096, maxBytes, &cursor, &piece)) == RDCUMS_IP_GO) {
+        blocks = ((ULONG)piece.Cdb[7] << 8) | piece.Cdb[8];
+        lba = ((ULONG)piece.Cdb[2] << 24) | ((ULONG)piece.Cdb[3] << 16) |
+              ((ULONG)piece.Cdb[4] << 8) | piece.Cdb[5];
+        check(piece.Bytes != 0 && piece.Bytes <= 16384 && piece.Cdb[0] == 0x28 &&
+              piece.Bytes == blocks * 4096 && lba == nextLba, "each READ fits the cap and follows the last");
+        if (piece.Bytes == 0) {
+            break;
+        }
+        nextLba += blocks;
+        RdcuMsIpAdvance(&ior, 4096, &cursor, piece.Bytes);
+        pieces++;
+    }
+    check(result == RDCUMS_IP_END && pieces == 5 && cursor.Done == sizeof(data) &&
+          nextLba == ior.Count, "five IOS pieces cover the entire 68 KiB read");
+}
+#endif
+
 static void TestPolicy(void)
 {
     static const NTSTATUS status[] = { STATUS_SUCCESS, STATUS_NOT_SUPPORTED,
@@ -5489,7 +5678,38 @@ static void TestPolicy(void)
     check(selectedBytes == 65536 && Fdo()->MaxTransfer == 65536 && noteValues[0] == 65536,
           "the I/O Supervisor path keeps 64 KiB despite the bus answer");
     check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "VMM policy stop");
+
+    sideOffered = 1;
+    UasFvBegin(&driver, NULL);
+    RegSet(0, "RdcUsbUasMaxPieceKB", REG_BINARY, 4, 16);
+    RegSet(1, "RdcUsbUasMaxCommands", REG_DWORD, 4, 1);
+    RegSet(2, "RdcUsbUasFixedTag", REG_BINARY, 4, 1);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "VMM field policy start");
+    check(lastValueCopy[RDCUUAS_SET_MAX_COMMANDS] == 1 &&
+          lastValueCopy[RDCUUAS_SET_FIXED_TAG] == 1 &&
+          lastValueCopy[RDCUUAS_SET_MAX_PIECE_KB] == 16, "hardware settings reach the host");
+    check(selectedBytes == 16384 && Fdo()->MaxTransfer == 16384 &&
+          noteValues[0] == 16384 && xportSeen.MaxXfer == 16384, "16 KiB reaches own IOS");
+    TestIosPieceRead(xportSeen.MaxXfer);
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "VMM field policy stop");
+
+    for (i = 0; i < 3; i++) {
+        static const ULONG raw[] = { 1, 19, 0xFFFFFFFFUL };
+        static const ULONG effective[] = { 4096, 16384, 65536 };
+
+        RegSet(0, "RdcUsbUasMaxPieceKB", REG_DWORD, 4, raw[i]);
+        check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "VMM clamped policy start");
+        check(selectedBytes == effective[i], "piece setting clamps and rounds down");
+        check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "VMM clamped policy stop");
+    }
+    sideOffered = 0;
+    UasFvBegin(&driver, NULL);
     platVmm = 0;
+    RegSet(0, "RdcUsbUasMaxPieceKB", REG_DWORD, 4, 16);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "NT field policy start");
+    check(selectedBytes == 2097152, "NT keeps its command ceiling");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "NT field policy stop");
+    regCount = 0;
 #endif
     failNoteOpen = 1;
     noteWrites = 0;

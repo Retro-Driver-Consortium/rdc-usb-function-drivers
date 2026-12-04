@@ -5172,9 +5172,9 @@
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
      1,
-     6
+     7
     ],
-    "sha1": "77f350c0ca5fb9edfff753d9c016311a2be75904",
+    "sha1": "ee9c1478ebed51bd05ca944feea45201c27c9a6c",
     "name": "preamble",
     "facts": [
      "entities",
@@ -5194,8 +5194,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     7,
-     11
+     8,
+     12
     ],
     "sha1": "9edd5704ec95d7e4425e4b3e3bc25778cb17503b",
     "name": "Word",
@@ -5207,8 +5207,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     12,
-     17
+     13,
+     18
     ],
     "sha1": "8f0b17c23b87ad271c21d4be0a05ae77606ad3c9",
     "name": "Put",
@@ -5220,8 +5220,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     18,
-     18
+     19,
+     19
     ],
     "sha1": "c7e1e784216e0fcf9597f49263804aa06ffe72fb",
     "name": "Put2",
@@ -5233,8 +5233,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     19,
-     20
+     20,
+     21
     ],
     "sha1": "7e4429d55375fbbd34a48a4b446a034afcb32f59",
     "name": "Put4",
@@ -5256,8 +5256,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     21,
-     26
+     22,
+     27
     ],
     "sha1": "b86eedc5bc541f7fb58616ea75d4ff4268bd7f61",
     "name": "Copy",
@@ -5269,8 +5269,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     27,
-     43
+     28,
+     44
     ],
     "sha1": "a370c66e5c4c54e241fab569c7967502577b560d",
     "name": "Channels",
@@ -5283,8 +5283,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     44,
-     53
+     45,
+     54
     ],
     "sha1": "faba196e354e4fadcf822e8fdbfdd87a5cc5812f",
     "name": "RdcuUac3ClusterSetup",
@@ -5296,8 +5296,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     54,
-     64
+     55,
+     65
     ],
     "sha1": "ff143ffb652e6b889afc9772f41b1b47327204d5",
     "name": "Opaque",
@@ -5309,8 +5309,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     65,
-     142
+     66,
+     143
     ],
     "sha1": "ab019b7efe3bd715738964ce281ba4aa47421dc1",
     "name": "EntityOf",
@@ -5323,8 +5323,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     143,
-     153
+     144,
+     154
     ],
     "sha1": "249535901823fc23802b450b73ddf31a455e74c1",
     "name": "Stream",
@@ -5336,8 +5336,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     154,
-     173
+     155,
+     174
     ],
     "sha1": "4ace8cedf164cca80eae9281716d4d43fa7a0ceb",
     "name": "BaddSize",
@@ -5349,8 +5349,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     174,
-     179
+     175,
+     180
     ],
     "sha1": "bbf44ed10c3f7c62dba4df4ef17228c402ceb346",
     "name": "Ours",
@@ -5362,8 +5362,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     180,
-     196
+     181,
+     197
     ],
     "sha1": "2551f83def04bfc82ebea992c8f8c8fc15858987",
     "name": "BaddChannels",
@@ -5375,8 +5375,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     197,
-     206
+     198,
+     207
     ],
     "sha1": "ba95d8e4a20e6aaefd6c0ba41bd600a0db7578c3",
     "name": "BaddIt",
@@ -5388,8 +5388,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     207,
-     217
+     208,
+     218
     ],
     "sha1": "7d440156fbb799567c796d2a200893c30be8c48d",
     "name": "BaddOt",
@@ -5400,7 +5400,7 @@
    },
    {
     "file": "src/class/audio/rdcuaud3.c",
-    "lines": [218, 222],
+    "lines": [219, 223],
     "sha1": "f821402a6bfbe2e01a6105754dbc8b7f54b269de",
     "name": "BaddAssoc",
     "facts": [
@@ -5411,8 +5411,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     223,
-     243
+     224,
+     244
     ],
     "sha1": "ea58e6a15db9e40d6cdd836190badc6095c9d961",
     "name": "BaddPath",
@@ -5425,8 +5425,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     244,
-     269
+     245,
+     270
     ],
     "sha1": "2717f031065da2a9d87fe0edff2c1b9ffd99bd2a",
     "name": "BaddOk",
@@ -5438,8 +5438,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     270,
-     290
+     271,
+     291
     ],
     "sha1": "b2b99c4e9fe0d66a630f7f1d46ecdb178ffa8369",
     "name": "Badd",
@@ -5453,10 +5453,10 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     291,
-     321
+     292,
+     336
     ],
-    "sha1": "0b6161399f76d5708db8505663608f137b90ca8e",
+    "sha1": "62178a0a4c88efcc3828958d3943b71a6ed8d97d",
     "name": "Scope",
     "facts": [
      "protocol",
@@ -5467,8 +5467,8 @@
    {
     "file": "src/class/audio/rdcuaud3.c",
     "lines": [
-     322,
-     335
+     337,
+     350
     ],
     "sha1": "d6a0efc20564661722573aae5419940062fe29ed",
     "name": "Framed",
@@ -5479,7 +5479,18 @@
    },
    {
     "file": "src/class/audio/rdcuaud3.c",
-    "lines": [336, 428],
+    "lines": [351, 358],
+    "sha1": "8e1fee1362a0cc2b5cae9cafafc832af2f5bca4e",
+    "name": "RdcuUac3Function",
+    "facts": [
+     "protocol",
+     "probe"
+    ],
+    "reason": "Share the parser's scope with the audio function table for configurations without an IAD."
+   },
+   {
+    "file": "src/class/audio/rdcuaud3.c",
+    "lines": [359, 451],
     "sha1": "854879d317d9d5adee270f9415a646e7009986f4",
     "name": "RdcuUac3Open",
     "facts": [
@@ -5493,7 +5504,7 @@
    },
    {
     "file": "src/class/audio/rdcuaud3.c",
-    "lines": [429, 441],
+    "lines": [452, 464],
     "sha1": "828225dab4f1f39b2716b01eecaa1e5af69fb5c0",
     "name": "RdcuUac3Power",
     "facts": [
@@ -5506,9 +5517,9 @@
     "file": "src/class/audio/rdcuaud3.h",
     "lines": [
      1,
-     72
+     77
     ],
-    "sha1": "8d6468e91f7ca7b83bc4f8cbe031069e0972a6b9",
+    "sha1": "4d43ee47165d879cc37b3f151ee7cd1bbb43ab38",
     "name": "preamble",
     "facts": [
      "entities",
@@ -5688,8 +5699,8 @@
    },
    {
     "file": "tests/host/rdcuauv3.c",
-    "lines": [132, 248],
-    "sha1": "a90a035b5a17d8fb6a9d4550509136cb5a4a513a",
+    "lines": [132, 250],
+    "sha1": "0e2dd2850f86d0b524376c4d3806fefe073c59a4",
     "name": "Functions",
     "facts": [
      "entities",
@@ -5708,7 +5719,7 @@
    },
    {
     "file": "tests/host/rdcuauv3.c",
-    "lines": [249, 259],
+    "lines": [251, 261],
     "sha1": "8b07bc0dad401fa4d308d347ecb85012ebb6906f",
     "name": "Power",
     "facts": [
@@ -5728,8 +5739,8 @@
    },
    {
     "file": "tests/host/rdcuauv3.c",
-    "lines": [260, 375],
-    "sha1": "f40dbe67397948a4526a0b0983cbcfe5108e8003",
+    "lines": [262, 407],
+    "sha1": "00143389ea22ffd4786fbc4824ec0442be3f0e14",
     "name": "Profiles",
     "facts": [
      "entities",
@@ -5748,7 +5759,7 @@
    },
    {
     "file": "tests/host/rdcuauv3.c",
-    "lines": [376, 472],
+    "lines": [408, 504],
     "sha1": "2399d3a01fb546a5ad7947422308543aa5b0086e",
     "name": "Hostile",
     "facts": [
@@ -5768,7 +5779,7 @@
    },
    {
     "file": "tests/host/rdcuauv3.c",
-    "lines": [473, 483],
+    "lines": [505, 515],
     "sha1": "d13ad5fd5fb6ad3dac0c103c03b003aa9d1b66dc",
     "name": "main",
     "facts": [

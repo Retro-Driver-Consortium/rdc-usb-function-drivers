@@ -9,7 +9,7 @@
  * table on the WDM host of src/adapt, and its pure part (rdcuaufe.h). The
  * second copyright line is of usb-wdm-free's uacwdm.cpp and uacstream.h,
  * which this file is written after: their pins, ranges, intersection,
- * stream and ring, topology, remove hold and PnP path, every call of their
+ * stream and ring, topology and PnP path, every call of their
  * transport (uacusb.h) replaced by the glue's, their pairs,
  * diagnostics, gate and notifier left out (record 0043, section 12.2;
  * docs/legal-provenance.md); the passive destruction is the MIDI front
@@ -40,6 +40,10 @@ extern "C" {
 }
 extern "C" NTSTATUS RdcuMdWdRegister(PDEVICE_OBJECT fdo, PDEVICE_OBJECT pdo,
     PIRP irp, PRESOURCELIST resources, PUNKNOWN owner, RDCUMD_WG *gate, ULONG ordinal);
+#ifndef _WIN64
+#include "rdcumdwr.h"
+using namespace RdcuMdShared;
+#endif
 inline void *operator new(size_t, void *p) { return p; }
 
 /* The pure part's link has PCCONNECTION_DESCRIPTOR's layout. */
@@ -51,7 +55,6 @@ typedef char AuWdFilterNode[RDCUAU_FE_FILTER_NODE == PCFILTER_NODE ? 1 : -1];
 #define AU_TAG_TOPO 'tAuR'
 #define AU_TAG_STRM 'sAuR'
 #define AU_TAG_RING 'bAuR'
-#define AU_TAG_FILE 'fAuR'
 
 static KSDATARANGE analog = {
     sizeof(KSDATARANGE), 0, 0, 0, STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO),
@@ -131,117 +134,6 @@ static VOID DeferQueue(AU_DEFER *d)
 #endif
 }
 
-/* ---- the remove hold of 98 SE and ME (uacwdm.cpp's design 30) ----
- * There PortCls's remove comes with no surprise removal before it while
- * clients still hold the device's pins and filters; a final release of a
- * miniport logged before a client's close left that close never
- * returning, or the KS fault screen. At PortCls's first release of a
- * miniport on the remove's thread, at PASSIVE, once, the hold waits while
- * a stream of the device is not yet destroyed, a create or close is
- * executing, or one ended under 250 ms ago, never past 5 s; it is not
- * taken when nothing of the device is left, or when PortCls's last power
- * state for it was not D0, and a device found powered down is first asked
- * back to D0 (rdcuaufe.h, the three rules). A timing rule, not a barrier.
- * Each device's entry is allocated at AddDevice, kept in a list outside
- * the device extension, and freed when PortCls's remove has returned. */
-struct AU_FILES {
-    LIST_ENTRY Link;
-    PDEVICE_OBJECT Fdo;
-    LONG Opens, Streams;
-    LONG Busy;                  /* creates and closes executing in PortCls's dispatch */
-    ULONGLONG Last;             /* interrupt time of the last create or close end, or stream destroy */
-    PVOID Remover;              /* the thread in PortCls's remove (98 SE, ME), or NULL */
-    LONG Held;                  /* that remove's hold has been taken */
-    LONG Down;                  /* PortCls's last device power state for it was not D0 */
-};
-static KSPIN_LOCK FilesLock;
-static LIST_ENTRY FilesList;
-static AU_FILES *FilesFind(PDEVICE_OBJECT fdo)
-{
-    for (PLIST_ENTRY e = FilesList.Flink; e != &FilesList; e = e->Flink) {
-        AU_FILES *f = CONTAINING_RECORD(e, AU_FILES, Link);
-        if (f->Fdo == fdo) return f;
-    }
-    return NULL;
-}
-static void FilesNote(PDEVICE_OBJECT fdo, LONG opens, LONG streams, LONG busy)
-{
-    KIRQL old;
-    KeAcquireSpinLock(&FilesLock, &old);
-    AU_FILES *f = FilesFind(fdo);
-    if (f) {
-        f->Opens += opens; f->Streams += streams; f->Busy += busy;
-        f->Last = KeQueryInterruptTime();
-    }
-    KeReleaseSpinLock(&FilesLock, old);
-}
-static void FilesPower(PDEVICE_OBJECT fdo, BOOLEAN down)
-{
-    KIRQL old;
-    KeAcquireSpinLock(&FilesLock, &old);
-    AU_FILES *f = FilesFind(fdo);
-    if (f) f->Down = down;
-    KeReleaseSpinLock(&FilesLock, old);
-}
-static BOOLEAN FilesDown(PDEVICE_OBJECT fdo)
-{
-    KIRQL old;
-    BOOLEAN down = FALSE;
-    KeAcquireSpinLock(&FilesLock, &old);
-    AU_FILES *f = FilesFind(fdo);
-    if (f) down = f->Down != 0;
-    KeReleaseSpinLock(&FilesLock, old);
-    return down;
-}
-static void FilesRemover(PDEVICE_OBJECT fdo, PVOID thread, BOOLEAN forget)
-{
-    KIRQL old;
-    AU_FILES *gone = NULL;
-    KeAcquireSpinLock(&FilesLock, &old);
-    AU_FILES *f = FilesFind(fdo);
-    if (f) {
-        if (forget) { RemoveEntryList(&f->Link); gone = f; }
-        else { f->Remover = thread; f->Held = 0; }
-    }
-    KeReleaseSpinLock(&FilesLock, old);
-    if (gone) ExFreePool(gone);
-}
-static void RemoveHold(PDEVICE_OBJECT fdo)
-{
-    KIRQL old;
-    BOOLEAN hold = FALSE;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
-    KeAcquireSpinLock(&FilesLock, &old);
-    AU_FILES *f = FilesFind(fdo);
-    LONG streams0 = 0, opens0 = 0, busy0 = 0, down = 0;
-    if (f && f->Remover && f->Remover == (PVOID)PsGetCurrentThread() && !f->Held) {
-        f->Held = 1; hold = TRUE;
-        streams0 = f->Streams; opens0 = f->Opens; busy0 = f->Busy; down = f->Down;
-    }
-    KeReleaseSpinLock(&FilesLock, old);
-    if (!hold) return;
-    if (!RdcuAuFeRemoveTake(!down, streams0 > 0 ? (ULONG)streams0 : 0, opens0 > 0 ? (ULONG)opens0 : 0,
-                            busy0 > 0 ? (ULONG)busy0 : 0)) return;
-    ULONGLONG start = KeQueryInterruptTime();
-    for (;;) {
-        LONG streams = 0, busy = 0;
-        ULONGLONG last = start, now;
-        KeAcquireSpinLock(&FilesLock, &old);
-        f = FilesFind(fdo);
-        if (f) { streams = f->Streams; busy = f->Busy; if (f->Last > last) last = f->Last; }
-        KeReleaseSpinLock(&FilesLock, old);
-        now = KeQueryInterruptTime();
-        /* 100 ns units to milliseconds with no 64-bit divide (VC6) */
-        ULONG quiet = (ULONG)((now - last) >> 4) / 625, held = (ULONG)((now - start) >> 4) / 625;
-        if (!RdcuAuFeRemoveHold(streams > 0 ? (ULONG)streams : 0, busy > 0 ? (ULONG)busy : 0, quiet, held))
-            break;
-        LARGE_INTEGER t;
-        t.QuadPart = -100000;   /* 10 ms */
-        KeDelayExecutionThread(KernelMode, FALSE, &t);
-    }
-}
-
-/* ---- the device: owns the core through its glue; adapter power management ---- */
 class Device : public IAdapterPowerManagement {
     LONG refs; BOOLEAN dead; KMUTEX lock;
     static void operator delete(PVOID memory) { ExFreePool(memory); }
@@ -254,7 +146,7 @@ public:
        stop is then nothing (rdcuauwg.h). */
     ~Device() { RdcuAuWgRelease(&wg); }
     NTSTATUS Prepare(PDEVICE_OBJECT lower, const ULONG *values) {
-        return RdcuAuWgStart(&wg, lower, values);
+        return RdcuAuWgStart(&wg, lower, values, (BOOLEAN)(RdcuPlatIsVmm() != 0));
     }
     VOID Shutdown() {
         KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
@@ -275,9 +167,11 @@ public:
         return n;
     }
     /* The table's Suspend before the device leaves D0, its Resume once it
-       is back (question 776); PortCls's state noted for the remove hold. */
+       is back (question 776); remember PortCls's state for the VMM D0 request. */
     STDMETHODIMP_(void) PowerChangeState(POWER_STATE state) {
-        FilesPower(fdo, (BOOLEAN)(state.DeviceState != PowerDeviceD0));
+#ifndef _WIN64
+        if (RdcuPlatIsVmm()) RdcuMdWdFilesPower(fdo, (BOOLEAN)(state.DeviceState != PowerDeviceD0));
+#endif
         KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
         if (!dead) RdcuAuWgPower(&wg, (BOOLEAN)(state.DeviceState == PowerDeviceD0));
         KeReleaseMutex(&lock, FALSE);
@@ -320,6 +214,9 @@ class Wave;
 
 /* ---- a stream: IMiniportWaveCyclicStream and the IDmaChannel over its ring ---- */
 class Stream : public IMiniportWaveCyclicStream, public IDmaChannel {
+#ifndef _WIN64
+    MD_FILE_OPEN *pinOpen;
+#endif
     LONG refs; Wave *owner; BOOLEAN capture; LONG *gate; PSERVICEGROUP group;
     KSSTATE state; RDCUAU_FE_PCM pcm; AU_DEFER defer; BOOLEAN published;
     static void operator delete(PVOID memory) { ExFreePool(memory); }
@@ -331,7 +228,7 @@ public:
     Stream(Wave *o, BOOLEAN c, LONG *g, const RDCUAU_FE_PCM *p);
     ~Stream();
     NTSTATUS Prepare(PDEVICE_OBJECT fdo, ULONG queueMs);
-    void Publish();
+    void Publish(ULONG pin);
     PSERVICEGROUP Group() { return group; }
     STDMETHODIMP QueryInterface(REFIID id, PVOID *out) {
         if (!out) return STATUS_INVALID_PARAMETER;
@@ -591,7 +488,9 @@ public:
     }
     STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&refs); }
     STDMETHODIMP_(ULONG) Release() {
-        RemoveHold(fdo);    /* PortCls's remove on 98 SE and ME */
+#ifndef _WIN64
+        RdcuMdWdRemoveHold(fdo);
+#endif
         LONG n = InterlockedDecrement(&refs);
         if (!n) { this->~Wave(); ExFreePool(this); }
         return n;
@@ -817,7 +716,9 @@ public:
     }
     STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&refs); }
     STDMETHODIMP_(ULONG) Release() {
-        RemoveHold(wave->fdo);   /* PortCls's remove on 98 SE and ME */
+#ifndef _WIN64
+        RdcuMdWdRemoveHold(wave->fdo);
+#endif
         LONG n = InterlockedDecrement(&refs);
         if (!n) { this->~Topology(); ExFreePool(this); }
         return n;
@@ -847,6 +748,9 @@ Stream::Stream(Wave *o, BOOLEAN c, LONG *g, const RDCUAU_FE_PCM *p)
     : refs(1), owner(o), capture(c), gate(g), group(NULL), state(KSSTATE_STOP), pcm(*p), published(FALSE)
 {
     RtlZeroMemory(&defer, sizeof(defer)); RtlZeroMemory(&ring, sizeof(ring));
+#ifndef _WIN64
+    pinOpen = NULL;
+#endif
     KeInitializeSpinLock(&ring.Lock);
     owner->AddRef();
 }
@@ -865,10 +769,14 @@ NTSTATUS Stream::Prepare(PDEVICE_OBJECT fdo, ULONG queueMs)
 }
 /* Given to the callbacks once the stream is whole; from then its destroy
    is a queued one (Release). */
-void Stream::Publish()
+void Stream::Publish(ULONG pin)
 {
     published = TRUE;
-    FilesNote(owner->fdo, 0, 1, 0);
+#ifndef _WIN64
+    if (RdcuPlatIsVmm()) pinOpen = RdcuMdWdPinStream(owner->fdo, pin, capture);
+#else
+    UNREFERENCED_PARAMETER(pin);
+#endif
     RdcuAuWgPublish(&owner->device->wg, capture, &ring);
 }
 void Stream::Notify(PVOID context)
@@ -910,8 +818,6 @@ VOID Stream::Destroy(PVOID p)
 }
 Stream::~Stream()
 {
-    PDEVICE_OBJECT fdo = owner->fdo;
-    BOOLEAN counted = published;
     if (published) {
         /* stopped, then the ring taken away from the callbacks, so none
            touches it once it is freed, the detach's included */
@@ -921,14 +827,24 @@ Stream::~Stream()
     if (group) group->Release();
     if (ring.Buffer) ExFreePool(ring.Buffer);
     InterlockedExchange(gate, GateFree);
-    if (counted) FilesNote(fdo, 0, -1, 0);
+#ifndef _WIN64
+    PDEVICE_OBJECT fdo = owner->fdo;
+#endif
     owner->Release();
+#ifndef _WIN64
+    if (published && RdcuPlatIsVmm()) RdcuMdWdPinRelease(fdo, pinOpen);
+#endif
 }
 STDMETHODIMP Stream::SetState(KSSTATE next)
 {
     if (next == KSSTATE_RUN) {
         NTSTATUS status = RdcuAuWgRun(&owner->device->wg, capture, &pcm);
-        if (NT_SUCCESS(status)) state = next;
+        if (NT_SUCCESS(status)) {
+            state = next;
+#ifndef _WIN64
+            RdcuMdWdPinState(pinOpen, next);
+#endif
+        }
         return status;
     }
     if (next != KSSTATE_STOP && next != KSSTATE_ACQUIRE && next != KSSTATE_PAUSE)
@@ -938,6 +854,9 @@ STDMETHODIMP Stream::SetState(KSSTATE next)
        are dropped, never sent again (uacstream.h) */
     if (state == KSSTATE_RUN) RdcuAuWgHalt(&owner->device->wg, capture);
     state = next;
+#ifndef _WIN64
+    RdcuMdWdPinState(pinOpen, next);
+#endif
     if (next == KSSTATE_STOP) {
         KIRQL irql;
         KeAcquireSpinLock(&ring.Lock, &irql);
@@ -950,10 +869,20 @@ STDMETHODIMP Stream::SetState(KSSTATE next)
     return STATUS_SUCCESS;
 }
 
-/* uacstream.h's wait for the previous stream's queued destroy: at PASSIVE,
-   while the gate reads closing, at most 2 s. */
+/* At PASSIVE, give the previous stream's destroy a chance to finish.
+   On VMM a power replay can enter here while the timer is unavailable. */
 static void WaitClosing(LONG *gate)
 {
+#ifndef _WIN64
+    if (RdcuPlatIsVmm()) {
+        for (ULONG i = 0; i < 1000; ++i) {
+            if (InterlockedCompareExchange(gate, Stream::GateClosing, Stream::GateClosing) != Stream::GateClosing)
+                break;
+            KeStallExecutionProcessor(10);
+        }
+        return;
+    }
+#endif
     ULONGLONG start = KeQueryInterruptTime();
     while (InterlockedCompareExchange(gate, Stream::GateClosing, Stream::GateClosing) == Stream::GateClosing) {
         if ((ULONG)((KeQueryInterruptTime() - start) >> 4) / 625 >= 2000) break;
@@ -977,7 +906,14 @@ STDMETHODIMP Wave::NewStream(PMINIPORTWAVECYCLICSTREAM *stream, PUNKNOWN outer, 
     const RDCUAU_FE_DIR *d = RdcuAuWgFormats(&device->wg, capture);
     if (!d->Count || !ReadFormat(format, &p) || RdcuAuFeLookup(d, &p) < 0) return STATUS_INVALID_PARAMETER;
     LONG *gate = &active[capture ? 1 : 0];
+#ifndef _WIN64
+    BOOLEAN vmm = (BOOLEAN)(RdcuPlatIsVmm() != 0);
+    if (vmm && RdcuMdWdCreatesClosed(fdo)) return STATUS_DEVICE_NOT_CONNECTED;
+#endif
     WaitClosing(gate);
+#ifndef _WIN64
+    if (vmm && RdcuMdWdCreatesClosed(fdo)) return STATUS_DEVICE_NOT_CONNECTED;
+#endif
     if (InterlockedCompareExchange(gate, Stream::GateOpen, Stream::GateFree) != Stream::GateFree)
         return STATUS_DEVICE_BUSY;
     PVOID memory = ExAllocatePoolWithTag(NonPagedPool, sizeof(Stream), AU_TAG_STRM);
@@ -985,7 +921,7 @@ STDMETHODIMP Wave::NewStream(PMINIPORTWAVECYCLICSTREAM *stream, PUNKNOWN outer, 
     Stream *s = new(memory) Stream(this, capture, gate, &p);
     NTSTATUS status = s->Prepare(fdo, RdcuAuWgQueueMs(&device->wg));
     if (!NT_SUCCESS(status)) { s->Release(); return status; }
-    s->Publish();
+    s->Publish(pin);
     *stream = (PMINIPORTWAVECYCLICSTREAM)s;     /* the construction's reference */
     s->AddRef(); *dma = (PDMACHANNEL)s;
     s->Group()->AddRef(); *service = s->Group();
@@ -1001,7 +937,6 @@ static EXT *Extension(PDEVICE_OBJECT fdo)
     return (EXT *)((PUCHAR)fdo->DeviceExtension + PORT_CLASS_DEVICE_EXTENSION_SIZE);
 }
 static PDRIVER_DISPATCH PortPnp;
-static PDRIVER_DISPATCH PortFile[IRP_MJ_MAXIMUM_FUNCTION + 1];
 
 /* The class table's settings from the device's driver key (record 0043,
    section 12.8), each its default where none is stored: REG_DWORD, or the
@@ -1096,26 +1031,58 @@ static NTSTATUS Start(PDEVICE_OBJECT fdo, PIRP irp, PRESOURCELIST resources)
 
 static NTSTATUS Add(PDRIVER_OBJECT driver, PDEVICE_OBJECT pdo)
 {
-    /* the remove hold's entry first, so a device is never added without it */
-    AU_FILES *files = (AU_FILES *)ExAllocatePoolWithTag(NonPagedPool, sizeof(AU_FILES), AU_TAG_FILE);
-    if (!files) return AuStartStatus("AddDevice allocation", STATUS_INSUFFICIENT_RESOURCES);
-    RtlZeroMemory(files, sizeof(*files));
+#ifndef _WIN64
+    MD_FILES *files = NULL;
+    if (RdcuPlatIsVmm()) {
+        files = RdcuMdWdFilesAllocate();
+        if (!files) return AuStartStatus("AddDevice allocation", STATUS_INSUFFICIENT_RESOURCES);
+    }
+#endif
     NTSTATUS status = PcAddAdapterDevice(driver, pdo, Start, 2 + RDCUAU_FN_MIDI_MAX * RDCUMD_MAX_PORTS, PORT_CLASS_DEVICE_EXTENSION_SIZE + sizeof(EXT));
     RdcuClStartTrace("PcAddAdapterDevice", status, 0, 0, 0);
-    if (!NT_SUCCESS(status)) { ExFreePool(files); return status; }
+    if (!NT_SUCCESS(status)) {
+#ifndef _WIN64
+        if (files) ExFreePool(files);
+#endif
+        return status;
+    }
     /* no XP-only IoGetLowerDeviceObject: AddDevice runs before PnP starts the stack */
     PDEVICE_OBJECT lower = pdo, fdo = pdo->AttachedDevice;
     while (fdo && fdo->DriverObject != driver) { lower = fdo; fdo = fdo->AttachedDevice; }
-    if (!fdo) { ExFreePool(files); return AuStartStatus("AddDevice FDO lookup", STATUS_NO_SUCH_DEVICE); }
+    if (!fdo) {
+#ifndef _WIN64
+        if (files) ExFreePool(files);
+#endif
+        return AuStartStatus("AddDevice FDO lookup", STATUS_NO_SUCH_DEVICE);
+    }
     EXT *ext = Extension(fdo);
     ext->Pdo = pdo; ext->Lower = lower; ext->Adapter = NULL; ext->Miniport = NULL; ext->Surprised = 0;
-    files->Fdo = fdo;
-    KIRQL old;
-    KeAcquireSpinLock(&FilesLock, &old);
-    InsertTailList(&FilesList, &files->Link);
-    KeReleaseSpinLock(&FilesLock, old);
+#ifndef _WIN64
+    if (files) RdcuMdWdFilesAttach(files, fdo);
+#endif
     return AuStartStatus("AddDevice result", STATUS_SUCCESS);
 }
+
+static void ReleaseAdapter(EXT *ext)
+{
+    if (ext->Miniport) { ext->Miniport->Release(); ext->Miniport = NULL; }
+    if (ext->Adapter) { ext->Adapter->Release(); ext->Adapter = NULL; }
+}
+
+#ifndef _WIN64
+static void ShutdownForRemove(PDEVICE_OBJECT fdo)
+{
+    Device *d = Extension(fdo)->Adapter;
+    if (d) d->Shutdown();
+}
+
+static NTSTATUS FinishPortRemove(PDEVICE_OBJECT fdo, PIRP irp)
+{
+    ReleaseAdapter(Extension(fdo));
+    RdcuMdWdArmHold(fdo);
+    return PortPnp(fdo, irp);
+}
+#endif
 
 /* A query to stop is refused (no resources to rebalance, no restart path);
    a stop, a surprise removal and a removal shut the device down first and
@@ -1130,27 +1097,23 @@ static NTSTATUS Pnp(PDEVICE_OBJECT fdo, PIRP irp)
         IoCompleteRequest(irp, IO_NO_INCREMENT);
         return STATUS_UNSUCCESSFUL;
     }
+#ifndef _WIN64
+    if (minor == IRP_MN_REMOVE_DEVICE && RdcuPlatIsVmm()) {
+        return RdcuMdWdRemove9x(fdo, irp, (BOOLEAN)(ext->Surprised != 0),
+                               ShutdownForRemove, FinishPortRemove);
+    }
+#endif
     BOOLEAN midiRemoval = ext->Adapter ? RdcuAuWgMidiRemoval(&ext->Adapter->wg) : FALSE;
     if (minor == IRP_MN_STOP_DEVICE || minor == IRP_MN_SURPRISE_REMOVAL || minor == IRP_MN_REMOVE_DEVICE) {
         if (minor == IRP_MN_SURPRISE_REMOVAL) ext->Surprised = 1;
         if (ext->Adapter) ext->Adapter->Shutdown();
-        if (minor == IRP_MN_REMOVE_DEVICE) {
-            if (ext->Miniport) { ext->Miniport->Release(); ext->Miniport = NULL; }
-            if (ext->Adapter) { ext->Adapter->Release(); ext->Adapter = NULL; }
-        }
+        if (minor == IRP_MN_REMOVE_DEVICE) ReleaseAdapter(ext);
     }
     if (minor == IRP_MN_SURPRISE_REMOVAL && midiRemoval) {
         irp->IoStatus.Status = STATUS_SUCCESS;
         IoSkipCurrentIrpStackLocation(irp);
         return IoCallDriver(ext->Lower, irp);
     }
-    BOOLEAN remove = (BOOLEAN)(minor == IRP_MN_REMOVE_DEVICE);
-    BOOLEAN old = (BOOLEAN)(RdcuPlatIsVmm() != 0), surprised = (BOOLEAN)(ext->Surprised != 0);
-    /* 98 SE and ME: the remove with no surprise removal before it marks
-       this thread for the hold; a device PortCls left powered down is
-       asked back to D0 first */
-    if (remove && old && !surprised) FilesRemover(fdo, (PVOID)PsGetCurrentThread(), FALSE);
-    if (remove && RdcuAuFeRemoveWake(old, surprised, FilesDown(fdo))) PcRequestNewPowerState(fdo, PowerDeviceD0);
 #ifdef RDCUAU_START_TRACE
     if (minor == IRP_MN_START_DEVICE) RdcuClStartTrace("start dispatch entered", 0, 0, 0, 0);
 #endif
@@ -1158,21 +1121,7 @@ static NTSTATUS Pnp(PDEVICE_OBJECT fdo, PIRP irp)
 #ifdef RDCUAU_START_TRACE
     if (minor == IRP_MN_START_DEVICE) RdcuClStartTrace("start dispatch returned", status, 0, 0, 0);
 #endif
-    if (remove) FilesRemover(fdo, NULL, TRUE);
     return status;
-}
-
-/* Every create and close through PortCls's dispatch, counted for the
-   remove hold from entry to return, its end stamped (the major read
-   before the call: the request may be completed when it returns). */
-static NTSTATUS FileDispatch(PDEVICE_OBJECT fdo, PIRP irp)
-{
-    UCHAR major = IoGetCurrentIrpStackLocation(irp)->MajorFunction;
-    FilesNote(fdo, 0, 0, 1);
-    NTSTATUS s = PortFile[major](fdo, irp);
-    LONG opens = major == IRP_MJ_CREATE ? (NT_SUCCESS(s) && s != STATUS_PENDING ? 1 : 0) : -1;
-    FilesNote(fdo, opens, 0, -1);
-    return s;
 }
 
 extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
@@ -1183,8 +1132,9 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     RdcuClStartTrace("DriverEntry entered", 0, 0, 0, 0);
     /* which kernel this is, read as facts first thing (design record 0021): the WDM version says nothing of it */
     RdcuPlatInit(path != NULL ? (const unsigned short *)path->Buffer : NULL, path != NULL ? (unsigned int)path->Length : 0);
-    KeInitializeSpinLock(&FilesLock);
-    InitializeListHead(&FilesList);
+#ifndef _WIN64
+    if (RdcuPlatIsVmm()) RdcuMdWdFilesInit();
+#endif
     /* The first bind needs the adapter's image hold before it sends any URB. */
     RdcuClAwImage(driver);
     NTSTATUS status = AuStartStatus("PcInitializeAdapterDriver",
@@ -1192,10 +1142,9 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     if (NT_SUCCESS(status)) {
         PortPnp = driver->MajorFunction[IRP_MJ_PNP];
         driver->MajorFunction[IRP_MJ_PNP] = Pnp;
-        PortFile[IRP_MJ_CREATE] = driver->MajorFunction[IRP_MJ_CREATE];
-        driver->MajorFunction[IRP_MJ_CREATE] = FileDispatch;
-        PortFile[IRP_MJ_CLOSE] = driver->MajorFunction[IRP_MJ_CLOSE];
-        driver->MajorFunction[IRP_MJ_CLOSE] = FileDispatch;
+#ifndef _WIN64
+        if (RdcuPlatIsVmm()) RdcuMdWdWrapFiles(driver);
+#endif
     }
     return status;
 }

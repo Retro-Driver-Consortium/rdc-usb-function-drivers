@@ -604,3 +604,114 @@ The NT 4.0 on-demand and IDE-only package preflights passed. Guest
 readings on NT 3.51 and NT 4.0 still owe native export discovery,
 letter removal after the target goes away or its name is reused,
 preservation of a reassigned letter, and letter reuse after replug.
+
+### Late class selection on NT 3.50 and NT 3.1
+
+The NT storage host suite read Start and Type from Scsidisk and tried
+one native load for each of the four added CurrentVersion values and
+for 3.51. The unsupported values reported the version diagnostic
+without reading the class service or trying a load. Each of the two
+MSVC 6.0 legs and the Open Watcom leg passed 219849 checks. The read-only
+probe passed 281 checks. All 237 storage altered copies were caught,
+including the copies that exclude the four added values or accept
+3.510. The native link resolver passed 34 checks and caught all nine
+of its altered copies. Task 5.2-R still owes the late-start guest
+readings on NT 3.50 and NT 3.1.
+
+### NT 3.1 partition number
+
+The host model loaded Scsidisk successfully for CurrentVersion 3.1
+and 3.10 and returned C0000010 on rescan. In both cases the port
+assigned C: to Harddisk1 Partition1 when the existing same-owner
+partition reported zero and matched the unnumbered layout extent.
+The host cases rejected an absent partition, a foreign partition
+owner, mismatched offsets and lengths, and a wrong nonzero ordinal.
+They also rejected a zero reply from Disk on NT 3.1 and zero replies
+on NT 3.50, 3.51 and 4.0.
+
+Both MSVC 6.0 builds and the Open Watcom build passed 245,658 checks
+each. The read-only probe passed 281 checks. All 240 storage altered
+copies were caught, including the copies that disable the zero
+ordinal allowance, extend it to later versions, or extend it to
+other class owners. The native link resolver passed 34 checks and
+caught all nine of its altered copies.
+
+### Guest readings on NT 3.50 and NT 3.1
+
+Emulator readings, single (QEMU, one run per system), of the image built from
+the branch head with both changes: `rdcumsc.sys` SHA-256
+`c08542162391fc4bc132591ed9397c9982f0e1fd6e2a4f4aa4e362ca02f596a1`, 215,584
+bytes, built by `scripts/build-msfe.ps1 -LogE9`. The host and its helpers are
+the ones the earlier NT readings of rdc-winwdm used: `WDMHOST.SYS`
+`d507f0d5ff64738047684c39cb16538ec9aeac3d093a289dc6ad8d40e2a93af4`,
+`WINWDM.386` `7193c30154e0f111fd712f8edd2a5fb461becde3ace51f539bf9c49b7ccc5a3b`,
+`HOSTCTL.EXE` `25cd2498fa34d0e1934202d9b3ad511173097490a028e5b9ed71a9ed96168e28`.
+Case: the xHCI controller with a stick that starts after boot, the storage leg
+(`ST DRIVE`, `ST READ`, `ST WRITE`). The jobs' logs carry the `PKG-SHA256` of
+every staged file.
+
+| System | Job | Class load | Partition | Letter | Storage leg |
+|---|---|---|---|---|---|
+| NT 3.50 | prep95nt-nt35-msc-r4 | `Scsidisk load status c000010e`, alias keys 00000000 | `Partition0 appeared after disk class load` | D: | ST DRIVE, READ, WRITE ok |
+| NT 3.1 | prep95nt-nt31-msc-r4 | `Scsidisk load status 00000000` | `Partition0 appeared after disk class load` | D: (`DOS letter D: assigned to Harddisk1 Partition1`) | ST DRIVE, READ, WRITE ok |
+| NT 3.51 | prep95nt-nt351-msc-r4 | `c000010e`, alias | appeared after disk class load | E: | ok |
+| NT 4.0 | prep95nt-nt40-msc-r4 | rescan path | `Partition0 appeared after disk rescan` | E: | ok |
+
+No run logged `unsupported NT version`. The first build (the version gate
+alone, SHA-256 `e174f13321a340f1e8ad717b4d3f4a193c878d748e9f6a102e4294e5ac4b4289`)
+read NT 3.50, NT 3.51 and NT 4.0 the same way and NT 3.1 without a letter: the
+class loaded, the rescan answered `c0000010`, and `Harddisk1 has unnumbered
+extents with no matching partition device` followed (jobs
+prep95nt-nt31-msc-r2 and prep95nt-nt31-msc-r3, the second on another machine
+with the same result); the second change answers that. Not read: a second
+stick, a replug, two LUNs, a native SCSI disk on NT 3.1, and the older
+systems with the packaged driver, since the class commit the packages pin does
+not carry the changes yet.
+
+### NT 3.1 mounted partition replug host tests
+
+The host model assigned C: on the first attach, released it on removal,
+and returned it on replug for both 3.1 and 3.10. On replug the open
+returned the mounted disk filesystem device and kept the Scsidisk
+partition in the file object. The control reached Scsidisk and matched
+the extent. A wrong partition length or an absent partition left C:
+free and reported the unmatched extent. On 3.50 the control reached the
+filesystem, reported device type 8 and status C000000D, and left C:
+free. The refresh preserved DO_VERIFY_VOLUME.
+
+Each of the three x86 host builds passed 261,917 checks. The read-only
+probe passed 281 checks. All 242 storage altered copies were caught,
+including the copies that omit the mounted partition redirect and
+allow it on every version. The native link resolver passed 34 checks
+and caught all nine of its altered copies.
+
+### NT 3.1 mounted partition replug guest readings
+
+Emulator readings on QEMU under rdc-winwdm's `WDMHOST.SYS` (SHA-256
+`686bceb0e533fd0a44a8bf93dcd1d0cec70be410e290bc3f6484b3478354700a`, rdc-winwdm
+`dev` at `db916e98`), `rdcuxhci.sys` on `qemu-xhci`, of the image built from
+the change with `scripts/build-msfe.ps1 -LogE9`: `rdcumsc.sys` SHA-256
+`57ab2d438d7ba3681bf79969f193b680e18c7ce5b4bc7aaa3c8deaa748c11c8d`, 215,808
+bytes, the same bytes in the rig's package on the three machines that ran the
+jobs. Case: the class rig's `msc-replug` (the stick that starts after boot
+read and written, pulled, put back on the same port, looked for again). The
+records of these jobs are in rdc-winwdm's `docs/testing/nt-usb-gap-readings.md`.
+
+| System | Job | Result |
+|---|---|---|
+| NT 3.1 | ntusbgap-nt31-replug-fix-r1, ntusbgap-nt31-replug-fix-r2 | `DOS letter D: assigned to Harddisk1 Partition1`, released at the removal, assigned again; `ST DRIVE2 D ok`, `ST REREAD ok`; every check passes in both |
+| NT 3.50 | ntusbgap-nt35-replug-fix-r2 | `ST DRIVE2 D ok`, `ST REREAD ok`; every check passes |
+| NT 3.51 | ntusbgap-nt351-replug-fix-r1 | `ST DRIVE2 E ok`, `ST REREAD ok`; every check passes |
+| NT 4.0 | ntusbgap-nt40-replug-fix-r2 | `ST DRIVE2 E ok`, `ST REREAD ok`; every check passes |
+
+With the image before the change (`606da12720407cc3ef8db3fb30d4a53b0d2000d5ff3e7c2dd804ec8209d8c171`,
+the branch head before it) NT 3.1 gave no letter after the replug
+(`ntusbgap-nt31-msc-replug-r2`: `ST DRIVE2 none` and
+`Harddisk1 has unnumbered extents with no matching partition device`) while
+NT 3.50, 3.51 and 4.0 passed. A multi-disk NT 3.1 reading with the change
+(`ntusbgap-nt31-multi-fix-r1`: a stick on the xHCI, a two-LUN device on the
+ICH9 EHCI, a late stick, a replug, an xHCI restart, an EHCI eject and
+restart) gave every disk its letter back after each re-arrival; with the
+earlier image none came back (`ntusbgap-nt31-multi-r2`). Each row is a single
+reading but the NT 3.1 replug, read twice. The packaged driver (not the test
+build that logs to port E9h) is not read.

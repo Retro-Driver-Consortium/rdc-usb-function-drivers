@@ -12,7 +12,7 @@
 # ordinary completion, timeout orphan and kept-buffer accounting.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msis.ps1
-#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>] [-PublishMode <0|1|2>]
 #
 # Every test is built at every run. Exit 0 when each test built with no warning
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
@@ -25,7 +25,8 @@ param(
     [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(0, 2)][int]$PublishMode = 1
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,11 +57,26 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msis.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "async-busy-forgets-retry"; File = "rdcumsis.c"; Old = "IsAsyncQueue(b, retry ? IS_ASYNC_RETRY : IS_ASYNC_SEND,"; New = "IsAsyncQueue(b, IS_ASYNC_SEND," },
+    @{ Name = "async-busy-loses-port-cutoff"; File = "rdcumsis.c"; Old = "        io->PortWait = portWait;`r`n        io->PortUntil = portUntil;"; New = "        io->PortWait = (unsigned char)(st == RDCUCL_E_BUSY ? 0 : portWait);`r`n        io->PortUntil = portUntil;" },
+    @{ Name = "async-refusal-keeps-old-admission"; File = "rdcumsis.c"; Old = "        IsZero(&b->Req.Proof, sizeof(b->Req.Proof));"; New = "" },
+    @{ Name = "async-busy-charges-attempt"; File = "rdcumsis.c"; Old = "b->Req.Timing.Attempt = --io->Attempt;"; New = "b->Req.Timing.Attempt = io->Attempt;" },
+    @{ Name = "unbounded-registration"; File = "rdcumsis.c"; Old = "count < IS_DPC_BATCH && (io = IsPopRawIngress())"; New = "(io = IsPopRawIngress())" },
+    @{ Name = "unbounded-ready-actions"; File = "rdcumsis.c"; Old = "actions < IS_DPC_BATCH && (b = IsAsyncPop())"; New = "(b = IsAsyncPop())" },
+    @{ Name = "unbounded-watchdog-answers"; File = "rdcumsis.c"; Old = "    if (Kick && IsRegister()) {"; New = "    Answers += Answers > 1 ? 100 : 0;`r`n    if (Kick && IsRegister()) {" },
+    @{ Name = "drop-budget-continuation"; File = "rdcumsis.c"; Old = "    return IsSweep() || more;"; New = "    return IsSweep() && more;" },
+    @{ Name = "lose-ingress-kick-after-scan"; File = "rdcumsis.c"; Old = "    Env->Push(Io, IsStopped(r), IsTimer != 0);`r`n    Env->Kick();`r`n    /* as in IsFinish: r not read after its count is lowered */`r`n    if (Env->Dec(&r->Calls) == 0) {`r`n        Env->Kick();`r`n    }"; New = "    Env->Push(Io, IsStopped(r), IsTimer != 0);`r`n    (void)Env->Dec(&r->Calls);" },
+    @{ Name = "busy-admission-spins"; File = "rdcumsis.c"; Old = "Env->Now() + IS_ASYNC_BUSY_MS"; New = "Env->Now()" },
+    @{ Name = "async-resource-not-retried"; File = "rdcumsis.c"; Old = "    if (st == RDCUMS_S_RESOURCE && (proof & RDCUST_NEVER_STARTED) != 0) {"; New = "    if (st == RDCUMS_S_RESOURCE && (proof & RDCUST_NEVER_STARTED) == 0) {" },
+    @{ Name = "async-resource-reported-as-media"; File = "rdcumsip.c"; Old = "    case RDCUMS_S_RESOURCE:`r`n        return RDCUMS_IP_S_MEMORY_ERROR;"; New = "    case RDCUMS_S_RESOURCE:`r`n        return RDCUMS_IP_S_MEDIA_ERROR;" },
+    @{ Name = "unsent-busy-reported-as-media"; File = "rdcumsis.c"; Old = "        IsDispositionKnown(Done, write)) {"; New = "        !IsDispositionKnown(Done, write)) {" },
+    @{ Name = "disk-pieces-back-on-worker"; File = "rdcumsis.c"; Old = "if (IsAsyncDisk && Io->Rec->Kind == RDCUMS_IP_DISK"; New = "if (IsAsyncDisk && Io->Rec->Kind == RDCUMS_IP_CD" },
+    @{ Name = "async-retry-blocks"; File = "rdcumsis.c"; Old = "        IsAsyncQueue(b, IS_ASYNC_RETRY, Env->Now() + delay);"; New = "        Env->RetryPause(delay);`r`n        IsAsyncQueue(b, IS_ASYNC_RETRY, Env->Now());" },
     @{ Name = "timed-continuation-no-watchdog-kick"; File = "rdcumsis.c"; Old = "        if (!FromDpc) {`r`n            Env->Kick();`r`n        }"; New = "        if (FromDpc) {`r`n            Env->Kick();`r`n        }" },
     @{ Name = "timed-clean-check-fences"; File = "rdcumsis.c"; Old = "(Done->Status & 0x3FU) != RDCUMS_S_ERROR || Done->ScsiStatus != 0x02"; New = "(Done->Status & 0x3FU) != RDCUMS_S_SUCCESS || Done->ScsiStatus != 0x02" },
     @{ Name = "wake-regrant"; File = "rdcumsis.c"; Old = "            next->WakeGeneration = r->WakeReserved = Io->WakeGeneration;"; New = "            next->WakeGeneration = r->WakeReserved = 0;" },
     @{ Name = "timed-pinned-ack-refill"; File = "rdcumsis.c"; Old = "} else if (b->Room == 0 && (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED) {"; New = "} else if (b->Room == 0 && (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED && Io != 0) {" },
-    @{ Name = "watchdog-skips-expiry"; File = "rdcumsis.c"; Old = "        (void)IsWatchScan(0, 1);`r`n    }`r`n}`r`n`r`n/* Calldown DPC"; New = "        Env->Kick();`r`n    }`r`n}`r`n`r`n/* Calldown DPC" },
+    @{ Name = "watchdog-skips-expiry"; File = "rdcumsis.c"; Old = "        (void)IsWatchScan(0, 1, IS_DPC_BATCH);"; New = "        Env->Kick();" },
     @{ Name = "timed-first-send-ignores-cutoff"; File = "rdcumsis.c"; Old = "        cutoff -= RDCUST_RESERVED_MS + RDCUST_MIN_ACTIVE_MS - 1UL;"; New = "        cutoff -= 0UL;" },
     @{ Name = "timed-replay-credit-unlimited"; File = "rdcumsis.c"; Old = '    if (Io->Replayed) {'; New = '    if (!Io->Replayed && Io->Retries > 3) {' },
     @{ Name = "timed-write-replay-without-proof"; File = "rdcumsis.c"; Old = "(proof & RDCUST_NEVER_STARTED) != 0 ? 3 : 0;"; New = "(proof & RDCUST_PROGRESS) == 0 ? 3 : 0;" },
@@ -77,12 +93,13 @@ $Mutants = @(
     @{ Name = "boot-kept-mistaken-for-idle"; File = "rdcumsis.c"; Old = "Rec->Closed || Rec->Kept || Rec->Unit == NULL"; New = "Rec->Closed || Rec->Unit == NULL" },
     @{ Name = "boot-accounting-on-ordinary-disk"; File = "rdcumsis.c"; Old = "    b->BootTracked = r->BootPin;"; New = "    b->BootTracked = 1;" },
     @{ Name = "outstanding-not-counted"; File = "rdcumsis.c"; Old = "    Env->Inc(&r->Outstanding);"; New = "" },
+    @{ Name = "acceptance-stamped-before-push"; File = "rdcumsis.c"; Old = "    Env->Push(Io, IsStopped(r), IsTimer != 0);"; New = "    if (IsTimer != 0) {`r`n        Io->AcceptedMs = Env->Now();`r`n    }`r`n    Env->Push(Io, IsStopped(r), 0);" },
     @{ Name = "stamp-in-dpc"; File = "rdcumsis.c"; Old = "RDCUMS_CW_TAKE) ? r->Snapshot : Io->Stamp;"; New = "RDCUMS_CW_TAKE) ? r->Snapshot : r->Snapshot;" },
     @{ Name = "publish-any-order"; File = "rdcumsis.c"; Old = "if (seq != 0 && (long)(seq - r->PublishedSeq) > 0) {"; New = "if (seq != 0) {" },
     @{ Name = "peek-tells"; File = "rdcumsis.c"; Old = "    if (Kind != RDCUMS_CW_PEEK) {"; New = "    if (Kind != 99U) {" },
     @{ Name = "size-not-written"; File = "rdcumsis.c"; Old = "        Env->SizeDcb(r->Dcb, r->SizeLow, r->SizeHigh, r->Writeable);"; New = "" },
     @{ Name = "poll-attention-kept"; File = "rdcumsis.c"; Old = "RdcuMsSetPoll(Unit, IS_POLL_MS, RDCUMS_POLL_WORK);"; New = "RdcuMsSetPoll(Unit, IS_POLL_MS, RDCUMS_POLL_ATTENTION | RDCUMS_POLL_WORK);" },
-    @{ Name = "closed-not-read-at-ingress"; File = "rdcumsis.c"; Old = "    if (IsStopped(r)) {`r`n        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);`r`n    } else {`r`n        Env->Push(Io);"; New = "    if (r->Closed > 1) {`r`n        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);`r`n    } else {`r`n        Env->Push(Io);" },
+    @{ Name = "stopped-reply-recurses"; File = "rdcumsis.c"; Old = "    Env->Push(Io, IsStopped(r), IsTimer != 0);"; New = "    if (IsStopped(r)) {`r`n        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);`r`n    } else {`r`n        Env->Push(Io, 0, IsTimer != 0);`r`n    }" },
     @{ Name = "closed-not-read-in-dpc"; File = "rdcumsis.c"; Old = "    if (IsStopped(r) || r->Unit == 0) {"; New = "    if (r->Unit == 0) {" },
     @{ Name = "unit-not-read-in-dpc"; File = "rdcumsis.c"; Old = "    if (IsStopped(r) || r->Unit == 0) {"; New = "    if (IsStopped(r)) {" },
     @{ Name = "submitting-not-lowered"; File = "rdcumsis.c"; Old = "    if (FromDpc) {`r`n        Env->Lock();`r`n        r->Submitting--;"; New = "    if (FromDpc) {`r`n        Env->Lock();`r`n        r->Submitting += 0;" },
@@ -291,8 +308,10 @@ function Build-One {
     }
     $incs = @($Storage, $Common, $Inc)
     if ($Tool -eq "ow") {
+        $Opt += "-dRDCU_IV_PUBLISH_MODE=$PublishMode"
         $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
+        $Opt += "/DRDCU_IV_PUBLISH_MODE=$PublishMode"
         $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
     if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or

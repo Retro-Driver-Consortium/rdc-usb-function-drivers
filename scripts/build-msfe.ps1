@@ -27,7 +27,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msfe.ps1
 #       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Ddk98 <98 DDK>]
 #       [-Wdk <WDK 7.1>] [-WinWdm <rdc-winwdm>]
-#       [-Out <dir>] [-Probe] [-LogE9] [-ReadOnlyProbe]
+#       [-Out <dir>] [-Probe] [-LogE9] [-ReadOnlyProbe] [-PublishMode <0|1|2>]
 #
 # -Probe makes the test-only probe image and port driver file of
 # tests/guests/msprobe (design record 0027, section 5): the x86 sources
@@ -100,10 +100,18 @@ param(
     [switch]$Probe,
     [switch]$LogE9,
     [switch]$ReadOnlyProbe,
-    [switch]$BootReceipt
+    [switch]$BootReceipt,
+    [switch]$NoPublishRaiseIrql,
+    [ValidateRange(0, 2)][int]$PublishMode = 2
 )
 
 $ErrorActionPreference = "Stop"
+if ($NoPublishRaiseIrql) {
+    if ($PSBoundParameters.ContainsKey("PublishMode") -and $PublishMode -ne 0) {
+        throw "-NoPublishRaiseIrql requires publication mode 0"
+    }
+    $PublishMode = 0
+}
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "vxd-link.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -328,6 +336,8 @@ try {
               "/D_WIN32_WINNT=0x0500", "/DWIN32_LEAN_AND_MEAN=1", "/DDEVL=1", "/Oxs", "/DDBG=0",
               "/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include",
               "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
+    # Only x86 includes the IOS ingress path.
+    $cf86 += "/DRDCU_IV_PUBLISH_MODE=$PublishMode"
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"

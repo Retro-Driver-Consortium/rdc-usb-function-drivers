@@ -14,8 +14,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-midi.ps1
 #       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Ddk98 <98 DDK>]
 #       [-Wdk <WDK 7.1>] [-Out <dir>] [-LogE9]
-# -LogE9 builds the x86 start probe (record 0062) in out\midi-wdm-e9
-# by default. Only the probe writes to QEMU debug console port 0xE9.
+# -LogE9 enables the x86 start and removal traces on QEMU's debug console
+# port 0xE9. Its default output is out\midi-wdm-e9.
 #
 # -Msvc defaults to RDCU_MSVC6, else tools\MSVC600 or tools\msvc6; -Ddk to
 # RDCU_W2KDDK, else tools\ntddk; -Ddk98 to RDCU_DDK98, else
@@ -73,7 +73,8 @@ if (-not $Ddk98) { $Ddk98 = Join-Path $Root "tools\win98ddk-extracted" }
 if ($Wdk -eq "") { $Wdk = $env:RDCU_WDK71 }
 if (-not $Wdk) { $Wdk = Join-Path $Root "tools\WinDDK71" }
 if ($Out -eq "") {
-    $Out = Join-Path $Root $(if ($LogE9) { "out\midi-wdm-e9" } else { "out\midi-wdm" })
+    $outName = if ($LogE9) { "out\midi-wdm-e9" } else { "out\midi-wdm" }
+    $Out = Join-Path $Root $outName
 }
 $Adapt = Join-Path $Root "src\adapt"
 $Midi = Join-Path $Root "src\class\midi"
@@ -168,7 +169,7 @@ try {
               "/I$Midi", "/I$Adapt", "/I$Inc", "/I$PUnknown")
     if ($LogE9) { $cf86 += @("/DRDCUCL_LOG_E9", "/DRDCUMD_START_TRACE") }
     $objs = @()
-    foreach ($s in $Sources) {
+    foreach ($s in ($Sources + "$Root\src\common\rdcuplat.c")) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
         $extra = if ($s.EndsWith(".cpp")) { @("/GR-") } else { @() }
         [void](Run "$vc\CL.EXE" ($cf86 + $extra + @("/Fo$o", $s)))

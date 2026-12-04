@@ -41,10 +41,11 @@ REQUIRED_SECTIONS = (
     "Uas.Dev.NTx86", "Uas.Dev.NTx86.Services", "Uas.Dev.NTx86.HW",
     "Uas.Dev.NTamd64", "Uas.Dev.NTamd64.Services", "Uas.Dev.NTamd64.HW",
     "Uas.Param98.AddReg", "Uas.ParamNt.AddReg",
+    "Uas.Machine98.AddReg", "Uas.MachineNt.AddReg",
     "Uas.AddService", "Uas.CopyFiles", "Uas.AddReg",
 )
 
-# Both settings default to zero and preserve an existing value.
+# The device-only settings default to zero and preserve an existing value.
 PARAM98_ADDREG = (
     "RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00",
     "RdcUsbUasFastReset,0x00000003,00,00,00,00",
@@ -53,10 +54,16 @@ PARAMNT_ADDREG = (
     "RdcUsbUasNoAtaPassThrough,0x00010003,0",
     "RdcUsbUasFastReset,0x00010003,0",
 )
+MACHINE_KEY = r"HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,"
+FIELD_SWITCHES = ("RdcUsbUasMaxCommands", "RdcUsbUasFixedTag", "RdcUsbUasMaxPieceKB")
 SETTINGS = (
-    ("Uas.Param98.AddReg", PARAM98_ADDREG),
-    ("Uas.ParamNt.AddReg", PARAMNT_ADDREG),
-    ("Uas.Map.HW.AddReg", (
+    ("Uas.Param98.AddReg", "HKR,,", PARAM98_ADDREG),
+    ("Uas.ParamNt.AddReg", "HKR,,", PARAMNT_ADDREG),
+    ("Uas.Machine98.AddReg", MACHINE_KEY,
+     tuple(name + ",0x00000003,00,00,00,00" for name in FIELD_SWITCHES)),
+    ("Uas.MachineNt.AddReg", MACHINE_KEY,
+     tuple(name + ",0x00010003,0" for name in FIELD_SWITCHES)),
+    ("Uas.Map.HW.AddReg", "HKR,,", (
         'upperfilters,0,"USBNTMAP.SYS"',
         "RdcUsbUasMapper,0x00000001,01,00,00,00",
     )),
@@ -64,10 +71,10 @@ SETTINGS = (
 
 # The AddReg section each device hardware section must name.
 HW_ADDREG = (
-    ("Uas.Dev.HW", "Uas.Param98.AddReg"),
-    ("Uas.MapDev.HW", "Uas.Map.HW.AddReg,Uas.Param98.AddReg"),
-    ("Uas.Dev.NTx86.HW", "Uas.ParamNt.AddReg"),
-    ("Uas.Dev.NTamd64.HW", "Uas.ParamNt.AddReg"),
+    ("Uas.Dev.HW", "Uas.Param98.AddReg,Uas.Machine98.AddReg"),
+    ("Uas.MapDev.HW", "Uas.Map.HW.AddReg,Uas.Param98.AddReg,Uas.Machine98.AddReg"),
+    ("Uas.Dev.NTx86.HW", "Uas.ParamNt.AddReg,Uas.MachineNt.AddReg"),
+    ("Uas.Dev.NTamd64.HW", "Uas.ParamNt.AddReg,Uas.MachineNt.AddReg"),
 )
 
 KEY_RE = re.compile(r"%([^%\r\n]+)%")
@@ -232,8 +239,8 @@ def check_bytes(data, label, lab=False):
             want(got == [("addreg", target.casefold())],
                  "[%s]: entries %r, expected AddReg=%s" % (hw, got, target))
 
-    # The device settings.
-    for sec, expected in SETTINGS:
+    # The device and machine settings.
+    for sec, prefix, expected in SETTINGS:
         ent = entries(sec)
         want(ent is not None, "no [%s]" % sec)
         if ent is None:
@@ -241,10 +248,10 @@ def check_bytes(data, label, lab=False):
         got = []
         for (number, key, value) in ent:
             line = key
-            want(line.casefold().startswith("hkr,,"),
-                 "[%s] line %d: %r, expected HKR,,<name>,<flags>,<value>"
-                 % (sec, number, line))
-            got.append(line[5:].strip().casefold())
+            want(line.casefold().startswith(prefix.casefold()),
+                 "[%s] line %d: %r, expected %s<name>,<flags>,<value>"
+                 % (sec, number, line, prefix))
+            got.append(line[len(prefix):].strip().casefold())
         want(set(got) == set(s.casefold() for s in expected)
              and len(got) == len(expected),
              "[%s]: values %s, expected %s"
@@ -326,6 +333,9 @@ MAP_LINE = b"%UasMapDesc%=Uas.MapDev,USB\\Class_08&SubClass_06&Prot_62"
 OWN_LINE = b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_62"
 
 MUTANTS = (
+    ("field default put in the device key",
+     lambda d: replace_first(d, (MACHINE_KEY + "RdcUsbUasMaxCommands").encode("ascii"),
+                             b"HKR,,RdcUsbUasMaxCommands")),
     ("mapper model line present again (second match for the id)",
      lambda d: add_model_line(d, MAP_LINE)),
     ("second own-IOS line for the same id",
@@ -336,7 +346,8 @@ MUTANTS = (
      lambda d: add_line_before(d, b"[SourceDisksNames]", MAP_LINE)),
     ("mapper loader missing", lambda d: remove_line(d, b"[Uas.MapDev]")),
     ("mapper hardware settings bypassed",
-     lambda d: replace(d, b"AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg", b"AddReg=Uas.AddReg")),
+     lambda d: replace(d, b"AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg,Uas.Machine98.AddReg",
+                       b"AddReg=Uas.AddReg")),
     ("upper filter removed", lambda d: remove_line(d, b'HKR,,upperfilters,0,"USBNTMAP.SYS"')),
     ("mapper value disabled",
      lambda d: replace(d, b"RdcUsbUasMapper,0x00000001,01", b"RdcUsbUasMapper,0x00000001,00")),
@@ -396,8 +407,8 @@ MUTANTS = (
     ("a missing Services section",
      lambda d: remove_line(d, b"[Uas.Dev.NTx86.Services]")),
     ("a hardware section routed to the wrong settings",
-     lambda d: replace(d, b"AddReg=Uas.Param98.AddReg",
-                       b"AddReg=Uas.ParamNt.AddReg")),
+     lambda d: replace(d, b"AddReg=Uas.Param98.AddReg,Uas.Machine98.AddReg",
+                       b"AddReg=Uas.ParamNt.AddReg,Uas.MachineNt.AddReg")),
     ("a CopyFiles list naming a missing section",
      lambda d: replace_first(d, b"CopyFiles=Uas.CopyFiles",
                             b"CopyFiles=Uas.CopyFiles,DoesNotExist")),

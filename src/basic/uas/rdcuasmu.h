@@ -53,5 +53,7 @@ void RdcuUasMuInit(RDCUUAS_MU *Mu, RDCUCL_HOST *Host, RDCUCL_INST *(*Enter)(PVOI
    to the engine and answered. Context: work of the unit core's instance;
    no lock held. May wait. */
 void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd);
+void RdcuUasMuSubmit(void *Context, const RDCUMS_XCMD *Cmd,
+                     RDCUMS_XDONE Done, void *DoneContext);
 
 #endif /* RDCUASMU_H */

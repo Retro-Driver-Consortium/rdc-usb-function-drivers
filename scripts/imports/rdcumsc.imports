@@ -9,6 +9,8 @@
 hal.dll!KeGetCurrentIrql
 hal.dll!KeStallExecutionProcessor
 hal.dll!KfAcquireSpinLock
+hal.dll!KfLowerIrql
+hal.dll!KfRaiseIrql
 hal.dll!KfReleaseSpinLock
 ntoskrnl.exe!DbgPrint
 ntoskrnl.exe!ExAllocatePoolWithTag

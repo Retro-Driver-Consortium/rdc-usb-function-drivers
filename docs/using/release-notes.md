@@ -4,9 +4,9 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1, version 0.1.2.0
+Release 1, version 0.1.3.0
 
-Every INF of a driver changed in this release carries the shared version `0.1.2.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.2.0`. The files of the drivers that did not change since 0.1.1.0 are the 0.1.1.0 files, byte for byte, with their own `0.1.1.0` stamps. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF of a driver changed in this release carries the shared version `0.1.3.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.3.0`. The files of the drivers that did not change since 0.1.2.0 are the 0.1.2.0 files, byte for byte, with their own `0.1.2.0` stamps. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -34,6 +34,11 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.1.3.0
+
+- **USB Audio 3.0 in the audio driver.** `rdcuaud.sys` and `rdcuaud.inf` bind USB Audio 3.0 functions (a full function and each BADD profile) on Windows 98 SE to 8.1, x86 and x64, beside 2.0 and 1.0; Windows 10 keeps its own driver for 3.0 and uses this one by the hand-picked id. `RdcUsbAudioUac3` is on by default and stays as the off switch. A BADD function whose configuration reaches the driver without its IAD (read on Windows XP; Windows 10 takes the same path, not read on its own) is read as the generic I/O profile (record 0090).
+- **UAS on Windows 98 SE and ME under write load.** The disk data path of the I/O Supervisor side no longer depends on the unit's worker thread to launch each command, which stopped being scheduled under heavy write load and ended in a request time-out (record 0089). Each request is stamped at publication with interrupts off, no dropped write was seen in the readings. This does not fix the separate fault still open as issue 0001, nor the read-back mismatch of issue 0002 (see the UAS known limitations).
 
 ### Release 0.1.2.0
 
@@ -70,11 +75,14 @@ These are the limits of the drivers as they stand in this release. What has not 
 - On Windows 98 SE the installer uses `rdcumsc.inf` to bind Bulk-Only and CBI where NUSB storage is absent. On Windows 98 Second Edition and later, `rdcuas.inf` supplies the separate RDC binding for UAS interfaces. A drive presented as Bulk-Only uses the mass storage driver installed for it. See [USB storage](storage.md).
 - A CD drive that refuses a lock or an eject is reported to the program; a disk's refusal is answered as success.
 - A failed SYNCHRONIZE CACHE is taken as "nothing to flush" only for ILLEGAL REQUEST 20h/00h and 24h/00h; any other ILLEGAL REQUEST is reported.
+- Pulling a USB disk out during a large copy can end in a Disk Write Error followed by a fault, a hang or a black screen with an hourglass on Windows 98 Second Edition, and by a hang on Windows ME; the copy and the system do not recover. The 0.1.1.0 code showed the same (`docs/issues/storage-ios-pull-during-copy.md`).
 
 ### UAS
 
 - At SuperSpeed a device that grants fewer than two streams, or whose acknowledgments disagree, is refused.
 - On Windows 98 Second Edition and Windows ME, `rdcuasio.inf` installs CD and DVD units without a driver. If the system gives `rdcuas.sys` no way to reach the I/O Supervisor, it lists the units in its log and the disks are unavailable. See [USB Attached SCSI drives](uas.md).
+- Known issue 0001: under long UAS write load on Windows 98 Second Edition and Windows ME with the 16 KiB piece setting (`RdcUsbUasMaxPieceKB=16`), a Windows 9x fatal exception has been seen on the emulator, on Windows ME with the release code and on Windows 98 SE only with experimental builds. The cause is not known and it is not fixed; runs at the default piece size were clean (`docs/issues/0001-9x-piece16-ring3-fault.md`).
+- Known issue 0002: on Windows ME under the same 16 KiB piece load, a read-back mismatch has followed a reported Disk Write Error in the same pass, at the bytes of a write the guest never made. It is not fixed; runs at the default piece size were clean (`docs/issues/0002-me-piece16-readback-mismatch.md`).
 
 ### Game pads
 
@@ -104,6 +112,7 @@ These are the limits of the drivers as they stand in this release. What has not 
 
 - On Windows XP and later Windows' own `usbaudio.sys` serves MIDIStreaming interfaces; only the by-hand model is listed there.
 - MIDI 2.0 is not scheduled.
+- On Windows 98 Second Edition, unplugging a MIDI device while MIDI input is open makes the system hang. Unplugging with output only is clean. Close MIDI programs before unplugging. This is fixed on Windows ME. A native input path for Windows 9x is planned for the next release.
 
 ### Webcams
 

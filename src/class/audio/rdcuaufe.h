@@ -322,31 +322,6 @@ int RdcuAuFeMixerCheck(const RDCUAU_FE_MIXER_GRAPH *g);
 #define RDCUAU_FE_CAT_CAPTURE   4UL
 unsigned long RdcuAuFeCategories(unsigned long render, unsigned long capture);
 
-/* ------------------------------------------------------------------ */
-/* The remove hold of 98 SE and ME (uacwdm.cpp's design 30)            */
-/* ------------------------------------------------------------------ */
-
-#define RDCUAU_FE_REMOVE_QUIET_MS   250UL
-#define RDCUAU_FE_REMOVE_HOLD_MS    5000UL
-
-/* uacplan.c's UacPlanRemoveHold: 1 to keep waiting while a stream is not
-   yet destroyed, a create or close executes, or one ended under 250 ms
-   ago (quietMs: since the later of that and the hold's start); 0 at 5 s
-   (heldMs: since the hold's start) whatever is left. */
-int RdcuAuFeRemoveHold(unsigned long streams, unsigned long busy, unsigned long quietMs,
-                       unsigned long heldMs);
-
-/* UacPlanRemoveHoldTake: 1 to take the hold at all: PortCls's last device
-   power state for the device was D0 and something of it is left to tear
-   down (a stream, a handle open, a create or close executing). */
-int RdcuAuFeRemoveTake(unsigned long d0, unsigned long streams, unsigned long opens,
-                       unsigned long busy);
-
-/* UacPlanRemoveWake: 1 to ask PortCls for D0 before it is given the
-   remove: a remove with no surprise removal before it (old: the kernel
-   is VMM, 98 SE and ME) of a device PortCls left powered down. */
-int RdcuAuFeRemoveWake(unsigned long old, unsigned long surprised, unsigned long down);
-
 #define RDCUAU_FE_TOPO_OK           0
 #define RDCUAU_FE_TOPO_BAD_NODE     1
 #define RDCUAU_FE_TOPO_BAD_PIN      2

@@ -191,7 +191,7 @@ static const UCHAR uasLocalReplay = 6;
    section 11, question 129). */
 #define UAS_SET_NO_ATA          0UL     /* RdcUsbUasNoAtaPassThrough */
 #define UAS_SET_FAST_RESET      1UL     /* RdcUsbUasFastReset */
-#define UAS_SETTINGS            2UL
+#define UAS_SETTINGS            5UL
 
 /* The recovery phase (uas_xport.c 2351-2353): each TEST UNIT READY's own
    deadline, and the wait before a try made again. */
@@ -417,6 +417,9 @@ struct RdcuClInst {
     UAS_TAGS            Tags;
     ULONG               Quarantined;        /* bit (tag - 1) */
     ULONG               QueueDepth;
+    ULONG               MaxCommands;         /* requested normal-command cap */
+    BOOLEAN             DepthCapped;        /* MaxCommands reduced negotiated depth */
+    BOOLEAN             FixedTag;            /* normal commands own only tag 1 */
     ULONG               Active;
     ULONG               WriterTag;
     ULONG               WriterSerial;
@@ -600,7 +603,9 @@ static ULONG uasTakeRole(RDCUCL_INST *u, ULONG allow)
 /* Context: deferred or work. Lock: instance lock held. */
 static ULONG uasManagementAllowed(RDCUCL_INST *u)
 {
-    return u->ManagementTag != 0 ? uasTagBit(u->ManagementTag) : ~0UL;
+    ULONG allow = u->ManagementTag != 0 ? uasTagBit(u->ManagementTag) : ~0UL;
+
+    return u->FixedTag ? allow & ~uasTagBit(1) : allow;
 }
 
 /* Context: deferred or work. Lock: instance lock held. */
@@ -2243,7 +2248,8 @@ static void uasPump(RDCUCL_INST *u)
             continue;
         }
         uasReleaseRoles(u);
-        if (u->ReserveTag == 0 && u->Active >= (u->OpticalSingle ? 1UL : u->QueueDepth)) {
+        if (((u->DepthCapped || u->FixedTag) && u->Active >= u->QueueDepth) ||
+            (u->ReserveTag == 0 && u->Active >= (u->OpticalSingle ? 1UL : u->QueueDepth))) {
             RdcuClUnlock(u->Host, tok);
             return;
         }
@@ -2323,7 +2329,8 @@ static void uasPump(RDCUCL_INST *u)
                     }
                 } else {
                     pin = (BOOLEAN)(optical.Long && (!u->Streamed || u->Granted >= 3) &&
-                        !u->OpticalSingle && uasWriterHasSibling(u, req->Lun));
+                        !u->OpticalSingle && uasWriterHasSibling(u, req->Lun) &&
+                        !u->FixedTag && !(u->DepthCapped && u->QueueDepth == 1));
                     if (pin && !uasCanPinRoles(u)) {
                         if (tag != 0) {
                             (void)UasTagFree(&u->Tags, tag);
@@ -2333,7 +2340,8 @@ static void uasPump(RDCUCL_INST *u)
                     }
                 }
                 if (tag == 0) {
-                    tag = UasTagAlloc(&u->Tags);
+                    tag = u->FixedTag ? uasTakeRole(u, uasTagBit(1)) :
+                                        UasTagAlloc(&u->Tags);
                     if (tag == 0) {
                         RdcuClUnlock(u->Host, tok);
                         return;
@@ -3182,8 +3190,8 @@ static ULONG uasTmf(RDCUCL_INST *u, ULONG function, ULONG lun, ULONG taskTag)
         }
     }
     progress = u->NexusProgress;
-    tag = u->ManagementTag != 0 ? uasTakeRole(u, uasManagementAllowed(u)) :
-                                 UasTagAlloc(&u->Tags);
+    tag = u->ManagementTag != 0 || u->FixedTag ?
+          uasTakeRole(u, uasManagementAllowed(u)) : UasTagAlloc(&u->Tags);
     if (tag == 0 || u->Gone) {
         if (tag != 0) {
             (void)UasTagFree(&u->Tags, tag);
@@ -3308,15 +3316,38 @@ static BOOLEAN uasRecoveryPhase(RDCUCL_INST *u);
 
 /* Work, no engine lock required. The host log accepts a complete
    line at once, including on hosts without a C runtime. */
-static void uasRecoveryTrace(RDCUCL_INST *u, ULONG Phase, ULONG Value)
+/* Context: work, with the same log service as the caller. */
+static void uasLogHex(char *line, const ULONG *values, ULONG count)
 {
     static const char hex[] = "0123456789abcdef";
-    char line[] = "rdcuasxp: IOP 00000000 phase 00 tag 00 gen 00000000 lun 00 cdb 00 age 00000000 value 00000000";
-    ULONG values[8];
     ULONG i = 0;
     ULONG first;
     ULONG end;
     ULONG n;
+    ULONG value;
+
+    for (first = 0; line[first] != '\0' && i < count; first = end) {
+        end = first + 1;
+        if (line[first] != '~') {
+            continue;
+        }
+        while (line[end] == '~') {
+            end++;
+        }
+        value = values[i++];
+        n = end;
+        while (n != first) {
+            line[--n] = hex[value & 0xFUL];
+            value >>= 4;
+        }
+    }
+    (void)RdcuClLogLine(line);
+}
+
+static void uasRecoveryTrace(RDCUCL_INST *u, ULONG Phase, ULONG Value)
+{
+    char line[] = "rdcuasxp: IOP ~~~~~~~~ phase ~~ tag ~~ gen ~~~~~~~~ lun ~~ cdb ~~ age ~~~~~~~~ value ~~~~~~~~";
+    ULONG values[8];
 
     if (u->RecoveryId == 0) {
         return;
@@ -3329,22 +3360,7 @@ static void uasRecoveryTrace(RDCUCL_INST *u, ULONG Phase, ULONG Value)
     values[5] = u->RecoveryCdb;
     values[6] = RdcuClClockMs() - u->RecoveryAccepted;
     values[7] = Value;
-    for (first = 0; line[first] != '\0' && i < 8; first = end) {
-        end = first + 1;
-        if (line[first] != '0') {
-            continue;
-        }
-        while (line[end] == '0') {
-            end++;
-        }
-        n = end;
-        while (n != first) {
-            line[--n] = hex[values[i] & 0xFUL];
-            values[i] >>= 4;
-        }
-        i++;
-    }
-    (void)RdcuClLogLine(line);
+    uasLogHex(line, values, 8);
 }
 
 /* Work, engine lock held. Untimed victims do not extend a shared reset.
@@ -5400,6 +5416,32 @@ static void uasReadNoAta(RDCUCL_INST *u)
     RdcuClUnlock(u->Host, tok);
 }
 
+/* Context: work, before the instance is started; lock not held. */
+static void uasReadFieldSettings(RDCUCL_INST *u)
+{
+    ULONG value;
+
+    if (RdcuClConfigGet(u->Host, RDCUUAS_SET_MAX_COMMANDS, &value) == RDCUCL_OK) {
+        u->MaxCommands = value;
+    }
+    if (RdcuClConfigGet(u->Host, RDCUUAS_SET_FIXED_TAG, &value) == RDCUCL_OK) {
+        u->FixedTag = (BOOLEAN)(value == 1);
+    }
+}
+
+/* Context: work, in Attach; lock not held. */
+static void uasLogFieldSettings(RDCUCL_INST *u)
+{
+    char line[] = "rdcuasxp: RdcUsbUasMaxCommands 0x~~~~~~~~ depth 0x~~ RdcUsbUasFixedTag ~ forced-depth ~";
+    ULONG values[4];
+
+    values[0] = u->MaxCommands;
+    values[1] = u->QueueDepth;
+    values[2] = (ULONG)u->FixedTag;
+    values[3] = (ULONG)(u->FixedTag && u->MaxCommands != 1);
+    uasLogHex(line, values, 4);
+}
+
 /* Drop the owner's reference. A kept transfer may still own storage
    in this instance after detach. */
 static void uasFreeInstance(RDCUCL_INST *u)
@@ -5499,6 +5541,7 @@ static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
         u->CommandBytes = value <= RDCUUAS_COMMAND_MAX ? value : RDCUUAS_COMMAND_MAX;
     }
     uasReadNoAta(u);
+    uasReadFieldSettings(u);
 
     st = RdcuClIfSelect(dev, u->Info.InterfaceNumber, u->Info.AlternateSetting);
     if (st != RDCUCL_OK) {
@@ -5552,11 +5595,19 @@ static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
         UasTagInit(&u->Tags, 2);
         u->QueueDepth = 1;
     }
+    if (u->MaxCommands != 0 && u->MaxCommands < u->QueueDepth) {
+        u->DepthCapped = TRUE;
+        u->QueueDepth = u->MaxCommands;
+    }
+    if (u->FixedTag) {
+        u->QueueDepth = 1;
+    }
     u->Started = TRUE;
     u->TickMs = RdcuClClockMs();
     uasArmTimer(u);
     RdcuClUnlock(host, tok);
 
+    uasLogFieldSettings(u);
     st = uasReportLuns(u, luns, &count);
     for (i = 0; st == RDCUCL_OK && i < count; i++) {
         st = uasInquiry(u, luns[i], inquiry);
@@ -5887,7 +5938,8 @@ RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *u, RDCUUAS_REQ *req)
         RdcuClUnlock(u->Host, tok);
         return RDCUCL_E_CANCELLED;
     }
-    if (admitted && !uasProbeAdmitted(u, req)) {
+    if (admitted && (!uasProbeAdmitted(u, req) ||
+        (u->Holding && (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0))) {
         req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
         RdcuClUnlock(u->Host, tok);
         return RDCUCL_E_BUSY;
@@ -5976,11 +6028,11 @@ void RdcuUasHoldDispatch(RDCUCL_INST *u)
     u->OpticalRundownAbort = FALSE;
     caller = uasPrivateInterrupt(u, RDCUUAS_SRB_ABORTED);
     queue = (BOOLEAN)(uasPrivateCutoff(u) && uasWantRecovery(u));
-    /* An unsent writer needs no TMF. Return it before the front end
-       selects the one victim whose active task it can try to abort. */
+    /* An unsent writer or async IOS piece needs no TMF. Return it
+       before the front end selects a victim whose task it can abort. */
     for (req = u->QHead; req != NULL; req = next) {
         next = (RDCUUAS_REQ *)req->Core[0];
-        if (uasOpticalMaintenance(u, req)) {
+        if (uasOpticalMaintenance(u, req) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0) {
             (void)uasQueueTake(&u->QHead, &u->QTail, req);
             uasQueuePut(&cancelHead, &cancelTail, req);
         }
@@ -6976,6 +7028,24 @@ static BOOLEAN uasRunning(RDCUCL_INST *u)
     return (BOOLEAN)(u->Started && !u->Stopping && !u->Gone && !u->Dead);
 }
 
+/* Host lock held. The ordinary power hold preserves worker and SRB
+   queue entries. An unsent async piece can return its private block. */
+static RDCUUAS_REQ *uasPowerWithdrawIos(RDCUCL_INST *u)
+{
+    RDCUUAS_REQ *head = NULL;
+    RDCUUAS_REQ *tail = NULL;
+    RDCUUAS_REQ *req, *next;
+
+    for (req = u->QHead; req != NULL; req = next) {
+        next = (RDCUUAS_REQ *)req->Core[0];
+        if ((req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0) {
+            (void)uasQueueTake(&u->QHead, &u->QTail, req);
+            uasQueuePut(&head, &tail, req);
+        }
+    }
+    return head;
+}
+
 /*
  * The class table's Suspend (UasEngineSleep, 3773-3893, less the bus's
  * resume requests, which are the front end's between the entries: record
@@ -6995,6 +7065,7 @@ static BOOLEAN uasRunning(RDCUCL_INST *u)
 static ULONG uasSuspendTurn(RDCUCL_INST *u)
 {
     UAS_DEADLINE deadline;
+    RDCUUAS_REQ *withdrawn, *req;
     UAS_USB_ID usb;
     UAS_LUN_ID *id;
     UCHAR sense[UAS_ICMD_SENSE];
@@ -7026,7 +7097,14 @@ static ULONG uasSuspendTurn(RDCUCL_INST *u)
     tok = RdcuClLock(u->Host);
     stacked = u->Holding;
     u->Holding = TRUE;
+    withdrawn = uasPowerWithdrawIos(u);
     RdcuClUnlock(u->Host, tok);
+    while (withdrawn != NULL) {
+        req = withdrawn;
+        withdrawn = (RDCUUAS_REQ *)req->Core[0];
+        req->Core[0] = NULL;
+        uasFailRequest(u, req, RDCUUAS_SRB_ABORTED);
+    }
     uasDeadlineStart(&deadline, UAS_POWER_PHASE_MS);
 
     for (;;) {
@@ -7240,7 +7318,10 @@ static const RDCUCL_MATCH uasMatch[1] = {
    most. */
 static const RDCUCL_SETTING uasSettings[UAS_SETTINGS] = {
     { "RdcUsbUasNoAtaPassThrough", 0, 0, 1 },
-    { "RdcUsbUasFastReset", 0, 0, 1 }
+    { "RdcUsbUasFastReset", 0, 0, 1 },
+    { "RdcUsbUasMaxCommands", 0, 0, 0xFFFFFFFFUL },
+    { "RdcUsbUasFixedTag", 0, 0, 1 },
+    { "RdcUsbUasMaxPieceKB", 0, 0, 0xFFFFFFFFUL }
 };
 
 const RDCUCL_CLASS RdcuUasClass = {

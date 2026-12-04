@@ -236,7 +236,9 @@ static void Functions(void)
     Full(1, 0, 0); VxB[Header + 13 + 12] = 40; VX(Open3() == UAC_BAD_DESCRIPTOR);
     /* Not a 3.0 function, not there, another function's interface. */
     Full(1, 0, 0); VX(RdcuUac3Open(VxB, VxN, 1, Cluster, 0, &W3, &D) == UAC_BAD_DESCRIPTOR);
-    Full(0, 0, 0); VX(RdcuUac3Open(VxB, VxN, 1, Cluster, 0, &W3, &D) == UAC_NO_AUDIO);
+    Reset(); Full(0, 0, 0);
+    VX(Open3() == UAC_OK && !W3.Profile && !D.Listed && D.AltCount == 2 && AskedCount == 2);
+    VX(RdcuUac3Open(VxB, VxN, 1, Cluster, 0, &W3, &D) == UAC_NO_AUDIO);
     VX(RdcuUac3Open(VxB, VxN, 9, Cluster, 0, &W3, &D) == UAC_NO_AUDIO);
     VX(RdcuUac3Open(VxB, VxN, 300, Cluster, 0, &W3, &D) == UAC_BAD_DESCRIPTOR);
     {
@@ -300,6 +302,36 @@ static void Profiles(void)
         BaddOf(p, v[i].Out, v[i].In, 1);
         VX(Open3() == UAC_OK && RdcuUacPlanPick(&D, 0, 1, v[i].Channels, v[i].Subslot, 8 * v[i].Subslot, UAC_PLAN_ANY_CONFIG, 48000, 0, &index) == UAC_OK);
     }
+    /* XP's function configuration is the same stereo I/O with the IAD removed. */
+    Reset(); BaddOf(0x20, 0xc0, 0xc4, 4);
+    for (i = 0; i < 2; i++) {
+        if (i) {
+            memmove(VxB + 9, VxB + 17, VxN - 17); VxN -= 8; VxEnd();
+            VX(VxN == 68);
+        }
+        VX(Open3() == UAC_OK && W3.Profile == 0x20 && D.Listed &&
+           D.AltCount == 2 && !D.Faults && AskedCount == 0);
+        VX(RdcuUacVolJack(&D, 0, 1) == 0x0300 && RdcuUacVolJack(&D, 1, 6) == 0x0200);
+        VX(RdcuUacPlanPick(&D, 0, 1, 2, 2, 16, UAC_PLAN_ANY_CONFIG, 48000, 1, &index) == UAC_OK && index == 0);
+        VX(RdcuUacPlanPick(&D, 1, 6, 2, 2, 16, UAC_PLAN_ANY_CONFIG, 48000, 1, &index) == UAC_OK && index == 1);
+    }
+    /* An AS General descriptor in the last streaming alternate still
+     * calls for full parsing, which refuses the missing AC header. */
+    i = VxN - 7;
+    VxN = i;
+    VxD("17 24 01 06 00 00 00 00 02 00 01 00 00 00 00 00 00 00 02 10 00 00 00");
+    VxEp(0x82, 0x05, 0xc4, 4);
+    VxEnd();
+    VX(Open3() == UAC_NO_AUDIO && !W3.Profile);
+    VxN = i;
+    VxEp(0x82, 0x05, 0xc4, 4);
+    VxEnd();
+
+    /* A short CS AC header is still evidence of a full function. */
+    memmove(VxB + 21, VxB + 18, VxN - 18);
+    VxB[18] = 3; VxB[19] = 0x24; VxB[20] = 1; VxN += 3; VxEnd();
+    VX(Open3() == UAC_BAD_DESCRIPTOR && !W3.Profile);
+
     /* Each other profile's valid shape: its directions, channel counts and
        terminal types (8.1 to 8.7); what is not its shape is refused. */
     {

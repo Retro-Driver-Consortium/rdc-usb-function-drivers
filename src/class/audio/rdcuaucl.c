@@ -825,7 +825,7 @@ static RDCUCL_STATUS AuAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
     v = RdcuUacVersion(info.Config, (unsigned int)info.ConfigLength, (unsigned int)interface_number);
     if (v != 1 && v != 2 && v != 3)
         return RDCUCL_E_PARAM;
-    /* USB Audio 3.0: off until RdcUsbAudioUac3 is 1 (record 0050, section 7). */
+    /* USB Audio 3.0 is on by default. RdcUsbAudioUac3 = 0 disables it. */
     if (v == 3) {
         ULONG uac3 = 0;
 

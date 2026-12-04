@@ -8,10 +8,11 @@
  * (RDCUCL_CONTRACT_DRAFT).
  *
  * What it holds for the function: the descriptor model (rdcuaudv.h, of
- * USB Audio 1.0 or 2.0, and rdcuaud3.h's for 3.0, opened while
- * RdcUsbAudioUac3 is 1), the clocks and their claims (rdcuauck.h), the
- * pacing of the device's requests (rdcuaupc.h, question 360) and one stream
- * engine for each streaming interface (rdcuaues.h). Its Work runs
+ * USB Audio 1.0 or 2.0, and rdcuaud3.h's for 3.0, enabled by default
+ * and off when RdcUsbAudioUac3 is 0), the clocks and their claims
+ * (rdcuauck.h), the pacing of the device's requests (rdcuaupc.h, question
+ * 360) and one stream engine for each streaming interface (rdcuaues.h).
+ * Its Work runs
  * RdcuAuEsWork for each running stream and RdcuAuEsRelease when an
  * alternate's time comes.
  *
@@ -35,9 +36,9 @@
 
 /* The core's class table: an interface of class 01, subclass 01, the
    AudioControl interface (USB Audio 1.0, 4.3.1; 2.0, 4.7.1). Attach takes
-   the function that interface begins; protocol 30h (USB Audio 3.0) is
-   answered RDCUCL_E_NOT_SUPPLIED while RdcUsbAudioUac3 is 0, and opened
-   through rdcuaud3 while it is 1 (record 0050, section 7). */
+   the function that interface begins. Protocol 30h (USB Audio 3.0) opens
+   through rdcuaud3 by default. If RdcUsbAudioUac3 is 0, Attach returns
+   RDCUCL_E_NOT_SUPPLIED. */
 extern const RDCUCL_CLASS RdcuAuClass;
 
 /* The settings, by their index in RdcuAuClass.Settings (names approved by
@@ -47,7 +48,7 @@ extern const RDCUCL_CLASS RdcuAuClass;
 #define RDCUAU_CL_SET_GROW          2UL     /* RdcUsbAudioQueueGrow: 0 off, 1 the growing queue */
 #define RDCUAU_CL_SET_HOLD_MS       3UL     /* RdcUsbAudioAltHoldMs: 200; at most 10,000 */
 #define RDCUAU_CL_SET_RELEASE_MS    4UL     /* RdcUsbAudioAltReleaseMs: 2,000; at most 60,000 */
-#define RDCUAU_CL_SET_UAC3          5UL     /* RdcUsbAudioUac3: 0 off, 1 a 3.0 function opened */
+#define RDCUAU_CL_SET_UAC3          5UL     /* RdcUsbAudioUac3: 0 off, 1 on (default) */
 #define RDCUAU_CL_SETTINGS          6UL
 #define RDCUAU_CL_SETTING_ROWS \
     { "RdcUsbAudioQueueMs", UAC_QUEUE_DEFAULT_MS, 0, 0xFFFFFFFEUL }, \
@@ -55,7 +56,7 @@ extern const RDCUCL_CLASS RdcuAuClass;
     { "RdcUsbAudioQueueGrow", 0, 0, 1 }, \
     { "RdcUsbAudioAltHoldMs", 200, 0, 0xFFFFFFFEUL }, \
     { "RdcUsbAudioAltReleaseMs", 2000, 0, 0xFFFFFFFEUL }, \
-    { "RdcUsbAudioUac3", 0, 0, 1 }
+    { "RdcUsbAudioUac3", 1, 0, 1 }
 extern const RDCUCL_SETTING RdcuAuClSettings[RDCUAU_CL_SETTINGS];
 
 /* A class request to the device, its time (uacusb.c's 5 s). */

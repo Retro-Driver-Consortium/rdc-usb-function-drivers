@@ -73,6 +73,10 @@
 #include "rdcuasiu.h"
 #include "rdcustim.h"
 
+#define RDCUUAS_SET_MAX_COMMANDS  2UL
+#define RDCUUAS_SET_FIXED_TAG     3UL
+#define RDCUUAS_SET_MAX_PIECE_KB  4UL
+
 /* The class table: the settings (below), Attach, Detach, Work (the
    requests answered with no device contact completed, then the recovery
    worker), Deferred (the one-second tick), the three reset entries and the
@@ -82,6 +86,9 @@
    0, read once inside Attach (a value outside 0 to 1, or one the host
    cannot give, reads as 0): 0, RdcUsbUasNoAtaPassThrough; 1,
    RdcUsbUasFastReset (record 0012, section 11; roadmap question 129).
+   The field settings (record 0087) also default to 0. The engine
+   reads command depth and fixed tag at Attach; the WDM size policy
+   reads the own-IOS piece limit before Attach.
 
    Suspend: the engine's hold (the pump starts only the engine's own
    commands), the drain within 30 s (a recovery owed meanwhile run inside
@@ -148,6 +155,7 @@ extern const RDCUCL_CLASS RdcuUasClass;
 #define RDCUUAS_RF_PAST_HOLD    0x00000002UL    /* started while its unit is held: SRB_FLAGS_BYPASS_LOCKED_QUEUE */
 #define RDCUUAS_RF_PROGRAM      0x00000004UL    /* a program's pass-through or SMART: the failure ring's origin alone (record 0037, section 17.3) */
 
+#define RDCUUAS_RF_ASYNC_IOS    0x00000080UL    /* withdraw unsent async pieces on suspend */
 #define RDCUUAS_RF_PAGING       0x00000040UL    /* native NT paging request */
 #define RDCUUAS_RF_NT_OPTICAL   0x00000020UL    /* validated NT optical SCSI ingress */
 #define RDCUUAS_RF_PROBE        0x00000010UL    /* Timing supplies the private probe gate */

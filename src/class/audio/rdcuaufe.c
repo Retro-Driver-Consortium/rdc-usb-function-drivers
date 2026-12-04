@@ -599,29 +599,6 @@ int RdcuAuFeLinksCheck(const RDCUAU_FE_LINK *links, unsigned long count,
 #undef NO
 
 /* ------------------------------------------------------------------ */
-/* The remove hold of 98 SE and ME                                     */
-/* ------------------------------------------------------------------ */
-
-int RdcuAuFeRemoveHold(unsigned long streams, unsigned long busy, unsigned long quietMs,
-                       unsigned long heldMs)
-{
-    if (heldMs >= RDCUAU_FE_REMOVE_HOLD_MS)
-        return 0;
-    return streams != 0 || busy != 0 || quietMs < RDCUAU_FE_REMOVE_QUIET_MS;
-}
-
-int RdcuAuFeRemoveTake(unsigned long d0, unsigned long streams, unsigned long opens,
-                       unsigned long busy)
-{
-    return d0 != 0 && (streams != 0 || opens != 0 || busy != 0);
-}
-
-int RdcuAuFeRemoveWake(unsigned long old, unsigned long surprised, unsigned long down)
-{
-    return old != 0 && surprised == 0 && down != 0;
-}
-
-/* ------------------------------------------------------------------ */
 /* A byte count as time                                                */
 /* ------------------------------------------------------------------ */
 

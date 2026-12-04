@@ -8,6 +8,8 @@ Readings of `rdcuaud.sys`, the audio core's PortCls front end (`src/class/audio`
 |---|---|
 | `run_audg.py` | One reading on one guest (`leg`), a finished reading's checks again (`check`), and the host-only self-test (`selftest`). Written new |
 | `audcheck.py` | Every check, as pure functions over the guest's `G` lines on COM1 and the host's own record. Written new |
+| `audmodel.py` | The checks added for a QEMU model device (`--device badd` or `uac3`): the binding, the mixer's controls and sets, the model's logged requests, the tone's level and frequency in the file of each plug, the unplug and replug, the recordings. Written new |
+| `test_audmodel.py` | The host test of `audmodel.py`: a made-up reading that passes every row and altered copies that must each fail. Run by `selftest` too |
 | `test_audcheck.py` | The host test of `audcheck.py`: a made-up reading for each system and direction, each line taken away in turn, then altered copies that must each fail. Run by `selftest` too |
 | `audgd.c` | The guest program: the device's devnodes and KS interfaces, the 98 SE system audio registration, a wait for a driver's devnode, the wave devices by name, one recording and one tone through WinMM. Each line starts `G ` and goes to COM1. Written new, its device part the webcam rig's |
 | `build-audgd.cmd` | Builds `audgd.exe` with MSVC 6.0, console subsystem 4.0, for Windows 98 SE, 2000 and XP |
@@ -96,3 +98,7 @@ python tests\guests\audio\run_audg.py check <run folder>\xp
 ```
 
 `--port` is QMP's port, VNC's the next one; without it the environment's `GUESTQ_PORTBASE`. A reading starts from a new `--run` folder and deletes the overlay at the end. Exit codes: 0 every check passed or was not read and the reading ended; 1 a check failed; 2 the reading did not end with no check failed; 4 a file missing or the run folder not empty.
+
+## A QEMU model of USB Audio 3.0
+
+`run_audg.py leg --device badd|uac3 --system 98se|xp|1064pc --qemu <QEMU with usb-uacx> [--qemu-dll <its DLL folder>] [--qemu-share <its data folder>]` reads `rdcuaud.sys` against QEMU's `usb-uacx` model of a USB Audio 3.0 BADD function (`badd`) or a full 3.0 function (`uac3`) in place of a real device, on the same EHCI as the X4 legs (Windows 10 x64, `1064pc`, uses its EHCI too and the amd64 package signed by `tests/guests/signing`: `rdcuaud.sys`, `rdcuaud.inf`, `rdcuaud.cat`, `rigtest.cer`, `audgd.exe`, `midiinst64.exe`). The audio back end is QEMU's `wav` file, one for each plug; after the recording and the tone the guest mutes and unmutes the mixer between two tones, sets two volumes, plays 8 s while the host unplugs the model, plugs it again, and records and plays once more (`audmodel.py` judges all of it). Design record 0090 and `docs/testing/audio-uac3-guests.md` say what it read.

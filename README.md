@@ -1,7 +1,5 @@
 # rdc-usb-function-drivers
 
-Release 1, version 0.1.2.0
-
 rdc-usb-function-drivers is a from-scratch implementation of USB class drivers for Windows and DOS, including HID, mass storage, UAS, floppy, audio (UAC), MIDI, video (UVC), serial and printers.
 
 Everything that knows a device kind is here. This repository contains the source, builds and documentation.
@@ -12,7 +10,7 @@ The drivers are compiled for a minimum of WDM 1.0 (Windows 98). They work with a
 
 Release 1 has been cut. It includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. Windows 98 first edition, Windows 95 retail and OSR2, Windows NT 3.1 to 4.0 and rdc-winwdm-based support are for release 2.
 
-See the [packaged installation instructions](releases/README.TXT) and the [release notes](releases/release-notes.md) for the systems and limits of each package. Each driver kind has a folder with a subfolder for each OS family it supports: `98-me/` for Windows 98 SE and ME, `nt-x86/` for 32-bit Windows 2000 to 10, including Server 2003, and `nt-x64/` for x64 Windows XP to 10, including Server 2003 x64. Each driver's family subfolder is a complete Have Disk set for its systems, except under `video/`, which holds the webcam driver and uses the INF supplied by rdc-usb-windows' installer. The INF-only packages bind drivers Windows already has. Windows Vista and later x64 need the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The experimental USB audio driver is in `audio/`. The rdc-usb-windows 0.1.1.0 installer offers it in `USBDRV\audio` with the audio option unticked. The archive includes the x86 camera viewer at `tools/rdcucam.exe`.
+See the [packaged installation instructions](releases/README.TXT) and the [release notes](releases/release-notes.md) for the systems and limits of each package. Each driver kind has a folder with a subfolder for each OS family it supports: `98-me/` for Windows 98 SE and ME, `nt-x86/` for 32-bit Windows 2000 to 10, including Server 2003, and `nt-x64/` for x64 Windows XP to 10, including Server 2003 x64. Each driver's family subfolder is a complete Have Disk set for its systems, except under `video/`, which holds the webcam driver and uses the INF supplied by rdc-usb-windows' installer. The INF-only packages bind drivers Windows already has. Windows Vista and later x64 need the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The experimental USB audio driver is in `audio/`. The rdc-usb-windows 0.1.3.0 installer offers it in one box with the MIDI driver, "USB Audio and MIDI (UAC 1.0, 2.0 and 3.0)", which stages `rdcuaud` and `rdcumidi`; Class drivers start ticked on a first install. The archive includes the x86 camera viewer at `tools/rdcucam.exe`.
 
 The [repository layout](#repository-layout) points to the source, documentation and packaged files. [How each driver was tried](#how-each-driver-was-tried) shows the systems on which each driver was read. The full test records are in `docs/testing/`.
 
@@ -39,7 +37,7 @@ The repository's code supports the following device kinds.
 
 - Mass storage (Bulk-Only and CBI), floppy drives and CD and DVD drives, with UAS (USB Attached SCSI) storage
 - HID: keyboards, mice, absolute pointers (tablets, touch screens, pens) and precision touchpads; and the HID class stand-in `HIDCLASS.SYS` for Windows 95 and NT 3.1 to 4.0
-- Audio (USB Audio Class, UAC 1.0 and 2.0), MIDI 1.0 and video (UVC 1.0, 1.1 and 1.5 cameras), printers
+- Audio (USB Audio Class, UAC 1.0, 2.0 and 3.0), MIDI 1.0 and video (UVC 1.0, 1.1 and 1.5 cameras), printers
 - Serial: CDC-ACM devices and FTDI, Prolific PL2303 and Silicon Labs CP210x bridges as COM ports
 - Xbox-protocol game pads as ordinary game controllers (`rdcupad.sys`)
 - INF-only packages that bind a driver Windows already has to a kind of device (floppy drives, printers on ME, still image cameras on ME, CDC-ACM serial devices and RNDIS network devices)
@@ -52,7 +50,7 @@ Each kind has a core, with a WDM front end where one is built. A core contains t
 | CD and DVD | `src/basic/cdrom` | The MMC command set and the medium's state, kept apart from the storage core and reached through the storage core |
 | UAS | `src/basic/uas` | The core (information units, transport engine), the WDM front end `rdcuas.sys`, and its I/O Supervisor bridge `rdcuasio.pdr`; image |
 | HID | `src/basic/hid`, `src/basic/standin/hidclass` | The core (keyboards, mice, absolute pointers, precision touchpads), a HID minidriver `rdcuhdu.sys` for Windows 95 and NT 3.1 to 4.0, and `HIDCLASS.SYS`; images |
-| Audio | `src/class/audio` | The merged audio core (descriptor model, USB Audio 1.0 and 2.0, the stream engine), built from one source for Windows and DOS, and the PortCls front end `rdcuaud.sys` (Windows 98 Second Edition and later); experimental release image |
+| Audio | `src/class/audio` | The merged audio core (descriptor model, USB Audio 1.0, 2.0 and 3.0, the stream engine), built from one source for Windows and DOS, and the PortCls front end `rdcuaud.sys` (Windows 98 Second Edition and later); experimental release image |
 | MIDI | `src/class/midi` | The MIDI 1.0 core and its WDM front end `rdcumidi.sys` (Windows 98 Second Edition and later); image |
 | Video | `src/class/video` | The UVC core (formats, probe and commit, isochronous and bulk streams, frames triple buffered) and the stream class minidriver `rdcuvdu.sys`; image |
 | Printers | `src/class/printer` | The printer core (IEEE 1284 device id, port names, writes), its Windows 98 front end `rdcuprn.sys` and the spooler port monitor `rdcuprmn.dll`; images |
@@ -65,12 +63,12 @@ The agreed design records cover the following parts. See the [design index](docs
 
 | Part | Records |
 |---|---|
-| Storage unit core, slot layer and WDM front end | 0004, 0016, 0029 |
+| Storage unit core, slot layer and WDM front end | 0004, 0016, 0029, 0091 |
 | CD and DVD command set | 0007 |
-| UAS core, engine and WDM front end | 0006, 0012, 0037 |
+| UAS core, engine and WDM front end | 0006, 0012, 0037, 0087, 0089 |
 | HID core | 0005, 0010 |
 | HID class stand-in | 0023, 0032, 0035 |
-| Audio core, sound engine and stream engine | 0017, 0043 |
+| Audio core, sound engine and stream engine | 0017, 0043, 0090 |
 | MIDI 1.0 core and WDM front end | 0020 |
 | Video core | 0041, 0044 |
 | Serial core, bridges and front end | 0013, 0038 |
@@ -117,7 +115,7 @@ The table covers drivers in the source tree, including later-release work.
 |---|---|
 | Storage, HID, serial | Windows 98 Second Edition and later, where applicable |
 | UAS | On Windows 2000 and later the `rdcuas.sys` front end exposes storage units to the system's class drivers. On Windows 98 SE and ME the front end exposes disks through the I/O Supervisor and `rdcuasio.pdr`. |
-| Audio, `rdcuaud.sys` (experimental) | Windows 98 SE and ME, Windows 2000 to 10 x86, and Windows XP to 10 x64. Windows 10 uses the manual model. |
+| Audio, `rdcuaud.sys` (experimental) | Windows 98 SE and ME, Windows 2000 to 10 x86, and Windows XP to 10 x64. Windows 10 uses the manual model. USB Audio 3.0 support is on by default (`RdcUsbAudioUac3`); Windows 10 still needs the manual model. |
 | Video | Windows 98 Second Edition and later, until the stand-ins this kind needs exist |
 | MIDI | Windows 98 Second Edition and later (`rdcumidi.inf`, `scripts/build-midi.ps1`) |
 | `rdcupad.sys` | 98 SE, ME and 2000 (Xbox 360-protocol wired pads, the wireless receiver, Xbox One and Series wired pads); XP and Vista, x86 and x64 (Xbox One and Series wired pads) |
@@ -141,6 +139,7 @@ The [driver guides](docs/using/README.md) document settings for these drivers.
 - [Game pads](docs/using/game-pad-driver.md)
 - [HID class stand-in](docs/using/hid-class-stand-in.md)
 - [USB serial ports](docs/using/serial-ports.md)
+- [USB Audio driver, including `RdcUsbAudioUac3`](docs/using/audio-driver.md)
 - [USB Audio 1.0 test driver](docs/using/uac1-test-driver.md)
 - [USB Attached SCSI drives](docs/using/uas.md)
 
@@ -148,6 +147,8 @@ The [driver guides](docs/using/README.md) document settings for these drivers.
 
 - Audio, MIDI and video need Windows 98 or later until their framework stand-ins exist. Audio needs at least Windows 98 Second Edition.
 - This repository provides no driver for scanners.
+- Known open issues: under long UAS write load with the 16 KiB piece setting (`RdcUsbUasMaxPieceKB=16`), a Windows 9x fatal exception has been seen on the emulator, on Windows ME with the release code and on Windows 98 SE only with experimental builds; the cause is not known and it is not fixed, and runs at the default piece size were clean (issue 0001, [issue record](docs/issues/0001-9x-piece16-ring3-fault.md)). On Windows ME the same load has also shown a read-back mismatch after a reported Disk Write Error (issue 0002, [issue record](docs/issues/0002-me-piece16-readback-mismatch.md)). On Windows 98 SE, unplugging a MIDI device while MIDI input is open makes the system hang; unplugging with output only is clean, MIDI programs should be closed before unplugging, it is fixed on Windows ME, and a native input path for Windows 9x is planned for the next release (issue 0003). Pulling a USB disk out during a large copy can end in a Disk Write Error followed by a fault, a hang or a black screen on Windows 98 SE and a hang on Windows ME ([issue record](docs/issues/storage-ios-pull-during-copy.md)).
+- Release 0.1.3.0 adds USB Audio 3.0 to the audio driver and moves the UAS disk data path on Windows 98 SE and ME off the unit's worker thread (records 0090 and 0089). On Windows 98 SE and ME a MIDI port that a program closes and opens again at once is no longer refused as busy (record 0092). The [release notes](docs/using/release-notes.md) say what each change does and does not fix.
 
 For what this release serves and what it does not serve, see the [release notes](docs/using/release-notes.md). Individual issues are recorded in [docs/issues/](docs/issues/README.md).
 
@@ -166,18 +167,20 @@ See also the [release notes](docs/using/release-notes.md) and the [remaining rel
 | Driver or package | 98 SE | Me | 2000 | XP | Vista | 7 | 8 | 8.1 | 10 | x64 | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Mass storage, `rdcumsc.sys` | Emulated, probe build | Emulated, probe build | - | - | - | - | - | - | - | - | [98 SE and Me storage probes](docs/testing/storage-probe-98-me.md). The forced Bulk-Only StoreJet readings on 2000, XP and 7 x86 used [Windows' own USBSTOR](docs/testing/storejet-release-1.md#forced-bulk-only-over-rdc-xhci). |
-| UAS, `rdcuas.sys` | Emulated, 1 LUN | Emulated, 1 LUN | Emulated and real StoreJet (streamless) | Emulated and real StoreJet (streamless) | Emulated StoreJet, S4 | Emulated and real StoreJet (streamless) | Not tried | Not tried | Not tried | Emulated, signed start on Vista and 7 | [Emulator copy and compare](docs/testing/uas-front-end.md#guest-readings-task-47-r), [S4 with the StoreJet model](docs/testing/uas-front-end.md#guest-power-readings-task-43-r), [physical drive](docs/testing/storejet-release-1.md#streamless-uas-over-usb-20), and [signed x64 loads](docs/testing/devnode-host.md). The installer omits the RDC UAS driver on 8 through 10, where it is available by hand. |
+| UAS, `rdcuas.sys` | Emulated, 1 LUN; deferred disk path read once on the emulator (diagnostic build: four passes with no errors, then the host time limit) and on a real SM2320 drive | Emulated, 1 LUN; default-size load runs passed all six rows and the copy check on the emulator (rig error screens before the load were judged the plug dialog); long piece16 stress runs are unstable: of five ordinary UAS legs two completed all six rows, one faulted (idd5) and two froze in a ring-0 VMM spin (idd3, idd4), and a Disk Write Error with a read-back mismatch and host-limit stops were also seen (issues 0001 and 0002, open); no real UAS drive could be read (Bulk-Only only) | Emulated and real StoreJet (streamless) | Emulated and real StoreJet (streamless) | Emulated StoreJet, S4 | Emulated and real StoreJet (streamless) | Not tried | Not tried | Not tried | Emulated, signed start on Vista and 7 | [Emulator copy and compare](docs/testing/uas-front-end.md#guest-readings-task-47-r), [S4 with the StoreJet model](docs/testing/uas-front-end.md#guest-power-readings-task-43-r), [physical drive](docs/testing/storejet-release-1.md#streamless-uas-over-usb-20), and [signed x64 loads](docs/testing/devnode-host.md). The [98 SE and Me freeze fix of record 0089](docs/issues/storage-ios-write-error.md#later-finding-the-same-symptom-has-a-second-cause-fixed-in-0130) was read on the emulator with a diagnostic build and in one real-drive CrystalDiskMark run on 98 SE, with the [build-host readings](docs/testing/uas-own-ios-async.md); the Me emulator readings are in the same record. The installer omits the RDC UAS driver on 8 through 10, where it is available by hand. |
 | Serial, `rdcuser.sys` | VCOMM probe | VCOMM probe | Load-only probe | Load-only probe | - | - | - | - | - | - | [VCOMM probe](docs/testing/serial-vcomm-probe.md). No USB serial device was attached. |
 | Game pads, `rdcupad.sys` | Emulated | Emulated | Emulated | Emulated, Xbox One | Not tried | - | - | - | - | Not tried | [Game pad emulator readings and x64 gap](docs/testing/game-pad-driver-guests.md). The wired 360-protocol pad and receiver were read on 98 SE, Me and 2000. |
-| Audio, `rdcuaud.sys` (experimental) | Real X4, probe playback completed, capture timed out | Not tried | Not tried | Real X4, playback completed, capture slow or stalled | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | [Front-end build and host tests](docs/testing/audio-front-end.md), [98 SE probe](docs/testing/x4-passthrough.md#windows-98-se-ich9-ehci-topology-first-reading-fix1), and [XP playback and capture limits](docs/testing/x4-xp-capture.md#initial-d5-and-r11-readings). |
+| Audio, `rdcuaud.sys` (experimental) | Real X4, probe playback completed, capture timed out; emulated USB Audio 3.0 and BADD, passed | Not tried | Not tried | Real X4, playback completed, capture slow or stalled; emulated USB Audio 3.0 and BADD, passed | Not tried | Not tried | Not tried | Not tried | Not tried | Emulated 10 x64 USB Audio 3.0 and BADD, passed but for the device-side mute row, NOT READ | [Front-end build and host tests](docs/testing/audio-front-end.md), [98 SE probe](docs/testing/x4-passthrough.md#windows-98-se-ich9-ehci-topology-first-reading-fix1), [XP playback and capture limits](docs/testing/x4-xp-capture.md#initial-d5-and-r11-readings), and [USB Audio 3.0 and BADD on the emulator](docs/testing/audio-uac3-guests.md) (98 SE, XP SP3 and 10 x64; no real 3.0 device). |
 | USB Audio 1.0 test driver, `rdcuuac1.sys` | Emulated and real devices | - | - | - | - | - | - | - | - | - | [Emulated playback](docs/testing/uac1-test-driver-w98se.md), [Play! 2 capture](docs/testing/play2-passthrough.md) and [Brio microphone capture](docs/testing/brio-passthrough.md). |
-| MIDI, `rdcumidi.sys` | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | [Front-end build and host tests](docs/testing/midi-front-end.md). The [inherited UM-ONE start failure](docs/issues/midi-real-device-function.md#current-fd-binding-and-inherited-f5-evidence) remains open. |
+| MIDI, `rdcumidi.sys` | Emulated loopback, stop and reopen after close passed; unplugging the device while MIDI input is open hangs the system, output-only unplugging is clean (known limit, issue 0003; close MIDI programs before unplugging) | Emulated loopback, stop, reopen after close, suspend and resume, and unplugging with ports open passed | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | [Front-end build and host tests](docs/testing/midi-front-end.md). The [inherited UM-ONE start failure](docs/issues/midi-real-device-function.md#current-fd-binding-and-inherited-f5-evidence) remains open. |
 | Webcams, `rdcuvdu.sys` | Emulated, preview and snapshot | Emulated, preview and snapshot | Emulated, preview and snapshot | Not tried | - | - | - | - | - | - | [Viewer guest readings](docs/testing/viewer.md). The XP target is pre-SP2 per the [release notes](docs/using/release-notes.md#the-systems). |
 | Printers, `rdcuprn.sys` and `rdcuprmn.dll` | Not tried | - | - | - | - | - | - | - | - | - | [Printer front-end host tests](docs/testing/printer-front-end.md). Me uses an INF with its own printer driver. |
 | INF-only packages | Altered INF | Altered INFs | Original CDC INF and altered floppy INF | Original RNDIS INF, corrected device model passed | Not tried | Not tried | Not tried | Not tried | Not tried | Not tried | [INF readings](docs/testing/inf-packages.md#observed). The altered floppy and printer INFs used a USB stick. [The PTP INF](docs/testing/ptp-inf.md) has no guest reading. |
 | CDC-ECM test miniport, `rdcutnet.sys` | - | - | Not tried | - | - | - | - | - | - | - | [Test miniport build and host tests](docs/testing/cdc-ecm-test-miniport.md). |
 
 For [UAS optical CLOSE cancellation](docs/testing/uas-front-end.md#windows-7-optical-class-path-cancellation-reading), the Windows 2000 SP4 and XP SP3 emulator legs demonstrated overlapped `CancelIo` with a tagged ABORT TASK, model abort and bounded cancelled handback. On Windows 7 the synchronous cancel call returned when the IOCTL completed GOOD, and the wire and model show a normal CLOSE without an abort. The section 5 cancel proof comes from the XP and 2000 guest legs and the host tests.
+
+For [record 0091](docs/design/0091-nt35-nt31-disk-class-load.md), a USB stick that starts after boot got a drive letter and passed the storage read and write legs on NT 3.50 and NT 3.1 under rdc-winwdm's host in the emulator, one reading each ([guest readings](docs/testing/storage-nt-side.md#guest-readings-on-nt-350-and-nt-31)). That is release 2 work.
 
 The HID stand-in, `HIDCLASS.SYS` and `rdcuhdu.sys`, is later-release work. Its [guest readings](docs/testing/class-guest-rig.md) are in the test record.
 
@@ -228,7 +231,7 @@ Decided by the maintainers, for these drivers and for the host controller driver
 
 ## Repository layout
 
-The [latest release](releases/) holds the package tree from `rdc-usb-function-drivers-0.1.2.0.zip`. The [release manifest](releases/MANIFEST.md) lists each package file's size and SHA-256.
+The [latest release](releases/) holds the package tree from `rdc-usb-function-drivers-0.1.3.0.zip`. The [release manifest](releases/MANIFEST.md) lists each package file's size and SHA-256.
 
 | Path | Contents |
 |---|---|
@@ -236,8 +239,8 @@ The [latest release](releases/) holds the package tree from `rdc-usb-function-dr
 | `src/include` | The class-driver contract |
 | `src/adapt` | Adapters for the contract's lower edge, independent of device kind |
 | `src/common` | Code the drivers share |
-| `src/basic` | Storage, CD and DVD, HID and the HID class stand-in |
-| `src/class` | UAS, audio, MIDI, video, printers, serial and INF-only packages |
+| `src/basic` | Storage, CD and DVD, UAS, HID and the HID class stand-in |
+| `src/class` | Audio, MIDI, video, printers, serial and INF-only packages |
 | `src/manufacturer` | Drivers and lists bound by vendor and product ID, including serial bridges, game pads and the CDC composite boards' INF |
 | `src/test` | Test drivers that are never staged |
 | `tests/` | Host tests of the cores, run with no controller |
@@ -267,8 +270,8 @@ This project is developed with substantial help from AI coding agents, under the
 
 ## Credits
 
-- **Yeo Kheng Meng** ([@yeokm1](https://github.com/yeokm1)): co-developer
-- **Atakan Gesmeli** ([@ages2001](https://github.com/ages2001)): co-developer
+- **Yeo Kheng Meng**, co-developer. [@yeokm1](https://github.com/yeokm1)
+- **Atakan Gesmeli**, co-developer. [@ages2001](https://github.com/ages2001)
 
 ## Licence and provenance
 

@@ -18,7 +18,7 @@
  * bound given the engine; the conversion through
  * the ring both ways against the core's own conversion; the time
  * arithmetic against a 64-bit reference; the graphs, the capture-only
- * stub and the categories; the remove hold's three rules at their edges.
+ * stub and the categories.
  *
  * A host test's code: it uses the C library. C89.
  *
@@ -561,19 +561,6 @@ static void TestGraphs(void)
     }
 }
 
-static void TestRemove(void)
-{
-    CHECK(RdcuAuFeRemoveHold(1, 0, 1000, 4999) && RdcuAuFeRemoveHold(0, 1, 1000, 0) &&
-          RdcuAuFeRemoveHold(0, 0, 249, 0) && !RdcuAuFeRemoveHold(0, 0, 250, 0),
-          "remove: held while a stream, a create or close, or under 250 ms of quiet");
-    CHECK(!RdcuAuFeRemoveHold(1, 1, 0, 5000), "remove: never past 5 s");
-    CHECK(RdcuAuFeRemoveTake(1, 0, 1, 0) && RdcuAuFeRemoveTake(1, 1, 0, 0) && RdcuAuFeRemoveTake(1, 0, 0, 1) &&
-          !RdcuAuFeRemoveTake(1, 0, 0, 0) && !RdcuAuFeRemoveTake(0, 1, 1, 1),
-          "remove: taken in D0 with something left to tear down");
-    CHECK(RdcuAuFeRemoveWake(1, 0, 1) && !RdcuAuFeRemoveWake(1, 1, 1) && !RdcuAuFeRemoveWake(0, 0, 1) &&
-          !RdcuAuFeRemoveWake(1, 0, 0), "remove: D0 asked only on 98 SE and ME, no surprise removal, powered down");
-}
-
 static void TestMixerGraph(void)
 {
     RDCUAU_FE_MIXER_GRAPH g;
@@ -632,7 +619,6 @@ RDCU_TEST_MAIN_VOID(rdcuautfBody)
     TestConvert();
     TestTime();
     TestGraphs();
-    TestRemove();
     TestMixerGraph();
     printf("rdcuautf: %d checks, %d failures\n", Checks, Failures);
     return Failures != 0;

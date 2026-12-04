@@ -106,6 +106,10 @@ typedef struct _RDCUMS_IS_BLK {
     int             ReserveRetired; /* counted as missing while private ownership remains */
     int             TransportKept;
     struct _RDCUMS_IS_BLK *HandbackNext;
+    struct _RDCUMS_IS_BLK *AsyncNext;
+    unsigned long   AsyncDue;
+    int             AsyncAction;
+    int             AsyncNoRetry;
     unsigned long   Room;
     unsigned char   Sense[18];
     unsigned char   Pad[2];
@@ -165,9 +169,10 @@ typedef struct _RDCUMS_IS_ENV {
     /* the side's spin lock (DPC, work, appy time) */
     void          (*Lock)(void);
     void          (*Unlock)(void);
-    /* the ingress list (interlocked, any IRQL) and the side's DPC */
-    void          (*Push)(RDCUMS_IS_IO *Io);
-    RDCUMS_IS_IO *(*Pop)(RDCUMS_IS_REC *Rec);
+    /* Interlocked ingress, any IRQL. A timed live push writes AcceptedMs
+       immediately before publishing the IOP. */
+    void          (*Push)(RDCUMS_IS_IO *Io, int Stopped, int Timed);
+    RDCUMS_IS_IO *(*Pop)(RDCUMS_IS_REC *Rec); /* NULL takes a committed stopped reply */
     void          (*Kick)(void);
     /* interlocked counts, any IRQL: the new value */
     long          (*Inc)(long *P);
@@ -342,7 +347,7 @@ void RdcuMsIsWatchdog(void);
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io);
 
 /* The side's DPC. */
-void RdcuMsIsDpc(void);
+int RdcuMsIsDpc(void); /* nonzero requests a later turn */
 
 /* Replenish the nonpaged reserve in work context. Takes the side's lock. */
 void RdcuMsIsWork(void);
@@ -381,6 +386,7 @@ void RdcuMsWdBootVolume(const RDCUMS_IS_REC *Rec, const void *Physical,
 #endif
 
 /* The boot PDO relay is confined to the NTKERN IOS side. */
+void RdcuMsIsEnableAsyncDisk(void);
 int RdcuMsIvIsBootSide(const RDCUMS_WD_SIDE *Side);
 
 const RDCUMS_WD_SIDE *RdcuMsIvSide(void *Driver, const unsigned short *Path, unsigned int Bytes);

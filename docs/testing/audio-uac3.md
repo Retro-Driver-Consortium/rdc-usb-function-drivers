@@ -1,6 +1,6 @@
 # USB Audio 3.0 and BADD: record 0050, step 5
 
-Record 0050, section 17; task 7.12 remains open. Host tests and the build only; not read in a guest. The setting `RdcUsbAudioUac3` remains 0 by default. The configuration is not changed and task 7.11's implicit feedback stays off.
+Record 0050, section 17; task 7.12 remains open. Host tests and the build only; not read in a guest. The setting `RdcUsbAudioUac3` remained 0 by default at this step (record 0090 makes it 1 after the guest readings in `audio-uac3-guests.md`). The configuration is not changed and task 7.11's implicit feedback stays off.
 
 ## What is covered
 

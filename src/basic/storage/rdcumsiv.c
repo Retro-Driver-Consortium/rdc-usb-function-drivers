@@ -162,6 +162,10 @@ static KSPIN_LOCK IvIngressLock;
 static KDPC IvDpc;
 static KDPC IvWatchdogDpc;
 static KTIMER IvWatchdogTimer;
+static KDPC IvKickDpc;
+static KTIMER IvContinueTimer;
+static BOOLEAN IvContinuing; /* single-processor IOS DPC dispatch */
+static LIST_ENTRY IvStoppedIngress;
 static KEVENT IvNever;
 static WORK_QUEUE_ITEM IvRefillWork;
 /* The ILB of the port driver file's registration, given with each event it
@@ -702,12 +706,38 @@ static __declspec(naked) void IvRequestEntry(void)
 
 static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
 {
+    LARGE_INTEGER due;
+
     (void)Dpc;
     (void)Ctx;
     (void)A1;
     (void)A2;
+    IvContinuing = FALSE;
     IV_CTX("dpc");
-    RdcuMsIsDpc();
+    if (RdcuMsIsDpc()) {
+        if (IvHost == RDCUMS_IB_HOST_NTKERN) {
+            IvContinuing = TRUE;
+            due.QuadPart = -10000; /* let other dispatch and work run */
+            (void)KeSetTimer(&IvContinueTimer, due, &IvDpc);
+        } else {
+            (void)KeInsertQueueDpc(&IvKickDpc, NULL, NULL);
+        }
+    }
+}
+
+/* A publisher can run after the calldown's last scan. Queue a distinct
+   DPC so the kick can survive a calldown already running. On single-CPU
+   IOS, the relay either queues the calldown or leaves the armed timer
+   responsible for the next turn. */
+static VOID IvKickRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+{
+    (void)Dpc;
+    (void)Ctx;
+    (void)A1;
+    (void)A2;
+    if (!IvContinuing) {
+        (void)KeInsertQueueDpc(&IvDpc, NULL, NULL);
+    }
 }
 
 /* DISPATCH_LEVEL, no side lock held. The IOS holding device keeps
@@ -741,15 +771,70 @@ static void IvWatchdogProgram(unsigned long Ms)
 
 static void IvLockFn(void) { KeAcquireSpinLock(&IvLock, &IvIrql); }
 static void IvUnlockFn(void) { KeReleaseSpinLock(&IvLock, IvIrql); }
-static void IvPush(RDCUMS_IS_IO *Io)
+
+/* IOS ingress, DPC or work, with or without the side lock. */
+static unsigned long IvNow(void)
 {
-    ExInterlockedInsertTailList((PLIST_ENTRY)Io->Rec->Ingress, (PLIST_ENTRY)Io->Link, &IvIngressLock);
+    return (ULONG)(KeQueryInterruptTime() / 10000);
+}
+
+#ifndef RDCU_IV_PUBLISH_MODE
+#if defined(RDCU_IV_PUBLISH_RAISE_IRQL) && !RDCU_IV_PUBLISH_RAISE_IRQL
+#define RDCU_IV_PUBLISH_MODE 0
+#else
+#define RDCU_IV_PUBLISH_MODE 2
+#endif
+#endif
+#if RDCU_IV_PUBLISH_MODE < 0 || RDCU_IV_PUBLISH_MODE > 2
+#error Invalid RDCU_IV_PUBLISH_MODE
+#endif
+
+static void IvPush(RDCUMS_IS_IO *Io, int Stopped, int Timed)
+{
+    PLIST_ENTRY head = Stopped ? &IvStoppedIngress : (PLIST_ENTRY)Io->Rec->Ingress;
+    if (Timed && !Stopped) {
+#if RDCU_IV_PUBLISH_MODE == 1
+        KIRQL previous = DISPATCH_LEVEL;
+
+        /* Keep the clock read and publication in one nonpreemptible turn. */
+        if (KeGetCurrentIrql() < DISPATCH_LEVEL) {
+            KeRaiseIrql(DISPATCH_LEVEL, &previous);
+        }
+#elif RDCU_IV_PUBLISH_MODE == 2
+        ULONG flags;
+
+        /* IOS can enter with IF clear. Save it without an IRQL
+           transition that could dispatch DPCs on the IOS stack. */
+        _asm {
+            pushfd
+            pop eax
+            cli
+            mov flags, eax
+        }
+#endif
+        Io->AcceptedMs = IvNow();
+        ExInterlockedInsertTailList(head, (PLIST_ENTRY)Io->Link, &IvIngressLock);
+#if RDCU_IV_PUBLISH_MODE == 1
+        if (previous < DISPATCH_LEVEL) {
+            KeLowerIrql(previous);
+        }
+#elif RDCU_IV_PUBLISH_MODE == 2
+        _asm {
+            push flags
+            popfd
+        }
+#endif
+    } else {
+        ExInterlockedInsertTailList(head, (PLIST_ENTRY)Io->Link, &IvIngressLock);
+    }
 }
 static RDCUMS_IS_IO *IvPop(RDCUMS_IS_REC *Rec)
 {
-    return (RDCUMS_IS_IO *)ExInterlockedRemoveHeadList((PLIST_ENTRY)Rec->Ingress, &IvIngressLock);
+    PLIST_ENTRY head = Rec != NULL ? (PLIST_ENTRY)Rec->Ingress : &IvStoppedIngress;
+
+    return (RDCUMS_IS_IO *)ExInterlockedRemoveHeadList(head, &IvIngressLock);
 }
-static void IvKick(void) { (void)KeInsertQueueDpc(&IvDpc, NULL, NULL); }
+static void IvKick(void) { (void)KeInsertQueueDpc(&IvKickDpc, NULL, NULL); }
 static long IvInc(long *P) { return InterlockedIncrement((PLONG)P); }
 static long IvDec(long *P) { return InterlockedDecrement((PLONG)P); }
 static void *IvAlloc(unsigned long Bytes) { return ExAllocatePoolWithTag(NonPagedPool, Bytes, IV_TAG); }
@@ -809,12 +894,6 @@ static long IvQueryVolume(unsigned int Drive)
         mov result, eax
     }
     return result;
-}
-
-/* IOS ingress, DPC or work, with or without the side lock. */
-static unsigned long IvNow(void)
-{
-    return (ULONG)(KeQueryInterruptTime() / 10000);
 }
 
 /* DISPATCH_LEVEL or below, the side's lock held and the IOP owned. */
@@ -1654,7 +1733,10 @@ const RDCUMS_WD_SIDE *RdcuMsIvSide(PVOID Driver, const unsigned short *Path, uns
     KeInitializeSpinLock(&IvLock);
     KeInitializeSpinLock(&IvIngressLock);
     KeInitializeSpinLock(&IvChildLock);
+    InitializeListHead(&IvStoppedIngress);
+    IvContinuing = FALSE;
     KeInitializeDpc(&IvDpc, IvDpcRoutine, NULL);
+    KeInitializeDpc(&IvKickDpc, IvKickRoutine, NULL);
     ExInitializeWorkItem(&IvRefillWork, IvRefill, NULL);
     KeInitializeEvent(&IvNever, NotificationEvent, FALSE);
     IvChildren = NULL;
@@ -1662,6 +1744,7 @@ const RDCUMS_WD_SIDE *RdcuMsIvSide(PVOID Driver, const unsigned short *Path, uns
     IV_P("side image=%08lx hold=%08lx host=%lu", (ULONG)RdcuMsIvSide, (ULONG)hold, host, 0);
     RdcuMsIsInit(&IvEnv, host == RDCUMS_IB_HOST_NTKERN);
     if (host == RDCUMS_IB_HOST_NTKERN) {
+        KeInitializeTimerEx(&IvContinueTimer, NotificationTimer);
         KeInitializeTimerEx(&IvWatchdogTimer, NotificationTimer);
         KeInitializeDpc(&IvWatchdogDpc, IvWatchdogRoutine, NULL);
         RdcuMsIsEnableTiming(IvWatchdogProgram);

@@ -120,6 +120,18 @@ static const UCHAR BaddFn[] = {
     /* 69 */ 7, 5, 0x82, 0x05, 0x62, 0, 4
 };
 
+/* The BADD function configuration returned by XP's composite driver. */
+static const UCHAR BaddXpModel[] = {
+    0x09, 0x02, 0x44, 0x00, 0x03, 0x01, 0x00, 0xc0, 0x32,
+    0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x30, 0x00,
+    0x09, 0x04, 0x01, 0x00, 0x00, 0x01, 0x02, 0x30, 0x00,
+    0x09, 0x04, 0x01, 0x01, 0x01, 0x01, 0x02, 0x30, 0x00,
+    0x07, 0x05, 0x01, 0x0d, 0xc0, 0x00, 0x04,
+    0x09, 0x04, 0x02, 0x00, 0x00, 0x01, 0x02, 0x30, 0x00,
+    0x09, 0x04, 0x02, 0x01, 0x01, 0x01, 0x02, 0x30, 0x00,
+    0x07, 0x05, 0x82, 0x05, 0xc4, 0x00, 0x04
+};
+
 static UCHAR Uac3[sizeof(Uac2)];
 static UCHAR Broken[sizeof(Uac2)];
 
@@ -592,7 +604,7 @@ static void TestTable(void)
           RdcuAuClass.Settings[RDCUAU_CL_SET_HOLD_MS].Default == 200 &&
           RdcuAuClass.Settings[RDCUAU_CL_SET_RELEASE_MS].Default == 2000 &&
           strcmp(RdcuAuClass.Settings[RDCUAU_CL_SET_UAC3].Name, "RdcUsbAudioUac3") == 0 &&
-          RdcuAuClass.Settings[RDCUAU_CL_SET_UAC3].Default == 0,
+          RdcuAuClass.Settings[RDCUAU_CL_SET_UAC3].Default == 1,
           "table: the settings and their defaults");
     CHECK(RdcuAuClass.Attach != NULL && RdcuAuClass.Detach != NULL && RdcuAuClass.Work != NULL &&
           RdcuAuClass.Deferred == NULL && RdcuAuClass.ResetBegin != NULL &&
@@ -606,6 +618,9 @@ static void TestTable(void)
 static void TestAttach(void)
 {
     RDCUAU_CL_INFO info;
+    UCHAR baddNoIad[sizeof(BaddFn) - 8];
+    UCHAR missingAc[sizeof(BaddXpModel) + 23];
+    unsigned int lastEndpoint = sizeof(BaddXpModel) - 7;
     int n, failed;
 
     Setup(Uac2, sizeof(Uac2), RDCUCL_SPEED_HIGH, 7);
@@ -628,19 +643,19 @@ static void TestAttach(void)
     /* a streaming interface is not the function's anchor */
     Setup(Uac2, sizeof(Uac2), RDCUCL_SPEED_HIGH, 7);
     CHECK(Attach(1) == RDCUCL_E_PARAM && ClFhMemLive == 0, "attach: not an AudioControl interface");
-    /* 3.0's protocol: kept off (task 7.11) */
+    /* Refuse the 3.0 protocol when the setting is 0. */
     memcpy(Uac3, Uac2, sizeof(Uac2));
     Uac3[17 + 7] = 0x30;
     Setup(Uac3, sizeof(Uac3), RDCUCL_SPEED_HIGH, 7);
+    ClFhConfigStore(&Host, RDCUAU_CL_SET_UAC3, 0);
     CHECK(Attach(0) == RDCUCL_E_NOT_SUPPLIED && ClFhMemLive == 0, "attach: 3.0 not supplied");
 
-    /* a real 3.0 function: off by default, opened while the setting is 1
-       (record 0050, section 7) */
+    /* A real 3.0 function opens by default and can be disabled. */
     Setup(Uac3Fn, sizeof(Uac3Fn), RDCUCL_SPEED_HIGH, 7);
-    CHECK(Attach(0) == RDCUCL_E_NOT_SUPPLIED && ClFhMemLive == 0, "attach: 3.0 off by default");
+    ClFhConfigStore(&Host, RDCUAU_CL_SET_UAC3, 0);
+    CHECK(Attach(0) == RDCUCL_E_NOT_SUPPLIED && ClFhMemLive == 0, "attach: 3.0 disabled");
     Setup(Uac3Fn, sizeof(Uac3Fn), RDCUCL_SPEED_HIGH, 7);
-    ClFhConfigStore(&Host, RDCUAU_CL_SET_UAC3, 1);
-    CHECK(Attach(0) == RDCUCL_OK && Inst != NULL, "attach: 3.0 opened");
+    CHECK(Attach(0) == RDCUCL_OK && Inst != NULL, "attach: 3.0 opened by default");
     RdcuAuClGetInfo(Inst, &info);
     CHECK(info.Version == 3 && info.Desc != NULL && info.Desc->AltCount == 2,
           "attach: 3.0's model, two runnable alternates");
@@ -652,9 +667,10 @@ static void TestAttach(void)
           "attach: 3.0 asks its two clusters, nothing open");
     Finish(__LINE__, 0);
 
-    /* a BADD function: off by default, opened while the setting is 1 */
+    /* A BADD function also follows the setting. */
     Setup(BaddFn, sizeof(BaddFn), RDCUCL_SPEED_HIGH, 7);
-    CHECK(Attach(0) == RDCUCL_E_NOT_SUPPLIED && ClFhMemLive == 0, "attach: BADD off by default");
+    ClFhConfigStore(&Host, RDCUAU_CL_SET_UAC3, 0);
+    CHECK(Attach(0) == RDCUCL_E_NOT_SUPPLIED && ClFhMemLive == 0, "attach: BADD disabled");
     Setup(BaddFn, sizeof(BaddFn), RDCUCL_SPEED_HIGH, 7);
     ClFhConfigStore(&Host, RDCUAU_CL_SET_UAC3, 1);
     CHECK(Attach(0) == RDCUCL_OK, "attach: BADD opened");
@@ -662,6 +678,39 @@ static void TestAttach(void)
     CHECK(info.Version == 3 && info.Desc != NULL && info.Desc->Listed == 1 && info.Desc->AltCount == 2 &&
           Dev.Requests == 0 && FakeLe.Controls == 0 && PipesOpen() == 0,
           "attach: BADD's model, its rate listed, nothing asked");
+    Finish(__LINE__, 0);
+
+    /* The function configuration from XP omits the IAD. */
+    memcpy(baddNoIad, BaddFn, 9);
+    memcpy(baddNoIad + 9, BaddFn + 17, sizeof(baddNoIad) - 9);
+    baddNoIad[2] = (UCHAR)sizeof(baddNoIad);
+    Setup(baddNoIad, sizeof(baddNoIad), RDCUCL_SPEED_HIGH, 7);
+    CHECK(Attach(0) == RDCUCL_OK && Inst != NULL, "attach: BADD without IAD opened");
+    RdcuAuClGetInfo(Inst, &info);
+    CHECK(info.Version == 3 && info.Count == 3 && info.Desc != NULL &&
+          info.Desc->Listed == 1 && info.Desc->AltCount == 2 &&
+          Dev.Requests == 0 && FakeLe.Controls == 0 && PipesOpen() == 0,
+          "attach: BADD without IAD has both streaming interfaces and a listed rate");
+    Finish(__LINE__, 0);
+
+    Setup(BaddXpModel, sizeof(BaddXpModel), RDCUCL_SPEED_HIGH, 7);
+    CHECK(Attach(0) == RDCUCL_OK && Inst != NULL, "attach: XP BADD configuration opened");
+    RdcuAuClGetInfo(Inst, &info);
+    CHECK(info.Version == 3 && info.Control == 0 && info.Count == 3 &&
+          info.Desc != NULL && info.Desc->Listed == 1 && info.Desc->AltCount == 2 &&
+          info.Desc->Alt[0].Channels == 2 && info.Desc->Alt[1].Channels == 2 &&
+          Dev.Requests == 0 && FakeLe.Controls == 0 && PipesOpen() == 0,
+          "attach: XP BADD provides stereo playback and capture at a listed rate");
+    Finish(__LINE__, 0);
+
+    /* A full streaming alternate still needs the AudioControl header. */
+    memcpy(missingAc, BaddXpModel, lastEndpoint);
+    memcpy(missingAc + lastEndpoint, Uac3Fn + 243, 23);  /* capture AS General */
+    memcpy(missingAc + lastEndpoint + 23, BaddXpModel + lastEndpoint, 7);
+    missingAc[2] = (UCHAR)sizeof(missingAc);
+    Setup(missingAc, sizeof(missingAc), RDCUCL_SPEED_HIGH, 7);
+    CHECK(Attach(0) == RDCUCL_E_PARAM && ClFhMemLive == 0,
+          "attach: no IAD and a streaming descriptor but no AC header");
     Finish(__LINE__, 0);
 
     /* a 3.0 device that does not answer, left, or a cancelled cluster: the

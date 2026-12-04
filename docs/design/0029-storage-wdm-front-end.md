@@ -302,9 +302,17 @@ On an IDE-only system there may be no class-owned disk. The maintainers
 chose option 1 for the IDE-only case: load the native class with
 ZwLoadDriver from the passive scan thread.
 The installed system's CurrentVersion value under Windows NT in the
-Software hive selects Disk on 4.0 and Scsidisk on 3.51. If the hive is
-unavailable, the value is malformed or the version is unsupported, the
-thread reports the condition once per port and leaves the service alone.
+Software hive uses exact comparisons. It selects Disk for `4.0` and
+Scsidisk for `3.51`, either `3.5` or `3.50` (NT 3.50), and either
+`3.1` or `3.10` (NT 3.1).
+The earlier gate refused `3.50` and `3.1` before opening the class
+service (wwusb4-nt35-xhci-msc-r3 and wwusb4-nt31-xhci-msc-r3).
+The NT storage host suite checks the service reads, load and rejection
+of unsupported strings. The late-start guest reading is still owed on
+both systems (task 5.2-R).
+If the hive is unavailable, the value is malformed or the version is
+unsupported, the thread reports the condition once per port and leaves
+the service alone.
 It reads the native service's existing Start and Type. Missing,
 malformed, disabled or non-kernel services are reported and left intact.
 A new disk arrival permits one attempt. Media changes and completion do

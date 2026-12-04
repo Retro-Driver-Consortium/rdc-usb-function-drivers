@@ -19,6 +19,13 @@
 ; opt-in until record 0050, section 9's readings pass (record 0050,
 ; sections 4.3 and 4.4); no decoration Vista or later reads names it. On
 ; Vista to 10 a 1.0 device is this driver's only by the hand-picked id.
+; USB Audio 3.0's class lines (protocol 30h, design record 0090) are bound
+; wherever 2.0's are, on 98 SE to 8.1, and not on Windows 10, which has
+; drivers of its own: like 2.0 there, only the hand-picked id is
+; listed. A 3.0 function is named by its IAD (subclass 01h for a full
+; function, 20h to 26h for a BADD profile) or by its AudioControl
+; interface (subclass 01h); 00h is listed as the 2.0 IAD's. The driver
+; opens it while its setting RdcUsbAudioUac3 is not 0.
 ; Whether a system has a working driver of its own for a device is found by
 ; rdc-usb-windows's installer, which decides whether to stage this file. A
 ; device's own ids are the manufacturer set's (question 83). The strings
@@ -34,7 +41,7 @@ Signature="$CHICAGO$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/02/2026,0.1.2.0
+DriverVer=12/04/2026,0.1.3.0
 CatalogFile.NTamd64=rdcuaud.cat
 
 [Manufacturer]
@@ -46,6 +53,15 @@ CatalogFile.NTamd64=rdcuaud.cat
 [Models]
 %Generic%=RDCUAUD,USB\Class_01&SubClass_00&Prot_20
 %Generic%=RDCUAUD,USB\Class_01&SubClass_01&Prot_20
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_00&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_01&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_20&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_21&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_22&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_23&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_24&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_25&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_26&Prot_30
 %Generic10%=RDCUAUD,USB\Class_01&SubClass_01&Prot_00
 %Manual%=RDCUAUD,RDCUAUD_BY_HAND
 
@@ -53,6 +69,15 @@ CatalogFile.NTamd64=rdcuaud.cat
 [Models.NTx86.5.1]
 %Generic%=RDCUAUDXP,USB\Class_01&SubClass_00&Prot_20
 %Generic%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_20
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_00&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_20&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_21&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_22&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_23&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_24&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_25&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_26&Prot_30
 %Generic10%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_00
 %Manual%=RDCUAUDXP,RDCUAUD_BY_HAND
 
@@ -61,12 +86,30 @@ CatalogFile.NTamd64=rdcuaud.cat
 [Models.NTx86.6.0]
 %Generic%=RDCUAUDXP,USB\Class_01&SubClass_00&Prot_20
 %Generic%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_20
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_00&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_01&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_20&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_21&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_22&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_23&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_24&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_25&Prot_30
+%Generic3%=RDCUAUDXP,USB\Class_01&SubClass_26&Prot_30
 %Manual%=RDCUAUDXP,RDCUAUD_BY_HAND
 
 ; XP x64 and Server 2003 x64.
 [Models.NTamd64]
 %Generic%=RDCUAUD,USB\Class_01&SubClass_00&Prot_20
 %Generic%=RDCUAUD,USB\Class_01&SubClass_01&Prot_20
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_00&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_01&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_20&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_21&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_22&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_23&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_24&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_25&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_26&Prot_30
 %Generic10%=RDCUAUD,USB\Class_01&SubClass_01&Prot_00
 %Manual%=RDCUAUD,RDCUAUD_BY_HAND
 
@@ -75,6 +118,15 @@ CatalogFile.NTamd64=rdcuaud.cat
 [Models.NTamd64.6.0]
 %Generic%=RDCUAUD,USB\Class_01&SubClass_00&Prot_20
 %Generic%=RDCUAUD,USB\Class_01&SubClass_01&Prot_20
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_00&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_01&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_20&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_21&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_22&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_23&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_24&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_25&Prot_30
+%Generic3%=RDCUAUD,USB\Class_01&SubClass_26&Prot_30
 %Manual%=RDCUAUD,RDCUAUD_BY_HAND
 
 [Models.NTx86.10.0]
@@ -140,6 +192,7 @@ HKR,,RdcUsbAudioFeedbackLoss,0x00000003,00,00,00,00
 HKR,,RdcUsbAudioQueueGrow,0x00000003,00,00,00,00
 HKR,,RdcUsbAudioAltHoldMs,0x00000003,C8,00,00,00
 HKR,,RdcUsbAudioAltReleaseMs,0x00000003,D0,07,00,00
+HKR,,RdcUsbAudioUac3,0x00000003,01,00,00,00
 
 [SettingsNT]
 HKR,,RdcUsbMidiUmp,0x00010003,0
@@ -148,6 +201,7 @@ HKR,,RdcUsbAudioFeedbackLoss,0x00010003,0
 HKR,,RdcUsbAudioQueueGrow,0x00010003,0
 HKR,,RdcUsbAudioAltHoldMs,0x00010003,200
 HKR,,RdcUsbAudioAltReleaseMs,0x00010003,2000
+HKR,,RdcUsbAudioUac3,0x00010003,1
 
 ; Windows 2000.
 [RDCUAUD.NT]
@@ -230,6 +284,7 @@ Device="USB Audio (RDC)"
 Service="USB Audio driver (RDC)"
 Generic="USB Audio 2.0 device (RDC)"
 Generic10="USB Audio 1.0 device (RDC)"
+Generic3="USB Audio 3.0 device (RDC)"
 Manual="USB Audio device, class compliant (RDC)"
 Disk="Retro Driver Consortium USB Audio disk"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"

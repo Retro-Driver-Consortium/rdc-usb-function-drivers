@@ -156,11 +156,17 @@ It runs these steps in order and stops at the first that fails, with exit 1 (exi
    The candidate and historical arrival checks require local Git objects
    for the snapshot pinned in `scripts/arrival/candidate_history.py`
    (`39f5a0cf1a979ec1a4601d70a5a31a2d3022bd1e`) and its full
-   ancestry, including trees and blobs. Fetch `dev` from a repository
-   that retains the pre-squash history, or fetch another ref that
-   contains that commit, with full history and blobs. A release-only
-   clone of the squashed history needs this additional fetch. The
-   checks use the pinned commit regardless of the local ref name.
+   ancestry, including trees and blobs. The checks use the pinned commit
+   regardless of the local ref name. The historical arrivals committed
+   after the snapshot are read from the history of `HEAD` and of one
+   named ref, `refs/arrival/fd-history`, which points at a commit of the
+   pre-squash history that reaches every arrival commit. A clone of the
+   squashed release does not have the ref; fetch it from a repository
+   that keeps it with `git fetch <repository>
+   refs/arrival/fd-history:refs/arrival/fd-history`. The check fails,
+   naming the ref and this command, when it is missing. The ref is kept
+   with the release and pushed with it by a maintainer: `git push
+   <remote> refs/arrival/fd-history`.
 
 6. The driver images, on unless `-NoImages` is given: `scripts/build-hidclass.ps1` (`hidclass.sys`), `scripts/build-hidmini.ps1` (`rdcuhdu.sys`), `scripts/build-srfe.ps1` (`rdcuser.sys`), `scripts/build-msfe.ps1` (`rdcumsc.sys`, which reads rdc-winwdm from `-WinWdmDir`), `scripts/build-pads.ps1` (`rdcupad.sys`), `scripts/build-uasfe.ps1` (`rdcuas.sys`, with `src/basic/uas/rdcuas.inf` placed beside it) and `scripts/build-viewer.ps1` (`rdcucam.exe`), each into `out\images-work\<name>`, and `tests/guests/winwdm/build-rdcusrss.cmd` (`rdcusrss.exe`) where that file is in the tree, and `tests/guests/winwdm/build-rdcuhit.cmd` (`rdcuhit.exe`, `rdcuh16.com`, with MSVC 6.0 and NASM from `RDCU_NASM` or `tools\nasm`) where that file is in the tree, with a `SOURCE.txt` naming the build files. The images, the rig programs (`rdcusrss.exe`, `rdcuhit.exe`, `rdcuh16.com`) and the INF files built with them are collected into `out\images\<arch>` (`x86`, `amd64`) with `out\images\manifest.txt`, one line for each file: architecture, name, size in bytes, SHA-256 and set (header `# arch name bytes sha256 set`). The set is `basic`, `class`, `manufacturer` or `test`, from an explicit image-name table; an image without a row fails collection naming it. Storage, HID and the HID stand-in are basic; UAS, serial, audio, MIDI, video, printers and class INF-only packages are class; game pads and manufacturer INFs are manufacturer; rig programs and drivers of src/test are test. Under the maintainers' two-zip decision, the first zip has the Windows host drivers, basic drivers installed by default and manufacturer drivers by the user's choice; UAS is offered in the class tier. This column records the set and does not build release zips. The builders find their kits through the `tools\` fallback, so no environment variable is needed.
 

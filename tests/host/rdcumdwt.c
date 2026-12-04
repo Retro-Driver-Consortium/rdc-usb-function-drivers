@@ -12,8 +12,8 @@
  * once, or keeps it while the test asks, and keeps every IN transfer
  * until the test gives it a packet.
  *
- * Read here, each through the glue's own functions, as the PortCls file
- * calls them:
+ * Read here through the glue's own functions and the removal path's shared
+ * file accounting:
  *
  *   - the start: the engine attached on the executor, the filters and
  *     ports found, the names, the IN transfers kept by the device;
@@ -27,6 +27,14 @@
  *   - the device gone: writes dropped, RUN refused, leaving RUN taken;
  *   - the stop while a state change is inside the gate: the stop waits
  *     for it; and after the stop, every call answered at the closed gate;
+ *   - the standalone VMM stop drains transfers and joins both threads
+ *     while the interrupt clock is frozen;
+ *   - shutdown with streams open in D3, then late power and destructor
+ *     calls against the closed gate;
+ *   - the standalone removal path's file accounting for a pending
+ *     create, matching close and failed create, followed by the pin
+ *     state changes, reset order, capture STOP before glue shutdown,
+ *     and late capture read results;
  *   - a start on a device with no MIDI interface: refused, nothing left;
  *   - the functions a real device's composite parent makes (design record
  *     0020, section 9.3): the captured set umtab (a Roland UM-ONE mk2's
@@ -53,6 +61,15 @@
 #undef main
 
 #include "rdcumdwg.h"
+#include "rdcumdfo.h"
+/* The fake runs the closing slot read on one CPU. */
+static LONG InterlockedCompareExchange(LONG *slot, LONG exchange, LONG compare)
+{
+    LONG old = *slot;
+    if (old == compare) *slot = exchange;
+    return old;
+}
+#include "rdcumdht.h"
 
 /* ------------------------------------------------------------------ */
 /* The device                                                         */
@@ -252,7 +269,7 @@ static PVOID MThreadStart(PKSTART_ROUTINE routine, PVOID ctx)
     return obj;
 }
 
-static void MStart(void)
+static void MStart(BOOLEAN vmm)
 {
     ULONG values[1] = { 1 };
     ULONG value = 0;
@@ -264,7 +281,7 @@ static void MStart(void)
     Md.Exec = -1;
     memset(Notes, 0, sizeof(Notes));
     memset(&W, 0, sizeof(W));
-    if (RdcuMdWgStart(&W, &MLower, values) != STATUS_SUCCESS) {
+    if (RdcuMdWgStart(&W, &MLower, values, vmm) != STATUS_SUCCESS) {
         Fatal("MStart: the glue's start");
     }
     CHECK(RdcuMdConfigGet(W.Inst, 0, &value) == RDCUCL_OK && value == 1,
@@ -286,7 +303,7 @@ static void TestStart(void)
     long base = Allocs;
 
     ThreadsMade = 0;
-    MStart();
+    MStart(FALSE);
     CHECK(ThreadsMade == 2 && Md.Exec > 0 && Md.Strings > 0, "the start: the engine attached on the executor, its strings asked there");
     CHECK(RdcuMdWgFilters(&W) == 2 && RdcuMdWgHasPort(&W, FALSE, 1) && RdcuMdWgHasPort(&W, TRUE, 1) &&
           !RdcuMdWgHasPort(&W, FALSE, 2) && !RdcuMdWgHasPort(&W, TRUE, 2), "the start: two filters, two ports each way");
@@ -312,7 +329,7 @@ static void TestNotes(void)
     long base = Allocs;
     RDCUMD_STATS st;
 
-    MStart();
+    MStart(FALSE);
     MBindAll();
     CHECK(RdcuMdWgWrite(&W, 0, NoteOn, 3, &used) == STATUS_SUCCESS && used == 0, "a write before RUN takes nothing");
     CHECK(RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN) == STATUS_SUCCESS &&
@@ -341,11 +358,11 @@ static void TestNotes(void)
 static void TestStates(void)
 {
     ULONG used = 0;
-    ULONG t0;
+    ULONG t0, before;
     long base = Allocs;
     int aborts;
 
-    MStart();
+    MStart(FALSE);
     MBindAll();
     (void)RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN);
     Md.HoldOut = 1;
@@ -376,6 +393,12 @@ static void TestStates(void)
     (void)RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN);
     XLetRun(5);
     CHECK(Md.OutLen == used, "STOP dropped the queued note");
+    before = Md.OutLen;
+    CHECK(RdcuMdWgWrite(&W, 0, NoteOn, 3, &used) == STATUS_SUCCESS && used == 3,
+          "a reopened render stream accepts a new note after STOP");
+    XLetRun(5);
+    CHECK(Md.OutLen == before + 4 && memcmp(Md.Out + before, NoteOnPkt, 4) == 0,
+          "reopened render sends the new note after cancelling the old transfer");
 
     /* a transfer past its time, found by Deferred and cancelled by Work,
        then a STOP: both on the executor */
@@ -396,7 +419,7 @@ static void TestPower(void)
     long base = Allocs;
     int aborts;
 
-    MStart();
+    MStart(FALSE);
     MBindAll();
     (void)RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_RUN);
     XLetRun(5);
@@ -419,7 +442,7 @@ static void TestGone(void)
     ULONG used = 0;
     long base = Allocs;
 
-    MStart();
+    MStart(FALSE);
     MBindAll();
     (void)RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN);
     (void)RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_RUN);
@@ -442,6 +465,217 @@ static void TestGone(void)
     CHECK(ThAllGone() && Allocs == base, "stopped: nothing left");
 }
 
+static void TestFileOpens(void)
+{
+    MD_FILE_OPENS opens = { 0 }, otherDevice = { 0 };
+    MD_FILE_OPEN pending = { 0 }, render = { 0 }, capture = { 0 };
+    MD_FILE_OPEN filter = { 0 }, fallback = { 0 }, failed = { 0 };
+    int pendingFile, renderFile, captureFile, filterFile, fallbackFile, failedFile;
+    int captureThread, renderThread;
+
+    capture.File = &captureFile;    /* The 98 SE trace never passed CaptureRequest. */
+    render.File = &renderFile;
+    render.Kind = MdCapturePin;    /* A matching callback overrides the name. */
+    filter.File = &filterFile;
+    MdFileCreateBegin(&opens, &capture, &captureThread);
+    MdFileCreateBegin(&opens, &render, &renderThread);
+    MdFileCreateBegin(&opens, &filter, &captureThread);
+    CHECK(MdFileClose(&opens, &filterFile, NULL) == &filter,
+          "cleanup can retire a file while its create dispatch is active");
+    CHECK(MdFileStream(&opens, &captureThread, TRUE) == &filter && capture.Kind == MdUnknownFile,
+          "a nested callback belongs to the inner create even during teardown");
+    MdFileCreateEnd(&opens, &filter, TRUE);
+    CHECK(MdFileStream(&otherDevice, &captureThread, TRUE) == NULL,
+          "stream association is local to the FDO");
+    CHECK(MdFileStream(&opens, &captureThread, TRUE) == &capture &&
+          capture.Kind == MdCapturePin && !capture.Created,
+          "capture callback matches the creator's file without a KS name");
+    MdFileCreateEnd(&opens, &capture, TRUE);
+    CHECK(MdFileStream(&opens, &captureThread, TRUE) == NULL,
+          "an unrelated later callback cannot change a completed create");
+    CHECK(MdFileStream(&opens, &renderThread, FALSE) == &render &&
+          render.Kind == MdRenderPin, "render callback overrides the capture name");
+    MdFileCreateEnd(&opens, &render, TRUE);
+
+    filter.Kind = MdUnknownFile;
+    MdFileOpen(&opens, &filter);
+    MdFileRead(&filter, TRUE, TRUE);
+    CHECK(filter.Kind == MdUnknownFile, "a pending read alone cannot identify a filter as a pin");
+    fallback.File = &fallbackFile;
+    fallback.Kind = MdUnknownPin;
+    MdFileCreateBegin(&opens, &fallback, &captureThread);
+    MdFileCreateEnd(&opens, &fallback, TRUE);
+    pending.File = &pendingFile;
+    pending.Kind = MdCapturePin;
+    MdFileCreateBegin(&opens, &pending, &captureThread);
+    MdFileCreateEnd(&opens, &pending, FALSE);
+    CHECK(MdFileClaimReset(&opens, TRUE) == &capture && capture.Resetting,
+          "removal resets the confirmed capture before a pin of unknown direction");
+    CHECK(MdFileFind(&opens, &captureFile) == &capture,
+          "cleanup can find the pin during reset");
+    capture.Resetting = FALSE;
+    CHECK(MdFileClose(&opens, &captureFile, NULL) == &capture,
+          "teardown retires the pin after reset");
+    CHECK(MdFileClaimReset(&opens, TRUE) == &fallback && fallback.Resetting,
+          "a live pin with unknown direction receives the fallback reset");
+    MdFileRead(&render, TRUE, FALSE);
+    CHECK(MdFileClaimReset(&opens, TRUE) == NULL && opens.Head == &pending,
+          "reset is tried once and skips render, filters and an unconfirmed replay");
+    MdFileRead(&pending, TRUE, TRUE);
+    CHECK(MdFileClaimReset(&opens, TRUE) == &pending && pending.Resetting,
+          "a pending read confirms a name-identified capture replayed by PortCls");
+    pending.Resetting = FALSE;
+    CHECK(MdFileClose(&opens, NULL, &pending) == &pending && opens.Head == &fallback,
+          "teardown retires only the replayed pin");
+
+    failed.File = &failedFile;
+    MdFileCreateBegin(&opens, &failed, &captureThread);
+    CHECK(MdFileStream(&opens, &captureThread, TRUE) == &failed,
+          "a stream can be created before the overall create fails");
+    MdFileCreateEnd(&opens, &failed, FALSE);
+    CHECK(MdFileClose(&opens, NULL, &failed) == &failed && opens.Head == &fallback &&
+          MdFileClaimReset(&opens, TRUE) == NULL, "create failure leaves no reset candidate");
+    CHECK(MdFileClose(&opens, &failedFile, NULL) == NULL && opens.Head == &fallback,
+          "a later close cannot retire another open");
+    CHECK(MdFileClose(&opens, &renderFile, NULL) == &render &&
+          MdFileClose(&opens, &filterFile, NULL) == &filter &&
+          MdFileClose(&opens, &fallbackFile, NULL) == &fallback && opens.Head == NULL,
+          "all the remaining files retire by identity");
+
+    pending.Kind = MdUnknownFile;
+    pending.Created = pending.ResetTried = FALSE;
+    MdFileCreateBegin(&opens, &pending, &captureThread);
+    MdFileCreateEnd(&opens, &pending, FALSE);
+    MdFileRead(&pending, FALSE, FALSE);
+    CHECK(MdFileClaimReset(&opens, TRUE) == NULL, "an ordinary read does not identify an unknown file");
+    MdFileRead(&pending, TRUE, FALSE);
+    CHECK(MdFileClaimReset(&opens, TRUE) == &pending && pending.Kind == MdCapturePin,
+          "a synchronous KS stream read confirms capture without a name or callback");
+}
+
+static void TestSharedFileOpens(void)
+{
+    MD_FILE_OPENS opens = { 0 };
+    MD_FILE_OPEN wave = { 0 }, midi = { 0 }, render = { 0 }, unnamed = { 0 };
+    int thread;
+
+    CHECK(MdFileNamedPin(1, TRUE) == MdCapturePin && MdFileNamedPin(3, TRUE) == MdCapturePin &&
+          MdFileNamedPin(2, TRUE) == MdCapturePin && MdFileNamedPin(2, FALSE) == MdUnknownPin,
+          "shared: MIDI and WaveCyclic capture names, with WaveCyclic only on audio");
+    CHECK(MdFileNamedPin(0, TRUE) == MdRenderPin && MdFileNamedPin(4, TRUE) == MdUnknownPin,
+          "shared: a render name is distinct from an unclassified KS pin");
+    CHECK(MdFileWake(FALSE, TRUE) && !MdFileWake(TRUE, TRUE) && !MdFileWake(FALSE, FALSE),
+          "VMM removal requests D0 only when down without prior surprise");
+
+    wave.Kind = MdFileNamedPin(2, TRUE);
+    midi.Kind = MdFileNamedPin(3, TRUE);
+    render.Kind = MdFileNamedPin(0, TRUE);
+    unnamed.Kind = MdUnknownPin;
+    MdFileCreateBegin(&opens, &wave, &thread);
+    CHECK(MdFileStream(&opens, &thread, TRUE) == &wave, "shared: WaveCyclic matched at NewStream");
+    wave.PinState = RDCUMD_WG_KS_RUN;
+    MdFileCreateEnd(&opens, &wave, TRUE);
+    MdFileCreateBegin(&opens, &midi, &thread);
+    MdFileCreateEnd(&opens, &midi, FALSE);
+    midi.PinState = MD_PIN_STATE_UNKNOWN;
+    MdFileCreateBegin(&opens, &render, &thread);
+    MdFileCreateEnd(&opens, &render, TRUE);
+    MdFileCreateBegin(&opens, &unnamed, &thread);
+    MdFileCreateEnd(&opens, &unnamed, TRUE);
+
+    CHECK(MdFileClaimReset(&opens, FALSE) == &wave &&
+          MdRemovePinStart(wave.PinState) == MdSetPause,
+          "shared: WaveCyclic capture pauses before STOP even with render and MIDI files open");
+    CHECK(MdFileClaimReset(&opens, FALSE) == NULL,
+          "shared: no reset for render, unknown direction, or a pending MIDI create");
+    MdFileRead(&midi, TRUE, TRUE);
+    CHECK(MdFileClaimReset(&opens, FALSE) == &midi &&
+          MdRemovePinStart(midi.PinState) == MdQueryState && MdFileClaimReset(&opens, FALSE) == NULL,
+          "shared: accepted read confirms replayed MIDI capture and its state must be queried");
+}
+
+static void TestCaptureRemoveOrder(void)
+{
+    UCHAR buf[4] = { 0x55, 0x55, 0x55, 0x55 };
+    ULONG used = 9;
+    MD_REMOVE_STEP step;
+    long base = Allocs;
+
+    MStart(FALSE);
+    MBindAll();
+    CHECK(RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_RUN) == STATUS_SUCCESS,
+          "remove: the capture stream starts");
+    XLetRun(5);
+    CHECK(MIn(NoteOnPkt, 4), "remove: the device answers a capture packet");
+    XLetRun(5);
+    CHECK(Notes[1][0] != 0, "remove: capture has data queued");
+
+    /* Exercise the shared pin step order and the glue calls made by
+       the stream when PortCls handles the state requests. */
+    RdcuMdWgStop(&W);
+    CHECK(W.Host == NULL && MKept(0x81) == 0 && ThAllGone() && Allocs == base,
+          "remove: glue shutdown drains capture before the pin pass");
+    CHECK(RdcuMdWgRead(&W, 0, buf, sizeof(buf), &used) == STATUS_SUCCESS &&
+          used == 0 && buf[0] == 0x55,
+          "remove: a capture read succeeds with zero bytes after glue shutdown");
+
+    step = MdRemovePinStart(RDCUMD_WG_KS_RUN);
+    CHECK(step == MdSetPause &&
+          RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_PAUSE) == STATUS_SUCCESS,
+          "remove: a running capture pin can PAUSE against the closed glue");
+    step = MdRemovePinNext(step, MD_PIN_STATE_UNKNOWN);
+    CHECK(step == MdSetStop &&
+          RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_STOP) == STATUS_SUCCESS,
+          "remove: STOP follows PAUSE against the closed glue");
+    step = MdRemovePinNext(step, MD_PIN_STATE_UNKNOWN);
+    CHECK(step == MdResetBegin, "remove: STOP precedes reset begin");
+    step = MdRemovePinNext(step, MD_PIN_STATE_UNKNOWN);
+    CHECK(step == MdResetEnd, "remove: reset begin precedes reset end");
+    step = MdRemovePinNext(step, MD_PIN_STATE_UNKNOWN);
+    CHECK(step == MdPinDone, "remove: pin teardown can proceed after reset end");
+
+    CHECK(MdRemovePinStart(RDCUMD_WG_KS_STOP) == MdResetBegin &&
+          MdRemovePinStart(RDCUMD_WG_KS_PAUSE) == MdSetStop &&
+          MdRemovePinStart(RDCUMD_WG_KS_ACQUIRE) == MdSetStop,
+          "remove: stopped pins skip state requests and other idle pins go straight to STOP");
+    CHECK(MdRemovePinStart(MD_PIN_STATE_UNKNOWN) == MdQueryState &&
+          MdRemovePinNext(MdQueryState, RDCUMD_WG_KS_RUN) == MdSetPause &&
+          MdRemovePinNext(MdQueryState, RDCUMD_WG_KS_STOP) == MdResetBegin &&
+          MdRemovePinNext(MdQueryState, MD_PIN_STATE_UNKNOWN) == MdSetStop,
+          "remove: query handles replayed pins and tries STOP if state is unavailable");
+}
+
+static void TestLateCloseAfterPowerDown(void)
+{
+    long base = Allocs;
+    int aborts;
+    UCHAR buf[4] = { 0x55, 0x55, 0x55, 0x55 };
+    ULONG used = 9;
+
+    MStart(FALSE);
+    MBindAll();
+    CHECK(RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN) == STATUS_SUCCESS &&
+          RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_RUN) == STATUS_SUCCESS,
+          "remove in D3: both streams started");
+    RdcuMdWgPower(&W, FALSE);
+    CHECK(W.Suspended, "remove in D3: suspended with both streams open");
+    RdcuMdWgStop(&W);
+    aborts = Md.Aborts;
+    CHECK(RdcuMdWgRead(&W, 0, buf, sizeof(buf), &used) == STATUS_SUCCESS &&
+          used == 0 && buf[0] == 0x55,
+          "remove in D3: capture reads succeed with zero bytes at the closed glue gate");
+
+    RdcuMdWgPower(&W, TRUE);
+    CHECK(RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_STOP) == STATUS_SUCCESS &&
+          RdcuMdWgState(&W, TRUE, 0, RDCUMD_WG_KS_STOP) == STATUS_SUCCESS,
+          "remove in D3: late stream destruction can STOP both directions");
+    CHECK(RdcuMdWgBind(&W, FALSE, 0, NULL, NULL) == STATUS_SUCCESS &&
+          RdcuMdWgBind(&W, TRUE, 0, NULL, NULL) == STATUS_SUCCESS,
+          "remove in D3: late miniport destruction can unbind both directions");
+    CHECK(MKept(0x01) == 0 && MKept(0x81) == 0 && Md.Aborts == aborts && ThAllGone() && Allocs == base,
+          "remove in D3: late calls left the stopped host and bus idle");
+}
+
 /* The stop while a state change is inside the gate: the stop waits for
    it to leave; then every call is answered at the closed gate. */
 static void TestStopGate(void)
@@ -455,7 +689,7 @@ static void TestStopGate(void)
     unsigned short name[32];
     long base = Allocs;
 
-    MStart();
+    MStart(FALSE);
     MBindAll();
     (void)RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN);
     Md.HoldOut = 1;
@@ -494,6 +728,81 @@ static void TestStopGate(void)
     CHECK(name[0] == 0 && !W.Suspended, "closed: no name, no suspend");
 }
 
+static void TestVmmClosing(void)
+{
+    LONG slot = 2;
+    ULONGLONG start = Now;
+    int delays = Delays;
+
+    FrozenInterruptClock = 1;
+    ForbidClockReads = 1;
+    MdWaitClosing(&slot, 2);
+    CHECK(slot == 2 && Delays - delays == 200 && LastDelay == -100000 &&
+          Now - start == 2000 * 10000UL,
+          "VMM reopen: a slot still closing waits 200 relative delays without a clock read");
+    slot = 0;
+    start = Now;
+    delays = Delays;
+    MdWaitClosing(&slot, 2);
+    CHECK(Now == start && Delays == delays,
+          "VMM reopen: an already closed slot needs no wait");
+    ForbidClockReads = 0;
+    FrozenInterruptClock = 0;
+}
+
+static void VmmCloser(PVOID ctx)
+{
+    LONG *slot = (LONG *)ctx;
+
+    *slot = 0;
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void TestVmmClosingYields(void)
+{
+    LONG slot = 2;
+    int delays = Delays;
+    PVOID closer = MThreadStart(VmmCloser, &slot);
+
+    FrozenInterruptClock = 1;
+    ForbidClockReads = 1;
+    MdWaitClosing(&slot, 2);
+    CHECK(InterlockedCompareExchange(&slot, 1, 0) == 0 && Delays - delays == 1,
+          "VMM reopen: the first delay lets the queued closer free the slot for the opener");
+    ForbidClockReads = 0;
+    FrozenInterruptClock = 0;
+    (void)KeWaitForSingleObject(closer, 0, 0, FALSE, NULL);
+    ObDereferenceObject(closer);
+}
+
+static void TestVmmStop(void)
+{
+    long base = Allocs;
+    int delays;
+    ULONG waits;
+    ULONGLONG start;
+
+    Wdm98 = 1;
+    MStart(TRUE);
+    XLetRun(5);
+    CHECK(MKept(0x81) == RDCUMD_SLOTS, "VMM: IN transfers pending at stop");
+    waits = TimedWaits;
+    start = Now;
+    CHECK(RdcuClSleep(W.Host, 30) == RDCUCL_WAIT_ELAPSED &&
+          Now - start == 30 * 10000UL && TimedWaits == waits + 1,
+          "VMM: a normal bounded sleep uses the kernel timer");
+    delays = Delays;
+    Bus.IgnoreAborts = 2;
+    NoTimedWaits = 1;
+    RdcuMdWgStop(&W);
+    NoTimedWaits = 0;
+    Wdm98 = 0;
+    CHECK(Delays == delays && Bus.IgnoreAborts == 0 && Bus.PendCount == 0,
+          "VMM: retries the drain and joins without timed waits");
+    CHECK(!W.Open && W.Host == NULL && ThAllGone() && Allocs == base,
+          "VMM: stopped with nothing left");
+}
+
 /* A device with no MIDI interface: the start refused, nothing left. */
 static void TestNoMidi(void)
 {
@@ -501,7 +810,7 @@ static void TestNoMidi(void)
 
     BusReset(CfgFull, sizeof(CfgFull));
     memset(&W, 0, sizeof(W));
-    CHECK(RdcuMdWgStart(&W, &MLower, NULL) == STATUS_NO_SUCH_DEVICE && W.Host == NULL, "no MIDI interface: refused");
+    CHECK(RdcuMdWgStart(&W, &MLower, NULL, FALSE) == STATUS_NO_SUCH_DEVICE && W.Host == NULL, "no MIDI interface: refused");
     CHECK(ThAllGone() && Allocs == base, "no MIDI interface: nothing left");
     RdcuMdWgStop(&W);
 }
@@ -565,7 +874,7 @@ static void MRealShape(const char *what, const UCHAR *cfg, ULONG len, UCHAR out,
     memset(&W, 0, sizeof(W));
     MOutEp = out;
     sprintf(text, "%s: started", what);
-    CHECK(RdcuMdWgStart(&W, &MLower, NULL) == STATUS_SUCCESS && W.Host != NULL, text);
+    CHECK(RdcuMdWgStart(&W, &MLower, NULL, FALSE) == STATUS_SUCCESS && W.Host != NULL, text);
     if (W.Host == NULL) {
         MOutEp = 0x01;
         return;
@@ -636,7 +945,7 @@ static void TestUmOneAcOnly(void)
     ac[2] = sizeof(ac); ac[4] = 1;
     BusReset(ac, sizeof(ac));
     memset(&W, 0, sizeof(W));
-    CHECK(RdcuMdWgStart(&W, &MLower, NULL) == STATUS_NO_SUCH_DEVICE && W.Host == NULL,
+    CHECK(RdcuMdWgStart(&W, &MLower, NULL, FALSE) == STATUS_NO_SUCH_DEVICE && W.Host == NULL,
           "UM-ONE AC-only answer: no MIDI interface");
     CHECK(ThAllGone() && Allocs == base, "UM-ONE AC-only answer: nothing left");
     RdcuMdWgStop(&W);
@@ -657,7 +966,15 @@ RDCU_TEST_MAIN_VOID(rdcumdwtBody)
     TestStates();
     TestPower();
     TestGone();
+    TestFileOpens();
+    TestSharedFileOpens();
+    TestCaptureRemoveOrder();
+    TestRemoveHold();
+    TestLateCloseAfterPowerDown();
     TestStopGate();
+    TestVmmClosing();
+    TestVmmClosingYields();
+    TestVmmStop();
     TestNoMidi();
     TestRealShapes();
     TestUmOneAcOnly();

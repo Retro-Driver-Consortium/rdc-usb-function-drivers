@@ -1147,15 +1147,25 @@ static const NT_CLASS_SERVICE NtScsidiskService = {
     L"\\scsidisk.sys", FALSE, "Scsidisk"
 };
 
+static BOOLEAN NtScsidisk31;
+
 static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
 {
     static const WCHAR versionKey[] =
         L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion";
+    static const struct {
+        const WCHAR *Name;
+        BOOLEAN ZeroPartitionNumber;
+    } scsidiskVersions[] = {
+        { L"3.51", FALSE }, { L"3.5", FALSE }, { L"3.50", FALSE },
+        { L"3.1", TRUE }, { L"3.10", TRUE }
+    };
     UNICODE_STRING key, version, match;
     ULONG buf[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16 * sizeof(WCHAR)) / sizeof(ULONG) + 1];
     PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
     const NT_CLASS_SERVICE *service;
     ULONG start, type;
+    unsigned i;
     NTSTATUS st;
 
     RtlInitUnicodeString(&key, versionKey);
@@ -1184,8 +1194,13 @@ static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
     if (RtlEqualUnicodeString(&version, &match, FALSE)) {
         service = &NtDiskService;
     } else {
-        RtlInitUnicodeString(&match, L"3.51");
-        if (!RtlEqualUnicodeString(&version, &match, FALSE)) {
+        for (i = 0; i < sizeof(scsidiskVersions) / sizeof(scsidiskVersions[0]); i++) {
+            RtlInitUnicodeString(&match, scsidiskVersions[i].Name);
+            if (RtlEqualUnicodeString(&version, &match, FALSE)) {
+                break;
+            }
+        }
+        if (i == sizeof(scsidiskVersions) / sizeof(scsidiskVersions[0])) {
             if (NtFirstScanError(NtScanVersionUnsupported)) {
                 char name[32];
                 const char *tail = NtNarrowName(&version, name, sizeof(name));
@@ -1195,6 +1210,7 @@ static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
             }
             return STATUS_NOT_SUPPORTED;
         }
+        NtScsidisk31 = scsidiskVersions[i].ZeroPartitionNumber;
         service = &NtScsidiskService;
     }
     RtlInitUnicodeString(&key, service->Key);
@@ -1634,7 +1650,12 @@ static BOOLEAN NtRefreshLetters(ULONG N, PDRIVER_OBJECT Owner, ULONG Slot, ULONG
     PARTITION_INFORMATION part;
     ULONG n, i, bytes, current;
     NTSTATUS st;
-    BOOLEAN matched = FALSE;
+    BOOLEAN matched = FALSE, zeroNumber;
+    UNICODE_STRING scsidisk;
+
+    /* NT 3.1 Scsidisk can report zero on an existing numbered partition. */
+    RtlInitUnicodeString(&scsidisk, NtScsidiskService.Owner);
+    zeroNumber = (BOOLEAN)(NtScsidisk31 && RtlEqualUnicodeString(&Owner->DriverName, &scsidisk, TRUE));
 
     /* The layout reports a number only for an extent already known to Disk.
        A numbered removable partition refreshes that extent on GET_PARTITION_INFO. */
@@ -1657,10 +1678,19 @@ static BOOLEAN NtRefreshLetters(ULONG N, PDRIVER_OBJECT Owner, ULONG Slot, ULONG
             ObDereferenceObject(file);
             continue;
         }
+        /* On NT 3.1 a mounted VPB can return the filesystem for this raw open. */
+        if (zeroNumber && file->FileName.Length == 0 && device->DeviceType == FILE_DEVICE_DISK_FILE_SYSTEM) {
+            device = file->DeviceObject;
+        }
         RdcuClUtSet(&part, 0, sizeof(part));
         st = NtDiskControl(file, device, IOCTL_DISK_GET_PARTITION_INFO, &part, sizeof(part), &bytes, NULL);
+        if (!NT_SUCCESS(st)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: Harddisk%u Partition%u query on device type %x failed (%08lx)\n",
+                        (unsigned)N, (unsigned)n, (unsigned)device->DeviceType, (unsigned long)st);
+        }
         ObDereferenceObject(file);
-        if (!NT_SUCCESS(st) || bytes != sizeof(part) || part.PartitionNumber != n ||
+        if (!NT_SUCCESS(st) || bytes != sizeof(part) ||
+            (part.PartitionNumber != n && !(zeroNumber && part.PartitionNumber == 0)) ||
             part.StartingOffset.QuadPart <= 0 || part.PartitionLength.QuadPart <= 0 || !NtLetterType(&part)) {
             continue;
         }
@@ -2712,6 +2742,7 @@ static long NtBegin(PVOID Driver, PVOID Path)
     NtAliasLoaded = FALSE;
     NtAliasOwner[0] = 0;
     NtScanErrors = 0;
+    NtScsidisk31 = FALSE;
     NtScanWork = 0;
     RdcuClUtSet(NtLateDisks, 0, sizeof(NtLateDisks));
     RdcuClUtSet(NtLetters, 0, sizeof(NtLetters));

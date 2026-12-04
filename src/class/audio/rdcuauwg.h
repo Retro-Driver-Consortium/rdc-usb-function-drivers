@@ -95,7 +95,8 @@ typedef struct RdcuAuWg {
     ULONG               Users;      /* calls inside the gate */
     BOOLEAN             Open;       /* calls may enter */
     BOOLEAN             Suspended;  /* the table's Suspend run and no Resume since */
-    UCHAR               Reserved[2];
+    BOOLEAN             Vmm;
+    UCHAR               Reserved;
 } RDCUAU_WG;
 
 /* Starts the core on the function below lower: the WDM host made with the
@@ -107,7 +108,7 @@ typedef struct RdcuAuWg {
    when neither direction has a format and there is no MIDI child; else a failure, nothing left.
    Context: PASSIVE_LEVEL in the system process, the front end's start
    path (rdcuclwh.h, RdcuClWhStart). */
-NTSTATUS RdcuAuWgStart(RDCUAU_WG *w, PDEVICE_OBJECT lower, const ULONG *values);
+NTSTATUS RdcuAuWgStart(RDCUAU_WG *w, PDEVICE_OBJECT lower, const ULONG *values, BOOLEAN vmm);
 
 /* Closes the gate, waits for every call inside it to leave, stops and
    frees the host; from then no callback runs. Nothing for a glue not

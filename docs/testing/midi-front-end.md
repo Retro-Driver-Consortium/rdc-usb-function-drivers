@@ -63,3 +63,103 @@ The rest of the script's run, unchanged: `rdcuclwt` 759 checks on its five legs,
 ## Not read
 
 PortCls, KS and the C++ file (`rdcumdwd.cpp` is read by its build alone: no fake of PortCls); the installation file on any system; two processors truly at once; any system, stack or device. The readings of record 0020, sections 7.7 and 9.5 are jobs of the shared guest queue, not read yet in a guest.
+
+## Windows 9x STOP regression host checks
+
+The working fix for the STOP hang after `062e3f02` built with
+`scripts/build-midi.ps1 -LogE9` and with tracing disabled. The x86 and
+amd64 import checks passed, including both Windows 98 import floors for x86.
+
+`scripts/test-urbad.ps1` passed on the build host. Each MIDI leg
+(`w-msvc6-c`, `w-msvc6-o2`, `w-ow`, and `w-wdk71-amd64`) reported 827
+checks and zero failures. All 16 MIDI glue altered copies were caught.
+The host cases check that STOP cancels a held transfer, that the reopened
+render stream sends a new note, and that a pending capture create becomes
+eligible for the removal reset when its first read arrives. The host
+suite uses a fake bus and does not exercise the PortCls dispatches.
+
+## Windows 9x pin identification during removal
+
+In one Windows ME guest reading of `93aed365` with input and output open
+in `midigd hold`, the create for `c155bb30` raised the tracked-open count
+from zero to one. Removal completed both KS reset requests for that file,
+PortCls returned, and the guest reported `G HOLD PASS`.
+
+In one Windows 98 SE guest reading of the same build and hold mode, both
+creates (`c15066b0` and `c1512af0`) returned success with zero tracked
+opens. Earlier loopback and STOP creates also returned success with zero
+tracked opens, including files followed by capture-stream destruction.
+At unplug the glue stop completed. PortCls received removal without a
+reset, processed one pin's cleanup and close, and never returned in the
+recorded trace. This build requires the name-based CaptureRequest to
+pass before it can track the file. Its trace does not show which name
+or related-file check failed on Windows 98 SE.
+
+The updated driver built with and without `-LogE9`. The x86 and amd64
+import checks passed, including both Windows 98 import floors for x86.
+`scripts/test-urbad.ps1` exited zero. Each MIDI leg (MSVC 6 debug and
+optimized, Open Watcom, and WDK 7.1 amd64) ran 837 checks with zero
+failures, and all 16 MIDI glue altered copies were caught. The added cases
+read file accounting for capture without a KS name, nested and concurrent
+creates, render and filter exclusion, replay, and the fallback reset.
+The updated image awaits guest readings on Windows 98 SE and ME.
+
+## Windows 9x capture stop before reset
+
+Both `-LogE9` removal variants built with `scripts/build-midi.ps1` on the
+build host. Their x86 imports passed both Windows 98 floors and their
+amd64 imports passed the amd64 list. `scripts/test-urbad.ps1` exited zero.
+Each MIDI leg (MSVC 6 debug and optimized, Open Watcom, and WDK 7.1 amd64)
+ran 845 checks with zero failures. The suite caught all 16 MIDI glue
+altered copies. The added host cases check the pin state and reset
+sequence and the disconnected capture read result. The PortCls removal
+sequence awaits Windows 98 SE and ME guest readings.
+
+On Windows 98 SE, variant A logged about 1.3 million immediate read failures as the client resubmitted, and removal stalled after `KSRESET_BEGIN`.
+
+## Windows 9x release hold restored
+
+On the build host, the ordinary and E9 MIDI builds and the audio build
+passed their x86 and amd64 import checks. `scripts/test-urbad.ps1`,
+`scripts/test-aufw.ps1` and `scripts/test-aufe.ps1` exited zero, including
+their altered-copy checks. The MIDI and audio glue suites exercise the
+shared hold rules using the fake kernel. They check the quiet run after
+stream destruction and dispatch completion, the 500-delay cap with a
+frozen interrupt clock and the inactive NT gate. PortCls close and removal
+with the restored hold are read in the guest (see the readings below).
+
+## Windows 9x wait mode during normal operation and removal
+
+The fake WDM kernel advances an ordinary 30 ms bounded wait through a
+timed kernel wait on both VMM glues. The altered copies that enable stalls
+at start fail that check. With the clock frozen and timed waits rejected,
+both owning glues retry the drain and join their host threads. The MIDI
+reopen fixture exits immediately for a closed slot, caps a closing
+slot at 200 delay steps of 10 ms with clock reads rejected, and lets a
+queued closer clear the slot at the first step so the reopen proceeds (a
+busy spin there starved the closer on one processor). The host script also checks that both WDM removal entry points use
+their glue shutdown before the common removal requests D0.
+
+On the build host, `scripts/test-urbad.ps1`, `scripts/test-aufw.ps1` and
+`scripts/test-aufe.ps1` passed, including the altered-copy checks. The
+ordinary and E9 MIDI builds and the audio build passed their x86 and
+amd64 import checks, including both Windows 98 import floors on x86.
+
+Guest readings of the final package (model device, UHCI; record 0092,
+Readings, has the detail). Windows 98 SE output-only and closed-first
+unplugs: G STOP PASS with marked=1 and the close about 2035 ms, no create
+refused with 80000011; the output-only hold ended on the 25-quiet-step exit
+and PortCls remove returned. The closed-first verdict is judged from the
+debugcon lines "remove PortCls in" and "remove PortCls out"; its "G HOLD
+FAIL" and every 98 SE leg's "E0 EXIT install 1" are rig artefacts by
+construction (a quiet mode that never polls, and the first-boot install
+pattern). ME default unplug with both pins open (twice) and output-only:
+G HOLD PASS, G POWER PASS, G STOP PASS with marked=1, remove PortCls out,
+G END, none refused with 80000011. With stall waits on for the whole
+binding the 98 SE close took 5.3 to 5.5 s and failed G STOP; with a busy
+reopen wait two of the three ME runs (output-only and the first default run)
+refused 29 creates each and lost the marker, the second default run had none
+and marked=1. The rig is `tests/guests/midi` on the `wt/midireal` branch at
+commit c8f8eef3, which carries the hold modes and the marked gate that fails
+G STOP when the marker was not done.
+

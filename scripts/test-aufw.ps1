@@ -58,6 +58,7 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-aufw.
 $NL = "`r`n"
 # Each altered copy of rdcuauwg.c: a name, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "stall-at-start"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    if (vmm) RdcuClWhUseStallWaits(host);$NL    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);" },
     @{ Name = "mixer-no-call"; Old = "    c->Status = audio != NULL ? RdcuAuClMixer(audio, c->Capture, c->Control, c->Channel, c->Set, &c->Value, &c->Range) : RDCUCL_E_NOT_SUPPLIED;";
        New = "    c->Status = RDCUCL_E_REFUSED;" },
     @{ Name = "mixer-no-prepare"; Old = "    w->MixerStatus = RdcuAuClMixerPrepare(audio, terminal, channels, &w->Mixer);";

@@ -134,3 +134,4 @@ Where each phase is to be read, on which systems and machines, is in [test-plan.
 - [build-setup-and-manifest.md](build-setup-and-manifest.md): whole-build prerequisites, compiler-fault retry and manifest sets, record 0060; host suites, planted diagnostics and environment limits.
 - [storejet-release-1.md](storejet-release-1.md) records the physical StoreJet's streamless UAS passes at USB 2.0, the forced Bulk-Only passes over RDC xHCI, and the Windows-host stream allocation limit.
 - [printer-older-systems.md](printer-older-systems.md): record 0058, the older-system printer upper routes, their host tests, images and emulator transport readings.
+- [audio-uac3-guests.md](audio-uac3-guests.md): record 0090, USB Audio 3.0 and BADD on QEMU's usb-uacx models on Windows 98 SE, XP and 10 x64; emulator readings.

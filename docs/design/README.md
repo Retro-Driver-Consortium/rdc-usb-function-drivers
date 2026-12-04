@@ -108,3 +108,8 @@ A record carries no date, copies no code of another project, names no review too
 | [0084](0084-ios-surprise-removal.md) | Hold IOS teardown during a surprise removal | Proposed. Standing instruction options taken, pending an independent review | 5.9, 5.9-R, 1430-1439 |
 | [0085](0085-uas-single-9x-model.md) | One shipped UAS model on Windows 98 and ME | Taken under the overnight rule, checked by a second opinion; maintainers to confirm | 4.10, 4.10-R |
 | [0086](0086-uas-late-handback.md) | Late handback of kept UAS transfers on NT | Agreed under the blanket decision | |
+| [0087](0087-uas-field-ab-settings.md) | UAS field A/B settings for command depth, tag and IOS piece size | Agreed for field diagnosis by the maintainer request | - |
+| [0089](0089-uas-own-ios-async-data-path.md) | Submit own-IOS UAS disk data from the calldown DPC | Directed by the maintainers for the Windows 98 SE storage worker freeze | - |
+| [0090](0090-usb-audio-3-binding-and-default-on.md) | USB Audio 3.0 in rdcuaud: the binding, on by default | Maintainers decided to finish USB Audio 3.0 for 0.1.3.0; the choices follow from the readings, taken under the standing instruction | 7.12, 7.12-R |
+| [0091](0091-nt35-nt31-disk-class-load.md) | NT 3.50 and NT 3.1 take the inbox SCSI disk class for the late load | Read on NT 3.50 and NT 3.1 (emulator, single) | - |
+| [0092](0092-midi-9x-remove-hold.md) | Standalone MIDI removal on Windows 98 SE and ME | Directed for the standalone MIDI removal fault | 7.9 |

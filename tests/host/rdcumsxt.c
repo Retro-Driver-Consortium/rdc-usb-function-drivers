@@ -146,6 +146,7 @@ static UCHAR Pattern(UCHAR unit, ULONG at)
 }
 
 static ULONG ProbeDelay;
+static void (*CommandHook)(const RDCUMS_XCMD *Cmd);
 
 static void XtCommand(void *Context, RDCUMS_XCMD *c)
 {
@@ -157,6 +158,9 @@ static void XtCommand(void *Context, RDCUMS_XCMD *c)
 
     if (Context != &Ctx || ClFhContext() != CLFH_CTX_WORK || ClFhLocksHeld() != 0) {
         BadCall++;
+    }
+    if (CommandHook != NULL) {
+        CommandHook(c);
     }
     if (NSeen < XT_LOG) {
         Seen[NSeen].Unit = c->Unit;
@@ -368,6 +372,7 @@ static void Start(ULONG units)
     NChanged = 0;
     LeftLast = NULL;
     NoSenseKey = 0;
+    CommandHook = NULL;
     Inst = NULL;
     memset(&Xp, 0, sizeof(Xp));
     Xp.Command = XtCommand;
@@ -830,6 +835,16 @@ static void BotTestWait(RDCUCL_HOST *host, PVOID context)
     }
 }
 
+static int BotLaunchLocks;
+
+static void BotStallBeforeLaunch(void)
+{
+    if (--BotLaunchLocks == 0) {
+        ClFhBeforeLock = NULL;
+        ClFhAdvance(26000UL);
+    }
+}
+
 static void TestBotTimedSense(void)
 {
     static const UCHAR cfg[] = {
@@ -843,7 +858,7 @@ static void TestBotTimedSense(void)
     ULONG reads;
     int i;
 
-    for (i = 0; i < 10; i++) {
+    for (i = 0; i <= 10; i++) {
         Start(1);
         FakeLe.Config = cfg;
         FakeLe.ConfigLength = sizeof(cfg);
@@ -871,7 +886,7 @@ static void TestBotTimedSense(void)
         Req.Data = Big;
         Req.DataLength = 512;
         Req.Flags = RDCUMS_RQ_TIMED;
-        if (i == 9) {
+        if (i >= 9) {
             RdcuMsUnitInfo(Req.Unit, &info);
             Req.Flags |= RDCUMS_RQ_STAMPED;
             Req.Stamp = info.MediumGen;
@@ -879,6 +894,23 @@ static void TestBotTimedSense(void)
         Req.Timing.AcceptedMs = RdcuClClockMs();
         Req.Timing.ActiveMs = 20000UL;
         Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+        if (i == 10) {
+            Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 50000UL;
+            /* For this stamped write, reset and medium checks precede
+               the command admission lock. */
+            BotLaunchLocks = 3;
+            ClFhBeforeLock = BotStallBeforeLaunch;
+            RdcuMsExecute(Inst, &Req);
+            ClFhBeforeLock = NULL;
+            CHECK(Req.Status == RDCUMS_S_SUCCESS && Req.Transferred == 512 &&
+                  Req.Proof.DispatchMs == Req.Timing.AcceptedMs + 26000UL &&
+                  Req.Proof.ActiveMs == 6000UL,
+                  "timed BOT: launch samples after a worker stall and keeps the IOP deadline");
+            Detach();
+            CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+                  "timed BOT: delayed launch retires cleanly");
+            continue;
+        }
         BotFailed = i == 8 ? 2 : 1;
         if (i == 8) {
             FakeLe.PipeCancelStatus = RDCUCL_E_REFUSED;
@@ -1308,6 +1340,271 @@ static void Done(RDCUMS_REQ *r)
     (void)r;
 }
 
+static RDCUMS_XCMD AsyncCmd;
+static RDCUMS_XDONE AsyncDone;
+static void *AsyncContext;
+static int AsyncFinished;
+
+static void XtSubmit(void *context, const RDCUMS_XCMD *cmd, RDCUMS_XDONE done, void *arg)
+{
+    CHECK(context == &Ctx && AsyncDone == NULL && ClFhContext() == CLFH_CTX_DEFERRED,
+          "async core: one deferred submission owns the unit");
+    AsyncCmd = *cmd;
+    AsyncDone = done;
+    AsyncContext = arg;
+}
+
+static void XtAsyncAnswer(UCHAR status, UCHAR scsi, ULONG bytes)
+{
+    RDCUMS_XDONE done = AsyncDone;
+    void *context = AsyncContext;
+
+    AsyncDone = NULL;
+    AsyncCmd.Status = status;
+    AsyncCmd.ScsiStatus = scsi;
+    AsyncCmd.Transferred = bytes;
+    AsyncCmd.Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+    done(&AsyncCmd, context);
+}
+
+static void XtComplete(RDCUMS_REQ *req)
+{
+    (void)req;
+    AsyncFinished++;
+}
+
+static void XtMakeWrite(RDCUMS_UNIT *unit)
+{
+    RDCUMS_UNIT_INFO info;
+
+    RdcuMsUnitInfo(unit, &info);
+    memset(&Req, 0, sizeof(Req));
+    Req.Unit = unit;
+    Req.Flags = RDCUMS_RQ_TIMED | RDCUMS_RQ_STAMPED | RDCUMS_RQ_ASYNC_DISK;
+    Req.Stamp = info.MediumGen;
+    Req.Cdb[0] = 0x0A;
+    Req.Cdb[4] = 1;
+    Req.CdbLength = 6;
+    Req.Data = Big;
+    Req.DataLength = 512;
+    Req.Direction = RDCUMS_DIR_OUT;
+    Req.Sense = SenseBuf;
+    Req.SenseRoom = sizeof(SenseBuf);
+    Req.Timing.ActiveMs = 20000;
+    Req.Timing.DeadlineMs = RdcuClClockMs() + 45000UL;
+    Req.Complete = XtComplete;
+}
+
+static int EarlyAccess, AccessUnlocks, PublishedAccess;
+
+static void XtReadBeforeLock(void)
+{
+    RDCUMS_UNIT_INFO info;
+
+    void (*afterUnlock)(void) = ClFhAfterUnlock;
+
+    ClFhBeforeLock = NULL;
+    ClFhAfterUnlock = NULL;
+    ClFhSetContext(CLFH_CTX_WORK);
+    RdcuMsUnitInfo(Arrived[0], &info);
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    ClFhAfterUnlock = afterUnlock;
+    ClFhBeforeLock = XtReadBeforeLock;
+    EarlyAccess |= info.Accessed;
+}
+
+static void XtReadAfterUnlock(void)
+{
+    RDCUMS_UNIT_INFO info;
+
+    /* UnitTold unlocks first. Sample after command ownership is released. */
+    if (++AccessUnlocks != 2) {
+        return;
+    }
+    ClFhAfterUnlock = NULL;
+    ClFhBeforeLock = NULL;
+    ClFhSetContext(CLFH_CTX_WORK);
+    RdcuMsUnitInfo(Arrived[0], &info);
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    PublishedAccess = info.Accessed;
+}
+
+static void TestAsyncAccess(void)
+{
+    RDCUMS_UNIT_INFO info;
+
+    Start(1);
+    Xp.Submit = XtSubmit;
+    AsyncDone = NULL;
+    AsyncFinished = 0;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "async access: attach the deferred disk");
+    if (NArrived == 1) {
+        XtMakeWrite(Arrived[0]);
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL,
+              "async access: submit a deferred write");
+        if (AsyncDone != NULL) {
+            EarlyAccess = AccessUnlocks = PublishedAccess = 0;
+            ClFhBeforeLock = XtReadBeforeLock;
+            ClFhAfterUnlock = XtReadAfterUnlock;
+            XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+            ClFhAfterUnlock = NULL;
+            ClFhBeforeLock = NULL;
+            ClFhSetContext(CLFH_CTX_WORK);
+            RdcuMsUnitInfo(Arrived[0], &info);
+            CHECK(!EarlyAccess && PublishedAccess && info.Accessed && AsyncFinished == 1,
+                  "async access: visible at the final unlock before completion resumes");
+        }
+        ClFhSetContext(CLFH_CTX_WORK);
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestAsyncOwner(void)
+{
+    RDCUMS_REQ flush, secondFlush, other;
+    UCHAR flushSense[18];
+    int n;
+
+    Start(2);
+    Xp.Submit = XtSubmit;
+    AsyncDone = NULL;
+    AsyncFinished = 0;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 2, "async core: attach two units over the test engine");
+    if (NArrived != 2) {
+        Finish(0, __LINE__);
+        return;
+    }
+    RdcuMsSetPoll(Arrived[1], 1000, RDCUMS_POLL_WORK);
+    ClFhAdvance(1001);
+    XtMakeWrite(Arrived[0]);
+    other = Req;
+    n = NSeen;
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL &&
+          AsyncCmd.Cdb[0] == 0x2A && AsyncCmd.CdbLength == 10 &&
+          AsyncCmd.Cdb[8] == 1 && NSeen == n,
+          "async core: WRITE(6) normalized and sent with no worker command");
+    if (AsyncDone == NULL) {
+        ClFhSetContext(CLFH_CTX_WORK);
+        Work();
+        Finish(0, __LINE__);
+        return;
+    }
+    CHECK(RdcuMsSubmit(Inst, &other) == RDCUCL_E_BUSY,
+          "async core: a second deferred piece cannot overtake the first");
+    memset(&flush, 0, sizeof(flush));
+    flush.Unit = Arrived[1];
+    flush.Cdb[0] = 0x35;
+    flush.CdbLength = 10;
+    flush.Sense = flushSense;
+    flush.SenseRoom = sizeof(flushSense);
+    flush.Complete = XtComplete;
+    secondFlush = flush;
+    CHECK(RdcuMsSubmit(Inst, &flush) == RDCUCL_OK, "async core: worker command queues while data is active");
+    CHECK(RdcuMsSubmit(Inst, &secondFlush) == RDCUCL_OK, "async core: second sibling flush queues");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Work();
+    CHECK(NSeen == n && AsyncFinished == 0, "async core: worker cannot take the queued command");
+
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    XtAsyncAnswer(RDCUMS_S_ERROR, 2, 0);
+    CHECK(AsyncDone != NULL && AsyncCmd.Cdb[0] == 3 && AsyncCmd.DataLength == 18 &&
+          AsyncFinished == 0, "async core: missing autosense fetches REQUEST SENSE from deferred context");
+    if (AsyncDone != NULL) {
+        SenseOf((UCHAR *)AsyncCmd.Data, 7, 0x27, 0);
+        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 18);
+    }
+    CHECK(AsyncFinished == 1 && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+          Req.Sense[12] == 0x27 && (Req.Proof.Flags & RDCUST_HANDBACK) != 0,
+          "async core: sense fetch returns the data command's failure and handback");
+    CHECK(RdcuMsSubmit(Inst, &other) == RDCUCL_E_BUSY && AsyncDone == NULL,
+          "async core: a ready piece cannot reclaim the gate before the waiting worker");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Work();
+    CHECK(AsyncFinished == 2 && NSeen == n + 2 && Seen[n].Cdb[0] == 0x35 &&
+          Seen[n].Unit == 1 && Seen[n + 1].Cdb[0] == 0x00 && Seen[n + 1].Unit == 1,
+          "async core: one sibling flush and a due media poll run in the reserved turn");
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(Inst, &other) == RDCUCL_OK && AsyncDone != NULL,
+          "async core: the next piece can use the gate after the bounded worker pass");
+    if (AsyncDone != NULL) {
+        ClFhSetContext(CLFH_CTX_WORK);
+        Work();
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+    }
+    ClFhAdvance(29);
+    CHECK(RdcuMsSubmit(Inst, &other) == RDCUCL_E_BUSY,
+          "async core: a queued sibling retains its reservation for 30 ms");
+    ClFhAdvance(1);
+    CHECK(AsyncDone == NULL && RdcuMsSubmit(Inst, &other) == RDCUCL_OK && AsyncDone != NULL,
+          "async core: unclaimed worker reservation expires");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Work();
+    CHECK(AsyncFinished == 5 && NSeen == n + 3 && Seen[n + 2].Cdb[0] == 0x35,
+          "async core: the remaining sibling flush still runs");
+    Finish(0, __LINE__);
+}
+
+static void XtDuringSecondProbe(const RDCUMS_XCMD *cmd)
+{
+    RDCUMS_UNIT_INFO info;
+
+    if (cmd->Unit != 1 || cmd->Cdb[0] != 0x12) {
+        return;
+    }
+    CommandHook = NULL;
+    CHECK(NArrived == 1 && Inst == NULL, "attach gate: LUN 0 is public before LUN 1 completes probing");
+    if (NArrived != 1) {
+        return;
+    }
+    ClFhAdvance(100);
+    RdcuMsUnitInfo(Arrived[0], &info);
+    XtMakeWrite(Arrived[0]);
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(info.Inst, &Req) == RDCUCL_E_BUSY && AsyncDone == NULL,
+          "attach gate: a deferred write cannot share active LUN 1 probe state");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+}
+
+static void TestAsyncAttach(void)
+{
+    RDCUMS_UNIT_INFO info;
+
+    Start(2);
+    Xp.Submit = XtSubmit;
+    AsyncDone = NULL;
+    AsyncFinished = 0;
+    CommandHook = XtDuringSecondProbe;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 2 && CommandHook == NULL,
+          "attach gate: both units published after the delayed second probe");
+    if (NArrived == 2) {
+        RdcuMsUnitInfo(Arrived[1], &info);
+        CHECK(info.BlockSize == 512 && info.MediumReady, "attach gate: second unit's probe result is intact");
+        XtMakeWrite(Arrived[0]);
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL,
+              "attach gate: deferred admission opens after all probes");
+        if (AsyncDone != NULL) {
+            XtAsyncAnswer(RDCUMS_S_RESOURCE, 0, 0);
+        }
+        CHECK(AsyncFinished == 1 && Req.Status == RDCUMS_S_RESOURCE,
+              "async core: the bridge resource status reaches the side");
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
 static void TestCacheFlush(void)
 {
     static const UCHAR sync10[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -1563,6 +1860,9 @@ RDCU_TEST_MAIN_VOID(rdcumsxtBody)
     TestQualification();
     TestCbiQualification();
     TestBotTimedSense();
+    TestAsyncOwner();
+    TestAsyncAccess();
+    TestAsyncAttach();
     TestCacheFlush();
     TestGoneRefused();
     TestKept();

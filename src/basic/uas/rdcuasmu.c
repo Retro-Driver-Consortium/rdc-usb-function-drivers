@@ -38,6 +38,14 @@ typedef struct MuBlk {
     UCHAR           Pad[2];
 } MU_BLK;
 
+/* Precedes the request only on the deferred route. The worker keeps
+   its original allocation and the bounce still follows MU_BLK. */
+typedef struct MuAsync {
+    RDCUMS_XCMD     Cmd;
+    RDCUMS_XDONE    Done;
+    PVOID           Context;
+} MU_ASYNC;
+
 /* Deferred or work, no lock held. Reuse the front end's pin so
    detach can release the engine only after the query returns. */
 static ULONG MuWakeGeneration(void *Context, ULONG Unit)
@@ -86,11 +94,11 @@ void RdcuUasMuInit(RDCUUAS_MU *Mu, RDCUCL_HOST *Host, RDCUCL_INST *(*Enter)(PVOI
 
 /* Deferred or work, no lock held, after the engine's completion.
    On a scoped command the bounce can be part of this allocation. */
-static void MuFreeCompleted(MU_BLK *b)
+static void MuFreeCompleted(MU_BLK *b, PVOID Allocation)
 {
     if (b->Req.Buffer != (PVOID)(b + 1) ||
         RDCUUAS_SRB_STATUS(b->Req.SrbStatus) != RDCUUAS_SRB_KEPT) {
-        RdcuClMemFree(b);
+        RdcuClMemFree(Allocation);
     }
 }
 
@@ -115,12 +123,12 @@ static void MuDone(RDCUUAS_REQ *req)
             b->Req.Timing.Handback(b->Req.Timing.Context, proof);
         }
         b->Req.Timing.Drop(b->Req.Timing.Context);
-        MuFreeCompleted(b);
+        MuFreeCompleted(b, b);
         return;
     }
     if (b->State == MU_ABANDONED) {
         RdcuClUnlock(host, tok);
-        MuFreeCompleted(b);
+        MuFreeCompleted(b, b);
         return;
     }
     b->State = MU_DONE;
@@ -242,19 +250,13 @@ static ULONG MuLeft(const RDCUST_TIMING *Timing)
     return (ULONG)left;
 }
 
-/* Serialized unit work, no lock held. */
-void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
+/* Deferred or work, no lock held. Both routes use the same request and
+   private DMA buffer. The completion owns the buffer after acceptance. */
+static MU_BLK *MuPrepare(RDCUUAS_MU *mu, RDCUMS_XCMD *Cmd, ULONG Prefix)
 {
-    RDCUUAS_MU *mu = (RDCUUAS_MU *)Context;
-    RDCUCL_INST *inst;
-    RDCUCL_STATUS s;
-    RDCUCL_TOKEN tok;
     MU_BLK *b;
-    ULONG w;
+    UCHAR *memory;
     ULONG bytes;
-    ULONG left;
-    LONG probeLeft;
-    BOOLEAN expired;
 
     Cmd->Status = RDCUMS_S_ERROR;
     Cmd->ScsiStatus = 0;
@@ -263,35 +265,37 @@ void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
     RdcuClUtSet(&Cmd->Proof, 0, sizeof(Cmd->Proof));
     if (Cmd->Unit >= mu->Count || Cmd->CdbLength == 0 || Cmd->CdbLength > RDCUUAS_CDB_MAX) {
         Cmd->Status = RDCUMS_S_INVALID_REQUEST;
-        return;
+        return NULL;
     }
     if (Cmd->Timed && (Cmd->Timing.Hold == NULL || Cmd->Timing.Drop == NULL ||
         Cmd->Timing.Handback == NULL || Cmd->ProbeGeneration != 0)) {
         Cmd->Status = RDCUMS_S_INVALID_REQUEST;
         Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-        return;
+        return NULL;
     }
     if ((Cmd->Timed && MuLeft(&Cmd->Timing) == 0) ||
         (Cmd->ProbeGeneration != 0 && RDCUST_LEFT(RdcuClClockMs(), Cmd->ProbeUntil) <= 0)) {
         Cmd->Status = RDCUMS_S_TIMEOUT;
         Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-        return;
+        return NULL;
     }
     /* A subcommand may use the unit's shared scratch buffer. The bridge
        must keep DMA independent of that buffer when it can abandon a wait. */
     bytes = ((Cmd->Timed || Cmd->ProbeGeneration != 0) && Cmd->Data != NULL) ? Cmd->DataLength : 0;
-    if (bytes > 0xFFFFFFFFUL - (ULONG)sizeof(MU_BLK)) {
+    if (bytes > 0xFFFFFFFFUL - (ULONG)sizeof(MU_BLK) - Prefix) {
         Cmd->Status = RDCUMS_S_INVALID_REQUEST;
-        return;
+        return NULL;
     }
-    b = (MU_BLK *)RdcuClMemAlloc(sizeof(MU_BLK) + bytes);
-    if (b == NULL) {
-        return;
+    memory = (UCHAR *)RdcuClMemAlloc(Prefix + sizeof(MU_BLK) + bytes);
+    if (memory == NULL) {
+        if (Prefix != 0) {
+            Cmd->Status = RDCUMS_S_RESOURCE;
+        }
+        return NULL;
     }
+    b = (MU_BLK *)(memory + Prefix);
     RdcuClUtSet(b, 0, sizeof(*b));
     b->Host = mu->Host;
-    b->State = MU_WAITING;
-    RdcuClEventInit(mu->Host, &b->Done, RDCUCL_EVENT_NOTIFICATION);
     b->Req.Lun = mu->Lun[Cmd->Unit];
     RdcuClUtCopy(b->Req.Cdb, Cmd->Cdb, Cmd->CdbLength);
     b->Req.CdbLength = Cmd->CdbLength;
@@ -322,6 +326,117 @@ void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
     b->Req.Complete = MuDone;
     b->Req.Context = b;
 
+    return b;
+}
+
+static void MuRefused(RDCUMS_XCMD *Cmd, RDCUCL_STATUS s)
+{
+    if (s == RDCUCL_E_BUSY && (Cmd->Timed || Cmd->ProbeGeneration != 0)) {
+        /* The device's qualification gate can outlive a single IOP. */
+        Cmd->Status = RDCUMS_S_ERROR;
+        Cmd->ScsiStatus = 0x08;   /* BUSY, no command issued */
+        Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+    } else if (s == RDCUCL_E_TIMEOUT && (Cmd->Timed || Cmd->ProbeGeneration != 0)) {
+        Cmd->Status = RDCUMS_S_TIMEOUT;
+        Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+    } else {
+        Cmd->Status = (UCHAR)((s == RDCUCL_E_GONE) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_INVALID_REQUEST);
+    }
+}
+
+static void MuAsyncDone(RDCUUAS_REQ *req)
+{
+    MU_ASYNC *a = (MU_ASYNC *)req->Context;
+    MU_BLK *b = (MU_BLK *)(a + 1);
+    RDCUMS_XCMD *cmd = &a->Cmd;
+
+    if (MuLeft(&cmd->Timing) == 0) {
+        cmd->Proof = req->Proof;
+        cmd->Status = (UCHAR)(RDCUUAS_SRB_STATUS(req->SrbStatus) == RDCUUAS_SRB_KEPT ?
+                             RDCUMS_S_KEPT : RDCUMS_S_TIMEOUT);
+    } else {
+        MuAnswer(b, cmd);
+        if (RDCUUAS_SRB_STATUS(req->SrbStatus) == RDCUUAS_SRB_ABORTED &&
+            (cmd->Proof.Flags & (RDCUST_NEVER_STARTED | RDCUST_HANDBACK |
+                                RDCUST_PROGRESS | RDCUST_UNCERTAIN)) ==
+                               (RDCUST_NEVER_STARTED | RDCUST_HANDBACK)) {
+            /* A hold withdrew this request before its command IU. */
+            MuRefused(cmd, RDCUCL_E_BUSY);
+        }
+    }
+    a->Done(cmd, a->Context);
+    MuFreeCompleted(b, a);
+}
+
+/* Deferred or work, no lock held. An accepted submit may already have
+   completed if a lower submission refused it. */
+void RdcuUasMuSubmit(void *Context, const RDCUMS_XCMD *Cmd,
+                     RDCUMS_XDONE Done, void *DoneContext)
+{
+    RDCUUAS_MU *mu = (RDCUUAS_MU *)Context;
+    RDCUMS_XCMD cmd = *Cmd;
+    RDCUCL_INST *inst;
+    RDCUCL_STATUS status;
+    MU_BLK *b;
+    MU_ASYNC *a;
+
+    if (!cmd.Timed) {
+        cmd.Status = RDCUMS_S_INVALID_REQUEST;
+        cmd.Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        Done(&cmd, DoneContext);
+        return;
+    }
+    b = MuPrepare(mu, &cmd, sizeof(MU_ASYNC));
+    if (b == NULL) {
+        cmd.Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        Done(&cmd, DoneContext);
+        return;
+    }
+    a = (MU_ASYNC *)((UCHAR *)b - sizeof(*a));
+    inst = mu->Enter(mu->Fe);
+    if (inst == NULL) {
+        cmd.Status = RDCUMS_S_NO_DEVICE;
+        cmd.Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        RdcuClMemFree(a);
+        Done(&cmd, DoneContext);
+        return;
+    }
+    a->Cmd = cmd;
+    a->Done = Done;
+    a->Context = DoneContext;
+    b->Req.Context = a;
+    b->Req.Complete = MuAsyncDone;
+    b->Req.Flags |= RDCUUAS_RF_ASYNC_IOS;
+    status = RdcuUasSubmit(inst, &b->Req);
+    if (status != RDCUCL_OK) {
+        MuRefused(&cmd, status);
+        cmd.Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        RdcuClMemFree(a);
+        Done(&cmd, DoneContext);
+    }
+    mu->Leave(mu->Fe);
+}
+
+/* Serialized unit work, no lock held. */
+void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
+{
+    RDCUUAS_MU *mu = (RDCUUAS_MU *)Context;
+    RDCUCL_INST *inst;
+    RDCUCL_STATUS s;
+    RDCUCL_TOKEN tok;
+    MU_BLK *b;
+    ULONG w;
+    ULONG left;
+    LONG probeLeft;
+    BOOLEAN expired;
+
+    b = MuPrepare(mu, Cmd, 0);
+    if (b == NULL) {
+        return;
+    }
+    b->State = MU_WAITING;
+    RdcuClEventInit(mu->Host, &b->Done, RDCUCL_EVENT_NOTIFICATION);
+
     /* counted in the host's calls across the submit alone (section 5) */
     inst = mu->Enter(mu->Fe);
     if (inst == NULL) {
@@ -333,17 +448,7 @@ void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
     mu->Leave(mu->Fe);
     if (s != RDCUCL_OK) {
         RdcuClMemFree(b);
-        if (s == RDCUCL_E_BUSY && (Cmd->Timed || Cmd->ProbeGeneration != 0)) {
-            /* The device's qualification gate can outlive a single IOP. */
-            Cmd->Status = RDCUMS_S_ERROR;
-            Cmd->ScsiStatus = 0x08;   /* BUSY, no command issued */
-            Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-        } else if (s == RDCUCL_E_TIMEOUT && (Cmd->Timed || Cmd->ProbeGeneration != 0)) {
-            Cmd->Status = RDCUMS_S_TIMEOUT;
-            Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-        } else {
-            Cmd->Status = (UCHAR)((s == RDCUCL_E_GONE) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_INVALID_REQUEST);
-        }
+        MuRefused(Cmd, s);
         return;
     }
     for (;;) {
@@ -370,7 +475,7 @@ void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
                 Cmd->Proof = b->Req.Proof;
                 Cmd->Status = (UCHAR)(RDCUUAS_SRB_STATUS(b->Req.SrbStatus) == RDCUUAS_SRB_KEPT ?
                                      RDCUMS_S_KEPT : RDCUMS_S_TIMEOUT);
-                MuFreeCompleted(b);
+                MuFreeCompleted(b, b);
                 return;
             }
             break;
@@ -400,5 +505,5 @@ void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd)
         RdcuClUnlock(mu->Host, tok);
     }
     MuAnswer(b, Cmd);
-    MuFreeCompleted(b);
+    MuFreeCompleted(b, b);
 }

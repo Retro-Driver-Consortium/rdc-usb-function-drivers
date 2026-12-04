@@ -1428,3 +1428,38 @@ The WDM build produced the x86 and amd64 drivers and the x86 IOS PDR.
 The x86 import check passed against both Windows 98 export floors. The
 PDR link reported zero warnings. No guest or hardware run was made
 with these images.
+
+
+## Field A/B settings
+
+Build-host readings for [record 0087](../design/0087-uas-field-ab-settings.md)
+at `a67c39a2`, based on 0.1.2.0 (`f3bf9808`).
+
+| Run | Observed |
+|---|---|
+| `test-uas.ps1`, MSVC 6.0 and Open Watcom 2 | Each compiler passed 142 IU, 406 ID, 186 decision and 5934 engine checks. Each caught 181 engine and 36 decision altered copies. The fake streamed device ran a burst of 16 reads with a peak of one normal command. With fixed tag enabled it saw tag 1 and stream 1 on status and data, and a separate ABORT TASK tag. |
+| `test-uasfe.ps1`, MSVC 6.0 at Od and O2, Open Watcom 2, WDK 7.1 amd64 | 17152 checks per x86 leg and 16077 on amd64, all passed. All 318 altered copies were caught. The fake 9x hardware key supplied binary and DWORD values. The 16 KiB cap reached the IOS splitter, which made five block-aligned READ CDBs covering all 68 KiB. Out-of-range values clamped, and NT retained its normal limit. |
+| `build-uasfe.ps1`, ordinary and LogE9 | Both builds passed the Windows 98 first edition and SE import checks, and the IOS PDR linked with zero warnings. No guest or hardware run was made with these images. |
+| F1 triage | The fake device kept the writer's pinned management and sibling tags with streamless MaxCommands 2 and 0xFFFFFFFF and with four streams and MaxCommands 4, as with the setting unset. MaxCommands 1 reduced the streamed depth to one. The engine suite caught the altered copy that restored the raw-value gates. Both UAS builds and the storage LogE9 build passed the x86 Windows 98 FE and SE import checks and the amd64 import lists. |
+
+
+### Machine-wide fallback
+
+At `f95252bf`, the WDM host suite checked each switch with both keys
+populated, with just that switch missing from the drive, and with the
+drive key unavailable. It checked an explicit zero overriding a
+nonzero machine value, a malformed drive value selecting the built-in
+default, and the source on each startup log line. The x86 legs reported
+17588 checks each and the WDK 7.1 amd64 leg reported 16441 checks, all
+with zero failures. The full suite caught all 320 altered copies.
+
+The UAS engine and IOS suites passed. The INF check passed 195 checks
+and caught all 48 altered copies. The text and strict lists checks
+passed. The ordinary and LogE9 x86 builds both passed their import
+lists and the Windows 98 first edition and Second Edition checks.
+
+## Deferred own-IOS disk pieces
+
+| Reading | What it covers |
+|---|---|
+| [Record 0089 product port](uas-own-ios-async.md) | Build-host tests and ordinary and LogE9 images for deferred Windows 98 and ME own-IOS disk READ and WRITE pieces. The archived Windows 98 SE StoreJet load runs frz11, frz12, frz21, frz30, frz40 and frz50 explain the change and are identified by SHA-256. |

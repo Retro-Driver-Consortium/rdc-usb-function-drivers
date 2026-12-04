@@ -83,6 +83,7 @@ $Tests = @(
        Incs = @($Uas, $Storage, $Inc, $Host_) },
     @{ Name = "rdcuaswt"; Main = "$Host_\rdcuaswt.c";
        Units = [ordered]@{ "rdcuasfd.c" = $Uas; "rdcuasbw.c" = $Uas; "rdcuaspd.c" = $Uas; "rdcuasfv.c" = $Uas; "rdcuasfm.c" = $Uas; "rdcumsfs.c" = $Storage;
+                           "rdcumsip.c" = $Storage; "rdcuscmd.c" = $Common;
                            "rdcuaswp.c" = $Uas; "rdcuomc.c" = $Cdrom; "rdcuasdc.c" = $Uas; "rdcuasiu.c" = $Uas; "rdcuclut.c" = $Common; "rdcuasbr.c" = $Uas };
        # arrived token for token from xHCI98 (record 0046, section 6.1): built at the level its own suite
        # (test-uas.ps1) and the image (build-uasfe.ps1) build it, /W3, its implicit narrowing and the SMART
@@ -305,7 +306,9 @@ $Mutants = @(
     @{ Name = "fd-settings-length"; File = "rdcuasfd.c"; Old = '    if ((kv->Type != REG_DWORD && kv->Type != REG_BINARY) || kv->DataLength != sizeof(ULONG)) {'; New = '    if ((kv->Type != REG_DWORD && kv->Type != REG_BINARY) || kv->DataLength < 2) {' },
     @{ Name = "fd-settings-byte-order"; File = "rdcuasfd.c"; Old = '    *value = (ULONG)kv->Data[0] | ((ULONG)kv->Data[1] << 8) |'; New = '    *value = (ULONG)kv->Data[0] | ((ULONG)kv->Data[1] << 0) |' },
     @{ Name = "fd-settings-key-open"; File = "rdcuasfd.c"; Old = ('        (void)ZwClose(key);' + "`r`n"); New = '' },
-    @{ Name = "fd-settings-default"; File = "rdcuasfd.c"; Old = '            v[i] = cls->Settings[i].Default;'; New = '            v[i] = 1;' },
+    @{ Name = "fd-settings-default"; File = "rdcuasfd.c"; Old = '        v[i] = cls->Settings[i].Default;'; New = '        v[i] = 1;' },
+    @{ Name = "fd-field-device-precedence"; File = "rdcuasbw.c"; Old = '    if (!r.Found || (r.Type == REG_NONE && r.Length == 0)) {'; New = '    if (name[0] != 0) {' },
+    @{ Name = "fd-field-machine-fallback"; File = "rdcuasbw.c"; Old = '        UasReadRegistryValue(RTL_REGISTRY_SERVICES, L"RdcUsb", wide, &r);'; New = '        RdcuClUtSet(&r, 0, sizeof(r));' },
     @{ Name = "fd-settings-freed-early"; File = "rdcuasfd.c"; Old = ('    if (values != NULL) {' + "`r`n" + '        ExFreePool(values);' + "`r`n" + '    }' + "`r`n"); New = '' },
     @{ Name = "fd-no-extension-read"; File = "rdcuasfd.c"; Old = ('    if (fdo == NULL) {' + "`r`n" + '        if (sl->MajorFunction == IRP_MJ_POWER) {'); New = ('    if (fdo == NULL && sl == NULL) {' + "`r`n" + '        if (sl->MajorFunction == IRP_MJ_POWER) {') },
     @{ Name = "pd-pt-kind"; File = "rdcuaspd.c"; Old = '        return PdPassThrough(pdo, fdo, irp, UAS_PT_SCSI, inLength, outLength);'; New = '        return PdPassThrough(pdo, fdo, irp, UAS_PT_ATA, inLength, outLength);' },

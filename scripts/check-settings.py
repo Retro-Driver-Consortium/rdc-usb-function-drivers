@@ -14,7 +14,8 @@ name per line with the file that reads it, so the check fails when
   (b) a name in the gap list is now documented (a stale row);
   (c) a name in the gap list is no longer read in src/ (a stale row);
   (d) a string literal is the bare prefix RdcUsb, differs from it only in
-      case, or is a fragment of it (Rdc, RdcU, RdcUs).
+      case, or is a fragment of it (Rdc, RdcU, RdcUs). The RdcUsb key
+      passed as a path relative to RTL_REGISTRY_SERVICES is exempt.
 
 Comments are stripped before a C source is scanned: a name in a comment is
 not a read.
@@ -46,6 +47,10 @@ NAME_RE = re.compile(r"^rdcusb[a-z0-9_]*$", re.IGNORECASE)
 INF_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])RdcUsb[A-Za-z0-9_]+")
 DOC_SPAN_RE = re.compile(r"`([^`\n]+)`")
 DOC_NAME_RE = re.compile(r"^RdcUsb[A-Za-z0-9_]+$")
+SERVICES_PATH_ARG_RE = re.compile(
+    r"\b(?:RtlQueryRegistryValues|UasReadRegistryValue)\s*"
+    r"\(\s*RTL_REGISTRY_SERVICES\s*,\s*\Z"
+)
 
 C_EXTENSIONS = (".c", ".h", ".cpp", ".hpp")
 INSTALL_EXTENSIONS = (".inf", ".reg")
@@ -225,6 +230,7 @@ def scan_c_literals(text):
             continue
         q = _string_start(text, i)
         if q is not None:
+            start = i
             parts = []
             while q is not None:
                 s, end = _parse_string(text, q)
@@ -233,7 +239,11 @@ def scan_c_literals(text):
                 while i < n and text[i] in " \t\r\n\f\v":
                     i += 1
                 q = _string_start(text, i)
-            yield "".join(parts)
+            literal = "".join(parts)
+            if (literal == PREFIX and text[i:i + 1] == "," and
+                    SERVICES_PATH_ARG_RE.search(text, 0, start)):
+                continue
+            yield literal
             continue
         if c == "'":
             i = _skip_char(text, i)
@@ -402,6 +412,15 @@ def run_self_test():
                    ["RdcUsbSerialMinPort"], "a literal in code")
     failures += eq(list(scan_c_literals('FdReadOne(key, "RdcUsbUasMapper", &mapper);')),
                    ["RdcUsbUasMapper"], "UAS mapper hardware-key read")
+    failures += eq(list(scan_c_literals(
+        'UasReadRegistryValue(RTL_REGISTRY_SERVICES, L"RdcUsb", L"RdcUsbTest", &r);')),
+        ["RdcUsbTest"], "the Services path is a key, not a value")
+    failures += eq(list(scan_c_literals(
+        'RtlQueryRegistryValues(RTL_REGISTRY_SERVICES, L"RdcUsb", table, 0, 0);')),
+        [], "the direct Services path is a key")
+    failures += eq(list(scan_c_literals(
+        'UasReadRegistryValue(RTL_REGISTRY_SERVICES, L"RdcUsb", L"RdcUsb", &r);')),
+        ["RdcUsb"], "the same literal in a value position is still refused")
     return failures
 
 

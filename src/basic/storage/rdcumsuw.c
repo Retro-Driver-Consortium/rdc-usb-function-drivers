@@ -59,6 +59,7 @@ RDCUCL_STATUS RdcuMsUwStart(RDCUMS_UW *u, PDEVICE_OBJECT lower, PDEVICE_OBJECT p
     policy.Lower = lower;
     policy.Pdo = pdo;
     policy.Mapper = FALSE;
+    policy.MaxPieceKB = 0;
     policy.Telemetry = NULL;
     s = RdcuClWhStartSized(u->EngHost, lower, NULL, RDCUCL_WH_IF_MATCH, UasWdmPolicy, &policy);
     if (s != RDCUCL_OK) {

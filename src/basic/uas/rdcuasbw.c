@@ -94,26 +94,25 @@ static VOID UasNotePolicy(PDEVICE_OBJECT pdo, ULONG bytes, ULONG source,
 
 /* What the query routine saw of the one value it was given: whether it
  * ran, the value's type and length and, when four bytes long, those bytes. */
-typedef struct _UAS_DEVLIM_READ {
+typedef struct _UAS_REG_READ {
     ULONG Found;
     ULONG Type;
     ULONG Length;
     ULONG Value;
-} UAS_DEVLIM_READ;
+} UAS_REG_READ;
 
-/* RtlQueryRegistryValues' routine: records the value whatever its type -
- * UasDeviceLimit judges it - with NOEXPAND set, so a string is seen as the
- * string it is. PASSIVE_LEVEL. */
-static NTSTATUS NTAPI UasTakeLimit(WCHAR *ValueName, ULONG ValueType,
-                                   PVOID ValueData, ULONG ValueLength,
-                                   PVOID Context, PVOID EntryContext)
+/* Record the raw value for the caller to judge. NOEXPAND keeps string
+ * values in their stored form. PASSIVE_LEVEL. */
+static NTSTATUS NTAPI UasTakeRegistryValue(WCHAR *ValueName, ULONG ValueType,
+                                          PVOID ValueData, ULONG ValueLength,
+                                          PVOID Context, PVOID EntryContext)
 {
-    UAS_DEVLIM_READ *r;
+    UAS_REG_READ *r;
     PUCHAR from;
 
     (void)ValueName;
     (void)Context;
-    r = (UAS_DEVLIM_READ *)EntryContext;
+    r = (UAS_REG_READ *)EntryContext;
     r->Found = 1;
     r->Type = ValueType;
     r->Length = ValueLength;
@@ -126,6 +125,54 @@ static NTSTATUS NTAPI UasTakeLimit(WCHAR *ValueName, ULONG ValueType,
     return STATUS_SUCCESS;
 }
 
+/* Read one value without DIRECT, which could write a string structure
+ * over a four-byte destination. PASSIVE_LEVEL. */
+static VOID UasReadRegistryValue(ULONG relative, WCHAR *path, WCHAR *name, UAS_REG_READ *r)
+{
+    RTL_QUERY_REGISTRY_TABLE table[2];
+
+    RdcuClUtSet(r, 0, sizeof(*r));
+    RdcuClUtSet(table, 0, sizeof(table));
+    table[0].QueryRoutine = UasTakeRegistryValue;
+    table[0].Flags = RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_NOEXPAND;
+    table[0].Name = name;
+    table[0].EntryContext = r;
+    (VOID)RtlQueryRegistryValues(relative, path, table, NULL, NULL);
+}
+
+/* Use the services-relative lookup rdcuxhci uses on 9x and NT. A
+ * REG_NONE callback with no data is the absent-value sentinel. A stored
+ * value of any other form shadows the machine value. PASSIVE_LEVEL. */
+const char *UasReadFieldSetting(HANDLE key, const char *name, ULONG *value)
+{
+    WCHAR wide[64];
+    ULONG i;
+    UAS_REG_READ r;
+    const char *source = "hardware key";
+
+    for (i = 0; name[i] != 0; i++) {
+        if (i >= sizeof(wide) / sizeof(wide[0]) - 1 || (UCHAR)name[i] >= 0x80) {
+            return "default";
+        }
+        wide[i] = (WCHAR)(UCHAR)name[i];
+    }
+    wide[i] = 0;
+    RdcuClUtSet(&r, 0, sizeof(r));
+    if (key != NULL) {
+        UasReadRegistryValue(RTL_REGISTRY_HANDLE, (WCHAR *)key, wide, &r);
+    }
+    if (!r.Found || (r.Type == REG_NONE && r.Length == 0)) {
+        source = "machine key";
+        UasReadRegistryValue(RTL_REGISTRY_SERVICES, L"RdcUsb", wide, &r);
+    }
+    if (r.Found && r.Length == sizeof(ULONG) &&
+        (r.Type == REG_DWORD || r.Type == REG_BINARY)) {
+        *value = r.Value;
+        return source;
+    }
+    return "default";
+}
+
 /*
  * Record 0046, section 4, question 1020: Microsoft's per-device
  * MaximumTransferLength, from
@@ -136,17 +183,14 @@ static NTSTATUS NTAPI UasTakeLimit(WCHAR *ValueName, ULONG ValueType,
  * and the read is harmless there. *r stays all zero when the
  * key or the value is absent. PASSIVE_LEVEL.
  */
-static VOID UasReadLimit(USHORT vid, USHORT pid, UAS_DEVLIM_READ *r)
+static VOID UasReadLimit(USHORT vid, USHORT pid, UAS_REG_READ *r)
 {
     static const char hex[] = "0123456789ABCDEF";
     static const char head[] = "usbstor\\";
-    RTL_QUERY_REGISTRY_TABLE table[2];
     WCHAR path[20];
     ULONG ids;
     ULONG i;
-    PUCHAR p;
 
-    RdcuClUtSet(r, 0, sizeof(*r));
     for (i = 0; i < 8; i++) {
         path[i] = (WCHAR)head[i];
     }
@@ -155,19 +199,7 @@ static VOID UasReadLimit(USHORT vid, USHORT pid, UAS_DEVLIM_READ *r)
         path[8 + i] = (WCHAR)hex[(ids >> (28 - 4 * i)) & 0xFUL];
     }
     path[16] = 0;
-    p = (PUCHAR)table;
-    for (i = 0; i < sizeof(table); i++) {
-        p[i] = 0;
-    }
-    table[0].QueryRoutine = UasTakeLimit;
-    table[0].Flags = RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_NOEXPAND;
-    table[0].Name = L"MaximumTransferLength";
-    table[0].EntryContext = r;
-    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_CONTROL, path, table,
-                                           NULL, NULL)) &&
-        !r->Found) {
-        RdcuClUtSet(r, 0, sizeof(*r));
-    }
+    UasReadRegistryValue(RTL_REGISTRY_CONTROL, path, L"MaximumTransferLength", r);
 }
 
 /* The independent allocation survives a late cancel. Completion owns
@@ -179,7 +211,7 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
     UAS_TELE *t = UasBusRequestNew(lower);
     UAS_BR_POLICY reply;
     UAS_BR_POLICY *rq = NULL;
-    UAS_DEVLIM_READ limit;
+    UAS_REG_READ limit;
     PIO_STACK_LOCATION next;
     LARGE_INTEGER bound;
     NTSTATUS status = STATUS_INSUFFICIENT_RESOURCES;
@@ -188,6 +220,8 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
     KIRQL irql;
     ULONG sent = UAS_POLICY_SENT_FAILED;
     ULONG busBytes, bytes, source, why;
+    ULONG piece;
+    BOOLEAN ownIos;
 
     RdcuClUtSet(&reply, 0, sizeof(reply));
     if (t != NULL) {
@@ -250,7 +284,25 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
     }
     /* The own-IOS bounce limit is also an engine limit. Mapper SRBs
        use their supplied buffers and advertise their own limit above it. */
-    bytes = UasCommandLimit(bytes, ceiling, (BOOLEAN)(RdcuPlatIsVmm() && !policy->Mapper));
+    ownIos = (BOOLEAN)(RdcuPlatIsVmm() && !policy->Mapper);
+    bytes = UasCommandLimit(bytes, ceiling, ownIos);
+    piece = policy->MaxPieceKB;
+    if (ownIos) {
+        if (piece == 0 || piece > 64) {
+            piece = 64;
+        } else if (piece < 4) {
+            piece = 4;
+        }
+        piece -= piece % 4;
+        if (bytes > piece * 1024UL) {
+            bytes = piece * 1024UL;
+        }
+    }
+    RdcuClUtLog(RDCUCL_UT_INFO,
+        "rdcuas: RdcUsbUasMaxPieceKB %lu, own-IOS ceiling %lu KiB (%s)\n",
+        (unsigned long)policy->MaxPieceKB, ownIos ? (unsigned long)piece : 0UL,
+        !ownIos ? "inactive" : policy->MaxPieceKB == 0 ? "default" :
+        piece != policy->MaxPieceKB ? "clamped" : "set");
     if (policy->Telemetry != NULL) {
         UAS_BR *br = policy->Telemetry;
 

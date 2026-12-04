@@ -14,7 +14,7 @@ On Windows 98 SE and ME the INF loads the image through `*NTKERN` and `NTMPDrive
 
 For a later release on Windows 95 and NT 3.1 to 4.0, `rdcumsc.sys` serves drives that the bus presents as UAS. See [USB storage](storage.md).
 
-## CD and DVD recording in 0.1.2.0 (draft)
+## CD and DVD recording from 0.1.2.0 (draft)
 
 When the RDC UAS driver serves a CD or DVD writer on Windows 2000, XP,
 Vista or 7, the Windows CD-ROM class driver serves the drive. Use an
@@ -22,7 +22,7 @@ SPTI recording program on Windows 2000, the Windows XP CD burning
 wizard for CDs on XP, or IMAPI2 on Vista and 7. UAS CD/DVD burning is
 unavailable on Windows 9x.
 
-In 0.1.2.0 the shipping qualification table is empty. Every device
+From 0.1.2.0 the shipping qualification table is empty. Every device
 that can accept only one command at a time follows question 1430(a)
 during a long synchronous optical command. The command continues and
 I/O to other logical units queues without an added timeout until a
@@ -80,7 +80,7 @@ selectively suspended or armed for wake.
 
 ## Windows 98 and ME installation modes
 
-Setup in 0.1.2.0 uses the RDC I/O Supervisor path, the only model in
+Setup from 0.1.2.0 uses the RDC I/O Supervisor path, the only model in
 the shipped INF. For lab use on a qualified stack, prepare
 `src/basic/uas/lab/rdcuasmp.inf` as described in
 [record 0085](../design/0085-uas-single-9x-model.md) and point Have Disk
@@ -104,7 +104,7 @@ back to own-IOS by hand. NT ignores this value.
 
 ## The drive's own settings
 
-Each drive has two settings of its own. Each is a number, 0 or 1, and 0 is the default.
+The drive has two recovery and pass-through settings. Each accepts 0 or 1 and defaults to 0.
 
 `rdcuas.inf` writes both, 0, in the drive's own hardware key: on Windows 98 and ME the device's key under `HKLM\Enum\USB`, as a four-byte binary value; on Windows 2000 and later its `Device Parameters` key under `HKLM\SYSTEM\CurrentControlSet\Enum\USB`, as a `REG_DWORD`. It writes neither over a value already there, so a value set by the user is kept when the driver is installed again. The driver reads both at every start of the drive, as a `REG_DWORD` or as a binary value of four bytes; a value that is absent, of another form, or outside 0 to 1 reads as 0. A changed value takes effect at the drive's next start (unplug and replug the drive, or disable and enable it in Device Manager).
 
@@ -122,7 +122,7 @@ It is rounded to the nearest 4 KiB with ties upward and replaces the bus
 size. The effective size is the smallest of the policy result, the engine
 capacity and the adapter ceiling. Windows 2000 and later can use up to
 2 MiB per command. The I/O Supervisor side on Windows 95, 98 and ME
-uses 64 KiB. Windows NT 3.1 to 4.0 takes the same policy through the
+uses a 64 KiB ceiling by default. Windows NT 3.1 to 4.0 takes the same policy through the
 storage driver. Restart the device to apply a different value.
 
 The device's own key receives five `REG_DWORD` notes at each start; if the
@@ -137,10 +137,45 @@ key cannot open, no notes are written:
 | `RdcUsbUasDeviceLimitWhy` | 0 absent, 1 used, 2 wrong type or length, 3 outside the range, 4 no valid bus answer |
 
 
+## Advanced field diagnosis
+
+Use these settings only for A/B diagnosis. The hardware key
+for a 174C:5106 bridge on Windows 98 and ME is
+`HKLM\Enum\USB\VID_174C&PID_5106\<instance>`. On Windows 2000 and later
+it is `HKLM\SYSTEM\CurrentControlSet\Enum\USB\VID_174C&PID_5106\<instance>\Device Parameters`.
+Select the instance bound to `rdcuas.sys` for a per-drive override.
+For machine-wide settings, put the values directly under
+`HKLM\SYSTEM\CurrentControlSet\Services\RdcUsb`, alongside
+`RdcUsbForceBulkOnly`. Use `REG_DWORD` or a four-byte little-endian
+`REG_BINARY` value in either key.
+
+The driver checks the hardware key first for each switch. A present
+zero selects standard behavior and takes precedence over the machine
+value. A present value of the wrong type or length selects the built-in
+default. An absent value falls back to the machine key, where the INF
+supplies zero defaults and preserves existing values. To use the machine
+setting on a drive installed with an older INF, delete any corresponding
+per-drive value, including an old zero. Unplug and reconnect the drive
+after each change.
+
+| Value | Effect |
+|---|---|
+| `RdcUsbUasMaxCommands` | A positive value caps the number of normal commands in flight at the lower of the requested and negotiated depths. Use 1 for depth one with rotating tags. Recovery retains task-management capacity. |
+| `RdcUsbUasFixedTag` | 1 uses tag 1 for every normal command and stream 1 on the streamed status and data pipes. This forces depth one if the requested depth is anything other than 1. Task management uses a separate tag. Values other than 1 keep rotation. |
+| `RdcUsbUasMaxPieceKB` | Caps own-IOS command size in KiB. Zero uses the usual 64 KiB ceiling. A nonzero value is clamped to 4 through 64 and rounded down to a multiple of 4 KiB. The IOS splitter keeps pieces block-aligned. Mapper and NT command sizes follow their usual policy. |
+
+The startup log labels each value as hardware key, machine key or
+built-in default. It shows the requested command cap and effective depth in
+hexadecimal, whether fixed tag forced depth one, and the piece setting
+and its effective ceiling in KiB, including any clamping. The
+`RdcUsbUasCommandBytes` note reports the final byte limit after pipe and
+policy bounds.
+
+
 ## Limits
 
 - A command's CDB is 1 to 16 bytes. A COMMAND information unit is 32 bytes with a CDB of up to 16, and sense data may be up to 252 bytes.
-- The driver starts with a 64 KiB command size and keeps it if it receives no valid policy answer. The class driver is told the effective size and commands above it are refused. The I/O Supervisor splits block I/O at 64 KiB.
+- The driver starts with a 64 KiB command size and keeps it if it receives no valid policy answer. The class driver is told the effective size and commands above it are refused. By default, the I/O Supervisor splits block I/O at 64 KiB or less.
 - When the drive is unplugged, the driver ends the units' requests as a device that is gone (NO_DEVICE) and closes the units. A request whose transfer the controller kept stays pending, with its buffer, until the end of the run.
 - A drive that answers ATA PASS-THROUGH with INVALID COMMAND OPERATION CODE has that refusal replayed for its unit, with no contact with the drive, until the unit is opened again (its device stopped and started).
 

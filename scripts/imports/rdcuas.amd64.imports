@@ -1,6 +1,7 @@
 # rdcuas.amd64.imports - what rdcuas.sys (the UAS driver; design record 0037) may import on amd64,
 # for scripts/check-imports.ps1 -Amd64. Drafted from the image scripts/build-uasfe.ps1 builds, which
 # imports exactly these rows.
+hal.dll!KeStallExecutionProcessor
 ntoskrnl.exe!DbgPrint
 ntoskrnl.exe!ExAllocatePoolWithTag
 ntoskrnl.exe!ExFreePool

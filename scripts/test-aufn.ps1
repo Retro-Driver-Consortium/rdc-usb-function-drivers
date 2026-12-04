@@ -49,6 +49,7 @@ $NL = "`r`n"
 # Each altered copy of rdcuaufn.c: a name, the fragment and its replacement.
 $Mutants = @(
     @{ Name = "uac2-require-iad"; Old = "if (protocol == 0x20)"; New = "if (protocol == 0x20 && count != 0)" },
+    @{ Name = "uac3-require-iad"; Old = "protocol == 0x30 && count == 0"; New = "protocol == 0x30 && count != 0" },
     @{ Name = "bound-too-small"; Old = "midi > RDCUAU_FN_MIDI_MAX"; New = "midi >= RDCUAU_FN_MIDI_MAX" },
     @{ Name = "midi-setting-zero"; Old = "k, RDCUAU_FN_SET_MIDI_BASE, &s->Inst"; New = "k, 0, &s->Inst" },
     @{ Name = "parked-lost"; Old = "                result = r;"; New = "                result = RDCUCL_WORK_PASS_DONE;" },

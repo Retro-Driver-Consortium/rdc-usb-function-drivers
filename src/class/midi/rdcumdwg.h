@@ -42,8 +42,8 @@ typedef struct RdcuMdWg {
     ULONG           Users;          /* calls inside the gate */
     BOOLEAN         Open;           /* calls may enter */
     BOOLEAN         Suspended;      /* the engine's Suspend run and no Resume since */
+    BOOLEAN         Vmm;
     BOOLEAN         Shared;         /* borrowed host and child: stop only unbinds */
-    UCHAR           Reserved;
 } RDCUMD_WG;
 
 /* Starts the engine on the function below lower: the WDM host made and
@@ -51,11 +51,11 @@ typedef struct RdcuMdWg {
    interface of the function that the table matches (RDCUCL_WH_IF_MATCH),
    the gate opened. Values holds the class table's settings, or NULL for
    defaults; the host copies it before returning. STATUS_SUCCESS, or a
-   failure with nothing left.
+   failure with nothing left. On VMM, use waits that can run with no timer.
    Context: PASSIVE_LEVEL in the system process, the front end's start
    path (rdcuclwh.h, RdcuClWhStart). */
 NTSTATUS RdcuMdWgStart(RDCUMD_WG *w, PDEVICE_OBJECT lower,
-                       const ULONG *values);
+                       const ULONG *values, BOOLEAN vmm);
 
 /* Closes the gate, waits for every call inside it to leave, takes every
    port's notification away, stops and frees the host. Nothing for a glue
@@ -98,7 +98,8 @@ NTSTATUS RdcuMdWgState(RDCUMD_WG *w, BOOLEAN capture, ULONG port, ULONG ks);
 NTSTATUS RdcuMdWgWrite(RDCUMD_WG *w, ULONG port, const UCHAR *bytes,
                        ULONG size, ULONG *used);
 
-/* An input stream's bytes (RdcuMdRead); none at a closed gate.
+/* An input stream's bytes (RdcuMdRead). A valid read at a closed gate
+   returns STATUS_SUCCESS with zero bytes (question 779).
    Context: <= DISPATCH_LEVEL. */
 NTSTATUS RdcuMdWgRead(RDCUMD_WG *w, ULONG port, UCHAR *bytes, ULONG size,
                       ULONG *used);

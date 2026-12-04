@@ -106,6 +106,8 @@ int ClFhStepOnly;
 ULONG ClFhWaitJumps;
 ULONG ClFhStalls;
 void (*ClFhStallHook)(void);
+void (*ClFhBeforeLock)(void);
+void (*ClFhAfterUnlock)(void);
 int ClFhMemLive;
 int ClFhMemFailAt;
 int ClFhDmaLive;
@@ -309,6 +311,8 @@ void ClFhReset(void)
     ClFhNowUs = 0;
     ClFhStalls = 0;
     ClFhStallHook = 0;
+    ClFhBeforeLock = 0;
+    ClFhAfterUnlock = 0;
     for (i = 0; i < CLFH_MEM_MAX; i++) {
         if (MemBlocks[i] != NULL)
             free(MemBlocks[i]);
@@ -631,6 +635,9 @@ RDCUCL_TOKEN RdcuClLock(RDCUCL_HOST *host)
 
     if (!CheckHost(CLFH_SVC_LOCK, host))
         return (RDCUCL_TOKEN)NULL;
+    if (ClFhBeforeLock != NULL) {
+        ClFhBeforeLock();
+    }
     host->Locks++;
     t = (RDCUCL_TOKEN)((char *)host + 1 + LockDepth);
     if (LockDepth < CLFH_LOCKS_MAX) {
@@ -655,6 +662,9 @@ void RdcuClUnlock(RDCUCL_HOST *host, RDCUCL_TOKEN token)
     LockDepth--;
     LockOwner[LockDepth] = (RDCUCL_HOST *)NULL;
     LockToken[LockDepth] = (RDCUCL_TOKEN)NULL;
+    if (ClFhAfterUnlock != NULL) {
+        ClFhAfterUnlock();
+    }
 }
 
 /* ---- Time -------------------------------------------------------------- */

@@ -22,13 +22,23 @@
  * device reference is dropped (Defer, below); that routine's assembly
  * arrived with usbmidi.cpp and is kept as it stands.
  */
+#if defined(RDCUMD_SHARED_AUDIO) && defined(RDCUAU_START_TRACE)
+#define RDCUMD_START_TRACE
+#endif
 #define PC_NEW_NAMES
 #include <initguid.h>
 #include <portcls.h>
 extern "C" {
 #include "rdcumdwg.h"
 #include "rdcumdco.h"
+#ifndef _WIN64
+#define RDCUMD_9X_REMOVE
+#include "../../common/rdcuplat.h"
+#endif
 }
+#ifdef RDCUMD_9X_REMOVE
+#include "rdcumdwr.h"
+#endif
 inline void *operator new(size_t, void *p) { return p; }
 
 #ifdef RDCUMD_SHARED_AUDIO
@@ -133,20 +143,8 @@ static __declspec(naked) VOID __stdcall DeferStub(PVOID context)
     }
 }
 #endif
-static VOID DeferNow(MD_DEFER *d)
+static VOID DeferQueue(MD_DEFER *d)
 {
-    if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
-        PDEVICE_OBJECT held = d->Device; MD_RUN run = d->Run; PVOID object = d->Context;
-#ifdef _WIN64
-        PIO_WORKITEM item = d->Item;
-#endif
-        run(object);
-#ifdef _WIN64
-        IoFreeWorkItem(item);
-#endif
-        ObDereferenceObject(held);
-        return;
-    }
 #ifdef _WIN64
     IoQueueWorkItem(d->Item, DeferRoutine, DelayedWorkQueue, d);
 #else
@@ -154,6 +152,171 @@ static VOID DeferNow(MD_DEFER *d)
     ExQueueWorkItem(&d->Item, DelayedWorkQueue);
 #endif
 }
+static VOID DeferNow(MD_DEFER *d)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        DeferQueue(d);
+        return;
+    }
+    PDEVICE_OBJECT held = d->Device; MD_RUN run = d->Run; PVOID object = d->Context;
+#ifdef _WIN64
+    PIO_WORKITEM item = d->Item;
+#endif
+    run(object);
+#ifdef _WIN64
+    IoFreeWorkItem(item);
+#endif
+    ObDereferenceObject(held);
+}
+
+#ifdef RDCUMD_9X_REMOVE
+#include "rdcumdfo.h"
+#include "rdcumdho.h"
+#ifdef RDCUMD_SHARED_AUDIO
+static const BOOLEAN SharedAudio = TRUE;
+#else
+static const BOOLEAN SharedAudio = FALSE;
+#endif
+struct MD_PIN {
+    MD_FILE_OPEN Open;
+    PIRP Cleanup, Close;
+};
+
+struct MD_FILES {
+    LIST_ENTRY Link;
+    PDEVICE_OBJECT Fdo;
+    MD_FILE_OPENS Opens;
+    PIRP RemoveIrp;
+    PDRIVER_DISPATCH Finish;
+    MD_PIN *ResetPin;
+    MD_DEFER DispatchDefer;
+    MD_REMOVE_STEP RemoveStep;
+    ULONG Dispatches, UntrackedCreates;
+    PVOID Remover;
+    ULONG Streams, Closes, Activity;
+    BOOLEAN Surprised, Held, Finishing;
+    BOOLEAN Down, Removing, WaitingForDispatches;
+#ifdef RDCUMD_START_TRACE
+    BOOLEAN ResetPassTraced;
+#endif
+};
+static LIST_ENTRY FilesList;
+static KSPIN_LOCK FilesLock;
+static PDRIVER_DISPATCH PortCreate, PortCleanup, PortClose, PortControl, PortRead;
+
+/* Caller holds FilesLock. */
+static MD_FILES *FilesFind(PDEVICE_OBJECT fdo)
+{
+    for (PLIST_ENTRY link = FilesList.Flink; link != &FilesList; link = link->Flink) {
+        MD_FILES *files = CONTAINING_RECORD(link, MD_FILES, Link);
+        if (files->Fdo == fdo) return files;
+    }
+    return NULL;
+}
+
+static BOOLEAN FilesRemoving(PDEVICE_OBJECT fdo)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    BOOLEAN removing = (BOOLEAN)(!files || files->Removing);
+    KeReleaseSpinLock(&FilesLock, irql);
+    return removing;
+}
+
+static void FileOpenRelease(MD_FILE_OPEN *entry);
+
+static MD_FILE_OPEN *FilesStream(PDEVICE_OBJECT fdo, ULONG pin, BOOLEAN capture)
+{
+    PVOID thread = KeGetCurrentThread();
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    if (files) {
+        ++files->Streams;
+        ++files->Activity;
+    }
+    /* A nested create without an entry could otherwise match its caller. */
+    MD_FILE_OPEN *open = files && !files->UntrackedCreates ?
+                         MdFileStream(&files->Opens, thread, capture) : NULL;
+    if (open) {
+        InterlockedIncrement(&open->Refs);
+        InterlockedExchange(&open->PinState, KSSTATE_STOP);
+    }
+#ifdef RDCUMD_START_TRACE
+    ULONG fileId = open ? (ULONG)(ULONG_PTR)open->File : 0;
+#else
+    (void)pin;
+#endif
+    KeReleaseSpinLock(&FilesLock, irql);
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace("new stream file", fileId, (ULONG)(ULONG_PTR)thread, pin, capture);
+#endif
+    return open;
+}
+
+static void FilesStreamDestroyed(PDEVICE_OBJECT fdo)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    if (files) {
+        --files->Streams;
+        ++files->Activity;
+    }
+    KeReleaseSpinLock(&FilesLock, irql);
+}
+
+static BOOLEAN HoldSample(PVOID context, ULONG *activity)
+{
+    MD_FILES *files = (MD_FILES *)context;
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    *activity = files->Activity;
+    BOOLEAN idle = (BOOLEAN)(!files->Streams && !files->Dispatches && !files->Closes);
+    KeReleaseSpinLock(&FilesLock, irql);
+    return idle;
+}
+
+void RdcuMdWdRemoveHold(PDEVICE_OBJECT fdo)
+{
+    BOOLEAN vmm = RdcuPlatIsVmm();
+    if (!vmm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    PVOID thread = KeGetCurrentThread();
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    BOOLEAN take = (BOOLEAN)(files &&
+        MdHoldTake(vmm, TRUE, (BOOLEAN)(files->Remover == thread), &files->Held,
+                   files->Surprised, files->Down, files->Streams,
+                   (BOOLEAN)(files->Opens.Head != NULL), files->Dispatches + files->Closes));
+    KeReleaseSpinLock(&FilesLock, irql);
+    if (!take) return;
+
+    /* PortPnp is on this thread and keeps the entry linked for the hold. */
+    RdcuClStartTrace("hold start", (ULONG)(ULONG_PTR)fdo, 0, 0, 0);
+    ULONG steps = MdHoldWait(HoldSample, files);
+    RdcuClStartTrace("hold end", (ULONG)(ULONG_PTR)fdo, steps, 0, 0);
+    (void)steps;
+}
+
+/* Caller holds FilesLock. Transfer the continuation once at the last exit. */
+static BOOLEAN FilesDispatchDone(MD_FILES *files)
+{
+    if (--files->Dispatches != 0 || !files->WaitingForDispatches) return FALSE;
+    files->WaitingForDispatches = FALSE;
+    return TRUE;
+}
+
+static void FilesPower(PDEVICE_OBJECT fdo, BOOLEAN down)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    if (files) files->Down = down;
+    KeReleaseSpinLock(&FilesLock, irql);
+}
+#endif
 
 /* ---- the device: owns the engine through its glue; adapter power management ---- */
 #ifdef RDCUMD_SHARED_AUDIO
@@ -196,7 +359,11 @@ public:
     NTSTATUS Prepare(PDEVICE_OBJECT lower, const ULONG *values) {
         NTSTATUS status = DeferInit(&defer, fdo, Destroy, this);
         if (!NT_SUCCESS(status)) return status;
-        return RdcuMdWgStart(&wg, lower, values);
+#ifdef RDCUMD_9X_REMOVE
+        return RdcuMdWgStart(&wg, lower, values, (BOOLEAN)(RdcuPlatIsVmm() != 0));
+#else
+        return RdcuMdWgStart(&wg, lower, values, FALSE);
+#endif
     }
     VOID Shutdown() {
         PAGED_CODE();
@@ -224,6 +391,9 @@ public:
        is back (record 0031, section 13; question 776). */
     STDMETHODIMP_(void) PowerChangeState(POWER_STATE state) {
         PAGED_CODE();
+#ifdef RDCUMD_9X_REMOVE
+        if (RdcuPlatIsVmm()) FilesPower(fdo, (BOOLEAN)(state.DeviceState != PowerDeviceD0));
+#endif
         KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
         if (!dead) RdcuMdWgPower(&wg, (BOOLEAN)(state.DeviceState == PowerDeviceD0));
         KeReleaseMutex(&lock, FALSE);
@@ -250,26 +420,27 @@ static NTSTATUS Format(PKSDATAFORMAT f)
 class Mini;
 class Stream : public IMiniportMidiStream {
     LONG refs; Mini *owner; BOOLEAN capture; ULONG port; MD_DEFER defer;
+#ifdef RDCUMD_9X_REMOVE
+    BOOLEAN published;
+    MD_FILE_OPEN *pinOpen;
+#endif
     static void operator delete(PVOID memory) { ExFreePool(memory); }
     static VOID Destroy(PVOID p) { ((Stream *)p)->~Stream(); ExFreePool(p); }
 public:
     Stream(Mini *o, BOOLEAN c, ULONG p);
     ~Stream();
     NTSTATUS Prepare(PDEVICE_OBJECT fdo) { return DeferInit(&defer, fdo, Destroy, this); }
+#ifdef RDCUMD_9X_REMOVE
+    enum { Closing = 2 };
+    VOID Publish(MD_FILE_OPEN *open) { published = TRUE; pinOpen = open; }
+#endif
     STDMETHODIMP QueryInterface(REFIID id, PVOID *out) {
         *out = NULL;
         if (!IsEqualGUID(id, IID_IUnknown) && !IsEqualGUID(id, IID_IMiniportMidiStream)) return STATUS_INVALID_PARAMETER;
         *out = (PMINIPORTMIDISTREAM)this; AddRef(); return STATUS_SUCCESS;
     }
     STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&refs); }
-    STDMETHODIMP_(ULONG) Release() {
-        LONG n = InterlockedDecrement(&refs);
-        if (!n) {
-            if (defer.Device) DeferNow(&defer);
-            else { this->~Stream(); ExFreePool(this); }
-        }
-        return n;
-    }
+    STDMETHODIMP_(ULONG) Release();
     STDMETHODIMP SetFormat(PKSDATAFORMAT f) { return Format(f); }
     STDMETHODIMP SetState(KSSTATE s);
     STDMETHODIMP Read(PVOID bytes, ULONG size, PULONG used);
@@ -300,13 +471,15 @@ public:
         device->Release();
     }
     NTSTATUS Prepare() { return DeferInit(&defer, device->fdo, Destroy, this); }
-    ULONG Index() { return index; }
     const GUID *Categories(ULONG *count) {
         *count = filters[kind].CategoryCount; return filters[kind].Categories;
     }
     ULONG RenderPin() { return kind == 2 ? ~0u : 0; }
     ULONG CapturePin() { return kind == 0 ? 3 : kind == 2 ? 1 : ~0u; }
     VOID Closed(BOOLEAN capture) { InterlockedExchange(&active[capture ? 1 : 0], 0); }
+#ifdef RDCUMD_9X_REMOVE
+    VOID Closing(BOOLEAN capture) { InterlockedExchange(&active[capture ? 1 : 0], Stream::Closing); }
+#endif
     STDMETHODIMP QueryInterface(REFIID id, PVOID *out) {
         *out = NULL;
         if (IsEqualGUID(id, IID_IUnknown) || IsEqualGUID(id, IID_IMiniport) || IsEqualGUID(id, IID_IMiniportMidi))
@@ -316,6 +489,9 @@ public:
     }
     STDMETHODIMP_(ULONG) AddRef() { return InterlockedIncrement(&refs); }
     STDMETHODIMP_(ULONG) Release() {
+#ifdef RDCUMD_9X_REMOVE
+        RdcuMdWdRemoveHold(device->fdo);
+#endif
         LONG n = InterlockedDecrement(&refs);
         if (!n) {
             if (defer.Device) DeferNow(&defer);
@@ -371,12 +547,29 @@ public:
         NTSTATUS status = Format(format);
         if (outer || pin != (capture ? CapturePin() : RenderPin()) || !NT_SUCCESS(status))
             return STATUS_INVALID_PARAMETER;
-        if (InterlockedCompareExchange(&active[capture ? 1 : 0], 1, 0)) return STATUS_DEVICE_BUSY;
+        LONG *slot = &active[capture ? 1 : 0];
+#ifdef RDCUMD_9X_REMOVE
+        BOOLEAN vmm = RdcuPlatIsVmm();
+        if (vmm && FilesRemoving(device->fdo)) return STATUS_DEVICE_NOT_CONNECTED;
+#ifndef RDCUMD_SHARED_AUDIO
+        if (vmm && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            /* WinMM can reopen while the preceding close's worker is in STOP. */
+            MdWaitClosing(slot, Stream::Closing);
+            if (FilesRemoving(device->fdo)) return STATUS_DEVICE_NOT_CONNECTED;
+        }
+#endif
+#endif
+        if (InterlockedCompareExchange(slot, 1, 0)) return STATUS_DEVICE_BUSY;
         PVOID memory = ExAllocatePoolWithTag(NonPagedPool, sizeof(Stream), 'sDmR');
         if (!memory) { Closed(capture); return STATUS_INSUFFICIENT_RESOURCES; }
         Stream *s = new(memory) Stream(this, capture, index);
         status = s->Prepare(device->fdo);
         if (!NT_SUCCESS(status)) { s->Release(); return status; }
+#ifdef RDCUMD_9X_REMOVE
+        if (vmm) {
+            s->Publish(FilesStream(device->fdo, pin, capture));
+        }
+#endif
         *out = s; *service = group; group->AddRef();
         return STATUS_SUCCESS;
     }
@@ -384,16 +577,57 @@ public:
 
 Stream::Stream(Mini *o, BOOLEAN c, ULONG p) : refs(1), owner(o), capture(c), port(p)
 {
+#ifdef RDCUMD_9X_REMOVE
+    published = FALSE;
+    pinOpen = NULL;
+#endif
     RtlZeroMemory(&defer, sizeof(defer)); owner->AddRef();
+}
+STDMETHODIMP_(ULONG) Stream::Release()
+{
+    LONG n = InterlockedDecrement(&refs);
+    if (!n) {
+#ifdef RDCUMD_9X_REMOVE
+        /* STOP can enter the host synchronously from a KS close. */
+        if (published) {
+            owner->Closing(capture);
+            DeferQueue(&defer);
+            return n;
+        }
+#endif
+        if (defer.Device) DeferNow(&defer);
+        else { this->~Stream(); ExFreePool(this); }
+    }
+    return n;
 }
 Stream::~Stream()
 {
+#ifdef RDCUMD_START_TRACE
+    /* An unprepared stream can be destroyed inline by Release. */
+    BOOLEAN trace = (BOOLEAN)(KeGetCurrentIrql() <= DISPATCH_LEVEL);
+    if (trace)
+        RdcuClStartTrace("stream destroy in", (ULONG)(ULONG_PTR)this, port, capture, 0);
+#endif
     RdcuMdWgState(&owner->device->wg, capture, port, RDCUMD_WG_KS_STOP);
+#ifdef RDCUMD_9X_REMOVE
+    FileOpenRelease(pinOpen);
+#endif
     owner->Closed(capture); owner->Release();
+#ifdef RDCUMD_9X_REMOVE
+    if (published) FilesStreamDestroyed(defer.Device);
+#endif
+#ifdef RDCUMD_START_TRACE
+    if (trace)
+        RdcuClStartTrace("stream destroy out", (ULONG)(ULONG_PTR)this, port, capture, 0);
+#endif
 }
 STDMETHODIMP Stream::SetState(KSSTATE s)
 {
-    return RdcuMdWgState(&owner->device->wg, capture, port, (ULONG)s);
+    NTSTATUS status = RdcuMdWgState(&owner->device->wg, capture, port, (ULONG)s);
+#ifdef RDCUMD_9X_REMOVE
+    if (pinOpen && NT_SUCCESS(status)) InterlockedExchange(&pinOpen->PinState, s);
+#endif
+    return status;
 }
 STDMETHODIMP Stream::Read(PVOID bytes, ULONG size, PULONG used)
 {
@@ -412,13 +646,17 @@ STDMETHODIMP Stream::Write(PVOID bytes, ULONG size, PULONG used)
 
 #ifndef RDCUMD_SHARED_AUDIO
 /* ---- PnP ---- */
-typedef struct EXT { PDEVICE_OBJECT Pdo, Lower; Device *Adapter; } EXT;
+typedef struct EXT {
+    PDEVICE_OBJECT Pdo, Lower; Device *Adapter;
+#ifdef RDCUMD_9X_REMOVE
+    BOOLEAN Surprised;
+#endif
+} EXT;
 static EXT *Extension(PDEVICE_OBJECT fdo)
 {
     return (EXT *)((PUCHAR)fdo->DeviceExtension + PORT_CLASS_DEVICE_EXTENSION_SIZE);
 }
 static PDRIVER_DISPATCH PortPnp;
-
 #endif
 
 /* Pre-register the filter's interfaces to set its own FriendlyName and the
@@ -501,8 +739,6 @@ extern "C" NTSTATUS RdcuMdWdRegister(PDEVICE_OBJECT fdo, PDEVICE_OBJECT pdo,
     d->Release();
     return status;
 }
-#undef DeferBody
-} /* namespace RdcuMdShared */
 #else
 /* The class table's settings from the device's driver key (record 0050,
    section 16), each its default where none is stored: REG_DWORD, or the
@@ -591,20 +827,672 @@ static NTSTATUS Start(PDEVICE_OBJECT fdo, PIRP irp, PRESOURCELIST resources)
 
 static NTSTATUS Add(PDRIVER_OBJECT driver, PDEVICE_OBJECT pdo)
 {
+#ifdef RDCUMD_9X_REMOVE
+    MD_FILES *files = NULL;
+    if (RdcuPlatIsVmm()) {
+        files = RdcuMdWdFilesAllocate();
+        if (!files) return STATUS_INSUFFICIENT_RESOURCES;
+    }
+#endif
     NTSTATUS status = PcAddAdapterDevice(driver, pdo, Start, RDCUMD_MAX_PORTS, PORT_CLASS_DEVICE_EXTENSION_SIZE + sizeof(EXT));
     RdcuClStartTrace("PcAddAdapterDevice status", status, 0, 0, 0);
-    if (!NT_SUCCESS(status)) return status;
-    PDEVICE_OBJECT lower = pdo, fdo = pdo->AttachedDevice;
-    while (fdo && fdo->DriverObject != driver) { lower = fdo; fdo = fdo->AttachedDevice; }
-    RdcuClStartTrace("AddDevice status", fdo ? STATUS_SUCCESS : STATUS_NO_SUCH_DEVICE, 0, 0, 0);
-    if (!fdo) return STATUS_NO_SUCH_DEVICE;
-    Extension(fdo)->Pdo = pdo; Extension(fdo)->Lower = lower; Extension(fdo)->Adapter = NULL;
-    return STATUS_SUCCESS;
+    if (NT_SUCCESS(status)) {
+        PDEVICE_OBJECT lower = pdo, fdo = pdo->AttachedDevice;
+        while (fdo && fdo->DriverObject != driver) { lower = fdo; fdo = fdo->AttachedDevice; }
+        status = fdo ? STATUS_SUCCESS : STATUS_NO_SUCH_DEVICE;
+        RdcuClStartTrace("AddDevice status", status, 0, 0, 0);
+        if (fdo) {
+            EXT *ext = Extension(fdo);
+            ext->Pdo = pdo; ext->Lower = lower; ext->Adapter = NULL;
+#ifdef RDCUMD_9X_REMOVE
+            ext->Surprised = FALSE;
+            if (files) RdcuMdWdFilesAttach(files, fdo);
+#endif
+        }
+    }
+#ifdef RDCUMD_9X_REMOVE
+    if (!NT_SUCCESS(status) && files) ExFreePool(files);
+#endif
+    return status;
 }
+
+#endif /* !RDCUMD_SHARED_AUDIO */
+
+#ifdef RDCUMD_9X_REMOVE
+static void FileOpenRelease(MD_FILE_OPEN *entry)
+{
+    if (entry && !InterlockedDecrement(&entry->Refs)) ExFreePool(entry);
+}
+
+static NTSTATUS CompleteFileIrp(PIRP irp, NTSTATUS status)
+{
+    irp->IoStatus.Status = status;
+    irp->IoStatus.Information = 0;
+    IoCompleteRequest(irp, IO_NO_INCREMENT);
+    return status;
+}
+
+/* A KS pin name carries KSPIN_CONNECT after the object class and separator.
+   Identify the class even when the connection data cannot tell us the direction. */
+static int PinRequest(PFILE_OBJECT file, ULONG *pin)
+{
+    static const WCHAR prefix[] = KSSTRING_Pin L"\\";
+    const ULONG prefixBytes = sizeof(prefix) - sizeof(WCHAR);
+    *pin = (ULONG)-1;
+    if (!file) return MdUnknownFile;
+    const UNICODE_STRING *name = &file->FileName;
+    if (!name->Buffer || name->Length < prefixBytes) return MdUnknownFile;
+    for (ULONG i = 0; i < sizeof(prefix) / sizeof(*prefix) - 1; ++i) {
+        WCHAR ch = name->Buffer[i];
+        if (ch >= L'a' && ch <= L'f') ch -= L'a' - L'A';
+        if (ch != prefix[i]) return MdUnknownFile;
+    }
+    *pin = (ULONG)-2;
+    if (name->Length >= prefixBytes + sizeof(KSPIN_CONNECT)) {
+        RtlCopyMemory(pin, (PUCHAR)name->Buffer + prefixBytes +
+                      FIELD_OFFSET(KSPIN_CONNECT, PinId), sizeof(*pin));
+        return MdFileNamedPin(*pin, SharedAudio);
+    }
+    return MdUnknownPin;
+}
+
+#ifdef RDCUMD_START_TRACE
+static ULONG FileOpens(PDEVICE_OBJECT fdo)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    ULONG count = files ? (ULONG)files->Opens.Count : (ULONG)-1;
+    KeReleaseSpinLock(&FilesLock, irql);
+    return count;
+}
+#endif
+
+static NTSTATUS CreateDispatch(PDEVICE_OBJECT fdo, PIRP irp)
+{
+    PFILE_OBJECT file = IoGetCurrentIrpStackLocation(irp)->FileObject;
+    ULONG pinId;
+    int kind = PinRequest(file, &pinId);
+#ifdef RDCUMD_START_TRACE
+    BOOLEAN captureRequest = (BOOLEAN)(kind == MdCapturePin && file->RelatedFileObject);
+    RdcuClStartTrace("create name", (ULONG)(ULONG_PTR)file,
+                     file ? file->FileName.Length : 0,
+                     file ? (ULONG)(ULONG_PTR)file->RelatedFileObject : 0, pinId);
+#endif
+    MD_PIN *pin = NULL;
+    if (file) {
+        pin = (MD_PIN *)ExAllocatePoolWithTag(NonPagedPool, sizeof(*pin), 'oDmR');
+        if (pin) {
+            RtlZeroMemory(pin, sizeof(*pin));
+            pin->Open.File = file;
+            pin->Open.Kind = kind;
+            pin->Open.PinState = MD_PIN_STATE_UNKNOWN;
+        }
+    }
+
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    if (!files || files->Removing) {
+        KeReleaseSpinLock(&FilesLock, irql);
+        if (pin) ExFreePool(pin);
+#ifdef RDCUMD_START_TRACE
+        RdcuClStartTrace("create classify", (ULONG)(ULONG_PTR)file, captureRequest, 0, 0);
+#endif
+        return CompleteFileIrp(irp, STATUS_DEVICE_NOT_CONNECTED);
+    }
+#ifdef RDCUMD_START_TRACE
+    ULONG opens = (ULONG)files->Opens.Count;
+#endif
+    if (pin) {
+        /* The list and the dispatch each own a reference. */
+        pin->Open.Refs = 2;
+        MdFileCreateBegin(&files->Opens, &pin->Open, KeGetCurrentThread());
+    } else {
+        ++files->UntrackedCreates;
+    }
+    ++files->Dispatches;
+    KeReleaseSpinLock(&FilesLock, irql);
+
+    ObReferenceObject(fdo);
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace("create in", opens, (ULONG)(ULONG_PTR)fdo, (ULONG)(ULONG_PTR)file, 0);
+#endif
+    /* PortCls shares this stack location, including on power-queued creates. */
+    NTSTATUS status = PortCreate(fdo, irp);
+
+    MD_FILE_OPEN *closed = NULL;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    if (pin) {
+        MdFileCreateEnd(&files->Opens, &pin->Open, (BOOLEAN)(status != STATUS_PENDING &&
+                        NT_SUCCESS(status)));
+        if (!NT_SUCCESS(status)) closed = MdFileClose(&files->Opens, NULL, &pin->Open);
+    } else {
+        --files->UntrackedCreates;
+    }
+#ifdef RDCUMD_START_TRACE
+    opens = (ULONG)files->Opens.Count;
+    BOOLEAN streamSeen = (BOOLEAN)(pin && pin->Open.StreamSeen);
+    BOOLEAN capture = (BOOLEAN)(pin && pin->Open.Kind == MdCapturePin);
+#endif
+    BOOLEAN resume = FilesDispatchDone(files);
+    KeReleaseSpinLock(&FilesLock, irql);
+    FileOpenRelease(closed);
+    if (pin) FileOpenRelease(&pin->Open);
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace("create classify", (ULONG)(ULONG_PTR)file,
+                     captureRequest, streamSeen, capture);
+    RdcuClStartTrace("create out", opens, (ULONG)(ULONG_PTR)fdo,
+                     (ULONG)(ULONG_PTR)file, (ULONG)status);
+#endif
+    if (resume) DeferQueue(&files->DispatchDefer);
+    ObDereferenceObject(fdo);
+    return status;
+}
+
+static NTSTATUS FileDispatch(PDEVICE_OBJECT fdo, PIRP irp)
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(irp);
+    BOOLEAN cleanup = (BOOLEAN)(stack->MajorFunction == IRP_MJ_CLEANUP);
+    PFILE_OBJECT file = stack->FileObject;
+    ObReferenceObject(fdo);
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace(cleanup ? "cleanup in" : "close in", FileOpens(fdo),
+                     (ULONG)(ULONG_PTR)fdo, (ULONG)(ULONG_PTR)file, 0);
+#endif
+    KIRQL irql;
+    MD_FILE_OPEN *closed = NULL;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    MD_FILE_OPEN *open = files ? MdFileFind(&files->Opens, file) : NULL;
+    BOOLEAN resetting = (BOOLEAN)(open && open->Resetting);
+    BOOLEAN tracked = (BOOLEAN)(open && !resetting && !files->Finishing);
+    BOOLEAN counted = (BOOLEAN)(files && !resetting);
+    if (resetting) {
+        /* The file and its KS context survive until close completes. Queue
+           teardown during the state changes and reset, including reentrant teardown. */
+        MD_PIN *pin = (MD_PIN *)open;
+        IoMarkIrpPending(irp);
+        if (cleanup) pin->Cleanup = irp;
+        else pin->Close = irp;
+    } else if (counted) {
+        if (open) closed = MdFileClose(&files->Opens, NULL, open);
+        if (tracked) ++files->Dispatches;
+        ++files->Closes;
+        ++files->Activity;
+    }
+    KeReleaseSpinLock(&FilesLock, irql);
+    FileOpenRelease(closed);
+    NTSTATUS status = resetting ? STATUS_PENDING : (cleanup ? PortCleanup : PortClose)(fdo, irp);
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace(cleanup ? "cleanup out" : "close out", FileOpens(fdo),
+                     (ULONG)(ULONG_PTR)fdo, (ULONG)(ULONG_PTR)file, (ULONG)status);
+#endif
+    if (counted) {
+        KeAcquireSpinLock(&FilesLock, &irql);
+        /* The capped hold can return to PortCls before this frame exits. */
+        files = FilesFind(fdo);
+        BOOLEAN resume = FALSE;
+        if (files) {
+            --files->Closes;
+            ++files->Activity;
+            if (tracked) resume = FilesDispatchDone(files);
+        }
+        KeReleaseSpinLock(&FilesLock, irql);
+        if (resume) DeferQueue(&files->DispatchDefer);
+    }
+    ObDereferenceObject(fdo);
+    return status;
+}
+
+static NTSTATUS ReadDispatch(PDEVICE_OBJECT fdo, PIRP irp, PDRIVER_DISPATCH dispatch,
+                             BOOLEAN ksStream)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    BOOLEAN track = (BOOLEAN)(files && !files->Removing);
+    MD_FILE_OPEN *open = NULL;
+    if (track) {
+        open = MdFileFind(&files->Opens, IoGetCurrentIrpStackLocation(irp)->FileObject);
+        if (open) InterlockedIncrement(&open->Refs);
+        ++files->Dispatches;
+    }
+    KeReleaseSpinLock(&FilesLock, irql);
+    /* Removal still lets PortCls receive capture reads while KS resets. */
+    if (!track) return dispatch(fdo, irp);
+
+    NTSTATUS status = dispatch(fdo, irp);
+
+    KeAcquireSpinLock(&FilesLock, &irql);
+    /* A read accepted by PortCls can follow a replay outside our create frame. */
+#ifdef RDCUMD_START_TRACE
+    BOOLEAN wasReady = (BOOLEAN)(open && open->Kind == MdCapturePin && open->Created);
+#endif
+    if (open && NT_SUCCESS(status)) MdFileRead(open, ksStream, (BOOLEAN)(status == STATUS_PENDING));
+#ifdef RDCUMD_START_TRACE
+    BOOLEAN learnedCapture = (BOOLEAN)(open && open->Kind == MdCapturePin && open->Created && !wasReady);
+#endif
+    BOOLEAN resume = FilesDispatchDone(files);
+    KeReleaseSpinLock(&FilesLock, irql);
+#ifdef RDCUMD_START_TRACE
+    if (learnedCapture)
+        RdcuClStartTrace("read capture file", (ULONG)(ULONG_PTR)open->File, (ULONG)status, 0, 0);
+#endif
+    FileOpenRelease(open);
+    if (resume) DeferQueue(&files->DispatchDefer);
+    return status;
+}
+
+static NTSTATUS CaptureReadDispatch(PDEVICE_OBJECT fdo, PIRP irp)
+{
+    return ReadDispatch(fdo, irp, PortRead, FALSE);
+}
+
+static NTSTATUS ControlDispatch(PDEVICE_OBJECT fdo, PIRP irp)
+{
+    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(irp);
+    if (stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_READ_STREAM)
+        return ReadDispatch(fdo, irp, PortControl, TRUE);
+#ifdef RDCUMD_START_TRACE
+    if (stack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_RESET_STATE) {
+        ULONG fileId = (ULONG)(ULONG_PTR)stack->FileObject;
+        RdcuClStartTrace("reset ioctl in", (ULONG)(ULONG_PTR)fdo, fileId, 0, 0);
+        NTSTATUS status = PortControl(fdo, irp);
+        RdcuClStartTrace("reset ioctl out", (ULONG)(ULONG_PTR)fdo, fileId, (ULONG)status, 0);
+        return status;
+    }
+#endif
+    return PortControl(fdo, irp);
+}
+
+enum { PinIoDispatching, PinIoCompleted, PinIoDetached };
+
+struct MD_PIN_IO {
+    MD_DEFER Defer;
+    MD_FILES *Files;
+    PIRP Irp;
+    MD_REMOVE_STEP Step;
+    KSPROPERTY Property;
+    KSSTATE PinState;
+    KSRESET ResetPhase;
+    LONG State;
+};
+
+static NTSTATUS FinishRemove9x(MD_FILES *files);
+
+static VOID ResumeAfterDispatches(PVOID context)
+{
+    FinishRemove9x((MD_FILES *)context);
+}
+
+/* Caller holds FilesLock. The last dispatch queues the continuation. */
+static BOOLEAN WaitForDispatches(MD_FILES *files)
+{
+    if (!files->Dispatches) return FALSE;
+    DeferInit(&files->DispatchDefer, files->Fdo, ResumeAfterDispatches, files);
+    IoMarkIrpPending(files->RemoveIrp);
+    files->WaitingForDispatches = TRUE;
+    return TRUE;
+}
+
+static VOID ResumeRemove9x(PVOID context)
+{
+    MD_PIN_IO *request = (MD_PIN_IO *)context;
+    MD_FILES *files = request->Files;
+    ExFreePool(request->Irp);
+    ExFreePool(request);
+    FinishRemove9x(files);
+}
+
+#ifdef RDCUMD_START_TRACE
+static void TracePinResult(MD_FILES *files, MD_REMOVE_STEP step, NTSTATUS status, LONG state)
+{
+    ULONG file = (ULONG)(ULONG_PTR)files->ResetPin->Open.File;
+    switch (step) {
+    case MdQueryState:
+        RdcuClStartTrace("remove state query", file, (ULONG)status, (ULONG)state, 0);
+        break;
+    case MdSetPause:
+        RdcuClStartTrace("remove state pause", file, (ULONG)status, 0, 0);
+        break;
+    case MdSetStop:
+        RdcuClStartTrace("remove state stop", file, (ULONG)status, 0, !NT_SUCCESS(status));
+        break;
+    default:
+        RdcuClStartTrace("remove reset out", file, (ULONG)status,
+                         step == MdResetBegin ? KSRESET_BEGIN : KSRESET_END, !NT_SUCCESS(status));
+        break;
+    }
+}
+
+#endif
+
+static NTSTATUS PinIoComplete(PDEVICE_OBJECT, PIRP irp, PVOID context)
+{
+    MD_PIN_IO *request = (MD_PIN_IO *)context;
+    NTSTATUS status = irp->IoStatus.Status;
+    LONG state = MD_PIN_STATE_UNKNOWN;
+    PVOID buffer = irp->AssociatedIrp.SystemBuffer;
+    /* KS can buffer a property request. This completion takes over the
+       I/O manager's copy-out and free for our private IRP. */
+    if (request->Step == MdQueryState && NT_SUCCESS(status)) {
+        if (buffer && (irp->Flags & IRP_BUFFERED_IO) &&
+            irp->IoStatus.Information >= sizeof(request->PinState))
+            RtlCopyMemory(&request->PinState, buffer, sizeof(request->PinState));
+        if ((ULONG)request->PinState <= KSSTATE_RUN) state = (LONG)request->PinState;
+    }
+    if (buffer && (irp->Flags & IRP_DEALLOCATE_BUFFER)) ExFreePool(buffer);
+#ifdef RDCUMD_START_TRACE
+    TracePinResult(request->Files, request->Step, status, state);
+#endif
+    /* Still attempt the remaining steps if a pin request fails. */
+    request->Files->RemoveStep = MdRemovePinNext(request->Step, state);
+    if (InterlockedExchange(&request->State, PinIoCompleted) == PinIoDetached)
+        DeferQueue(&request->Defer);
+    return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+/* TRUE lets removal advance immediately. A pending pin request owns the
+   continuation after the bounded poll, including any queued pin teardown. */
+static BOOLEAN SendPinIo(MD_FILES *files)
+{
+    static const GUID connection = {STATICGUIDOF(KSPROPSETID_Connection)};
+    MD_REMOVE_STEP step = files->RemoveStep;
+    PDEVICE_OBJECT fdo = files->Fdo;
+    PFILE_OBJECT file = (PFILE_OBJECT)files->ResetPin->Open.File;
+    USHORT size = IoSizeOfIrp(fdo->StackSize);
+    MD_PIN_IO *request = (MD_PIN_IO *)ExAllocatePoolWithTag(NonPagedPool, sizeof(*request), 'rDmR');
+    PIRP irp = request ? (PIRP)ExAllocatePoolWithTag(NonPagedPool, size, 'iDmR') : NULL;
+    if (!irp) {
+        if (request) ExFreePool(request);
+        RdcuClStartTrace("remove pin ioctl allocation failed", (ULONG)(ULONG_PTR)file,
+                         (ULONG)STATUS_INSUFFICIENT_RESOURCES, (ULONG)step, 0);
+        files->RemoveStep = MdRemovePinNext(step, MD_PIN_STATE_UNKNOWN);
+        return TRUE;
+    }
+    request->Files = files;
+    request->Irp = irp;
+    request->Step = step;
+    request->State = PinIoDispatching;
+    DeferInit(&request->Defer, fdo, ResumeRemove9x, request);
+    IoInitializeIrp(irp, size, fdo->StackSize);
+    irp->RequestorMode = KernelMode;
+    irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    irp->Tail.Overlay.OriginalFileObject = file;
+
+    PIO_STACK_LOCATION stack = IoGetNextIrpStackLocation(irp);
+    stack->MajorFunction = IRP_MJ_DEVICE_CONTROL;
+    stack->FileObject = file;
+    BOOLEAN isReset = (BOOLEAN)(step == MdResetBegin || step == MdResetEnd);
+    if (isReset) {
+        request->ResetPhase = step == MdResetBegin ? KSRESET_BEGIN : KSRESET_END;
+        stack->Parameters.DeviceIoControl.IoControlCode = IOCTL_KS_RESET_STATE;
+        stack->Parameters.DeviceIoControl.InputBufferLength = sizeof(request->ResetPhase);
+        stack->Parameters.DeviceIoControl.Type3InputBuffer = &request->ResetPhase;
+    } else {
+        request->Property.Set = connection;
+        request->Property.Id = KSPROPERTY_CONNECTION_STATE;
+        request->Property.Flags = step == MdQueryState ? KSPROPERTY_TYPE_GET : KSPROPERTY_TYPE_SET;
+        request->PinState = step == MdQueryState ? (KSSTATE)MD_PIN_STATE_UNKNOWN :
+                            step == MdSetPause ? KSSTATE_PAUSE : KSSTATE_STOP;
+        stack->Parameters.DeviceIoControl.IoControlCode = IOCTL_KS_PROPERTY;
+        stack->Parameters.DeviceIoControl.InputBufferLength = sizeof(request->Property);
+        stack->Parameters.DeviceIoControl.Type3InputBuffer = &request->Property;
+        stack->Parameters.DeviceIoControl.OutputBufferLength = sizeof(request->PinState);
+        irp->UserBuffer = &request->PinState;
+    }
+    IoSetCompletionRoutine(irp, PinIoComplete, request, TRUE, TRUE, TRUE);
+
+#ifdef RDCUMD_START_TRACE
+    ULONG traceStep = isReset ? (ULONG)request->ResetPhase : (ULONG)step;
+    RdcuClStartTrace(isReset ? "remove reset in" : "remove state ioctl in",
+                     (ULONG)(ULONG_PTR)file, (ULONG)STATUS_PENDING, traceStep, 0);
+    NTSTATUS status = IoCallDriver(fdo, irp);
+    RdcuClStartTrace(isReset ? "remove reset dispatch" : "remove state ioctl dispatch",
+                     (ULONG)(ULONG_PTR)file, (ULONG)status, traceStep, 0);
+#else
+    (void)IoCallDriver(fdo, irp);
+#endif
+    for (ULONG i = 0; i < 1000; ++i) {
+        if (InterlockedCompareExchange(&request->State, PinIoCompleted, PinIoCompleted) == PinIoCompleted) {
+            ExFreePool(irp);
+            ExFreePool(request);
+            ObDereferenceObject(fdo);  /* DeferInit's reference */
+            return TRUE;
+        }
+        KeStallExecutionProcessor(10);
+    }
+
+    RdcuClStartTrace(isReset ? "remove reset pending" : "remove state ioctl pending",
+                     (ULONG)(ULONG_PTR)file, (ULONG)status, traceStep, 0);
+    IoMarkIrpPending(files->RemoveIrp);
+    if (InterlockedExchange(&request->State, PinIoDetached) == PinIoCompleted)
+        DeferQueue(&request->Defer);
+    return FALSE;
+}
+
+static void ReleaseResetPin(MD_FILES *files)
+{
+    MD_PIN *pin = files->ResetPin;
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    PIRP cleanup = pin->Cleanup, close = pin->Close;
+    MD_FILE_OPEN *closed = cleanup || close ? MdFileClose(&files->Opens, NULL, &pin->Open) : NULL;
+    pin->Open.Resetting = FALSE;
+    files->ResetPin = NULL;
+    KeReleaseSpinLock(&FilesLock, irql);
+    if (cleanup) FileDispatch(files->Fdo, cleanup);
+    if (close) FileDispatch(files->Fdo, close);
+    FileOpenRelease(closed);
+}
+
+static NTSTATUS FinishRemove9x(MD_FILES *files)
+{
+    PDEVICE_OBJECT fdo = files->Fdo;
+    KIRQL irql;
+#ifdef RDCUMD_START_TRACE
+    if (!files->ResetPassTraced) {
+        ULONG tracked = 0, selected = 0;
+        KeAcquireSpinLock(&FilesLock, &irql);
+        ULONG opens = (ULONG)files->Opens.Count;
+        for (MD_FILE_OPEN *open = files->Opens.Head; open; open = open->Next) {
+            if (open->Kind != MdUnknownFile) ++tracked;
+            if (irql == PASSIVE_LEVEL && MdFileCanReset(open, !SharedAudio)) ++selected;
+        }
+        files->ResetPassTraced = TRUE;
+        KeReleaseSpinLock(&FilesLock, irql);
+        RdcuClStartTrace("remove pins n", tracked, selected, (ULONG)(ULONG_PTR)fdo, opens);
+    }
+#endif
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL) {
+        for (;;) {
+            if (!files->ResetPin) {
+                KeAcquireSpinLock(&FilesLock, &irql);
+                files->ResetPin = (MD_PIN *)MdFileClaimReset(&files->Opens, !SharedAudio);
+                KeReleaseSpinLock(&FilesLock, irql);
+                if (!files->ResetPin) break;
+#ifdef RDCUMD_START_TRACE
+                RdcuClStartTrace("remove pin", (ULONG)(ULONG_PTR)files->ResetPin->Open.File,
+                                 files->ResetPin->Open.Kind, files->ResetPin->Open.StreamSeen, 0);
+#endif
+                LONG state = InterlockedCompareExchange(&files->ResetPin->Open.PinState,
+                                                        MD_PIN_STATE_UNKNOWN, MD_PIN_STATE_UNKNOWN);
+                files->RemoveStep = MdRemovePinStart(state);
+#ifdef RDCUMD_START_TRACE
+                if (state == KSSTATE_STOP)
+                    RdcuClStartTrace("remove state already stop", (ULONG)(ULONG_PTR)files->ResetPin->Open.File,
+                                     STATUS_SUCCESS, 0, 0);
+#endif
+            }
+            while (files->RemoveStep != MdPinDone) {
+                if (!SendPinIo(files)) return STATUS_PENDING;
+            }
+            ReleaseResetPin(files);
+        }
+    }
+
+    /* Teardown can unlink a pin during the reset pass. Drain those calls
+       before entering PortCls, where the release hold accounts for teardown. */
+    KeAcquireSpinLock(&FilesLock, &irql);
+    BOOLEAN busy = WaitForDispatches(files);
+    if (!busy) files->Finishing = TRUE;
+    KeReleaseSpinLock(&FilesLock, irql);
+    if (busy) return STATUS_PENDING;
+
+    RdcuClStartTrace("remove PortCls in", (ULONG)(ULONG_PTR)fdo, 0, 0, 0);
+    NTSTATUS status = files->Finish(fdo, files->RemoveIrp);
+    RdcuClStartTrace("remove PortCls out", (ULONG)(ULONG_PTR)fdo, (ULONG)status, 0, 0);
+    KeAcquireSpinLock(&FilesLock, &irql);
+    RemoveEntryList(&files->Link);
+    KeReleaseSpinLock(&FilesLock, irql);
+    while (files->Opens.Head) {
+        MD_FILE_OPEN *entry = files->Opens.Head;
+        files->Opens.Head = entry->Next;
+        FileOpenRelease(entry);
+    }
+    ExFreePool(files);
+    ObDereferenceObject(fdo);
+    return status;
+}
+
+NTSTATUS RdcuMdWdRemove9x(PDEVICE_OBJECT fdo, PIRP irp, BOOLEAN surprised,
+                          void (*shutdown)(PDEVICE_OBJECT), PDRIVER_DISPATCH finish)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    if (files) files->Removing = TRUE;
+    KeReleaseSpinLock(&FilesLock, irql);
+
+    /* Stop the owning glue before the D0 request or any KS pin reset. */
+    shutdown(fdo);
+    if (!files) return finish(fdo, irp);
+
+    KeAcquireSpinLock(&FilesLock, &irql);
+    BOOLEAN wake = MdFileWake(surprised, files->Down);
+    KeReleaseSpinLock(&FilesLock, irql);
+
+    /* Keep the FDO identity valid until its accounting is unlinked. */
+    ObReferenceObject(fdo);
+    files->RemoveIrp = irp;
+    files->Finish = finish;
+    files->Surprised = surprised;
+    if (wake) {
+        RdcuClStartTrace("remove D0 request", (ULONG)(ULONG_PTR)fdo, 0, 0, 0);
+        NTSTATUS status = PcRequestNewPowerState(fdo, PowerDeviceD0);
+#ifdef RDCUMD_START_TRACE
+        KeAcquireSpinLock(&FilesLock, &irql);
+        BOOLEAN cleared = (BOOLEAN)!files->Down;
+        KeReleaseSpinLock(&FilesLock, irql);
+        RdcuClStartTrace("remove D0 return", (ULONG)(ULONG_PTR)fdo, (ULONG)status, cleared, 0);
+#else
+        (void)status;
+#endif
+    }
+    /* An admitted dispatch can still hand a read or a new pin to KS.
+       Let its dispatch frame unwind before starting the reset pass. */
+    KeAcquireSpinLock(&FilesLock, &irql);
+    BOOLEAN busy = WaitForDispatches(files);
+    KeReleaseSpinLock(&FilesLock, irql);
+    return busy ? STATUS_PENDING : FinishRemove9x(files);
+}
+
+MD_FILES *RdcuMdWdFilesAllocate()
+{
+    MD_FILES *files = (MD_FILES *)ExAllocatePoolWithTag(NonPagedPool, sizeof(MD_FILES), 'fDmR');
+    if (files) RtlZeroMemory(files, sizeof(*files));
+    return files;
+}
+
+void RdcuMdWdFilesAttach(MD_FILES *files, PDEVICE_OBJECT fdo)
+{
+    KIRQL irql;
+    files->Fdo = fdo;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    InsertTailList(&FilesList, &files->Link);
+    KeReleaseSpinLock(&FilesLock, irql);
+}
+
+void RdcuMdWdArmHold(PDEVICE_OBJECT fdo)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&FilesLock, &irql);
+    MD_FILES *files = FilesFind(fdo);
+    if (files) files->Remover = KeGetCurrentThread();
+    KeReleaseSpinLock(&FilesLock, irql);
+}
+
+void RdcuMdWdFilesInit()
+{
+    DerefTarget = (PVOID)ObfDereferenceObject;
+    KeInitializeSpinLock(&FilesLock);
+    InitializeListHead(&FilesList);
+}
+
+void RdcuMdWdWrapFiles(PDRIVER_OBJECT driver)
+{
+    PortCreate = driver->MajorFunction[IRP_MJ_CREATE];
+    PortCleanup = driver->MajorFunction[IRP_MJ_CLEANUP];
+    PortClose = driver->MajorFunction[IRP_MJ_CLOSE];
+    PortControl = driver->MajorFunction[IRP_MJ_DEVICE_CONTROL];
+    PortRead = driver->MajorFunction[IRP_MJ_READ];
+    driver->MajorFunction[IRP_MJ_CREATE] = CreateDispatch;
+    driver->MajorFunction[IRP_MJ_CLEANUP] = FileDispatch;
+    driver->MajorFunction[IRP_MJ_CLOSE] = FileDispatch;
+    driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = ControlDispatch;
+    driver->MajorFunction[IRP_MJ_READ] = CaptureReadDispatch;
+}
+
+#ifdef RDCUMD_SHARED_AUDIO
+BOOLEAN RdcuMdWdCreatesClosed(PDEVICE_OBJECT fdo) { return FilesRemoving(fdo); }
+void RdcuMdWdFilesPower(PDEVICE_OBJECT fdo, BOOLEAN down) { FilesPower(fdo, down); }
+MD_FILE_OPEN *RdcuMdWdPinStream(PDEVICE_OBJECT fdo, ULONG pin, BOOLEAN capture)
+{
+    return FilesStream(fdo, pin, capture);
+}
+void RdcuMdWdPinRelease(PDEVICE_OBJECT fdo, MD_FILE_OPEN *open)
+{
+    FileOpenRelease(open);
+    FilesStreamDestroyed(fdo);
+}
+void RdcuMdWdPinState(MD_FILE_OPEN *open, KSSTATE state)
+{
+    if (open) InterlockedExchange(&open->PinState, state);
+}
+#endif
+#endif /* RDCUMD_9X_REMOVE */
+
+#ifndef RDCUMD_SHARED_AUDIO
+#ifdef RDCUMD_9X_REMOVE
+static void ShutdownForRemove(PDEVICE_OBJECT fdo)
+{
+    Device *d = Extension(fdo)->Adapter;
+    if (d) d->Shutdown();
+}
+
+static NTSTATUS FinishPortRemove(PDEVICE_OBJECT fdo, PIRP irp)
+{
+    EXT *ext = Extension(fdo);
+    Device *d = ext->Adapter;
+    ext->Adapter = NULL;
+    if (d) d->Release();
+    RdcuMdWdArmHold(fdo);
+    return PortPnp(fdo, irp);
+}
+#endif
 
 static NTSTATUS Pnp(PDEVICE_OBJECT fdo, PIRP irp)
 {
     UCHAR minor = IoGetCurrentIrpStackLocation(irp)->MinorFunction;
+#ifdef RDCUMD_START_TRACE
+    if (minor == IRP_MN_REMOVE_DEVICE)
+        RdcuClStartTrace("pnp remove in", (ULONG)(ULONG_PTR)fdo, 0, 0, 0);
+    else if (minor == IRP_MN_SURPRISE_REMOVAL)
+        RdcuClStartTrace("pnp surprise in", (ULONG)(ULONG_PTR)fdo, 0, 0, 0);
+    else if (minor == IRP_MN_STOP_DEVICE)
+        RdcuClStartTrace("pnp stop in", (ULONG)(ULONG_PTR)fdo, 0, 0, 0);
+#endif
     if (minor == IRP_MN_QUERY_STOP_DEVICE) {
         /* No resources to rebalance and no restart path: refuse the stop. */
         irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
@@ -618,14 +1506,25 @@ static NTSTATUS Pnp(PDEVICE_OBJECT fdo, PIRP irp)
          * so a client with open MIDI streams could never close them and the
          * REMOVE that follows the last close would never come. Its streams
          * keep working against the closed gate (writes are dropped, reads
-         * give nothing, leaving RUN succeeds) until REMOVE, which PortCls
+         * return no data, leaving RUN succeeds) until REMOVE, which PortCls
          * does see. */
-        Device *d = Extension(fdo)->Adapter;
+        EXT *ext = Extension(fdo);
+#ifdef RDCUMD_9X_REMOVE
+        if (RdcuPlatIsVmm()) ext->Surprised = TRUE;
+#endif
+        Device *d = ext->Adapter;
         if (d) d->Shutdown();
         irp->IoStatus.Status = STATUS_SUCCESS;
         IoSkipCurrentIrpStackLocation(irp);
-        return IoCallDriver(Extension(fdo)->Lower, irp);
+        return IoCallDriver(ext->Lower, irp);
     }
+#ifdef RDCUMD_9X_REMOVE
+    BOOLEAN remove9x = (BOOLEAN)(minor == IRP_MN_REMOVE_DEVICE && RdcuPlatIsVmm());
+    if (remove9x) {
+        return RdcuMdWdRemove9x(fdo, irp, Extension(fdo)->Surprised,
+                               ShutdownForRemove, FinishPortRemove);
+    }
+#endif
     if (minor == IRP_MN_STOP_DEVICE || minor == IRP_MN_REMOVE_DEVICE) {
         Device *d = Extension(fdo)->Adapter;
         if (d) {
@@ -649,6 +1548,10 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
 #ifndef _WIN64
     DerefTarget = (PVOID)ObfDereferenceObject;
 #endif
+#ifdef RDCUMD_9X_REMOVE
+    RdcuPlatInit(path ? (const unsigned short *)path->Buffer : NULL, path ? (unsigned int)path->Length : 0);
+    if (RdcuPlatIsVmm()) RdcuMdWdFilesInit();
+#endif
     // the image held while anything of it can be called back (rdcuclaw.h;
     // record 0031, section 14, questions 930 and 933)
     RdcuClAwImage(driver);
@@ -657,8 +1560,16 @@ extern "C" NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     if (NT_SUCCESS(status)) {
         PortPnp = driver->MajorFunction[IRP_MJ_PNP];
         driver->MajorFunction[IRP_MJ_PNP] = Pnp;
+#ifdef RDCUMD_9X_REMOVE
+        if (RdcuPlatIsVmm()) RdcuMdWdWrapFiles(driver);
+#endif
     }
     return status;
 }
 
 #endif /* RDCUMD_SHARED_AUDIO */
+
+#ifdef RDCUMD_SHARED_AUDIO
+#undef DeferBody
+} /* namespace RdcuMdShared */
+#endif

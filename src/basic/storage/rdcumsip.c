@@ -336,6 +336,8 @@ unsigned int RdcuMsIpStatus(unsigned int status, const unsigned char *sense,
         return RDCUMS_IP_S_NO_DEVICE;
     case RDCUMS_S_INVALID_REQUEST:
         return RDCUMS_IP_S_INVALID_COMMAND;
+    case RDCUMS_S_RESOURCE:
+        return RDCUMS_IP_S_MEMORY_ERROR;
     default:
         break;
     }

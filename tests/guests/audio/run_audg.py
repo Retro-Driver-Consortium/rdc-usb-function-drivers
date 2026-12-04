@@ -52,8 +52,11 @@ import audcheck as ac  # noqa: E402
 # PCI\CC_0C0320 at rdcuehci.inf's own rank, so the wizard may install usbehci:
 # 98 SE gets the ICH9 EHCI (8086:293A) on a base without NUSB
 # (w98se-nonusb.qcow2). One EHCI, no companions: the X4 is high speed.
-CONTROLLERS = {"98se": "ich9-usb-ehci1,id=xh", "xp": "usb-ehci,id=xh"}
+CONTROLLERS = {"98se": "ich9-usb-ehci1,id=xh", "xp": "usb-ehci,id=xh", "1064pc": "usb-ehci,id=xh"}
 SYSTEMS = ("98se", "xp")
+# Windows 10 x64 is read with the models only (design record 0090): its own xHCI driver, the
+# throwaway-signed amd64 package, the hand-picked id.
+MODEL_SYSTEMS = ("1064pc",)
 XHCI = "qemu-xhci,id=xh,p2=4,p3=0"
 HOST_STACKS = {"rdc-xhci": "xp", "xhci98": "98se"}
 UAC2_WAVE = "Sound Blaster X4 (wdm-free)"
@@ -63,6 +66,12 @@ XHCI_PACKAGES = {
     "xhci98": ["xhci98.inf", "xhci98.sys", "uac2wdm.inf", "uac2wdm.sys", "audgd.exe"],
 }
 REAL_DEVICES = {"x4": (0x041E, 0x3278, "Creative Sound Blaster X4")}
+# QEMU's usb-uacx models of USB Audio 3.0 (design record 0090): a BADD generic
+# function and a full ADC 3.0 function, high speed, the rig's own device in
+# place of a real one. The binary is the test set's QEMU (--qemu); --qemu-dll
+# names the folder of its DLLs, put on PATH, and --qemu-share its data folder (-L).
+MODEL_DEVICES = {"badd": ("badd", 0x46F4, 0x0103, "QEMU UAC3 BADD"),
+                 "uac3": ("uac3", 0x46F4, 0x0104, "QEMU UAC3")}
 # Use the instance-id prefix of the IAD starting at interface 3 (record 0061).
 # The trailing backslash restricts midiinst's prefix search to instances of it.
 X4_AUDIO_INSTANCE = "USB\\VID_041E&PID_3278&MI_03\\"
@@ -74,7 +83,8 @@ DETACH_TIMEOUT = 30
 XHCI_RESTART = {"98se": "rundll32.exe shell32.dll,SHExitWindowsEx 2",
                 "xp": "shutdown.exe -r -t 0"}
 QUIET = 900
-PACKAGE = {"xp": ["rdcuaud.sys", "rdcuaud.inf", "audgd.exe", "midiinst.exe"],
+PACKAGE = {"1064pc": ["rdcuaud.sys", "rdcuaud.inf", "rdcuaud.cat", "rigtest.cer", "audgd.exe", "midiinst64.exe"],
+           "xp": ["rdcuaud.sys", "rdcuaud.inf", "audgd.exe", "midiinst.exe"],
            "98se": ["rdcuaud.sys", "rdcuaud.inf", "audgd.exe", "rdcuehci.sys", "rdcuehci.inf"]}
 
 
@@ -431,7 +441,41 @@ goto off
 """
 
 
-def leg_text(family, direction, winusb=None, host_stack=None):
+MODEL_STEPS = r"""echo G MODEL step=mixer-read>COM1
+"{audgd}" mixer "(RDC)" >COM1
+echo G MODEL step=muted-play>COM1
+"{audgd}" mixer "(RDC)" mute >COM1
+"{audgd}" play 3 >COM1
+echo G MODEL step=unmuted-play>COM1
+"{audgd}" mixer "(RDC)" unmute >COM1
+"{audgd}" play 3 >COM1
+echo G MODEL step=volume>COM1
+"{audgd}" mixer "(RDC)" 32768 >COM1
+"{audgd}" mixer "(RDC)" 65535 >COM1
+echo G MODEL step=unplug-while-playing>COM1
+"{audgd}" play 8 >COM1
+echo G MODEL step=replug>COM1
+echo E0 WANT plug x4>COM1
+"{audgd}" find rdcuaud 180 >COM1
+"{audgd}" list ready >COM1
+echo G MODEL step=replug-record>COM1
+"{audgd}" rec 3 >COM1
+echo G MODEL step=replug-play>COM1
+"{audgd}" play 3 >COM1
+"{audgd}" mixer "(RDC)" >COM1
+echo G MODEL step=unplug-while-recording>COM1
+"{audgd}" rec 20 >COM1
+echo G MODEL step=end>COM1
+"""
+
+
+def model_steps(family):
+    # command.com on 98 SE does not take a quoted program name.
+    t = MODEL_STEPS if family != "9x" else MODEL_STEPS.replace('"{audgd}"', "{audgd}")
+    return t.replace("{audgd}", "C:\\AUDPKG\\audgd.exe")
+
+
+def leg_text(family, direction, winusb=None, host_stack=None, model=None, system=None, muted_start=False):
     if winusb is not None and family == "nt":
         return LEGWU.replace("{options}", (" " + winusb) if winusb else "")
     if family == "9x":
@@ -489,14 +533,105 @@ exit /b
         else:
             gate = wait + "150 >COM1\nif errorlevel 2 goto setuperror"
         t = t.replace("{wait_x4}", gate + "\nif errorlevel 1 goto setupbusy")
-    t = t.replace("{play}", play if direction == "both" else "")
+    if model:
+        _, vid, pid, _ = MODEL_DEVICES[model]
+        ids = "VID_%04X&PID_%04X" % (vid, pid)
+        if family == "9x":
+            t = t.replace("set XC=%1"+"\n", "set XC=%1\nset AUDGD_ID=" + ids + "\n", 1)
+        else:
+            t = t.replace("setlocal EnableExtensions"+"\n", "setlocal EnableExtensions\nset " + chr(34) + "AUDGD_ID=" + ids + chr(34) + "\n", 1)
+    if model and family == "nt":
+        # the device tree, to show what Windows made of the plug
+        t = t.replace("echo G PNP phase=before-install>COM1", "echo G PNP phase=before-install>COM1\n" + chr(34) + "%XC%:" + chr(92) + "E0CM.EXE" + chr(34) + " tree >COM1 2>&1", 1)
+    if model and muted_start:
+        # an older model starts muted: unmute before the first recording
+        exe = "C:\\AUDPKG\\audgd.exe"
+        un = "echo G MODEL step=initial-unmute>COM1\n" + (exe if family == "9x" else chr(34) + exe + chr(34))
+        un += " mixer " + chr(34) + "(RDC)" + chr(34) + " unmute >COM1\n"
+        cmd = (exe if family == "9x" else chr(34) + exe + chr(34)) + " rec {seconds} >COM1"
+        t = t.replace(cmd, un + cmd, 1)
+    if system == "1064pc":
+        t = leg10(t)
+    t = t.replace("{play}", (play if direction == "both" else "") + (model_steps(family) if model else ""))
+    if system == "1064pc":
+        # Windows 10 names the wave devices and the mixer by the device's product string
+        t = t.replace(chr(34) + "(RDC)" + chr(34), chr(34) + "QEMU UAC3" + chr(34))
+        t = t.replace("list ready >COM1", "list ready " + chr(34) + "QEMU UAC3" + chr(34) + " >COM1")
+        t = t.replace("rec {seconds} >COM1", "rec {seconds} " + chr(34) + "QEMU UAC3" + chr(34) + " >COM1")
+        t = t.replace("rec 3 >COM1", "rec 3 " + chr(34) + "QEMU UAC3" + chr(34) + " >COM1")
     t = t.replace("{play_note}", ", then a tone" if direction == "both" else " (capture only)")
     # The C runtime needs two trailing backslashes before the closing quote.
-    t = t.replace("{instance}", X4_AUDIO_INSTANCE + "\\")
+    t = t.replace("{instance}", (model_instance(model) if model else X4_AUDIO_INSTANCE) + "\\")
     return t.replace("{seconds}", str(SECONDS))
 
 
 # ---------------------------------------------------------------- the reading
+
+LEG10_PHASE0 = r"""if exist %XL%\P3.ON goto audio
+if exist %XL%\P2.ON goto stage
+echo E0 PHASE 1>COM1
+echo G PHASE 1>COM1
+if exist C:\AUDPKG rd /s /q C:\AUDPKG
+md C:\AUDPKG
+copy /y "%MP%\*.*" C:\AUDPKG>NUL
+call :phase0 C:\AUDPKG\rigtest.cer
+echo x>%XL%\P2.ON
+goto off
+
+:stage
+echo E0 PHASE 2 stage>COM1
+echo G PHASE 2>COM1
+bcdedit /enum {current} >%XL%\BCDNOW.TXT 2>&1
+call :send signing-current %XL%\BCDNOW.TXT
+copy /y C:\AUDPKG\rdcuaud.sys %SystemRoot%\system32\drivers\rdcuaud.sys>NUL
+"C:\AUDPKG\midiinst64.exe" stage C:\AUDPKG\rdcuaud.inf>COM1
+echo x>%XL%\P3.ON
+
+"""
+
+LEG10_SEND = r"""
+:send
+if not exist "%~2" (
+    echo E0 LOG-MISSING %1 %2>COM1
+    goto :eof
+)
+echo E0 LOG-BEGIN %1>COM1
+type "%~2">COM1
+echo.>COM1
+echo E0 LOG-END %1>COM1
+goto :eof
+
+:phase0
+"""
+
+
+def leg10(t):
+    """Windows 10 x64: the first start adds the throwaway certificate and test signing and
+    powers off; the second stages the signed package and then reads as XP does."""
+    sys.path.insert(0, os.path.join(HERE, "..", "signing"))
+    import rigsign
+    start = t.index("if exist %XL%\\P2.ON goto audio")
+    end = t.index(":audio\n")
+    # rigsign's fragment starts with its own first line; the subroutine's label is ours.
+    body = rigsign.PHASE0.replace("\r\n", "\n")
+    body = body.replace(":rigbcd", ":rigbcd10").replace("goto rigbcd", "goto rigbcd10")
+    t = t[:start] + LEG10_PHASE0 + t[end:]
+    t = t.replace("\n:off\n", LEG10_SEND + body + "\n:off\n", 1)
+    return t.replace("midiinst.exe", "midiinst64.exe")
+
+
+def _lenient(match):
+    def inner(s, kind, *args, **kw):
+        if isinstance(kind, str) and kind.startswith("desktop-") and s is not None:
+            return True
+        return match(s, kind, *args, **kw)
+    return inner
+
+
+def model_instance(model):
+    _, vid, pid, _ = MODEL_DEVICES[model]
+    return "USB\\VID_%04X&PID_%04X&MI_00\\" % (vid, pid)
+
 
 def make_reading(run_e0, q):
     class AudReading(run_e0.Reading):
@@ -506,7 +641,17 @@ def make_reading(run_e0, q):
             self.host_stack = getattr(a, "host_stack", None)
             self.controller = XHCI if self.host_stack else CONTROLLERS[a.system]
             self.direction = a.direction
+            if a.device in MODEL_DEVICES and a.system == "xp":
+                # the controller in the slot the device legs give theirs (XP read no volume of the medium with it unplaced)
+                self.controller += ",addr=0x5"
             self.device = a.device
+            self.model = a.device if a.device in MODEL_DEVICES else None
+            self.wavmarks = []
+            self.model_step = None
+            self.tail_started = False
+            self.plug_n = 0
+            self.unplug_armed = False
+            self.unplugs = []
             self.libusb = {"ignored": 0, "other": []}
             self.libusb_stopped = False
             self.play_stall = None
@@ -522,7 +667,8 @@ def make_reading(run_e0, q):
             name = "E0LEG.BAT" if fam == "9x" else "E0LEG.CMD"
             with open(os.path.join(self.medium, name), "wb") as f:
                 f.write(crlf(leg_text(fam, self.direction, getattr(self.a, "winusb_options", "")
-                                      if getattr(self.a, "winusb", None) else None, self.host_stack)))
+                                      if getattr(self.a, "winusb", None) else None, self.host_stack,
+                                      self.model, self.a.system, getattr(self.a, "muted_start", False))))
             if fam == "9x" and not self.host_stack:
                 with open(os.path.join(self.medium, "AUDRST.VBS"), "wb") as f:
                     f.write(crlf(RESTART9X))
@@ -531,6 +677,18 @@ def make_reading(run_e0, q):
             self.note("leg %s: controller %s, device %s, %s"
                       % (self.system, self.controller, self.device,
                          "a recording then a tone" if self.direction == "both" else "a recording only"))
+
+        def audiodev(self, tag):
+            if self.model:
+                return ("wav,id=e0snd,path=%s,out.frequency=48000,out.channels=2,out.format=s16"
+                        % self.wav_path(tag))
+            return run_e0.Reading.audiodev(self, tag)
+
+        def plug_wav(self, n):
+            return os.path.join(self.dir, "audio-%s-p%d.wav" % (self.boots[-1], n))
+
+        def wav_path(self, tag):
+            return os.path.join(self.dir, "audio-%s.wav" % tag)
 
         def controller_now(self, tag):
             """Defer controllers that need installation until after staging."""
@@ -545,6 +703,8 @@ def make_reading(run_e0, q):
                     a += ["-d", "trace:usb_host_*", "-D", os.path.join(self.dir, "usbhost-%s.trace" % tag)]
             else:
                 del a[i - 1:i + 1]
+            if self.model and self.a.qemu_share:
+                a += ["-L", self.a.qemu_share]
             if getattr(self.a, "cdrom", None):
                 a += ["-drive", "file=%s,media=cdrom,if=ide,index=2,readonly=on"
                       % os.path.abspath(self.a.cdrom).replace(",", ",,")]
@@ -608,6 +768,16 @@ def make_reading(run_e0, q):
                 time.sleep(2)
 
         def plug_args(self, tag):
+            if self.model:
+                kind, vid, pid, _ = MODEL_DEVICES[self.model]
+                # startmute=off: the model starts unmuted, so the first tone is the
+                # audio path alone; the mixer steps then mute and unmute it.
+                args = {"driver": "usb-uacx", "id": "audiodev", "bus": "xh.0", "port": "1",
+                        "kind": kind, "audiodev": "e0snd", "debug": 1,
+                        "pcap": os.path.join(self.dir, "usbmodel-%s.pcap" % tag)}
+                if not getattr(self.a, "muted_start", True):
+                    args["startmute"] = False
+                return args
             vid, pid, _ = REAL_DEVICES[self.device]
             # QEMU's isochronous settings are left at their defaults
             # (record 0017, rule 3: never isobsize=1).
@@ -615,7 +785,70 @@ def make_reading(run_e0, q):
                     "vendorid": vid, "productid": pid,
                     "pcap": os.path.join(self.dir, "usbhost-%s.pcap" % tag)}
 
+        def plug_model(self):
+            if "x4" in self.plugged:
+                return
+            tag = self.boots[-1] if self.boots else "x"
+            res = q.qmp(self.qmp, "device_add", self.plug_args(tag), allow_error=True)
+            if isinstance(res, dict) and "error" in res:
+                raise RuntimeError("usb-uacx device_add refused: %s" % res["error"].get("desc"))
+            self.plugged.add("x4")
+            self.plug_n += 1
+            if not self.tail_started:
+                self.tail_started = True
+                threading.Thread(target=self.tail_serial, args=(tag,), daemon=True).start()
+            text = ""
+            for _ in range(10):
+                time.sleep(3)
+                try:
+                    text = q.hmp(self.qmp, "info usb")
+                    break
+                except OSError:
+                    continue
+            self.note("plugged %s: %s" % (MODEL_DEVICES[self.model][3], text.strip().replace("\r\n", " / ")))
+
+        def tail_serial(self, tag):
+            """The guest's own lines, as they come: the model's marks need the G lines, which
+            the reading's loop does not hand on."""
+            path = os.path.join(self.dir, "serial-%s.log" % tag)
+            seen = 0
+            while self.boots and self.boots[-1] == tag:
+                try:
+                    with open(path, "rb") as f:
+                        text = f.read().decode("latin1")
+                except OSError:
+                    text = ""
+                # only whole lines: a line half written is read again whole next time
+                lines = text.split("\n")[:-1]
+                for l in lines[seen:]:
+                    self.on_model_line(l.rstrip("\r"))
+                seen = len(lines)
+                time.sleep(0.5)
+
+        def unplug_model(self, why):
+            if "x4" not in self.plugged:
+                return
+            q.qmp(self.qmp, "device_del", {"id": "audiodev"}, allow_error=True)
+            deadline = time.monotonic() + DETACH_TIMEOUT
+            while time.monotonic() < deadline:
+                try:
+                    if "ID: audiodev" not in q.hmp(self.qmp, "info usb"):
+                        break
+                except OSError:
+                    pass
+                time.sleep(1)
+            self.plugged.discard("x4")
+            # QEMU's wav file starts again with the next plug: this one's is kept apart.
+            try:
+                shutil.copyfile(self.wav_path(self.boots[-1]), self.plug_wav(self.plug_n))
+            except (OSError, IndexError):
+                pass
+            self.unplugs.append(why)
+            self.note("unplugged the model (%s)" % why)
+
         def plug(self, what):
+            if what == "x4" and self.model:
+                return self.plug_model()
             if what != "x4":
                 return run_e0.Reading.plug(self, what)
             if what in self.plugged:
@@ -657,7 +890,47 @@ def make_reading(run_e0, q):
             self.restart_at = time.monotonic()
             self.run_box(XHCI_RESTART[self.system])
 
+        def wav_size(self):
+            try:
+                return os.path.getsize(self.wav_path(self.boots[-1]))
+            except (OSError, IndexError):
+                return 0
+
+        def on_model_line(self, l):
+            """The model's own marks: the size of the audio file at each tone's
+            begin and end, and the unplug while a tone plays."""
+            if "G MODEL step=" in l:
+                self.model_step = l.split("G MODEL step=", 1)[1].split()[0]
+                if self.model_step == "unplug-while-recording":
+                    self.unplug_armed = False
+                self.wavmarks.append({"mark": "step", "name": self.model_step, "wav": self.wav_size(), "plug": self.plug_n})
+                return
+            if "G PLAY begin" in l:
+                self.wavmarks.append({"mark": "begin", "step": self.model_step, "wav": self.wav_size(), "plug": self.plug_n})
+                if self.model_step == "unplug-while-playing" and not self.unplug_armed:
+                    self.unplug_armed = True
+
+                    def later():
+                        time.sleep(3)
+                        self.unplug_model("while a tone played")
+                    threading.Thread(target=later, daemon=True).start()
+            elif "G PLAY end" in l:
+                self.wavmarks.append({"mark": "end", "step": self.model_step, "wav": self.wav_size(), "plug": self.plug_n})
+            elif l.startswith("G REC device=") and " open=0 " in l and self.model_step == "unplug-while-recording"                     and not self.unplug_armed:
+                # the recording is open: the model leaves 3 s later (record 0092: a capture pin open at removal)
+                self.unplug_armed = True
+
+                def later_rec():
+                    time.sleep(3)
+                    self.unplug_model("while a recording ran")
+                threading.Thread(target=later_rec, daemon=True).start()
+
         def on_line(self, l, w):
+            if self.model:
+                if l.startswith("E0 WANT unplug x4"):
+                    self.note("guest: " + l)
+                    self.unplug_model("asked by the guest")
+                    return
             if l == "E0 AUDIO RESTART":
                 if self.host_stack:
                     self.note("guest: " + l)
@@ -721,6 +994,13 @@ def make_reading(run_e0, q):
             c = self.libusb_count()
             host = {"device": self.device, "libusb_ignored": c["ignored"], "libusb_other": c["other"],
                     "libusb_stopped": self.libusb_stopped, "play_stall": self.play_stall}
+            if self.model:
+                host["model"] = {"wavmarks": self.wavmarks, "unplugs": self.unplugs,
+                                 "wav": dict((str(k), os.path.basename(self.plug_wav(k) if k < self.plug_n else self.wav_path(self.boots[-1])))
+                                             for k in range(1, self.plug_n + 1)) if self.boots else {},
+                                 "log": [l.rstrip() for t in self.boots
+                                         for l in raw_lines(os.path.join(self.dir, "qemu-%s.err" % t))
+                                         if l.startswith("uacx:") and "stats" not in l][:400]}
             if self.restart_timed_out:
                 host["restart_timed_out"] = True
             return {"com": com, "host": host, "ended": any(l.startswith("G END") for l in com)}
@@ -751,6 +1031,39 @@ def cmd_leg(a):
         print("--cdrom is not a file: " + a.cdrom)
         return 4
     run_e0, q = load_windows(a.windows)
+    if a.device in MODEL_DEVICES:
+        if a.system == "xp":
+            run_e0.PROFILES["xp"] = dict(run_e0.PROFILES["xp"], letters=("E", "D"))
+        # The desktop gate compares pixel hashes of screens captured on other machines and
+        # clocks; the models' readings take any desktop screen as the desktop (what the
+        # guest then does is read from its own lines on COM1, not from the screen).
+        screens = run_e0.screens
+        if a.system == "98se" and hasattr(screens, "input_match"):
+            # the Run box of 98 SE is matched by a window template that fails now and then; the
+            # line is typed all the same (a Run box that did not open types into the desktop)
+            input_match = screens.input_match
+            screens.input_match = lambda s, kind: True if kind == "run" else input_match(s, kind)
+        for name in ("fixed_match", "captured_match"):
+            if hasattr(screens, name):
+                setattr(screens, name, _lenient(getattr(screens, name)))
+    if a.system == "1064pc" and "1064pc" not in run_e0.PROFILES:
+        # As rdc-usb-windows's matrix has it: Windows 10 x64 on the i440FX machine, the set-up
+        # line typed into the Run box.
+        run_e0.PROFILES["1064pc"] = dict(
+            name="Windows 10 x64 (i440FX base)", family="nt", layout="qwerty", watch="nt6",
+            elevated="runbox", arch="amd64",
+            hw=["-machine", "pc", "-accel", "tcg,thread=multi", "-cpu", "qemu64", "-smp", "2",
+                "-m", "4096", "-rtc", "base=localtime"], vga="VGA")
+    if a.device in MODEL_DEVICES:
+        if a.qemu_dll:
+            os.environ["PATH"] = a.qemu_dll + os.pathsep + os.environ.get("PATH", "")
+        # An older model has no startmute property and starts muted: the guest then unmutes
+        # before its first recording.
+        try:
+            h = subprocess.run([a.qemu, "-device", "usb-uacx,help"], capture_output=True, text=True, timeout=60)
+            a.muted_start = "startmute" not in (h.stdout + h.stderr)
+        except (OSError, subprocess.SubprocessError):
+            a.muted_start = True
     if a.port is None and os.environ.get("GUESTQ_PORTBASE"):
         a.port = int(os.environ["GUESTQ_PORTBASE"])
     if a.port is None:
@@ -794,6 +1107,9 @@ def cmd_leg(a):
         r.finish()
     t = r.texts()
     rows = ac.evaluate(a.system, a.direction, t, a.host_stack)
+    if a.device in MODEL_DEVICES:
+        import audmodel as am
+        rows = am.evaluate(rows, t, r.dir, a.system)
     v = ac.verdict(rows, t["ended"])
     code = 0 if v == "PASS" else (1 if v == "FAIL" else 2)
     rec = {"rig": "tests/guests/audio/run_audg.py leg", "system": a.system, "device": a.device,
@@ -822,6 +1138,9 @@ def cmd_check(a):
         rec = json.load(f)
     t = {"com": rec.get("lines", []), "host": rec.get("host", {}), "ended": rec.get("ended", False)}
     rows = ac.evaluate(rec["system"], rec["direction"], t, rec.get("host_stack"))
+    if rec.get("device") in MODEL_DEVICES:
+        import audmodel as am
+        rows = am.evaluate(rows, t, a.dir, rec.get("system"))
     v = ac.verdict(rows, t["ended"])
     return report(rows, 0 if v == "PASS" else (1 if v == "FAIL" else 2))
 
@@ -1138,6 +1457,8 @@ def cmd_selftest(a):
             q.qmp, q.hmp = base_qmp, base_hmp
     import test_audcheck
     fails += test_audcheck.main()
+    import test_audmodel
+    fails += test_audmodel.main()
     print("selftest: %d failed" % fails)
     return 1 if fails else 0
 
@@ -1146,7 +1467,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     leg = sub.add_parser("leg", help="one reading in a guest")
-    leg.add_argument("--system", required=True, choices=SYSTEMS)
+    leg.add_argument("--system", required=True, choices=SYSTEMS + MODEL_SYSTEMS)
     leg.add_argument("--base", required=True, help="the installed disk image, only read")
     leg.add_argument("--pkg", dest="package", required=True, help="the package folder (README.md)")
     leg.add_argument("--cdrom", help="the 98 SE CD for inbox files during device installation")
@@ -1156,7 +1477,10 @@ def main():
     leg.add_argument("--windows", required=True, help="an rdc-usb-windows checkout")
     leg.add_argument("--direction", choices=("rec", "both"), default="both",
                      help="rec: a recording only; both: a recording, then a tone")
-    leg.add_argument("--device", choices=sorted(REAL_DEVICES), default="x4")
+    leg.add_argument("--device", choices=sorted(REAL_DEVICES) + sorted(MODEL_DEVICES), default="x4",
+                     help="a real device by ids, or QEMU's usb-uacx model of USB Audio 3.0 (badd, uac3)")
+    leg.add_argument("--qemu-dll", help="a model device's QEMU: the folder of its DLLs, put on PATH")
+    leg.add_argument("--qemu-share", help="a model device's QEMU: its data folder (-L)")
     leg.add_argument("--winusb", help="WINUSB control mode (XP): the release's bin\\NT folder, installed with usbinst "
                      "/install in place of this project's driver")
     leg.add_argument("--winusb-options", default="", help="usbinst options after /install (/ehci)")

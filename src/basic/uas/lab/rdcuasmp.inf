@@ -10,7 +10,7 @@ Signature="$CHICAGO$"
 Class=USB
 ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.2.0
+DriverVer=@DRIVERVER_DATE@,0.1.3.0
 CatalogFile.NTamd64=rdcuas.cat
 
 [Manufacturer]
@@ -43,18 +43,23 @@ HKR,,NTMPDriver,,rdcuas.sys
 
 ; The device's hardware key (Enum\USB\...): the drive's settings, no filter.
 [Uas.Dev.HW]
-AddReg=Uas.Param98.AddReg
+AddReg=Uas.Param98.AddReg,Uas.Machine98.AddReg
 
 [Uas.Param98.AddReg]
 HKR,,RdcUsbUasNoAtaPassThrough,0x00000003,00,00,00,00
 HKR,,RdcUsbUasFastReset,0x00000003,00,00,00,00
+
+[Uas.Machine98.AddReg]
+HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,RdcUsbUasMaxCommands,0x00000003,00,00,00,00
+HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,RdcUsbUasFixedTag,0x00000003,00,00,00,00
+HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,RdcUsbUasMaxPieceKB,0x00000003,00,00,00,00
 
 [Uas.MapDev]
 AddReg=Uas.AddReg
 CopyFiles=Uas.CopyFiles
 
 [Uas.MapDev.HW]
-AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg
+AddReg=Uas.Map.HW.AddReg,Uas.Param98.AddReg,Uas.Machine98.AddReg
 
 [Uas.Map.HW.AddReg]
 HKR,,upperfilters,0,"USBNTMAP.SYS"
@@ -70,7 +75,7 @@ AddService=rdcuas,0x00000002,Uas.AddService
 
 ; The device's hardware key (its Device Parameters key): the same settings.
 [Uas.Dev.NTx86.HW]
-AddReg=Uas.ParamNt.AddReg
+AddReg=Uas.ParamNt.AddReg,Uas.MachineNt.AddReg
 
 [Uas.Dev.NTamd64]
 CopyFiles=Uas.CopyFiles
@@ -79,11 +84,16 @@ CopyFiles=Uas.CopyFiles
 AddService=rdcuas,0x00000002,Uas.AddService
 
 [Uas.Dev.NTamd64.HW]
-AddReg=Uas.ParamNt.AddReg
+AddReg=Uas.ParamNt.AddReg,Uas.MachineNt.AddReg
 
 [Uas.ParamNt.AddReg]
 HKR,,RdcUsbUasNoAtaPassThrough,0x00010003,0
 HKR,,RdcUsbUasFastReset,0x00010003,0
+
+[Uas.MachineNt.AddReg]
+HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,RdcUsbUasMaxCommands,0x00010003,0
+HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,RdcUsbUasFixedTag,0x00010003,0
+HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,RdcUsbUasMaxPieceKB,0x00010003,0
 
 [Uas.AddService]
 DisplayName=%UasSvcDesc%

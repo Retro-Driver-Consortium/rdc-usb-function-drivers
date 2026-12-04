@@ -227,7 +227,7 @@ $KMutants = @(
     @{ Name = "submit-hold-lost"; File = "rdcuclaw.c"; Old = "if (!s->Ended || s->InSubmit || s->Cancelling != 0) {"; New = "if (!s->Ended || s->Cancelling != 0) {" },
     @{ Name = "cancel-hold-lost"; File = "rdcuclaw.c"; Old = "if (!s->Ended || s->InSubmit || s->Cancelling != 0) {"; New = "if (!s->Ended || s->InSubmit) {" },
     @{ Name = "sender-no-cancel"; File = "rdcuclaw.c"; Old = "cancel = (BOOLEAN)(s->CancelAsked && !s->Ended);"; New = "cancel = FALSE;" },
-    @{ Name = "sender-gap"; File = "rdcuclaw.c"; Old = "    if (!cancel) {`r`n        s->InSubmit = 0;`r`n        AwQueue(dev, s);`r`n    }`r`n    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (!cancel) {`r`n        return;`r`n    }`r`n    /* CancelAsked is set: no later cancel is made, so this is the one */`r`n    (void)IoCancelIrp(s->Irp);"; New = "    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (cancel) {`r`n        (void)IoCancelIrp(s->Irp);`r`n    }" },
+    @{ Name = "sender-gap"; File = "rdcuclaw.c"; Old = "    if (!cancel) {`r`n        s->InSubmit = 0;`r`n        AwQueue(dev, s);`r`n        if (p->IdleWait == AW_IDLE_PROGRESS) AwIdleCheck(p);`r`n    }`r`n    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (!cancel) {`r`n        return;`r`n    }`r`n    /* CancelAsked is set: no later cancel is made, so this is the one */`r`n    (void)IoCancelIrp(s->Irp);"; New = "    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (cancel) {`r`n        (void)IoCancelIrp(s->Irp);`r`n    }" },
     @{ Name = "cancel-queued-lost"; File = "rdcuclaw.c"; Old = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD) && !s->CancelAsked) {"; New = "(s->State == AW_S_BUSY || s->State == AW_S_HELD) && !s->CancelAsked) {" },
     @{ Name = "cancel-twice"; File = "rdcuclaw.c"; Old = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD) && !s->CancelAsked) {"; New = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD)) {" },
     @{ Name = "drain-no-slice"; File = "rdcuclaw.c"; Old = "(void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, &due);"; New = "(void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, NULL);" },
@@ -372,6 +372,7 @@ $BMutants = @(
 # interface the select's answer left without pipe handles (record 0050,
 # section 19; question 1171), which rdcumdwt.c's first-only shapes catch.
 $WMutants = @(
+    @{ Name = "wg-stall-at-start"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    if (vmm) RdcuClWhUseStallWaits(host);`r`n    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);" },
     @{ Name = "wg-state-direct"; Old = "    s = RdcuClWhCall(w->Host, WgSetState, &a);"; New = "    WgSetState(w->Inst, &a);`r`n    s = RDCUCL_OK;" },
     @{ Name = "wg-stop-nowait"; Old = "    if (wait) {`r`n        (void)KeWaitForSingleObject(&w->Idle,"; New = "    if (wait && w->Users == 0xFFFFFFFFUL) {`r`n        (void)KeWaitForSingleObject(&w->Idle," },
     @{ Name = "wg-gone-write-kept"; Old = "    if (s == RDCUCL_E_GONE) {`r`n        *used = size;"; New = "    if (s == RDCUCL_E_GONE) {`r`n        *used = 0;" },
@@ -382,7 +383,7 @@ $WMutants = @(
     @{ Name = "wg-power-direct"; Old = "        s = RdcuClWhSuspend(w->Host, NULL);"; New = "        RdcuMdClass.Suspend(w->Inst);`r`n        s = RDCUCL_OK;" },
     @{ Name = "wg-resume-lost"; Old = "        (void)RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME);"; New = "        (void)0;" },
     @{ Name = "wg-leave-silent"; Old = "        (void)KeSetEvent(&w->Idle, IO_NO_INCREMENT, FALSE);"; New = "        (void)0;" },
-    @{ Name = "wg-read-closed"; Old = "    if (!WgEnter(w)) {`r`n        return STATUS_SUCCESS;`r`n    }`r`n    s = RdcuMdRead"; New = "    if (!WgEnter(w)) {`r`n        *used = 1;`r`n        return STATUS_SUCCESS;`r`n    }`r`n    s = RdcuMdRead" },
+    @{ Name = "wg-read-closed"; Old = "        return STATUS_SUCCESS;`r`n    }`r`n    s = RdcuMdRead"; New = "        *used = 1;`r`n        return STATUS_SUCCESS;`r`n    }`r`n    s = RdcuMdRead" },
     @{ Name = "wg-name-unbounded"; Old = "    name[31] = 0;"; New = "    name[31] = 0x41;" },
     @{ Name = "wg-unbind-nowait"; Old = "        (void)KeWaitForSingleObject(&w->Unbound, Executive, KernelMode, FALSE, NULL);"; New = "        (void)0;" },
     @{ Name = "wg-interface-0"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    s = RdcuClWhStart(host, lower, NULL, 0);" },
@@ -567,6 +568,19 @@ function Run-WLeg {
 }
 
 $bad = $false
+# PortCls is outside the fake kernel. Check the WDM calls into the tested
+# wait and glue-stop paths as well as running the host fixtures below.
+$MidiWdm = Get-Content -Raw -LiteralPath (Join-Path $MidiDir "rdcumdwd.cpp")
+$AudioWdm = Get-Content -Raw -LiteralPath (Join-Path $Root "src/class/audio/rdcuauwd.cpp")
+$MidiReopen = [regex]::Match($MidiWdm, '(?s)STDMETHODIMP NewStream\(.*?STATUS_DEVICE_BUSY;').Value
+if ($MidiReopen -notmatch 'if \(vmm && KeGetCurrentIrql\(\) == PASSIVE_LEVEL\)\s*\{[^}]*MdWaitClosing\(slot, Stream::Closing\);' -or
+    $MidiReopen -match 'KeQueryInterruptTime|KeDelayExecutionThread' -or
+    $MidiWdm -notmatch '(?s)NTSTATUS RdcuMdWdRemove9x\(.*?shutdown\(fdo\);\s*if \(!files\).*?PcRequestNewPowerState' -or
+    $MidiWdm -notmatch 'ShutdownForRemove, FinishPortRemove\);' -or
+    $AudioWdm -notmatch 'ShutdownForRemove, FinishPortRemove\);') {
+    Write-Host "WDM VMM reopen or removal no longer uses the tested path"
+    $bad = $true
+}
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {

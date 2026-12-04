@@ -405,7 +405,7 @@ static void WgLearn(RDCUCL_INST *inst, PVOID context)
     w->MixerStatus = RdcuAuClMixerPrepare(audio, terminal, channels, &w->Mixer);
 }
 
-NTSTATUS RdcuAuWgStart(RDCUAU_WG *w, PDEVICE_OBJECT lower, const ULONG *values)
+NTSTATUS RdcuAuWgStart(RDCUAU_WG *w, PDEVICE_OBJECT lower, const ULONG *values, BOOLEAN vmm)
 {
     RDCUCL_HOST *host = NULL;
     RDCUCL_STATUS s;
@@ -421,6 +421,7 @@ NTSTATUS RdcuAuWgStart(RDCUAU_WG *w, PDEVICE_OBJECT lower, const ULONG *values)
     w->Users = 0;
     w->Open = FALSE;
     w->Suspended = FALSE;
+    w->Vmm = vmm;
     w->QueueMs = RdcuUacPlanQueueMs(values != NULL ? values[RDCUAU_CL_SET_QUEUE_MS] : UAC_QUEUE_NONE);
     KeInitializeSpinLock(&w->Lock);
     KeInitializeEvent(&w->Idle, NotificationEvent, FALSE);
@@ -476,6 +477,7 @@ void RdcuAuWgStop(RDCUAU_WG *w)
     if (w->Host == NULL) {
         return;
     }
+    if (w->Vmm) RdcuClWhUseStallWaits(w->Host);
     KeAcquireSpinLock(&w->Lock, &irql);
     w->Open = FALSE;
     wait = (BOOLEAN)(w->Users != 0);

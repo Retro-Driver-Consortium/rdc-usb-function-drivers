@@ -148,3 +148,5 @@ devnode, with continued inquiry answers and removal only after
 the orderly query succeeds. It needs cross-repository installer
 and topology work. If the guest proof shows the hold stalls more
 than PnP, the maintainers decide R3.
+
+R3 was not pursued (maintainers): the Windows ME pull-during-copy hang (issue 0076 in rdc-usb-windows) points to Windows ME's own removal path, with the hold draining and releasing correctly.

@@ -5,7 +5,7 @@
  * across another child's entry. The host excludes Detach from resets.
  */
 #include "rdcuaufn.h"
-#include "rdcuaudd.h"
+#include "rdcuaud3.h"
 
 typedef struct FnSide {
     const RDCUCL_CLASS *Class;
@@ -99,6 +99,14 @@ static RDCUCL_STATUS FnAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
         if (RdcuUacFunction(b, info.ConfigLength, control, &ac_number, &members) != UAC_OK)
             return RDCUCL_E_PARAM;
         first = ac_number;
+        count = members;
+    } else if (protocol == 0x30 && count == 0) {
+        unsigned int members;
+
+        /* Use the UAC3 parser's scope when the composite parent omits the IAD. */
+        if (RdcuUac3Function(b, info.ConfigLength, control, &members) != UAC_OK)
+            return RDCUCL_E_PARAM;
+        first = control;
         count = members;
     }
     if (protocol != 0) {

@@ -120,6 +120,7 @@ struct RdcuClHost {
     BOOLEAN                 WorkWanted;
     BOOLEAN                 WorkTimed;
     BOOLEAN                 TimerPending;
+    volatile BOOLEAN        StallWaits;      /* VMM can lose its timer during removal */
     BOOLEAN                 JoinThread;     /* WDM 1.10 answered: a thread's end also waited on the thread */
     UCHAR                   Reserved[2];
     ULONG                   WorkDue;
@@ -249,6 +250,10 @@ ULONG RdcuClSleep(RDCUCL_HOST *host, ULONG ms)
     if (host->Detaching) {
         return RDCUCL_WAIT_CANCELLED;
     }
+    if (host->StallWaits) {
+        return RdcuClAwStallWait(&host->Cancel, NULL, ms) == STATUS_TIMEOUT ?
+            RDCUCL_WAIT_ELAPSED : RDCUCL_WAIT_CANCELLED;
+    }
     if (KeWaitForSingleObject(&host->Cancel, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
         return RDCUCL_WAIT_ELAPSED;
     }
@@ -289,7 +294,8 @@ ULONG RdcuClEventWait(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG ms)
     }
     objs[0] = &host->Cancel;
     objs[1] = ev;
-    r = KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
+    r = host->StallWaits ? RdcuClAwStallWait(objs[0], objs[1], ms) :
+        KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
     if (r == STATUS_WAIT_0 + 1) {
         return RDCUCL_WAIT_SIGNALLED;
     }
@@ -649,6 +655,12 @@ static void WhJoin(RDCUCL_HOST *host, WH_THREAD *t, PKEVENT ended)
         } else {
             (void)ZwWaitForSingleObject(t->Handle, FALSE, NULL);
         }
+    } else if (host->StallWaits) {
+        ULONG i;
+
+        for (i = 0; i < 1000; ++i) {
+            KeStallExecutionProcessor(10);
+        }
     } else {
         pause.QuadPart = -100000;   /* 10 ms, relative, in 100 ns */
         (void)KeDelayExecutionThread(KernelMode, FALSE, &pause);
@@ -927,6 +939,12 @@ RDCUCL_STATUS RdcuClWhStart(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
     return RdcuClWhStartSized(host, lower, mask, interface_number, NULL, NULL);
 }
 
+void RdcuClWhUseStallWaits(RDCUCL_HOST *host)
+{
+    if (host->Dev != NULL) RdcuClAwUseStallWaits(host->Dev);
+    host->StallWaits = TRUE;
+}
+
 void RdcuClWhEnableHandback(RDCUCL_HOST *host)
 {
     host->LateHandback = TRUE;
@@ -984,6 +1002,7 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
             host->Dev = NULL;
             return s;
         }
+        if (host->StallWaits) RdcuClAwUseStallWaits(host->Dev);
         if (host->LateHandback) {
             KeAcquireSpinLock(&host->HostLock, &irql);
             ++host->Refs;

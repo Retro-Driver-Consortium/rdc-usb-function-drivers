@@ -213,7 +213,37 @@ The engine's callbacks reach the stream's ring through the glue: each direction 
 
 **PnP** (question 1043): a query to stop is refused (no resources to rebalance, no restart path, as the MIDI front end); a stop, a surprise removal and a removal shut the device down first (the gate closed, the host stopped) and are then passed to PortCls, as `uacwdm.cpp` passes them; at a removal the adapter's reference is dropped first. Streams still open after the shutdown answer at the closed gate: RUN not ready, leaving RUN taken, the position standing still. That a client can then stop and close them after a surprise removal passed to PortCls is `uacwdm.cpp`'s experience on 2000 and later; the MIDI front end records the contrary for PortCls's MIDI port on 2000 (`rdcumdwd.cpp`, at its surprise removal), so the guest round reads it (section 12.10).
 
-**The remove hold of 98 SE and ME** (question 1043), as `uacwdm.cpp` has it (its design 30): there PortCls's remove comes with no surprise removal before it while clients still hold the pins and filters, and a final release of the wave miniport before a client's close was seen to leave that close never returning, or the KS fault screen. So: each device's entry, allocated at AddDevice before the device and kept in a list outside the device extension, counts its open handles, its streams not yet destroyed and the creates and closes executing (PortCls's create and close dispatch wrapped), with the time the last ended, and PortCls's last device power state; a removal with no surprise removal before it on a system whose kernel is VMM, read as facts by `rdcuplat.c` at DriverEntry (record 0021: the WDM version is not asked), marks its thread, and a device it finds powered down is first asked back to D0 (`PcRequestNewPowerState`, `UacPlanRemoveWake`'s rule); at PortCls's first release of a miniport on that thread, at PASSIVE, once, the hold is taken (`UacPlanRemoveHoldTake`: in D0 with something left to tear down) and waits, 10 ms at a time, while a stream is not destroyed, a create or close executes, or one ended under 250 ms ago, never past 5 s (`UacPlanRemoveHold`); the entry is freed once PortCls's remove has returned. It is a timing rule, not a barrier, as that file says. The three rules are the pure part's, their numbers `uacplan.h`'s.
+**The remove hold of 98 SE and ME** (question 1043), as `uacwdm.cpp` has it (its design 30): there PortCls's remove comes with no surprise removal before it while clients still hold the pins and filters, and a final release of the wave miniport before a client's close was seen to leave that close never returning, or the KS fault screen. So: each device's entry, allocated at AddDevice before the device and kept in a list outside the device extension, counts its open handles, its streams not yet destroyed and the creates and closes executing (PortCls's create and close dispatch wrapped), with the time the last ended, and PortCls's last device power state; a removal with no surprise removal before it on a system whose kernel is VMM, read as facts by `rdcuplat.c` at DriverEntry (record 0021: the WDM version is not asked), marks its thread, and a device it finds powered down is first asked back to D0 (`PcRequestNewPowerState`, `UacPlanRemoveWake`'s rule); at PortCls's first release of a miniport on that thread, at PASSIVE, once, the hold is taken (`UacPlanRemoveHoldTake`: in D0 with something left to tear down) and waits, 10 ms at a time, while a published stream awaits destruction or a create or close dispatch is active or ran during the step, leaving after 25 consecutive quiet steps or at 500 steps, counted by iteration and never by a clock reading, since the interrupt clock can be frozen there (record 0092, as shipped for MIDI and audio on 9x); the entry is freed once PortCls's remove has returned. It is a timing rule, not a barrier, as that file says. The three rules are the pure part's, their numbers `uacplan.h`'s.
+
+
+#### VMM capture-pin removal
+
+The PortCls removal sequence from record 0092 precedes the release hold for
+rdcuaud on VMM. Close create admission, stop the audio glue and its MIDI
+children, and keep the pre-remove request for D0 on a powered-down device
+without prior surprise removal. Finish admitted file dispatches before the
+pin pass. Correlate WaveCyclic and MIDI NewStream with the create on its FDO
+and thread. Use the KS pin name and accepted stream reads for replayed
+creates. The instantiable render pin is 0 in both miniports. The MIDI capture
+pins are 1 and 3 and the WaveCyclic capture pin is 2. A shared-audio pin
+with unknown direction needs capture evidence before the pin pass.
+
+For each live capture pin, query an unknown state, set PAUSE for RUN, set
+STOP when needed, then send KSRESET_BEGIN and KSRESET_END. Use the shared
+kernel-mode KS requests, protect the pinned file from concurrent cleanup
+and close, and continue pending requests from completion. After the pin
+pass, release the adapter references and pass removal to PortCls. The
+VMM audio host switches to bounded processor stalls for its request, drain,
+and core wait bounds only from the glue stop; normal operation keeps the
+timed kernel waits. After a drain reaches its bound, progress from a
+submitter, canceller or completion wakes any further pass still needed.
+The host's legacy thread join grace period also uses stalls after the
+thread signals exit. NT keeps its existing dispatch and wait behavior.
+
+Exercise mixed pin selection, replay, state order, and audio graph pin
+numbers in the host cases. Build the audio image and check both Windows 98
+import lists. Capture removal still needs guest readings on Windows ME
+and Windows 98 SE.
 
 ### 12.8 Settings (question 1044)
 

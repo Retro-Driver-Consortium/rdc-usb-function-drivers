@@ -36,6 +36,18 @@ static const UCHAR Midi[] = {
     9, 5, 0x01, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 1, 2,
     9, 5, 0x81, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 7, 8
 };
+/* The BADD function configuration returned by XP's composite driver. */
+static const UCHAR BaddXpModel[] = {
+    0x09, 0x02, 0x44, 0x00, 0x03, 0x01, 0x00, 0xc0, 0x32,
+    0x09, 0x04, 0x00, 0x00, 0x00, 0x01, 0x01, 0x30, 0x00,
+    0x09, 0x04, 0x01, 0x00, 0x00, 0x01, 0x02, 0x30, 0x00,
+    0x09, 0x04, 0x01, 0x01, 0x01, 0x01, 0x02, 0x30, 0x00,
+    0x07, 0x05, 0x01, 0x0d, 0xc0, 0x00, 0x04,
+    0x09, 0x04, 0x02, 0x00, 0x00, 0x01, 0x02, 0x30, 0x00,
+    0x09, 0x04, 0x02, 0x01, 0x01, 0x01, 0x02, 0x30, 0x00,
+    0x07, 0x05, 0x82, 0x05, 0xc4, 0x00, 0x04
+};
+
 static UCHAR Config[2048];
 static int BoundMode, BoundSlots[1 + RDCUAU_FN_MIDI_MAX];
 static ULONG BoundAttaches, BoundDetaches;
@@ -405,9 +417,44 @@ static void TestX4(const char *path, ULONG length, ULONG mask)
     }
     CHECK(ClFhMemLive == 0 && ClFhViolations() == 0 && FakeLe.Violations == 0);
 }
+static void TestBadd(const UCHAR *config, ULONG length)
+{
+    RDCUCL_INST *audio;
+    RDCUAU_CL_INFO info;
+    RDCUCL_STATUS st;
+
+    ClFhReset(); FakeLeReset(); ClFbBind();
+    ClFhHostInit(&Host, TestSettings, sizeof(TestSettings) / sizeof(TestSettings[0]));
+    FakeLe.Config = config; FakeLe.ConfigLength = length;
+    FakeLe.IfMask = 7; FakeLe.Dev.Speed = RDCUCL_SPEED_HIGH;
+    Inst = NULL;
+    ClFhEnter(&Host, CLFH_ENT_ATTACH);
+    st = RdcuAuFnClass.Attach(&Host, FakeLeDev(), 0, &Inst);
+    ClFhLeave(&Host, CLFH_ENT_ATTACH);
+    if (st != RDCUCL_OK)
+        printf("BADD Attach returned %08lx\n", (unsigned long)st);
+    CHECK(st == RDCUCL_OK);
+    if (st == RDCUCL_OK) {
+        audio = RdcuAuFnAudio(Inst);
+        CHECK(audio != NULL && RdcuAuFnMidiCount(Inst) == 0);
+        if (audio != NULL) {
+            RdcuAuClGetInfo(audio, &info);
+            CHECK(info.Version == 3 && info.Control == 0 && info.Count == 3);
+            CHECK(info.Desc->Listed == 1 && info.Desc->AltCount == 2);
+        }
+        ClFhEnter(&Host, CLFH_ENT_DETACH);
+        RdcuAuFnClass.Detach(Inst);
+        ClFhLeave(&Host, CLFH_ENT_DETACH);
+    }
+    CHECK(ClFhMemLive == 0 && ClFhViolations() == 0 && FakeLe.Violations == 0);
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_ARGS(rdcuauftBody)
 {
+    static const UCHAR iad[] = {8, 0x0b, 0, 3, 1, 0x20, 0x30, 0};
+    UCHAR withIad[sizeof(BaddXpModel) + sizeof(iad)];
+
     if (argc != 3) {
         printf("usage: rdcuauft <sbx4-xpconf.hex> <sbx4-config0.hex>\n");
         return 2;
@@ -415,6 +462,12 @@ RDCU_TEST_MAIN_ARGS(rdcuauftBody)
     TestX4(argv[1], 1044, 0x78);
     TestX4(argv[2], 1143, 0x7F);
     TestMidiMember();
+    TestBadd(BaddXpModel, sizeof(BaddXpModel));
+    memcpy(withIad, BaddXpModel, 9);
+    memcpy(withIad + 9, iad, sizeof(iad));
+    memcpy(withIad + 9 + sizeof(iad), BaddXpModel + 9, sizeof(BaddXpModel) - 9);
+    withIad[2] = (UCHAR)sizeof(withIad);
+    TestBadd(withIad, sizeof(withIad));
     if (Failures) goto done;
     TestWork();
     TestBound();

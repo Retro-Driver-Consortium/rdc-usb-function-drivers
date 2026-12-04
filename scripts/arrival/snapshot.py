@@ -114,10 +114,24 @@ def check_historical(name, sha256, blob):
         raise ValueError("historical SHA-256 or blob differs: " + name)
 
 
+# The pre-squash history that the historical arrivals were committed in. A
+# clone of the squashed release does not carry it; the maintainers keep it on
+# this ref (git fetch <repository> refs/arrival/fd-history:refs/arrival/fd-history).
+ARRIVAL_HISTORY_REF = "refs/arrival/fd-history"
+
+
 def historical_paths(paths):
-    # Check the original snapshot and arrivals committed after it.
-    changes = git(SNAPSHOT, "log", "-m", "--format=", "--raw",
-                  "--no-abbrev", "--no-renames", SNAPSHOT, "HEAD", "--", *sorted(paths))
+    # Check the original snapshot, the arrivals committed after it (on the
+    # history ref) and the current tree.
+    try:
+        subprocess.check_output(["git", "--no-lazy-fetch", "rev-parse", "--verify", "-q",
+                                 ARRIVAL_HISTORY_REF + "^{commit}"], cwd=ROOT)
+    except subprocess.CalledProcessError:
+        raise ValueError("the arrival history ref %s is missing from this clone. Fetch it: "
+                         "git fetch <repository> %s:%s"
+                         % (ARRIVAL_HISTORY_REF, ARRIVAL_HISTORY_REF, ARRIVAL_HISTORY_REF)) from None
+    changes = git(SNAPSHOT, "log", "-m", "--format=", "--raw", "--no-abbrev",
+                  "--no-renames", SNAPSHOT, "HEAD", ARRIVAL_HISTORY_REF, "--", *sorted(paths))
     return {(name, blob) for line in changes.decode("ascii").splitlines() if line
             for info, name in [line.split("\t", 1)] for blob in info.split()[2:4]}
 

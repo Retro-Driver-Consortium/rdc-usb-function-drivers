@@ -163,7 +163,8 @@ $EngineRunLimit = 60
 # without running the helper or changing the planted fault.
 $EngineMutants = @(
     @{ Name = "optical-rundown-leaves-queue"; Rule = "leave unsent optical maintenance in the queue at rundown";
-       Edits = @(, @('if (uasOpticalMaintenance(u, req)) {', 'if (!u->OpticalRundown && uasOpticalMaintenance(u, req)) {')) },
+       Edits = @(, @('uasOpticalMaintenance(u, req) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0',
+                     '(!u->OpticalRundown && uasOpticalMaintenance(u, req)) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0')) },
     @{ Name = "optical-rundown-late-admission"; Rule = "admit optical maintenance after its queue rundown";
        Edits = @(, @('if (admitted && u->OpticalRundown && uasOpticalMaintenance(u, req)) {',
                      'if (admitted && !u->OpticalRundown && uasOpticalMaintenance(u, req)) {')) },
@@ -172,7 +173,7 @@ $EngineMutants = @(
     @{ Name = "optical-reset-keeps-deferral"; Rule = "carry deferred optical recovery past a device reset";
        Edits = @(, @("    uasOpticalClearDeferred(u);$NL    u->OpticalSharedFault = FALSE;$NL    u->InReset = FALSE;", "    u->OpticalDeferred = TRUE;$NL    u->OpticalSharedFault = FALSE;$NL    u->InReset = FALSE;")) },
     @{ Name = "optical-tmf-borrow-sibling"; Rule = "count an unused sibling tag as available for management";
-       Edits = @(, @('return u->ManagementTag != 0 ? uasTagBit(u->ManagementTag) : ~0UL;', 'return u->ManagementTag != 0 ? uasTagBit(u->ManagementTag) | uasTagBit(u->ReserveTag) : ~0UL;')) },
+       Edits = @(, @('ULONG allow = u->ManagementTag != 0 ? uasTagBit(u->ManagementTag) : ~0UL;', 'ULONG allow = u->ManagementTag != 0 ? uasTagBit(u->ManagementTag) | uasTagBit(u->ReserveTag) : ~0UL;')) },
     @{ Name = "optical-loan-silence-sticks"; Rule = "carry loan suspension into the next writer";
        Edits = @(, @("    u->SilentLoans = 0;$NL", "")) },
     @{ Name = "optical-internal-held"; Rule = "let an internal sibling command cross its queue hold";
@@ -203,6 +204,9 @@ $EngineMutants = @(
        Edits = @(, @("        RdcuUasRpDecide(&f, &d);$NL        if (u->OpticalRundown)", "        f.OtherProtected = FALSE;$NL        RdcuUasRpDecide(&f, &d);$NL        if (u->OpticalRundown)")) },
     @{ Name = "optical-reserve-never"; Rule = "keep legacy command depth during a writer";
        Edits = @(, @("(optical.Long && (!u->Streamed || u->Granted >= 3)", "(optical.Long && u->Granted > UAS_MAX_TAGS")) },
+    @{ Name = "optical-reserve-raw-cap"; Rule = "gate the reserve on any nonzero MaxCommands";
+       Edits = @(@("u->DepthCapped || u->FixedTag", "u->MaxCommands != 0 || u->FixedTag"),
+                 @("u->DepthCapped && u->QueueDepth == 1", "u->MaxCommands != 0 && u->QueueDepth == 1")) },
     @{ Name = "optical-second-writer"; Rule = "let a second long command take the reserve";
        Edits = @(, @("!= 0 || optical.Long ||", "!= 0 ||")) },
     @{ Name = "optical-retry-lost"; Rule = "complete a clean transient refusal without retry";
@@ -519,7 +523,10 @@ $EngineMutants = @(
                    "   most. */",
                    "static const RDCUCL_SETTING uasSettings[UAS_SETTINGS] = {",
                    "    { `"RdcUsbUasNoAtaPassThrough`", 0, 0, 1 },",
-                   "    { `"RdcUsbUasFastReset`", 0, 0, 1 }",
+                   "    { `"RdcUsbUasFastReset`", 0, 0, 1 },",
+                   "    { `"RdcUsbUasMaxCommands`", 0, 0, 0xFFFFFFFFUL },",
+                   "    { `"RdcUsbUasFixedTag`", 0, 0, 1 },",
+                   "    { `"RdcUsbUasMaxPieceKB`", 0, 0, 0xFFFFFFFFUL }",
                    "};",
                    "",
                    "" -join $NL), ""),
@@ -618,7 +625,13 @@ $EngineMutants = @(
     @{ Name = "high-512-refused"; Rule = "a 512-byte bulk pipe at High Speed refused";
        Edits = @(, @("& 0x7FFUL) > 512)) {", "& 0x7FFUL) >= 512)) {")) },
     @{ Name = "high-type-wrong"; Rule = "the High Speed check reading the wrong endpoint type";
-       Edits = @(, @("        if (info.Speed == RDCUCL_SPEED_HIGH &&$NL            ((u->Ep[id][3] & 3U) == 2U) &&", "        if (info.Speed == RDCUCL_SPEED_HIGH &&$NL            ((u->Ep[id][3] & 3U) == 9U) &&")) }
+       Edits = @(, @("        if (info.Speed == RDCUCL_SPEED_HIGH &&$NL            ((u->Ep[id][3] & 3U) == 2U) &&", "        if (info.Speed == RDCUCL_SPEED_HIGH &&$NL            ((u->Ep[id][3] & 3U) == 9U) &&")) },
+    @{ Name = "async-ios-retained-at-dispatch-hold"; Rule = "leave an unsent async piece behind the dispatch hold";
+       Edits = @(, @('if (uasOpticalMaintenance(u, req) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0)', 'if (uasOpticalMaintenance(u, req))')) },
+    @{ Name = "async-ios-retained-at-suspend"; Rule = "leave an unsent async piece behind the power hold";
+       Edits = @(, @('withdrawn = uasPowerWithdrawIos(u);', 'withdrawn = NULL; (void)sizeof(&uasPowerWithdrawIos);')) },
+    @{ Name = "async-ios-admitted-while-suspended"; Rule = "admit async IOS requests during the power hold";
+       Edits = @(, @('(u->Holding && (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0)', '(u->Holding && (req->Flags & RDCUUAS_RF_ASYNC_IOS) == 0)')) }
 )
 
 function Build-Test {

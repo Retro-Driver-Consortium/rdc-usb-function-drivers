@@ -548,7 +548,8 @@ static int versionOdd, versionEmpty;
 enum { NativeNormal, NativeShortHeader, NativePastBuffer, NativeShortData };
 static int nativeReply;
 static ULONG serviceStart, serviceType = 1;
-static int serviceMissing, serviceRead, loadCount, loadKey, loadMakesDisk;
+static int serviceMissing, serviceRead, expectedServiceKey;
+static int loadCount, loadKey, loadMakesDisk;
 static NTSTATUS loadStatus;
 static const WCHAR *nativeImagePath, *nativeObjectName;
 
@@ -781,6 +782,9 @@ NTSTATUS ZwOpenKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs)
             }
             kind = WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk") ?
                    DiskKey : ScsiKey;
+            if (expectedServiceKey) {
+                check(kind == expectedServiceKey, "read the selected native service key");
+            }
         }
     }
     keyOpen = kind;
@@ -874,7 +878,8 @@ BOOLEAN RtlEqualUnicodeString(PUNICODE_STRING First, PUNICODE_STRING Second, BOO
 static DRIVER_OBJECT diskDriver, ideDriver;
 static DEVICE_OBJECT nativeDisk, ideDisk, surplusDisk, newDisk, upperDisk;
 static FILE_OBJECT nativeFile, ideFile, surplusFile, newFile;
-static DEVICE_OBJECT numberedDisk;
+static DEVICE_OBJECT numberedDisk, numberedFs;
+static VPB numberedVpb;
 static FILE_OBJECT numberedFile;
 static IRP diskIrp;
 static int diskAt, appearedAt, openedDiskAt, diskOpens, diskSends, diskBuildFails, diskAppear, diskAppearsAt;
@@ -900,8 +905,8 @@ static int layoutReply, pullDuringLayout, failLayoutAlloc;
 enum { PartRefresh, PartWrongStart, PartWrongLength, PartWrongNumber, PartWrongOwner,
        PartWrongType, PartUnrecognized, PartShort, PartPull, PartPullBeforeOpen,
        PartNewMedium, PartNewMediumBeforeOpen, PartEarlyAttach,
-       PartGeometryShort, PartGeometryPull };
-static int partReply, partReads, partOpens;
+       PartGeometryShort, PartGeometryPull, PartAbsent };
+static int partReply, partReads, partFsReads, partOpens, partZeroNumber;
 static ULONG nativePartStart, nativeCapacity;
 static int modelStick, emptyReader, geometryReads, geometryPull, geometryShort;
 #define STICK_START 63UL
@@ -1039,7 +1044,7 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
             }
             if (layoutReply == LayoutAfterPlaceholder) {
                 partOpens++;
-                if (part != 1) {
+                if (part != 1 || partReply == PartAbsent) {
                     return STATUS_OBJECT_NAME_NOT_FOUND;
                 }
                 numberedDisk.DriverObject = partReply == PartWrongOwner ? &ideDriver : &diskDriver;
@@ -1052,6 +1057,10 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
                 partitionOpens++;
             }
             *Device = (*File)->DeviceObject;
+            if (*File == &numberedFile && numberedDisk.Vpb != NULL &&
+                (numberedDisk.Vpb->Flags & VPB_MOUNTED) != 0) {
+                *Device = &numberedFs;
+            }
             (*File)->References++;
             lastPartitionFile = *File;
             return STATUS_SUCCESS;
@@ -1156,8 +1165,9 @@ PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, 
         check(Device == &newDisk && newFile.References == 1 && Out != NULL &&
               OutLen == sizeof(DISK_GEOMETRY), "build a read-only geometry refresh on the whole disk");
     } else if (Code == IOCTL_DISK_GET_PARTITION_INFO) {
-        check(Device == &numberedDisk && numberedFile.References == 1 && Out != NULL &&
-              OutLen == sizeof(PARTITION_INFORMATION), "build the read-only numbered partition refresh");
+        check((Device == &numberedDisk || Device == &numberedFs) && numberedFile.References == 1 &&
+              Out != NULL && OutLen == sizeof(PARTITION_INFORMATION),
+              "build the read-only numbered partition refresh");
     } else {
         check((Device == &newDisk || Device == &upperDisk) && Out != NULL &&
               (Code == IOCTL_SCSI_GET_ADDRESS ? OutLen == sizeof(SCSI_ADDRESS) :
@@ -1224,11 +1234,19 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
     if (diskCode == IOCTL_DISK_GET_PARTITION_INFO) {
         PPARTITION_INFORMATION part = (PPARTITION_INFORMATION)diskOutput;
 
-        check(Device == &numberedDisk && sp->FileObject == &numberedFile && numberedFile.References == 1,
+        check((Device == &numberedDisk || Device == &numberedFs) &&
+              sp->FileObject == &numberedFile && numberedFile.References == 1,
               "refresh the same referenced numbered partition");
+        if (Device == &numberedFs) {
+            partFsReads++;
+            return STATUS_INVALID_PARAMETER;
+        }
         partReads++;
         nativePartStart = STICK_START;
-        part->PartitionNumber = partReply == PartWrongNumber ? 2 : 1;
+        part->PartitionNumber = partZeroNumber ? 0 : 1;
+        if (partReply == PartWrongNumber) {
+            part->PartitionNumber = 2;
+        }
         part->StartingOffset.QuadPart = 512 * (STICK_START + (partReply == PartWrongStart));
         part->PartitionLength.QuadPart = 512 * (STICK_LENGTH - (partReply == PartWrongLength));
         part->PartitionType = (UCHAR)(partReply == PartWrongType ? PARTITION_IFS : PARTITION_HUGE);
@@ -3068,13 +3086,17 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
     ntVersion = L"4.0";
     loadStatus = versionStatus = addressStatus = STATUS_SUCCESS;
     versionType = REG_SZ;
-    versionOdd = versionEmpty = 0;
+    versionOdd = versionEmpty = expectedServiceKey = 0;
     nativeReply = NativeNormal;
     layoutPort = -1;
     addressReads = 0;
     layoutReply = LayoutNormal;
     partReply = PartRefresh;
-    partReads = partOpens = 0;
+    partReads = partFsReads = partOpens = partZeroNumber = 0;
+    numberedDisk.Vpb = NULL;
+    numberedDisk.Flags = 0;
+    numberedDisk.DeviceType = FILE_DEVICE_DISK;
+    numberedFs.DeviceType = FILE_DEVICE_DISK_FILE_SYSTEM;
     nativePartStart = nativeCapacity = 0;
     modelStick = emptyReader = geometryReads = geometryPull = geometryShort = 0;
     failLayoutAlloc = 0;
@@ -3364,7 +3386,44 @@ static void BeginIdeScan(void)
 
 static void TestClassVersion(void)
 {
+    static const WCHAR *const scsidiskVersions[] = {
+        L"3.51", L"3.5", L"3.50", L"3.1", L"3.10"
+    };
+    static const struct {
+        const WCHAR *Version;
+        const char *Diagnostic;
+    } unsupported[] = {
+        { L"3.510", "unsupported NT version for disk class load: 3.510\n" },
+        { L"3.", "unsupported NT version for disk class load: 3.\n" },
+        { L"4.00", "unsupported NT version for disk class load: 4.00\n" },
+        { L"5.0", "unsupported NT version for disk class load: 5.0\n" },
+        { L"", "unsupported NT version for disk class load: (empty)\n" }
+    };
+    unsigned i;
     int mode;
+
+    for (i = 0; i < sizeof(scsidiskVersions) / sizeof(scsidiskVersions[0]); i++) {
+        BeginIdeScan();
+        ntVersion = scsidiskVersions[i];
+        expectedServiceKey = ScsiKey;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(!keyOpen && serviceRead == 2 && loadCount == 1 && loadKey == ScsiKey &&
+              aliasLoads == 0 && diskOpens == 128 && diskSends == 0 &&
+              Has("class Scsidisk load status 00000000"),
+              "a supported NT 3.x version reads Start and Type and loads Scsidisk");
+        Detach(&hostA);
+    }
+
+    for (i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+        BeginIdeScan();
+        ntVersion = unsupported[i].Version;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(!keyOpen && serviceRead == 0 && loadCount == 0 && Has(unsupported[i].Diagnostic),
+              "an unsupported NT version is reported without opening or loading the class service");
+        Detach(&hostA);
+    }
 
     for (mode = NativeShortHeader; mode <= NativeShortData; mode++) {
         BeginIdeScan();
@@ -3394,8 +3453,8 @@ static void TestClassVersion(void)
             versionEmpty = 1;
             diagnostic = "malformed CurrentVersion for disk class load (type 1, bytes 0)";
         } else {
-            ntVersion = L"3.5";
-            diagnostic = "unsupported NT version for disk class load: 3.5";
+            ntVersion = L"3.2";
+            diagnostic = "unsupported NT version for disk class load: 3.2";
         }
         Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
         RunScan();
@@ -3408,6 +3467,136 @@ static void TestClassVersion(void)
               "an unusable NT version is reported once per port");
         Detach(&hostB);
         Detach(&hostA);
+    }
+}
+
+static void TestNt31PartitionNumber(void)
+{
+    static const struct {
+        const WCHAR *Version;
+        int Service;
+        BOOLEAN ScsidiskOwner;
+        int Reply;
+        BOOLEAN Assign;
+        const char *Check;
+    } cases[] = {
+        { L"3.1", ScsiKey, TRUE, PartRefresh, TRUE, "NT 3.1 assigns a letter for a matching zero ordinal" },
+        { L"3.10", ScsiKey, TRUE, PartRefresh, TRUE, "NT 3.10 assigns a letter for a matching zero ordinal" },
+        { L"3.1", ScsiKey, TRUE, PartAbsent, FALSE, "NT 3.1 requires an existing partition" },
+        { L"3.1", ScsiKey, TRUE, PartWrongOwner, FALSE, "NT 3.1 rejects a foreign partition owner" },
+        { L"3.1", ScsiKey, TRUE, PartWrongStart, FALSE, "NT 3.1 rejects a zero ordinal with the wrong offset" },
+        { L"3.1", ScsiKey, TRUE, PartWrongLength, FALSE, "NT 3.1 rejects a zero ordinal with the wrong length" },
+        { L"3.1", ScsiKey, TRUE, PartWrongNumber, FALSE, "NT 3.1 rejects a wrong nonzero ordinal" },
+        { L"3.1", ScsiKey, FALSE, PartRefresh, FALSE, "NT 3.1 rejects a zero ordinal from Disk" },
+        { L"3.50", ScsiKey, TRUE, PartRefresh, FALSE, "NT 3.50 rejects a zero ordinal" },
+        { L"3.51", ScsiKey, TRUE, PartRefresh, FALSE, "NT 3.51 rejects a zero ordinal" },
+        { L"4.0", DiskKey, FALSE, PartRefresh, FALSE, "NT 4.0 rejects a zero ordinal" }
+    };
+    unsigned i;
+    UNICODE_STRING target;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        BeginIdeScan();
+        ntVersion = cases[i].Version;
+        expectedServiceKey = cases[i].Service;
+        if (cases[i].ScsidiskOwner) {
+            RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
+        }
+        loadMakesDisk = 1;
+        diskStatus = STATUS_INVALID_DEVICE_REQUEST;
+        layoutPort = 2;
+        layoutReply = LayoutAfterPlaceholder;
+        nativeCapacity = STICK_LAST;
+        partReply = cases[i].Reply;
+        partZeroNumber = 1;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(loadCount == 1 && loadKey == cases[i].Service && aliasLoads == 0 &&
+              Has("load status 00000000") && Has("Harddisk1 Partition0 appeared after disk class load") &&
+              diskSends == 1 && Has("disk rescan issued for SCSI port 2, status c0000010"),
+              "the class load creates a disk before the unsupported rescan");
+        check(layoutReads == 1 && partOpens != 0 &&
+              partReads == (partReply != PartAbsent && partReply != PartWrongOwner),
+              "the unnumbered layout probes the numbered partition and only reads a same-owner partition");
+        RtlInitUnicodeString(&target, linkTarget);
+        if (cases[i].Assign) {
+            check(dosCreated == 1 && dosOwned[2] &&
+                  WEqualStr(&target, "\\Device\\Harddisk1\\Partition1"), cases[i].Check);
+        } else {
+            check(dosCreated == 0 && Has("Harddisk1 has unnumbered extents with no matching partition device"),
+                  cases[i].Check);
+        }
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2], "removing the disk releases any letter from the partition refresh");
+    }
+}
+
+static void TestMountedPartitionReplug(void)
+{
+    static const struct {
+        const WCHAR *Version;
+        BOOLEAN Nt31;
+        int Reply;
+    } cases[] = {
+        { L"3.1", TRUE, PartRefresh },
+        { L"3.10", TRUE, PartRefresh },
+        { L"3.1", TRUE, PartWrongLength },
+        { L"3.1", TRUE, PartAbsent },
+        { L"3.50", FALSE, PartRefresh }
+    };
+    static const char queryFailure[] = "Harddisk1 Partition1 query on device type 8 failed (c000000d)\n";
+    unsigned i;
+    UNICODE_STRING target;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        BeginIdeScan();
+        ntVersion = cases[i].Version;
+        expectedServiceKey = ScsiKey;
+        RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
+        loadMakesDisk = 1;
+        diskStatus = STATUS_INVALID_DEVICE_REQUEST;
+        layoutPort = 2;
+        layoutReply = LayoutAfterPlaceholder;
+        nativeCapacity = STICK_LAST;
+
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(loadCount == 1 && loadKey == ScsiKey && partReads == 1 &&
+              dosCreated == 1 && dosOwned[2], "the first scan assigns C: through the class device");
+
+        numberedVpb.Flags = VPB_MOUNTED;
+        numberedDisk.Vpb = &numberedVpb;
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2] && dosDeletes == 1, "pulling the mounted stick releases C:");
+
+        numberedDisk.Flags |= DO_VERIFY_VOLUME;
+        nativePartStart = 0;
+        partReply = cases[i].Reply;
+        partZeroNumber = cases[i].Nt31;
+        logText[0] = 0;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(partReads == 1 + (cases[i].Nt31 && partReply != PartAbsent) &&
+              partFsReads == !cases[i].Nt31,
+              "only NT 3.1 queries the class device behind the mounted filesystem");
+        if (cases[i].Nt31 && partReply == PartRefresh) {
+            RtlInitUnicodeString(&target, linkTarget);
+            check(dosCreated == 2 && dosOwned[2] &&
+                  WEqualStr(&target, "\\Device\\Harddisk1\\Partition1"),
+                  "the matching mounted partition regains C: on replug");
+        } else {
+            check(dosCreated == 1 && !dosOwned[2] &&
+                  Has("Harddisk1 has unnumbered extents with no matching partition device"),
+                  "a mismatch, a missing partition or a rejected control leaves C: free");
+        }
+        check(Has(queryFailure) == !cases[i].Nt31,
+              "only a failed control reports the dispatch device type and status");
+        check((numberedDisk.Flags & DO_VERIFY_VOLUME) != 0, "the refresh preserves DO_VERIFY_VOLUME");
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2], "the last pull leaves C: free");
     }
 }
 
@@ -4234,6 +4423,8 @@ RDCU_TEST_MAIN_ARGS(rdcumsntBody)
 #endif
         TestRescan();
         TestClassVersion();
+        TestNt31PartitionNumber();
+        TestMountedPartitionReplug();
         TestClassLoad();
         TestLateLetters();
         TestClassAlias();

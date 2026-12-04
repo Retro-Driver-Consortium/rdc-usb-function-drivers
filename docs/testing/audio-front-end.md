@@ -103,6 +103,28 @@ the rollback, and the run exercised successful registrations.
 
 Task 7.2-R still owes QEMU usb-audio and dev-uac coverage, Windows 2000
 and XP, and xHCI and UHCI or OHCI coverage for this driver. The guest
-cases in record 0043, section 12.10, include dispatch and remove-hold
+cases in record 0043, section 12.10, include dispatch and capture-pin removal
 behavior beyond the fix1 run. Concurrent operation on two processors
 also remains unread.
+
+## VMM capture-pin removal
+
+The mixed-function fixture starts WaveCyclic capture and a shared MIDI
+capture stream, then stops the glue with interrupt time frozen and timed
+kernel waits rejected. The fake bus ignores the first two aborts. Both
+gates close, the drain retries, and both host threads exit. Capture PAUSE
+and STOP are accepted by the closed MIDI glue. `scripts/test-aufw.ps1`
+passed 879 checks in each of the MSVC 6.0, Open Watcom and WDK 7.1 legs
+and caught all 16 altered copies.
+
+`scripts/test-urbad.ps1` reads the shared pin accounting and state order,
+including a WaveCyclic capture file and a MIDI capture file confirmed by a
+read after replay. All legs passed and caught all altered copies.
+The URB case holds an abort and its transfer with a stopped clock. Both timeout bounds expire by processor stalls and the
+late replies do not complete the transfer twice. `scripts/test-aufe.ps1`
+passed 167 checks per compiler after removal of the old hold cases.
+
+`scripts/build-aufe.ps1` built both images. The x86 image passed both
+Windows 98 import lists, and the amd64 image passed its import list.
+These are build-host readings. PortCls and KS behavior during capture
+unplug still needs guest readings on Windows ME and Windows 98 SE.

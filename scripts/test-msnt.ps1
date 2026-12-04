@@ -60,6 +60,13 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "class-version-legacy-rejected"; File = "rdcumsnp.c"; Old = ('{ L"3.51", FALSE }, { L"3.5", FALSE }, { L"3.50", FALSE },' + [Environment]::NewLine + '        { L"3.1", TRUE }, { L"3.10", TRUE }'); New = '{ L"3.51", FALSE }' },
+    @{ Name = "class-version-malformed-accepted"; File = "rdcumsnp.c"; Old = '{ L"3.10", TRUE }'; New = '{ L"3.10", TRUE }, { L"3.510", FALSE }' },
+    @{ Name = "nt31-zero-partition-rejected"; File = "rdcumsnp.c"; Old = '{ L"3.1", TRUE }, { L"3.10", TRUE }'; New = '{ L"3.1", FALSE }, { L"3.10", FALSE }' },
+    @{ Name = "zero-partition-any-version"; File = "rdcumsnp.c"; Old = 'NtScsidisk31 && RtlEqualUnicodeString'; New = '(NtScsidisk31 || scsidisk.Length != 0) && RtlEqualUnicodeString' },
+    @{ Name = "zero-partition-any-owner"; File = "rdcumsnp.c"; Old = 'RtlEqualUnicodeString(&Owner->DriverName, &scsidisk, TRUE)'; New = 'scsidisk.Length != 0' },
+    @{ Name = "mounted-partition-redirect-omitted"; File = "rdcumsnp.c"; Old = 'device = file->DeviceObject;'; New = '(void)file;' },
+    @{ Name = "mounted-partition-redirect-any-version"; File = "rdcumsnp.c"; Old = 'if (zeroNumber && file->FileName.Length == 0 && device->DeviceType == FILE_DEVICE_DISK_FILE_SYSTEM) {'; New = 'if (file->FileName.Length == 0 && device->DeviceType == FILE_DEVICE_DISK_FILE_SYSTEM) {' },
     @{ Name = "cache-jumps-ahead"; File = "rdcumssl.c"; Old = "    if (QueueTail != NULL) {"; New = "    if (Req->Internal == 2 && QueueHead != NULL) { Req->Next = QueueHead; QueueHead = Req; RdcuMsSlUnlock(tok); RdcuMsSlWake(); return; } if (QueueTail != NULL) {" },
     @{ Name = "cache-assumed-done"; File = "rdcumsnp.c"; Old = 'return QueueCacheSrb(Irp, srb, t);'; New = 'if (srb->Function == SRB_FUNCTION_FLUSH) return CompleteSrb(Irp, srb, SRB_STATUS_SUCCESS, STATUS_SUCCESS); return QueueCacheSrb(Irp, srb, t);' },
     @{ Name = "shutdown-assumed-done"; File = "rdcumsnp.c"; Old = 'return QueueCacheSrb(Irp, srb, t);'; New = 'if (srb->Function == SRB_FUNCTION_SHUTDOWN) return CompleteSrb(Irp, srb, SRB_STATUS_SUCCESS, STATUS_SUCCESS); return QueueCacheSrb(Irp, srb, t);' },
@@ -112,7 +119,7 @@ $Mutants = @(
     @{ Name = "placeholder-layout-unrefreshed"; File = "rdcumsnp.c"; Old = "            if (missing != 0 && NtRefreshLetters"; New = "            if (missing == 0 && NtRefreshLetters" },
     @{ Name = "placeholder-refresh-start-ignored"; File = "rdcumsnp.c"; Old = "entry->StartingOffset.QuadPart == part.StartingOffset.QuadPart"; New = "entry->StartingOffset.QuadPart > 0" },
     @{ Name = "placeholder-refresh-length-ignored"; File = "rdcumsnp.c"; Old = "entry->PartitionLength.QuadPart == part.PartitionLength.QuadPart"; New = "entry->PartitionLength.QuadPart > 0" },
-    @{ Name = "placeholder-refresh-number-ignored"; File = "rdcumsnp.c"; Old = " || part.PartitionNumber != n"; New = "" },
+    @{ Name = "placeholder-refresh-number-ignored"; File = "rdcumsnp.c"; Old = ('if (!NT_SUCCESS(st) || bytes != sizeof(part) ||' + "`r`n" + '            (part.PartitionNumber != n && !(zeroNumber && part.PartitionNumber == 0)) ||'); New = ('(void)zeroNumber;' + "`r`n" + '        if (!NT_SUCCESS(st) || bytes != sizeof(part) ||') },
     @{ Name = "placeholder-refresh-owner-ignored"; File = "rdcumsnp.c"; Old = "if (file->DeviceObject->DriverObject != Owner)"; New = "if (Owner == NULL)" },
     @{ Name = "placeholder-refresh-short-reply"; File = "rdcumsnp.c"; Old = "bytes != sizeof(part)"; New = "bytes > sizeof(part)" },
     @{ Name = "cache-gone-logged-as-error"; File = "rdcumsnp.c"; Old = 'a.SrbStatus == SRB_STATUS_NO_DEVICE) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR;'; New = 'a.SrbStatus == SRB_STATUS_NO_DEVICE) ? RDCUCL_UT_ERR : RDCUCL_UT_ERR;' },

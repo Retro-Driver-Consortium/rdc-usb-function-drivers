@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
- * See rdcuaud3.h: UNTESTED, and from WINUSB 1.4-pre's facts alone.
+ * Read on QEMU's usb-uacx models (design record 0090). On by default.
+ * RdcUsbAudioUac3 = 0 turns it off. See rdcuaud3.h for the source facts.
  */
 #include "rdcuaud3.h"
 
@@ -290,7 +291,7 @@ static int Badd(UAC3_WORK *w, const UAC_BYTE *b, unsigned int end, unsigned int 
 /* The interfaces of the function and its profile. */
 static int Scope(const UAC_BYTE *b, unsigned int end, unsigned int first, unsigned int *count, unsigned int *profile)
 {
-    unsigned int off, found = 0, iad = 0;
+    unsigned int off, afterAc = 0, iad = 0;
     *count = 0; *profile = 0;
     for (off = 9; off < end; off += b[off]) {
         const UAC_BYTE *p = b + off;
@@ -305,17 +306,31 @@ static int Scope(const UAC_BYTE *b, unsigned int end, unsigned int first, unsign
             continue;
         }
         if (p[1] != 4 || p[3]) continue;
-        if (!found) {
+        if (!afterAc) {
             if (p[2] != first) continue;
             if (p[5] != 1 || p[6] != 1 || p[7] != 0x30) return UAC_NO_AUDIO;
-            found = 1; *count = 1;
+            afterAc = off + p[0]; *count = 1;
             if (iad) { *count = iad; break; }
         } else {
             if (p[2] != first + *count || p[5] != 1 || p[6] != 2 || p[7] != 0x30) break;
             (*count)++;
         }
     }
-    return found ? UAC_OK : UAC_NO_AUDIO;
+    if (!afterAc) return UAC_NO_AUDIO;
+    if (!iad) {
+        unsigned int sub = 1;  /* start at the AudioControl interface */
+        /* XP's usbccgp can omit the IAD. A class-specific interface
+         * descriptor in this function still calls for full 3.0 parsing. */
+        for (off = afterAc; off < end; off += b[off]) {
+            const UAC_BYTE *p = b + off;
+            if (p[1] == 4)
+                sub = Ours(p, first + 1, *count - 1) && p[6] == 2 ? 2 : 0;
+            else if (p[1] == 0x24 && (sub == 1 || sub == 2))
+                return UAC_OK;
+        }
+        *profile = 0x20;
+    }
+    return UAC_OK;
 }
 
 /* wTotalLength when every descriptor is framed; 0 otherwise. */
@@ -331,6 +346,14 @@ static unsigned int Framed(const UAC_BYTE *b, unsigned int size)
         if (n < 2 || n > end - off || (b[off + 1] == 4 && n < 9) || (b[off + 1] == 11 && n < 8)) return 0;
     }
     return end;
+}
+
+int RdcuUac3Function(const UAC_BYTE *b, unsigned int size, unsigned int first, unsigned int *count)
+{
+    unsigned int end = Framed(b, size), profile;
+
+    if (!end || first > 255 || !count) return UAC_BAD_DESCRIPTOR;
+    return Scope(b, end, first, count, &profile);
 }
 
 int RdcuUac3Open(const UAC_BYTE *b, unsigned int size, unsigned int first,

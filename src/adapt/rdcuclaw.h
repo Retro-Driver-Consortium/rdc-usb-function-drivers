@@ -49,6 +49,15 @@ struct _DRIVER_OBJECT;
    Context: DriverEntry (PASSIVE_LEVEL). */
 void RdcuClAwImage(struct _DRIVER_OBJECT *driver);
 
+/* Opt in on a new binding, before handing it to the core. The processor
+   stalls bound synchronous requests and drains on VMM during removal. */
+void RdcuClAwUseStallWaits(RDCUCL_DEV *dev);
+
+/* Poll one kernel event, or either of two if other is supplied, with
+   a bound of ms of processor stalls. Returns the kernel wait status.
+   Context: PASSIVE_LEVEL, with no lock held. */
+long RdcuClAwStallWait(void *event, void *other, unsigned long ms);
+
 /* The most transfers a core may state at RdcuClPipeOpen
    (RDCUCL_PIPE_CAPS.Transfers): each takes a slot of the pipe, an IRP and a
    URB allocated at the open (record 0031, section 4; question 612). */

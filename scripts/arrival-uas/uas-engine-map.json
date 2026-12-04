@@ -167,7 +167,7 @@
    "line": 425,
    "class": "E",
    "place": "core",
-   "carries": "uasRequestDone"
+   "carries": "uasRequestRetire"
   },
   {
    "file": "uas_xport.c",

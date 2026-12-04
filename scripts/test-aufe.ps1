@@ -107,14 +107,7 @@ $Mutants = @(
     @{ Name = "categories-render"; Rule = "RENDER claimed by a capture-only device";
        Edits = @(, @("    return RDCUAU_FE_CAT_AUDIO | (render ? RDCUAU_FE_CAT_RENDER : 0UL) |$NL", "    (void)render;$NL    return RDCUAU_FE_CAT_AUDIO | RDCUAU_FE_CAT_RENDER |$NL")) },
     @{ Name = "links-pin-to-pin"; Rule = "two filter pins joined with no node between taken";
-       Edits = @(, @("        if (l->FromNode == FN && l->ToNode == FN)$NL            return RDCUAU_FE_TOPO_PIN_TO_PIN;", "        if (0)$NL            return RDCUAU_FE_TOPO_PIN_TO_PIN;")) },
-    @{ Name = "hold-quiet"; Rule = "the remove hold not waiting out a quiet time";
-       Edits = @(@("                       unsigned long heldMs)$NL{$NL", "                       unsigned long heldMs)$NL{$NL    (void)quietMs;$NL"),
-                 @("    return streams != 0 || busy != 0 || quietMs < RDCUAU_FE_REMOVE_QUIET_MS;$NL", "    return streams != 0 || busy != 0;$NL")) },
-    @{ Name = "take-power"; Rule = "the remove hold taken for a device powered down";
-       Edits = @(, @("    return d0 != 0 && (streams != 0 || opens != 0 || busy != 0);$NL", "    (void)d0;$NL    return (streams != 0 || opens != 0 || busy != 0);$NL")) },
-    @{ Name = "wake-surprised"; Rule = "D0 asked after a surprise removal";
-       Edits = @(, @("    return old != 0 && surprised == 0 && down != 0;$NL", "    (void)surprised;$NL    return old != 0 && down != 0;$NL")) }
+       Edits = @(, @("        if (l->FromNode == FN && l->ToNode == FN)$NL            return RDCUAU_FE_TOPO_PIN_TO_PIN;", "        if (0)$NL            return RDCUAU_FE_TOPO_PIN_TO_PIN;")) }
 )
 
 function Build-Test {

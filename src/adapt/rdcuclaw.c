@@ -321,6 +321,9 @@ static const GUID AwCapStreamsGuid = {
 #define AW_DEV_MAGIC        0x44774C43UL
 #define AW_PIPE_MAGIC       0x50774C43UL
 #define AW_IF_MAX           32UL            /* interfaces in a function's set */
+#define AW_IDLE_DRAINED     1U
+#define AW_IDLE_PROGRESS    2U
+
 #define AW_DRAIN_SLICE_MS   50L             /* an abort sent again this often while a drain waits */
 #define AW_REQ_MS           5000UL          /* a request sent with no time of the core's (question 931) */
 #define AW_CANCEL_MS        1000UL          /* the wait for a request's end after its cancel */
@@ -422,6 +425,7 @@ struct RdcuClDev {
     BOOLEAN             InEntry;        /* the function's reset entry runs */
     BOOLEAN             Dead;           /* a request or transfer the stack did not end in time:
                                            nothing more is sent (question 931) */
+    volatile BOOLEAN    StallWaits;      /* bound the waits without a kernel timer */
     BOOLEAN             Handoff;        /* lower stack reserved for the resident owner */
     ULONG               Requests;       /* synchronous requests admitted under Lock */
     ULONG               KeptSlots;      /* retained slots, including callbacks still running */
@@ -817,9 +821,39 @@ RDCUCL_STATUS RdcuClAwHandoff(RDCUCL_DEV *dev, int hold)
     return s;
 }
 
+void RdcuClAwUseStallWaits(RDCUCL_DEV *dev)
+{
+    dev->StallWaits = TRUE;
+}
+
+/* A zero timeout polls without starting a timer. Each iteration counts
+   its own stall even when interrupt time is no longer advancing. */
+long RdcuClAwStallWait(void *event, void *other, ULONG ms)
+{
+    LARGE_INTEGER poll;
+    ULONG stalls = 20;
+    PVOID events[2];
+    NTSTATUS status;
+
+    poll.QuadPart = 0;
+    events[0] = event;
+    events[1] = other;
+    for (;;) {
+        status = other != NULL ?
+            KeWaitForMultipleObjects(2, events, WaitAny, Executive, KernelMode, FALSE, &poll, NULL) :
+            KeWaitForSingleObject(event, Executive, KernelMode, FALSE, &poll);
+        if (status != STATUS_TIMEOUT || ms == 0) return status;
+        KeStallExecutionProcessor(50);
+        if (--stalls == 0) {
+            --ms;
+            stalls = 20;
+        }
+    }
+}
+
 /* Sends a request's IRP and waits for it, at most timeout_ms (0: the
-   adapter's own bound, AW_REQ_MS) from the moment it is sent, the time
-   IoCallDriver took counted in it; at that time the IRP is cancelled
+   adapter's own bound, AW_REQ_MS). Include the time IoCallDriver took
+   where interrupt time can be trusted. At the bound the IRP is cancelled
    (*timed_out set) and waited for at most AW_CANCEL_MS more. TRUE: it
    ended, its status in *nt, the block the caller's to read and free.
    FALSE: it did not end; it is left to the stack, which frees the block
@@ -830,7 +864,7 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
 {
     LARGE_INTEGER due;
     KIRQL irql;
-    BOOLEAN ended;
+    BOOLEAN ended, stalls;
     ULONGLONG sent;
     ULONGLONG took;
     ULONGLONG bound;
@@ -850,13 +884,15 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
     bound = UInt32x32To64(timeout_ms, 10000UL);
     r->State = AW_RQ_WAITED;
     IoSetCompletionRoutine(r->Irp, AwReqDone, r, TRUE, TRUE, TRUE);
-    sent = KeQueryInterruptTime();
+    sent = dev->StallWaits ? 0 : KeQueryInterruptTime();
     (void)IoCallDriver(dev->Lower, r->Irp);
     /* what is left of the bound once IoCallDriver has returned, in 100 ns
        units (no 64-bit division linked); none left: the wait only looks */
-    took = KeQueryInterruptTime() - sent;
+    stalls = dev->StallWaits;
+    took = stalls ? 0 : KeQueryInterruptTime() - sent;
     due.QuadPart = took >= bound ? 0 : -(LONGLONG)(bound - took);
-    if (KeWaitForSingleObject(&r->Done, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
+    if (stalls ? RdcuClAwStallWait(&r->Done, NULL, timeout_ms) == STATUS_TIMEOUT :
+        KeWaitForSingleObject(&r->Done, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
         if (timed_out != NULL) {
             *timed_out = TRUE;
         }
@@ -864,7 +900,8 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
            cancelling it here cannot reach another request */
         (void)IoCancelIrp(r->Irp);
         due.QuadPart = Int32x32To64((LONG)AW_CANCEL_MS, -10000L);
-        if (KeWaitForSingleObject(&r->Done, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
+        if (dev->StallWaits ? RdcuClAwStallWait(&r->Done, NULL, AW_CANCEL_MS) == STATUS_TIMEOUT :
+            KeWaitForSingleObject(&r->Done, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
             /* the completion, once it takes the lock after this, frees
                the block; one that ran before it has let the lock go */
             KeAcquireSpinLock(&r->Lock, &irql);
@@ -1578,6 +1615,22 @@ RDCUCL_STATUS RdcuClAwBindSized(struct _DEVICE_OBJECT *lower, const ULONG *mask,
     if (s == RDCUCL_OK) {
         s = AwSet(dev, mask);
         RdcuClStartTrace("config interfaces bytes status", dev->IfCount, dev->ConfigLength, s, 0);
+#if defined(RDCUMD_START_TRACE) || defined(RDCUAU_START_TRACE)
+        {
+            ULONG length = dev->ConfigLength < 96 ? dev->ConfigLength : 96;
+            ULONG offset;
+
+            for (offset = 0; offset < length; offset += 16) {
+                ULONG words[4] = {0, 0, 0, 0};
+                ULONG byte;
+
+                for (byte = 0; byte < 16 && offset + byte < length; byte++) {
+                    words[byte / 4] |= (ULONG)dev->Config[offset + byte] << (8 * (byte % 4));
+                }
+                RdcuClStartTrace("config bytes", words[0], words[1], words[2], words[3]);
+            }
+        }
+#endif
     }
     if (s == RDCUCL_OK) {
         /* A positive answer identifies High Speed (record 0052,
@@ -2084,11 +2137,12 @@ static void AwQueue(RDCUCL_DEV *dev, AW_SLOT *s)
     }
 }
 
-/* Lock held: a drain waiting on the pipe is let go once nothing of the
-   pipe is accepted or held. */
+/* Lock held. A drain past its VMM bound needs to reconsider slots
+   as their submitters, cancellers and callbacks let them go. */
 static void AwIdleCheck(RDCUCL_PIPE *p)
 {
-    if (p->Pending == 0 && p->Holds == 0 && p->IdleWait) {
+    if (p->IdleWait == AW_IDLE_PROGRESS ||
+        (p->IdleWait == AW_IDLE_DRAINED && p->Pending == 0 && p->Holds == 0)) {
         p->IdleWait = 0;
         (void)KeSetEvent(&p->Idle, IO_NO_INCREMENT, FALSE);
     }
@@ -2214,6 +2268,7 @@ static void AwSend(AW_SLOT *s)
     if (!cancel) {
         s->InSubmit = 0;
         AwQueue(dev, s);
+        if (p->IdleWait == AW_IDLE_PROGRESS) AwIdleCheck(p);
     }
     KeReleaseSpinLock(&dev->Lock, irql);
     if (!cancel) {
@@ -2224,6 +2279,7 @@ static void AwSend(AW_SLOT *s)
     KeAcquireSpinLock(&dev->Lock, &irql);
     s->InSubmit = 0;
     AwQueue(dev, s);
+    if (p->IdleWait == AW_IDLE_PROGRESS) AwIdleCheck(p);
     KeReleaseSpinLock(&dev->Lock, irql);
 }
 
@@ -2655,6 +2711,9 @@ static ULONG AwKeep(RDCUCL_PIPE *p, AW_SLOT **list)
    once it has passed, so the drain ends within AW_DRAIN_MS, AW_CANCEL_MS
    and a slice, plus whatever time IoCallDriver and IoCancelIrp themselves
    take past that (no bound here covers a call that does not return).
+   With stall waits, count slices and give each abort at most one slice.
+   After an abort times out or the device is gone, go directly to keeping
+   slots and waiting for any ownership transitions still in progress.
    RDCUCL_E_KEPT when a transfer of the pipe is kept, by this drain or one
    before; else RDCUCL_OK. Context: work; lock not held. */
 static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
@@ -2666,19 +2725,28 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
     AW_SLOT *kept;
     AW_SLOT *s;
     RDCUCL_XFER *x;
-    ULONGLONG start = KeQueryInterruptTime();
+    ULONGLONG start = dev->StallWaits ? 0 : KeQueryInterruptTime();
     ULONGLONG gone;
+    ULONG slices = AW_DRAIN_MS / AW_DRAIN_SLICE_MS;
     ULONG left;
+    RDCUCL_STATUS abortStatus;
     ULONG i;
     BOOLEAN late;
     BOOLEAN dead;
     UCHAR was;
 
     for (;;) {
-        /* in 100 ns units, so no 64-bit division is linked */
-        gone = KeQueryInterruptTime() - start;
-        late = (BOOLEAN)(gone >= (ULONGLONG)AW_DRAIN_MS * 10000UL);
-        left = late ? 0UL : (ULONG)((ULONGLONG)AW_DRAIN_MS * 10000UL - gone) / 10000UL + 1UL;
+        BOOLEAN stalls = dev->StallWaits;
+
+        if (stalls) {
+            late = (BOOLEAN)(slices == 0);
+            left = AW_DRAIN_SLICE_MS;
+        } else {
+            /* in 100 ns units, so no 64-bit division is linked */
+            gone = KeQueryInterruptTime() - start;
+            late = (BOOLEAN)(gone >= (ULONGLONG)AW_DRAIN_MS * 10000UL);
+            left = late ? 0UL : (ULONG)((ULONGLONG)AW_DRAIN_MS * 10000UL - gone) / 10000UL + 1UL;
+        }
         kept = NULL;
         KeAcquireSpinLock(&dev->Lock, &irql);
         /* the transfers waiting on a held pipe, which no stack holds,
@@ -2694,7 +2762,7 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
         }
         dead = dev->Dead;
         KeClearEvent(&p->Idle);
-        p->IdleWait = 1;
+        p->IdleWait = (UCHAR)(stalls && late ? AW_IDLE_PROGRESS : AW_IDLE_DRAINED);
         KeReleaseSpinLock(&dev->Lock, irql);
         /* each kept transfer completed once, outside every lock, as the
            DPC completes the others (the drain's own context may wait;
@@ -2735,10 +2803,30 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
             urb.UrbHeader.Length = (USHORT)sizeof(struct _URB_PIPE_REQUEST);
             urb.UrbHeader.Function = (USHORT)URB_FUNCTION_ABORT_PIPE;
             urb.UrbPipeRequest.PipeHandle = p->Handle;
-            (void)AwUrbRun(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, &urb, NULL, 0, 0, FALSE, left);
+            abortStatus = AwUrbRun(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, &urb, NULL, 0, 0, FALSE, left);
+            if (dev->StallWaits && (abortStatus == RDCUCL_E_TIMEOUT || abortStatus == RDCUCL_E_GONE)) {
+                /* The abort exhausted its own wait or the device is gone.
+                   Keep outstanding slots on the next pass. */
+                slices = 0;
+                continue;
+            }
         }
-        due.QuadPart = Int32x32To64(AW_DRAIN_SLICE_MS, -10000L);
-        (void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, &due);
+        if (dev->StallWaits) {
+            /* Recompute the idle condition if teardown switched modes
+               while the abort was running. */
+            if (!stalls) continue;
+            if (late) {
+                /* Only in-progress send, cancel or completion work can
+                   still own slots. Its handback wakes this pass. */
+                (void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, NULL);
+            } else {
+                --slices;
+                (void)RdcuClAwStallWait(&p->Idle, NULL, AW_DRAIN_SLICE_MS);
+            }
+        } else {
+            due.QuadPart = Int32x32To64(AW_DRAIN_SLICE_MS, -10000L);
+            (void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, &due);
+        }
     }
 }
 

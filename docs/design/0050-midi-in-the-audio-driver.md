@@ -362,7 +362,7 @@ The checks, host suites on four compiler legs with their altered copies, and bot
 
 ## 17. Step 5 made: USB Audio 3.0 and BADD
 
-`rdcuaud3` is brought to this snapshot and corrected by record 0017, section 9.10, and `RdcuAuClass` opens a protocol 30h function through it while `RdcUsbAudioUac3` is 1 (default 0), off until a device or a model has read it. The configuration is not changed, and implicit feedback stays off as task 7.11 has it (section 7; questions 1168 and 1220 to 1224).
+`rdcuaud3` is brought to this snapshot and corrected by record 0017, section 9.10, and `RdcuAuClass` opens a protocol 30h function through it while `RdcUsbAudioUac3` is 1 (default 0 at this step, off until a device or a model had read it; record 0090 reads it on a model and makes the default 1). The configuration is not changed, and implicit feedback stays off as task 7.11 has it (section 7; questions 1168 and 1220 to 1224).
 
 **What was read.** The snapshot's `usbaudio.c` (SHA-256 `8602cc4890096b1f8198ad589657dd03fa4b0c186adab2a9a615e0f440e1aab0`): BADD by the IAD's subclass 20h-26h with domain 10 to D0 (2368-2372), the 3.0 domains to D0 (2393-2402), the BADD mixer (726), the formats from the packet size (1323, 1399-1400), the fixed 48 kHz clock (1005, 1192) and the feature units 2 and 5 (2254-2255); and `uaudio.c` (SHA-256 `79c6d221237d84b8b2f648a1ea66a021fba8930ef60f23a54d70ad18a9ee8a9c`), `probe_ac` (3001-3028), the 9x core's same. `rdcuaud3` holds no function body of either: it is written over the facts of this snapshot and of `dev-uacx.c`, corrected against the documents as record 0017, section 9.10 read them.
 

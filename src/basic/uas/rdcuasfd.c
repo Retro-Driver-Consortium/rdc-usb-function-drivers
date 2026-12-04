@@ -728,7 +728,7 @@ static BOOLEAN UasFeSrbChildren(UAS_FDO *fdo)
    its default where none is stored (question 1019): the WDM host copies
    them and holds each to its range, and the engine reads them at its
    Attach. NULL with no setting or no memory, the host then taking every
-   default; a key that does not open reads every default. Context:
+   default. The field settings fall back to the machine key. Context:
    PASSIVE, the start request. */
 static ULONG *FdSettings(UAS_FDO *fdo, const RDCUCL_CLASS *cls)
 {
@@ -745,10 +745,17 @@ static ULONG *FdSettings(UAS_FDO *fdo, const RDCUCL_CLASS *cls)
     v = cls->SettingCount != 0 ?
         (ULONG *)ExAllocatePoolWithTag(NonPagedPool, cls->SettingCount * sizeof(ULONG), UAS_FE_TAG) : NULL;
     for (i = 0; v != NULL && i < cls->SettingCount; i++) {
-        if (!open || !FdReadOne(key, cls->Settings[i].Name, &v[i])) {
-            v[i] = cls->Settings[i].Default;
+        const char *name = cls->Settings[i].Name;
+        const char *source = "default";
+
+        v[i] = cls->Settings[i].Default;
+        if (i >= RDCUUAS_SET_MAX_COMMANDS && i <= RDCUUAS_SET_MAX_PIECE_KB) {
+            source = UasReadFieldSetting(open ? key : NULL, name, &v[i]);
+        } else if (open && FdReadOne(key, name, &v[i])) {
+            source = "hardware key";
         }
-        RdcuClUtLog(RDCUCL_UT_INFO, "rdcuasfd: setting %s %lu\n", cls->Settings[i].Name, (unsigned long)v[i]);
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcuasfd: setting %s %lu (%s)\n",
+                    name, (unsigned long)v[i], source);
     }
     if (open) {
         (void)ZwClose(key);
@@ -1057,6 +1064,7 @@ static NTSTATUS FdBind(UAS_FDO *fdo)
 
     /* the drive's settings, copied by the host (rdcuclwh.h) */
     values = FdSettings(fdo, &RdcuUasClass);
+    policy.MaxPieceKB = values != NULL ? values[RDCUUAS_SET_MAX_PIECE_KB] : 0;
     s = RdcuClWhCreate(&RdcuUasClass, values, &host);
     if (values != NULL) {
         ExFreePool(values);

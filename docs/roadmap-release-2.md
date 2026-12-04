@@ -118,6 +118,7 @@ USB network drivers come from a separate pack (maintainers: "Network drivers are
 These parts keep their parent tasks in the [release 1 roadmap](roadmap.md). The outstanding work and readings are in the [later-release list](testing/later-release.md).
 
 - **0.13-R, 1.4-R, 4.6-R, 4.7-R, 5.1-R and 5.4-R.** The Windows 98 first edition parts of the platform, URB adapter, UAS and storage readings. The platform and UAS command-size readings on Windows 95 and Windows NT 3.1 to 4.0 are here as well.
+- **7.9 MIDI input on Windows 98 SE without PortCls** (maintainers: documented limit for release 1, native path next). Unplugging a standalone MIDI device with a MIDI input open hangs Windows 98 SE inside PortCls ([issue 0003](issues/0003-midi-98se-removal-open-ports.md)); Windows ME is fixed by [record 0092](design/0092-midi-9x-remove-hold.md). The next release gives MIDI input on Windows 9x a native path with no PortCls pin, as WINUSB 1.4 does: the poll answers a gone device and a client reset returns the queued buffers.
 - **7.12 and 7.12-R.** The hosted wave and MIDI integration, installer component and rollback, and guest matrix on Windows 95 and Windows NT 3.1 to 4.0.
 - **8.2, 8.4, 9.2-R, 11.1-R, 11.2-R and 13.1-R.** The Windows 98 first edition parts of the webcam, serial, printer, INF-only package and Realtek reader work and readings.
 - **9.2-R, 11.1-R and 13.1-R.** The hosted serial, printer and Realtek reader work and readings on Windows 95 and Windows NT 3.1 to 4.0.

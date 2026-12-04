@@ -198,6 +198,9 @@ void UasFvBegin(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     if (FvSide != NULL && FvSide->Begin != NULL && FvSide->Begin(driver, path) != 0) {
         FvSide = NULL;
     }
+    if (RdcuMsIvIsBootSide(FvSide)) {
+        RdcuMsIsEnableAsyncDisk();
+    }
     RdcuClUtLog(RDCUCL_UT_INFO, "rdcuasfv: the units on 98 and ME %s\n",
                 FvSide != NULL ? "to the I/O Supervisor side" : "named in the log alone");
 }
@@ -227,6 +230,9 @@ void UasFvBind(UAS_FDO *fdo, const RDCUUAS_LUN_INFO *info)
         return;
     }
     RdcuUasMuInit(&fdo->Mu, ms, FvEnter, FvLeave, fdo, info, &fdo->Xport);
+    if (RdcuMsIvIsBootSide(FvSide)) {
+        fdo->Xport.Submit = RdcuUasMuSubmit;
+    }
     fdo->Xport.Vendor = fdo->Vendor;
     fdo->Xport.Product = fdo->Product;
     FvLink(fdo, ms);

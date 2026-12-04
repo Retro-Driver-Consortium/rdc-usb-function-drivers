@@ -2,9 +2,9 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  * USB Audio 3.0 functions and the BADD profiles (design records 0017,
  * sections 4.2 and 9.10, and 0050, section 7; roadmap questions 445 to 447
- * and 1168). UNTESTED: read on no device and on no model, and off: the host
- * opens such a function by this entry alone, and only while the setting
- * RdcUsbAudioUac3 is 1 (default 0). The layouts, codes and figures are read
+ * and 1168). Read on QEMU's usb-uacx models (design record 0090).
+ * The host opens such a function through this entry by default.
+ * RdcUsbAudioUac3 = 0 turns it off. The layouts, codes and figures are read
  * in WINUSB 1.4-pre's src/nt/src/usbaudio.c, src/core/uaudio.c and its test
  * model src/tests/qemu/dev-uacx.c, each named by its SHA-256 in the record,
  * and checked against the USB Audio 3.0 and Basic Audio Functions documents
@@ -51,8 +51,13 @@ typedef struct UAC3_WORK {
     UAC_BYTE Bytes[UAC3_BYTES];
 } UAC3_WORK;
 
-/* Opens the 3.0 function whose AudioControl interface is `first`: the profile
- * an association descriptor names, else a full function. work and desc are the
+/* The number of interfaces in a 3.0 function anchored at `first`.
+ * Context: work; lock held or not. Never waits. */
+int RdcuUac3Function(const UAC_BYTE *bytes, unsigned int length, unsigned int first, unsigned int *count);
+
+/* Opens the 3.0 function whose AudioControl interface is `first`. The IAD
+ * names a profile when present. A function without an IAD or class-specific
+ * AC descriptors uses the generic BADD profile. work and desc are the
  * caller's and stay as long as desc is used. UAC_OK, UAC_NO_AUDIO,
  * UAC_BAD_DESCRIPTOR or UAC3_SILENT; on anything but UAC_OK the output must
  * not be consumed. It asks the cluster descriptors through the host's hook.

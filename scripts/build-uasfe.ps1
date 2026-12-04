@@ -22,7 +22,7 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-uasfe.ps1
 #       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Ddk98 <98 DDK>]
-#       [-Wdk <WDK 7.1>] [-Out <dir>] [-LogE9]
+#       [-Wdk <WDK 7.1>] [-Out <dir>] [-LogE9] [-PublishMode <0|1|2>]
 #
 # -LogE9 makes the test-only image of the class rig's UAS cases
 # (tests/guests/winwdm, run_clswdm.py wdm --case uas --log-e9), as
@@ -67,10 +67,18 @@ param(
     [string]$Wdk = "",
     [string]$CoreDir = "",
     [string]$Out = "",
-    [switch]$LogE9
+    [switch]$LogE9,
+    [switch]$NoPublishRaiseIrql,
+    [ValidateRange(0, 2)][int]$PublishMode = 2
 )
 
 $ErrorActionPreference = "Stop"
+if ($NoPublishRaiseIrql) {
+    if ($PSBoundParameters.ContainsKey("PublishMode") -and $PublishMode -ne 0) {
+        throw "-NoPublishRaiseIrql requires publication mode 0"
+    }
+    $PublishMode = 0
+}
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "vxd-link.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -181,6 +189,8 @@ try {
               "/D_WIN32_WINNT=0x0500", "/DWIN32_LEAN_AND_MEAN=1", "/DDEVL=1", "/Oxs", "/DDBG=0",
               "/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include",
               "/I$Uas", "/I$Cdrom", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
+    # Only x86 includes the IOS ingress path.
+    $cf86 += "/DRDCU_IV_PUBLISH_MODE=$PublishMode"
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"

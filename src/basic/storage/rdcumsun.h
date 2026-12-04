@@ -66,6 +66,7 @@ typedef struct _RDCUMS_UNIT RDCUMS_UNIT;    /* a logical unit of an instance */
 #define RDCUMS_S_INVALID_REQUEST    0x06
 #define RDCUMS_S_TIMEOUT            0x09    /* a scoped command or send gate expired */
 #define RDCUMS_S_NO_DEVICE          0x08    /* the device went, or is going */
+#define RDCUMS_S_RESOURCE           0x3D    /* private deferred buffer unavailable before submit */
 #define RDCUMS_S_ISOLATED           0x3E    /* scoped work returned with private ownership outstanding */
 #define RDCUMS_S_KEPT               0x3F    /* the layer below kept a transfer of the instance for
                                                the rest of the run (rdcuclle.h, the drain rule):
@@ -91,6 +92,7 @@ typedef struct _RDCUMS_UNIT RDCUMS_UNIT;    /* a logical unit of an instance */
                                                the host had delivered to its system when the
                                                request was made */
 #define RDCUMS_RQ_CONTINUE_IO       0x04    /* a later piece of an I/O already run by Work */
+#define RDCUMS_RQ_ASYNC_DISK        0x10    /* own-IOS timed READ/WRITE piece */
 #define RDCUMS_RQ_TIMED             0x08    /* Timing is supplied by the own-IOS side */
 
 /* RdcuMsSetPoll's flags. */
@@ -218,6 +220,11 @@ typedef struct _RDCUMS_XCMD {
    time; it returns once the command is answered and may wait. The table's
    Context stands from the attach until the instance's Detach has
    returned. */
+/* Deferred or work, no lock held. The transport copies the command
+   before returning and calls Done once, including on local refusal.
+   The command and its private buffers stand through Done. */
+typedef void (*RDCUMS_XDONE)(const RDCUMS_XCMD *Cmd, void *Context);
+
 typedef struct _RDCUMS_XPORT {
     void      (*Command)(void *Context, RDCUMS_XCMD *Cmd);
     void       *Context;
@@ -230,6 +237,8 @@ typedef struct _RDCUMS_XPORT {
     /* Serialized work, no lock held. Prove device-wide recovery, or
        release its admission gate for precisely this generation. */
     BOOLEAN   (*Qualification)(void *Context, ULONG Generation, BOOLEAN Release);
+    void      (*Submit)(void *Context, const RDCUMS_XCMD *Cmd,
+                        RDCUMS_XDONE Done, void *DoneContext);
 } RDCUMS_XPORT;
 
 /* Work: the attach of an instance over a transport, from inside the Attach
@@ -255,7 +264,9 @@ void    RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out);
    is refused RDCUCL_E_PARAM, one given to an instance that is going, or
    whose transfer was kept, RDCUCL_E_REFUSED; a refused one is not
    completed. A request RdcuMsExecute would answer as invalid is answered
-   so and completed */
+   so and completed. A flagged async disk piece runs in deferred context
+   and may complete inline. RDCUCL_E_BUSY leaves it with the caller
+   for deferred retry when the worker or another piece owns execution. */
 RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *Inst, RDCUMS_REQ *Req);
 
 /* Work, no side lock held. The caller has accounted for the prior

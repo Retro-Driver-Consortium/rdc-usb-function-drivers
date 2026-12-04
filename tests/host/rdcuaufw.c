@@ -40,6 +40,9 @@
 #undef main
 
 #include "rdcuauwg.h"
+#define RDCUMD_SHARED_AUDIO
+#include "rdcumdht.h"
+#undef RDCUMD_SHARED_AUDIO
 
 /* ------------------------------------------------------------------ */
 /* The device                                                         */
@@ -195,7 +198,7 @@ static void AStart(const ULONG *values)
     Block = 0;
     Blocked = 0;
     KeInitializeEvent(&Unblock, NotificationEvent, FALSE);
-    if (RdcuAuWgStart(&W, &Lower, values) != STATUS_SUCCESS) {
+    if (RdcuAuWgStart(&W, &Lower, values, FALSE) != STATUS_SUCCESS) {
         Fatal("AStart: the glue's start");
     }
 }
@@ -255,7 +258,7 @@ static void TestStart(void)
 
     BusReset(CfgFull, sizeof(CfgFull));
     memset(&W, 0, sizeof(W));
-    CHECK(RdcuAuWgStart(&W, &Lower, NULL) == STATUS_NO_SUCH_DEVICE && W.Host == NULL, "start: no audio function refused");
+    CHECK(RdcuAuWgStart(&W, &Lower, NULL, FALSE) == STATUS_NO_SUCH_DEVICE && W.Host == NULL, "start: no audio function refused");
     CHECK(ThAllGone() && Allocs == base, "start refused: nothing left");
 }
 
@@ -681,11 +684,13 @@ static const UCHAR FnMidi[] = {
     9, 5, 0x01, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 1, 2,
     9, 5, 0x81, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 7, 8
 };
-static void TestFunction(int audio, int power)
+static void TestFunction(int audio, int power, int vmm)
 {
     UCHAR cfg[512], note[3] = {0x90,60,100};
     ULONG n = 0, off, len, used;
     LONG value = 0;
+    int delays;
+    ULONGLONG beforeStop;
     RDCUMD_WG *m;
     RDCUAU_FE_PCM pcm;
     long base = Allocs;
@@ -693,25 +698,44 @@ static void TestFunction(int audio, int power)
     if (!audio) {
         memcpy(cfg, FnMidi, sizeof(FnMidi)); n = sizeof(FnMidi);
     } else {
-        /* Keep AC and playback; replace capture interface 2 by MIDI. */
-        for (off = 9; off < sizeof(ACfg); off += len) {
-            len = ACfg[off];
-            if (ACfg[off + 1] == 4 && ACfg[off + 2] == 2) break;
+        /* The VMM case keeps both wave directions and adds MIDI. */
+        off = sizeof(ACfg);
+        if (!vmm) {
+            for (off = 9; off < sizeof(ACfg); off += len) {
+                len = ACfg[off];
+                if (ACfg[off + 1] == 4 && ACfg[off + 2] == 2) break;
+            }
         }
         memcpy(cfg, ACfg, off); n = off;
+        if (vmm) {
+            /* Add interface 3 to the UAC1 AudioControl collection. */
+            memmove(cfg + 29, cfg + 28, n - 28);
+            cfg[4] = 4;
+            cfg[18]++;
+            cfg[23]++;
+            cfg[25]++;
+            cfg[28] = 3;
+            n++;
+        }
         off = n;
         memcpy(cfg + n, FnMidi + 27, sizeof(FnMidi) - 27); n += sizeof(FnMidi) - 27;
-        cfg[off + 2] = 2;
+        cfg[off + 2] = (UCHAR)(vmm ? 3 : 2);
         for (; off < n; off += len) {
             len = cfg[off];
-            if (cfg[off + 1] == 5) cfg[off + 2] = (UCHAR)((cfg[off + 2] & 0x80) | 2);
+            if (cfg[off + 1] == 5) cfg[off + 2] = (UCHAR)((cfg[off + 2] & 0x80) | (vmm ? 3 : 2));
         }
         cfg[2] = (UCHAR)n; cfg[3] = (UCHAR)(n >> 8);
     }
     BusReset(cfg,n); memset(&W,0,sizeof(W));
-    CHECK(RdcuAuWgStart(&W,&Lower,NULL) == STATUS_SUCCESS, "function: shared host starts");
-    if (W.Host == NULL) return;
+    Wdm98 = vmm;
+    CHECK(RdcuAuWgStart(&W, &Lower, NULL, (BOOLEAN)vmm) == STATUS_SUCCESS, "function: shared host starts");
+    if (W.Host == NULL) { Wdm98 = 0; return; }
     CHECK(W.MidiCount == 1 && W.Midi != NULL, "function: one MIDI child gate");
+    if (W.Midi == NULL) {
+        RdcuAuWgRelease(&W);
+        Wdm98 = 0;
+        return;
+    }
     CHECK(W.Mixer.Volume[0] == (ULONG)audio && !W.Mixer.Volume[1],
           "function: mixer only on the audio child");
     CHECK(RdcuAuWgMixer(&W, 0, RDCUAU_CL_VOLUME, 0, 0, &value, NULL) ==
@@ -720,21 +744,47 @@ static void TestFunction(int audio, int power)
     CHECK(RdcuAuWgMidiRemoval(&W), "with MIDI: surprise removal bypasses PortCls");
     m = &W.Midi[0];
     CHECK(m->Shared && m->Host == W.Host && m->Inst != W.Inst, "MIDI borrows the host and its own child instance");
-    CHECK((W.Dir[0].Formats.Count != 0) == audio && W.Dir[1].Formats.Count == 0,
-          "MIDI-only: no Wave or Topology; combined: playback stays");
+    CHECK((W.Dir[0].Formats.Count != 0) == audio && (W.Dir[1].Formats.Count != 0) == vmm,
+          "function: wave directions match the installed interfaces");
     CHECK(RdcuMdWgState(m,FALSE,0,RDCUMD_WG_KS_RUN) == STATUS_SUCCESS, "MIDI RUN on the shared executor");
     CHECK(RdcuMdWgWrite(m,0,note,3,&used) == STATUS_SUCCESS && used == 3, "MIDI write through its gate");
     if (audio) {
         APcm(&pcm); APublish(FALSE,24064);
         CHECK(RdcuAuWgRun(&W,FALSE,&pcm) == STATUS_SUCCESS, "combined: audio RUN through the same executor");
     }
+    if (vmm) {
+        APublish(TRUE, 24064);
+        CHECK(RdcuAuWgRun(&W, TRUE, &pcm) == STATUS_SUCCESS &&
+              RdcuMdWgState(m, TRUE, 0, RDCUMD_WG_KS_RUN) == STATUS_SUCCESS,
+              "VMM: WaveCyclic and MIDI capture running before removal");
+    }
     if (power) {
         RdcuAuWgPower(&W,FALSE);
         CHECK(W.Suspended, "function suspended once through the outer table");
         RdcuAuWgPower(&W,TRUE);
     }
+    if (vmm) {
+        RDCUCL_EVENT event;
+        ULONG waits = TimedWaits;
+        ULONGLONG start = Now;
+
+        RdcuClEventInit(W.Host, &event, RDCUCL_EVENT_NOTIFICATION);
+        CHECK(RdcuClEventWait(W.Host, &event, 30) == RDCUCL_WAIT_TIMED_OUT &&
+              Now - start == 30 * 10000UL && TimedWaits == waits + 1,
+              "VMM audio: normal operation uses the kernel timer in normal operation");
+    }
     CHECK(m->Open && m->Host == W.Host, "shared MIDI gate is live immediately before audio stop");
+    delays = Delays;
+    beforeStop = Now;
+    if (vmm) Bus.IgnoreAborts = 2;
+    NoTimedWaits = vmm;
     RdcuAuWgStop(&W);
+    NoTimedWaits = 0;
+    if (vmm) {
+        CHECK(Delays == delays && Now - beforeStop >= 1200000 && Bus.IgnoreAborts == 0,
+              "VMM: the drain retries and both thread joins work without timed waits");
+    }
+    Wdm98 = 0;
     CHECK(!W.Open && !m->Open && m->Host == NULL && W.Host == NULL, "stop closes both gates before outer detach");
     fflush(stdout);
     if (m->Host != NULL) return; /* failed stop: never call the stale host */
@@ -743,6 +793,13 @@ static void TestFunction(int audio, int power)
     CHECK(RdcuMdWgState(m,FALSE,0,RDCUMD_WG_KS_RUN) == STATUS_DEVICE_NOT_READY, "closed MIDI gate refuses RUN");
     CHECK(RdcuMdWgState(m,FALSE,0,RDCUMD_WG_KS_STOP) == STATUS_SUCCESS, "closed MIDI gate takes STOP");
     CHECK(RdcuMdWgBind(m,FALSE,0,NULL,NULL) == STATUS_SUCCESS, "closed MIDI gate has unbound notifications");
+    if (vmm) {
+        RdcuAuWgHalt(&W, TRUE);
+        CHECK(RdcuMdWgState(m, TRUE, 0, RDCUMD_WG_KS_PAUSE) == STATUS_SUCCESS &&
+              RdcuMdWgState(m, TRUE, 0, RDCUMD_WG_KS_STOP) == STATUS_SUCCESS,
+              "VMM: the capture state changes can follow shutdown");
+        RdcuAuWgPublish(&W, TRUE, NULL);
+    }
     if (audio) RdcuAuWgPublish(&W,FALSE,NULL);
     RdcuAuWgRelease(&W);
     CHECK(ThAllGone() && Allocs == base, "shared stop and final release: nothing left");
@@ -766,14 +823,16 @@ RDCU_TEST_MAIN_VOID(rdcuaufwBody)
     TestCapture();
     TestTakeAway();
     TestCaptureTakeAway();
+    TestRemoveHold();
     TestStopRace();
     TestSmall();
     TestPower();
     TestClosed();
-    TestFunction(0,0);
-    TestFunction(1,0);
-    TestFunction(0,1);
-    TestFunction(1,1);
+    TestFunction(0,0,0);
+    TestFunction(1,0,0);
+    TestFunction(0,1,0);
+    TestFunction(1,1,0);
+    TestFunction(1,0,1);
     ThReal = 0;
     CHECK(Allocs == base && LocksHeld == 0 && DpcHead == NULL && ThAllGone(),
           "the whole run: no memory, lock, DPC or thread left");

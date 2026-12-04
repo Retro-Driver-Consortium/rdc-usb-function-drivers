@@ -15,6 +15,10 @@
 #include "rdcumsis.h"
 #include "rdcumsib.h"
 
+#ifndef RDCU_IV_PUBLISH_MODE
+#define RDCU_IV_PUBLISH_MODE 1
+#endif
+
 static int checks;
 static int failures;
 
@@ -54,6 +58,9 @@ static RDCUMS_REQ *reqs[MAX_REQ];       /* submitted, not yet completed */
 static int nreq;
 static int submits;
 static int workerStalled;
+static RDCUMS_REQ *asyncReq;
+static int asyncSubmits;
+static int asyncBusy;
 static RDCUCL_STATUS submitAnswer;
 static int lockHeld;
 static int badLockCalls;                /* a call made with the side's lock held */
@@ -85,6 +92,7 @@ void RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
 }
 
 static void (*submitHook)(void);         /* run once inside the next submission */
+static int asyncInline;
 
 RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *Inst, RDCUMS_REQ *Req)
 {
@@ -100,6 +108,23 @@ RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *Inst, RDCUMS_REQ *Req)
     submits++;
     if (submitAnswer != RDCUCL_OK) {
         return submitAnswer;
+    }
+    if ((Req->Flags & RDCUMS_RQ_ASYNC_DISK) != 0) {
+        if (asyncBusy) {
+            return RDCUCL_E_BUSY;
+        }
+        check(asyncReq == NULL, "fake DPC: at most one disk piece in flight");
+        asyncReq = Req;
+        asyncSubmits++;
+        (void)Req->Timing.TryDispatch(Req->Timing.Context);
+        if (asyncInline) {
+            asyncReq = NULL;
+            Req->Status = RDCUMS_S_SUCCESS;
+            Req->Transferred = Req->DataLength;
+            Req->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+            Req->Complete(Req);
+        }
+        return RDCUCL_OK;
     }
     if ((Req->Flags & RDCUMS_RQ_TIMED) != 0 &&
         Req->Timing.TryDispatch != NULL && !workerStalled) {
@@ -257,13 +282,41 @@ static void FUnlock(void)
     }
 }
 static void (*pushHook)(RDCUMS_IS_IO *Io);
-static void FPush(RDCUMS_IS_IO *Io)
+static void (*dispatchHook)(void);
+static void (*publishedHook)(void);
+static unsigned long nowMs;
+static RDCUMS_IS_IO *stoppedIngress[MAX_IO];
+static int nstopped;
+static void FPush(RDCUMS_IS_IO *Io, int Stopped, int Timed)
 {
     if (pushHook != NULL) {
         pushHook(Io);
     }
-    if (nin < MAX_IO) {
+    if (Stopped) {
+        check(nstopped < MAX_IO, "stopped ingress fits");
+        if (nstopped < MAX_IO) {
+            stoppedIngress[nstopped++] = Io;
+        }
+    } else if (nin < MAX_IO) {
+        if (Timed) {
+            Io->AcceptedMs = nowMs;
+            /* Model a dispatch requested just after the clock sample.
+               The protected modes defer it until the IOP is visible. */
+#if RDCU_IV_PUBLISH_MODE == 0
+            if (dispatchHook != NULL) {
+                dispatchHook();
+            }
+#endif
+        }
         ingress[nin++] = Io;
+#if RDCU_IV_PUBLISH_MODE != 0
+        if (Timed && dispatchHook != NULL) {
+            dispatchHook();
+        }
+#endif
+    }
+    if (publishedHook != NULL) {
+        publishedHook();
     }
 }
 static RDCUMS_IS_IO *FPop(RDCUMS_IS_REC *Rec)
@@ -271,6 +324,15 @@ static RDCUMS_IS_IO *FPop(RDCUMS_IS_REC *Rec)
     RDCUMS_IS_IO *io;
     int i;
 
+    if (Rec == NULL) {
+        if (nstopped == 0) {
+            return NULL;
+        }
+        io = stoppedIngress[0];
+        --nstopped;
+        memmove(stoppedIngress, stoppedIngress + 1, nstopped * sizeof(stoppedIngress[0]));
+        return io;
+    }
     for (i = 0; i < nin; i++) {
         if (ingress[i]->Rec == Rec) {
             io = ingress[i];
@@ -556,10 +618,25 @@ static void FTrace(const char *What, unsigned long A, unsigned long B)
     }
 }
 
-static unsigned long nowMs;
 static unsigned long rearms;
 static unsigned long FNow(void) { return nowMs; }
-static void FRearm(void *Iop) { (void)Iop; rearms++; }
+static void FRearm(void *Iop)
+{
+    int i;
+
+    (void)Iop;
+    rearms++;
+    for (i = 0; i < nkid; i++) {
+        if (kids[i].Present) {
+            const RDCUMS_IS_IO *io = kids[i].Rec->Given;
+
+            if (io != NULL && io->GivenNext == io) {
+                check(0, "submit: the live IOP must not link to itself");
+                exit(EXIT_FAILURE);
+            }
+        }
+    }
+}
 
 static int refillQueued;
 static void FQueueWork(void) { refillQueued = 1; }
@@ -671,8 +748,9 @@ static void Drop(void)
 static void Reset(void)
 {
     RdcuMsIsInit(&env, 1);
+    asyncReq = NULL; asyncSubmits = 0; asyncBusy = 0; asyncInline = 0;
     nreq = 0; submits = 0; workerStalled = 0; submitAnswer = RDCUCL_OK;
-    nin = 0; kicks = 0; childFail = 0; childAsks = 0; unchilds = 0; nkid = 0; ddbs = 0; lastDevNode = 0;
+    nin = 0; nstopped = 0; kicks = 0; childFail = 0; childAsks = 0; unchilds = 0; nkid = 0; ddbs = 0; lastDevNode = 0;
     memset(kids, 0, sizeof(kids));
     insertFail = 0; inserts = 0; regMode = REG_REAL_CONFIG; noMoreSeen = 0;
     traces = 0; ddbFail = 0; leaveInside = NULL; leaveInBios = NULL;
@@ -2478,10 +2556,10 @@ static void TestRemoval(void)
     CheckTransportPinned(rec, 1, "removal: the unanswered transport keeps its private block");
     late = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
     Request(late);
-    check(ndone == 2 && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE && doneIo[1] == late,
-          "removal: a request after the close answered at once");
+    check(ndone == 1 && nstopped == 1, "removal: closed request is queued for reply");
     RdcuMsIsDpc();
-    check(ndone == 3 && doneStatus[2] == RDCUMS_IP_S_NO_DEVICE && submits == 1,
+    check(ndone == 3 && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE && doneIo[1] == late &&
+          doneStatus[2] == RDCUMS_IP_S_NO_DEVICE && submits == 1,
           "removal: the queued one answered by the DPC, nothing to the core");
     /* the I/O Supervisor ends the DCB and the child goes while the core
        still holds the request: the record owns the block until its return */
@@ -2606,6 +2684,7 @@ static void TestRemoval(void)
     check(RdcuMsIsRecords() == 1 && rec->State == RDCUMS_IS_ST_KEPT, "kept: closed");
     ndone = 0;
     Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    RdcuMsIsDpc();
     check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE, "kept: answers no device");
     check(badLockCalls == 0, "removal: no call with the lock held");
 }
@@ -3307,18 +3386,24 @@ static void TestBootIdle(void)
 
 static unsigned long watchdogDelay;
 static int watchdogPrograms;
+static void (*afterTimerProgram)(void);
 
 static void FWatchdog(unsigned long Delay)
 {
     check(lockHeld, "watchdog timer is programmed under the side lock");
     watchdogDelay = Delay;
     watchdogPrograms++;
+    if (afterTimerProgram != NULL && watchdogPrograms == 2) {
+        unlockHold = afterTimerProgram;
+        unlocksToHold = 1;
+    }
 }
 
 static void EnableFakeWatchdog(void)
 {
     watchdogDelay = 0;
     watchdogPrograms = 0;
+    afterTimerProgram = NULL;
     RdcuMsIsEnableTiming(FWatchdog);
 }
 static RDCUMS_IS_REC *watchRecord;
@@ -3433,6 +3518,22 @@ static void TestTimedCheckCondition(void)
     RdcuMsIsSide.Left(NULL, &disk);
 }
 
+static void StallBeforeTimedPush(RDCUMS_IS_IO *Io)
+{
+    (void)Io;
+    pushHook = NULL;
+    nowMs += 26000UL;
+    RdcuMsIsWatchdog();
+    check(nreq == 0 && ndone == 0 && watchdogPrograms == 1 && watchdogDelay == 0,
+          "acceptance deadline: a paused publisher has no visible IOP");
+}
+
+static void WatchAtPublication(void)
+{
+    publishedHook = NULL;
+    RdcuMsIsWatchdog();
+}
+
 static void TestAcceptedDeadline(void)
 {
     RDCUMS_IS_IO *io;
@@ -3449,12 +3550,13 @@ static void TestAcceptedDeadline(void)
     rec = RecOf(0);
     io = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
     io->Iop = &iops[0];
-    nowMs = 0xFFFFFFFFUL - 39999UL;
+    nowMs = 0xFFFFFFFFUL - 39999UL - 26000UL;
+    pushHook = StallBeforeTimedPush;
+    publishedHook = WatchAtPublication;
     Request(io);
-    check(watchdogPrograms == 0, "acceptance deadline: ingress does not program the timer");
-    RdcuMsIsWatchdog();
-    check(nreq == 0 && ndone == 0 && watchdogDelay == 21001UL,
-          "acceptance deadline: watchdog registers but cannot submit a surviving IOP");
+    check(watchdogPrograms == 2 && nreq == 0 && ndone == 0 &&
+          watchdogDelay == 21001UL && io->AcceptedMs == nowMs && io->DeadlineMs == 0,
+          "acceptance deadline: full first-send budget after a 26 s prepublication stall");
     RdcuMsIsDpc();
     check(watchdogDelay == 40000UL,
           "acceptance deadline: watchdog moves to the terminal cutoff after handoff");
@@ -3477,6 +3579,43 @@ static void TestAcceptedDeadline(void)
           "acceptance deadline: terminal claim disarms timer and leaves AEP unowned");
     CompleteReq(q, RDCUMS_S_SUCCESS, 0, NULL, 512);
     check(ndone == 1, "acceptance deadline: lower handback gives no second callback");
+    RdcuMsIsSide.Left(NULL, &disk);
+}
+
+static void ObserveSampleDispatch(void)
+{
+    dispatchHook = NULL;
+    check(nin == (RDCU_IV_PUBLISH_MODE == 0 ? 0 : 1),
+          "published ingress: dispatch sees the FIFO only after protected publication");
+}
+
+static void TestPublishedIngressDeadline(void)
+{
+    RDCUMS_IS_IO *io;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    io = Iop(RecOf(0), RDCUMS_IP_READ, 0, 1, data);
+    io->Iop = &iops[0];
+    nowMs = 1000;
+    dispatchHook = ObserveSampleDispatch;
+    Request(io);
+    check(dispatchHook == NULL, "published ingress: dispatch at sample modeled");
+    dispatchHook = NULL;
+    check(watchdogPrograms == 0, "published ingress: only the watchdog programs the timer");
+    nowMs += 21000UL;
+    RdcuMsIsWatchdog();
+    check(nreq == 0 && ndone == 0 && watchdogDelay == 1 && io->AcceptedMs == 1000,
+          "published ingress: delayed registration keeps the publication sample");
+    nowMs++;
+    RdcuMsIsWatchdog();
+    RdcuMsIsDpc();
+    check(nreq == 0 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
+          "published ingress: first-send cutoff answers exactly once from publication");
     RdcuMsIsSide.Left(NULL, &disk);
 }
 
@@ -3578,6 +3717,402 @@ static void TestTimedPortEvent(void)
         check(0, "port wait: write must be outstanding");
     }
     RdcuMsIsSide.Left(NULL, &disk);
+}
+
+/* The requestor DPC and a fake engine completion are the only
+   execution contexts advanced during the data IOP. */
+static void CompleteAsync(UCHAR status, UCHAR scsi, ULONG proof, ULONG bytes)
+{
+    RDCUMS_REQ *q = asyncReq;
+
+    asyncReq = NULL;
+    q->Proof.Flags = proof;
+    CompleteReq(q, status, scsi, NULL, bytes);
+}
+
+static RDCUMS_IS_REC *StartAsyncDisk(void)
+{
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    RdcuMsIsEnableAsyncDisk();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    workerStalled = 1;
+    return RecOf(0);
+}
+
+static RDCUMS_IS_IO *AsyncDiskRequest(RDCUMS_IS_REC *rec, unsigned int op, ULONG count)
+{
+    RDCUMS_IS_IO *io = Iop(rec, op, 0, count, data);
+
+    io->Iop = &iops[nio - 1];
+    Request(io);
+    RdcuMsIsDpc();
+    return io;
+}
+
+static void AsyncHolding(RDCUMS_IS_IO *io)
+{
+    check(io->Rec->HoldingIo == io->TimingId && nreq == 0,
+          "async write: the predecessor still owns admission during its IOS callback");
+}
+
+static void TestAsyncDisk(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_IO *follower;
+    int i;
+
+    memset(data, 0x78, sizeof(data));
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 257);
+    follower = AsyncDiskRequest(rec, RDCUMS_IP_FLUSH, 0);
+    doneHook = AsyncHolding;
+    for (i = 0; i < 3; i++) {
+        ULONG bytes = i == 2 ? 512UL : 65536UL;
+
+        check(asyncReq != NULL && nreq == 0 && ndone == 0,
+              "async write: each piece reaches the deferred path with a stalled worker");
+        if (asyncReq == NULL) {
+            return;
+        }
+        check(asyncReq->Direction == RDCUMS_DIR_OUT && asyncReq->Data != data &&
+              asyncReq->DataLength == bytes && ((UCHAR *)asyncReq->Data)[0] == 0x78,
+              "async write: correct private bytes and length for the piece");
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, bytes);
+        check(ndone == 0, "async write: engine callback only queues the IOS result");
+        RdcuMsIsDpc();
+    }
+    check(asyncSubmits == 3 && ndone == 1 && doneIo[0] == io &&
+          doneStatus[0] == RDCUMS_IP_S_SUCCESS && nreq == 1,
+          "async write: three pieces complete before the follower enters the worker");
+    doneHook = NULL;
+    CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 0);
+    check(ndone == 2 && doneIo[1] == follower, "async write: follower completed on the old route");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    if (asyncReq != NULL) {
+        nowMs = io->DeadlineMs + 1;
+        RdcuMsIsWatchdog();
+        check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+              rec->FenceGen != 0 && rec->InUse == 1,
+              "async timeout: watchdog answers with a fence before bounce handback");
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+        RdcuMsIsDpc();
+        check(ndone == 1 && rec->InUse == 0, "async timeout: late callback only releases private state");
+    } else {
+        check(0, "async timeout: expected a pending deferred request");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    submitAnswer = RDCUCL_E_REFUSED;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && rec->InUse == 0 &&
+          rec->FenceGen == 0 && nreq == 0, "async refusal: one answer and no fence or queued worker");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    RdcuMsIsSide.Left(NULL, &disk);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE &&
+          rec->InUse == 1 && asyncReq != NULL,
+          "async removal: answers while the engine still owns a private piece");
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_NO_DEVICE, 0, RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+    }
+    check(ndone == 1 && rec->InUse == 0, "async removal: late return releases the private block once");
+    Drop();
+
+    rec = StartAsyncDisk();
+    asyncBusy = 1;
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    check(asyncReq == NULL && nreq == 0 && ndone == 0 && watchdogDelay == 10,
+          "async admission: wait on the DPC timer while the worker owns the gate");
+    asyncBusy = 0;
+    nowMs += watchdogDelay;
+    RdcuMsIsWatchdog();
+    RdcuMsIsDpc();
+    if (asyncReq == NULL) {
+        check(0, "async retry: expected the piece after the worker releases the gate");
+        return;
+    }
+    CompleteAsync(RDCUMS_S_ERROR, 0x08, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
+    RdcuMsIsDpc();
+    check(retryPauseMs == 0 && asyncReq == NULL && watchdogDelay == 100 && ndone == 0,
+          "async retry: BUSY schedules a timer without a worker pause");
+    nowMs += 99;
+    RdcuMsIsWatchdog();
+    RdcuMsIsDpc();
+    check(asyncReq == NULL && ndone == 0, "async retry: no submission before the delay elapses");
+    nowMs++;
+    RdcuMsIsWatchdog();
+    RdcuMsIsDpc();
+    check(asyncReq != NULL && asyncReq->Timing.Attempt == 2 &&
+          asyncReq->Timing.AdmissionMs == 1900 && nreq == 0,
+          "async retry: same piece resubmitted with remaining credit from the DPC");
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+        RdcuMsIsDpc();
+    }
+    check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_RETRIED,
+          "async retry: exactly one recovered callback");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestAsyncRetryAdmission(void)
+{
+    int scenario;
+
+    for (scenario = 0; scenario < 4; scenario++) {
+        RDCUMS_IS_REC *rec = StartAsyncDisk();
+        RDCUMS_IS_IO *io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+        long rearms = rec->Counts.TimerRearms;
+        unsigned long reserve;
+        unsigned long cutoff = nowMs + 115;
+
+        if (asyncReq == NULL) {
+            check(0, "async retry admission: first attempt reached the transport");
+            return;
+        }
+        reserve = RDCUST_RESERVE(&asyncReq->Timing) + RDCUST_MIN_ACTIVE_MS;
+        if (scenario == 3) {
+            asyncReq->Timing.Cutoff(asyncReq->Timing.Context, asyncReq->Timing.Id,
+                                    asyncReq->Timing.Attempt, cutoff);
+        }
+        CompleteAsync(RDCUMS_S_RESOURCE, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+        asyncBusy = 1;
+        nowMs = scenario == 2 ? io->DeadlineMs - reserve : nowMs + 100;
+        RdcuMsIsDpc();
+        nowMs += 10;
+        if (scenario == 0) {
+            RdcuMsIsDpc();
+            nowMs += 10;
+        }
+        check(ndone == 0 && asyncSubmits == 1 && io->Attempt == 1 &&
+              !io->PieceRetried && rec->Counts.Retries == 0 &&
+              rec->Counts.TimerRearms == rearms,
+              "async retry admission: BUSY consumes no attempt, retry count or rearm");
+        if (scenario == 3) {
+            check(io->PortWait && io->PortUntil == cutoff,
+                  "async retry admission: BUSY preserves the live port cutoff");
+            nowMs = cutoff;
+            RdcuMsIsWatchdog();
+            RdcuMsIsDpc();
+            check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+                  rec->InUse == 0 && asyncSubmits == 1,
+                  "async retry admission: port cutoff answers once and releases the block");
+            RdcuMsIsSide.Left(NULL, &disk);
+            Drop();
+            continue;
+        }
+        if (scenario == 1) {
+            rec->Gen++;
+        }
+        asyncBusy = 0;
+        RdcuMsIsDpc();
+        if (scenario == 0) {
+            check(asyncReq != NULL && asyncReq->Timing.Attempt == 2 &&
+                  asyncReq->Timing.AdmissionMs == 1900 && rec->Counts.Retries == 1 &&
+                  rec->Counts.TimerRearms == rearms + 1,
+                  "async retry admission: acceptance commits one retry after repeated BUSY");
+        } else {
+            check(asyncReq == NULL && asyncSubmits == 1 && ndone == 1 && doneIo[0] == io &&
+                  doneStatus[0] == RDCUMS_IP_S_MEMORY_ERROR && rec->Counts.Retries == 0 &&
+                  rec->Counts.TimerRearms == rearms && rec->InUse == 0,
+                  "async retry admission: changed generation or insufficient reserve retains the last result");
+        }
+        if (asyncReq != NULL) {
+            CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+            RdcuMsIsDpc();
+        }
+        check(ndone == 1 && (scenario != 0 || doneStatus[0] == RDCUMS_IP_S_RETRIED),
+              "async retry admission: one final answer");
+        RdcuMsIsSide.Left(NULL, &disk);
+        Drop();
+    }
+}
+
+static void TestAsyncRetryRefusal(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_IS_IO *io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    unsigned long cutoff = nowMs + 200;
+
+    check(asyncReq != NULL, "async retry refusal: first attempt reached the transport");
+    if (asyncReq != NULL) {
+        asyncReq->Timing.Cutoff(asyncReq->Timing.Context, asyncReq->Timing.Id,
+                                asyncReq->Timing.Attempt, cutoff);
+        asyncReq->Proof.AdmissionMs = 35;
+        CompleteAsync(RDCUMS_S_RESOURCE, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+        check(io->RetryCredit == 1865, "async retry refusal: first admission and retry delay charged");
+        submitAnswer = RDCUCL_E_REFUSED;
+        nowMs += 100;
+        RdcuMsIsDpc();
+        check(io->Attempt == 1 && io->PortWait && io->PortUntil == cutoff,
+              "async retry refusal: restores the attempt and port cutoff");
+        check(io->RetryCredit == 1865, "async retry refusal: no second admission charge");
+        check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE &&
+              rec->InUse == 0 && asyncSubmits == 1,
+              "async retry refusal: one NO_DEVICE answer and the block released");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static RDCUMS_IS_REC *batchRecord;
+static int stoppedDepth, stoppedMaxDepth, stoppedLeft;
+
+static void StoppedFollower(RDCUMS_IS_IO *io)
+{
+    stoppedDepth++;
+    if (stoppedDepth > stoppedMaxDepth) {
+        stoppedMaxDepth = stoppedDepth;
+    }
+    if (--stoppedLeft > 0) {
+        doneHook = StoppedFollower;
+        Request(Iop(io->Rec, RDCUMS_IP_WRITE, 0, 1, data));
+    }
+    stoppedDepth--;
+}
+
+static void PublishAfterFinalScan(void)
+{
+    Request(Iop(batchRecord, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+}
+
+static void TestDeferredBatches(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    int i, more, before;
+
+    for (i = 0; i < 20; i++) {
+        Request(Iop(rec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    }
+    more = RdcuMsIsDpc();
+    check(more && ndone == 8 && nin == 12, "calldown: registration and ingress dispatch limited to eight");
+    more = RdcuMsIsDpc();
+    check(more && ndone == 16 && nin == 4, "calldown: continuation consumes the next batch");
+    more = RdcuMsIsDpc();
+    check(!more && ndone == 20 && nin == 0 && watchdogDelay == 0,
+          "calldown: idle after the remaining work");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    asyncInline = 1;
+    rec->Fields.MaxXfer = 512;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 10, data));
+    more = RdcuMsIsDpc();
+    check(more && asyncSubmits == 4 && ndone == 0, "calldown: eight ready SEND/DONE actions");
+    (void)RdcuMsIsDpc();
+    (void)RdcuMsIsDpc();
+    check(asyncSubmits == 10 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS,
+          "calldown: inline completions continue and answer once");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    asyncBusy = 1;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    for (i = 0; i < 19; i++) {
+        Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+    }
+    (void)RdcuMsIsDpc();
+    (void)RdcuMsIsDpc();
+    more = RdcuMsIsDpc();
+    check(!more && ndone == 0 && watchdogDelay == 10 && submits == 1,
+          "worker gate: blocked followers and a future SEND do not spin");
+    nowMs = 70000;
+    RdcuMsIsWatchdog();
+    check(ndone == 8 && watchdogDelay == 1, "watchdog: answer batch limited to eight and timer rearmed");
+    nowMs++;
+    RdcuMsIsWatchdog();
+    check(ndone == 16 && watchdogDelay == 1, "watchdog: second bounded answer batch");
+    nowMs++;
+    RdcuMsIsWatchdog();
+    (void)RdcuMsIsDpc();
+    check(ndone == 20 && submits == 1 && rec->InUse == 0 && rec->FenceGen == 0 && watchdogDelay == 0,
+          "worker gate: absolute cutoff answers stalled admissions without a write fence");
+    for (i = 0; i < ndone; i++) {
+        check(doneStatus[i] == RDCUMS_IP_S_TIME_OUT, "watchdog: each gated or held IOP times out");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    batchRecord = StartAsyncDisk();
+    afterTimerProgram = PublishAfterFinalScan;
+    before = kicks;
+    more = RdcuMsIsDpc();
+    check(!more && nin == 1 && ndone == 0 && watchdogDelay == 0 && kicks > before,
+          "calldown: publication after the final scan demands a fresh dispatch even with no timer");
+    (void)RdcuMsIsDpc();
+    check(ndone == 1, "calldown: the next turn consumes the late publication");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    RdcuMsIsSide.Left(NULL, &disk);
+    stoppedDepth = stoppedMaxDepth = 0;
+    stoppedLeft = 19;
+    doneHook = StoppedFollower;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+    check(ndone == 0, "stopped ingress: no inline callback");
+    more = RdcuMsIsDpc();
+    check(more && ndone == 8 && nstopped == 1 && stoppedMaxDepth == 1,
+          "stopped ingress: callback reentry is flat and yields after eight answers");
+    (void)RdcuMsIsDpc();
+    more = RdcuMsIsDpc();
+    check(!more && ndone == 19 && stoppedMaxDepth == 1 && rec->Outstanding == 0 && submits == 0,
+          "stopped ingress: one reply for every follower and no submission");
+    for (i = 0; i < ndone; i++) {
+        int j;
+
+        check(doneStatus[i] == RDCUMS_IP_S_NO_DEVICE, "stopped ingress: reply is NO_DEVICE");
+        for (j = 0; j < i; j++) {
+            check(doneIo[i] != doneIo[j], "stopped ingress: distinct IOP replies");
+        }
+    }
+    Drop();
+}
+
+static void TestUnsentAsyncResults(void)
+{
+    static const unsigned long delays[] = { 100, 500, 1000 };
+    int shortage, attempt;
+
+    for (shortage = 0; shortage < 2; shortage++) {
+        RDCUMS_IS_REC *rec = StartAsyncDisk();
+
+        (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+        for (attempt = 0; attempt < 4 && asyncReq != NULL; attempt++) {
+            CompleteAsync((UCHAR)(shortage ? RDCUMS_S_RESOURCE : RDCUMS_S_ERROR),
+                          (UCHAR)(shortage ? 0 : 0x08), RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
+            (void)RdcuMsIsDpc();
+            if (attempt < 3) {
+                check(ndone == 0 && retryPauseMs == 0 && watchdogDelay == delays[attempt],
+                      "unsent write: a bounded deferred retry preserves the IOP");
+                nowMs += delays[attempt];
+                (void)RdcuMsIsDpc();
+            }
+        }
+        check(attempt == 4 && ndone == 1 && rec->FenceGen == 0 && rec->InUse == 0 &&
+              doneStatus[0] == (shortage ? RDCUMS_IP_S_MEMORY_ERROR : RDCUMS_IP_S_TIME_OUT),
+              "unsent write: retry exhaustion reports the cause without fencing");
+        RdcuMsIsSide.Left(NULL, &disk);
+        Drop();
+    }
 }
 
 static void TestTimedRetryProof(void)
@@ -4125,6 +4660,8 @@ static void HoldReenter(void)
     check(Aer(RDCUMS_IS_AEP_4_SECS, NULL, NULL, 0, NULL) == RDCUMS_IS_AEP_SUCCESS &&
           Timeout(&iops[5]) == RDCUMS_IS_AEP_FAILURE, "hold: timer events can re-enter during wait");
     Request(Iop(holdRec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    check(ndone == before, "hold: no inline stopped callback");
+    RdcuMsIsDpc();
     check(ndone == before + 1 && doneStatus[before] == RDCUMS_IP_S_NO_DEVICE &&
           holdReleases == 0, "hold: new calldown gets 17h before the held AEP returns");
 }
@@ -4403,6 +4940,7 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestRemoval();
     TestTimeout();
     TestAcceptedDeadline();
+    TestPublishedIngressDeadline();
     TestContinuationWatchdog();
     TestTimedCheckCondition();
     TestTimedOptical();
@@ -4414,6 +4952,11 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestTimedPinnedAck();
     TestTimedFirstSend();
     TestTimedRetryProof();
+    TestAsyncDisk();
+    TestAsyncRetryAdmission();
+    TestAsyncRetryRefusal();
+    TestDeferredBatches();
+    TestUnsentAsyncResults();
     TestTimedPortEvent();
     TestWatchdogEarliest();
     TestRecovery();

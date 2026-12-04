@@ -30,10 +30,15 @@ typedef struct UasTele {
 UAS_TELE *UasBusRequestNew(PDEVICE_OBJECT lower);
 NTSTATUS UasBusRequestDone(PDEVICE_OBJECT dev, PIRP irp, PVOID ctx);
 
+/* The field switch's source label. Leave *value at its default if no
+ * four-byte setting applies. Context: PASSIVE_LEVEL. */
+const char *UasReadFieldSetting(HANDLE key, const char *name, ULONG *value);
+
 typedef struct UasWdmPolicy {
     PDEVICE_OBJECT Lower;
     PDEVICE_OBJECT Pdo;
     BOOLEAN        Mapper;
+    ULONG          MaxPieceKB;     /* own-IOS diagnostic setting, as read */
     UAS_BR        *Telemetry;       /* optional */
 } UAS_WDM_POLICY;
 

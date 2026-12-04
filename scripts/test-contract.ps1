@@ -220,7 +220,7 @@ $Mutants = @(
     @{ Name = "frame-not-placed"; Rule = "the frame a transfer was placed at not given back";
        Edits = @(, @("    if (pipe->Type == 1)$NL        xfer->StartFrame = FAKE_PLACED(xfer);$NL", "")) },
     @{ Name = "frame-packets-whole"; Rule = "each packet's own status not given";
-       Edits = @(@("    int hostctx = 0;$NL$NL", "    int hostctx = 0;$NL$NL    (void)pkt_status;$NL"),
+       Edits = @(@("    int hostctx = 0;$NL$NL    if (!FakeLePipeValid(pipe) || pipe->Held || pipe->Type != 1)", "    int hostctx = 0;$NL$NL    (void)pkt_status;$NL    if (!FakeLePipeValid(pipe) || pipe->Held || pipe->Type != 1)"),
                  @("        k->Status = i < FAKE_LATE(x) ? RDCUCL_E_IO : pkt_status != NULL ? pkt_status[i] : RDCUCL_OK;$NL", "        k->Status = i < FAKE_LATE(x) ? RDCUCL_E_IO : RDCUCL_OK;$NL")) },
     @{ Name = "frame-ungated"; Rule = "the frame query answered inside a reset's steps 1 and 2";
        Edits = @(, @("    if (FakeLeGated(FALSE, FALSE))$NL        return RDCUCL_E_BUSY;$NL    if (dev->Gone)$NL        return RDCUCL_E_GONE;$NL    if (FakeLe.FrameStatus", "    if (dev->Gone)$NL        return RDCUCL_E_GONE;$NL    if (FakeLe.FrameStatus")) },
@@ -254,8 +254,7 @@ $Mutants = @(
     @{ Name = "caps-packets"; Rule = "a PacketCount above MaxPackets accepted";
        Edits = @(, @("    if (xfer->PacketCount > p->Caps.MaxPackets)", "    if (0)")) },
     @{ Name = "caps-count-late"; Rule = "a transfer counted until its Complete returns";
-       Edits = @(@("    pipe->Accepted--;$NL    FakeLe.Context = FAKE_CTX_DEFERRED;", "    FakeLe.Context = FAKE_CTX_DEFERRED;"),
-                 @("    xfer->Complete(xfer);$NL    FakeLe.InCallback = FALSE;", "    xfer->Complete(xfer);$NL    pipe->Accepted--;$NL    FakeLe.InCallback = FALSE;")) },
+       Edits = @(, @("    pipe->Accepted--;$NL    FakeLeCall(xfer);", "    FakeLeCall(xfer);$NL    pipe->Accepted--;")) },
     # RDCUCL_E_NOBW from the open (item 3)
     @{ Name = "nobw-open-never"; Rule = "an open never answers NOBW";
        Edits = @(, @("    if (FakeLe.NoBwOpen != 0 && FakeLe.NoBwOpen == endpoint[2] &&", "    if (0 && FakeLe.NoBwOpen == endpoint[2] &&")) },
@@ -270,7 +269,7 @@ $Mutants = @(
        Edits = @(, @("    if (name == RDCUCL_Q_MAX_CONTROL && FakeLe.MaxControl != 0) {$NL        *value = FakeLe.MaxControl;$NL        return RDCUCL_OK;$NL    }$NL", "")) },
     # Kept transfers (item 6)
     @{ Name = "kept-status"; Rule = "a kept transfer completed as cancelled";
-       Edits = @(, @("        status = RDCUCL_E_KEPT;", "        status = RDCUCL_E_CANCELLED;")) },
+       Edits = @(, @("        status = FakeLe.LateKeep ? RDCUCL_E_KEPT_PENDING : RDCUCL_E_KEPT;", "        status = FakeLe.LateKeep ? RDCUCL_E_KEPT_PENDING : RDCUCL_E_CANCELLED;")) },
     @{ Name = "kept-close"; Rule = "a close answers OK with a transfer kept";
        Edits = @(, @("    if (FakeLeClosePipe(pipe))$NL        return RDCUCL_E_KEPT;", "    if (FakeLeClosePipe(pipe))$NL        return RDCUCL_OK;")) },
     @{ Name = "kept-cancel"; Rule = "a pipe cancel answers OK with a transfer kept";
@@ -805,7 +804,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-HostTestImage $exe -RdcuTimeoutSec 600 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -845,14 +844,15 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-HostTestImage $mexe -RdcuTimeoutSec 120 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^$($mtest):" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
                 Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
                 return "not caught"
             }
-            Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
+            $note = if ($mrc -eq $HostTestTimedOutCode) { ", timed out" } else { "" }
+            Write-Host ("{0} mutant {1}: caught, exit {2}{3}, {4}" -f $c, $mu.Name, $mrc, $note, $summary)
             return "caught"
         }
         $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count

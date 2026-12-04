@@ -150,6 +150,12 @@
 
 typedef struct RdcuClInst MSC_DEV;
 
+#define MSC_COMMAND_IDLE     0
+#define MSC_COMMAND_WORKER   1
+#define MSC_COMMAND_ASYNC    2
+#define MSC_WORK_TURN_MS     30UL
+#define MSC_WORK_REST_MS     10UL
+
 #define MSC_MAX_LUNS        16      /* GET MAX LUN answers at most 15 (Bulk-Only 1.0, 3.2) */
 
 /* A logical unit: what WINUSB 1.4's slot held of it (design record 0016,
@@ -158,6 +164,7 @@ struct _RDCUMS_UNIT {
     MSC_DEV    *Msc;
     UCHAR       Lun;
     UCHAR       Standing;       /* from RdcuMsUnitArrived until RdcuMsUnitLeft */
+    UCHAR       CommandOwner;  /* MSC_COMMAND_*, under the host lock */
     UCHAR       NoMedium;       /* no medium at the arrival (NOT READY, 3Ah): a card reader's slot */
     UCHAR       Ejected;        /* made ready for removal */
     UCHAR       Type;           /* the device's type, 0 for every disk type */
@@ -242,6 +249,9 @@ struct RdcuClInst {
     UCHAR       Sense[18];      /* CBI with no interrupt: sense of the last failed command */
     RDCUMS_REQ *QHead;          /* RdcuMsSubmit's queue, under the lock */
     RDCUMS_REQ *QTail;
+    BOOLEAN     WorkerWaiting; /* work pass found the async owner, under the lock */
+    BOOLEAN     Attaching;     /* probes and publication share the command state */
+    ULONG       WorkerTurnUntil;
     RDCUMS_UNIT Units[MSC_MAX_LUNS];
     RDCUMS_XPORT Xport;         /* MSC_PROTO_UAS: the host's transport, copied (design record 0047) */
     /* a target unit's (design record 0022, section 14): its module's commands
@@ -1085,67 +1095,70 @@ static int VirtCommand(MSC_DEV *m, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, UL
    MscRequestSense as CBI keeps it, so that the device is not asked again;
    the device gone, or a transfer kept, marking the instance as the lower
    edge's answers mark it; any other an error. */
-static int XpCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULONG Len,
-                     UCHAR *Data, ULONG *Done)
+static void XpBuild(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen,
+                    UCHAR Dir, ULONG Len, UCHAR *Data, RDCUMS_XCMD *x)
 {
-    RDCUMS_XCMD x;
-    ULONG n;
     LONG left;
 
-    *Done = 0;
     m->SenseValid = 0;
-    RdcuClUtSet(&x, 0, sizeof(x));
-    x.Unit = Lun;
-    x.CdbLength = (UCHAR)(CdbLen > 16 ? 16 : CdbLen);
-    RdcuClUtCopy(x.Cdb, Cdb, x.CdbLength);
-    x.Direction = (UCHAR)(Len != 0 ? Dir : SCSI_DIR_NONE);
-    x.Data = (Len != 0) ? Data : NULL;
-    x.DataLength = Len;
-    x.TimeoutMs = m->StageMs;
-    x.ProbeGeneration = m->ProbeGeneration;
-    x.ProbeUntil = m->ProbeUntil;
+    RdcuClUtSet(x, 0, sizeof(*x));
+    x->Unit = Lun;
+    x->CdbLength = (UCHAR)(CdbLen > 16 ? 16 : CdbLen);
+    RdcuClUtCopy(x->Cdb, Cdb, x->CdbLength);
+    x->Direction = (UCHAR)(Len != 0 ? Dir : SCSI_DIR_NONE);
+    x->Data = (Len != 0) ? Data : NULL;
+    x->DataLength = Len;
+    x->TimeoutMs = m->StageMs;
+    x->ProbeGeneration = m->ProbeGeneration;
+    x->ProbeUntil = m->ProbeUntil;
     if (m->Timing != NULL) {
-        x.Timed = TRUE;
-        x.Timing = *m->Timing;
-        x.Timing.ActiveMs = m->StageMs;
-        left = RDCUST_LEFT(RdcuClClockMs(), x.Timing.DeadlineMs - RDCUST_RESERVE(&x.Timing));
-        if (left >= 0 && (ULONG)left < x.TimeoutMs) {
-            x.TimeoutMs = (ULONG)left;
+        x->Timed = TRUE;
+        x->Timing = *m->Timing;
+        x->Timing.ActiveMs = m->StageMs;
+        left = RDCUST_LEFT(RdcuClClockMs(), x->Timing.DeadlineMs - RDCUST_RESERVE(&x->Timing));
+        if (left >= 0 && (ULONG)left < x->TimeoutMs) {
+            x->TimeoutMs = (ULONG)left;
         }
     }
-    m->Xport.Command(m->Xport.Context, &x);
-    if (x.Timed) {
+}
+
+static int XpResult(MSC_DEV *m, UCHAR Lun, ULONG Len, ULONG *Done, const RDCUMS_XCMD *x)
+{
+    ULONG n;
+
+    *Done = 0;
+    if (x->Timed) {
         if (m->ScopedSends++ == 0) {
-            m->Proof = x.Proof;
-            m->ScopedScsi = x.ScsiStatus;
+            m->Proof = x->Proof;
+            m->ScopedScsi = x->ScsiStatus;
         } else {
             /* A later subcommand cannot prove the whole request was refused
                before starting. Handback requires every command to return. */
-            m->Proof.Flags = (m->Proof.Flags & x.Proof.Flags & RDCUST_HANDBACK) |
-                ((m->Proof.Flags | x.Proof.Flags) & (RDCUST_UNCERTAIN | RDCUST_PROGRESS));
+            m->Proof.Flags = (m->Proof.Flags & x->Proof.Flags & RDCUST_HANDBACK) |
+                ((m->Proof.Flags | x->Proof.Flags) & (RDCUST_UNCERTAIN | RDCUST_PROGRESS));
         }
-        if ((x.Status & 0x3F) == RDCUMS_S_TIMEOUT) {
+        if ((x->Status & 0x3F) == RDCUMS_S_TIMEOUT) {
             m->ScopedStatus = RDCUMS_S_TIMEOUT;
             return MSC_TIMEOUT;
         }
-        if ((x.Status & 0x3F) == RDCUMS_S_ISOLATED) {
+        if ((x->Status & 0x3F) == RDCUMS_S_ISOLATED) {
             m->ScopedStatus = RDCUMS_S_ISOLATED;
             return MSC_ISOLATED;
         }
     }
-    switch (x.Status & 0x3F) {
+    switch (x->Status & 0x3F) {
     case RDCUMS_S_SUCCESS:
     case RDCUMS_XS_OVERRUN:
-        *Done = (x.Transferred < Len) ? x.Transferred : Len;
+        *Done = (x->Transferred < Len) ? x->Transferred : Len;
         return MSC_OK;
     case RDCUMS_S_ERROR:
-        if (x.ScsiStatus != SCSIST_CHECK_CONDITION) {
+        if (x->ScsiStatus != SCSIST_CHECK_CONDITION) {
             return MSC_ERROR;
         }
-        n = (x.SenseLength < 18) ? x.SenseLength : 18;
+        n = (x->SenseLength < 18) ? x->SenseLength : 18;
         if (n != 0) {
             RdcuClUtSet(m->Sense, 0, sizeof(m->Sense));
-            RdcuClUtCopy(m->Sense, x.Sense, n);
+            RdcuClUtCopy(m->Sense, x->Sense, n);
             m->SenseLen = (UCHAR)n;
             m->SenseLun = Lun;
             m->SenseValid = 1;
@@ -1160,6 +1173,16 @@ static int XpCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCHA
     default:
         return MSC_ERROR;
     }
+}
+
+static int XpCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULONG Len,
+                     UCHAR *Data, ULONG *Done)
+{
+    RDCUMS_XCMD x;
+
+    XpBuild(m, Lun, Cdb, CdbLen, Dir, Len, Data, &x);
+    m->Xport.Command(m->Xport.Context, &x);
+    return XpResult(m, Lun, Len, Done, &x);
 }
 
 #if defined(RDCUMS_READ_ONLY_PROBE)
@@ -1178,7 +1201,7 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
     UCHAR cdb[16];
     RDCUCL_TOKEN tok;
     int st;
-    ULONG now = 0;
+    ULONG now;
     ULONG cap = 0;
     LONG left;
 
@@ -1192,29 +1215,20 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
     if (MscOff(m)) {
         return MSC_NODEV;
     }
-    if (m->Timing != NULL) {
-        now = RdcuClClockMs();
-        left = RDCUST_LEFT(now, m->Timing->DeadlineMs - RDCUST_RESERVE(m->Timing));
-        if (left < (LONG)RDCUST_MIN_ACTIVE_MS || m->StageMs < RDCUST_MIN_ACTIVE_MS) {
-            if (m->ScopedSends == 0) {
-                m->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-            }
-            m->ScopedStatus = RDCUMS_S_TIMEOUT;
-            return MSC_TIMEOUT;
-        }
-        if (m->Proto != MSC_PROTO_UAS && m->Timing->TryDispatch != NULL &&
-            !m->Timing->TryDispatch(m->Timing->Context)) {
-            if (m->ScopedSends == 0) {
-                m->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-            }
-            m->ScopedStatus = RDCUMS_S_TIMEOUT;
-            return MSC_TIMEOUT;
-        }
-        cap = (ULONG)left < m->StageMs ? (ULONG)left : m->StageMs;
+    if (Dir == SCSI_DIR_NONE) {
+        Len = 0;
+    }
+    RdcuClUtSet(cdb, 0, sizeof(cdb));
+    RdcuClUtCopy(cdb, Cdb, CdbLen > 16 ? 16 : CdbLen);
+    if (m->CdbPad12 && CdbLen < 12) {
+        CdbLen = 12;
     }
     /* the command counted while in hand, the resets begun noted, under the
        lock: a reset's begin waits for it, and it reads a reset it crosses */
+    /* Anchor timed native stages at command ownership. A worker can
+       be descheduled before it acquires this lock. */
     tok = RdcuClLock(m->Host);
+    now = m->Timing != NULL ? RdcuClClockMs() : 0;
     if (m->Resetting || m->QualifyGeneration != m->ProbeGeneration) {
         if (!m->Resetting && m->Timing != NULL && m->ScopedSends == 0) {
             m->ScopedScsi = 0x08;   /* BUSY while private qualification owns admission */
@@ -1223,17 +1237,26 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
         RdcuClUnlock(m->Host, tok);
         return MSC_ERROR;
     }
-    if (m->InCmd++ == 0) {
-        m->CmdGen = m->ResetGen;
-    }
-    RdcuClUnlock(m->Host, tok);
-    if (Dir == SCSI_DIR_NONE) {
-        Len = 0;
-    }
-    RdcuClUtSet(cdb, 0, sizeof(cdb));
-    RdcuClUtCopy(cdb, Cdb, CdbLen > 16 ? 16 : CdbLen);
-    if (m->CdbPad12 && CdbLen < 12) {
-        CdbLen = 12;
+    if (m->Timing != NULL) {
+        left = RDCUST_LEFT(now, m->Timing->DeadlineMs - RDCUST_RESERVE(m->Timing));
+        if (left < (LONG)RDCUST_MIN_ACTIVE_MS || m->StageMs < RDCUST_MIN_ACTIVE_MS) {
+            if (m->ScopedSends == 0) {
+                m->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+            }
+            m->ScopedStatus = RDCUMS_S_TIMEOUT;
+            RdcuClUnlock(m->Host, tok);
+            return MSC_TIMEOUT;
+        }
+        if (m->Proto != MSC_PROTO_UAS && m->Timing->TryDispatch != NULL &&
+            !m->Timing->TryDispatch(m->Timing->Context)) {
+            if (m->ScopedSends == 0) {
+                m->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+            }
+            m->ScopedStatus = RDCUMS_S_TIMEOUT;
+            RdcuClUnlock(m->Host, tok);
+            return MSC_TIMEOUT;
+        }
+        cap = (ULONG)left < m->StageMs ? (ULONG)left : m->StageMs;
     }
     if (m->Proto != MSC_PROTO_UAS && m->Proto != MSC_PROTO_VIRT &&
         (m->Timing != NULL || m->ProbeGeneration != 0)) {
@@ -1245,6 +1268,10 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
         m->NativeNoData = FALSE;
         m->NativeUntil = m->ProbeGeneration != 0 ? m->ProbeUntil : now + cap;
     }
+    if (m->InCmd++ == 0) {
+        m->CmdGen = m->ResetGen;
+    }
+    RdcuClUnlock(m->Host, tok);
     switch (m->Proto) {
     case MSC_PROTO_VIRT:
         st = VirtCommand(m, cdb, CdbLen, Dir, Len, Data, Done);
@@ -2072,12 +2099,209 @@ void RdcuMsExecute(RDCUMS_INST *Inst, RDCUMS_REQ *r)
     UnitRun(Inst, r);
 }
 
+/* Host lock held. The transport scratch state is shared across LUNs. */
+static BOOLEAN MscCommandOwned(const MSC_DEV *m)
+{
+    int i;
+
+    for (i = 0; i < MSC_MAX_LUNS; i++) {
+        if (m->Units[i].CommandOwner != MSC_COMMAND_IDLE) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* Deferred, no lock held. Only the asynchronous owner uses the shared
+   transport state until its last answer (including autosense) is read. */
+static void UnitAsyncDone(RDCUMS_REQ *r)
+{
+    RDCUMS_UNIT *s = r->Unit;
+    MSC_DEV *m = s->Msc;
+    RDCUCL_TOKEN tok;
+
+    r->Proof = m->Proof;
+    if (m->ScopedStatus != 0 && r->Status != RDCUMS_S_KEPT &&
+        r->Status != RDCUMS_S_NO_DEVICE) {
+        r->Status = m->ScopedStatus;
+        r->SenseLength = 0;
+        r->Transferred = 0;
+    }
+    UnitScopedReplay(r, s);
+    UnitTold(r, s);
+    m->Timing = NULL;
+    m->StageMs = MSC_STAGE_MS;
+    tok = RdcuClLock(m->Host);
+    if (r->Status == RDCUMS_S_SUCCESS) {
+        s->Accessed = 1;
+    }
+    s->CommandOwner = MSC_COMMAND_IDLE;
+    if (m->WorkerWaiting) {
+        m->WorkerTurnUntil = RdcuClClockMs() + MSC_WORK_TURN_MS;
+        RdcuClWakeWork(m->Host);
+    }
+    RdcuClUnlock(m->Host, tok);
+    r->Complete(r);
+}
+
+/* Deferred or work, no lock held. The sense command contributes handback
+   but cannot prove the data command was never started. */
+static void UnitAsyncSense(const RDCUMS_XCMD *x, void *Context)
+{
+    RDCUMS_REQ *r = (RDCUMS_REQ *)Context;
+    RDCUMS_UNIT *s = r->Unit;
+    MSC_DEV *m = s->Msc;
+    ULONG progress = m->Proof.Flags & RDCUST_PROGRESS;
+    ULONG got;
+    int st = XpResult(m, s->Lun, 18, &got, x);
+
+    m->Proof.Flags = (m->Proof.Flags & ~RDCUST_PROGRESS) | progress;
+    if (st == MSC_OK && got >= 8) {
+        RdcuClUtSet(m->Sense, 0, sizeof(m->Sense));
+        RdcuClUtCopy(m->Sense, m->Buf, got);
+        m->SenseLen = (UCHAR)got;
+        m->SenseLun = s->Lun;
+        m->SenseValid = 1;
+        CompleteFromDevice(r, s, MSC_FAILED, 0, TRUE);
+    } else {
+        r->Status = st == MSC_KEPT ? RDCUMS_S_KEPT :
+                    st == MSC_NODEV ? RDCUMS_S_NO_DEVICE : RDCUMS_S_ERROR;
+        r->ScsiStatus = SCSIST_CHECK_CONDITION;
+    }
+    UnitAsyncDone(r);
+}
+
+/* Deferred or work, no lock held. Use the same completion mapping as
+   SlotReadWrite. Only the fallback sense fetch needs another submit. */
+static void UnitAsyncData(const RDCUMS_XCMD *x, void *Context)
+{
+    RDCUMS_REQ *r = (RDCUMS_REQ *)Context;
+    RDCUMS_UNIT *s = r->Unit;
+    MSC_DEV *m = s->Msc;
+    ULONG got;
+    int st = XpResult(m, s->Lun, r->DataLength, &got, x);
+
+    if (st == MSC_FAILED && !m->SenseValid && !MscOff(m)) {
+        RDCUMS_XCMD sense;
+        UCHAR cdb[6];
+
+        (void)RdcuScmdRequestSense(cdb, 18, 0);
+        XpBuild(m, s->Lun, cdb, 6, SCSI_DIR_IN, 18, m->Buf, &sense);
+        m->Xport.Submit(m->Xport.Context, &sense, UnitAsyncSense, r);
+        return;
+    }
+    CompleteFromDevice(r, s, st, got, TRUE);
+    if (x->Status == RDCUMS_S_RESOURCE) {
+        r->Status = x->Status;
+    }
+    UnitAsyncDone(r);
+}
+
+/* Deferred, no lock held. Only the IOS piece planner
+   marks requests for this entry. It already splits them at MaxXfer. */
+static RDCUCL_STATUS UnitAsyncSubmit(MSC_DEV *m, RDCUMS_REQ *r)
+{
+    RDCUMS_UNIT *s = r->Unit;
+    RDCUCL_TOKEN tok;
+    RDCUMS_XCMD x;
+    UCHAR cdb[16];
+    UCHAR len = r->CdbLength;
+    UCHAR op = r->Cdb[0];
+#if defined(RDCUMS_READ_ONLY_PROBE)
+    if (!RdcuMsProbeReadOnly(r->Cdb, len, r->Direction, r->DataLength)) {
+        ProbeRefused();
+        return RDCUCL_E_PARAM;
+    }
+#endif
+    if (m->Xport.Submit == NULL || s == NULL || s->Msc != m || !UnitDisk(s->Type) ||
+        (r->Flags & RDCUMS_RQ_TIMED) == 0 || r->Data == NULL || r->DataLength == 0 ||
+        r->DataLength > m->MaxXfer || r->Sense == NULL || r->SenseRoom < 18 ||
+        !((len == 6 && (op == SCSIOP_READ6 || op == SCSIOP_WRITE6)) ||
+          (len == 10 && (op == SCSIOP_READ10 || op == SCSIOP_WRITE10)) ||
+          (len == 12 && (op == SCSIOP_READ12 || op == SCSIOP_WRITE12)) ||
+          (len == 16 && (op == SCSIOP_READ16 || op == SCSIOP_WRITE16)))) {
+        return RDCUCL_E_PARAM;
+    }
+    tok = RdcuClLock(m->Host);
+    if (m->Attaching) {
+        RdcuClUnlock(m->Host, tok);
+        return RDCUCL_E_BUSY;
+    }
+    if (!s->Standing || MscOff(m)) {
+        RdcuClUnlock(m->Host, tok);
+        return RDCUCL_E_REFUSED;
+    }
+    if (MscCommandOwned(m) || (m->WorkerWaiting &&
+        RDCUST_LEFT(RdcuClClockMs(), m->WorkerTurnUntil) > 0)) {
+        RdcuClUnlock(m->Host, tok);
+        return RDCUCL_E_BUSY;
+    }
+    m->WorkerWaiting = FALSE;
+    s->CommandOwner = MSC_COMMAND_ASYNC;
+    RdcuClUnlock(m->Host, tok);
+
+    r->Transferred = 0;
+    r->SenseLength = 0;
+    r->ScsiStatus = SCSIST_GOOD;
+    m->ScopedSends = 0;
+    m->ScopedStatus = 0;
+    m->ScopedScsi = 0;
+    RdcuClUtSet(&m->Proof, 0, sizeof(m->Proof));
+    m->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+    m->Timing = &r->Timing;
+    m->StageMs = r->Timing.ActiveMs;
+    if (r->TimeoutMs != 0 && r->TimeoutMs < m->StageMs) {
+        m->StageMs = r->TimeoutMs;
+    }
+    if (MscResetting(m)) {
+        UnitCheck(r, s, SENSE_NOT_READY, 0x04, 0x02);
+    } else if (s->Ejected) {
+        UnitCheck(r, s, SENSE_NOT_READY, 0x3A, 0);
+    } else if (UnitWatch(r, s)) {
+        UnitCheck(r, s, SENSE_UNIT_ATTENTION, 0x28, 0);
+    } else {
+        tok = RdcuClLock(m->Host);
+        if (m->QualifyGeneration != 0) {
+            RdcuClUnlock(m->Host, tok);
+            r->Status = RDCUMS_S_ERROR;
+            r->ScsiStatus = 0x08;
+            UnitAsyncDone(r);
+            return RDCUCL_OK;
+        }
+        RdcuClUnlock(m->Host, tok);
+        if (m->StageMs < RDCUST_MIN_ACTIVE_MS ||
+            RDCUST_LEFT(RdcuClClockMs(), r->Timing.DeadlineMs - RDCUST_RESERVE(&r->Timing)) <
+                (LONG)RDCUST_MIN_ACTIVE_MS) {
+            r->Status = RDCUMS_S_TIMEOUT;
+        } else {
+            if (len == 6) {
+                ULONG lba = ((ULONG)(r->Cdb[1] & 0x1F) << 16) |
+                            ((ULONG)r->Cdb[2] << 8) | r->Cdb[3];
+                ULONG count = r->Cdb[4] != 0 ? r->Cdb[4] : 256UL;
+
+                len = (UCHAR)RdcuScmdReadWrite(cdb, op == SCSIOP_READ6 ? RDCU_SCMD_READ :
+                                               RDCU_SCMD_WRITE, 10, 0, lba, count);
+                XpBuild(m, s->Lun, cdb, len, r->Direction, r->DataLength, r->Data, &x);
+            } else {
+                XpBuild(m, s->Lun, r->Cdb, len, r->Direction, r->DataLength, r->Data, &x);
+            }
+            m->Xport.Submit(m->Xport.Context, &x, UnitAsyncData, r);
+            return RDCUCL_OK;
+        }
+    }
+    UnitAsyncDone(r);
+    return RDCUCL_OK;
+}
+
 RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *m, RDCUMS_REQ *r)
 {
     RDCUCL_TOKEN tok;
 
     if (m == NULL || r == NULL || r->Complete == NULL) {
         return RDCUCL_E_PARAM;
+    }
+    if ((r->Flags & RDCUMS_RQ_ASYNC_DISK) != 0) {
+        return UnitAsyncSubmit(m, r);
     }
     tok = RdcuClLock(m->Host);
     if (MscOff(m)) {
@@ -3245,7 +3469,7 @@ static ULONG MscQualifyWork(MSC_DEV *m, ULONG gen, ULONG *NotBefore)
    completed once it has run; then the media work of each unit whose host
    asked for it here (RDCUMS_POLL_WORK), and the next poll's time (roadmap
    question 509) */
-static ULONG MsClWork(RDCUCL_INST *m, ULONG *NotBefore)
+static ULONG MsWorkPass(RDCUCL_INST *m, ULONG *NotBefore, BOOLEAN Bounded)
 {
     RDCUMS_REQ *r;
     BOOLEAN timed = FALSE;
@@ -3257,6 +3481,9 @@ static ULONG MsClWork(RDCUCL_INST *m, ULONG *NotBefore)
     while ((r = MscDequeue(m)) != NULL) {
         UnitRun(m, r);
         r->Complete(r);
+        if (Bounded) {
+            break;
+        }
     }
     tok = RdcuClLock(m->Host);
     gen = m->QualifyGeneration;
@@ -3285,6 +3512,45 @@ static ULONG MsClWork(RDCUCL_INST *m, ULONG *NotBefore)
         return RDCUCL_WORK_PASS_DONE;
     }
     return RDCUCL_WORK_IDLE;
+}
+
+/* Work, no lock held. Polling and qualification share the command
+   state with queued worker requests, so the gate covers the whole pass. */
+static ULONG MsClWork(RDCUCL_INST *m, ULONG *NotBefore)
+{
+    RDCUCL_TOKEN tok;
+    ULONG result;
+    int i;
+
+    if (m->Xport.Submit == NULL) {
+        return MsWorkPass(m, NotBefore, FALSE);
+    }
+    tok = RdcuClLock(m->Host);
+    if (m->Attaching || MscCommandOwned(m)) {
+        m->WorkerWaiting = TRUE;
+        RdcuClUnlock(m->Host, tok);
+        return RDCUCL_WORK_IDLE;
+    }
+    m->WorkerWaiting = FALSE;
+    for (i = 0; i < MSC_MAX_LUNS; i++) {
+        m->Units[i].CommandOwner = MSC_COMMAND_WORKER;
+    }
+    RdcuClUnlock(m->Host, tok);
+    result = MsWorkPass(m, NotBefore, TRUE);
+    tok = RdcuClLock(m->Host);
+    for (i = 0; i < MSC_MAX_LUNS; i++) {
+        m->Units[i].CommandOwner = MSC_COMMAND_IDLE;
+    }
+    if (m->QHead != NULL) {
+        ULONG due = RdcuClClockMs() + MSC_WORK_REST_MS;
+
+        if (result == RDCUCL_WORK_IDLE || RDCUST_LEFT(due, *NotBefore) > 0) {
+            *NotBefore = due;
+            result = RDCUCL_WORK_PASS_DONE;
+        }
+    }
+    RdcuClUnlock(m->Host, tok);
+    return result;
 }
 
 /* A device reset (record 0008, section 3.8; record 0016, sections 4 and
@@ -3411,6 +3677,7 @@ RDCUCL_STATUS RdcuMsAttachOver(RDCUCL_HOST *Host, const RDCUMS_XPORT *Xport, RDC
     m->Proto = MSC_PROTO_UAS;
     m->SubClass = 0x06;
     m->Xport = *Xport;
+    m->Attaching = TRUE;
     m->Vendor = Xport->Vendor;
     m->Product = Xport->Product;
     m->StageMs = MSC_STAGE_MS;
@@ -3428,12 +3695,19 @@ RDCUCL_STATUS RdcuMsAttachOver(RDCUCL_HOST *Host, const RDCUMS_XPORT *Xport, RDC
     }
     tok = RdcuClLock(Host);
     r = m->Kept ? RDCUCL_E_FAILED : m->Gone ? RDCUCL_E_GONE : RDCUCL_OK;
+    if (r == RDCUCL_OK) {
+        *Inst = m;
+        m->Attaching = FALSE;
+        if (m->WorkerWaiting) {
+            m->WorkerWaiting = FALSE;
+            RdcuClWakeWork(Host);
+        }
+    }
     RdcuClUnlock(Host, tok);
     if (r != RDCUCL_OK) {
         MscFree(m);
         return r;
     }
-    *Inst = m;
     return RDCUCL_OK;
 }
 

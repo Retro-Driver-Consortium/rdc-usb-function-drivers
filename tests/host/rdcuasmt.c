@@ -590,6 +590,134 @@ static void TestScopedWait(void)
 }
 #endif
 
+#if defined(RDCUMS_S_ISOLATED)
+static RDCUMS_XCMD AsyncAnswer;
+static int AsyncAnswers;
+
+static void AsyncDone(const RDCUMS_XCMD *cmd, void *context)
+{
+    CHECK(context == &AsyncAnswers, "async bridge: completion context preserved");
+    AsyncAnswer = *cmd;
+    AsyncAnswers++;
+}
+
+static void StartAsync(void)
+{
+    Start();
+    AsyncAnswers = 0;
+    Cmd.Timed = TRUE;
+    Cmd.Timing.ActiveMs = 1500;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 21000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+}
+
+static void TestAsyncBridge(void)
+{
+    PVOID kept;
+
+    Make(1, 0x2A, RDCUMS_DIR_OUT, 512, 1500);
+    memset(Data, 0x37, 512);
+    StartAsync();
+    CHECK(Held != NULL && Copy.Lun == 5 && Copy.Cdb[0] == 0x2A &&
+          Copy.Flags == (RDCUUAS_RF_TIMED | RDCUUAS_RF_ASYNC_IOS) && Copy.Buffer != Data &&
+          ((UCHAR *)Copy.Buffer)[0] == 0x37 && Step == 0 && Users == 0 &&
+          AsyncAnswers == 0, "async bridge: submit transfers private write data and never waits");
+    if (Held != NULL) {
+        AnsMoved = 512;
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        Complete();
+    }
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_SUCCESS &&
+          AsyncAnswer.Transferred == 512 && ClFhMemLive == 0,
+          "async bridge: deferred completion reports handback and frees the private allocation");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 1500);
+    memset(Data, 0x41, 512);
+    StartAsync();
+    if (Held != NULL) {
+        memset(Held->Buffer, 0x42, 512);
+        AnsMoved = 512;
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        ClFhAdvance(21001UL);
+        Complete();
+    }
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_TIMEOUT &&
+          (AsyncAnswer.Proof.Flags & RDCUST_HANDBACK) != 0 && Data[0] == 0x41 &&
+          ClFhMemLive == 0, "async bridge: late read recycles its DMA buffer without copying");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 1500);
+    StartAsync();
+    if (Held != NULL) {
+        kept = Held->Context;
+        AnsStatus = RDCUUAS_SRB_KEPT;
+        Complete();
+        CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_KEPT &&
+              ClFhMemLive == 1, "async bridge: KEPT preserves the DMA allocation");
+        if (ClFhMemLive == 1) {
+            RdcuClMemFree(kept);
+        }
+    }
+    SubmitAnswer = RDCUCL_E_BUSY;
+    AsyncAnswers = 0;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_ERROR &&
+          AsyncAnswer.ScsiStatus == 0x08 &&
+          AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+          "async bridge: refusal carries no-start and handback proof");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
+static void TestAsyncUnsent(void)
+{
+    int posted;
+
+    Make(1, 0x2A, RDCUMS_DIR_OUT, 512, 1500);
+    StartAsync();
+    if (Held != NULL) {
+        AnsMoved = 512;
+        Complete();
+    }
+    AsyncAnswers = 0;
+    ClFhMemFailAt = 1;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(Held == NULL && AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_RESOURCE &&
+          AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK) &&
+          AsyncAnswer.Transferred == 0 && ClFhMemLive == 0,
+          "async bridge: allocation refusal is explicit and no request reaches the engine");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+
+    for (posted = 0; posted < 2; posted++) {
+        Make(1, 0x2A, RDCUMS_DIR_OUT, 512, 1500);
+        StartAsync();
+        if (Held != NULL) {
+            AnsStatus = RDCUUAS_SRB_ABORTED;
+            Held->Proof.Flags = RDCUST_HANDBACK |
+                (posted ? RDCUST_DISPATCHED | RDCUST_UNCERTAIN : RDCUST_NEVER_STARTED);
+            Complete();
+        }
+        CHECK(AsyncAnswers == 1 && ClFhMemLive == 0 &&
+              AsyncAnswer.Status == (posted ? RDCUUAS_SRB_ABORTED : RDCUMS_S_ERROR) &&
+              AsyncAnswer.ScsiStatus == (posted ? 0 : 0x08) &&
+              AsyncAnswer.Proof.Flags == (RDCUST_HANDBACK |
+                  (posted ? RDCUST_DISPATCHED | RDCUST_UNCERTAIN : RDCUST_NEVER_STARTED)),
+              "async bridge: only a proven unsent withdrawal becomes BUSY");
+        ClFhSetContext(CLFH_CTX_WORK);
+        Finish(0, __LINE__);
+    }
+}
+
+#endif
+
 static void TestWait(void)
 {
     /* longer than one wait's bound */
@@ -636,6 +764,8 @@ RDCU_TEST_MAIN_VOID(rdcuasmtBody)
     TestRefused();
     TestWait();
 #if defined(RDCUMS_S_ISOLATED)
+    TestAsyncBridge();
+    TestAsyncUnsent();
     TestScopedWait();
     TestQualificationBusy();
     TestQualificationWait();

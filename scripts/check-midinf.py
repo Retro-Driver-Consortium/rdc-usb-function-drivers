@@ -64,12 +64,13 @@ MIDI_MODEL_SECTIONS = ("Models", "Models.NTx86.5.1", "Models.NTamd64")
 AUD_IAD = "USB\\Class_01&SubClass_00&Prot_20"
 AUD_AC20 = "USB\\Class_01&SubClass_01&Prot_20"
 AUD_AC10 = "USB\\Class_01&SubClass_01&Prot_00"
+AUD_UAC3 = ["USB\\Class_01&SubClass_%s&Prot_30" % s for s in ("00", "01", "20", "21", "22", "23", "24", "25", "26")]
 AUD_BY_HAND = "RDCUAUD_BY_HAND"
 AUD_MODEL_SECTIONS = ("Models", "Models.NTx86.5.1", "Models.NTx86.6.0",
                       "Models.NTamd64", "Models.NTamd64.6.0",
                       "Models.NTx86.10.0", "Models.NTamd64.10.0")
 AUD_MANUFACTURER = "%Provider%=Models,NTx86.5.1,NTx86.6.0,NTamd64,NTamd64.6.0,NTx86.10.0,NTamd64.10.0"
-AUD_CLASS_ONLY_STRINGS = ("Generic", "Generic10", "Manual")
+AUD_CLASS_ONLY_STRINGS = ("Generic", "Generic3", "Generic10", "Manual")
 FUNCTION_ID = re.compile(r"^USB\\VID_[0-9A-F]{4}&PID_[0-9A-F]{4}&MI_[0-9A-F]{2}$")
 AUDIO_WIDE = re.compile(r"^USB\\Class_01(&SubClass_(?!03)[0-9A-Fa-f]{2}.*)?$", re.I)
 KEY_RE = re.compile(r"%([^%\r\n]+)%")
@@ -189,6 +190,13 @@ def check_all(midi_data, aud_data, maker_data, uac1_data):
         ut = uac1_data.decode("ascii")
     except UnicodeDecodeError:
         return checks[0], fails or ["not ASCII"]
+    # USB Audio 3.0 is on by default (record 0090): each of the two audio INFs writes the
+    # RdcUsbAudioUac3 default once in the 9x form and once in the NT form, at 1
+    for label, text in (("rdcuaud.inf", at), ("rdcumidm.inf", kt)):
+        for form, row_text in (("9x", "HKR,,RdcUsbAudioUac3,0x00000003,01,00,00,00"),
+                               ("NT", "HKR,,RdcUsbAudioUac3,0x00010003,1")):
+            want(text.count(row_text) == 1 and text.count("HKR,,RdcUsbAudioUac3,") == 2,
+                 "%s: the %s default of RdcUsbAudioUac3 is not written once at 1" % (label, form))
     ms, _ = sections(mt)
     as_, _ = sections(at)
     ks, _ = sections(kt)
@@ -223,11 +231,11 @@ def check_all(midi_data, aud_data, maker_data, uac1_data):
     want(as_.get("manufacturer") == [AUD_MANUFACTURER],
          "rdcuaud.inf: [Manufacturer] is not the seven decorations")
     aud_rows = {
-        "Models": [("%Generic%", "RDCUAUD", [AUD_IAD]), ("%Generic%", "RDCUAUD", [AUD_AC20]), ("%Generic10%", "RDCUAUD", [AUD_AC10]), ("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
-        "Models.NTx86.5.1": [("%Generic%", "RDCUAUDXP", [AUD_IAD]), ("%Generic%", "RDCUAUDXP", [AUD_AC20]), ("%Generic10%", "RDCUAUDXP", [AUD_AC10]), ("%Manual%", "RDCUAUDXP", [AUD_BY_HAND])],
-        "Models.NTx86.6.0": [("%Generic%", "RDCUAUDXP", [AUD_IAD]), ("%Generic%", "RDCUAUDXP", [AUD_AC20]), ("%Manual%", "RDCUAUDXP", [AUD_BY_HAND])],
-        "Models.NTamd64": [("%Generic%", "RDCUAUD", [AUD_IAD]), ("%Generic%", "RDCUAUD", [AUD_AC20]), ("%Generic10%", "RDCUAUD", [AUD_AC10]), ("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
-        "Models.NTamd64.6.0": [("%Generic%", "RDCUAUD", [AUD_IAD]), ("%Generic%", "RDCUAUD", [AUD_AC20]), ("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
+        "Models": [("%Generic%", "RDCUAUD", [AUD_IAD]), ("%Generic%", "RDCUAUD", [AUD_AC20]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[0]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[1]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[2]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[3]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[4]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[5]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[6]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[7]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[8]]), ("%Generic10%", "RDCUAUD", [AUD_AC10]), ("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
+        "Models.NTx86.5.1": [("%Generic%", "RDCUAUDXP", [AUD_IAD]), ("%Generic%", "RDCUAUDXP", [AUD_AC20]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[0]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[1]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[2]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[3]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[4]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[5]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[6]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[7]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[8]]), ("%Generic10%", "RDCUAUDXP", [AUD_AC10]), ("%Manual%", "RDCUAUDXP", [AUD_BY_HAND])],
+        "Models.NTx86.6.0": [("%Generic%", "RDCUAUDXP", [AUD_IAD]), ("%Generic%", "RDCUAUDXP", [AUD_AC20]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[0]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[1]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[2]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[3]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[4]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[5]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[6]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[7]]), ("%Generic3%", "RDCUAUDXP", [AUD_UAC3[8]]), ("%Manual%", "RDCUAUDXP", [AUD_BY_HAND])],
+        "Models.NTamd64": [("%Generic%", "RDCUAUD", [AUD_IAD]), ("%Generic%", "RDCUAUD", [AUD_AC20]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[0]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[1]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[2]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[3]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[4]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[5]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[6]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[7]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[8]]), ("%Generic10%", "RDCUAUD", [AUD_AC10]), ("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
+        "Models.NTamd64.6.0": [("%Generic%", "RDCUAUD", [AUD_IAD]), ("%Generic%", "RDCUAUD", [AUD_AC20]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[0]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[1]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[2]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[3]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[4]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[5]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[6]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[7]]), ("%Generic3%", "RDCUAUD", [AUD_UAC3[8]]), ("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
         "Models.NTx86.10.0": [("%Manual%", "RDCUAUDXP", [AUD_BY_HAND])],
         "Models.NTamd64.10.0": [("%Manual%", "RDCUAUD", [AUD_BY_HAND])],
     }
@@ -408,20 +416,32 @@ ALTERED = (
      "[Models.NTx86.6.0]\r\n%Generic%=RDCUAUDXP,USB\\Class_01&SubClass_00&Prot_20",
      "[Models.NTx86.6.0]\r\n%Generic10%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_00\r\n%Generic%=RDCUAUDXP,USB\\Class_01&SubClass_00&Prot_20"),
     ("audio INF: the 1.0 line missing from [Models]", "a",
-     "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic10%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_00",
+     "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_20&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_21&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_22&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_23&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_24&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_25&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_26&Prot_30\r\n%Generic10%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_00",
      "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20"),
     ("audio INF: the MIDI class line", "a",
      "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20",
      "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_03&Prot_00\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20"),
+    ("audio INF: the NT UAC3 default is 0", "a",
+     "HKR,,RdcUsbAudioUac3,0x00010003,1", "HKR,,RdcUsbAudioUac3,0x00010003,0"),
+    ("audio INF: the 9x UAC3 default is missing", "a",
+     "HKR,,RdcUsbAudioUac3,0x00000003,01,00,00,00\r\n", ""),
+    ("maker INF: the NT UAC3 default is twice", "m",
+     "HKR,,RdcUsbAudioUac3,0x00010003,1", "HKR,,RdcUsbAudioUac3,0x00010003,1\r\nHKR,,RdcUsbAudioUac3,0x00010003,1"),
+    ("audio INF: a 3.0 line on 10.0", "a",
+     "[Models.NTx86.10.0]\r\n%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND",
+     "[Models.NTx86.10.0]\r\n%Generic3%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_30\r\n%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND"),
+    ("audio INF: the 3.0 function line missing from Vista to 8.1 x86", "a",
+     "[Models.NTx86.6.0]\r\n%Generic%=RDCUAUDXP,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic3%=RDCUAUDXP,USB\\Class_01&SubClass_00&Prot_30\r\n",
+     "[Models.NTx86.6.0]\r\n%Generic%=RDCUAUDXP,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_20\r\n"),
     ("audio INF: the 1.0 line on 10.0", "a",
      "[Models.NTx86.10.0]\r\n%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND",
      "[Models.NTx86.10.0]\r\n%Generic10%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_00\r\n%Manual%=RDCUAUDXP,RDCUAUD_BY_HAND"),
     ("audio INF: the 1.0 line in a lower-case 6.0 decoration", "a",
-     "[Models.NTamd64.6.0]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Manual%=RDCUAUD,RDCUAUD_BY_HAND",
-     "[Models.NTamd64.6.0]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Manual%=RDCUAUD,RDCUAUD_BY_HAND\r\n\r\n[models.ntx86.6.0]\r\n%Generic10%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_00"),
+     "[Models.NTamd64.6.0]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_20&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_21&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_22&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_23&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_24&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_25&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_26&Prot_30\r\n%Manual%=RDCUAUD,RDCUAUD_BY_HAND",
+     "[Models.NTamd64.6.0]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_20&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_21&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_22&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_23&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_24&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_25&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_26&Prot_30\r\n%Manual%=RDCUAUD,RDCUAUD_BY_HAND\r\n\r\n[models.ntx86.6.0]\r\n%Generic10%=RDCUAUDXP,USB\\Class_01&SubClass_01&Prot_00"),
     ("audio INF: the 1.0 line's string is not Generic10", "a",
-     "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic10%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_00",
-     "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_00"),
+     "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_20&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_21&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_22&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_23&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_24&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_25&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_26&Prot_30\r\n%Generic10%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_00",
+     "[Models]\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_20\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_20\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_00&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_20&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_21&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_22&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_23&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_24&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_25&Prot_30\r\n%Generic3%=RDCUAUD,USB\\Class_01&SubClass_26&Prot_30\r\n%Generic%=RDCUAUD,USB\\Class_01&SubClass_01&Prot_00"),
     ("maker INF: UM-ONE streaming interface instead of grouped function", "m",
      "USB\\VID_0582&PID_0168&MI_00", "USB\\VID_0582&PID_0168&MI_01"),
     ("maker INF: UM-ONE vendor mode", "m",

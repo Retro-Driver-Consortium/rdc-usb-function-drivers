@@ -62,7 +62,7 @@ static NTSTATUS WgStatus(RDCUCL_STATUS s)
 }
 
 NTSTATUS RdcuMdWgStart(RDCUMD_WG *w, PDEVICE_OBJECT lower,
-                       const ULONG *values)
+                       const ULONG *values, BOOLEAN vmm)
 {
     RDCUCL_HOST *host = NULL;
     RDCUCL_STATUS s;
@@ -75,6 +75,7 @@ NTSTATUS RdcuMdWgStart(RDCUMD_WG *w, PDEVICE_OBJECT lower,
     w->Users = 0;
     w->Open = FALSE;
     w->Suspended = FALSE;
+    w->Vmm = vmm;
     w->Shared = FALSE;
     KeInitializeSpinLock(&w->Lock);
     KeInitializeEvent(&w->Idle, NotificationEvent, FALSE);
@@ -106,9 +107,16 @@ void RdcuMdWgStop(RDCUMD_WG *w)
     BOOLEAN wait;
     ULONG i;
 
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace("wg stop in", (ULONG)(ULONG_PTR)w, w->Host != NULL, 0, 0);
+#endif
     if (w->Host == NULL) {
+#ifdef RDCUMD_START_TRACE
+        RdcuClStartTrace("wg stop out", (ULONG)(ULONG_PTR)w, 0, 0, 0);
+#endif
         return;
     }
+    if (w->Vmm && !w->Shared) RdcuClWhUseStallWaits(w->Host);
     KeAcquireSpinLock(&w->Lock, &irql);
     w->Open = FALSE;
     wait = (BOOLEAN)(w->Users != 0);
@@ -133,6 +141,9 @@ void RdcuMdWgStop(RDCUMD_WG *w)
     }
     w->Host = NULL;
     w->Inst = NULL;
+#ifdef RDCUMD_START_TRACE
+    RdcuClStartTrace("wg stop out", (ULONG)(ULONG_PTR)w, 1, 0, 0);
+#endif
 }
 
 /* A shared child uses its own gate, and the outer host's executor. */
@@ -143,6 +154,7 @@ void RdcuMdWgShare(RDCUMD_WG *w, RDCUCL_HOST *host, RDCUCL_INST *inst)
     w->Users = 0;
     w->Suspended = FALSE;
     w->Shared = TRUE;
+    w->Vmm = FALSE;
     KeInitializeSpinLock(&w->Lock);
     KeInitializeEvent(&w->Idle, NotificationEvent, FALSE);
     KeInitializeEvent(&w->Unbound, NotificationEvent, FALSE);

@@ -198,14 +198,21 @@ BOOLEAN KeCancelTimer(PKTIMER t)
     return was;
 }
 
+static int NoTimedWaits, FrozenInterruptClock;
+static ULONG TimedWaits;
+static int ForbidClockReads;
+static void RunDpcs(void);
+
 ULONGLONG KeQueryInterruptTime(void)
 {
-    return Now;
+    if (ForbidClockReads) Fatal("an interrupt clock read during VMM reopen");
+    return NoTimedWaits || FrozenInterruptClock ? 0 : Now;
 }
 
 void KeStallExecutionProcessor(ULONG us)
 {
     Now += (ULONGLONG)us * 10;
+    if (NoTimedWaits) RunDpcs();
 }
 
 /* Each block with a header of the test's: its size, and a mark that a
@@ -804,6 +811,8 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
             }
             return STATUS_TIMEOUT;
         }
+        if (NoTimedWaits) Fatal("a timed kernel wait during VMM removal");
+        ++TimedWaits;
         deadline = Now + (ULONGLONG)(-timeout->QuadPart);
     }
     for (;;) {
@@ -1118,7 +1127,6 @@ static void BusFillIf(PUSBD_INTERFACE_INFORMATION info, ULONG alt)
     }
 }
 
-static void RunDpcs(void);
 
 static void BusEndUrb(PIRP irp, PURB urb, LONG usbd, NTSTATUS nt)
 {
@@ -4867,6 +4875,37 @@ static void TestHandback(void)
     }
 }
 
+static void TestStallDrain(void)
+{
+    long base = Allocs;
+    RDCUCL_DEV *dev = BindHigh();
+    RDCUCL_PIPE *p = Open(dev, 0, 0, 0x81, 2, 512);
+    TX t;
+    ULONGLONG started;
+
+    RdcuClAwUseStallWaits(dev);
+    TxInit(&t, p, 512, RDCUCL_XF_SHORT_OK);
+    CHECK(Submit(&t) == RDCUCL_OK && Bus.PendCount == 1, "VMM drain: transfer outstanding");
+    Bus.Deaf = 1;
+    started = Now;
+    NoTimedWaits = 1;
+    CHECK(RdcuClPipeCancel(p) == RDCUCL_E_KEPT && t.Done == 1 &&
+          t.St == RDCUCL_E_KEPT && t.Actual == 0, "VMM drain: an unanswered abort still retires the transfer");
+    CHECK(Now - started == 10500000 && Bus.PendCount == 2,
+          "VMM drain: one 50 ms abort wait and 1 s cancel wait with a stopped clock");
+    RdcuClAwUnbind(dev);
+    NoTimedWaits = 0;
+
+    Bus.Deaf = 0;
+    while (Bus.PendCount != 0) {
+        BusEnd(0, USBD_STATUS_CANCELED, STATUS_CANCELLED, 0);
+    }
+    RunDpcs();
+    CHECK(t.Done == 1 && LocksHeld == 0 && Allocs - base == 8,
+          "VMM drain: late bus completions do not answer the transfer twice");
+    KeptAllocs += Allocs - base;
+}
+
 static void TestDeaf(void)
 {
     RDCUCL_DEV *dev;
@@ -5256,6 +5295,7 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestStreamsBus();
     TestUnbind();
     TestHandback();
+    TestStallDrain();
     TestDeaf();
     TestHold();
     TestHost();

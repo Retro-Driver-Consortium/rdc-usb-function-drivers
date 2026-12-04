@@ -1684,6 +1684,69 @@ static void TestKeptTmf(void)
     Done(__LINE__);
 }
 
+/* Task 0.1.3.0 (xphang review of record 0086): a task management function
+   racing a provisional keep. A read's data transfer is the layer below's
+   (RDCUCL_E_KEPT_PENDING) when the command's timeout starts ABORT TASK; the
+   task function is answered, its cancel of the data transfer ends it kept
+   but pending, and the retained request must then complete exactly once, at
+   the late handback, whatever order the handback and the function's end
+   come in, with the instance kept until then (also when the removal comes
+   first) and the tag let go once it came back. removeFirst: the interface
+   is removed after the function and before the handback. */
+static void TestTmfRacesProvisionalKeep(BOOLEAN removeFirst)
+{
+    RDCUCL_PIPE *pipe;
+    RDCUCL_XFER *xfer;
+    RDCUUAS_STATS s;
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    FakeLe.LateKeep = TRUE;
+    Fk.Script[0] = FK_ACT_DATA_HANG;
+    Fk.ScriptLength = 1;
+    ReqInit(0, 0, 0x28, 1);
+    Req[0].R.TimeoutS = 1;
+    CHECK(Submit(0) == RDCUCL_OK);
+    Settle();
+    pipe = FkPipe(Fk.EpIn);
+    xfer = pipe != NULL ? pipe->Head : NULL;
+    CHECK(xfer != NULL && FakeLeKeep(pipe));
+    CHECK(Req[0].Done == 0);
+    Tick(1);
+    Settle();
+    /* the function ran, and the data transfer is kept pending: the request
+       is held, not completed, and the tag is held with it */
+    CHECK(Fk.AbortTasks == 1);
+    CHECK(Req[0].Done == 0);
+    Stats(&s);
+    CHECK(s.TagsInUse == 1 && s.Quarantined != 0);
+    if (xfer != NULL) {
+        FakeLeNotify(xfer, RDCUCL_E_KEPT_PENDING);
+        Settle();
+        CHECK(Req[0].Done == 0);
+        if (removeFirst) {
+            Detach();
+            CHECK(Req[0].Done == 0 && ClFhMemLive == 1);
+        }
+        FakeLeNotify(xfer, RDCUCL_E_HANDBACK);
+        Settle();
+        CHECK(Req[0].Done == 1);
+        CHECK(Req[0].R.Transferred == 0);
+        CHECK(Req[0].R.SrbStatus == (removeFirst ? RDCUUAS_SRB_NO_DEVICE : RDCUUAS_SRB_TIMEOUT) ||
+              Req[0].R.SrbStatus == RDCUUAS_SRB_ERROR);
+        if (!removeFirst) {
+            /* a second handback of the same transfer completes nothing
+               again (after the removal the instance is gone) */
+            FakeLeNotify(xfer, RDCUCL_E_HANDBACK);
+            Settle();
+            CHECK(Req[0].Done == 1);
+            Stats(&s);
+            CHECK(s.TagsInUse == 0 && s.Quarantined == 0);
+        }
+    }
+    Done(__LINE__);
+}
+
 static void TestSecondInterface(void)
 {
     RDCUUAS_LUN_INFO li;
@@ -2470,6 +2533,73 @@ static void TestStreamedCommands(void)
 /* A check condition with its data transfer cancelled on a device that is
    not a contract device: the other command runs on, nothing owed. Also
    on a layer below that cancels collaterally, harmless on streams. */
+static void TestFieldDepth(void)
+{
+    RDCUUAS_STATS stats;
+    ULONG commands;
+    int i;
+
+    Start(TRUE);
+    ClFhConfigStore(&Host, RDCUUAS_SET_MAX_COMMANDS, 1);
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    Stats(&stats);
+    CHECK(stats.QueueDepth == 1);
+    commands = Fk.Commands;
+    for (i = 0; i < 16; i++) {
+        ReqInit(i, (ULONG)(i & 1), 0x28, 1);
+        CHECK(Submit(i) == RDCUCL_OK);
+    }
+    CHECK(QueuedOn(0x01) == 1);
+    Settle();
+    for (i = 0; i < 16; i++) {
+        CHECK(Req[i].Done == 1 && Req[i].R.SrbStatus == RDCUUAS_SRB_SUCCESS &&
+              Req[i].R.Transferred == 512);
+    }
+    CHECK(Fk.Commands == commands + 16 && Fk.LiveMax == 1 && Fk.Overlaps == 0);
+    CHECK(Fk.LastTag != 1);        /* depth alone keeps the rotating allocation */
+    Done(__LINE__);
+}
+
+static void TestFieldFixedTag(void)
+{
+    RDCUUAS_STATS stats;
+    ULONG tag;
+    int i;
+
+    Start(TRUE);
+    ClFhConfigStore(&Host, RDCUUAS_SET_MAX_COMMANDS, 4);
+    ClFhConfigStore(&Host, RDCUUAS_SET_FIXED_TAG, 1);
+    CHECK(Attach(TRUE) == RDCUCL_OK);
+    Stats(&stats);
+    CHECK(stats.QueueDepth == 1 && Fk.LastTag == 1);
+    for (i = 0; i < 16; i++) {
+        ReqInit(i, (ULONG)(i & 1), 0x28, 1);
+        CHECK(Submit(i) == RDCUCL_OK);
+        CHECK(FakeLeQueuedOn(FkPipe(0x82), 1) != NULL);
+        CHECK(FakeLeQueuedOn(FkPipe(0x83), 1) != NULL);
+        for (tag = 2; tag <= 31; tag++) {
+            CHECK(FakeLeQueuedOn(FkPipe(0x82), tag) == NULL);
+            CHECK(FakeLeQueuedOn(FkPipe(0x83), tag) == NULL);
+        }
+        Settle();
+        CHECK(Fk.LastTag == 1 && Req[i].Done == 1 &&
+              Req[i].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    }
+
+    Fk.ReadAct = FK_ACT_SILENT;
+    ReqInit(16, 0, 0x28, 1);
+    ReqInit(17, 0, 0x00, 0);
+    CHECK(Submit(16) == RDCUCL_OK);
+    Settle();
+    CHECK(Fk.LastTag == 1 && FkLive() == 1);
+    CHECK(Abort(16, 17) == RDCUCL_OK);
+    Settle();
+    CHECK(Fk.AbortTasks == 1 && Fk.LastTag > 1 && Fk.Overlaps == 0);
+    CHECK(Req[16].Done == 1 && Req[16].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+    CHECK(Req[17].Done == 1 && Req[17].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    Done(__LINE__);
+}
+
 static void TestStreamedCheck(void)
 {
     RDCUUAS_STATS s;
@@ -3440,6 +3570,65 @@ static void TestSuspend(void)
     Done(__LINE__);
 }
 
+/* Deferred disk requests use the same drain as other active slots.
+   Only their unsent queue entries are withdrawn by the power hold. */
+static void TestAsyncIosSuspend(void)
+{
+    int i;
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    CHECK(HoldLun(1, 1) == RDCUCL_OK);
+    for (i = 0; i < 3; i++) {
+        ReqInit(i, i == 0 ? 0 : 1, 0x2A, 1);
+        Req[i].R.Flags = RDCUUAS_RF_TIMED | RDCUUAS_RF_ASYNC_IOS;
+        Req[i].R.Timing.AcceptedMs = Now();
+        Req[i].R.Timing.DeadlineMs = Now() + 40000UL;
+        Req[i].R.Timing.ActiveMs = 20000UL;
+    }
+    ReqInit(3, 1, 0x28, 1);
+    CHECK(Submit(0) == RDCUCL_OK && Submit(1) == RDCUCL_OK && Submit(3) == RDCUCL_OK);
+    CHECK(Req[0].Done == 0 && Req[1].Done == 0 && Req[3].Done == 0);
+    CHECK(Suspend() == QK);
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_ABORTED &&
+          Req[1].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK));
+    CHECK(Req[3].Done == 0);
+    CHECK(Submit(2) == RDCUCL_E_BUSY && Req[2].Done == 0 &&
+          Req[2].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK));
+    CHECK(Resume(RDCUCL_RESUME_SAME) == RDCUCL_OK);
+    CHECK(HoldLun(1, 0) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[3].Done == 1 && Req[3].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    Done(__LINE__);
+
+    Start(FALSE);
+    CHECK(Attach(FALSE) == RDCUCL_OK);
+    CHECK(HoldLun(1, 1) == RDCUCL_OK);
+    ReqInit(0, 1, 0x2A, 1);
+    Req[0].R.Flags = RDCUUAS_RF_TIMED | RDCUUAS_RF_ASYNC_IOS;
+    Req[0].R.Timing.AcceptedMs = Now();
+    Req[0].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[0].R.Timing.ActiveMs = 20000UL;
+    CHECK(Submit(0) == RDCUCL_OK && Req[0].Done == 0);
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    RdcuUasHoldDispatch(Inst);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_ABORTED &&
+          Req[0].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK));
+    CHECK(Resume(RDCUCL_RESUME_SAME) == RDCUCL_OK);
+    CHECK(HoldLun(1, 0) == RDCUCL_OK);
+    ReqInit(1, 1, 0x2A, 1);
+    Req[1].R.Flags = RDCUUAS_RF_TIMED | RDCUUAS_RF_ASYNC_IOS;
+    Req[1].R.Timing.AcceptedMs = Now();
+    Req[1].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[1].R.Timing.ActiveMs = 20000UL;
+    CHECK(Submit(1) == RDCUCL_OK);
+    Settle();
+    CHECK(Req[0].Done == 1 && Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    Done(__LINE__);
+}
+
 static void TestSuspendDrain(void)
 {
     RDCUUAS_STATS s;
@@ -4169,8 +4358,8 @@ static void TestSettings(void)
 
     /* The class table's settings, as question 129 names them. */
     set = RdcuUasClass.Settings;
-    CHECK(RdcuUasClass.SettingCount == 2 && set != NULL);
-    if (set != NULL && RdcuUasClass.SettingCount == 2) {
+    CHECK(RdcuUasClass.SettingCount == 5 && set != NULL);
+    if (set != NULL && RdcuUasClass.SettingCount == 5) {
         CHECK(strcmp(set[0].Name, "RdcUsbUasNoAtaPassThrough") == 0);
         CHECK(strcmp(set[1].Name, "RdcUsbUasFastReset") == 0);
         CHECK(set[0].Default == 0 && set[0].Min == 0 && set[0].Max == 1);
@@ -5106,6 +5295,75 @@ static void TestOpticalReserve(void)
 }
 
 /* Context: host test. Locks: none held. */
+static void TestFieldDepthReserve(void)
+{
+    static const ULONG caps[] = { 0, 2, 0xFFFFFFFFUL, 0, 4, 1 };
+    RDCUUAS_STATS stats;
+    ULONG leg, sent, task, writerTag, managementTag, reserveTag;
+    BOOLEAN streamed, capped;
+
+    for (leg = 0; leg < sizeof(caps) / sizeof(caps[0]); ++leg) {
+        streamed = (BOOLEAN)(leg >= 3);
+        capped = (BOOLEAN)(caps[leg] == 1);
+        Start(streamed);
+        if (streamed)
+            FakeLe.StreamsLimit = 4;
+        if (caps[leg] != 0)
+            ClFhConfigStore(&Host, RDCUUAS_SET_MAX_COMMANDS, caps[leg]);
+        Fk.Pdt[0] = 5;
+        CHECK(Attach(streamed) == RDCUCL_OK);
+        Stats(&stats);
+        CHECK(stats.QueueDepth == (streamed && !capped ? 3UL : 1UL));
+        CHECK(StreamsOf(0x82) == (streamed ? 4UL : 0UL));
+
+        Fk.DelayOpcode = 0x5B;
+        Fk.DelayMs = 12000;
+        ReqInit(0, 0, 0x5B, 0);
+        Req[0].R.Flags = RDCUUAS_RF_NT_OPTICAL;
+        ReqInit(1, 1, 0x28, 1);
+        sent = Fk.Commands;
+        CHECK(Submit(0) == RDCUCL_OK);
+        CHECK(QueuedOn(0x01) == 1);
+        CHECK(Submit(1) == RDCUCL_OK);
+        /* Streamless lends the reserve only after the command transfer
+           returns. The streamed reserve can go out immediately. */
+        CHECK(QueuedOn(0x01) == (streamed && !capped ? 2UL : 1UL));
+        Settle();
+        CHECK(QueuedOn(0x01) == 0 && Req[0].Done == 0 && FkLive() == 1);
+
+        if (capped) {
+            CHECK(Fk.Commands == sent + 1 && Req[1].Done == 0);
+            DeferIn(Fk.DelayMs);
+            CHECK(Req[0].Done == 1 && Req[1].Done == 1 &&
+                  Req[0].Order < Req[1].Order && Fk.LiveMax == 1);
+        } else {
+            /* The first command is still live. The loan uses the sibling
+               tag, and an abort of the writer uses the pinned TMF tag. */
+            CHECK(Fk.Commands == sent + 2 && Fk.LastCdb0 == 0x28);
+            CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+            writerTag = 0;
+            for (task = 0; task < FK_TASKS; ++task) {
+                if (Fk.Task[task].Live)
+                    writerTag = Fk.Task[task].Tag;
+            }
+            CHECK(writerTag != 0 && writerTag <= (streamed ? 4UL : 2UL));
+            managementTag = writerTag == 1 ? 2 : 1;
+            reserveTag = streamed && writerTag >= 3 ? 2 : 3;
+            CHECK(Fk.LastTag == reserveTag);
+            Fk.TmfAbort = FK_TMF_ANSWER;
+            ReqInit(2, 0, 0, 0);
+            CHECK(Abort(0, 2) == RDCUCL_OK);
+            Settle();
+            CHECK(Fk.AbortTasks == 1 && Fk.LastTag == managementTag);
+            CHECK(Req[0].Done == 1 && Req[0].R.SrbStatus == RDCUUAS_SRB_ABORTED);
+            CHECK(Req[2].Done == 1 && Req[2].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+        }
+        CHECK(Fk.Commands == sent + 2 && Fk.PortResets == 0);
+        Done(__LINE__);
+    }
+}
+
+/* Context: host test. Locks: none held. */
 static void TestSharedLimitTag(void)
 {
     Start(FALSE);
@@ -5906,6 +6164,7 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestProtectedRecovery();
     TestProtectedRecoveryEvents();
     TestOpticalReserve();
+    TestFieldDepthReserve();
     TestSharedLimitTag();
     TestAbortTagRange();
     TestOpticalRundownQueue();
@@ -5956,12 +6215,16 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestLateHandback(TRUE, TRUE, TRUE);
     TestLateHandback(FALSE, TRUE, FALSE);
     TestKeptTmf();
+    TestTmfRacesProvisionalKeep(FALSE);
+    TestTmfRacesProvisionalKeep(TRUE);
     TestSecondInterface();
     TestLateTick();
     TestDetachInAttach();
     TestDetachInRecovery();
     TestStreamedAttach();
     TestStreamedCommands();
+    TestFieldDepth();
+    TestFieldFixedTag();
     TestStreamedCheck();
     TestStreamContract();
     TestDevReset();
@@ -5969,6 +6232,7 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestHold();
     TestSuspend();
     TestSuspendDrain();
+    TestAsyncIosSuspend();
     TestSealed();
     TestGoneWhileSealed();
     TestResumeFail();

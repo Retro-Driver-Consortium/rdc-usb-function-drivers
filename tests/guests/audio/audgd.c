@@ -29,6 +29,9 @@
  *   audgd wait9x wdmaud <seconds> wait for the inbox WDMAud service
  *   audgd rec <seconds>         one recording of 1 to 10 s
  *   audgd play <seconds>        one tone of 1 to 10 s
+ *   audgd mixer <name> [mute|unmute|<0-65535>]  the named mixer read, or its
+ *                               mute or volume controls set and read back
+ * The environment variable AUDGD_ID replaces the device ids show looks for.
  *
  * The wave device used is the first whose name holds "(RDC)", else the first
  * one. A wait is bounded (four times the length plus 30 s); while a tone
@@ -49,7 +52,9 @@
 #ifndef DN_STARTED
 #define DN_STARTED 0x00000008
 #endif
-#define DEVICE_ID "VID_041E&PID_3278"
+#define DEVICE_ID_DEFAULT "VID_041E&PID_3278"
+/* AUDGD_ID replaces it: the ids of a QEMU audio model (design record 0090). */
+static const char *g_device_id = DEVICE_ID_DEFAULT;
 #define WDMAUD_KEY "System\\CurrentControlSet\\Services\\wdmaud"
 #define RUNONCE_KEY "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce"
 #define MAX_SECONDS 10
@@ -214,7 +219,7 @@ static int CmdShow(int pnp)
         State(set, &d, &st);
         lstrcpynA(up, st.instance, sizeof(up));
         CharUpperA(up);
-        if (strstr(up, DEVICE_ID) != NULL) {
+        if (strstr(up, g_device_id) != NULL) {
             PrintState("DEVNODE", &st);
             if (pnp)
                 PrintPnp(set, &d, st.instance);
@@ -500,6 +505,7 @@ static BOOL CALLBACK Setup98Control(HWND window, LPARAM param)
         strstr(text, "Windows has not installed a driver for this device"))
         page->no_driver = 1;
     if (strcmp(text, "USB Audio 2.0 device (RDC)") == 0 ||
+        strcmp(text, "USB Audio 3.0 device (RDC)") == 0 ||
         strcmp(text, "USB Audio 2.0 (wdm-free)") == 0 ||
         strcmp(text, "USB Audio 2.0 (wdm-free) 2") == 0 ||
         strcmp(text, "USB Audio 2.0 (wdm-free) 3") == 0 ||
@@ -824,8 +830,142 @@ static int CmdPlay(int seconds)
     return (done && close == MMSYSERR_NOERROR) ? 0 : 1;
 }
 
+/* The mixer of the wave device whose name holds `match`: every control read,
+ * each mute and volume control then set and read back (design record 0090:
+ * the mixer reading of the UAC 3.0 function). The numbers are Windows'
+ * (volume 0 to 65535, mute 0 or 1); what reached the device is read from
+ * the model's request log by the host. */
+static int MixerFind(const char *match, MIXERCAPSA *caps)
+{
+    UINT i, n = mixerGetNumDevs();
+    for (i = 0; i < n; i++)
+        if (mixerGetDevCapsA(i, caps, sizeof(*caps)) == MMSYSERR_NOERROR && strstr(caps->szPname, match))
+            return (int)i;
+    return -1;
+}
+
+static UINT MixerChannels(const MIXERLINEA *line, const MIXERCONTROLA *c)
+{
+    UINT ch = line->cChannels > 2 ? 2 : (line->cChannels ? line->cChannels : 1);
+    if (c->fdwControl & MIXERCONTROL_CONTROLF_UNIFORM)
+        ch = 1;
+    return ch;
+}
+
+static void MixerSet(HMIXER hm, const MIXERLINEA *line, const MIXERCONTROLA *c, long want)
+{
+    MIXERCONTROLDETAILS d;
+    MIXERCONTROLDETAILS_UNSIGNED u[2];
+    MMRESULT r, g;
+    memset(&d, 0, sizeof(d));
+    u[0].dwValue = u[1].dwValue = (DWORD)want;
+    d.cbStruct = sizeof(d);
+    d.dwControlID = c->dwControlID;
+    d.cChannels = MixerChannels(line, c);
+    d.cbDetails = sizeof(u[0]);
+    d.paDetails = u;
+    r = mixerSetControlDetails((HMIXEROBJ)hm, &d, MIXER_SETCONTROLDETAILSF_VALUE);
+    u[0].dwValue = u[1].dwValue = 0xdead;
+    g = mixerGetControlDetails((HMIXEROBJ)hm, &d, MIXER_GETCONTROLDETAILSF_VALUE);
+    printf("G MIX set line=%s ctl=%s want=%ld set=%u get=%u now=%lu\n", line->szName, c->szName,
+           want, r, g, u[0].dwValue);
+}
+
+static void MixerLine(HMIXER hm, MIXERLINEA *line, int set_mute, int set_volume)
+{
+    MIXERLINECONTROLSA lc;
+    MIXERCONTROLA mc[16];
+    unsigned k;
+    printf("G MIX line=%s type=%08lx channels=%lu controls=%lu connections=%lu\n", line->szName,
+           line->dwComponentType, line->cChannels, line->cControls, line->cConnections);
+    if (!line->cControls || line->cControls > 16)
+        return;
+    memset(&lc, 0, sizeof(lc));
+    memset(mc, 0, sizeof(mc));
+    lc.cbStruct = sizeof(lc);
+    lc.dwLineID = line->dwLineID;
+    lc.cControls = line->cControls;
+    lc.cbmxctrl = sizeof(MIXERCONTROLA);
+    lc.pamxctrl = mc;
+    if (mixerGetLineControlsA((HMIXEROBJ)hm, &lc, MIXER_GETLINECONTROLSF_ALL) != MMSYSERR_NOERROR)
+        return;
+    for (k = 0; k < line->cControls; k++) {
+        MIXERCONTROLDETAILS d;
+        MIXERCONTROLDETAILS_UNSIGNED u[2];
+        const char *kind = mc[k].dwControlType == MIXERCONTROL_CONTROLTYPE_MUTE ? "mute" :
+            mc[k].dwControlType == MIXERCONTROL_CONTROLTYPE_VOLUME ? "volume" : "other";
+        MMRESULT g;
+        memset(&d, 0, sizeof(d));
+        memset(u, 0, sizeof(u));
+        d.cbStruct = sizeof(d);
+        d.dwControlID = mc[k].dwControlID;
+        d.cChannels = MixerChannels(line, &mc[k]);
+        d.cbDetails = sizeof(u[0]);
+        d.paDetails = u;
+        g = mixerGetControlDetails((HMIXEROBJ)hm, &d, MIXER_GETCONTROLDETAILSF_VALUE);
+        printf("G MIX ctl line=%s name=%s kind=%s get=%u value=%lu min=%lu max=%lu\n", line->szName,
+               mc[k].szName, kind, g, u[0].dwValue, mc[k].Bounds.dwMinimum, mc[k].Bounds.dwMaximum);
+        if (g != MMSYSERR_NOERROR)
+            continue;
+        if (set_mute && mc[k].dwControlType == MIXERCONTROL_CONTROLTYPE_MUTE)
+            MixerSet(hm, line, &mc[k], set_mute > 0 ? 1 : 0);
+        if (set_volume >= 0 && mc[k].dwControlType == MIXERCONTROL_CONTROLTYPE_VOLUME)
+            MixerSet(hm, line, &mc[k], set_volume);
+    }
+}
+
+/* mode: empty reads only; "mute", "unmute", or a volume 0 to 65535. */
+static int CmdMixer(const char *match, const char *mode)
+{
+    MIXERCAPSA caps;
+    HMIXER hm = NULL;
+    UINT i, j;
+    int id = MixerFind(match, &caps), set_mute = 0, set_volume = -1;
+    MMRESULT r;
+    if (id < 0) {
+        printf("G MIX device=none match=%s\n", match);
+        return 1;
+    }
+    if (_stricmp(mode, "mute") == 0)
+        set_mute = 1;
+    else if (_stricmp(mode, "unmute") == 0)
+        set_mute = -1;
+    else if (mode[0])
+        set_volume = atoi(mode);
+    r = mixerOpen(&hm, (UINT)id, 0, 0, 0);
+    printf("G MIX device=%d name=%s open=%u destinations=%lu mode=%s\n", id, caps.szPname, r,
+           caps.cDestinations, mode[0] ? mode : "read");
+    if (r != MMSYSERR_NOERROR)
+        return 1;
+    for (i = 0; i < caps.cDestinations; i++) {
+        MIXERLINEA line;
+        UINT conn;
+        memset(&line, 0, sizeof(line));
+        line.cbStruct = sizeof(line);
+        line.dwDestination = i;
+        if (mixerGetLineInfoA((HMIXEROBJ)hm, &line, MIXER_GETLINEINFOF_DESTINATION) != MMSYSERR_NOERROR)
+            continue;
+        conn = line.cConnections;
+        MixerLine(hm, &line, set_mute, set_volume);
+        for (j = 0; j < conn; j++) {
+            memset(&line, 0, sizeof(line));
+            line.cbStruct = sizeof(line);
+            line.dwDestination = i;
+            line.dwSource = j;
+            if (mixerGetLineInfoA((HMIXEROBJ)hm, &line, MIXER_GETLINEINFOF_SOURCE) == MMSYSERR_NOERROR)
+                MixerLine(hm, &line, set_mute, set_volume);
+        }
+    }
+    mixerClose(hm);
+    printf("G MIX end\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    const char *id = getenv("AUDGD_ID");
+    if (id && id[0])
+        g_device_id = id;
     setvbuf(stdout, NULL, _IONBF, 0);
     if (argc >= 2 && _stricmp(argv[1], "show") == 0)
         return CmdShow(argc >= 3 && _stricmp(argv[2], "pnp") == 0);
@@ -850,8 +990,10 @@ int main(int argc, char **argv)
         return CmdRec(atoi(argv[2]), argc >= 4 ? argv[3] : NULL, argc >= 5 ? atoi(argv[4]) : 0);
     if (argc >= 3 && _stricmp(argv[1], "play") == 0)
         return CmdPlay(atoi(argv[2]));
+    if (argc >= 3 && _stricmp(argv[1], "mixer") == 0)
+        return CmdMixer(argv[2], argc >= 4 ? argv[3] : "");
     printf("G USAGE audgd show [pnp] | find <name> <seconds> [<device-id>] | list [ready] | stack | stack9x"
            " | find98 <s> [<driver>] | setup98-capability | wait9x pnp|x4|wdmaud <s> [<driver>]"
-           " | rec <s> [<name> [<wait-s>]] | play <s>\n");
+           " | rec <s> [<name> [<wait-s>]] | play <s> | mixer <name> [mute|unmute|<volume>]\n");
     return 2;
 }

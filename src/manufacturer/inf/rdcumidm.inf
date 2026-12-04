@@ -37,7 +37,7 @@ Signature="$CHICAGO$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.2.0
+DriverVer=@DRIVERVER_DATE@,0.1.3.0
 CatalogFile.NTamd64=rdcumidm.cat
 
 [Manufacturer]
@@ -120,6 +120,7 @@ HKR,,RdcUsbAudioFeedbackLoss,0x00000003,00,00,00,00
 HKR,,RdcUsbAudioQueueGrow,0x00000003,00,00,00,00
 HKR,,RdcUsbAudioAltHoldMs,0x00000003,C8,00,00,00
 HKR,,RdcUsbAudioAltReleaseMs,0x00000003,D0,07,00,00
+HKR,,RdcUsbAudioUac3,0x00000003,01,00,00,00
 
 [SettingsNT]
 HKR,,RdcUsbMidiUmp,0x00010003,0
@@ -128,6 +129,7 @@ HKR,,RdcUsbAudioFeedbackLoss,0x00010003,0
 HKR,,RdcUsbAudioQueueGrow,0x00010003,0
 HKR,,RdcUsbAudioAltHoldMs,0x00010003,200
 HKR,,RdcUsbAudioAltReleaseMs,0x00010003,2000
+HKR,,RdcUsbAudioUac3,0x00010003,1
 
 ; Windows 2000.
 [RDCUAUD.NT]

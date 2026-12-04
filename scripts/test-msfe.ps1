@@ -114,8 +114,8 @@ function Build-One {
 }
 
 function Run-One {
-    param([string]$Exe)
-    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
+    param([string]$Exe, [int]$TimeoutSec = 600)
+    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe -RdcuTimeoutSec $TimeoutSec 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -156,7 +156,8 @@ try {
             [System.IO.File]::WriteAllText($copy, $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
             $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od") $copy
             if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
-            $r = Run-One $exe
+            $r = Run-One $exe 120
+            if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
             # Caught by a failed check, or by a fault (an exit code below 0).
             $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
             if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
