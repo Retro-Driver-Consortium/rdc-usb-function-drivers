@@ -69,8 +69,7 @@ if ($Nt4Ddk -eq "") { $Nt4Ddk = $env:RDCU_NT4DDK }
 if ($Wdk -eq "") { $Wdk = $env:RDCU_WDK71 }
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\contract-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 
 $Tests = @{
     "rdcucltl" = @("$Root\tests\host\rdcucltl.c", "$Root\tests\host\rdcuclfl.c")

@@ -37,6 +37,7 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "driverver.ps1")
+. (Join-Path $PSScriptRoot "linkwork.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -96,54 +97,33 @@ function Run([string]$Exe, [string[]]$Arguments) {
 }
 
 function Build-UacWdm([string]$Obj, [string[]]$Flags) {
-    # MSVC 6 emits the adjustor thunks in a different order with different
-    # source and include paths. Give it the same path layout in every checkout.
-    $work = Join-Path $Out ("uacwdm-" + [Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $work | Out-Null
-    $drive = $null
+    # The compiler runs in a work folder under the output folder that holds
+    # junctions named checkout, ddk and msvc, with paths relative to it, so the
+    # paths it sees are the same in every checkout but for the folder's own
+    # (MSVC 6 emits equivalent adjustor thunks in an order that depends on the
+    # absolute path, which no layout fixes without a fixed absolute path). No
+    # drive letter is mapped, as an earlier version did: a mapping lasts for the
+    # logon session, so a build that was stopped left one behind. Everything
+    # this makes is in the work folder (scripts\linkwork.ps1), which the next
+    # build removes when this one is ended without its cleanup, and removing a
+    # junction leaves its target alone.
+    # A folder an earlier build left when it was ended without its cleanup is removed first.
+    Clear-StaleLinkWork $Out "uacwdm-"
     $buildFailed = $false
-    $links = @{ checkout = $Root; ddk = $Ddk; msvc = $Msvc }
-    $subst = Join-Path ([Environment]::SystemDirectory) "subst.exe"
+    $work = New-LinkWork $Out "uacwdm-" @{ checkout = $Root; ddk = $Ddk; msvc = $Msvc }
     try {
-        foreach ($name in $links.Keys) {
-            New-Item -ItemType Junction -Path (Join-Path $work $name) -Target $links[$name] | Out-Null
-        }
-        # A unique target per build lets parallel builds use different letters.
-        foreach ($letter in "R", "S", "T", "U", "V", "W", "X", "Y", "Z") {
-            $candidate = "${letter}:"
-            $null = & $subst $candidate $work
-            if ($LASTEXITCODE -eq 0) { $drive = $candidate; break }
-        }
-        if (-not $drive) { throw "uacwdm.cpp needs a free drive letter from R to Z" }
-        $checkout = "$drive\checkout"
-        $inc = @("/I$checkout\src\test\audio\uac1", "/I$checkout\src\test\audio\common", "/I$checkout\src\common",
-                 "/I$drive\ddk\inc\ddk", "/I$drive\ddk\inc", "/I$drive\msvc\VC98\Include")
-        Push-Location -LiteralPath $checkout
+        $inc = @("/Icheckout\src\test\audio\uac1", "/Icheckout\src\test\audio\common", "/Icheckout\src\common",
+                 "/Iddk\inc\ddk", "/Iddk\inc", "/Imsvc\VC98\Include")
+        Push-Location -LiteralPath $work
         try {
-            [void](Run "$Msvc\VC98\BIN\CL.EXE" ($Flags + $inc + @("/Fo$drive\uacwdm.obj", "$checkout\src\test\audio\common\uacwdm.cpp")))
+            [void](Run "$Msvc\VC98\BIN\CL.EXE" ($Flags + $inc + @("/Fouacwdm.obj", "checkout\src\test\audio\common\uacwdm.cpp")))
         } finally { Pop-Location }
         Move-Item -LiteralPath (Join-Path $work "uacwdm.obj") -Destination $Obj -Force
     } catch {
         $buildFailed = $true
         throw
     } finally {
-        $cleanupErrors = @()
-        if ($drive) {
-            try {
-                $null = & $subst $drive /d
-                if ($LASTEXITCODE -ne 0) { throw "could not remove temporary drive $drive (exit $LASTEXITCODE)" }
-            } catch { $cleanupErrors += $_.Exception.Message }
-        }
-        foreach ($name in $links.Keys) {
-            $link = Join-Path $work $name
-            try {
-                if ([IO.Directory]::Exists($link)) { [IO.Directory]::Delete($link) }
-            } catch { $cleanupErrors += $_.Exception.Message }
-        }
-        try { [IO.File]::Delete((Join-Path $work "uacwdm.obj")) }
-        catch { $cleanupErrors += $_.Exception.Message }
-        try { [IO.Directory]::Delete($work) }
-        catch { $cleanupErrors += $_.Exception.Message }
+        $cleanupErrors = @(Remove-LinkWork $work)
         if ($cleanupErrors.Count -gt 0) {
             $message = $cleanupErrors -join ", "
             if (-not $buildFailed) { throw $message }

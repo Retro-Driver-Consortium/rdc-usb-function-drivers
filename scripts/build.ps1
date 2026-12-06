@@ -76,7 +76,8 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
 #       [-WdmFreeDir <usb-wdm-free clone>] [-WinWdmDir <rdc-winwdm checkout>]
-#       [-NoImages] [-SelfTest] [-ListSuites] [-AlterJobs N]
+#       [-NoImages] [-SelfTest] [-ListSuites] [-AlterJobs N] [-Jobs N]
+#       [-StepTimes <file>] [-ShowPlan] [-StepsFile <file>]
 #
 # The base types are in src/include/rdcutypes.h (record 0051).
 # -WdmFreeDir: the clone of usb-wdm-free that uac1's host test and
@@ -93,6 +94,20 @@
 # given each suite takes half the processors, at least 1 and at most 4. The
 # output and the exit codes are those of a run one copy after another, but
 # for lines that depend on the time (docs\build-and-test.md).
+#
+# -Jobs N: the steps that do not depend on one another run as processes of
+# their own, at most N at once (scripts\stepsched.ps1; docs\build-and-test.md,
+# "Steps on several processes"); 6 when not given. Each step's output is written
+# to the log whole, in the order of the steps, under the same step headers, and
+# the exit code, the failing step and the last line are those of a run one step
+# after another, which -Jobs 1 is, exactly. -StepTimes <file> writes each step's
+# seconds and exit code to a file (parallel runs only). -ShowPlan runs nothing
+# and prints, per step, its number, kind (S serial, P parallel), prerequisites,
+# start weight and name. -RunStep and -StepLog are the build's own: a parallel
+# run starts the build again with them to run one step. The scheduler captures
+# its standard output and error together as UTF-8. -StepsFile <file> replaces the table of steps
+# with the one the file returns (rows with Name, Run and Kind, S or P): the
+# fixture of scripts\test-stepsched.ps1, not for a build.
 #
 # -SelfTest proves that the build stops: a step that fails ends the run and
 # no later step runs, and a non-ASCII byte planted in a scratch tree stops
@@ -117,13 +132,29 @@ param(
     [switch]$NoImages,
     [switch]$SelfTest,
     [switch]$ListSuites,
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [int]$Jobs = 6,
+    [int]$RunStep = 0,
+    [string]$StepLog = "",
+    [string]$StepsFile = "",
+    [string]$StepTimes = "",
+    [switch]$ShowPlan
 )
+
+if ($RunStep -gt 0) {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $env:PYTHONIOENCODING = "utf-8"
+    $env:PYTHONUTF8 = "1"
+}
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 if ($ListSuites -and $SelfTest) {
     Write-Host "build.ps1: -ListSuites and -SelfTest do not go together"
+    exit 2
+}
+if ($Jobs -lt 1) {
+    Write-Host "build.ps1: -Jobs must be at least 1"
     exit 2
 }
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -185,10 +216,45 @@ function Invoke-Native {
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
+        # PowerShell decodes native pipes with the console encoding. In a
+        # worker this is UTF-8. A tool can choose a different page for its
+        # redirected output, so an OEM or ANSI override here would be a guess.
         & $Exe @Arguments 2>&1 | ForEach-Object { Write-Host "$_" }
         return $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $old
+    }
+}
+
+function Get-WholePath {
+    # A path against where the caller is (PowerShell's own location, which is not always the process's): the forms
+    # that name a drive or a root without both (a drive and no root, a root and no drive) are completed from it.
+    param([string]$Path)
+    if ($Path -eq "") { return $Path }
+    $here = (Get-Location -PSProvider FileSystem).ProviderPath
+    if ($Path -match '^([A-Za-z]):(?![\\/])(.*)$') {
+        $driveLoc = Get-Location -PSDrive $Matches[1] -ErrorAction SilentlyContinue
+        $rest = $Matches[2]
+        if ($null -ne $driveLoc) { $baseDir = $driveLoc.ProviderPath } else { $baseDir = [System.IO.Path]::GetFullPath($Path.Substring(0, 2) + [string][char]92) }
+        if ($rest -eq "") { return $baseDir }
+        return [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($baseDir, $rest))
+    }
+    if ($Path -match '^[/\\]' -and $Path -notmatch '^[/\\][/\\]') { return [System.IO.Path]::Combine([System.IO.Path]::GetPathRoot($here), $Path.TrimStart([char]92, [char]47)) }
+    if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
+    return [System.IO.Path]::GetFullPath((Join-Path $here $Path))
+}
+
+function Invoke-RigProgram {
+    param([string]$Script, [string]$Vc, [string]$Out, [string]$Nasm = "")
+    $paths = @{ RDCU_RIG_SCRIPT = $Script; RDCU_RIG_VC = $Vc; RDCU_RIG_OUT = $Out; RDCU_RIG_NASM = $Nasm }
+    $saved = @{}
+    foreach ($name in $paths.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        foreach ($name in $paths.Keys) { [Environment]::SetEnvironmentVariable($name, $paths[$name]) }
+        # cmd expands the script variable once, and delayed expansion is off.
+        return (Invoke-Native "cmd.exe" @("/d", "/v:off", "/s", "/c", '""%RDCU_RIG_SCRIPT%""'))
+    } finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
     }
 }
 
@@ -433,7 +499,10 @@ if ($WdmFreeDir -eq "") { $WdmFreeDir = $env:RDCU_WDMFREE }
 if (-not $WdmFreeDir) { $WdmFreeDir = Join-Path $Root "..\usb-wdm-free" }
 if ($WinWdmDir -eq "") { $WinWdmDir = $env:RDCU_WINWDM }
 if (-not $WinWdmDir) { $WinWdmDir = Join-Path $Root "..\rdc-winwdm" }
-if (Test-Path -LiteralPath $WinWdmDir -PathType Container) { $WinWdmDir = (Resolve-Path -LiteralPath $WinWdmDir).Path }
+# Resolve the caller's paths before setup, environment exports and step creation.
+$WdmFreeDir = Get-WholePath $WdmFreeDir
+$WinWdmDir = Get-WholePath $WinWdmDir
+$TextRoot = Get-WholePath $TextRoot
 # The child processes read these. The build is the final check: every host
 # test is built again, never reused (scripts\testcache.ps1;
 # docs\build-and-test.md, "Reuse of test programs").
@@ -469,6 +538,7 @@ $steps = @(
     @{ Name = "import check"; Run = (Script-Step "check-imports.ps1") },
     @{ Name = "reuse of test programs"; Run = (Script-Step "test-testcache.ps1") },
     @{ Name = "time limit of test programs"; Run = (Script-Step "test-hostrun.ps1") },
+    @{ Name = "self-test of the step scheduler"; Run = (Script-Step "test-stepsched.ps1" @("-Workers", "$Jobs")) },
     @{ Name = "lists check"; Run = (Script-Step "check-lists.ps1") },
     @{ Name = "DriverVer check: the tracked INFs hold the token"; Run = (Script-Step "check-driverver.ps1" @("-Root", $Root, "-Source")) },
     @{ Name = "release version check"; Run = (Python-Step "release_version.py" @()) },
@@ -582,9 +652,8 @@ if (-not $NoImages) {
     $srss = Join-Path $Root "tests\guests\winwdm\build-rdcusrss.cmd"
     if (Test-Path -LiteralPath $srss) {
         $steps += @{ Name = "rig program: rdcusrss.exe"; Run = {
-            $msvc = $env:RDCU_MSVC6
-            return (Invoke-Native "cmd.exe" @("/c", $srss, $msvc, (Join-Path $work "rdcusrss\x86"))) }.GetNewClosure() }
-    } else {
+            return (Invoke-RigProgram $srss $env:RDCU_MSVC6 (Join-Path $work "rdcusrss\x86")) }.GetNewClosure() }
+    } elseif ($RunStep -le 0) {
         Write-Host "note: tests\guests\winwdm\build-rdcusrss.cmd is not in this tree (it arrives with class batch 14); rdcusrss.exe is not built"
     }
     $hit = Join-Path $Root "tests\guests\winwdm\build-rdcuhit.cmd"
@@ -592,12 +661,12 @@ if (-not $NoImages) {
         $steps += @{ Name = "rig programs: rdcuhit.exe and rdcuh16.com"; Run = {
             $nasm = if ($env:RDCU_NASM) { $env:RDCU_NASM } else { Join-Path $Root "tools\nasm" }
             $o = Join-Path $work "rdcuhit\x86"
-            $code = Invoke-Native "cmd.exe" @("/c", $hit, $env:RDCU_MSVC6, $nasm, $o)
+            $code = Invoke-RigProgram $hit $env:RDCU_MSVC6 $o $nasm
             if ($code -ne 0 -or $ListSuites) { return $code }
             $text = "rdcuhit.exe and rdcuh16.com: tests/guests/winwdm/build-rdcuhit.cmd; rdcusrss.exe: build-rdcusrss.cmd.`r`n"
             [System.IO.File]::WriteAllText((Join-Path $work "SOURCE.txt"), $text, (New-Object System.Text.ASCIIEncoding))
             return 0 }.GetNewClosure() }
-    } else {
+    } elseif ($RunStep -le 0) {
         Write-Host "note: tests\guests\winwdm\build-rdcuhit.cmd is not in this tree (it arrives with the HID and serial input cases); rdcuhit.exe and rdcuh16.com are not built"
     }
     $steps += @(
@@ -608,20 +677,105 @@ if (-not $NoImages) {
     $steps += @{ Name = "DriverVer check: the staged INFs carry the build date and release version"; Run = { & (Script-Step "check-driverver.ps1" @("-Root", $Root, "-Date", $env:RDCU_DRIVERVER_DATE)) } }
 }
 
+if ($ShowPlan -or ($RunStep -le 0 -and $Jobs -gt 1 -and -not $ListSuites)) {
+    . (Join-Path $PSScriptRoot "stepsched.ps1")
+}
+if ($StepsFile -ne "") {
+    $StepsFile = Get-WholePath $StepsFile
+    $steps = @(& $StepsFile)
+}
+
+if ($ShowPlan) {
+    $planKinds = @($steps | ForEach-Object { if ($StepsFile -ne "") { $_.Kind } else { Get-StepKind $_.Name } })
+    $planDeps = Get-StepDeps $planKinds
+    for ($i = 0; $i -lt $steps.Count; $i++) {
+        Write-Host ("{0} {1} [{2}] {3} {4}" -f ($i + 1), $planKinds[$i], (@($planDeps[$i]) -join ","), (Get-StepWeight $steps[$i].Name), $steps[$i].Name)
+    }
+    exit 0
+}
+
+if ($RunStep -gt 0) {
+    # Render PowerShell records onto the same console stream as direct writes.
+    # An error the step does not catch is written beside the capture
+    # (<log>.err) for the build to end on, as a run one step after another does.
+    if ($RunStep -gt $steps.Count) { Write-Host "build.ps1: -RunStep $RunStep is past the last step ($($steps.Count))"; exit 2 }
+    if ($StepLog -eq "") { Write-Host "build.ps1: -RunStep needs -StepLog"; exit 2 }
+    if (-not $env:RDCU_DRIVERVER_DATE) { $env:RDCU_DRIVERVER_DATE = Get-DriverVerDate }
+    $script:stepCode = 0
+    $stepError = $null
+    try {
+        # Whatever stream a record came on, it is rendered as the console would show it, one line feed to a line.
+        & $steps[$RunStep - 1].Run *>&1 | ForEach-Object {
+            if ($_ -is [int]) { $script:stepCode = $_ }
+            else {
+                $text = if ($_ -is [System.Management.Automation.InformationRecord]) { "$($_.MessageData)" }
+                    elseif ($_ -is [System.Management.Automation.WarningRecord]) { "WARNING: $($_.Message)" }
+                    elseif ($_ -is [System.Management.Automation.VerboseRecord]) { "VERBOSE: $($_.Message)" }
+                    elseif ($_ -is [System.Management.Automation.DebugRecord]) { "DEBUG: $($_.Message)" }
+                    elseif ($_ -is [string]) { $_ }
+                    else { ($_ | Out-String).TrimEnd([char]13, [char]10) }
+                [Console]::Out.WriteLine($text)
+            }
+        }
+    } catch {
+        $stepError = ($_ | Out-String).TrimEnd()
+    }
+    if ($null -ne $stepError) {
+        [System.IO.File]::WriteAllText($StepLog + ".err", $stepError, [Console]::OutputEncoding)
+        exit 1
+    }
+    exit [int]$script:stepCode
+}
+
 $savedTmp = $env:TMP
 $savedTemp = $env:TEMP
+$savedGitLocks = $env:GIT_OPTIONAL_LOCKS
 $savedDriverVerDate = $env:RDCU_DRIVERVER_DATE
 try {
     if (-not $ListSuites) {
-        $tmp = Join-Path $Root ("out\build-tmp\" + [guid]::NewGuid().ToString("N"))
+        $tmpRoot = if ($StepsFile -ne "") {
+            Join-Path (Split-Path -Parent $StepsFile) "build-tmp"
+        } else {
+            Join-Path $Root "out\build-tmp"
+        }
+        $tmp = Join-Path $tmpRoot ([guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tmp | Out-Null
         $env:TMP = $tmp
         $env:TEMP = $tmp
         # Keep the date identical in the child builders, even across midnight.
         $env:RDCU_DRIVERVER_DATE = Get-DriverVerDate
     }
-    $failed = Invoke-Steps $steps
+    if ($Jobs -gt 1 -and -not $ListSuites) {
+        # Steps in processes of their own (scripts\stepsched.ps1). Each runs this
+        # script again with -RunStep and a TMP of its own. Git only reads here.
+        $env:GIT_OPTIONAL_LOCKS = "0"
+        $self = $PSCommandPath
+        if ($StepTimes -ne "") { $StepTimes = Get-WholePath $StepTimes }
+        $command = {
+            param([int]$n, [string]$log)
+            $a = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $self, "-RunStep", "$n",
+                "-StepLog", $log, "-WdmFreeDir", $WdmFreeDir, "-WinWdmDir", $WinWdmDir, "-Jobs", "$Jobs")
+            if ($StepsFile -ne "") { $a += @("-StepsFile", $StepsFile) }
+            if ($TextRoot -ne "") { $a += @("-TextRoot", $TextRoot) }
+            if ($NoImages) { $a += "-NoImages" }
+            if ($AlterJobs -gt 0) { $a += @("-AlterJobs", "$AlterJobs") }
+            # The step's own TMP and TEMP, in its environment from its first instruction.
+            $stepTmp = Join-Path $tmp "s$n"
+            New-Item -ItemType Directory -Force -Path $stepTmp | Out-Null
+            return @{ Exe = $PS; Args = $a; Env = @{ TMP = $stepTmp; TEMP = $stepTmp } }
+        }.GetNewClosure()
+        $names = @($steps | ForEach-Object { $_.Name })
+        $kinds = @($steps | ForEach-Object { if ($StepsFile -ne "") { $_.Kind } else { Get-StepKind $_.Name } })
+        $weights = [int[]]@($names | ForEach-Object { Get-StepWeight $_ })
+        $inline = New-Object System.Collections.Generic.List[object]
+        for ($k = 0; $k -lt $steps.Count; $k++) { $inline.Add($(if ($kinds[$k] -eq "S") { $steps[$k].Run } else { $null })) }
+        $failed = Invoke-StepsParallel -Names $names -Deps (Get-StepDeps $kinds) -Jobs $Jobs -Command $command `
+            -Inline $inline.ToArray() -Priority $weights -WorkDir (Join-Path $tmp "sched") -TimesFile $StepTimes
+    } else {
+        $failed = Invoke-Steps $steps
+    }
 } finally {
+    $env:GIT_OPTIONAL_LOCKS = $savedGitLocks
     $env:TMP = $savedTmp
     $env:TEMP = $savedTemp
     $env:RDCU_DRIVERVER_DATE = $savedDriverVerDate

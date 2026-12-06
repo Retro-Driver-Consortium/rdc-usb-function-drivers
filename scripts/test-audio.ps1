@@ -94,8 +94,7 @@ if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDi
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\audio-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 $H = "$Root\tests\host"
 $WatchRefs = Join-Path $H "rdcuauwk.h"
 $C = "$Root\src\test\audio\common"
@@ -173,6 +172,27 @@ $Clone = [ordered]@{
     "uac2\testdata\levels\hs24-stall.lvl" = @("3a3f9172876a86970f4c2a20582839303071629e", "b98c3e1536cc81ca9021d5a6024ff1220a5240739cdd1ef44230ffbc445f4b02")
     "uac2\testdata\levels\x4full.lvl" = @("4f2c548b9445293b6feb74f3edd071000b92d356", "4cf298c2a4a9d559cd3ceaf4d6f8aaa46cebf69ce3a7a003349755daf1511793")
 }
+function Copy-GitBlob([string]$Repo, [string]$Blob, [string]$To) {
+    # Writes the blob's bytes to $To; returns git's exit code.
+    $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
+    $q = $Repo -replace '(\\+)$', '$1$1'
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $git
+    $psi.Arguments = "-C `"$q`" cat-file blob $Blob"
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $file = [System.IO.File]::Create($To)
+    try { $proc.StandardOutput.BaseStream.CopyTo($file) } finally { $file.Dispose() }
+    $proc.WaitForExit()
+    $null = $errTask.Result
+    $code = $proc.ExitCode
+    $proc.Dispose()
+    return $code
+}
 if ($WdmFreeDir -eq "") { $WdmFreeDir = $env:RDCU_WDMFREE }
 if (-not $WdmFreeDir) { $WdmFreeDir = Join-Path $Root "..\usb-wdm-free" }
 $FromClone = Join-Path $Out "clone"
@@ -180,9 +200,10 @@ if ($Part -contains "tests") {
     foreach ($f in $Clone.Keys) {
         $p = Join-Path $FromClone $f
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $p) | Out-Null
-        # cmd.exe's redirection keeps the bytes; PowerShell's would not.
-        & cmd.exe /c "git -C `"$WdmFreeDir`" cat-file blob $($Clone[$f][0]) > `"$p`" 2>nul"
-        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() -ne $Clone[$f][1]) {
+        # git is started directly (no shell, so a % in the clone's path stays as written) and its standard
+        # output is copied as bytes; PowerShell's own redirection would not keep them.
+        $gitExit = Copy-GitBlob $WdmFreeDir $Clone[$f][0] $p
+        if ($gitExit -ne 0 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant() -ne $Clone[$f][1]) {
             Write-Host "test-audio.ps1: no blob of $f at 8f8ad83 in the usb-wdm-free clone (-WdmFreeDir, RDCU_WDMFREE)"
             exit 1
         }

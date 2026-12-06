@@ -4,9 +4,11 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1 (0.1.4.0), 2026-12-06
+Release 1 (0.1.4.1), 2026-12-07
 
-Every INF carries the shared version `0.1.4.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.4.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+This release changes only the build: it runs independent steps at the same time (`-Jobs N`, record 0099). The drivers, INFs and catalogs in `releases/` are the 0.1.4.0 files, unchanged.
+
+Every INF carries the shared version `0.1.4.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the 0.1.4.0 release's date in month/day/year format, and the drivers' version resources also use `0.1.4.0`. Every driver was rebuilt for 0.1.4.0. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 

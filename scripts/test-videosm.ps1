@@ -65,8 +65,7 @@ if (-not $Ddk98) { $Ddk98 = $env:RDCU_DDK98 }
 if (-not $Ddk98) { $Ddk98 = Join-Path $Root "tools\win98ddk-extracted" }
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\videosm-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 
 $Video = "$Root\src\class\video"
 $File = "$Video\rdcuvdsm.c"

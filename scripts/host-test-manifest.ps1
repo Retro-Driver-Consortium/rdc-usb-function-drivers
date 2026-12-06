@@ -111,6 +111,19 @@ function Invoke-HostTestImage {
     $global:LASTEXITCODE = $code
 }
 
+function Resolve-HostTestOut([string]$Out) {
+    # FileSystem remembers its location even if the caller is on another provider.
+    $location = Get-Location -PSProvider FileSystem
+    Push-Location -LiteralPath $location.Path
+    try {
+        $provider = $null
+        $drive = $null
+        $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out, [ref]$provider, [ref]$drive)
+        if ($provider.Name -ne "FileSystem") { throw "Host test output must be a filesystem path: '$Out'." }
+        return $path
+    } finally { Pop-Location }
+}
+
 function New-HostTestResource([string]$Image, [switch]$Watcom) {
     $res = "$Image.res"
     $rc = Join-Path $HostTestManifestDir "host-test.rc"
@@ -158,5 +171,18 @@ function Invoke-HostTestWcl {
     param([string]$Image)
     $res = "$Image.res"
     New-HostTestResource $Image -Watcom
-    & wcl386.exe @args $res
+    # wcl386 writes its linker directives to a file in its working folder
+    # (__wcl__.lnk): run it in the folder of this image, which no other test
+    # program shares, so whatever it makes there is this image's own (the steps
+    # of a build on several processes build side by side). Every path the
+    # callers give is absolute.
+    $workDir = Split-Path -Parent $Image
+    Push-Location -LiteralPath $workDir
+    try {
+        & wcl386.exe @args $res
+    } finally {
+        $code = $LASTEXITCODE
+        Pop-Location
+        $global:LASTEXITCODE = $code
+    }
 }

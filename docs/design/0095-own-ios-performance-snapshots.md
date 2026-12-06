@@ -66,7 +66,7 @@ window, were accepted (no write failure counted) but those snapshots
 were not in the registry file afterwards. Seq 70 was absent too, and
 its console line comes before its own final commit. So the last
 persisted Seq can trail the last snapshot the console shows (testing
-record, round pg7n). On Windows 98
+record, the counters-on reading at package ba7492f4). On Windows 98
 SE whether a write after the shutdown notification reaches the registry
 file is still unverified.
 Starting the service again in the same image resets cadence and stop

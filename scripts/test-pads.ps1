@@ -49,10 +49,8 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 # RDCU_WDK71 wins when set; else tools\WinDDK71.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\pads-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-$Out = (Resolve-Path -LiteralPath $Out).Path
 $Pad = Join-Path $Root "src\manufacturer\gamepad\rdcupad"
 $Sources = @("rdcupdxu.c", "rdcupdgi.c", "rdcupddt.c", "rdcupdcf.c", "rdcupdrp.c")
 $Main = "$Root\tests\host\rdcupdts.c"

@@ -54,8 +54,7 @@ if (-not $env:RDCU_NT4DDK) { $kitDir = Join-Path $Root "tools\nt4ddk"; if (Test-
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\video-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 
 $Video = "$Root\src\class\video"
 $Tests = @{

@@ -53,8 +53,7 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 & python (Join-Path $Root "tests\guests\printer\run_printer.py") --self-test
 if ($LASTEXITCODE -ne 0) { exit 1 }
 if ($Out -eq "") { $Out = Join-Path $Root "out\printer-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 
 $Prn = "$Root\src\class\printer"
 $TestDir = "$Root\tests\host"

@@ -38,6 +38,7 @@ if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDi
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\aufe-test" }
+$Out = Resolve-HostTestOut $Out
 
 $Audio = "$Root\src\class\audio"
 $H = "$Root\tests\host"

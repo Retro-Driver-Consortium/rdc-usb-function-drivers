@@ -15,8 +15,8 @@ $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot 'msboot-receipt.ps1')
 . (Join-Path $PSScriptRoot 'altpar.ps1')
 if (!$Out) { $Out = Join-Path $Root 'out/msbr-test' }
+$Out = Resolve-HostTestOut $Out
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-$Out = (Resolve-Path -LiteralPath $Out).Path
 
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }

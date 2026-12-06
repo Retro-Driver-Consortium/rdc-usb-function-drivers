@@ -119,3 +119,4 @@ A record carries no date, copies no code of another project, names no review too
 | [0096](0096-usb-ethernet-ecm-class-member.md) | The CDC-ECM miniport `rdcutnet.sys` becomes a class member for rdc-usb-windows's NT 3.1 to 4.0 USB Ethernet | Decided under the standing instruction (recommended options) | 10.5 |
 | [0097](0097-nt-disk-safe-removal.md) | Safe removal of a USB disk on Windows NT 3.1 to 4.0 (flush, lock, dismount, refusal, a disk node for the Tree) | Proposed | - |
 | [0098](0098-nt-class-alias-key-outside-services.md) | The disk class alias key is kept out of Services (NT 3.50 and 3.51 loader stop) | Proposed | - |
+| [0099](0099-parallel-build-steps.md) | The build runs independent steps at the same time (`-Jobs N`) | Accepted under the blanket agreement (requested by the maintainers) | - |

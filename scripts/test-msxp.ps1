@@ -40,6 +40,7 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\msxp-test" }
+$Out = Resolve-HostTestOut $Out
 $Storage = Join-Path $Root "src\basic\storage"
 $Uas = Join-Path $Root "src\basic\uas"
 $Common = Join-Path $Root "src\common"

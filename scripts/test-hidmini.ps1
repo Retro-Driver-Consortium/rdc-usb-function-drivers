@@ -50,8 +50,7 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 # RDCU_WDK71 wins when set; else tools\WinDDK71 (the amd64 legs run without an environment variable).
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\hidmini-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 $Hid = Join-Path $Root "src\basic\hid"
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"

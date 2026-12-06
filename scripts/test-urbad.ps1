@@ -68,8 +68,7 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 # RDCU_WDK71 wins when set; else tools\WinDDK71, as build-msfe.ps1 finds it.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\urbad-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 $Adapt = Join-Path $Root "src\adapt"
 $Inc = Join-Path $Root "src\include"
 $Test = Join-Path $Root "tests\host\rdcuclwt.c"

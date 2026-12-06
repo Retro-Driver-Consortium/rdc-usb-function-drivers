@@ -42,8 +42,7 @@ $AltJobs = Get-AlterJobs $AlterJobs
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\msnt-test" }
-# A full path: the altered copies run in working folders of their own (altpar.ps1).
-$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$Out = Resolve-HostTestOut $Out
 $Storage = Join-Path $Root "src\basic\storage"
 $Uas = Join-Path $Root "src\basic\uas"
 $Adapt = Join-Path $Root "src\adapt"

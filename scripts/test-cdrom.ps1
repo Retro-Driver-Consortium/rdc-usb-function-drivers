@@ -37,6 +37,7 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\cdrom-test" }
+$Out = Resolve-HostTestOut $Out
 
 $Tests = @{
     "rdcucdtm" = @("$Root\tests\host\rdcucdtm.c", "$Root\tests\host\rdcucdtf.c",
