@@ -357,8 +357,13 @@ RDCUCL_STATUS RdcuMsNtPrepare(RDCUMS_UNIT *Unit)
     return NtCarryStatus(NT_CALL_PREPARE, Unit);
 }
 
+static BOOLEAN NtCanRemove(RDCUMS_UNIT *Unit);
+
 RDCUCL_STATUS RdcuMsNtRemove(RDCUMS_UNIT *Unit)
 {
+    if (!NtCanRemove(Unit)) {
+        return RDCUCL_E_GONE;
+    }
     return NtCarryStatus(NT_CALL_REMOVE, Unit);
 }
 
@@ -657,6 +662,9 @@ enum { NtScanDisk = 1, NtScanLoad = 2 };
 static ULONG NtScanWork;              /* pending reasons, under the slot gate */
 static UCHAR NtSkipLogged[NT_DISKS_MAX];
 #define NT_CLASS_ALIAS_LEAF L"RdcUsbDiskClassAlias"
+/* Use the volatile HARDWARE hive. A volatile subkey under Services
+ * makes the NT 3.50 and 3.51 loader trap at the next boot (record 0098). */
+#define NT_CLASS_ALIAS_KEY_BASE L"\\Registry\\Machine\\Hardware\\" NT_CLASS_ALIAS_LEAF
 static ULONG NtAliasNumber;
 static BOOLEAN NtAliasLoaded;
 static WCHAR NtAliasOwner[48];
@@ -717,6 +725,8 @@ static void NtPublishSlot(PVOID Fe, RDCUMS_UNIT *Unit, BOOLEAN Publish)
         (void)NtStorageUpdate((PDEVICE_OBJECT)RdcuMsWdFdo(Fe), NtPort, 0, (UCHAR)slot, 0, Publish);
 }
 
+static void NtMakeChild(PVOID Fe, RDCUMS_UNIT *Unit, ULONG Slot);
+static void NtDropChild(PVOID Fe, RDCUMS_UNIT *Unit);
 static void NtQueueRescan(ULONG Work);
 static void NtStartRescan(ULONG Work);
 
@@ -744,6 +754,11 @@ static void NtArrived(PVOID Fe, RDCUMS_UNIT *Unit)
     RdcuMsNsArrived(ui.Host, Unit);
     NtPublishSlot(Fe, Unit, TRUE);
     if (ui.Type == 0) {
+        int slot = RdcuMsNsSlot(Unit);
+
+        if (slot >= 0) {
+            NtMakeChild(Fe, Unit, (ULONG)slot);
+        }
         NtQueueRescan(NtScanDisk | NtScanLoad);
     }
     if (took) {
@@ -759,11 +774,11 @@ static void NtLeft(PVOID Fe, RDCUMS_UNIT *Unit)
     KIRQL irql;
     ULONG i;
 
-    (void)Fe;
     if (r == NULL) {
         return;
     }
     took = NtNoticeHold(r);
+    NtDropChild(Fe, Unit);
     NtPublishSlot(Fe, Unit, FALSE);
     RdcuMsNsLeft(r->Host, Unit);
     NtQueueRescan(0);
@@ -1324,13 +1339,10 @@ static NTSTATUS NtLoadClassAlias(const NT_CLASS_SERVICE *Service)
         return STATUS_NO_SUCH_DEVICE;
     }
     if (NtAliasNumber == 0) {
-        RtlInitUnicodeString(&key,
-            L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" NT_CLASS_ALIAS_LEAF);
+        RtlInitUnicodeString(&key, NT_CLASS_ALIAS_KEY_BASE);
         RtlInitUnicodeString(&link, NT_CLASS_ALIAS);
     } else {
-        MakeName(aliasKey,
-            L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" NT_CLASS_ALIAS_LEAF,
-            NtAliasNumber);
+        MakeName(aliasKey, NT_CLASS_ALIAS_KEY_BASE, NtAliasNumber);
         MakeName(aliasLink, NT_CLASS_ALIAS, NtAliasNumber);
         RtlInitUnicodeString(&key, aliasKey);
         RtlInitUnicodeString(&link, aliasLink);
@@ -1452,6 +1464,7 @@ typedef struct NtLetter {
     ULONG MediaGen;
 } NT_LETTER;
 static NT_LETTER NtLetters[NT_LETTERS];
+static KSPIN_LOCK NtLetterLock; /* the scan writes, the volume thread snapshots */
 static NT_LINK_ROUTINES NtLinkRoutines;
 static BOOLEAN NtLinkDiscoveryLogged;
 
@@ -1481,8 +1494,16 @@ static BOOLEAN NtSlotMedium(ULONG Slot, PULONG Gen)
 
 static void NtForgetLetter(NT_LETTER *Link)
 {
-    ObDereferenceObject(Link->Object);
+    PVOID object;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtLetterLock, &irql);
+    object = Link->Object;
     Link->Object = NULL;
+    KeReleaseSpinLock(&NtLetterLock, irql);
+    if (object != NULL) {
+        ObDereferenceObject(object);
+    }
 }
 
 static void NtCleanLetters(void)
@@ -1555,6 +1576,7 @@ static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIV
     UNICODE_STRING name, target;
     OBJECT_ATTRIBUTES attrs;
     ULONG i, current;
+    KIRQL irql;
     NTSTATUS st;
     PFILE_OBJECT file;
     PDEVICE_OBJECT device, partition;
@@ -1621,11 +1643,13 @@ static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIV
                         (unsigned)path[12], (unsigned)st);
             return;
         }
+        KeAcquireSpinLock(&NtLetterLock, &irql);
         link->Disk = Disk;
         link->Part = Part;
         link->Slot = Slot;
         link->MediaGen = Gen;
         link->Object = object;
+        KeReleaseSpinLock(&NtLetterLock, irql);
         RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: assigned to Harddisk%u Partition%u\n",
                     (unsigned)path[12], (unsigned)Disk, (unsigned)Part);
         return;
@@ -1711,12 +1735,33 @@ static BOOLEAN NtRefreshLetters(ULONG N, PDRIVER_OBJECT Owner, ULONG Slot, ULONG
     return matched;
 }
 
+/* The layout includes unused entries and can include EBRs. */
+#define NT_LAYOUT_PARTS 128
+#define NT_LAYOUT_HEADER FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry)
+#define NT_LAYOUT_SIZE (NT_LAYOUT_HEADER + NT_LAYOUT_PARTS * sizeof(PARTITION_INFORMATION))
+
+static BOOLEAN NtValidLayout(PDRIVE_LAYOUT_INFORMATION layout, ULONG bytes)
+{
+    const ULONG header = NT_LAYOUT_HEADER;
+
+    return (BOOLEAN)(bytes >= header && bytes <= NT_LAYOUT_SIZE &&
+                     layout->PartitionCount <= (bytes - header) / sizeof(PARTITION_INFORMATION));
+}
+
+static BOOLEAN NtWholeDisk(PDRIVE_LAYOUT_INFORMATION layout)
+{
+    PPARTITION_INFORMATION first = &layout->PartitionEntry[0];
+
+    /* The class can describe unpartitioned media as one volume at sector zero. */
+    return (BOOLEAN)(layout->PartitionCount == 0 ||
+                     (layout->PartitionCount == 1 && first->StartingOffset.QuadPart == 0 &&
+                      first->PartitionLength.QuadPart > 0 && first->HiddenSectors == 0 && !first->BootIndicator &&
+                      (first->PartitionType == PARTITION_ENTRY_UNUSED || first->PartitionType == PARTITION_FAT_16 ||
+                       first->PartitionType == PARTITION_HUGE)));
+}
+
 static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
 {
-    /* The drive layout includes unused entries and can include EBRs.
-       Bound the reply and validate the number that actually fits. */
-    const ULONG header = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry);
-    const ULONG size = header + 128 * sizeof(PARTITION_INFORMATION);
     PDRIVE_LAYOUT_INFORMATION layout;
     SCSI_ADDRESS addr;
     ULONG bytes, gen, current, i, missing = 0;
@@ -1761,22 +1806,14 @@ static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
             return;
         }
     }
-    layout = (PDRIVE_LAYOUT_INFORMATION)ExAllocatePoolWithTag(NonPagedPool, size, NT_TAG);
+    layout = (PDRIVE_LAYOUT_INFORMATION)ExAllocatePoolWithTag(NonPagedPool, NT_LAYOUT_SIZE, NT_TAG);
     if (layout == NULL) {
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot allocate Harddisk%u partition layout\n", (unsigned)N);
         return;
     }
-    st = NtDiskControl(File, Disk, IOCTL_DISK_GET_DRIVE_LAYOUT, layout, size, &bytes, NULL);
-    if (NT_SUCCESS(st) && bytes >= header && bytes <= size &&
-        layout->PartitionCount <= (bytes - header) / sizeof(PARTITION_INFORMATION)) {
-        PPARTITION_INFORMATION first = &layout->PartitionEntry[0];
-
-        /* The class can describe unpartitioned media as one volume at sector zero. */
-        if (layout->PartitionCount == 0 ||
-            (layout->PartitionCount == 1 && first->StartingOffset.QuadPart == 0 &&
-             first->PartitionLength.QuadPart > 0 && first->HiddenSectors == 0 && !first->BootIndicator &&
-             (first->PartitionType == PARTITION_ENTRY_UNUSED || first->PartitionType == PARTITION_FAT_16 ||
-              first->PartitionType == PARTITION_HUGE))) {
+    st = NtDiskControl(File, Disk, IOCTL_DISK_GET_DRIVE_LAYOUT, layout, NT_LAYOUT_SIZE, &bytes, NULL);
+    if (NT_SUCCESS(st) && NtValidLayout(layout, bytes)) {
+        if (NtWholeDisk(layout)) {
             RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: Harddisk%u has no partition table, trying Partition0\n",
                         (unsigned)N);
             NtLinkPartition(N, 0, addr.TargetId, gen, File->DeviceObject->DriverObject);
@@ -2433,6 +2470,810 @@ static void RunAndWait(NT_SREQ *r)
     (void)KeWaitForSingleObject(&ev, Executive, KernelMode, FALSE, NULL);
 }
 
+/* The raw disk PDOs and the volume work (record 0097). */
+#define NT_FSCTL_LOCK_VOLUME     CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 6, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define NT_FSCTL_UNLOCK_VOLUME   CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 7, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define NT_FSCTL_DISMOUNT_VOLUME CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 8, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define NT_LOCK_TRIES 20
+
+/* WD_DEV starts with an aligned Self pointer, so its low bit is clear. */
+#define NT_CHILD_SIGNATURE 0x4B44734FUL
+
+typedef struct NtVolume {
+    HANDLE Handle;
+    PFILE_OBJECT File;
+    ULONG Disk;
+    ULONG Part;
+    unsigned Letter;
+} NT_VOLUME;
+
+typedef struct NtChild {
+    ULONG Signature;
+    struct NtChild *Next;
+    PDEVICE_OBJECT Self;
+    PVOID Fe;
+    RDCUMS_UNIT *Unit;
+    ULONG Slot;
+    BOOLEAN Present;                   /* under NtChildLock */
+    BOOLEAN Reported;
+    BOOLEAN Queried;                   /* from here on, under NtEjectGate */
+    unsigned VolumeCount;
+    NT_VOLUME Volumes[NT_LAYOUT_PARTS];
+} NT_CHILD;
+
+static PDRIVER_OBJECT NtDriver;
+static KSPIN_LOCK NtChildLock;
+static NT_CHILD *NtChildren;
+static ULONG NtChildNumber;
+static KEVENT NtEjectGate, NtEjectReady, NtEjectDone;
+static BOOLEAN NtEjectStarted;
+static NT_CHILD *NtEjectChild;
+static NT_CHILD *NtRemoving;          /* under NtChildLock */
+static UCHAR NtEjectMinor;
+static NTSTATUS NtEjectStatus;
+
+static BOOLEAN NtChildPresent(NT_CHILD *Child)
+{
+    KIRQL irql;
+    BOOLEAN present;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    present = Child->Present;
+    KeReleaseSpinLock(&NtChildLock, irql);
+    return present;
+}
+
+/* The queued request may reach the executor after the slot was reused. */
+static BOOLEAN NtCanRemove(RDCUMS_UNIT *Unit)
+{
+    KIRQL irql;
+    BOOLEAN allowed;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    allowed = (BOOLEAN)(NtRemoving == NULL ||
+                        (NtRemoving->Unit == Unit && NtRemoving->Present));
+    KeReleaseSpinLock(&NtChildLock, irql);
+    return allowed;
+}
+
+static void NtMakeChild(PVOID Fe, RDCUMS_UNIT *Unit, ULONG Slot)
+{
+    WCHAR path[32];
+    UNICODE_STRING name;
+    PDEVICE_OBJECT pdo;
+    NT_CHILD *child;
+    KIRQL irql;
+    NTSTATUS st;
+
+    /* NtGate serializes creators across the check and allocation. */
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    for (child = NtChildren; child != NULL; child = child->Next) {
+        if (child->Fe == Fe && child->Unit == Unit && child->Present) {
+            break;
+        }
+    }
+    KeReleaseSpinLock(&NtChildLock, irql);
+    if (child != NULL) {
+        return;
+    }
+
+    /* The object name is unique across devices and replug. The PnP
+       instance id below is the slot number. */
+    MakeName(path, L"\\Device\\RdcuMsNtDisk", ++NtChildNumber);
+    RtlInitUnicodeString(&name, path);
+    /* Keep the raw PnP node out of the disk mount path. */
+    st = IoCreateDevice(NtDriver, sizeof(*child), &name, FILE_DEVICE_MASS_STORAGE, 0, FALSE, &pdo);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u cannot create disk node (%x)\n",
+                    (unsigned)Slot, (unsigned)st);
+        return;
+    }
+    child = (NT_CHILD *)pdo->DeviceExtension;
+    RdcuClUtSet(child, 0, sizeof(*child));
+    child->Signature = NT_CHILD_SIGNATURE;
+    child->Self = pdo;
+    child->Fe = Fe;
+    child->Unit = Unit;
+    child->Slot = Slot;
+    child->Present = TRUE;
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    child->Next = NtChildren;
+    NtChildren = child;
+    pdo->Flags &= ~DO_DEVICE_INITIALIZING;
+    KeReleaseSpinLock(&NtChildLock, irql);
+    RdcuMsWdRescan(Fe);
+}
+
+static void NtDropChild(PVOID Fe, RDCUMS_UNIT *Unit)
+{
+    NT_CHILD **at, *child;
+    PDEVICE_OBJECT pdo = NULL;
+    KIRQL irql;
+    BOOLEAN rescan = FALSE;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    for (at = &NtChildren; (child = *at) != NULL; at = &child->Next) {
+        if (child->Fe == Fe && child->Unit == Unit && child->Present) {
+            child->Present = FALSE;
+            if (!child->Reported) {
+                *at = child->Next;
+                pdo = child->Self;
+            } else {
+                rescan = TRUE;
+            }
+            break;
+        }
+    }
+    KeReleaseSpinLock(&NtChildLock, irql);
+    /* The notice holds NtGate. Volume cleanup can issue I/O through the
+       slot executor, so a reported child is cleaned up by remove or Gone. */
+    if (pdo != NULL) {
+        IoDeleteDevice(pdo);
+    } else if (rescan) {
+        RdcuMsWdRescan(Fe);
+    }
+}
+
+static unsigned long NtChildRelations(PVOID Fe, PVOID *Pdos, unsigned long Max)
+{
+    NT_CHILD *child;
+    unsigned long count = 0;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    for (child = NtChildren; child != NULL && count < Max; child = child->Next) {
+        if (child->Fe == Fe && child->Present) {
+            ObReferenceObject(child->Self);
+            child->Reported = TRUE;
+            Pdos[count++] = child->Self;
+        }
+    }
+    KeReleaseSpinLock(&NtChildLock, irql);
+    return count;
+}
+
+static NTSTATUS NtVolumeIrp(PFILE_OBJECT File, ULONG Code)
+{
+    PDEVICE_OBJECT device = IoGetRelatedDeviceObject(File);
+    KEVENT completed;
+    IO_STATUS_BLOCK ioStatus;
+    PIRP irp;
+    PIO_STACK_LOCATION next;
+    NTSTATUS st;
+
+    KeInitializeEvent(&completed, NotificationEvent, FALSE);
+    if (Code == 0) {
+        irp = IoBuildSynchronousFsdRequest(IRP_MJ_FLUSH_BUFFERS, device, NULL, 0, NULL, &completed, &ioStatus);
+    } else {
+        irp = IoBuildDeviceIoControlRequest(Code, device, NULL, 0, NULL, 0, FALSE, &completed, &ioStatus);
+    }
+    if (irp == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    next = IoGetNextIrpStackLocation(irp);
+    next->FileObject = File;
+    if (Code != 0) {
+        /* The file-system control parameters have the device-control layout. */
+        next->MajorFunction = IRP_MJ_FILE_SYSTEM_CONTROL;
+        next->MinorFunction = IRP_MN_USER_FS_REQUEST;
+    }
+    st = IoCallDriver(device, irp);
+    if (st == STATUS_PENDING) {
+        (void)KeWaitForSingleObject(&completed, Executive, KernelMode, FALSE, NULL);
+        st = ioStatus.Status;
+    }
+    return st;
+}
+
+/* A mount that never happened has no file-system data to write. */
+static BOOLEAN NtNothingMounted(NTSTATUS Status)
+{
+    return (BOOLEAN)(Status == STATUS_NO_MEDIA_IN_DEVICE || Status == STATUS_UNRECOGNIZED_MEDIA ||
+                     Status == STATUS_UNRECOGNIZED_VOLUME || Status == STATUS_OBJECT_NAME_NOT_FOUND ||
+                     Status == STATUS_OBJECT_PATH_NOT_FOUND || Status == STATUS_NO_SUCH_DEVICE ||
+                     Status == STATUS_DEVICE_DOES_NOT_EXIST || Status == STATUS_DEVICE_NOT_READY ||
+                     Status == STATUS_WRONG_VOLUME || Status == STATUS_VERIFY_REQUIRED);
+}
+
+static const char *NtVolumeName(const NT_VOLUME *Volume, char *Name, unsigned Size)
+{
+    WCHAR wide[40], *end;
+    UNICODE_STRING name;
+
+    if (Volume->Letter != 0) {
+        Name[0] = (char)Volume->Letter;
+        Name[1] = 0;
+    } else {
+        MakeName(wide, L"Harddisk", Volume->Disk);
+        for (end = wide; *end != 0; end++) {
+        }
+        MakeName(end, L" Partition", Volume->Part);
+        RtlInitUnicodeString(&name, wide);
+        (void)NtNarrowName(&name, Name, Size);
+    }
+    return Name;
+}
+
+static void NtLogVolumeOpen(ULONG Slot, const NT_VOLUME *Volume, const char *Mode, NTSTATUS Status)
+{
+    char name[40];
+
+    NtVolumeName(Volume, name, sizeof(name));
+    if (Volume->Letter != 0) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u open %s%s: Harddisk%u Partition%u status %x\n",
+                    (unsigned)Slot, name, Mode, (unsigned)Volume->Disk, (unsigned)Volume->Part, (unsigned)Status);
+    } else {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u open %s%s: status %x\n",
+                    (unsigned)Slot, name, Mode, (unsigned)Status);
+    }
+}
+
+static NTSTATUS NtOpenVolume(ULONG Slot, NT_VOLUME *Volume)
+{
+    WCHAR path[64];
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES attrs;
+    IO_STATUS_BLOCK ios;
+    HANDLE handle;
+    PVOID object;
+    NTSTATUS st;
+
+    NtPartitionName(path, Volume->Disk, Volume->Part);
+    RtlInitUnicodeString(&name, path);
+    InitializeObjectAttributes(&attrs, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    st = ZwCreateFile(&handle, SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA, &attrs, &ios,
+                      NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
+                      FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+    NtLogVolumeOpen(Slot, Volume, "", st);
+    /* Flush, lock and dismount also work through a read-only handle. */
+    if (st == STATUS_MEDIA_WRITE_PROTECTED || st == STATUS_ACCESS_DENIED) {
+        st = ZwCreateFile(&handle, SYNCHRONIZE | FILE_READ_DATA, &attrs, &ios,
+                          NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
+                          FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+        NtLogVolumeOpen(Slot, Volume, " read-only", st);
+    }
+    if (NT_SUCCESS(st)) {
+        st = ObReferenceObjectByHandle(handle, 0, NULL, KernelMode, &object, NULL);
+        if (NT_SUCCESS(st)) {
+            Volume->Handle = handle;
+            Volume->File = (PFILE_OBJECT)object;
+        } else {
+            (void)ZwClose(handle);
+        }
+    }
+    return st;
+}
+
+static void NtCloseVolumes(NT_CHILD *Child)
+{
+    unsigned i;
+
+    for (i = 0; i < Child->VolumeCount; i++) {
+        ObDereferenceObject(Child->Volumes[i].File);
+        (void)ZwClose(Child->Volumes[i].Handle);
+    }
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u close %u volume(s)\n",
+                (unsigned)Child->Slot, Child->VolumeCount);
+    Child->VolumeCount = 0;
+    Child->Queried = FALSE;
+}
+
+static NTSTATUS NtLockVolume(NT_CHILD *Child, NT_VOLUME *Volume)
+{
+    LARGE_INTEGER delay;
+    NTSTATUS st, flush;
+    unsigned tries;
+    char name[40];
+
+    NtVolumeName(Volume, name, sizeof(name));
+
+    delay.QuadPart = -5000000L;
+    for (tries = 1; ; tries++) {
+        flush = NtVolumeIrp(Volume->File, 0);
+        if (!NT_SUCCESS(flush)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u flush %s: status %x\n",
+                        (unsigned)Child->Slot, name, (unsigned)flush);
+        }
+        st = NtVolumeIrp(Volume->File, NT_FSCTL_LOCK_VOLUME);
+        if (NT_SUCCESS(st) || tries == NT_LOCK_TRIES) {
+            break;
+        }
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    }
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u lock %s: tries %u status %x\n",
+                (unsigned)Child->Slot, name, tries, (unsigned)st);
+    return st;
+}
+
+static NTSTATUS NtFindEjectDisk(ULONG Slot, ULONG *Number, PFILE_OBJECT *File, PDEVICE_OBJECT *Device)
+{
+    ULONG n, bytes, failedDisk = 0;
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT disk;
+    SCSI_ADDRESS addr;
+    NTSTATUS st, failure = STATUS_SUCCESS;
+
+    *File = NULL;
+    for (n = 0; n < NT_DISKS_MAX; n++) {
+        st = NtOpenPartition(n, 0, &file, &disk);
+        if (NT_SUCCESS(st)) {
+            if (file->FileName.Length == 0 && NtIsClassDisk(&file->DeviceObject->DriverObject->DriverName)) {
+                /* A mounted VPB can return the file system above the class disk. */
+                if (disk->DeviceType == FILE_DEVICE_DISK_FILE_SYSTEM) {
+                    disk = file->DeviceObject;
+                }
+                RdcuClUtSet(&addr, 0, sizeof(addr));
+                st = NtDiskControl(file, disk, IOCTL_SCSI_GET_ADDRESS, &addr, sizeof(addr), &bytes, NULL);
+                if (NT_SUCCESS(st)) {
+                    /* A malformed reply cannot establish which slot owns the disk. */
+                    if (bytes != sizeof(addr) || addr.Length != sizeof(addr)) {
+                        st = STATUS_INVALID_PARAMETER;
+                    } else if (addr.PortNumber == NtPortNumber && addr.PathId == 0 &&
+                               addr.TargetId == Slot && addr.Lun == 0) {
+                        *Number = n;
+                        *File = file;
+                        *Device = disk;
+                        return STATUS_SUCCESS;
+                    }
+                } else if (st == STATUS_INVALID_DEVICE_REQUEST || st == STATUS_NOT_SUPPORTED ||
+                           st == STATUS_NOT_IMPLEMENTED) {
+                    st = STATUS_SUCCESS;
+                }
+            }
+            ObDereferenceObject(file);
+        } else if (st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {
+            continue;
+        }
+        if (!NT_SUCCESS(st) && st != STATUS_NO_SUCH_DEVICE && st != STATUS_DEVICE_DOES_NOT_EXIST &&
+            NT_SUCCESS(failure)) {
+            failedDisk = n;
+            failure = st;
+        }
+    }
+    if (!NT_SUCCESS(failure)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u refused: cannot identify Harddisk%u (%x)\n",
+                    (unsigned)Slot, (unsigned)failedDisk, (unsigned)failure);
+    }
+    return failure;
+}
+
+static NTSTATUS NtLockPartition(NT_CHILD *Child, ULONG Disk, ULONG Part, const NT_LETTER *Letters)
+{
+    NT_VOLUME *volume;
+    NTSTATUS st;
+    unsigned i;
+    char name[40];
+
+    if (!NtChildPresent(Child)) {
+        return STATUS_DEVICE_DOES_NOT_EXIST;
+    }
+    for (i = 0; i < Child->VolumeCount; i++) {
+        if (Child->Volumes[i].Disk == Disk && Child->Volumes[i].Part == Part) {
+            return STATUS_SUCCESS;
+        }
+    }
+    if (Child->VolumeCount == NT_LAYOUT_PARTS) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u refused: too many volumes on Harddisk%u\n",
+                    (unsigned)Child->Slot, (unsigned)Disk);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    volume = &Child->Volumes[Child->VolumeCount];
+    volume->Disk = Disk;
+    volume->Part = Part;
+    volume->Letter = 0;
+    for (i = 0; i < NT_LETTERS; i++) {
+        if (Letters[i].Object != NULL && Letters[i].Slot == Child->Slot &&
+            Letters[i].Disk == Disk && Letters[i].Part == Part) {
+            volume->Letter = (unsigned)'C' + i;
+            break;
+        }
+    }
+    st = NtOpenVolume(Child->Slot, volume);
+    if (NT_SUCCESS(st)) {
+        Child->VolumeCount++;
+        st = NtLockVolume(Child, volume);
+    } else if (NtNothingMounted(st)) {
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u refused at %s: status %x\n",
+                    (unsigned)Child->Slot, NtVolumeName(volume, name, sizeof(name)), (unsigned)st);
+    }
+    return st;
+}
+
+static NTSTATUS NtLockDiskVolumes(NT_CHILD *Child)
+{
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT disk;
+    PDRIVE_LAYOUT_INFORMATION layout;
+    NT_LETTER letters[NT_LETTERS];
+    ULONG number, bytes, i;
+    KIRQL irql;
+    NTSTATUS st;
+
+    KeAcquireSpinLock(&NtLetterLock, &irql);
+    RdcuClUtCopy(letters, NtLetters, sizeof(letters));
+    KeReleaseSpinLock(&NtLetterLock, irql);
+
+    st = NtFindEjectDisk(Child->Slot, &number, &file, &disk);
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+    if (file == NULL) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u no class disk\n", (unsigned)Child->Slot);
+        st = STATUS_SUCCESS;
+        goto lockLetters;
+    }
+    layout = (PDRIVE_LAYOUT_INFORMATION)ExAllocatePoolWithTag(NonPagedPool, NT_LAYOUT_SIZE, NT_TAG);
+    if (layout == NULL) {
+        ObDereferenceObject(file);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u cannot allocate Harddisk%u partition layout\n",
+                    (unsigned)Child->Slot, (unsigned)number);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    st = NtDiskControl(file, disk, IOCTL_DISK_GET_DRIVE_LAYOUT, layout, NT_LAYOUT_SIZE, &bytes, NULL);
+    ObDereferenceObject(file);
+    if (NT_SUCCESS(st) && !NtValidLayout(layout, bytes)) {
+        st = STATUS_INVALID_PARAMETER;
+    }
+    if (!NT_SUCCESS(st)) {
+        BOOLEAN absent = NtNothingMounted(st);
+
+        RdcuClUtLog(absent ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                    "rdcumsnp: eject slot %u cannot read Harddisk%u partition layout (%x), bytes %u\n",
+                    (unsigned)Child->Slot, (unsigned)number, (unsigned)st, (unsigned)bytes);
+        ExFreePool(layout);
+        if (!absent) {
+            return st;
+        }
+        st = STATUS_SUCCESS;
+        goto lockLetters;
+    }
+
+    if (NtWholeDisk(layout)) {
+        st = NtLockPartition(Child, number, 0, letters);
+        if (NT_SUCCESS(st) && layout->PartitionCount == 1 && layout->PartitionEntry[0].PartitionNumber != 0) {
+            st = NtLockPartition(Child, number, layout->PartitionEntry[0].PartitionNumber, letters);
+        }
+    } else {
+        BOOLEAN unnumbered = FALSE;
+
+        for (i = 0; i < layout->PartitionCount && NT_SUCCESS(st); i++) {
+            PPARTITION_INFORMATION part = &layout->PartitionEntry[i];
+
+            if (part->PartitionType != PARTITION_ENTRY_UNUSED &&
+                !IsContainerPartition(part->PartitionType)) {
+                if (part->PartitionNumber != 0) {
+                    st = NtLockPartition(Child, number, part->PartitionNumber, letters);
+                } else {
+                    unnumbered = TRUE;
+                }
+            }
+        }
+        /* Disk can leave an extent unnumbered even when its partition device exists. */
+        for (i = 1; unnumbered && i <= layout->PartitionCount && i <= RDCUMS_NT_PARTS && NT_SUCCESS(st); i++) {
+            st = NtLockPartition(Child, number, i, letters);
+        }
+    }
+    ExFreePool(layout);
+
+lockLetters:
+    /* The scan can assign letters to extents that Disk reports without a number. */
+    for (i = 0; i < NT_LETTERS && NT_SUCCESS(st); i++) {
+        if (letters[i].Object != NULL && letters[i].Slot == Child->Slot) {
+            st = NtLockPartition(Child, letters[i].Disk, letters[i].Part, letters);
+        }
+    }
+    return st;
+}
+
+static NTSTATUS NtQueryRemove(NT_CHILD *Child)
+{
+    NT_SREQ req;
+    NTSTATUS st;
+    unsigned i;
+    char name[40];
+
+    if (!NtChildPresent(Child)) {
+        return STATUS_DEVICE_DOES_NOT_EXIST;
+    }
+    if (Child->Queried) {
+        return STATUS_SUCCESS;
+    }
+    st = NtLockDiskVolumes(Child);
+    if (!NT_SUCCESS(st) || !NtChildPresent(Child)) {
+        NtCloseVolumes(Child);
+        return NT_SUCCESS(st) ? STATUS_DEVICE_DOES_NOT_EXIST : st;
+    }
+    for (i = 0; i < Child->VolumeCount; i++) {
+        NT_VOLUME *volume = &Child->Volumes[i];
+
+        st = NtVolumeIrp(volume->File, NT_FSCTL_DISMOUNT_VOLUME);
+        RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                    "rdcumsnp: eject slot %u dismount %s: status %x\n",
+                    (unsigned)Child->Slot, NtVolumeName(volume, name, sizeof(name)), (unsigned)st);
+    }
+    if (!NtChildPresent(Child)) {
+        NtCloseVolumes(Child);
+        return STATUS_DEVICE_DOES_NOT_EXIST;
+    }
+
+    /* Prove the device can write its cache while the file systems stay locked. */
+    RdcuClUtSet(&req, 0, sizeof(req));
+    req.Req.Target = (UCHAR)Child->Slot;
+    req.Req.Internal = 2;
+    RunAndWait(&req);
+    RdcuClUtLog(req.Req.SrbStatus == SRB_STATUS_SUCCESS ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                "rdcumsnp: eject slot %u cache flush SRB status %x\n",
+                (unsigned)Child->Slot, (unsigned)req.Req.SrbStatus);
+    if (req.Req.SrbStatus != SRB_STATUS_SUCCESS) {
+        for (i = 0; i < Child->VolumeCount; i++) {
+            NT_VOLUME *volume = &Child->Volumes[i];
+
+            st = NtVolumeIrp(volume->File, NT_FSCTL_UNLOCK_VOLUME);
+            RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
+                        "rdcumsnp: eject slot %u unlock %s: status %x\n",
+                        (unsigned)Child->Slot, NtVolumeName(volume, name, sizeof(name)), (unsigned)st);
+        }
+        NtCloseVolumes(Child);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u refused: cache flush SRB status %x\n",
+                    (unsigned)Child->Slot, (unsigned)req.Req.SrbStatus);
+        return req.Req.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT || req.Req.SrbStatus == SRB_STATUS_NO_DEVICE ?
+               STATUS_DEVICE_DOES_NOT_EXIST : STATUS_IO_DEVICE_ERROR;
+    }
+    Child->Queried = TRUE;
+    return STATUS_SUCCESS;
+}
+
+/* One command on the volume thread. The PnP caller owns NtEjectGate. */
+void RdcuMsNtEjectTurn(void)
+{
+    NT_CHILD *child = NtEjectChild;
+
+    NtEjectStatus = STATUS_SUCCESS;
+    if (NtEjectMinor == IRP_MN_QUERY_REMOVE_DEVICE) {
+        NtEjectStatus = NtQueryRemove(child);
+    } else {
+        if (NtEjectMinor == IRP_MN_REMOVE_DEVICE && child->Queried && NtChildPresent(child)) {
+            NT_SREQ req;
+            KIRQL irql;
+
+            RdcuClUtSet(&req, 0, sizeof(req));
+            req.Req.Target = (UCHAR)child->Slot;
+            req.Req.Internal = 3;
+            KeAcquireSpinLock(&NtChildLock, &irql);
+            NtRemoving = child;
+            KeReleaseSpinLock(&NtChildLock, irql);
+            RunAndWait(&req);
+            KeAcquireSpinLock(&NtChildLock, &irql);
+            NtRemoving = NULL;
+            KeReleaseSpinLock(&NtChildLock, irql);
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u remove SRB status %x\n",
+                        (unsigned)child->Slot, (unsigned)req.Req.SrbStatus);
+        }
+        NtCloseVolumes(child);
+    }
+    (void)KeSetEvent(&NtEjectDone, IO_NO_INCREMENT, FALSE);
+}
+
+static VOID NtEjectThread(PVOID Context)
+{
+    for (;;) {
+        (void)KeWaitForSingleObject(Context, Executive, KernelMode, FALSE, NULL);
+        RdcuMsNtEjectTurn();
+    }
+}
+
+static void NtChildRemoved(NT_CHILD *Child)
+{
+    NT_CHILD **at;
+    KIRQL irql;
+    BOOLEAN del = FALSE;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    /* A reported child can be started again after a node-only removal. */
+    if (Child->Present) {
+        KeReleaseSpinLock(&NtChildLock, irql);
+        return;
+    }
+    for (at = &NtChildren; *at != NULL; at = &(*at)->Next) {
+        if (*at == Child) {
+            *at = Child->Next;
+            del = TRUE;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&NtChildLock, irql);
+    if (del) {
+        IoDeleteDevice(Child->Self);
+    }
+}
+
+/* Start before the first open, and keep the thread in the pinned NT image
+   so cleanup needs no allocation and can always close system handles. */
+static NTSTATUS NtEject(NT_CHILD *Child, UCHAR Minor)
+{
+    NTSTATUS st = STATUS_SUCCESS;
+    HANDLE h;
+
+    (void)KeWaitForSingleObject(&NtEjectGate, Executive, KernelMode, FALSE, NULL);
+    if (!NtEjectStarted && Minor == IRP_MN_QUERY_REMOVE_DEVICE) {
+        st = PsCreateSystemThread(&h, 0, NULL, NULL, NULL, NtEjectThread, &NtEjectReady);
+        if (NT_SUCCESS(st)) {
+            NtEjectStarted = TRUE;
+            (void)ZwClose(h);
+        }
+    }
+    if (NtEjectStarted) {
+        NtEjectChild = Child;
+        NtEjectMinor = Minor;
+        (void)KeSetEvent(&NtEjectReady, IO_NO_INCREMENT, FALSE);
+        (void)KeWaitForSingleObject(&NtEjectDone, Executive, KernelMode, FALSE, NULL);
+        st = NtEjectStatus;
+    } else if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: eject slot %u cannot start volume thread (%x)\n",
+                    (unsigned)Child->Slot, (unsigned)st);
+    } else {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: eject slot %u close 0 volume(s)\n", (unsigned)Child->Slot);
+    }
+    if (Minor == IRP_MN_REMOVE_DEVICE) {
+        NtChildRemoved(Child);
+    }
+    (void)KeSetEvent(&NtEjectGate, IO_NO_INCREMENT, FALSE);
+    return st;
+}
+
+static void NtChildrenGone(PVOID Fe)
+{
+    NT_CHILD **at, *child, *gone = NULL;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    for (at = &NtChildren; (child = *at) != NULL;) {
+        if (child->Fe == Fe) {
+            *at = child->Next;
+            child->Present = FALSE;
+            child->Next = gone;
+            gone = child;
+        } else {
+            at = &child->Next;
+        }
+    }
+    KeReleaseSpinLock(&NtChildLock, irql);
+    while (gone != NULL) {
+        child = gone;
+        gone = child->Next;
+        (void)NtEject(child, IRP_MN_SURPRISE_REMOVAL);
+        IoDeleteDevice(child->Self);
+    }
+}
+
+static NTSTATUS NtChildRequest(NT_CHILD *Child, PIRP Irp)
+{
+    static const WCHAR diskId[] = L"RDCUMS\\NtDisk";
+    static const WCHAR hardwareIds[] = L"RDCUMS\\NtDisk\0";
+    static const WCHAR description[] = L"USB disk";
+    WCHAR instance[12];
+    const WCHAR *text = NULL;
+    ULONG size = 0;
+    PVOID copy;
+    PDEVICE_CAPABILITIES caps;
+    PDEVICE_RELATIONS rel;
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS st = Irp->IoStatus.Status;
+
+    /* A PDO preserves the incoming status for unhandled PnP requests,
+       including unknown query-id types. */
+    if (sp->MajorFunction == IRP_MJ_PNP) {
+        switch (sp->MinorFunction) {
+        case IRP_MN_QUERY_ID:
+            switch (sp->Parameters.QueryId.IdType) {
+            case BusQueryDeviceID:
+                text = diskId;
+                size = sizeof(diskId);
+                break;
+            case BusQueryHardwareIDs:
+                text = hardwareIds;
+                size = sizeof(hardwareIds);
+                break;
+            case BusQueryInstanceID:
+                MakeName(instance, L"", Child->Slot);
+                while (size < sizeof(instance) / sizeof(instance[0]) && instance[size] != 0) {
+                    size++;
+                }
+                if (size < sizeof(instance) / sizeof(instance[0])) {
+                    text = instance;
+                    size = (size + 1) * sizeof(WCHAR);
+                }
+                break;
+            default:
+                break;
+            }
+            break;
+        case IRP_MN_QUERY_DEVICE_TEXT:
+            if (sp->Parameters.QueryDeviceText.DeviceTextType == DeviceTextDescription) {
+                text = description;
+                size = sizeof(description);
+            }
+            break;
+        case IRP_MN_QUERY_CAPABILITIES:
+            caps = sp->Parameters.DeviceCapabilities.Capabilities;
+            caps->RawDeviceOK = TRUE;
+            caps->SurpriseRemovalOK = TRUE;
+            caps->UniqueID = FALSE;
+            caps->Removable = FALSE;
+            caps->Address = Child->Slot;
+            caps->UINumber = Child->Slot;
+            st = STATUS_SUCCESS;
+            break;
+        case IRP_MN_QUERY_DEVICE_RELATIONS:
+            if (sp->Parameters.QueryDeviceRelations.Type == TargetDeviceRelation) {
+                rel = (PDEVICE_RELATIONS)ExAllocatePoolWithTag(PagedPool, sizeof(*rel), NT_TAG);
+                st = STATUS_INSUFFICIENT_RESOURCES;
+                if (rel != NULL) {
+                    rel->Count = 1;
+                    rel->Objects[0] = Child->Self;
+                    ObReferenceObject(Child->Self);
+                    Irp->IoStatus.Information = (ULONG_PTR)rel;
+                    st = STATUS_SUCCESS;
+                }
+            }
+            break;
+        case IRP_MN_START_DEVICE:
+        case IRP_MN_QUERY_STOP_DEVICE:
+        case IRP_MN_STOP_DEVICE:
+        case IRP_MN_CANCEL_STOP_DEVICE:
+            st = STATUS_SUCCESS;
+            break;
+        case IRP_MN_QUERY_REMOVE_DEVICE:
+        case IRP_MN_CANCEL_REMOVE_DEVICE:
+        case IRP_MN_SURPRISE_REMOVAL:
+        case IRP_MN_REMOVE_DEVICE:
+            st = NtEject(Child, sp->MinorFunction);
+            break;
+        default:
+            break;
+        }
+    } else if (sp->MajorFunction == IRP_MJ_POWER) {
+        PoStartNextPowerIrp(Irp);
+        if (sp->MinorFunction == IRP_MN_SET_POWER || sp->MinorFunction == IRP_MN_QUERY_POWER) {
+            st = STATUS_SUCCESS;
+        }
+    } else {
+        st = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+    }
+    if (text != NULL) {
+        copy = ExAllocatePoolWithTag(PagedPool, size, NT_TAG);
+        st = STATUS_INSUFFICIENT_RESOURCES;
+        if (copy != NULL) {
+            RdcuClUtCopy(copy, text, size);
+            Irp->IoStatus.Information = (ULONG_PTR)copy;
+            st = STATUS_SUCCESS;
+        }
+    }
+    Irp->IoStatus.Status = st;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return st;
+}
+
+static NT_CHILD *NtFindChild(PDEVICE_OBJECT Dev)
+{
+    NT_CHILD *child;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtChildLock, &irql);
+    for (child = NtChildren; child != NULL; child = child->Next) {
+        if (child->Self == Dev) {
+            ObReferenceObject(Dev);
+            break;
+        }
+    }
+    KeReleaseSpinLock(&NtChildLock, irql);
+    return child;
+}
+
 /* The slots as the class drivers find them: each slot's INQUIRY data,
    taken from a snapshot of the slots made on the side's thread, where the
    slots are (the internal request 4, record 0004, section 11), not read
@@ -2665,12 +3506,37 @@ static NTSTATUS NtScsiDeviceControl(PIRP Irp)
    SRBs are the port's; anything else is refused. */
 static long NtRequest(PVOID Dev, PVOID Irp, int *Taken)
 {
+    PDEVICE_OBJECT dev = (PDEVICE_OBJECT)Dev;
     PIRP irp = (PIRP)Irp;
     PIO_STACK_LOCATION sp;
 
-    if (NtPort == NULL || (PDEVICE_OBJECT)Dev != NtPort) {
-        *Taken = 0;
-        return 0;
+    if (NtPort == NULL || dev != NtPort) {
+        NT_CHILD *child;
+        NTSTATUS st;
+
+        if (dev->DriverObject != NtDriver || dev->DeviceExtension == NULL ||
+            ((NT_CHILD *)dev->DeviceExtension)->Signature != NT_CHILD_SIGNATURE) {
+            *Taken = 0;
+            return 0;
+        }
+
+        child = NtFindChild(dev);
+        *Taken = 1;
+        if (child != NULL) {
+            st = NtChildRequest(child, irp);
+            ObDereferenceObject(dev);
+            return st;
+        }
+
+        /* References can keep a deleted PDO alive after it leaves the list. */
+        sp = IoGetCurrentIrpStackLocation(irp);
+        if (sp->MajorFunction == IRP_MJ_POWER) {
+            PoStartNextPowerIrp(irp);
+        }
+        irp->IoStatus.Status = STATUS_NO_SUCH_DEVICE;
+        irp->IoStatus.Information = 0;
+        IoCompleteRequest(irp, IO_NO_INCREMENT);
+        return STATUS_NO_SUCH_DEVICE;
     }
     *Taken = 1;
     sp = IoGetCurrentIrpStackLocation(irp);
@@ -2708,6 +3574,17 @@ static long NtBegin(PVOID Driver, PVOID Path)
     HANDLE h;
     NTSTATUS st;
 
+    NtDriver = (PDRIVER_OBJECT)Driver;
+    NtChildren = NULL;
+    NtChildNumber = 0;
+    NtEjectStarted = FALSE;
+    NtRemoving = NULL;
+    KeInitializeSpinLock(&NtChildLock);
+    KeInitializeSpinLock(&NtLetterLock);
+    KeInitializeEvent(&NtEjectGate, SynchronizationEvent, FALSE);
+    (void)KeSetEvent(&NtEjectGate, IO_NO_INCREMENT, FALSE);
+    KeInitializeEvent(&NtEjectReady, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&NtEjectDone, SynchronizationEvent, FALSE);
     KeInitializeSpinLock(&NtRecLock);
     KeInitializeSpinLock(&NtQueueLock);
     KeInitializeSpinLock(&ClassLock);
@@ -2769,5 +3646,6 @@ static long NtBegin(PVOID Driver, PVOID Path)
 }
 
 const RDCUMS_WD_SIDE RdcuMsNtSide = {
-    "nt", NtArrived, NtLeft, NtChanged, NtBegin, NtRequest, NtClassOf, 1
+    "nt", NtArrived, NtLeft, NtChanged, NtBegin, NtRequest, NtClassOf, 1,
+    NtChildRelations, NtChildrenGone
 };

@@ -452,17 +452,17 @@ static void TestAttach(void)
 static void TestCommandSize(void)
 {
     static UCHAR buffer[0x200001];
-    static const ULONG sizes[] = { 65536, 524288, 2097152, 4194304 };
+    static const ULONG sizes[] = { 65536, 131072, 262144, 524288, 1048576, 2097152, 4194304 };
     RDCUUAS_LUN_INFO li;
     ULONG i, bytes;
     BOOLEAN streams;
 
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-        streams = (BOOLEAN)(i >= 2);
+        streams = (BOOLEAN)(sizes[i] >= 1048576);
         Start(streams);
         FakeLe.MaxTransfer = sizes[i];
         FakeLe.NoMaxTransfer = (BOOLEAN)(i == 0);
-        bytes = i == 3 ? 2097152 : sizes[i];
+        bytes = sizes[i] > RDCUUAS_COMMAND_MAX ? RDCUUAS_COMMAND_MAX : sizes[i];
         CHECK(Attach(streams) == RDCUCL_OK);
         LunInfo(&li);
         CHECK(li.MaxTransfer == bytes);

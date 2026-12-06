@@ -110,6 +110,7 @@ USB network drivers come from a separate pack (maintainers: "Network drivers are
 
   Ticked: the stand-in is met by rdc-winwdm's NDIS 5 miniport host and its translators (its tasks 6.2 to 6.4; `WKNDIS.SYS`, `WKNDIS3.SYS`, `WKNDIS31.SYS` and `WKNDIS95.SYS`), merged in its `dev` and host-tested there; nothing is built here (record 0039, section 3; question 718).
 - [ ] 10.3-R Read for the later release: a USB miniport through rdc-winwdm's NDIS host and translators, including NDIS 5 on Windows 98 first edition, as rdc-usb-windows's task 25.6 reads it, recorded there (record 0039, section 3; question 718). Record 0039 also calls for a Windows 95 OSR2 reading.
+- [ ] 10.5 Carry the CDC-ECM miniport for Windows NT 3.1 to 4.0 (maintainers: "Add a USB-ethernet driver"; design record 0096). `rdcutnet.sys` moved to `src/class/net/rdcutnet`, a class member: rdc-usb-windows builds it (`scripts/build-class.ps1`, family `net`) and carries it with its `rdcutnew.inf` in `USBDRV\network\nt3-4`. Done here: the move, the shown strings, the record. Open: a rename to `rdcuecm` if the maintainers want one (record 0096), a Windows 95 package INF, a reading on `rdcuehci.sys` (rdc-usb-windows question 1828), the CDC-ECM class id once a real ECM adapter is read, and a real adapter (AX88179, RTL8157: a vendor miniport, a driver project of its own).
 
 **Exit:** Read the hosted miniport under rdc-usb-windows's tasks 17.2 and 25.6. The Windows 2000 reading is the control for this work.
 

@@ -240,3 +240,301 @@ The [build-host results](../testing/uas-own-ios-async.md#ios-publication-with-in
 record the object listings, host checks and image checks.
 The [default-mode build results](../testing/uas-own-ios-async.md#interrupt-masked-ios-publication-by-default)
 record the rebuild and comparison.
+## 9. Read IOS ingress before increasing the transfer limit
+
+The LogE9 NTKERN disk path records each registered READ or WRITE IOP
+before the side plans its first piece. Keep the raw IOR flags, the
+logical list's count and first two lengths, the physical DCB's maximum
+transfer, SG count and demands, and the IOP pointer, sequence and LBA
+in one line. Record each selected piece against the same sequence.
+A one-second sample counts ingress bytes and completed IOPs by number
+of pieces. The flag and byte count identify whether IOS already split
+the request before it reached the port. Walk only the logical list the
+side receives, up to its covered byte count and the 255-entry limit.
+Ordinary builds do not add fields to the IOP expansion or collect these
+samples. The summary runs in a separate diagnostic timer DPC.
+
+## 10. Raise the own-IOS UAS disk request limit at depth one
+
+The device setting RdcUsbUasMaxRequestKB takes precedence over the
+machine setting. Accept 64, 128, 256, 512 or 1024 KiB. Other values select
+64 KiB. Only the native NTKERN IOS side can select a larger limit. The
+adapter and engine keep the bottom of the bus, device and pipe limits.
+The device override can narrow the controller policy on this path.
+The transport passes the engine limit into the storage unit core.
+Keep MaxPieceKB as a separate, optional command limit. A zero value
+uses the selected request size, and nonzero values keep their old range.
+
+Before publishing a large disk DCB, allocate two side blocks in work
+context. Limit all large side blocks in the image to 4 MiB including
+headers, counting even blocks the layer below keeps for the session.
+Fall back to the 64 KiB path for a disk if its full reserve fails.
+Round the DCB limit down to its fixed block size and advertise up to
+255 logical entries for a large DCB. Validate that limit before walking
+the list. A large DCB may publish 4096-byte sectors if the unit reports
+that size at arrival. Keep the DCB geometry fixed through medium changes.
+
+Keep the single IOS owner and the existing unit and instance gates.
+A large IOP can gather across its logical list up to one piece. Advance
+in caller order. The bridge takes its usual independently owned DMA
+allocation, sized to the actual command. Allocation failure retains
+the no-start resource answer and retry rules. Keep the absolute IOP
+deadline, reserved recovery time and shared admission credit. On the
+large path cap each ordinary data attempt at 4 seconds plus 1 second
+per started 64 KiB, up to the existing active budget. Keep the wake
+allowance when readiness is unconfirmed. Log large bridge
+copy durations in the diagnostic image.
+
+Check lower caps, fallback and reserve retirement, linear and logical
+SG pieces, 512 and 4096-byte blocks, short lists, CDB boundaries, and
+allocation pressure on the build host. Native timing, IOS acceptance
+and buffer residency require readings on Windows 98 SE and ME.
+
+## 11. Reduce the fixed payload cost of deferred IOS commands
+
+Use a forward bulk copy for the side, the scatter/gather planner and the
+bridge, and a bulk fill for the WDM pool and DMA clears. Keep the old
+bytewise result for forward overlap and support unaligned endpoints and
+short tails without reading or writing past the requested range. The PDR
+and SYS must remain free of new imports.
+
+For a deferred bridge WRITE, clear the private allocation's headers
+only. The bridge writes the entire payload before the engine can see
+it. Keep the full clear for READ. The adapter can carry a URB's
+reported byte count through an error and the bridge can copy that
+prefix after handback. Handback proves DMA is finished. It gives no
+independent proof that the reported prefix was overwritten. Keep the
+full clear on the serialized worker route as well. The allocation and
+release still belong to the same nonpaged pool, including on timeout
+or KEPT.
+
+Exercise forward overlap, unaligned endpoints, tails, a dirty pool
+allocation, and short READ completion with a poisoned IOS buffer.
+Inspect the generated string instructions and import lists, and time
+64 KiB copies and clears on the build host.
+
+## 12. Queue the native IOS calldown directly
+
+On NTKERN an idle publisher queues the calldown. The calldown marks
+itself running before scanning, and a general publisher during the turn
+sets an owed wake. Clear running before checking that wake. Thus a post
+at the end either leaves an owed wake for the relay or can queue the
+calldown itself. A failed direct insertion can mean a queued calldown
+or a race at exit. Retain the relay on that ambiguous result so the
+exiting calldown cannot consume the wake. The handshake
+relies on single-processor IOS dispatch and leaves the WINWDM route on
+its existing relay.
+
+SEND and DONE share the side lock with the action scan. An active scan
+owns these publications until it either observes an empty ready queue
+or exhausts its action or dispatch budget. Clear that ownership with
+the final scan still under the lock. The publisher then requests a
+wake only when the turn cannot observe its new item. A raw ingress
+publisher can drop its call pin before the one kick, after publication
+and its final access to the record.
+
+A turn that hits a batch limit retains the bounded pause for NTKERN
+work and dispatch. Only its timer DPC resumes a paused turn, even if
+a direct insertion raced the start of the previous turn. A ready SEND
+or DONE below the bounds has no continuation wait. Successful
+depth-one traffic completing asynchronously uses at most one DONE and
+one following SEND in the same turn. An inline burst can still exhaust
+the ready-action budget at depth one.
+
+Keep the adapter's deferred completion boundary. The URB adapter
+queues answered slots and defers their retirement past submit and
+cancel. Completing inside arbitrary IRP completions does not establish
+the same ordering. Consuming answers in an HCD pass would need an
+explicit handoff from the HCD after it drops its completion ownership.
+
+Exercise one kick for ingress, asynchronous depth-one pieces, inline
+DONE and SEND, publication at the final scan, stale direct dispatch
+during a batch pause, and stopped-unit callback reentry. Verify that
+the budget still bounds synchronous bursts and that no new kernel
+entry is needed.
+
+## 13. Open item: one payload copy
+
+The IOP can be answered and its buffers returned to IOS at the 0079
+deadline or on removal while the transport still owns its DMA buffer.
+The bridge's private allocation and the side's reserve have distinct
+owners. The reserve also holds the WRITE snapshot across a replay.
+The IOS callback can immediately reuse the IOP, its scatter list and
+its payload. DMA continues to require independently owned memory.
+
+For a READ directly from the bridge buffer to IOS, the bridge would
+need to transfer an explicit reference with the queued DONE. Today
+MuAsyncDone calls the unit and then releases the completed allocation,
+while the IOS side scatters in a later calldown. The reference must
+span that gap and carry the piece identity, bounded byte count and
+clean DMA handback. The calldown must claim the same live IOP and
+matching attempt before touching its scatter list. If timeout, stop
+or removal took the IOP, retire or quarantine the reference without
+reading that IOP. Preserve short-read initialization, error and sense
+mapping, and the existing replay rules.
+
+For a WRITE directly into the bridge buffer, gather while the IOS
+payload is still owned, before any submission that can complete inline
+or any timeout or removal that can release it. Keep that immutable
+snapshot through every allowed retry of the same piece. A gate refusal
+or an unsent resource failure still needs its original retry and
+deadline treatment. Reusing a side reserve as DMA storage would
+instead require a lower-layer reference independent of the IOP and
+the unit command, held through clean, matching handback. Isolate and
+refill a pinned reserve in work context. A true KEPT buffer must stay
+out of the pool and continue counting against the applicable reserve.
+
+For either direction, hold all required record references before
+submit and release each once. Cover refusal, inline and delayed
+completion, timeout before and after publication, stale handback,
+KEPT, stop and removal, short READ, WRITE replay after caller memory
+reuse, and reserve exhaustion in the ownership tests. The present
+interfaces do not transfer these references. The side and bridge
+retain their two-copy path.
+
+## 14. Provision deferred bridge buffers in work
+
+Windows 98 SE returned IOS memory error for linear 65536-byte WRITE
+IOPs after about 1.6 seconds, matching the bridge's unsent resource
+retry ladder. The neighboring 64512-byte requests passed. Raising the
+request limit also exposed the failure on the first 1 MiB write. The
+allocation includes its headers, so the payload length alone does
+not identify the allocation size. LogE9 records the requested
+payload and allocation size, result, IOP and attempt where present,
+and a per-second size histogram and failure count.
+
+Windows ME buffered writeback can issue large WRITE IOPs through
+the same allocation path, so it can explain the Disk Write Error
+seen with the ordinary merged build. The modal and CPU samples do
+not identify the failed IOR or distinguish memory pressure, delayed
+completion and a transport error. That attribution remains open.
+
+Own-IOS UAS disks provision two side data blocks and three bridge
+blocks before publishing a DCB. This supplies a bridge block for
+each side data block and one spare. The command gate needs only one
+live piece at depth one, and the spare leaves capacity while work
+replaces an isolated or KEPT block. The bridge blocks use the same
+kind of tagged nonpaged pool as the old private allocation. It
+provides resident virtual storage with no physical contiguity
+guarantee. The HCD still maps the payload for DMA.
+
+Charge the exact allocation bytes of all five blocks to the existing
+4 MiB image budget, including the default-size blocks and any retained
+blocks. Work tries the configured size for the entire reserve, unwinds
+partial provision on failure, and retries at 64 KiB. A 1024 KiB
+reserve cannot fit this budget. A unit without a complete minimum
+reserve has no published DCB. A successfully provisioned unit never
+raises its advertised ceiling during refill.
+
+The side owns the free lists and the bridge borrows through the timed
+asynchronous storage route. A SEND or retry awaiting a bridge block
+spends the same admission credit as a side reserve wait, under the same
+original IOP deadline. Work replenishes deficits. Failed refill leaves
+the send pending within that bound. Returning a block after clean
+handback makes it available without a pool operation in the calldown.
+A WRITE initializes headers and overwrites its payload, and a READ
+clears the requested payload. The two payload copies and the WRITE
+snapshot across retries remain.
+
+Clean handback can return a live bridge block to its list. A watchdog
+isolation retires the borrowed block and can request a replacement
+before handback. A retired block with later clean handback is released
+in work. KEPT or a completion without handback retains and charges the
+block for the session. Keep reserves and IOP storage independent, with
+no change to dispatch proof, fences or the single IOS callback.
+Worker commands and routes without deferred own-IOS disk submission
+retain their existing allocation path.
+
+Exercise a provisioned 64 KiB write with allocation failure injected
+after attach, pool exhaustion with failed and successful work refill,
+admission expiry across clock wrap, late handback, KEPT accounting,
+and raised-limit fallback. Verify ordinary and LogE9 imports and image
+builds. Guest evidence remains owed.
+
+## 15. Match xHCI98's path: one payload copy, no caller-buffer DMA
+
+Task 5.9 asks for xHCI98's speed. xHCI98 hands the SRB's own MDL to
+its data URB, so its UAS layer copies nothing. Its upper layer on
+Windows 98 SE is the NUSB mapper, which builds the SRB from the IOS
+request. The source shows no IOS buffer-lifetime guarantee of its own.
+xHCI98 protects itself by never completing the SRB before the data
+transfer's cancel has returned. A command that times out is aborted,
+then escalated to a LUN or device reset, and its SRB IRP completes only
+when the data leg is idle and no cancel references remain. xHCI98:
+this is a source reading; it records no proof that the mapper copes
+with a late answer, and its 200 MB/s was read with 63 KiB pieces one at
+a time, the same shape as ours.
+
+The design here does not give the caller's IOS buffer to the engine.
+Section 13 stands: the IOS may reuse the caller's buffer at the 0079
+deadline, so a late answer is possible, and a UAS engine abort carries
+no bound on DMA handback (the lower drain can report KEPT after its
+nominal bound). A zero-copy piece would have to leave its IOP
+unanswered until handback was proven, and a permanent KEPT would leave
+that IOP unanswerable. No fallback rescues an IOP already issued.
+Caller-buffer DMA stays out of this release.
+
+What this release removes instead:
+
+- The second payload copy and the second payload block. The side's
+  reserve block is the DMA buffer under an explicit DMA lease, kept
+  separate from the IOP reference. The caller's buffer is touched only
+  by the WRITE gather and the READ scatter at the side.
+- The lease ends only at clean handback for the matching attempt.
+  Watchdog, stop and removal may answer the IOP while the lease is live.
+  The block is then retired and replaced in work, and a late clean
+  handback releases it without touching the answered IOP. A KEPT block
+  stays charged and quarantined for the session.
+- A WRITE snapshot is only read by the engine, so a retry reuses it.
+  A shared-reserve READ starts with the reserve as it stands. The
+  engine records the data count only on lower success. After clean
+  handback, a GOOD answer with that full count needs no clear. A GOOD
+  short answer with a proven count clears the tail. A failed or
+  uncertain answer with handback clears the whole payload. Do this
+  while the bridge still holds its reference, before it publishes the
+  answer. A KEPT answer or one without handback has no readable data
+  and must leave the reserve alone. Worker and non-shared READs keep
+  their original pre-submit clear.
+- Per-piece log lines that formatted and queued text on every
+  successful IOP (callback age, callback IOR/SRB, submit cap and
+  deadline) are written only for an abnormal answer or in a trace build.
+- The trace heartbeat timer is cancelled on teardown and cannot
+  re-arm.
+
+Verification: host tests that fail on the old code for each item (the
+payload identity seen by the engine, no bridge payload block borrowed,
+lease release once on refusal, inline completion, timeout, stop, late
+handback and KEPT, WRITE replay after caller memory reuse, short READ
+without stale bytes, a full GOOD READ overwriting a dirty reserve
+without a clear, failed and expired READs clearing after handback,
+silent success path, heartbeat stop), then the
+guest readings in the testing record.
+
+## 16. Register callback ingress in the current calldown
+
+IOS can publish the next split IOP from the current IOP's callback.
+After the callback returns and releases HoldingIo, let the calldown
+register raw ingress again when it has room in both the registration
+and dispatch budgets. Use the ordinary registration, take and submit
+paths. The initial and later registrations share the same eight slots
+and do not change the acceptance stamp or deadline.
+
+A raw ingress kick after release of the call pin marks only raw ingress
+owed while the native calldown runs. Clear that mark before a calldown
+raw scan, with interrupts disabled. A publication after that boundary
+can still owe a relay. General kicks, including stopped ingress, keep
+their separate owed bit. If a budget is reached, the continuation timer
+owns both wakes. Idle publication and failed direct insertion retain
+the existing dispatch and relay paths.
+
+A timed answer can drop its outstanding pin under the side lock while
+the calldown owns the action and ingress scan. That turn will program
+the watchdog and sweep, so the answer needs no cleanup kick. Other
+answers keep their existing wake. The callback runs outside the side
+lock and the IOP is untouched after it returns.
+
+Exercise callback ingress, no cleanup relay on an empty turn, raw and
+DONE publication at exit, stop, deadline expiry and the eight-slot
+continuation. Keep callbacks in the existing IOS contexts.
+
+Guest readings of this section's change are in the testing record. On 98 SE it shows no consistent speed gain over the previous commit; on ME unbuffered writes and reads rise about 15 percent. A LogE9 reading shows about 24 to 27 percent fewer calldown turns per completion on both systems.

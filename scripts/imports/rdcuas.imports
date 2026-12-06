@@ -2,9 +2,10 @@
 # rdcuaspd.c with the UAS engine, the SRB part, the helpers of src/common and the URB adapter and WDM
 # host of src/adapt; design record 0037; in the x86 image also the storage unit core and the I/O
 # Supervisor side, design record 0047) may import on x86, for scripts/check-imports.ps1.
-# Drafted from the image scripts/build-uasfe.ps1 builds, which imports exactly these rows.
+# The LogE9 image also imports KeRemoveQueueDpc to stop the trace heartbeat.
 # Every row is in win98-first.exports and win98-second.exports beside this file.
 hal.dll!KeGetCurrentIrql
+hal.dll!KeQueryPerformanceCounter
 hal.dll!KeStallExecutionProcessor
 hal.dll!KfAcquireSpinLock
 hal.dll!KfLowerIrql
@@ -47,6 +48,7 @@ ntoskrnl.exe!KeInitializeSpinLock
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeRemoveQueueDpc
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
 ntoskrnl.exe!KeWaitForMultipleObjects
@@ -63,6 +65,8 @@ ntoskrnl.exe!PsCreateSystemThread
 ntoskrnl.exe!PsTerminateSystemThread
 ntoskrnl.exe!RtlUnwind
 ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwCreateKey
+ntoskrnl.exe!ZwOpenKey
 ntoskrnl.exe!ZwQueryValueKey
 ntoskrnl.exe!ZwSetValueKey
 ntoskrnl.exe!ZwWaitForSingleObject

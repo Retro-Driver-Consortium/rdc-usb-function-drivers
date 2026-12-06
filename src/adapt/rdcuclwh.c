@@ -44,6 +44,19 @@
 #include <wdm.h>
 #include "rdcuclwh.h"
 #include "rdcuclwm.h"
+#if defined(RDCU_IOS_INSTRUMENT) || defined(RDCU_IOS_PERF)
+#define RDCU_IOTR_ARITHMETIC
+#include "rdcuiotr.h"
+#include "rdcuclut.h"
+#endif
+#ifdef RDCU_IOS_PERF
+#include "rdcuiprf.h"
+#endif
+#ifndef RDCU_IOTR
+#define RDCUMEM_NO_COPY
+#endif
+#define RDCUMEM_FILL
+#include "rdcumem.h"
 
 #if defined(_WDMDDK_)
 /* Calls the kits' wdm.h lacks. The contiguous memory calls: the Windows 2000 DDK declares all three in
@@ -131,27 +144,23 @@ struct RdcuClHost {
 /* Memory                                                             */
 /* ------------------------------------------------------------------ */
 
-static void WhZero(PVOID p, ULONG n)
-{
-    UCHAR *b = (UCHAR *)p;
-
-    while (n-- != 0) {
-        *b++ = 0;
-    }
-}
-
-PVOID RdcuClMemAlloc(ULONG size)
+PVOID RdcuClWhAllocPrefix(ULONG size, ULONG clear)
 {
     PVOID p;
 
-    if (size == 0) {
+    if (size == 0 || clear > size) {
         return NULL;
     }
     p = ExAllocatePoolWithTag(NonPagedPool, size, WH_TAG);
     if (p != NULL) {
-        WhZero(p, size);
+        RdcuMemFill(p, 0, clear);
     }
     return p;
+}
+
+PVOID RdcuClMemAlloc(ULONG size)
+{
+    return RdcuClWhAllocPrefix(size, size);
 }
 
 void RdcuClMemFree(PVOID p)
@@ -183,7 +192,7 @@ PVOID RdcuClDmaAlloc(RDCUCL_HOST *host, ULONG size, ULONG align, ULONG *devaddr)
     if (p == NULL) {
         return NULL;
     }
-    WhZero(p, size);
+    RdcuMemFill(p, 0, size);
     at = MmGetPhysicalAddress(p);
     *devaddr = at.LowPart;
     return p;
@@ -379,6 +388,8 @@ RDCUCL_STATUS RdcuClConfigGet(RDCUCL_HOST *host, ULONG setting, ULONG *value)
 /* WgLearn can enqueue 128 alternates and 32 rates per direction in one
    executor call. Trace lines take at most 96 bytes each, including LF. */
 #define WH_LOG_SIZE     32768UL
+#elif defined(RDCU_IOS_PERF)
+#define WH_LOG_SIZE     8192UL
 #else
 #define WH_LOG_SIZE     2048UL
 #endif
@@ -390,7 +401,9 @@ static ULONG WhLogHead;
 static ULONG WhLogUsed;
 static ULONG WhLogDropped;
 
-#if defined(RDCUCL_LOG_E9) && defined(_M_IX86)
+#if defined(RDCU_IOTR_HOST_TEST)
+#define WhLogE9 RdcuTestLogE9
+#elif defined(RDCUCL_LOG_E9) && defined(_M_IX86)
 /* A test build alone (tests/guests/msprobe, scripts/build-msfe.ps1
    -Probe): each line also written whole to port 0xE9, QEMU's debug
    console, at once and with interrupts off for its length, since Windows
@@ -429,6 +442,505 @@ static void WhStopLine(const char *what)
 }
 #else
 #define WhStopLine(w) ((void)0)
+#endif
+
+#if defined(RDCU_IOTR)
+static ULONG WhIoHz;
+/* Leaf lock. IOS may hold its side lock when it records a sample. */
+static KSPIN_LOCK WhIoLock;
+static LONG WhIoDepth;
+static RDCU_IOT_ACC WhIoPhase[RDCU_IOT_PHASES];
+#if defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9)
+static volatile LONG WhIoStopNoted;
+
+void RdcuIoTrStopNote(void)
+{
+    (void)InterlockedExchange((LONG *)&WhIoStopNoted, 1);
+}
+#endif
+#if !defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9)
+#define WH_IO_LEGACY_LOG
+static RDCU_IOTICK WhIoReportAt, WhIoMax;
+static ULONG WhIoTurns, WhIoDepthTurns, WhIoDepthBudget, WhIoChanged;
+#endif
+
+#ifdef RDCU_IOS_PERF
+static void WhLogDrain(void);
+static void WhIoQuiet(void);
+#include "rdcuipwd.h"
+#endif
+
+#ifdef RDCUCL_LOG_E9
+typedef struct {
+    RDCU_IOTICK Max;
+    ULONG Turns, Items, Done, Budget;
+    ULONG PeakItems, PeakDone;
+    ULONG Hist[RDCU_IOT_BUCKETS];
+} WH_IO_TURN;
+
+static WH_IO_TURN WhIoWindow[RDCU_IOT_TURNS];
+static LONG WhIoUrbDone;
+static ULONG WhIoAlloc[2][7]; /* six payload classes and failures */
+static KTIMER WhIoTimer;
+static KDPC WhIoDpc;
+static BOOLEAN WhIoStopped = TRUE;
+static RDCU_IOTICK WhIoDue;
+static ULONG WhIoLateMax;
+static const char WhIoKinds[] = "iawdr";
+
+static void WhIoPrintTurns(const WH_IO_TURN *w, int kind)
+{
+    static const char hex[] = "0123456789abcdef";
+    char hist[RDCU_IOT_BUCKETS * 4 + 1];
+    char line[96];
+    ULONG v, i, j;
+
+    if (w->Turns == 0) {
+        return;
+    }
+    WhLogE9(line, RdcuClUtFormat(line, sizeof(line),
+            "iotr %c n=%08lx i=%08lx c=%08lx b=%08lx pi=%08lx pc=%08lx t=%08lx%08lx",
+            WhIoKinds[kind], w->Turns, w->Items, w->Done, w->Budget, w->PeakItems, w->PeakDone,
+            (ULONG)(w->Max >> 32), (ULONG)w->Max));
+    for (i = 0; i < RDCU_IOT_BUCKETS; i++) {
+        v = w->Hist[i] > 0xFFFFUL ? 0xFFFFUL : w->Hist[i];
+        for (j = 0; j < 4; j++) {
+            hist[i * 4 + j] = hex[(v >> (12 - 4 * j)) & 15];
+        }
+    }
+    hist[RDCU_IOT_BUCKETS * 4] = 0;
+    WhLogE9(line, RdcuClUtFormat(line, sizeof(line), "iotr h%c %s", WhIoKinds[kind], hist));
+}
+#endif
+
+RDCU_IOTICK RdcuIoTrNow(void)
+{
+    return WhIoHz != 0 ? (RDCU_IOTICK)KeQueryPerformanceCounter(NULL).QuadPart : 0;
+}
+
+#ifdef RDCUCL_LOG_E9
+ULONG RdcuIoTrElapsedUs(RDCU_IOTICK start)
+{
+    RDCU_IOTICK end = RdcuIoTrNow();
+
+    return start != 0 && end >= start ? IoTrUs(end - start, WhIoHz) : 0;
+}
+
+void RdcuIoTrAlloc(int side, RDCU_IOTICK start, ULONG payload, ULONG total,
+                   int ok, ULONG id, ULONG attempt, ULONG held)
+{
+    ULONG us = RdcuIoTrElapsedUs(start);
+    ULONG bound = 4096, bucket = 0;
+    KIRQL irql;
+    char line[96];
+
+    if (WhIoHz == 0) {
+        return;
+    }
+    while (bucket < 5 && payload > bound) {
+        bucket++;
+        bound *= 2;
+    }
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    WhIoAlloc[side][bucket]++;
+    WhIoAlloc[side][6] += !ok;
+    KeReleaseSpinLock(&WhIoLock, irql);
+    if (!ok || us > 2000UL) {
+        WhLogE9(line, RdcuClUtFormat(line, sizeof(line),
+            "ioalloc %c req=%lx total=%lx ok=%u id=%lx try=%lx held=%lx us=%lu",
+            side ? 's' : 'b', payload, total, (unsigned int)(ok != 0), id, attempt, held, us));
+    }
+}
+#endif
+
+LONG RdcuIoTrDepth(void) { return WhIoDepth; }
+
+void RdcuIoTrIop(int change)
+{
+#ifdef RDCU_IOS_PERF
+    if (WhIoHz == 0) {
+        return;
+    }
+#endif
+    if (change > 0) {
+        (void)InterlockedIncrement(&WhIoDepth);
+    } else {
+        (void)InterlockedDecrement(&WhIoDepth);
+    }
+}
+
+void RdcuIoTrSample(ULONG phase, RDCU_IOTICK ticks)
+{
+    KIRQL irql;
+
+    if (WhIoHz == 0) {
+        return;
+    }
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    IoTrAdd(&WhIoPhase[phase], ticks);
+#ifdef RDCU_IOS_PERF
+    WhPerfCadence.Changed = 1;
+#endif
+#ifdef WH_IO_LEGACY_LOG
+    WhIoChanged = 1;
+#endif
+    KeReleaseSpinLock(&WhIoLock, irql);
+}
+
+void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    if (start != 0 && end >= start) {
+        RdcuIoTrSample(phase, end - start);
+    }
+}
+
+void RdcuIoTrContinue(RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    if (start != 0 && end >= start) {
+        RDCU_IOTICK nominal = ((RDCU_IOTICK)WhIoHz + 999) / 1000UL;
+        RDCU_IOTICK elapsed = end - start;
+
+        RdcuIoTrSample(RDCU_IOT_PAUSE, elapsed);
+        RdcuIoTrSample(RDCU_IOT_LATE, elapsed > nominal ? elapsed - nominal : 0);
+    }
+}
+
+void RdcuIoTrTurn(ULONG kind, RDCU_IOTICK start, ULONG items, ULONG done, ULONG budget, int depthOne)
+{
+#ifdef WH_IO_LEGACY_LOG
+    RDCU_IOTICK end, elapsed;
+    KIRQL irql;
+#ifdef RDCUCL_LOG_E9
+    WH_IO_TURN *w;
+    ULONG us;
+    char line[96];
+#else
+    (void)items;
+    (void)done;
+#endif
+#endif
+
+#ifdef RDCU_IOS_PERF
+    if (kind == RDCU_IOT_WORK && items != 0) {
+        RdcuIoPerfEvent(RDCU_IP_WORK);
+    } else if (kind == RDCU_IOT_DEFER) {
+        RdcuIoPerfEvent(RDCU_IP_DEFER);
+    } else if (kind == RDCU_IOT_REPLENISH) {
+        RdcuIoPerfEvent(RDCU_IP_REFILL);
+    }
+#endif
+#ifdef WH_IO_LEGACY_LOG
+    end = RdcuIoTrNow();
+    if (start == 0 || end < start) {
+        return;
+    }
+    elapsed = end - start;
+#ifdef RDCUCL_LOG_E9
+    us = IoTrUs(elapsed, WhIoHz);
+#endif
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    if (kind == RDCU_IOT_IOS) {
+        WhIoTurns++;
+        if (depthOne) {
+            WhIoDepthTurns++;
+            WhIoDepthBudget += budget;
+        }
+        if (elapsed > WhIoMax) {
+            WhIoMax = elapsed;
+        }
+        WhIoChanged = 1;
+    }
+#ifdef RDCUCL_LOG_E9
+    w = &WhIoWindow[kind];
+    w->Turns++;
+    w->Items += items;
+    w->Done += done;
+    w->Budget += budget;
+    if (items > w->PeakItems) {
+        w->PeakItems = items;
+    }
+    if (done > w->PeakDone) {
+        w->PeakDone = done;
+    }
+    w->Hist[IoTrBucket(us)]++;
+    if (elapsed > w->Max) {
+        w->Max = elapsed;
+    }
+#endif
+    KeReleaseSpinLock(&WhIoLock, irql);
+#ifdef RDCUCL_LOG_E9
+    if (us > 20000UL) {
+        WhLogE9(line, RdcuClUtFormat(line, sizeof(line),
+                "iotr long %c us=%lu i=%lu c=%lu b=%lu", WhIoKinds[kind], us, items, done, budget));
+    }
+#endif
+#else
+    (void)start;
+    (void)done;
+    (void)budget;
+    (void)depthOne;
+#endif
+}
+
+#ifdef WH_IO_LEGACY_LOG
+static void WhIoPhaseLine(const char *line, ULONG len)
+{
+#ifdef RDCUCL_LOG_E9
+    WhLogE9(line, len);
+#else
+    (void)len;
+    (void)RdcuClLogLine(line);
+#endif
+}
+
+static void WhIoReport(void)
+{
+    RDCU_IOT_ACC phase[RDCU_IOT_PHASES];
+    RDCU_IOTICK now = RdcuIoTrNow();
+    RDCU_IOTICK max;
+    ULONG hz, turns, depthTurns, depthBudget, us[RDCU_IOT_PHASES], i;
+    KIRQL irql;
+    char line[96];
+#ifdef RDCUCL_LOG_E9
+    WH_IO_TURN window[RDCU_IOT_TURNS];
+    ULONG late, irps, alloc[2][7];
+#endif
+
+    if (now == 0) {
+        return;
+    }
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    if (now < WhIoReportAt || now - WhIoReportAt < WhIoHz
+#ifndef RDCUCL_LOG_E9
+        || !WhIoChanged
+#endif
+       ) {
+        KeReleaseSpinLock(&WhIoLock, irql);
+        return;
+    }
+    WhIoReportAt = now;
+    hz = WhIoHz;
+    RdcuMemCopy(phase, WhIoPhase, sizeof(phase));
+    max = WhIoMax;
+    turns = WhIoTurns;
+    depthTurns = WhIoDepthTurns;
+    depthBudget = WhIoDepthBudget;
+    WhIoChanged = 0;
+#ifdef RDCUCL_LOG_E9
+    RdcuMemCopy(window, WhIoWindow, sizeof(window));
+    RdcuMemCopy(alloc, WhIoAlloc, sizeof(alloc));
+    RdcuMemFill(WhIoAlloc, 0, sizeof(WhIoAlloc));
+    RdcuMemFill(WhIoWindow, 0, sizeof(WhIoWindow));
+    late = WhIoLateMax;
+    WhIoLateMax = 0;
+    irps = (ULONG)InterlockedExchange(&WhIoUrbDone, 0);
+#endif
+    KeReleaseSpinLock(&WhIoLock, irql);
+    for (i = 0; i < RDCU_IOT_PHASES; i++) {
+        us[i] = IoTrAverage(&phase[i], hz);
+    }
+    if (turns != 0 || phase[RDCU_IOT_ENGINE].Count != 0) {
+        WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
+            "iotr phase us in=%lu p=%lu x=%lu d=%lu s=%lu cb=%lu",
+            us[0], us[1], us[2], us[3], us[4], us[5]));
+        WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
+            "iotr ios n=%lu maxus=%lu hz=%lu d1=%lu b1=%lu",
+            turns, IoTrUs(max, hz), hz, depthTurns, depthBudget));
+        WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
+            "iotr wait us g=%lu r=%lu f=%lu p=%lu l=%lu",
+            us[6], us[7], us[8], us[9], us[10]));
+        WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
+            "iotr samples x=%lu g=%lu r=%lu f=%lu p=%lu",
+            (ULONG)phase[2].Count, (ULONG)phase[6].Count, (ULONG)phase[7].Count,
+            (ULONG)phase[8].Count, (ULONG)phase[9].Count));
+        WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
+            "iotr return us h=%lu d=%lu", us[RDCU_IOT_HANDOFF], us[RDCU_IOT_DELIVERY]));
+    }
+#ifdef RDCUCL_LOG_E9
+    for (i = 0; i < RDCU_IOT_TURNS; i++) {
+        WhIoPrintTurns(&window[i], i);
+    }
+    for (i = 0; i < 2; i++) {
+        const ULONG *a = alloc[i];
+
+        WhLogE9(line, RdcuClUtFormat(line, sizeof(line),
+            "ioalloc h%c %lu %lu %lu %lu %lu %lu fail=%lu",
+            i ? 's' : 'b', a[0], a[1], a[2], a[3], a[4], a[5], a[6]));
+    }
+    WhLogE9(line, RdcuClUtFormat(line, sizeof(line), "iotr timer lateus=%lu irp=%lu", late, irps));
+#endif
+}
+
+#endif
+
+#ifdef RDCUCL_LOG_E9
+void RdcuIoTrUrb(void)
+{
+    if (WhIoHz != 0) {
+        (void)InterlockedIncrement(&WhIoUrbDone);
+    }
+}
+
+/* WhIoLock pairs re-arm with cancellation. */
+static void WhIoArm(RDCU_IOTICK now)
+{
+    LARGE_INTEGER due;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    if (!WhIoStopped && !WhIoStopNoted) {
+        WhIoDue = now + ((RDCU_IOTICK)WhIoHz + 99) / 100UL;
+        due.QuadPart = -100000;
+        (void)KeSetTimer(&WhIoTimer, due, &WhIoDpc);
+    }
+    KeReleaseSpinLock(&WhIoLock, irql);
+}
+
+static VOID WhIoHeartbeat(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
+{
+    RDCU_IOTICK now, max;
+    ULONG us, hz, done, turns;
+    WH_IO_TURN *ios = &WhIoWindow[RDCU_IOT_IOS], *urb = &WhIoWindow[RDCU_IOT_URB];
+    char line[96];
+    KIRQL irql;
+
+    (void)dpc;
+    (void)ctx;
+    (void)a1;
+    (void)a2;
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    if (WhIoStopped || WhIoStopNoted) {
+        KeReleaseSpinLock(&WhIoLock, irql);
+        return;
+    }
+    hz = WhIoHz;
+    now = RdcuIoTrNow();
+    us = now > WhIoDue ? IoTrUs(now - WhIoDue, hz) : 0;
+    max = ios->Max > urb->Max ? ios->Max : urb->Max;
+    done = ios->Done + urb->Done;
+    turns = ios->Turns + urb->Turns;
+    if (us > WhIoLateMax) {
+        WhIoLateMax = us;
+    }
+    KeReleaseSpinLock(&WhIoLock, irql);
+    if (us > 50000UL) {
+        WhLogE9(line, RdcuClUtFormat(line, sizeof(line),
+                "iotr late us=%lu maxus=%lu c=%lu n=%lu irp=%lu",
+                us, IoTrUs(max, hz), done, turns, (ULONG)WhIoUrbDone));
+    }
+    WhIoReport();
+    WhIoArm(RdcuIoTrNow());
+}
+#endif
+
+/* Activated on the NTKERN IOS side before it publishes any disk. HAL's
+   frequency avoids a calibration wait or assuming an invariant TSC. */
+void RdcuIoTrStart(void)
+{
+    LARGE_INTEGER hz;
+#ifdef WH_IO_LEGACY_LOG
+    LARGE_INTEGER now;
+#endif
+#ifdef RDCU_IOS_PERF
+    static const ULONG limitUs[] = { 250, 500, 1000, 2000, 5000 };
+    ULONG i;
+#endif
+
+#if defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9)
+    WhIoStopNoted = 0;
+#endif
+    KeInitializeSpinLock(&WhIoLock);
+#ifdef RDCU_IOS_PERF
+    /* This is the image boundary, with no IOS requests or executors live. */
+    WhIoHz = 0;
+    WhIoDepth = 0;
+    WhPerfCountEvents = WhPerfActive = FALSE;
+    WhPerfStopping = WhPerfWriting = WhPerfFlushing = FALSE;
+    WhPerfSettle = FALSE;
+    WhPerfStopFailures = 0;
+    WhPerfHosts = 0;
+    RdcuMemFill(&WhPerfCadence, 0, sizeof(WhPerfCadence));
+    KeInitializeEvent(&WhPerfIdle, NotificationEvent, TRUE);
+    KeInitializeEvent(&WhPerfWake, SynchronizationEvent, FALSE);
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !WhPerfReadSwitch()) {
+        return;
+    }
+#endif
+#ifdef WH_IO_LEGACY_LOG
+    now = KeQueryPerformanceCounter(&hz);
+#else
+    (void)KeQueryPerformanceCounter(&hz);
+#endif
+    if (hz.QuadPart <= 0 || hz.QuadPart > 0xFFFFFFFFUL) {
+        return;
+    }
+#ifdef WH_IO_LEGACY_LOG
+    WhIoReportAt = (RDCU_IOTICK)now.QuadPart;
+#endif
+    WhIoHz = (ULONG)hz.QuadPart;
+#ifdef RDCU_IOS_PERF
+    for (i = 0; i < 5; i++) {
+        WhPerfLimits[i] = ((RDCU_IOTICK)WhIoHz * limitUs[i] + 999999UL) / 1000000UL;
+    }
+    WhPerfCadence.LastWrite = RdcuClClockMs();
+    WhPerfCountEvents = WhPerfActive = TRUE;
+#endif
+#ifdef RDCUCL_LOG_E9
+    KeInitializeTimerEx(&WhIoTimer, NotificationTimer);
+    KeInitializeDpc(&WhIoDpc, WhIoHeartbeat, NULL);
+    WhIoStopped = FALSE;
+    WhIoArm((RDCU_IOTICK)now.QuadPart);
+#endif
+}
+
+static void WhIoQuiet(void)
+{
+#ifdef RDCUCL_LOG_E9
+    KIRQL irql;
+
+#ifdef RDCU_IOS_PERF
+    if (!WhPerfActive) {
+        return;
+    }
+#endif
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    if (!WhIoStopped) {
+        WhIoStopped = TRUE;
+        (void)KeCancelTimer(&WhIoTimer);
+        /* Only NTKERN starts this timer. On its single processor the
+           lock's raised IRQL also keeps a queued DPC from running here. */
+        (void)KeRemoveQueueDpc(&WhIoDpc);
+    }
+    KeReleaseSpinLock(&WhIoLock, irql);
+#endif
+}
+
+void RdcuIoTrStop(void)
+{
+#ifdef RDCU_IOS_PERF
+    RdcuIoPerfStopRequest();
+    if (WhPerfActive && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+        (void)KeWaitForSingleObject(&WhPerfIdle, Executive, KernelMode, FALSE, NULL);
+        WhLogDrain();
+    }
+    WhPerfCountEvents = WhPerfActive = FALSE;
+    WhIoHz = 0;
+#else
+    WhIoQuiet();
+#endif
+}
+#endif
+
+#ifdef RDCU_IOT_PERF_TEST
+void RdcuIoPerfTestReport(void)
+{
+    WhLogDrain();
+}
+
+int RdcuIoPerfTestHost(int entering)
+{
+    return WhPerfHost(entering);
+}
 #endif
 
 BOOLEAN RdcuClLogLine(const char *text)
@@ -503,6 +1015,11 @@ static void WhLogDrain(void)
     ULONG dropped;
     KIRQL irql;
 
+#if defined(RDCU_IOS_PERF)
+    WhPerfReport();
+#elif defined(RDCU_IOTR) && !defined(RDCUCL_LOG_E9)
+    WhIoReport();
+#endif
     for (;;) {
         dropped = 0;
         KeAcquireSpinLock(&WhLogLock, &irql);
@@ -597,6 +1114,9 @@ static VOID WhDeferredThread(PVOID ctx)
         }
         KeReleaseSpinLock(&host->HostLock, irql);
         if (run) {
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+            RDCU_IOTICK start = RdcuIoTrNow();
+#endif
             if (host->Cls->Deferred != NULL) {
                 host->Cls->Deferred(host->Inst);
             }
@@ -604,6 +1124,9 @@ static VOID WhDeferredThread(PVOID ctx)
             host->InDeferred = FALSE;
             (void)KeSetEvent(&host->DefIdle, IO_NO_INCREMENT, FALSE);
             KeReleaseSpinLock(&host->HostLock, irql);
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+            RdcuIoTrTurn(RDCU_IOT_DEFER, start, 1, 0, 0, 0);
+#endif
         }
     }
     (void)KeSetEvent(&host->DefExited, IO_NO_INCREMENT, FALSE);
@@ -710,7 +1233,12 @@ static VOID WhWorkThread(PVOID ctx)
 {
     RDCUCL_HOST *host = (RDCUCL_HOST *)ctx;
     RDCUCL_INST *inst = NULL;
+#ifdef RDCU_IOS_PERF
+    PVOID objs[3];
+#else
     PVOID objs[2];
+#endif
+    ULONG waitCount = 2;
     LARGE_INTEGER due;
     KIRQL irql;
     RDCUCL_STATUS s;
@@ -722,6 +1250,9 @@ static VOID WhWorkThread(PVOID ctx)
     ULONG when;
     ULONG r;
     ULONG ifn = 0;
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+    RDCU_IOTICK start;
+#endif
 
     s = WhInterface(host, &ifn);
     RdcuClStartTrace("match status interface", s, ifn, 0, 0);
@@ -756,6 +1287,9 @@ static VOID WhWorkThread(PVOID ctx)
     }
     if (s == RDCUCL_OK) {
         /* runs asked inside Attach are made only now (rdcuclen.h) */
+#ifdef RDCU_IOS_PERF
+        (void)WhPerfHost(1);
+#endif
         KeAcquireSpinLock(&host->HostLock, &irql);
         host->Attached = TRUE;
         host->WorkWanted = TRUE;
@@ -768,7 +1302,15 @@ static VOID WhWorkThread(PVOID ctx)
 
     objs[0] = &host->Cancel;
     objs[1] = &host->Wake;
+#ifdef RDCU_IOS_PERF
+    if (WhPerfActive) {
+        objs[waitCount++] = &WhPerfWake;
+    }
+#endif
     while (s == RDCUCL_OK) {
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+        start = RdcuIoTrNow();
+#endif
         /* the log's lines given at every turn, a Work's included, and an
            idle wait never longer than 100 ms; a line may wait longer while
            a Work runs or waits */
@@ -789,6 +1331,9 @@ static VOID WhWorkThread(PVOID ctx)
             KeReleaseSpinLock(&host->HostLock, irql);
             call->Fn(host->Inst, call->Context);
             WhAnswer(call, RDCUCL_OK);
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+            RdcuIoTrTurn(RDCU_IOT_WORK, start, 1, 0, 0, 0);
+#endif
             continue;
         }
         /* the wake taken before Work runs, so one asked while it runs
@@ -810,13 +1355,19 @@ static VOID WhWorkThread(PVOID ctx)
                 host->WorkTimed = TRUE;
                 KeReleaseSpinLock(&host->HostLock, irql);
             }
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+            RdcuIoTrTurn(RDCU_IOT_WORK, start, 1, 0, 0, 0);
+#endif
             continue;
         }
         if (!timed || left > 100) {
             left = 100;
         }
         due = WhDue((ULONG)left);
-        (void)KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+        RdcuIoTrTurn(RDCU_IOT_WORK, start, 0, 0, 0, 0);
+#endif
+        (void)KeWaitForMultipleObjects(waitCount, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
     }
     WhStopLine("msprobe: whwork loop left");
     /* the detach has begun, so no call is queued from here (RdcuClWhCall
@@ -847,6 +1398,11 @@ static VOID WhWorkThread(PVOID ctx)
         RdcuClAwUnbind(host->Dev);
     }
     host->Dev = NULL;
+#ifdef RDCU_IOS_PERF
+    if (s == RDCUCL_OK && WhPerfHost(0)) {
+        (void)KeWaitForSingleObject(&WhPerfIdle, Executive, KernelMode, FALSE, NULL);
+    }
+#endif
     WhLogDrain();
     (void)KeSetEvent(&host->Exited, IO_NO_INCREMENT, FALSE);
     (void)PsTerminateSystemThread(STATUS_SUCCESS);

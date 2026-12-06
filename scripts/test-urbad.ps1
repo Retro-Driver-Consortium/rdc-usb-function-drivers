@@ -97,6 +97,9 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-urbad
 
 # Each altered copy: a name, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "bulk-in-over-length-succeeds"; Old = "status = RDCUCL_E_BABBLE;"; New = "status = RDCUCL_OK;" },
+    @{ Name = "iso-in-over-length-succeeds"; Old = "pkt->Status = RDCUCL_E_BABBLE;"; New = ";" },
+    @{ Name = "iso-in-over-length-counted"; Old = "            pkt->Actual = 0;`r`n        } else {`r`n            pkt->Actual = length;"; New = "            pkt->Actual = pkt->Length;`r`n        } else {`r`n            pkt->Actual = length;" },
     @{ Name = "cancel98-one"; Old = "(usbd == RDCUCL_AU_US_CANCELED_98 || usbd == RDCUCL_AU_US_CANCELING_98)"; New = "(usbd == RDCUCL_AU_US_CANCELED_98)" },
     @{ Name = "timeout-ignored"; Old = "if (how == RDCUCL_AU_HOW_TIMEOUT) {"; New = "if (how == 99UL) {" },
     @{ Name = "code-is-value"; Old = "ULONG code = RDCUCL_AU_USBD_CODE(usbd);"; New = "ULONG code = usbd;" },
@@ -143,7 +146,7 @@ $Mutants = @(
     @{ Name = "companion-short"; Old = "(config[at + 1] == AU_DT_SS_COMPANION && b < 6)) {"; New = "(config[at + 1] == AU_DT_SS_COMPANION && b < 2)) {" },
     @{ Name = "iso-asap-lost"; Old = "*flags |= RDCUCL_AU_TF_ASAP;"; New = "*flags |= 0UL;" },
     @{ Name = "iso-wrap"; Old = "if (at >= xfer->Length) {"; New = "if (at > 0xFFFFFFF0UL) {" },
-    @{ Name = "iso-in-unbounded"; Old = "pkt->Actual = length > pkt->Length ? pkt->Length : length;"; New = "pkt->Actual = length;" },
+    @{ Name = "iso-in-unbounded"; Old = "if (length > pkt->Length) {"; New = "if (length > 0xFFFFFFFFUL - 1UL) {" },
     @{ Name = "iso-out-failed-counted"; Old = "pkt->Actual = pkt->Status == RDCUCL_OK ? pkt->Length : 0UL;"; New = "pkt->Actual = pkt->Length;" },
     # draft 0.3 (record 0031, section 15)
     @{ Name = "bad-frame-as-io"; Old = "        return RDCUCL_E_BAD_FRAME;"; New = "        return RDCUCL_E_IO;" },
@@ -204,6 +207,40 @@ $Mutants = @(
 # The kernel part's and the WDM host's altered copies (record 0031,
 # section 12): a name, the file, the fragment and its replacement.
 $KMutants = @(
+    @{ Name = "perf-counts-protocol-urbs"; File = "rdcuclaw.c"; Perf = $true; Old = "if (s->TraceData) {`r`n            s->TraceRoute->Urbs++;"; New = "if (s->TraceData || s->TraceSent != 0) {`r`n            s->TraceRoute->Urbs++;" },
+    @{ Name = "perf-start-misses-cadence"; File = "rdcuipwd.h"; Perf = $true; Old = "WhPerfCadence.LastWrite = RdcuClClockMs();"; New = "WhPerfCadence.LastWrite = RdcuClClockMs() - 5000UL;" },
+    @{ Name = "perf-writes-at-dpc"; File = "rdcuipwd.h"; Perf = $true; Old = "if (!WhPerfActive || KeGetCurrentIrql() != PASSIVE_LEVEL) {"; New = "if (!WhPerfActive) {" },
+    @{ Name = "perf-no-final-snapshot"; File = "rdcuipwd.h"; Perf = $true; Old = "WhPerfStopping = TRUE;`r`n            WhPerfFlushing"; New = "WhPerfStopping = FALSE;`r`n            WhPerfFlushing" },
+    @{ Name = "perf-absent-switch-enables"; File = "rdcuipwd.h"; Perf = $true; Old = "BOOLEAN on = FALSE;"; New = "BOOLEAN on = TRUE;" },
+    @{ Name = "perf-disabled-iop-atomics"; File = "rdcuclwh.c"; Perf = $true; Old = "void RdcuIoTrIop(int change)`r`n{`r`n#ifdef RDCU_IOS_PERF`r`n    if (WhIoHz == 0) {`r`n        return;`r`n    }`r`n#endif"; New = "void RdcuIoTrIop(int change)`r`n{" },
+    @{ Name = "perf-shutdown-finishes-before-drain"; File = "rdcuipwd.h"; Perf = $true; Old = "final = WhPerfStopping && WhPerfHosts == 0 && WhPerfCadence.Outstanding == 0;"; New = "final = WhPerfStopping;" },
+    @{ Name = "perf-poweroff-no-settle"; File = "rdcuipwd.h"; Perf = $true; Old = "final || settle, WhPerfFlushing"; New = "final, WhPerfFlushing" },
+    @{ Name = "perf-failed-final-finishes"; File = "rdcuipwd.h"; Perf = $true; Old = "if (final && ok) {"; New = "if (final) {" },
+    @{ Name = "perf-route-send-unlocked"; File = "rdcuclaw.c"; Perf = $true; Old = "KeAcquireSpinLock(&dev->Lock, &irql);`r`n        s->TraceSent"; New = "irql = 0;`r`n        s->TraceSent"; Drop = "        KeReleaseSpinLock(&dev->Lock, irql);`r`n    }`r`n#endif`r`n#if defined(RDCUMS_PROBE)" },
+    @{ Name = "perf-route-retire-unlocked"; File = "rdcuclaw.c"; Perf = $true; Old = "KeAcquireSpinLock(&dev->Lock, &irql);`r`n        if (data) {"; New = "(void)dev; (void)irql;`r`n        if (data) {"; Drop = "        KeReleaseSpinLock(&dev->Lock, irql);`r`n    }`r`n    if (data) {" },
+    @{ Name = "perf-disabled-samples-leg"; File = "rdcuipwd.h"; Perf = $true; Old = "if (!WhPerfActive) {`r`n        return;`r`n    }`r`n    KeAcquireSpinLock(&WhIoLock, &irql);`r`n    IpLeg"; New = "KeAcquireSpinLock(&WhIoLock, &irql);`r`n    IpLeg" },
+    @{ Name = "perf-off-counts-events"; File = "rdcuclwh.c"; Perf = $true; Old = "KeInitializeEvent(&WhPerfIdle, NotificationEvent, TRUE);"; New = "KeInitializeEvent(&WhPerfIdle, NotificationEvent, TRUE); WhPerfCountEvents = TRUE;" },
+    @{ Name = "perf-stop-leaves-timing"; File = "rdcuclwh.c"; Perf = $true; Old = "WhPerfCountEvents = WhPerfActive = FALSE;`r`n    WhIoHz = 0;"; New = "WhPerfCountEvents = FALSE;" },
+    @{ Name = "perf-restart-keeps-stop"; File = "rdcuclwh.c"; Perf = $true; Old = "WhPerfStopping = WhPerfWriting = WhPerfFlushing = FALSE;"; New = "WhPerfWriting = WhPerfFlushing = FALSE;" },
+    @{ Name = "perf-readd-keeps-cadence"; File = "rdcuipwd.h"; Perf = $true; Old = "if (WhPerfHosts == 0) {"; New = "if (WhPerfHosts == 0 && WhPerfSeq == 0) {" },
+    @{ Name = "wh-heartbeat-no-cancel"; File = "rdcuclwh.c"; Heartbeat = $true; Old = "(void)KeCancelTimer(&WhIoTimer);"; New = "(void)0;" },
+    @{ Name = "wh-heartbeat-rearms-after-stop"; File = "rdcuclwh.c"; Heartbeat = $true; Old = "if (!WhIoStopped && !WhIoStopNoted) {`r`n        WhIoDue"; New = "if (WhIoHz != 0) {`r`n        WhIoDue" },
+    @{ Name = "wh-heartbeat-ignores-stop"; File = "rdcuclwh.c"; Heartbeat = $true; Old = "if (WhIoStopped || WhIoStopNoted) {"; New = "if ((WhIoStopped && WhIoHz == 0) || WhIoStopNoted) {" },
+    @{ Name = "wh-heartbeat-unlocked-sample"; File = "rdcuclwh.c"; Heartbeat = $true; Old = "hz = WhIoHz;`r`n    now = RdcuIoTrNow();"; New = "hz = WhIoHz;`r`n    KeReleaseSpinLock(&WhIoLock, irql);`r`n    now = RdcuIoTrNow();`r`n    KeAcquireSpinLock(&WhIoLock, &irql);" },
+    @{ Name = "wh-heartbeat-leaves-dpc-queued"; File = "rdcuclwh.c"; Heartbeat = $true; Old = "(void)KeRemoveQueueDpc(&WhIoDpc);"; New = "(void)0;" },
+    @{ Name = "control-in-short-over-length"; File = "rdcuclaw.c"; Show = $true; Old = "if (s == RDCUCL_OK || s == RDCUCL_E_SHORT) {"; New = "if (s == RDCUCL_OK) {" },
+    @{ Name = "control-in-over-length-count"; File = "rdcuclaw.c"; Show = $true; Old = "moved = 0;`r`n            } else {`r`n                moved = plan.Length;"; New = "moved = plan.Length;`r`n            } else {`r`n                moved = plan.Length;" },
+    @{ Name = "perf-stop-no-wake"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "WhPerfFlushing = TRUE;`r`n            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);"; New = "WhPerfFlushing = TRUE;" },
+    @{ Name = "perf-late-piece-no-wake"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "WhPerfSettle = TRUE;`r`n            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);"; New = "WhPerfSettle = TRUE;" },
+    @{ Name = "perf-settle-write-lost"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "        if (settle && !ok) {`r`n            WhPerfSettle = TRUE;`r`n        }`r`n"; New = "" },
+    @{ Name = "perf-critical-note-takes-lock"; File = "rdcuclwh.c"; Perf = $true; Heartbeat = $true; Show = $true; Old = "    (void)InterlockedExchange((LONG *)&WhIoStopNoted, 1);"; New = "    RdcuIoPerfStopRequest();" },
+    @{ Name = "perf-critical-note-misses-piece"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "        WhPerfPromoteStopNote();`r`n"; New = "" },
+    @{ Name = "heartbeat-rearms-after-stop-note"; File = "rdcuclwh.c"; Heartbeat = $true; Show = $true; Old = "if (!WhIoStopped && !WhIoStopNoted) {"; New = "if (!WhIoStopped) {" },
+    @{ Name = "perf-stop-flush-write-lost"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "        if (stopFlush && !ok && !final) {`r`n            WhPerfFlushing = TRUE;"; New = "        if (stopFlush && !ok && !final) {`r`n            (void)0;" },
+    @{ Name = "perf-stop-write-retries-unbounded"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "++WhPerfStopFailures =="; New = "WhPerfStopFailures ==" },
+    @{ Name = "perf-success-resets-stop-failures"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "    if (!ok && stopping && ++WhPerfStopFailures"; New = "    if (ok) WhPerfStopFailures = 0;`r`n    if (!ok && stopping && ++WhPerfStopFailures" },
+    @{ Name = "perf-restart-keeps-stop-note"; File = "rdcuclwh.c"; Perf = $true; Show = $true; Old = "    WhIoStopNoted = 0;"; New = "    (void)0;" },
+    @{ Name = "control-in-over-length-succeeds"; File = "rdcuclaw.c"; Old = "s = RDCUCL_E_BABBLE;"; New = ";" },
     @{ Name = "size-alt-default"; File = "rdcuclaw.c"; Old = "number, alt, count, dev->MaxTransfer);"; New = "number, alt, count, RDCUCL_AU_DEFAULT_TRANSFER);" },
     @{ Name = "size-config-default"; File = "rdcuclaw.c"; Old = "Number, 0, counts[i], dev->MaxTransfer);"; New = "Number, 0, counts[i], RDCUCL_AU_DEFAULT_TRANSFER);" },
     @{ Name = "size-query-default"; File = "rdcuclaw.c"; Old = "*value = dev->MaxTransfer;"; New = "*value = RDCUCL_AU_DEFAULT_TRANSFER;" },
@@ -263,7 +300,7 @@ $KMutants = @(
     @{ Name = "wh-bare-reset"; File = "rdcuclwh.c"; Old = "        if (host->Dev != NULL) {`r`n            s = RdcuClAwSetReset("; New = "        if (host != NULL) {`r`n            s = RdcuClAwSetReset(" },
     @{ Name = "wh-clock"; File = "rdcuclwh.c"; Old = "return (ULONG)(KeQueryInterruptTime() / 10000);"; New = "return (ULONG)(KeQueryInterruptTime() / 1000);" },
     @{ Name = "wh-sleep"; File = "rdcuclwh.c"; Old = "return RDCUCL_WAIT_ELAPSED;"; New = "return RDCUCL_WAIT_CANCELLED;" },
-    @{ Name = "wh-memory-zero"; File = "rdcuclwh.c"; Old = "        WhZero(p, size);"; New = "        WhZero(p, size > 4 ? 4 : size);" },
+    @{ Name = "wh-memory-zero"; File = "rdcuclwh.c"; Old = "        RdcuMemFill(p, 0, clear);"; New = "        RdcuMemFill(p, 0, clear > 4 ? 4 : clear);" },
     @{ Name = "wh-dma-devaddr"; File = "rdcuclwh.c"; Old = "*devaddr = at.LowPart;"; New = "*devaddr = 0;" },
     @{ Name = "wh-dma-pool"; File = "rdcuclwh.c"; Old = "p = MmAllocateContiguousMemory(size, highest);"; New = "p = ExAllocatePoolWithTag(NonPagedPool, size, WH_TAG); (void)highest;" },
     @{ Name = "wh-log-unbounded"; File = "rdcuclwh.c"; Old = "if (n < WH_LOG_SIZE - WhLogUsed) {"; New = "if (n < WH_LOG_SIZE - WhLogUsed + 0x10000UL) {" },
@@ -273,6 +310,7 @@ $KMutants = @(
     @{ Name = "wh-call-before-attach"; File = "rdcuclwh.c"; Old = "    if (!host->Attached || host->Detaching) {"; New = "    if (host->Detaching) {" },
     @{ Name = "wh-call-unanswered"; File = "rdcuclwh.c"; Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);"; New = "        (void)0;" },
     @{ Name = "wh-call-run-at-detach"; File = "rdcuclwh.c"; Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);"; New = "        call->Fn(host->Inst, call->Context);`r`n        WhAnswer(call, RDCUCL_OK);" },
+    @{ Name = "wh-clears-pool-tail"; File = "rdcuclwh.c"; Old = "RdcuMemFill(p, 0, clear);"; New = "RdcuMemFill(p, 0, size);" },
     @{ Name = "wh-call-result"; File = "rdcuclwh.c"; Old = "            WhAnswer(call, RDCUCL_OK);"; New = "            WhAnswer(call, RDCUCL_E_CANCELLED);" },
     @{ Name = "wh-call-lifo"; File = "rdcuclwh.c"; Old = "    if (host->CallTail != NULL) {`r`n        host->CallTail->Next = &call;`r`n    } else {`r`n        host->CallHead = &call;`r`n    }`r`n    host->CallTail = &call;"; New = "    call.Next = host->CallHead;`r`n    host->CallHead = &call;`r`n    if (host->CallTail == NULL) {`r`n        host->CallTail = &call;`r`n    }" },
     @{ Name = "wh-suspend-direct"; File = "rdcuclwh.c"; Old = "        s = RdcuClWhCall(host, WhSuspendFn, &call);"; New = "        WhSuspendFn(host->Inst, &call);" },
@@ -449,7 +487,7 @@ function Build-K {
     # the storage core's units beside them; with -Midi, the MIDI front end's
     # glue test (rdcumdwt.c, which includes rdcuclwx.c) with the glue and the
     # MIDI engine beside them.
-    param([string]$Dir, [string]$Tool, [string[]]$Opt, [string]$From = "", [switch]$Bulk, [switch]$Midi, [switch]$IsoTrace)
+    param([string]$Dir, [string]$Tool, [string[]]$Opt, [string]$From = "", [switch]$Bulk, [switch]$Midi, [switch]$IsoTrace, [switch]$Heartbeat, [switch]$Perf)
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     $name = if ($Bulk) { "rdcumsbw" } elseif ($Midi) { "rdcumdwt" } else { "rdcuclwx" }
     $exe = Join-Path $Dir "$name.exe"
@@ -474,7 +512,7 @@ function Build-K {
         }
     }
     # the test's kernel before any kit's
-    $incs = @($KFake, $Adapt, $Inc)
+    $incs = @($KFake, $Adapt, $Inc, (Join-Path $Root "src\common"))
     if (-not $Bulk -and -not $Midi) {
         $srcs += $UasUnits + @(Join-Path $CdromDir "rdcuomc.c")
         $incs += @($UasDir, $CdromDir)
@@ -482,6 +520,17 @@ function Build-K {
     }
     if ($Bulk) { $incs += $BInc }
     if ($Midi) { $incs += $MidiDir }
+    if ($Heartbeat) {
+        $Opt += @("/DRDCU_IOS_INSTRUMENT", "/DRDCUCL_LOG_E9", "/DRDCU_IOTR_HOST_TEST")
+    }
+    if ($Perf) {
+        $Opt += $(if ($Tool -eq "ow") { @("-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF", "-dRDCU_IOT_PERF_TEST") }
+                  else { @("/DRDCU_IOS_PERF", "/DRDCU_IOT_PERF_TEST") })
+        if ($Tool -ne "ow" -and -not $Heartbeat) { $Opt += "/DRDCU_IOS_INSTRUMENT" }
+    }
+    if ($Heartbeat -or $Perf) {
+        $srcs += Join-Path $Root "src\common\rdcuclut.c"
+    }
     # the storage core and the MIDI engine are held to /W3 /WX, as their images are built (build-msfe.ps1,
     # build-midi.ps1); the rest to /W4
     $warn = if ($Bulk -or $Midi) { "/W3" } else { "/W4" }
@@ -532,8 +581,8 @@ function Build-K {
 }
 
 function Run-KLeg {
-    param([string]$Name, [string]$Tool, [string[]]$Opt, [switch]$IsoTrace)
-    $exe = Build-K (Join-Path $Out $Name) $Tool $Opt -IsoTrace:$IsoTrace
+    param([string]$Name, [string]$Tool, [string[]]$Opt, [switch]$IsoTrace, [switch]$Heartbeat, [switch]$Perf)
+    $exe = Build-K (Join-Path $Out $Name) $Tool $Opt -IsoTrace:$IsoTrace -Heartbeat:$Heartbeat -Perf:$Perf
     if ($exe -eq "") { Write-Host "$Name`: BUILD FAILED"; return $false }
     $r = Run-One $exe
     $fails = @($r.Text | Where-Object { $_ -match "^(FAIL|FATAL)" })
@@ -593,6 +642,9 @@ try {
     $klegs = @(@{ Name = "k-msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "k-msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
     foreach ($l in $klegs) { if (-not (Run-KLeg $l.Name "cl" $l.Opt)) { $bad = $true } }
     if (-not (Run-KLeg "k-msvc6-iso-trace" "cl" @("/MD", "/Za", "/Od") -IsoTrace)) { $bad = $true }
+    if (-not (Run-KLeg "k-msvc6-heartbeat" "cl" @("/MD", "/Za", "/Od") -Heartbeat)) { $bad = $true }
+    if (-not (Run-KLeg "k-msvc6-perf" "cl" @("/MD", "/Za", "/Od") -Perf)) { $bad = $true }
+    if (-not (Run-KLeg "k-msvc6-perf-loge9" "cl" @("/MD", "/Za", "/Od") -Perf -Heartbeat)) { $bad = $true }
     $blegs = @(@{ Name = "b-msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "b-msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
     foreach ($l in $blegs) { if (-not (Run-BLeg $l.Name "cl" $l.Opt)) { $bad = $true } }
     $wlegs = @(@{ Name = "w-msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "w-msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
@@ -642,11 +694,25 @@ try {
             if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
             $dir = Join-Path $Out ("kmutant-" + $mu.Name)
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
-            $exe = Build-K $dir "cl" @("/MD", "/Za", "/Od") $dir
+            $altered = $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length)
+            if ($mu.ContainsKey("Drop")) {
+                $drop = $mu.Drop
+                $end = $altered.IndexOf($drop, $at, [System.StringComparison]::Ordinal)
+                if ($end -lt 0) { Write-Host "altered copy $($mu.Name): unlock not found"; return "not applied" }
+                $altered = $altered.Remove($end, $drop.IndexOf("`n") + 1)
+            }
+            [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $altered, (New-Object System.Text.ASCIIEncoding))
+            if ($mu.File -eq "rdcuipwd.h") {
+                Copy-Item -LiteralPath (Join-Path $Adapt "rdcuclwh.c") -Destination $dir
+            }
+            $exe = Build-K $dir "cl" @("/MD", "/Za", "/Od") $dir -Heartbeat:($mu.ContainsKey("Heartbeat")) -Perf:($mu.ContainsKey("Perf"))
             if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
             $r = Run-One $exe
             # caught by a failed check, a fatal stop or a fault: any exit but 0
+            if ($mu.ContainsKey("Show") -and $r.Code -ne 0) {
+                Write-Host "altered copy $($mu.Name): exit $($r.Code)"
+                $r.Text | Where-Object { $_ -match "^(FAIL|rdcuclwx:)" } | ForEach-Object { Write-Host $_ }
+            }
             if ($r.Code -eq 0) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
             return "caught"
         }
@@ -720,6 +786,7 @@ try {
         $env:LIB = $null
         if (-not (Run-Leg "ow" "ow" @("-ox"))) { $bad = $true }
         if (-not (Run-KLeg "k-ow" "ow" @("-ox"))) { $bad = $true }
+        if (-not (Run-KLeg "k-ow-perf" "ow" @("-ox") -Perf)) { $bad = $true }
         if (-not (Run-BLeg "b-ow" "ow" @("-ox"))) { $bad = $true }
         if (-not (Run-WLeg "w-ow" "ow" @("-ox"))) { $bad = $true }
     }

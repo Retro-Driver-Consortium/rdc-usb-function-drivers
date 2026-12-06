@@ -13,6 +13,9 @@
 #define RDCUCLSX_H
 
 #include "rdcuclsv.h"
+#ifdef RDCU_IOS_PERF
+#include "rdcuiotr.h"
+#endif
 
 typedef struct RdcuClSync {
     RDCUCL_HOST        *Host;
@@ -25,6 +28,10 @@ typedef struct RdcuClSync {
     /* What the core reads after a call, each once set never cleared. */
     BOOLEAN             Detached;       /* a wait was cancelled: the instance is being detached */
     BOOLEAN             Kept;           /* X or a buffer is the layer below's for the run */
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_ROUTE *PerfRoute;
+    int PerfData;
+#endif
 } RDCUCL_SYNC;
 
 /* max_length: at most what every pipe used with the context was opened

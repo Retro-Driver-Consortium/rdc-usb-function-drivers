@@ -540,7 +540,8 @@ static void InDone(RDCUCL_XFER *x)
     RDCUCL_STATUS st = x->Status, end = RDCUCL_OK;
     RDCUCL_TOKEN tok;
     PR_TELL t;
-    ULONG got = x->Actual;
+    /* Babble's bounded count does not prove any received bytes. */
+    ULONG got = st == RDCUCL_E_BABBLE ? 0 : x->Actual;
     UCHAR *to = NULL;
     BOOLEAN wake = FALSE, ends = TRUE;
 
@@ -567,7 +568,7 @@ static void InDone(RDCUCL_XFER *x)
             wake = TRUE;
         } else if (op->Cancel || inst->Paused || inst->Resetting) {
             end = RDCUCL_E_CANCELLED;
-        } else if (op->GiveUp) {
+        } else if (op->GiveUp && st != RDCUCL_E_BABBLE) {
             end = RDCUCL_OK;                /* at the read's limit: what came */
         } else {
             /* the pipe reset, then the end with no bytes (usbprn.c UpRead) */

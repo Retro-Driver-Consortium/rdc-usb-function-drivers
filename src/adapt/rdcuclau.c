@@ -400,6 +400,10 @@ RDCUCL_STATUS RdcuClAuBulkEnd(const RDCUCL_AU_PIPE *pipe,
                               RDCUCL_STATUS zlp_status, ULONG *actual)
 {
     if (*actual > xfer->Length) {
+        /* A successful IN with an impossible count proves no prefix. */
+        if (pipe->In && status == RDCUCL_OK) {
+            status = RDCUCL_E_BABBLE;
+        }
         *actual = xfer->Length;
     }
     if (status != RDCUCL_OK) {
@@ -435,7 +439,15 @@ ULONG RdcuClAuIsoPacketEnd(const RDCUCL_AU_PIPE *pipe, RDCUCL_ISO_PACKET *pkt,
     /* a packet's status has no IRP of its own: success for the NTSTATUS */
     pkt->Status = RdcuClAuMapStatus(0UL, usbd, RDCUCL_AU_HOW_NONE);
     if (pipe->In) {
-        pkt->Actual = length > pkt->Length ? pkt->Length : length;
+        if (length > pkt->Length) {
+            /* An impossible count proves none of the packet's bytes. */
+            if (pkt->Status == RDCUCL_OK) {
+                pkt->Status = RDCUCL_E_BABBLE;
+            }
+            pkt->Actual = 0;
+        } else {
+            pkt->Actual = length;
+        }
     } else {
         pkt->Actual = pkt->Status == RDCUCL_OK ? pkt->Length : 0UL;
     }

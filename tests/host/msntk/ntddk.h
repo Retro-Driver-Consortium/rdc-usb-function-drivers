@@ -58,7 +58,17 @@ typedef union { LONGLONG QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
 #define STATUS_BUFFER_OVERFLOW          ((NTSTATUS)0x80000005L)
 #define STATUS_UNSUCCESSFUL             ((NTSTATUS)0xC0000001L)
 #define STATUS_NO_SUCH_DEVICE           ((NTSTATUS)0xC000000EL)
+#define STATUS_VERIFY_REQUIRED          ((NTSTATUS)0x80000016L)
+#define STATUS_WRONG_VOLUME              ((NTSTATUS)0xC0000012L)
+#define STATUS_DEVICE_NOT_READY          ((NTSTATUS)0xC00000A3L)
+#define STATUS_NO_MEDIA_IN_DEVICE       ((NTSTATUS)0xC0000013L)
+#define STATUS_UNRECOGNIZED_MEDIA        ((NTSTATUS)0xC0000014L)
+#define STATUS_UNRECOGNIZED_VOLUME       ((NTSTATUS)0xC000014FL)
+#define STATUS_SHARING_VIOLATION        ((NTSTATUS)0xC0000043L)
+#define STATUS_MEDIA_WRITE_PROTECTED    ((NTSTATUS)0xC00000A2L)
+#define STATUS_NOT_IMPLEMENTED          ((NTSTATUS)0xC0000002L)
 #define STATUS_NOT_SUPPORTED            ((NTSTATUS)0xC00000BBL)
+#define STATUS_ACCESS_DENIED            ((NTSTATUS)0xC0000022L)
 #define STATUS_INVALID_PARAMETER        ((NTSTATUS)0xC000000DL)
 #define STATUS_INVALID_DEVICE_REQUEST   ((NTSTATUS)0xC0000010L)
 #define STATUS_OBJECT_TYPE_MISMATCH     ((NTSTATUS)0xC0000024L)
@@ -78,7 +88,7 @@ typedef union { LONGLONG QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
 #define PASSIVE_LEVEL 0
 #define DISPATCH_LEVEL 2
 #define PAGE_SIZE 0x1000
-enum { NonPagedPool };
+enum { NonPagedPool, PagedPool };
 enum { Executive };
 enum { KernelMode };
 enum { NotificationEvent, SynchronizationEvent };
@@ -110,10 +120,23 @@ typedef struct {
 
 typedef struct { NTSTATUS Status; ULONG Information; } IO_STATUS_BLOCK, *PIO_STATUS_BLOCK;
 
+#define SYNCHRONIZE             0x00100000UL
+#define FILE_READ_DATA          0x00000001UL
+#define FILE_WRITE_DATA         0x00000002UL
+#define FILE_SHARE_READ         0x00000001UL
+#define FILE_SHARE_WRITE        0x00000002UL
+#define FILE_OPEN               0x00000001UL
+#define FILE_SYNCHRONOUS_IO_NONALERT 0x00000020UL
+#define METHOD_BUFFERED         0
+#define FILE_ANY_ACCESS         0
+#define CTL_CODE(type, function, method, access) \
+    (((type) << 16) | ((access) << 14) | ((function) << 2) | (method))
+#define FILE_DEVICE_FILE_SYSTEM 0x00000009UL
 #define FILE_READ_ATTRIBUTES    0x00000080UL
 #define FILE_DEVICE_CONTROLLER  0x00000004UL
 #define FILE_DEVICE_DISK        0x00000007UL
 #define FILE_DEVICE_DISK_FILE_SYSTEM 0x00000008UL
+#define FILE_DEVICE_MASS_STORAGE 0x0000002dUL
 #define FILE_WORD_ALIGNMENT     0x00000001UL
 #define DO_VERIFY_VOLUME        0x00000002UL
 #define DO_DIRECT_IO            0x00000010UL
@@ -123,11 +146,39 @@ typedef struct { NTSTATUS Status; ULONG Information; } IO_STATUS_BLOCK, *PIO_STA
 #define IRP_MJ_CREATE                   0x00
 #define IRP_MJ_CLOSE                    0x02
 #define IRP_MJ_READ                     0x03
+#define IRP_MJ_FLUSH_BUFFERS            0x09
+#define IRP_MJ_FILE_SYSTEM_CONTROL      0x0d
 #define IRP_MJ_DEVICE_CONTROL           0x0e
 #define IRP_MJ_INTERNAL_DEVICE_CONTROL  0x0f
 #define IRP_MJ_SHUTDOWN                 0x10
 #define IRP_MJ_CLEANUP                  0x12
+#define IRP_MJ_POWER                    0x16
+#define IRP_MJ_PNP                      0x1b
+#define IRP_MN_USER_FS_REQUEST          0x00
+#define IRP_MN_SET_POWER                0x02
+#define IRP_MN_QUERY_POWER              0x03
+#define IRP_MN_START_DEVICE             0x00
+#define IRP_MN_QUERY_REMOVE_DEVICE      0x01
+#define IRP_MN_REMOVE_DEVICE            0x02
+#define IRP_MN_CANCEL_REMOVE_DEVICE     0x03
+#define IRP_MN_STOP_DEVICE              0x04
+#define IRP_MN_QUERY_STOP_DEVICE        0x05
+#define IRP_MN_CANCEL_STOP_DEVICE       0x06
+#define IRP_MN_QUERY_DEVICE_RELATIONS   0x07
+#define IRP_MN_QUERY_CAPABILITIES       0x09
+#define IRP_MN_QUERY_DEVICE_TEXT        0x0c
+#define IRP_MN_QUERY_ID                 0x13
+#define IRP_MN_SURPRISE_REMOVAL         0x17
 #define IRP_MJ_SCSI                     IRP_MJ_INTERNAL_DEVICE_CONTROL
+
+typedef enum { BusRelations, EjectionRelations, PowerRelations, RemovalRelations, TargetDeviceRelation }
+    DEVICE_RELATION_TYPE;
+enum { BusQueryDeviceID, BusQueryHardwareIDs, BusQueryCompatibleIDs, BusQueryInstanceID };
+enum { DeviceTextDescription, DeviceTextLocationInformation };
+typedef struct {
+    BOOLEAN RawDeviceOK, SurpriseRemovalOK, UniqueID, Removable;
+    ULONG Address, UINumber;
+} DEVICE_CAPABILITIES, *PDEVICE_CAPABILITIES;
 
 struct _IRP;
 struct _DEVICE_OBJECT;
@@ -150,6 +201,7 @@ typedef struct _DEVICE_OBJECT {
     int References;
     int Deleted;                    /* the test's */
 } DEVICE_OBJECT, *PDEVICE_OBJECT;
+typedef struct { ULONG Count; PDEVICE_OBJECT Objects[1]; } DEVICE_RELATIONS, *PDEVICE_RELATIONS;
 
 typedef struct { PDEVICE_OBJECT DeviceObject; UNICODE_STRING FileName; int References; } FILE_OBJECT, *PFILE_OBJECT;
 
@@ -174,6 +226,10 @@ typedef struct {
     PDEVICE_OBJECT DeviceObject;
     PFILE_OBJECT FileObject;
     union {
+        struct { int IdType; } QueryId;
+        struct { int DeviceTextType; } QueryDeviceText;
+        struct { PDEVICE_CAPABILITIES Capabilities; } DeviceCapabilities;
+        struct { DEVICE_RELATION_TYPE Type; } QueryDeviceRelations;
         struct { struct _SCSI_REQUEST_BLOCK *Srb; } Scsi;
         struct { ULONG OutputBufferLength; ULONG InputBufferLength; ULONG IoControlCode; } DeviceIoControl;
     } Parameters;
@@ -207,6 +263,7 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
 NTSTATUS KeWaitForMultipleObjects(ULONG count, PVOID objs[], int type, int reason, int mode, BOOLEAN alertable,
                                   PLARGE_INTEGER timeout, PVOID blocks);
 KIRQL KeGetCurrentIrql(void);
+NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER delay);
 PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag);
 void ExFreePool(PVOID p);
 NTSTATUS IoCreateDevice(PDRIVER_OBJECT driver, ULONG extension, PUNICODE_STRING name, ULONG type,
@@ -216,10 +273,14 @@ NTSTATUS IoCreateSymbolicLink(PUNICODE_STRING link, PUNICODE_STRING target);
 NTSTATUS IoDeleteSymbolicLink(PUNICODE_STRING link);
 void RtlInitUnicodeString(PUNICODE_STRING s, const WCHAR *text);
 void IofCompleteRequest(PIRP irp, int boost);
+void PoStartNextPowerIrp(PIRP irp);
 PVOID MmMapLockedPages(PMDL mdl, int mode);
 NTSTATUS PsCreateSystemThread(PHANDLE h, ULONG access, PVOID attributes, HANDLE process, PVOID client,
                               PKSTART_ROUTINE routine, PVOID context);
 NTSTATUS ZwClose(HANDLE h);
+NTSTATUS ZwCreateFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attrs, PIO_STATUS_BLOCK Ios,
+                      PLARGE_INTEGER AllocationSize, ULONG Attributes, ULONG Share, ULONG Disposition,
+                      ULONG Options, PVOID Ea, ULONG EaLength);
 NTSTATUS ZwCreateKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs, ULONG Title,
                      PUNICODE_STRING Class, ULONG Options, PULONG Disposition);
 NTSTATUS ZwDeleteKey(HANDLE Key);
@@ -231,7 +292,11 @@ NTSTATUS PsTerminateSystemThread(NTSTATUS Status);
 NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJECT *File, PDEVICE_OBJECT *Device);
 NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, ACCESS_MASK Access, PVOID Type,
                                    int Mode, PVOID *Object, PVOID Information);
+void ObReferenceObject(PVOID Object);
 void ObDereferenceObject(PVOID Object);
+PDEVICE_OBJECT IoGetRelatedDeviceObject(PFILE_OBJECT File);
+PIRP IoBuildSynchronousFsdRequest(ULONG Major, PDEVICE_OBJECT Device, PVOID Buffer, ULONG Length,
+                                 PLARGE_INTEGER Offset, PKEVENT Done, PIO_STATUS_BLOCK Ios);
 PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, ULONG InLen, PVOID Out,
                                   ULONG OutLen, BOOLEAN Internal, PKEVENT Done, PIO_STATUS_BLOCK Ios);
 NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp);

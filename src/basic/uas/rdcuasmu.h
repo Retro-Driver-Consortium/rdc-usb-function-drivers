@@ -38,6 +38,9 @@ typedef struct RdcuUasMu {
     RDCUCL_INST  *(*Enter)(PVOID Fe);
     void          (*Leave)(PVOID Fe);
     PVOID           Fe;
+    PVOID         (*AllocPrefix)(ULONG Size, ULONG Clear); /* optional WDM pool allocation */
+    ULONG           MaxXfer;                    /* negotiated engine capacity */
+    ULONG           IosPieceBytes;              /* optional cap shared with the IOS side */
     ULONG           Count;                      /* the units, by place */
     ULONG           Lun[RDCUUAS_MAX_LUNS];      /* the engine's number of each */
 } RDCUUAS_MU;
@@ -53,6 +56,7 @@ void RdcuUasMuInit(RDCUUAS_MU *Mu, RDCUCL_HOST *Host, RDCUCL_INST *(*Enter)(PVOI
    to the engine and answered. Context: work of the unit core's instance;
    no lock held. May wait. */
 void RdcuUasMuCommand(void *Context, RDCUMS_XCMD *Cmd);
+ULONG RdcuUasMuBridgeHeader(void);
 void RdcuUasMuSubmit(void *Context, const RDCUMS_XCMD *Cmd,
                      RDCUMS_XDONE Done, void *DoneContext);
 

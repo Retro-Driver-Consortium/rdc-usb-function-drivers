@@ -178,9 +178,8 @@ const char *UasReadFieldSetting(HANDLE key, const char *name, ULONG *value)
  * MaximumTransferLength, from
  * HKLM\SYSTEM\CurrentControlSet\Control\usbstor\VVVVPPPP (KB 2581464; the
  * device's idVendor and idProduct, four uppercase hex digits each) - the
- * key Windows' own usbstor.sys reads and the tools that set it write. On
- * the I/O Supervisor side 64 KiB is kept whatever the registry says,
- * and the read is harmless there. *r stays all zero when the
+ * key Windows' own usbstor.sys reads and the tools that set it write.
+ * *r stays all zero when the
  * key or the value is absent. PASSIVE_LEVEL.
  */
 static VOID UasReadLimit(USHORT vid, USHORT pid, UAS_REG_READ *r)
@@ -220,7 +219,7 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
     KIRQL irql;
     ULONG sent = UAS_POLICY_SENT_FAILED;
     ULONG busBytes, bytes, source, why;
-    ULONG piece;
+    ULONG piece, request;
     BOOLEAN ownIos;
 
     RdcuClUtSet(&reply, 0, sizeof(reply));
@@ -277,26 +276,25 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
                  (USHORT)(device[10] | ((USHORT)device[11] << 8)), &limit);
     bytes = UasDeviceLimit(bytes, source, limit.Found, limit.Type,
                            limit.Length, limit.Value, &source, &why);
-    /* In mapper mode the device value may only narrow the bus policy. */
-    if (policy->Mapper && bytes > busBytes) {
+    ownIos = (BOOLEAN)(RdcuPlatIsVmm() && !policy->Mapper);
+    request = ownIos ? UasRequestKB(policy->MaxRequestKB) : 0;
+
+    /* Mapper and opted-in IOS both require a bus grant for larger I/O. */
+    if ((policy->Mapper || request > 64) && bytes > busBytes) {
         bytes = busBytes;
         source = UAS_BR_TELE_SRC_BUS;
     }
-    /* The own-IOS bounce limit is also an engine limit. Mapper SRBs
-       use their supplied buffers and advertise their own limit above it. */
-    ownIos = (BOOLEAN)(RdcuPlatIsVmm() && !policy->Mapper);
-    bytes = UasCommandLimit(bytes, ceiling, ownIos);
-    piece = policy->MaxPieceKB;
-    if (ownIos) {
-        if (piece == 0 || piece > 64) {
-            piece = 64;
-        } else if (piece < 4) {
-            piece = 4;
-        }
-        piece -= piece % 4;
-        if (bytes > piece * 1024UL) {
-            bytes = piece * 1024UL;
-        }
+    bytes = UasCommandLimit(bytes, ceiling, request);
+    piece = policy->MaxPieceKB == 0 && bytes > 0x10000UL ? bytes / 1024UL : UasPieceKB(policy->MaxPieceKB);
+    /* The legacy route applied this cap to the engine. Large IOS keeps
+       the request capacity and applies the explicit cap to its pieces. */
+    if (ownIos && bytes <= 0x10000UL && bytes > piece * 1024UL) {
+        bytes = piece * 1024UL;
+    }
+    if (ownIos && policy->MaxRequestKB != 0) {
+        RdcuClUtLog(RDCUCL_UT_INFO,
+            "rdcuas: RdcUsbUasMaxRequestKB %lu, using %lu KiB, engine limit %lu bytes\n",
+            (unsigned long)policy->MaxRequestKB, (unsigned long)request, (unsigned long)bytes);
     }
     RdcuClUtLog(RDCUCL_UT_INFO,
         "rdcuas: RdcUsbUasMaxPieceKB %lu, own-IOS ceiling %lu KiB (%s)\n",

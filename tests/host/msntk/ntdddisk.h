@@ -16,6 +16,7 @@
 #define PARTITION_FAT_16 0x04
 #define PARTITION_HUGE   0x06
 #define PARTITION_IFS    0x07
+#define IsContainerPartition(Type) ((Type) == 0x05 || (Type) == 0x0F)
 
 typedef struct {
     LARGE_INTEGER Cylinders;

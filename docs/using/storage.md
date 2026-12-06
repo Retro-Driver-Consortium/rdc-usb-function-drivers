@@ -74,14 +74,33 @@ UAS targets in its port-wide capabilities.
 
 `RdcUsbStorageSide` (and `RdcUsbUasSide` for the UAS driver) is not a setting. On Windows 95 the driver writes it itself, each time it starts, as a binary value in the hardware key of the USB device it serves, so that its port driver file `rdcumsio.pdr` (`rdcuasio.pdr`) finds the driver; no installation file writes it, and a value written by hand is never read in place of the driver's own. On Windows 98 and ME it is neither written nor read.
 
-On Windows NT 3.51 and 4.0, if the native disk class image is already
-loaded but has exposed no SCSI class disk, the driver can create the
-volatile service key `RdcUsbDiskClassAlias` under
-`HKLM\SYSTEM\CurrentControlSet\Services` to retry loading the native
-class driver through an alternate path to the same driver file. If a
-name is already in use, the driver can retry with a numbered suffix.
+On Windows NT 3.1 to 4.0, if the native disk class image is already loaded but
+has exposed no SCSI class disk, the driver can create the
+volatile key `RdcUsbDiskClassAlias` under `HKLM\HARDWARE` to retry
+loading the native class driver through an alternate path to the same
+driver file. The driver keeps the alias out of `Services` because a
+volatile entry there stops the NT 3.50 and 3.51 loader at the next
+start. If a name is already in use, the driver can retry with a
+numbered suffix.
 A successful alias lasts until reboot. The driver creates the key at
 run time. Leave its creation and contents to the driver.
+
+## Own-IOS performance snapshots
+
+On Windows 98 and ME, the storage image can publish its own-IOS
+counters under `HKLM\SYSTEM\CurrentControlSet\Services\RdcUsb\UasPerf\Storage`.
+Collection is off by default. A missing or unreadable switch leaves
+counting, timing, the performance heartbeat and publication off.
+Existing snapshots stay in the registry.
+
+Set the machine-wide `RdcUsbUasPerf` DWORD to 1 under
+`HKLM\SYSTEM\CurrentControlSet\Services\RdcUsb` and restart Windows
+to enable collection. The driver also accepts a four-byte binary value.
+The storage and Realtek card reader INFs overwrite the switch with
+binary zero on every install or update, including from a test kit that
+set it to 1. To keep collection on, set the value to 1 again after each
+install or update and restart.
+See the export steps in [USB Attached SCSI](uas.md#own-ios-performance-snapshots).
 
 ## Limits
 

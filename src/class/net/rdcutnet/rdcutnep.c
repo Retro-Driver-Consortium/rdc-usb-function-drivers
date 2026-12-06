@@ -1,5 +1,5 @@
 /*
- * rdcutnep.c - the CDC-ECM test miniport's part with no system header
+ * rdcutnep.c - the CDC-ECM miniport's part with no system header
  * (design record 0039, section 7.2). See rdcutnep.h.
  *
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
@@ -139,6 +139,7 @@ int RdcuTnFindEcm(const UCHAR *Config, ULONG Length, RDCUTN_FUNC *F)
             Endpoints(C, end, at, 0, 0, &in, &inMax, &out, &outMax);
             if (in != 0 && out != 0 && inMax != 0 && outMax != 0) {
                 f.DataAlt = C[at + 3];
+                f.DataEndpoints = C[at + 4];
                 f.BulkIn = in;
                 f.BulkOut = out;
                 f.BulkInMax = inMax;
@@ -231,6 +232,137 @@ ULONG RdcuTnLinkSpeed(const RDCUTN_LINK *L)
         return 100000;
     }
     return L->DownBits / 100;
+}
+
+ULONG RdcuTnNotifyLength(USHORT NotifyMax)
+{
+    /* CDC 1.2, 6.3.1 and 6.3.3: the 8-byte header plus up to 8 bytes
+       of data. Leave room for whole packets so an IN packet fits. */
+    ULONG length = 16;
+    if (NotifyMax != 0) {
+        length = ((length + NotifyMax - 1) / NotifyMax) * NotifyMax;
+    }
+    if (length > RDCUTN_NOTIFY_MAX) {
+        return RDCUTN_NOTIFY_MAX;
+    }
+    return length;
+}
+
+int RdcuTnStatusGone(ULONG NtStatus, ULONG UsbdStatus)
+{
+    /* WDK ntstatus.h and usb.h, kept here as values for the host build. */
+    return NtStatus == 0xC000009DUL ||  /* STATUS_DEVICE_NOT_CONNECTED */
+           NtStatus == 0xC00002B6UL ||  /* STATUS_DEVICE_REMOVED */
+           NtStatus == 0xC000000EUL ||  /* STATUS_NO_SUCH_DEVICE */
+           NtStatus == 0xC0000056UL ||  /* STATUS_DELETE_PENDING */
+           UsbdStatus == 0xC0007000UL;  /* USBD_STATUS_DEVICE_GONE */
+}
+
+int RdcuTnStatusNoResponse(ULONG NtStatus, ULONG UsbdStatus)
+{
+    (void)NtStatus;
+    return UsbdStatus == 0xC0000005UL;  /* USBD_STATUS_DEV_NOT_RESPONDING */
+}
+
+int RdcuTnRetryFailure(RDCUTN_RETRY *Retry, ULONG NtStatus, ULONG UsbdStatus,
+                       int Stopping, ULONG *DelayMs)
+{
+    ULONG delay;
+
+    *DelayMs = 0;
+    if (Stopping || RdcuTnStatusGone(NtStatus, UsbdStatus)) {
+        return RDCUTN_RETRY_STOP;
+    }
+    if (Retry->Armed) {
+        return RDCUTN_RETRY_JOIN;
+    }
+    if (Retry->Rounds >= RDCUTN_RETRY_ROUNDS) {
+        return RDCUTN_RETRY_DEAD;
+    }
+    /* Joiners share this delay and the last armed round can still take
+       joiners even though it used the last round of the budget. */
+    delay = 10UL << Retry->Rounds;
+    *DelayMs = delay > 1000 ? 1000 : delay;
+    Retry->Rounds++;
+    Retry->Armed = 1;
+    return RDCUTN_RETRY_WAIT;
+}
+
+void RdcuTnRetryFired(RDCUTN_RETRY *Retry)
+{
+    Retry->Armed = 0;
+}
+
+void RdcuTnRetrySuccess(RDCUTN_RETRY *Retry)
+{
+    Retry->Rounds = 0;
+}
+
+int RdcuTnHung(const RDCUTN_RETRY *Retry)
+{
+    return Retry->Rounds >= RDCUTN_RETRY_HANG_ROUNDS;
+}
+
+void RdcuTnRetryReset(RDCUTN_RETRY *Retry)
+{
+    RdcuTnRetrySuccess(Retry);
+    RdcuTnRetryFired(Retry);
+}
+
+int RdcuTnRetryNoMem(RDCUTN_RETRY *Retry, int Stopping, ULONG *DelayMs)
+{
+    *DelayMs = 0;
+    if (Stopping) {
+        return RDCUTN_RETRY_STOP;
+    }
+    if (Retry->Armed) {
+        return RDCUTN_RETRY_JOIN;
+    }
+    Retry->Armed = 1;
+    *DelayMs = RDCUTN_NOMEM_MS;
+    return RDCUTN_RETRY_WAIT;
+}
+
+int RdcuTnResetBegin(RDCUTN_RESETS *R, int Host)
+{
+    if (!Host && RdcuTnResetGaveUp(R)) {
+        return 0;
+    }
+    if (R->Fails < 255) {
+        R->Fails++;
+    }
+    return 1;
+}
+
+void RdcuTnResetGood(RDCUTN_RESETS *R)
+{
+    R->Fails = 0;
+}
+
+int RdcuTnResetGaveUp(const RDCUTN_RESETS *R)
+{
+    return R->Fails >= RDCUTN_RESET_MAX;
+}
+
+int RdcuTnWatch(RDCUTN_WATCH *W, ULONG Seq, ULONG AddMs)
+{
+    const ULONG maxMs = ~(ULONG)0;
+
+    if (Seq == 0 || Seq != W->Seq) {
+        W->Seq = Seq;
+        W->Ms = 0;
+        W->Cancelled = 0;
+        return RDCUTN_WATCH_NONE;
+    }
+    W->Ms = AddMs > maxMs - W->Ms ? maxMs : W->Ms + AddMs;
+    if (W->Ms >= RDCUTN_GIVEUP_MS) {
+        return RDCUTN_WATCH_GIVEUP;
+    }
+    if (W->Ms >= RDCUTN_STUCK_MS && !W->Cancelled) {
+        W->Cancelled = 1;
+        return RDCUTN_WATCH_CANCEL;
+    }
+    return RDCUTN_WATCH_NONE;
 }
 
 int RdcuTnNeedZlp(ULONG FrameLength, USHORT MaxPacket)

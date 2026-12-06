@@ -1,12 +1,14 @@
+These are the source repository's release notes, included for reference; their links point into the repository. For this package, see README.TXT.
+
 # Release notes
 
 The class drivers of the Retro Driver Consortium for Windows: what this release serves, on which systems, what it does not carry, and what is left for release 2. Its form follows rdc-usb-windows' release notes. What was read on which system belongs in the testing records, not here.
 
 ## This release
 
-Release 1, version 0.1.3.0
+Release 1 (0.1.4.0), 2026-12-06
 
-Every INF of a driver changed in this release carries the shared version `0.1.3.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.3.0`. The files of the drivers that did not change since 0.1.2.0 are the 0.1.2.0 files, byte for byte, with their own `0.1.2.0` stamps. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF carries the shared version `0.1.4.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.4.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -34,6 +36,14 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.1.4.0
+
+- **Larger UAS requests on Windows 98 SE and ME, by setting.** `RdcUsbUasMaxRequestKB` (64, 128, 256, 512 or 1024 KiB; 64 by default) raises the size of a disk request the own-IOS side of `rdcuas.sys` takes from the I/O Supervisor. Each deferred piece's data is copied once, with faster copies and fewer clears (record 0089). See [USB Attached SCSI drives](uas.md).
+- **Performance snapshots, off by default.** On Windows 98 SE and ME, `rdcuas.sys` and `rdcumsc.sys` can publish their own-IOS counters in the registry when `RdcUsbUasPerf` is set to 1. Every installation or update of the UAS, storage and card reader INFs sets the switch back to off (record 0095). With it off the drivers count and time nothing.
+- **Quieter I/O Supervisor logs.** A healthy request no longer writes its callback and submit lines; slow, failed and stopped requests still do. The trace heartbeat stops when the I/O Supervisor session ends or the driver unloads (record 0094).
+- **Write-protected drives and the cache flush.** `rdcumsc.sys` takes a write-protected answer (DATA PROTECT 27h/00h to 02h) to SYNCHRONIZE CACHE as nothing to flush when no write to that drive has succeeded since its last flush; after such a write the answer is reported as a failure (record 0004, section 13).
+- **For rdc-usb-windows's Windows NT 3.1 to 4.0 package (release 2 work).** Under rdc-winwdm's host, `rdcumsc.sys` gives each USB disk a node the USB Tree can remove: the removal flushes, locks and dismounts the disk's volumes and is refused while a file is open (record 0097). The disk class alias key is made under `HKLM\HARDWARE`, not under `Services`, where it stopped Windows NT 3.50 and 3.51 at the next start (record 0098). The CDC-ECM network miniport `rdcutnet.sys` is now a class driver that rdc-usb-windows carries for USB Ethernet on NT 3.1 to 4.0, with reset recovery and a watchdog for a stuck send (record 0096).
 
 ### Release 0.1.3.0
 
@@ -74,13 +84,14 @@ These are the limits of the drivers as they stand in this release. What has not 
 - For mass storage class devices, the driver is for Windows 98 Second Edition without NUSB. Windows ME and Windows 2000 and later keep their own storage drivers, and on Windows 98 Second Edition with NUSB, NUSB's drivers keep the drives.
 - On Windows 98 SE the installer uses `rdcumsc.inf` to bind Bulk-Only and CBI where NUSB storage is absent. On Windows 98 Second Edition and later, `rdcuas.inf` supplies the separate RDC binding for UAS interfaces. A drive presented as Bulk-Only uses the mass storage driver installed for it. See [USB storage](storage.md).
 - A CD drive that refuses a lock or an eject is reported to the program; a disk's refusal is answered as success.
-- A failed SYNCHRONIZE CACHE is taken as "nothing to flush" only for ILLEGAL REQUEST 20h/00h and 24h/00h; any other ILLEGAL REQUEST is reported.
+- A failed SYNCHRONIZE CACHE is taken as "nothing to flush" only for ILLEGAL REQUEST 20h/00h and 24h/00h, and for a write-protected answer (DATA PROTECT 27h/00h to 02h) when no write to the drive has succeeded since its last flush; any other failure is reported.
 - Pulling a USB disk out during a large copy can end in a Disk Write Error followed by a fault, a hang or a black screen with an hourglass on Windows 98 Second Edition, and by a hang on Windows ME; the copy and the system do not recover. The 0.1.1.0 code showed the same (`docs/issues/storage-ios-pull-during-copy.md`).
 
 ### UAS
 
 - At SuperSpeed a device that grants fewer than two streams, or whose acknowledgments disagree, is refused.
 - On Windows 98 Second Edition and Windows ME, `rdcuasio.inf` installs CD and DVD units without a driver. If the system gives `rdcuas.sys` no way to reach the I/O Supervisor, it lists the units in its log and the disks are unavailable. See [USB Attached SCSI drives](uas.md).
+- UAS disk throughput on Windows 98 Second Edition and Windows ME is below that of xHCI98's UAS driver on the same systems. It is a known limit of this release (maintainers: "Ship with 5.9 as a known limit"); the work continues as rdc-usb-windows's task 5.9.
 - Known issue 0001: under long UAS write load on Windows 98 Second Edition and Windows ME with the 16 KiB piece setting (`RdcUsbUasMaxPieceKB=16`), a Windows 9x fatal exception has been seen on the emulator, on Windows ME with the release code and on Windows 98 SE only with experimental builds. The cause is not known and it is not fixed; runs at the default piece size were clean (`docs/issues/0001-9x-piece16-ring3-fault.md`).
 - Known issue 0002: on Windows ME under the same 16 KiB piece load, a read-back mismatch has followed a reported Disk Write Error in the same pass, at the bytes of a write the guest never made. It is not fixed; runs at the default piece size were clean (`docs/issues/0002-me-piece16-readback-mismatch.md`).
 

@@ -38,6 +38,8 @@
 #include <string.h>
 #include "rdcuasmu.h"
 #include "rdcuclfh.h"
+#include "rdcuclut.h"
+#include "rdcuclau.h"
 
 static int Checks;
 static int Failures;
@@ -77,6 +79,9 @@ static ULONG AnsMoved;
 static long CompleteAt;
 static long CancelAt;
 static long Step;
+static ULONG InlineProof;
+
+static void Complete(void);
 
 RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
 {
@@ -89,6 +94,10 @@ RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
         return SubmitAnswer;
     }
     Held = req;
+    if (InlineProof != 0) {
+        req->Proof.Flags = InlineProof;
+        Complete();
+    }
     return RDCUCL_OK;
 }
 
@@ -183,6 +192,7 @@ static void Start(void)
     info.MaxTransfer = 0x20000;
     RdcuUasMuInit(&Mu, &Host, Enter, Leave, (PVOID)&Users, &info, &Xp);
     Held = NULL;
+    InlineProof = 0;
     memset(&Copy, 0, sizeof(Copy));
     Submits = 0;
     SubmitAnswer = RDCUCL_OK;
@@ -615,6 +625,60 @@ static void StartAsync(void)
     RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
 }
 
+static ULONG PoolSize;
+static ULONG PoolClear;
+
+static PVOID DirtyPool(ULONG size, ULONG clear)
+{
+    UCHAR *p = (UCHAR *)RdcuClMemAlloc(size);
+
+    PoolSize = size;
+    PoolClear = clear;
+    if (p != NULL) {
+        memset(p, 0xE5, size);
+        memset(p, 0, clear);
+    }
+    return p;
+}
+
+static void TestAsyncPool(void)
+{
+    int i;
+
+    Make(0, 0x28, RDCUMS_DIR_IN, 512, 1500);
+    memset(Data, 0x41, 512);
+    Start();
+    Mu.AllocPrefix = DirtyPool;
+    Cmd.Timed = TRUE;
+    Cmd.Timing.ActiveMs = 1500;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 21000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    AsyncAnswers = 0;
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(Held != NULL && PoolClear == PoolSize, "short READ gets fully cleared private storage");
+    if (Held != NULL) {
+        memset(Held->Buffer, 0x42, 13);
+        /* Model a short/failed URB whose reported prefix includes bytes
+           the device never wrote. A clean handback can still follow. */
+        AnsStatus = RDCUUAS_SRB_ERROR;
+        AnsMoved = 17;
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        Complete();
+    }
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Transferred == 17, "reported prefix is bounded");
+    for (i = 0; i < 512; i++) {
+        if (Data[i] != (i < 13 ? 0x42 : i < 17 ? 0 : 0x41)) {
+            break;
+        }
+    }
+    CHECK(i == 512, "short READ exposes neither the dirty pool nor bytes beyond the reported prefix");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
 static void TestAsyncBridge(void)
 {
     PVOID kept;
@@ -672,6 +736,382 @@ static void TestAsyncBridge(void)
           AsyncAnswer.ScsiStatus == 0x08 &&
           AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
           "async bridge: refusal carries no-start and handback proof");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
+static UCHAR BigData[0x100001];
+
+static void TestAsyncLarge(void)
+{
+    RDCUUAS_LUN_INFO info;
+    int direction;
+
+    for (direction = RDCUMS_DIR_IN; direction <= RDCUMS_DIR_OUT; direction++) {
+        Start();
+        memset(&info, 0, sizeof(info));
+        info.Count = 1;
+        info.MaxTransfer = 0x100000;
+        RdcuUasMuInit(&Mu, &Host, Enter, Leave, (PVOID)&Users, &info, &Xp);
+        Mu.AllocPrefix = DirtyPool;
+        memset(BigData, 0x31, sizeof(BigData));
+        Make(0, (UCHAR)(direction == RDCUMS_DIR_IN ? 0x28 : 0x2A), (UCHAR)direction, 0x100000, 20000);
+        Cmd.Data = BigData;
+        Cmd.Timed = TRUE;
+        Cmd.Timing.ActiveMs = 20000;
+        Cmd.Timing.DeadlineMs = RdcuClClockMs() + 40000UL;
+        Cmd.Timing.Hold = TimedHold;
+        Cmd.Timing.Drop = TimedDrop;
+        Cmd.Timing.Handback = TimedLate;
+        AsyncAnswers = 0;
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        ClFhMemFailAt = 1;
+        RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+        CHECK(AsyncAnswers == 1 && Submits == 0 && ClFhMemLive == 0 &&
+              AsyncAnswer.Status == RDCUMS_S_RESOURCE &&
+              AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+              "large bridge: allocation pressure gives a no-start result and no live DMA");
+        RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+        CHECK(Held != NULL && Copy.Length == 0x100000 && Copy.TimeoutS == 20 &&
+              Copy.Buffer != BigData && AsyncAnswers == 1, "large bridge: exact length in a private buffer");
+        CHECK(PoolSize - PoolClear == (direction == RDCUMS_DIR_OUT ? Cmd.DataLength : 0),
+              "large bridge: omit the clear only for the fully overwritten WRITE payload");
+        if (Held != NULL) {
+            if (direction == RDCUMS_DIR_IN) {
+                memset(Held->Buffer, 0x37, Held->Length);
+            } else {
+                CHECK(memcmp(Held->Buffer, BigData, Cmd.DataLength) == 0,
+                      "large bridge: the complete write is copied");
+            }
+            Held->Proof.Flags = RDCUST_TASK_ENDED | RDCUST_HANDBACK;
+            AnsMoved = 0x100000;
+            Complete();
+        }
+        CHECK(AsyncAnswers == 2 && AsyncAnswer.Transferred == 0x100000 && ClFhMemLive == 0 &&
+              BigData[0xFFFFF] == (direction == RDCUMS_DIR_IN ? 0x37 : 0x31) && BigData[0x100000] == 0x31,
+              "large bridge: a normal copy stops at the exact end and the allocation is freed");
+        Cmd.DataLength++;
+        RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+        CHECK(AsyncAnswers == 3 && AsyncAnswer.Status == RDCUMS_S_INVALID_REQUEST && Submits == 1,
+              "large bridge: a command over the negotiated maximum is refused before submit");
+        if (Held != NULL) {
+            Complete();
+        }
+        ClFhSetContext(CLFH_CTX_WORK);
+        Finish(0, __LINE__);
+    }
+}
+
+static union {
+    double Align;
+    UCHAR Bytes[0x10000 + 2048];
+} Provisioned;
+static int ProvisionState; /* 0 free, 1 borrowed, 2 retained */
+static int ProvisionTakes, ProvisionPuts;
+
+static void *TakeProvision(void *context, const RDCUST_TIMING *timing)
+{
+    CHECK(context == &ProvisionState && timing->Id == 19 && timing->Attempt == 3,
+          "pooled bridge: correct reserve context and identity");
+    if (ProvisionState != 0) {
+        return NULL;
+    }
+    ProvisionTakes++;
+    ProvisionState = 1;
+    return Provisioned.Bytes;
+}
+
+static void PutProvision(void *memory, const RDCUST_TIMING *timing, BOOLEAN kept)
+{
+    CHECK(memory == Provisioned.Bytes && ProvisionState == 1 &&
+          timing->Id == 19 && timing->Attempt == 3,
+          "pooled bridge: exact allocation returned once");
+    ProvisionPuts++;
+    ProvisionState = kept ? 2 : 0;
+    if (!kept) {
+        memset(Provisioned.Bytes, 0xE5, sizeof(Provisioned.Bytes));
+    }
+}
+
+static void StartProvisionedBridge(void)
+{
+    static const RDCUMS_PRIVATE ops = { TakeProvision, PutProvision };
+
+    Start();
+    Mu.IosPieceBytes = 0x10000;
+    Make(0, 0x2A, RDCUMS_DIR_OUT, 0x10000, 1500);
+    memset(BigData, 0x41, 0x10000);
+    memset(Provisioned.Bytes, 0xE5, sizeof(Provisioned.Bytes));
+    ProvisionState = ProvisionTakes = ProvisionPuts = AsyncAnswers = 0;
+    Cmd.Data = BigData;
+    Cmd.Timed = TRUE;
+    Cmd.Timing.ActiveMs = 1500;
+    Cmd.Timing.DeadlineMs = RdcuClClockMs() + 21000UL;
+    Cmd.Timing.Hold = TimedHold;
+    Cmd.Timing.Drop = TimedDrop;
+    Cmd.Timing.Handback = TimedLate;
+    Cmd.Timing.Id = 19;
+    Cmd.Timing.Attempt = 3;
+    Cmd.AsyncPrivate = &ops;
+    Cmd.SharedData = TRUE;
+    Cmd.PrivateContext = &ProvisionState;
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+}
+
+static void TestProvisionedRefusal(void)
+{
+    int stopped;
+
+    for (stopped = 0; stopped <= 1; stopped++) {
+        StartProvisionedBridge();
+        NoEngine = stopped;
+        SubmitAnswer = RDCUCL_E_BUSY;
+        RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+        CHECK(Enters == 1 && Submits == !stopped && Held == NULL &&
+              AsyncAnswers == 1 &&
+              AsyncAnswer.Status == (stopped ? RDCUMS_S_NO_DEVICE : RDCUMS_S_ERROR) &&
+              AsyncAnswer.ScsiStatus == (stopped ? 0 : 0x08) &&
+              AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+              "pooled bridge: local and engine refusal each answer once");
+        CHECK(ProvisionTakes == 1 && ProvisionPuts == 1 && ProvisionState == 0,
+              "pooled bridge: each refusal returns exactly one clean block");
+        ClFhSetContext(CLFH_CTX_WORK);
+        Finish(0, __LINE__);
+    }
+}
+
+static void TestProvisionedSize(void)
+{
+    StartProvisionedBridge();
+    Mu.IosPieceBytes = 0x4000;
+    Cmd.DataLength = Mu.IosPieceBytes + 1;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(ProvisionTakes == 0 && ProvisionPuts == 0 && Enters == 0 && Submits == 0,
+          "pooled bridge: a piece over the reserve cap never borrows or submits");
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_INVALID_REQUEST &&
+          AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+          "pooled bridge: an oversized piece answers with no-start and handback proof");
+    if (Held != NULL) {
+        Held->Proof.Flags = RDCUST_HANDBACK;
+        Complete();
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
+static void TestProvisionedBridge(void)
+{
+    int i;
+
+    StartProvisionedBridge();
+    ClFhMemFailAt = 1;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(Held != NULL && ProvisionTakes == 1 && ProvisionPuts == 0 && ClFhMemLive == 0,
+          "pooled bridge: allocation fault cannot prevent a 64 KiB WRITE");
+    if (Held != NULL) {
+        CHECK(Copy.Length == 0x10000 &&
+              Copy.Buffer == BigData && Copy.Direction == UAS_DIR_OUT &&
+              BigData[0] == 0x41 && BigData[0xFFFF] == 0x41,
+              "pooled bridge: the engine uses the gathered WRITE reserve directly");
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        AnsMoved = 0x10000;
+        Complete();
+    }
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_SUCCESS &&
+          AsyncAnswer.Transferred == 0x10000 && ProvisionState == 0,
+          "pooled bridge: clean handback returns storage before the independent answer");
+
+    Cmd.Cdb[0] = 0x28;
+    Cmd.Direction = RDCUMS_DIR_IN;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    if (Held != NULL) {
+        CHECK(Held->Buffer == BigData && Held->Direction == UAS_DIR_IN,
+              "pooled bridge: the engine uses the READ reserve directly");
+        memset(Held->Buffer, 0x42, 13);
+        AnsStatus = RDCUUAS_SRB_ERROR;
+        AnsMoved = 17;
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        Complete();
+    }
+    for (i = 0; i < 0x10000 && BigData[i] == 0; i++) {
+    }
+    CHECK(i == 0x10000 && AsyncAnswers == 2 && AsyncAnswer.Transferred == 17 &&
+          ProvisionPuts == 2, "pooled bridge: failed short READ clears even the reported prefix");
+
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    if (Held != NULL) {
+        AnsMoved = 17;
+        AnsStatus = RDCUUAS_SRB_ERROR;
+        Held->Proof.Flags = RDCUST_UNCERTAIN;
+        Complete();
+    }
+    CHECK(ProvisionState == 2 && ProvisionPuts == 3 && AsyncAnswers == 3 &&
+          AsyncAnswer.Status == RDCUMS_S_KEPT && AsyncAnswer.Transferred == 0,
+          "pooled bridge: missing handback retains the DMA allocation");
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(Held == NULL && AsyncAnswers == 4 && AsyncAnswer.Status == RDCUMS_S_TIMEOUT &&
+          AsyncAnswer.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+          "pooled bridge: a withdrawn borrow cannot fall back to a pool allocation");
+
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
+static void TestProvisionedRead(void)
+{
+    static const struct {
+        ULONG Srb, Scsi, Moved, Written, Proof, Preserved;
+        BOOLEAN Expired;
+        UCHAR Status;
+    } cases[] = {
+        { RDCUUAS_SRB_SUCCESS, 0, 0x10000, 0x10000, RDCUST_HANDBACK, 0x10000,
+          FALSE, RDCUMS_S_SUCCESS },
+        { RDCUUAS_SRB_DATA_OVERRUN, 0, 17, 17, RDCUST_HANDBACK, 17,
+          FALSE, RDCUMS_XS_OVERRUN },
+        { RDCUUAS_SRB_ERROR, 2, 0x10000, 13, RDCUST_HANDBACK, 0,
+          FALSE, RDCUMS_S_ERROR },
+        { RDCUUAS_SRB_SUCCESS, 2, 0x10000, 13, RDCUST_HANDBACK, 0,
+          FALSE, RDCUMS_S_SUCCESS },
+        { RDCUUAS_SRB_DATA_OVERRUN, 0, 17, 13, RDCUST_HANDBACK | RDCUST_UNCERTAIN, 0,
+          FALSE, RDCUMS_XS_OVERRUN },
+        { RDCUUAS_SRB_SUCCESS, 0, 0x10000, 13, RDCUST_HANDBACK, 0,
+          TRUE, RDCUMS_S_TIMEOUT },
+        { RDCUUAS_SRB_KEPT, 0, 17, 13, RDCUST_HANDBACK, 0,
+          FALSE, RDCUMS_S_KEPT }
+    };
+    ULONG i, j;
+    UCHAR want;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        StartProvisionedBridge();
+        Cmd.Cdb[0] = 0x28;
+        Cmd.Direction = RDCUMS_DIR_IN;
+        BigData[Cmd.DataLength] = 0x6A;
+        RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+        CHECK(Held != NULL && Held->Buffer == BigData,
+              "pooled READ: submits the side reserve");
+        if (Held != NULL) {
+            for (j = 0; j < Cmd.DataLength && BigData[j] == 0x41; j++) {
+            }
+            CHECK(j == Cmd.DataLength, "pooled READ: dirty reserve reaches DMA without a payload clear");
+            memset(Held->Buffer, 0x42, cases[i].Written);
+            Held->Proof.Flags = cases[i].Proof;
+            AnsStatus = cases[i].Srb;
+            AnsScsi = cases[i].Scsi;
+            AnsMoved = cases[i].Moved;
+            if (cases[i].Expired) {
+                ClFhAdvance(Cmd.Timing.DeadlineMs - RdcuClClockMs());
+            }
+            Complete();
+        }
+        for (j = 0; j < Cmd.DataLength; j++) {
+            want = j < cases[i].Preserved ? 0x42 : 0;
+            if (cases[i].Status == RDCUMS_S_KEPT) {
+                want = j < cases[i].Written ? 0x42 : 0x41;
+            }
+            if (BigData[j] != want) {
+                break;
+            }
+        }
+        CHECK(j == Cmd.DataLength && BigData[Cmd.DataLength] == 0x6A,
+              "pooled READ: only the proven prefix survives, or DMA still owns the reserve");
+        CHECK(AsyncAnswers == 1 && ProvisionPuts == 1 &&
+              AsyncAnswer.Status == cases[i].Status &&
+              AsyncAnswer.Transferred ==
+                  ((cases[i].Expired || cases[i].Status == RDCUMS_S_KEPT) ? 0 : cases[i].Moved),
+              "pooled READ: completes once with the original answer and ownership");
+        ClFhSetContext(CLFH_CTX_WORK);
+        Finish(0, __LINE__);
+    }
+}
+
+static void TestProvisionedBabble(void)
+{
+    RDCUCL_AU_PIPE pipe;
+    RDCUCL_XFER x;
+    ULONG actual, i;
+    RDCUCL_STATUS status;
+
+    StartProvisionedBridge();
+    Cmd.Cdb[0] = 0x28;
+    Cmd.Direction = RDCUMS_DIR_IN;
+    BigData[Cmd.DataLength] = 0x6A;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(Held != NULL, "pooled READ babble: data request submitted");
+    if (Held != NULL) {
+        memset(&pipe, 0, sizeof(pipe));
+        memset(&x, 0, sizeof(x));
+        pipe.In = TRUE;
+        x.Length = Held->Length;
+        x.Flags = RDCUCL_XF_SHORT_OK;
+        memset(Held->Buffer, 0x42, 13);
+        actual = x.Length + 1;
+        status = RdcuClAuBulkEnd(&pipe, &x, RDCUCL_OK, RDCUCL_OK, &actual);
+        /* Mirror the engine's data completion for this fake engine. */
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        if (status == RDCUCL_OK) {
+            AnsMoved = actual;
+        } else {
+            AnsStatus = RDCUUAS_SRB_ERROR;
+            AnsMoved = 0;
+            Held->Proof.Flags |= RDCUST_UNCERTAIN;
+        }
+        Complete();
+    }
+    for (i = 0; i < Cmd.DataLength && BigData[i] == 0; i++) {
+    }
+    CHECK(i == Cmd.DataLength && BigData[Cmd.DataLength] == 0x6A,
+          "pooled READ babble: clears the entire unproven payload");
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_ERROR &&
+          AsyncAnswer.Transferred == 0,
+          "pooled READ babble: hands up zero bytes");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
+static void TestProvisionedInline(void)
+{
+    StartProvisionedBridge();
+    InlineProof = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+    AnsMoved = Cmd.DataLength;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(AsyncAnswers == 1 && AsyncAnswer.Status == RDCUMS_S_SUCCESS &&
+          Held == NULL && ProvisionState == 0 && ProvisionPuts == 1 &&
+          Copy.Buffer == BigData,
+          "pooled bridge: inline completion returns only one lease before submit unwinds");
+    InlineProof = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+    AnsStatus = RDCUUAS_SRB_ABORTED;
+    AnsMoved = 0;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    CHECK(AsyncAnswers == 2 && AsyncAnswer.Status == RDCUMS_S_ERROR &&
+          AsyncAnswer.ScsiStatus == 0x08 &&
+          AsyncAnswer.Proof.Flags == InlineProof && Held == NULL &&
+          ProvisionState == 0 && ProvisionPuts == 2 && BigData[0] == 0x41,
+          "pooled bridge: suspend withdrawal returns one clean lease with the WRITE intact");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
+}
+
+static void TestProvisionedSense(void)
+{
+    StartProvisionedBridge();
+    Cmd.SharedData = FALSE;
+    Cmd.Cdb[0] = 3;
+    Cmd.Direction = RDCUMS_DIR_IN;
+    Cmd.Data = Data;
+    Cmd.DataLength = 18;
+    RdcuUasMuSubmit(&Mu, &Cmd, AsyncDone, &AsyncAnswers);
+    if (Held != NULL) {
+        CHECK(Held->Buffer != BigData && Held->Buffer != Data && Held->Length == 18,
+              "pooled bridge: REQUEST SENSE uses private scratch");
+        memset(Held->Buffer, 0x70, 18);
+        Held->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+        AnsMoved = 18;
+        Complete();
+    }
+    CHECK(AsyncAnswers == 1 && ProvisionState == 0 &&
+          Data[0] == 0x70 && BigData[0] == 0x41 && BigData[0xFFFF] == 0x41,
+          "pooled bridge: sense is copied out without changing WRITE replay bytes");
     ClFhSetContext(CLFH_CTX_WORK);
     Finish(0, __LINE__);
 }
@@ -755,17 +1195,55 @@ static void TestWait(void)
     Finish(0, __LINE__);
 }
 
+static void TestBulkMemory(void)
+{
+    UCHAR actual[96], expected[96];
+    unsigned int src, dst, len, i;
+
+    for (src = 0; src < 8; src++) {
+        for (dst = 0; dst < 8; dst++) {
+            for (len = 0; len <= 67; len++) {
+                for (i = 0; i < sizeof(actual); i++) {
+                    actual[i] = expected[i] = (UCHAR)(3 * i + 1);
+                }
+                for (i = 0; i < len; i++) {
+                    expected[dst + i] = expected[src + i];
+                }
+                RdcuClUtCopy(actual + dst, actual + src, len);
+                CHECK(memcmp(actual, expected, sizeof(actual)) == 0,
+                      "forward copy matches byte loop, including overlap and all tails");
+                for (i = 0; i < len; i++) {
+                    expected[dst + i] = 0x7A;
+                }
+                RdcuClUtSet(actual + dst, 0x7A, len);
+                CHECK(memcmp(actual, expected, sizeof(actual)) == 0,
+                      "bulk fill respects value, alignment and bounds");
+            }
+        }
+    }
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuasmtBody)
 {
+    TestBulkMemory();
     TestInit();
     TestRequest();
     TestAnswers();
     TestRefused();
     TestWait();
 #if defined(RDCUMS_S_ISOLATED)
+    TestAsyncPool();
     TestAsyncBridge();
+    TestAsyncLarge();
     TestAsyncUnsent();
+    TestProvisionedBridge();
+    TestProvisionedRead();
+    TestProvisionedBabble();
+    TestProvisionedSense();
+    TestProvisionedInline();
+    TestProvisionedRefusal();
+    TestProvisionedSize();
     TestScopedWait();
     TestQualificationBusy();
     TestQualificationWait();

@@ -113,3 +113,9 @@ A record carries no date, copies no code of another project, names no review too
 | [0090](0090-usb-audio-3-binding-and-default-on.md) | USB Audio 3.0 in rdcuaud: the binding, on by default | Maintainers decided to finish USB Audio 3.0 for 0.1.3.0; the choices follow from the readings, taken under the standing instruction | 7.12, 7.12-R |
 | [0091](0091-nt35-nt31-disk-class-load.md) | NT 3.50 and NT 3.1 take the inbox SCSI disk class for the late load | Read on NT 3.50 and NT 3.1 (emulator, single) | - |
 | [0092](0092-midi-9x-remove-hold.md) | Standalone MIDI removal on Windows 98 SE and ME | Directed for the standalone MIDI removal fault | 7.9 |
+| [0093](0093-uas-98me-speed-xhci98-reading.md) | UAS speed on Windows 98 SE and ME: what xHCI98's path does | Proposed; xHCI98 read first as the maintainers decided | 5.9, 5.9-R |
+| [0094](0094-ios-diagnostic-lifetime.md) | Quiet ordinary IOS callbacks and stop the E9 trace heartbeat at teardown | Requested by the maintainers | - |
+| [0095](0095-own-ios-performance-snapshots.md) | Publish own-IOS class-side performance counters | Directed by the maintainers for the Windows 98 SE and ME throughput investigation | - |
+| [0096](0096-usb-ethernet-ecm-class-member.md) | The CDC-ECM miniport `rdcutnet.sys` becomes a class member for rdc-usb-windows's NT 3.1 to 4.0 USB Ethernet | Decided under the standing instruction (recommended options) | 10.5 |
+| [0097](0097-nt-disk-safe-removal.md) | Safe removal of a USB disk on Windows NT 3.1 to 4.0 (flush, lock, dismount, refusal, a disk node for the Tree) | Proposed | - |
+| [0098](0098-nt-class-alias-key-outside-services.md) | The disk class alias key is kept out of Services (NT 3.50 and 3.51 loader stop) | Proposed | - |

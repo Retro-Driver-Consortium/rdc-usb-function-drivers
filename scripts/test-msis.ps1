@@ -57,15 +57,44 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msis.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "perf-off-programs-ingress-timer"; File = "rdcumsis.c"; Perf = $true; Old = "    if (!RdcuIoPerfActive()) {`r`n        return;`r`n    }`r`n#endif`r`n    IsIngressTimer = Program;"; New = "#endif`r`n    IsIngressTimer = Program;" },
+    @{ Name = "perf-no-piece"; File = "rdcumsis.c"; Perf = $true; Old = "RdcuIoPerfPiece(b->Req.TraceDisk == 2, bytes);"; New = "(void)bytes;" },
+    @{ Name = "perf-no-retry-wait"; File = "rdcumsis.c"; Perf = $true; Old = "RdcuIoPerfEvent(retry ? RDCU_IP_RETRY : RDCU_IP_BUSY);"; New = "RdcuIoPerfEvent(RDCU_IP_BUSY);" },
+    @{ Name = "callback-log-every-iop"; File = "rdcumsis.c"; Old = "        if (age >= 1000UL || Io->IorStatus != RDCUMS_IP_S_SUCCESS ||`r`n            (Io->HasSrb && (Io->Answer.SrbStatus & 0x3FU) != RDCUMS_IS_SRB_SUCCESS) ||`r`n            abnormal)"; New = "        if (abnormal || id != 0)" },
+    @{ Name = "callback-log-age-too-late"; File = "rdcumsis.c"; Old = "if (age >= 1000UL || Io->IorStatus"; New = "if (age > 1000UL || Io->IorStatus" },
+    @{ Name = "callback-log-misses-failed-ior"; File = "rdcumsis.c"; Old = "age >= 1000UL || Io->IorStatus != RDCUMS_IP_S_SUCCESS ||"; New = "age >= 1000UL ||" },
+    @{ Name = "submit-logs-every-iop"; File = "rdcumsis.c"; Old = "#if defined(RDCUCL_LOG_E9)`r`n        Env->Log(`"rdcumsis: IOP %lu submit"; New = "#if 1`r`n        Env->Log(`"rdcumsis: IOP %lu submit" },
+    @{ Name = "bridge-borrows-second-payload"; File = "rdcumsis.c"; Old = "*bytes = (ULONG)sizeof(IS_BRIDGE) + header;"; New = "*bytes = (ULONG)sizeof(IS_BRIDGE) + header + r->BounceRoom;" },
+    @{ Name = "bridge-return-ignores-attempt"; File = "rdcumsis.c"; Old = " || p->Attempt != Timing->Attempt"; New = "" },
+    @{ Name = "bridge-leaves-lease-pinned"; File = "rdcumsis.c"; Old = "    IsDrop(b);`r`n    if (kick) {"; New = "    if (kick) {" },
+    @{ Name = "bridge-default-side-uncharged"; File = "rdcumsis.c"; Old = "int charged = Room > IS_BOUNCE_MAX || (Room != 0 && r->Info.IosBridgeHeader != 0);"; New = "int charged = Room > IS_BOUNCE_MAX;" },
+    @{ Name = "bridge-shortage-submits"; File = "rdcumsis.c"; Old = "if (b->Req.AsyncPrivate != 0 && r->FreeBridge == 0) {"; New = "if (b->Req.AsyncPrivate != 0 && r->BridgeBlocks == 0) {" },
+    @{ Name = "bridge-wait-has-no-cost"; File = "rdcumsis.c"; Old = "io->RetryCredit -= now - io->ReserveSince;"; New = "io->RetryCredit -= now - now;" },
+    @{ Name = "bridge-retired-reused"; File = "rdcumsis.c"; Old = "else if (p->Retired || r->Closed) {"; New = "else if (r->Closed) {" },
+    @{ Name = "bridge-kept-reused"; File = "rdcumsis.c"; Old = "    if (Kept) {`r`n        (void)Env->Inc(&IsKeptBlocks);"; New = "    if (Kept && r->Closed) {`r`n        (void)Env->Inc(&IsKeptBlocks);" },
+    @{ Name = "large-ios-cuts-wake-budget"; File = "rdcumsis.c"; Old = "large && Io->ActiveMs == IS_ACTIVE_MS ? RdcuMsIpLargeTimeout"; New = "large ? RdcuMsIpLargeTimeout" },
+    @{ Name = "large-ios-keeps-legacy-gather-limit"; File = "rdcumsip.c"; Old = "if (!large && take > gather) {"; New = "if ((large || !large) && take > gather) {" },
+    @{ Name = "large-ios-accepts-extra-sg"; File = "rdcumsip.c"; Old = "n == maxSg"; New = "n > maxSg" },
+    @{ Name = "large-ios-flat-timeout"; File = "rdcumsip.c"; Old = "4000UL + 1000UL * (bytes / 65536UL + ((bytes % 65536UL) != 0))"; New = "20000UL + 0UL * bytes" },
+    @{ Name = "large-ios-ignores-image-budget"; File = "rdcumsis.c"; Old = "if (bytes > IS_LARGE_BUDGET - IsLargeBytes) {"; New = "if (bytes > IS_LARGE_BUDGET) {" },
     @{ Name = "async-busy-forgets-retry"; File = "rdcumsis.c"; Old = "IsAsyncQueue(b, retry ? IS_ASYNC_RETRY : IS_ASYNC_SEND,"; New = "IsAsyncQueue(b, IS_ASYNC_SEND," },
     @{ Name = "async-busy-loses-port-cutoff"; File = "rdcumsis.c"; Old = "        io->PortWait = portWait;`r`n        io->PortUntil = portUntil;"; New = "        io->PortWait = (unsigned char)(st == RDCUCL_E_BUSY ? 0 : portWait);`r`n        io->PortUntil = portUntil;" },
     @{ Name = "async-refusal-keeps-old-admission"; File = "rdcumsis.c"; Old = "        IsZero(&b->Req.Proof, sizeof(b->Req.Proof));"; New = "" },
     @{ Name = "async-busy-charges-attempt"; File = "rdcumsis.c"; Old = "b->Req.Timing.Attempt = --io->Attempt;"; New = "b->Req.Timing.Attempt = io->Attempt;" },
-    @{ Name = "unbounded-registration"; File = "rdcumsis.c"; Old = "count < IS_DPC_BATCH && (io = IsPopRawIngress())"; New = "(io = IsPopRawIngress())" },
+    @{ Name = "unbounded-registration"; File = "rdcumsis.c"; Old = "count < Limit && (io = IsPopRawIngress())"; New = "count < Limit + 100 && (io = IsPopRawIngress())" },
     @{ Name = "unbounded-ready-actions"; File = "rdcumsis.c"; Old = "actions < IS_DPC_BATCH && (b = IsAsyncPop())"; New = "(b = IsAsyncPop())" },
-    @{ Name = "unbounded-watchdog-answers"; File = "rdcumsis.c"; Old = "    if (Kick && IsRegister()) {"; New = "    Answers += Answers > 1 ? 100 : 0;`r`n    if (Kick && IsRegister()) {" },
+    @{ Name = "unbounded-watchdog-answers"; File = "rdcumsis.c"; Old = "    if (Kick && IsRegister(IS_DPC_BATCH, 0) == IS_DPC_BATCH) {"; New = "    Answers += Answers > 1 ? 100 : 0;`r`n    if (Kick && IsRegister(IS_DPC_BATCH, 0) == IS_DPC_BATCH) {" },
     @{ Name = "drop-budget-continuation"; File = "rdcumsis.c"; Old = "    return IsSweep() || more;"; New = "    return IsSweep() && more;" },
-    @{ Name = "lose-ingress-kick-after-scan"; File = "rdcumsis.c"; Old = "    Env->Push(Io, IsStopped(r), IsTimer != 0);`r`n    Env->Kick();`r`n    /* as in IsFinish: r not read after its count is lowered */`r`n    if (Env->Dec(&r->Calls) == 0) {`r`n        Env->Kick();`r`n    }"; New = "    Env->Push(Io, IsStopped(r), IsTimer != 0);`r`n    (void)Env->Dec(&r->Calls);" },
+    @{ Name = "lose-ingress-kick-after-scan"; File = "rdcumsis.c"; Old = "        Env->KickRaw();"; New = "        (void)0;" },
+    @{ Name = "skip-callback-registration"; File = "rdcumsis.c"; Old = "if (io == 0 && registered < IS_DPC_BATCH) {"; New = "if (io == 0 && registered < 0) {" },
+    @{ Name = "kick-timed-answer-in-calldown"; File = "rdcumsis.c"; Old = "if (id != 0 && IsDispatching) {"; New = "if (id != 0 && IsDispatching == -1) {" },
+    @{ Name = "retain-scanned-raw-wake"; File = "rdcumsdk.h"; Old = "    gate->RawOwed = 0;`r`n}"; New = "    (void)gate;`r`n}" },
+    @{ Name = "lose-raw-wake-at-exit"; File = "rdcumsdk.h"; Old = "    int owed = gate->Owed || gate->RawOwed;"; New = "    int owed = gate->Owed;" },
+    @{ Name = "kick-inline-done"; File = "rdcumsis.c"; Old = "    kick = !IsDispatching;"; New = "    kick = 1;" },
+    @{ Name = "lose-done-after-scan"; File = "rdcumsis.c"; Old = "    kick = !IsDispatching;"; New = "    kick = 0;" },
+    @{ Name = "kick-current-send"; File = "rdcumsis.c"; Old = "        int kick = !IsDispatching;"; New = "        int kick = 1;" },
+    @{ Name = "lose-owed-calldown"; File = "rdcumsdk.h"; Old = "    return owed ? RDCUMS_DK_RELAY : RDCUMS_DK_IDLE;"; New = "    return RDCUMS_DK_IDLE;" },
+    @{ Name = "timer-for-owed-without-budget"; File = "rdcumsdk.h"; Old = "    if (more) {`r`n        return RDCUMS_DK_TIMER;"; New = "    if (more || gate->Owed) {`r`n        return RDCUMS_DK_TIMER;" },
     @{ Name = "busy-admission-spins"; File = "rdcumsis.c"; Old = "Env->Now() + IS_ASYNC_BUSY_MS"; New = "Env->Now()" },
     @{ Name = "async-resource-not-retried"; File = "rdcumsis.c"; Old = "    if (st == RDCUMS_S_RESOURCE && (proof & RDCUST_NEVER_STARTED) != 0) {"; New = "    if (st == RDCUMS_S_RESOURCE && (proof & RDCUST_NEVER_STARTED) == 0) {" },
     @{ Name = "async-resource-reported-as-media"; File = "rdcumsip.c"; Old = "    case RDCUMS_S_RESOURCE:`r`n        return RDCUMS_IP_S_MEMORY_ERROR;"; New = "    case RDCUMS_S_RESOURCE:`r`n        return RDCUMS_IP_S_MEDIA_ERROR;" },
@@ -93,13 +122,13 @@ $Mutants = @(
     @{ Name = "boot-kept-mistaken-for-idle"; File = "rdcumsis.c"; Old = "Rec->Closed || Rec->Kept || Rec->Unit == NULL"; New = "Rec->Closed || Rec->Unit == NULL" },
     @{ Name = "boot-accounting-on-ordinary-disk"; File = "rdcumsis.c"; Old = "    b->BootTracked = r->BootPin;"; New = "    b->BootTracked = 1;" },
     @{ Name = "outstanding-not-counted"; File = "rdcumsis.c"; Old = "    Env->Inc(&r->Outstanding);"; New = "" },
-    @{ Name = "acceptance-stamped-before-push"; File = "rdcumsis.c"; Old = "    Env->Push(Io, IsStopped(r), IsTimer != 0);"; New = "    if (IsTimer != 0) {`r`n        Io->AcceptedMs = Env->Now();`r`n    }`r`n    Env->Push(Io, IsStopped(r), 0);" },
+    @{ Name = "acceptance-stamped-before-push"; File = "rdcumsis.c"; Old = "    Env->Push(Io, stopped, IsTimer != 0);"; New = "    if (IsTimer != 0) {`r`n        Io->AcceptedMs = Env->Now();`r`n    }`r`n    Env->Push(Io, stopped, 0);" },
     @{ Name = "stamp-in-dpc"; File = "rdcumsis.c"; Old = "RDCUMS_CW_TAKE) ? r->Snapshot : Io->Stamp;"; New = "RDCUMS_CW_TAKE) ? r->Snapshot : r->Snapshot;" },
     @{ Name = "publish-any-order"; File = "rdcumsis.c"; Old = "if (seq != 0 && (long)(seq - r->PublishedSeq) > 0) {"; New = "if (seq != 0) {" },
     @{ Name = "peek-tells"; File = "rdcumsis.c"; Old = "    if (Kind != RDCUMS_CW_PEEK) {"; New = "    if (Kind != 99U) {" },
     @{ Name = "size-not-written"; File = "rdcumsis.c"; Old = "        Env->SizeDcb(r->Dcb, r->SizeLow, r->SizeHigh, r->Writeable);"; New = "" },
     @{ Name = "poll-attention-kept"; File = "rdcumsis.c"; Old = "RdcuMsSetPoll(Unit, IS_POLL_MS, RDCUMS_POLL_WORK);"; New = "RdcuMsSetPoll(Unit, IS_POLL_MS, RDCUMS_POLL_ATTENTION | RDCUMS_POLL_WORK);" },
-    @{ Name = "stopped-reply-recurses"; File = "rdcumsis.c"; Old = "    Env->Push(Io, IsStopped(r), IsTimer != 0);"; New = "    if (IsStopped(r)) {`r`n        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);`r`n    } else {`r`n        Env->Push(Io, 0, IsTimer != 0);`r`n    }" },
+    @{ Name = "stopped-reply-recurses"; File = "rdcumsis.c"; Old = "    Env->Push(Io, stopped, IsTimer != 0);"; New = "    if (stopped) {`r`n        IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);`r`n    } else {`r`n        Env->Push(Io, 0, IsTimer != 0);`r`n    }" },
     @{ Name = "closed-not-read-in-dpc"; File = "rdcumsis.c"; Old = "    if (IsStopped(r) || r->Unit == 0) {"; New = "    if (r->Unit == 0) {" },
     @{ Name = "unit-not-read-in-dpc"; File = "rdcumsis.c"; Old = "    if (IsStopped(r) || r->Unit == 0) {"; New = "    if (IsStopped(r)) {" },
     @{ Name = "submitting-not-lowered"; File = "rdcumsis.c"; Old = "    if (FromDpc) {`r`n        Env->Lock();`r`n        r->Submitting--;"; New = "    if (FromDpc) {`r`n        Env->Lock();`r`n        r->Submitting += 0;" },
@@ -188,16 +217,17 @@ $Mutants = @(
     @{ Name = "not-512-missing"; File = "rdcumsip.c"; Old = "        d->DmdFlags |= RDCUMS_IP_DMD_NOT_512;"; New = "" },
     @{ Name = "maxxfer-unit-ignored"; File = "rdcumsip.c"; Old = "if (u->MaxXfer != 0 && u->MaxXfer < max) {"; New = "if (u->MaxXfer == 0xFFFFFFFFUL && u->MaxXfer < max) {" },
     @{ Name = "maxxfer-part-block"; File = "rdcumsip.c"; Old = "    max -= max % block;"; New = "" },
-    @{ Name = "char-any-count"; File = "rdcumsip.c"; Old = "return (count % block) == 0 ? count : 0xFFFFFFFFUL;"; New = "return count;" },
-    @{ Name = "pair-any-count"; File = "rdcumsip.c"; Old = "            if (b == 0xFFFFFFFFUL) {"; New = "            if (b == 0xFFFFFFFEUL) {" },
+    @{ Name = "char-any-count"; File = "rdcumsip.c"; Old = "return (count % block) == 0 ? count : IP_BAD_BYTES;"; New = "return count;" },
+    @{ Name = "pair-any-count"; File = "rdcumsip.c"; Old = "if (b == IP_BAD_BYTES || (maxSg != 0 && e->Address == 0))"; New = "if (b == 0xFFFFFFFEUL || (maxSg != 0 && e->Address == 0))" },
     @{ Name = "direct-pair-overrun"; File = "rdcumsip.c"; Old = "if (take > first) {"; New = "if (take < first) {" },
     @{ Name = "direct-pair-offset-lost"; File = "rdcumsip.c"; Old = "p->Data = (unsigned char *)e->Address + c->EntryDone;"; New = "p->Data = e->Address;" },
     @{ Name = "no-cut"; File = "rdcumsip.c"; Old = "    if (take > maxXfer) {"; New = "    if (take > 0xFFFFFFFEUL) {" },
-    @{ Name = "write-answers-after-first-piece"; File = "rdcumsis.c"; Old = "    RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes);"; New = "    if (Io->Ior.Func == RDCUMS_IP_WRITE) { IsAnswer(Io, RDCUMS_IP_S_SUCCESS); return; }`r`n    RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes);" },
+    @{ Name = "write-answers-after-first-piece"; File = "rdcumsis.c"; Old = "    if (!RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes)) {"; New = "    if (Io->Ior.Func == RDCUMS_IP_WRITE) { IsAnswer(Io, RDCUMS_IP_S_SUCCESS); return; }`r`n    if (!RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes)) {" },
     @{ Name = "lba-not-moved"; File = "rdcumsip.c"; Old = "    lbaLow = r->StartLow + offBlocks;"; New = "    lbaLow = r->StartLow;" },
     @{ Name = "ten-across-boundary"; File = "rdcumsip.c"; Old = "if (lbaHigh == 0 && blocks <= 0xFFFFUL && lbaLow + (blocks - 1UL) >= lbaLow) {"; New = "if (lbaHigh == 0 && blocks <= 0xFFFFUL) {" },
     @{ Name = "short-list-ends"; File = "rdcumsip.c"; Old = "            return RDCUMS_IP_SHORT;"; New = "            return RDCUMS_IP_END;" },
     @{ Name = "pair-not-advanced"; File = "rdcumsip.c"; Old = "            c->Entry++;"; New = "" },
+    @{ Name = "pooled-read-scatters-dirty-tail"; File = "rdcumsis.c"; Old = "RdcuMemCopy(Req->Data, b + 1, got);"; New = "RdcuMemCopy(Req->Data, b + 1, Req->DataLength);" },
     @{ Name = "scatter-not-packed"; File = "rdcumsip.c"; Old = "        take = IpWalk(r, blockSize, &next, take, 0, 0);"; New = "        take = IpWalk(r, blockSize, &next, blockSize, 0, 0);" },
     @{ Name = "scatter-large-run-capped"; File = "rdcumsip.c"; Old = "            gather = first;"; New = "            gather = 8192UL;" },
     @{ Name = "continue-above-dcb-limit"; File = "rdcumsis.c"; Old = " && Io->Cur.Total <= r->Fields.MaxXfer"; New = "" },
@@ -226,7 +256,7 @@ $Mutants = @(
     @{ Name = "kept-read"; File = "rdcumsis.c"; Old = "if ((Done->Status & 0x3FU) == RDCUMS_S_KEPT) {"; New = "if ((Done->Status & 0x3FU) == 0x3EU) {" },
     @{ Name = "copy-past-transferred"; File = "rdcumsis.c"; Old = "got = Req->Transferred < b->Req.DataLength ? Req->Transferred : b->Req.DataLength;"; New = "got = b->Req.DataLength;" },
     @{ Name = "srb-copy-full"; File = "rdcumsis.c"; Old = "Req->DataLength, got, 0);"; New = "Req->DataLength, Req->DataLength, 0);" },
-    @{ Name = "write-not-copied"; File = "rdcumsis.c"; Old = "            IsCopy(b + 1, Io->Req.Data, bytes);"; New = "" },
+    @{ Name = "write-not-copied"; File = "rdcumsis.c"; Old = "            RdcuMemCopy(b + 1, Io->Req.Data, bytes);"; New = "" },
     @{ Name = "iop-memory-given"; File = "rdcumsis.c"; Old = "b->Req.Data = bytes != 0 ? (void *)(b + 1) : 0;"; New = "b->Req.Data = Io->Req.Data;" },
     @{ Name = "no-block-sent"; File = "rdcumsis.c"; Old = "            IsAnswer(io, RDCUMS_IP_S_MEMORY_ERROR);"; New = "            IsAnswer(io, RDCUMS_IP_S_NO_DEVICE);" },
     @{ Name = "reserve-succeeds-without-refill"; File = "rdcumsis.c"; Old = "            IsRefill(r, 0);`r`n            if (FromDpc) {"; New = "            if (FromDpc) {" },
@@ -307,6 +337,7 @@ function Build-One {
         if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $u))) { $srcs += (Join-Path $From $u) } else { $srcs += (Join-Path $Units[$u] $u) }
     }
     $incs = @($Storage, $Common, $Inc)
+    if ($From -ne "") { $incs = @($From) + $incs }
     if ($Tool -eq "ow") {
         $Opt += "-dRDCU_IV_PUBLISH_MODE=$PublishMode"
         $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
@@ -340,7 +371,23 @@ function Run-Leg {
     return ($r.Code -eq 0 -and $last -match "^rdcumsit: \d+ checks, 0 failures$")
 }
 
-$bad = $false
+function Test-CriticalAer {
+    param([string]$Source)
+    # This bridge is built with the x86 driver, outside the host C test.
+    # Require the note and success return before any of the ordinary AER work.
+    $pattern = 'static void __cdecl IvAerBody\(IV_AEP \*A\)\s*\{\s*RDCUMS_IS_AEP e;\s*unsigned int r;\s*(?:/\*[^*]*\*/\s*)?'
+    $pattern += 'if \(A->Func == RDCUMS_IS_AEP_SYSTEM_CRIT_SHUTDOWN\) \{\s*'
+    $pattern += '#if defined\(RDCU_IOTR\) && \(defined\(RDCU_IOS_PERF\) \|\| defined\(RDCUCL_LOG_E9\)\)\s*'
+    $pattern += 'RdcuIoTrStopNote\(\);\s*#endif\s*A->Result = RDCUMS_IS_AEP_SUCCESS;\s*return;\s*\}'
+    if ($Source -cnotmatch $pattern) {
+        Write-Host "FAIL: critical-shutdown AEP must only note the stop and return success before ordinary AER work"
+        return $false
+    }
+    Write-Host "critical-shutdown AEP: lock-free note and immediate success"
+    return $true
+}
+
+$bad = -not (Test-CriticalAer ([System.IO.File]::ReadAllText((Join-Path $Storage "rdcumsiv.c"))))
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
@@ -352,18 +399,24 @@ try {
     $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") }
     foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
 
+    if (-not (Run-Leg "msvc6-perf" "cl" @("/MD", "/Za", "/Od", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF"))) { $bad = $true }
+
     if (-not $NoMutants -and -not $bad) {
         # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
         $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
             param($mu)
-            $text = [System.IO.File]::ReadAllText((Join-Path $Units[$mu.File] $mu.File))
+            $srcDir = if ($mu.File -eq "rdcumsdk.h") { $Storage } else { $Units[$mu.File] }
+            $text = [System.IO.File]::ReadAllText((Join-Path $srcDir $mu.File))
             $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
             if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
             if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
             $dir = Join-Path $Out ("mutant-" + $mu.Name)
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
-            $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") $dir
+            $opts = @("/MD", "/Za", "/Od")
+            if ($mu.ContainsKey("Perf")) { $opts += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF") }
+            else { $opts += "/DRDCUMS_WD_BOOT" }
+            $exe = Build-One $dir "cl" $opts $dir
             if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
             $r = Run-One $exe
             # Caught by a failed check, or by a fault (an exit code below 0).
@@ -385,6 +438,7 @@ try {
         $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
         $env:LIB = $null
         if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCUMS_WD_BOOT"))) { $bad = $true }
+        if (-not (Run-Leg "ow-perf" "ow" @("-ox", "-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF"))) { $bad = $true }
     }
 
     $w = $env:RDCU_WDK71

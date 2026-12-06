@@ -194,7 +194,7 @@ try {
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
-        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_IB_UAS", "/Fo$o", $s) + $LogFlags))
+        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_IB_UAS", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/Fo$o", $s) + $LogFlags))
         $objs += $o
     }
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Uas\$Image.rc"))
@@ -207,7 +207,7 @@ try {
     # The port driver file (record 0047, section 7): the storage image's
     # rdcumsio.c and rdcumsib.c under the UAS image's names, no kit header,
     # three locked LE objects (record 0080).
-    $cfio = @("/nologo", "/c", "/W4", "/WX", "/Gz", "/Gs", "/GF", "/Zp8", "/Zl", "/Oxs", "/I$Storage", "/I$Inc", "/DRDCUMS_IB_UAS")
+    $cfio = @("/nologo", "/c", "/W4", "/WX", "/Gz", "/Gs", "/GF", "/Zp8", "/Zl", "/Oxs", "/I$Storage", "/I$Inc", "/I$Common", "/DRDCUMS_IB_UAS")
     $pobjs = @()
     foreach ($s in @("$Storage\rdcumsio.c", "$Storage\rdcumsib.c")) {
         $o = "$Dir86\pdr-" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"

@@ -38,6 +38,7 @@ if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDi
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\aufw-test" }
 $Adapt = Join-Path $Root "src\adapt"
+$Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $Audio = Join-Path $Root "src\class\audio"
 $Midi = Join-Path $Root "src\class\midi"
@@ -101,7 +102,7 @@ function Build-W {
         if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $leaf))) { $srcs += (Join-Path $From $leaf) } else { $srcs += $u }
     }
     # the test's kernel before any kit's
-    $incs = @($KFake, $Adapt, $Inc, $Midi, $Audio, $H)
+    $incs = @($KFake, $Adapt, $Common, $Inc, $Midi, $Audio, $H)
     if ($Tool -eq "ow") {
         $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt "-fi=$WatchRefs" @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {

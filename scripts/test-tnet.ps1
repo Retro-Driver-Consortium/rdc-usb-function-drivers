@@ -1,5 +1,5 @@
 # test-tnet.ps1 - the host test of the CDC-ECM test miniport's part with no
-# system header (src\test\net\rdcutnet\rdcutnep.c; design record 0039,
+# system header (src\class\net\rdcutnet\rdcutnep.c; design record 0039,
 # section 7.1): tests\host\rdcutnpt.c built and run with MSVC 6.0 (x86:
 # /W4 /WX, once /Za /Od, once /Za /O2 and once as C++), with Open
 # Watcom 2's wcl386 and, where RDCU_WDK71 or tools\WinDDK71 gives it, with
@@ -39,7 +39,7 @@ if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test
 if ($Out -eq "") { $Out = Join-Path $Root "out\tnet-test" }
 # A full path: the altered copies run in working folders of their own (altpar.ps1).
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
-$Part = Join-Path $Root "src\test\net\rdcutnet"
+$Part = Join-Path $Root "src\class\net\rdcutnet"
 $Test = Join-Path $Root "tests\host\rdcutnpt.c"
 
 $m = $env:RDCU_MSVC6
@@ -70,7 +70,60 @@ $Mutants = @(
     @{ Name = "zlp-rule"; Old = "return (FrameLength % MaxPacket) == 0;"; New = "return FrameLength >= MaxPacket;" },
     @{ Name = "frame-header"; Old = "return Length >= RDCUTN_FRAME_HEADER && Length <= max;"; New = "return Length > RDCUTN_FRAME_HEADER && Length <= max;" },
     @{ Name = "segment-zero"; Old = "ULONG max = MaxSegment != 0 ? MaxSegment : RDCUTN_FRAME_MAX;"; New = "ULONG max = MaxSegment;" },
-    @{ Name = "zlp-no-frame"; Old = "if (MaxPacket == 0 || FrameLength == 0) {"; New = "if (MaxPacket == 0) {" }
+    @{ Name = "zlp-no-frame"; Old = "if (MaxPacket == 0 || FrameLength == 0) {"; New = "if (MaxPacket == 0) {" },
+    @{ Name = "data-endpoints-fixed"; Old = "f.DataEndpoints = C[at + 4];"; New = "f.DataEndpoints = 2;" },
+    @{ Name = "notify-length-minimum"; Old = "ULONG length = 16;"; New = "ULONG length = 8;" },
+    @{ Name = "notify-length-zero"; Old = "if (NotifyMax != 0) {"; New = "if (NotifyMax == 0) { return 0; } else {" },
+    @{ Name = "notify-length-fixed"; Old = "length = ((length + NotifyMax - 1) / NotifyMax) * NotifyMax;"; New = "length = 16;" },
+    @{ Name = "notify-length-round-down"; Old = "length = ((length + NotifyMax - 1) / NotifyMax) * NotifyMax;"; New = "length = NotifyMax >= length ? NotifyMax : (length / NotifyMax) * NotifyMax;" },
+    @{ Name = "notify-length-no-cap"; Old = "return RDCUTN_NOTIFY_MAX;"; New = "return length;" },
+    @{ Name = "gone-disconnected"; Old = "NtStatus == 0xC000009DUL"; New = "NtStatus == 0xC000009CUL" },
+    @{ Name = "gone-removed"; Old = "NtStatus == 0xC00002B6UL"; New = "NtStatus == 0xC00002B5UL" },
+    @{ Name = "gone-no-device"; Old = "NtStatus == 0xC000000EUL"; New = "NtStatus == 0xC000000FUL" },
+    @{ Name = "gone-delete"; Old = "NtStatus == 0xC0000056UL"; New = "NtStatus == 0xC0000057UL" },
+    @{ Name = "gone-usb"; Old = "UsbdStatus == 0xC0007000UL"; New = "UsbdStatus == 0xC0007001UL" },
+    @{ Name = "gone-nt-cancel"; Old = "NtStatus == 0xC00002B6UL"; New = "NtStatus == 0xC00002B6UL || NtStatus == 0xC0000120UL" },
+    @{ Name = "gone-usb-cancel"; Old = "UsbdStatus == 0xC0007000UL"; New = "UsbdStatus == 0xC0007000UL || UsbdStatus == 0xC0010000UL" },
+    @{ Name = "no-response-is-stall"; Old = "UsbdStatus == 0xC0000005UL"; New = "UsbdStatus == 0xC0000004UL" },
+    @{ Name = "retry-ignore-stop"; Old = "if (Stopping || RdcuTnStatusGone(NtStatus, UsbdStatus))"; New = "if (Stopping && RdcuTnStatusGone(NtStatus, UsbdStatus))" },
+    @{ Name = "retry-stop-counts"; Old = "RdcuTnStatusGone(NtStatus, UsbdStatus)) {`r`n        return RDCUTN_RETRY_STOP;"; New = "RdcuTnStatusGone(NtStatus, UsbdStatus)) {`r`n        Retry->Rounds++; return RDCUTN_RETRY_STOP;" },
+    @{ Name = "retry-join-counts"; Old = "return RDCUTN_RETRY_JOIN;`r`n    }`r`n    if (Retry->Rounds"; New = "Retry->Rounds++; return RDCUTN_RETRY_JOIN;`r`n    }`r`n    if (Retry->Rounds" },
+    @{ Name = "retry-join-rearms"; Old = "return RDCUTN_RETRY_JOIN;`r`n    }`r`n    if (Retry->Rounds"; New = "return RDCUTN_RETRY_WAIT;`r`n    }`r`n    if (Retry->Rounds" },
+    @{ Name = "retry-last-join"; Old = "if (Retry->Armed) {`r`n        return RDCUTN_RETRY_JOIN;`r`n    }`r`n    if (Retry->Rounds"; New = "if (Retry->Armed && Retry->Rounds < RDCUTN_RETRY_ROUNDS) {`r`n        return RDCUTN_RETRY_JOIN;`r`n    }`r`n    if (Retry->Rounds" },
+    @{ Name = "retry-extra-round"; Old = "if (Retry->Rounds >= RDCUTN_RETRY_ROUNDS) {"; New = "if (Retry->Rounds > RDCUTN_RETRY_ROUNDS) {" },
+    @{ Name = "retry-delay-stale"; Old = "*DelayMs = 0;`r`n    if (Stopping ||"; New = "*DelayMs = 10;`r`n    if (Stopping ||" },
+    @{ Name = "retry-no-backoff"; Old = "delay = 10UL << Retry->Rounds;"; New = "delay = 10UL + Retry->Rounds;" },
+    @{ Name = "retry-no-delay-cap"; Old = "delay > 1000 ? 1000 : delay"; New = "delay" },
+    @{ Name = "retry-fires-armed"; Old = "Retry->Armed = 0;"; New = "Retry->Armed = 1;" },
+    @{ Name = "retry-success-keeps-rounds"; Old = "Retry->Rounds = 0;"; New = "Retry->Rounds = 1;" },
+    @{ Name = "retry-success-disarms"; Old = "Retry->Rounds = 0;"; New = "Retry->Rounds = 0; Retry->Armed = 0;" },
+    @{ Name = "retry-hang-late"; Old = "Retry->Rounds >= RDCUTN_RETRY_HANG_ROUNDS"; New = "Retry->Rounds > RDCUTN_RETRY_HANG_ROUNDS" },
+    @{ Name = "retry-reset-keeps-rounds"; Old = "RdcuTnRetrySuccess(Retry);"; New = "(void)Retry;" },
+    @{ Name = "retry-reset-keeps-armed"; Old = "RdcuTnRetryFired(Retry);"; New = "(void)Retry;" },
+    @{ Name = "reset-self-unbounded"; Old = "if (!Host && RdcuTnResetGaveUp(R)) {"; New = "if (!Host && R->Fails == 255) {" },
+    @{ Name = "reset-host-bounded"; Old = "if (!Host && RdcuTnResetGaveUp(R)) {"; New = "(void)Host; if (RdcuTnResetGaveUp(R)) {" },
+    @{ Name = "reset-refusal-counts"; Old = "if (!Host && RdcuTnResetGaveUp(R)) {`r`n        return 0;"; New = "if (!Host && RdcuTnResetGaveUp(R)) {`r`n        R->Fails++; return 0;" },
+    @{ Name = "reset-attempt-not-counted"; Old = "R->Fails++;"; New = "R->Fails = 0;" },
+    @{ Name = "reset-count-wraps"; Old = "if (R->Fails < 255) {`r`n        R->Fails++;`r`n    }"; New = "R->Fails++;" },
+    @{ Name = "reset-good-keeps-count"; Old = "R->Fails = 0;"; New = "(void)R;" },
+    @{ Name = "reset-limit-late"; Old = "return R->Fails >= RDCUTN_RESET_MAX;"; New = "return R->Fails > RDCUTN_RESET_MAX;" },
+    @{ Name = "nomem-ignore-stop"; Old = "if (Stopping) {"; New = "if (Stopping && !Retry->Armed) {" },
+    @{ Name = "nomem-does-not-join"; Old = "return RDCUTN_RETRY_JOIN;`r`n    }`r`n    Retry->Armed"; New = "return RDCUTN_RETRY_WAIT;`r`n    }`r`n    Retry->Armed" },
+    @{ Name = "nomem-delay-stale"; Old = "*DelayMs = 0;`r`n    if (Stopping)"; New = "*DelayMs = 10;`r`n    if (Stopping)" },
+    @{ Name = "nomem-wait-counts"; Old = "*DelayMs = RDCUTN_NOMEM_MS;"; New = "Retry->Rounds++; *DelayMs = RDCUTN_NOMEM_MS;" },
+    @{ Name = "nomem-refuses-exhausted"; Old = "*DelayMs = 0;`r`n    if (Stopping)"; New = "*DelayMs = 0;`r`n    if (Retry->Rounds >= RDCUTN_RETRY_ROUNDS) { return RDCUTN_RETRY_DEAD; }`r`n    if (Stopping)" },
+    @{ Name = "nomem-no-arm"; Old = "Retry->Armed = 1;`r`n    *DelayMs = RDCUTN_NOMEM_MS;"; New = "*DelayMs = RDCUTN_NOMEM_MS;" },
+    @{ Name = "nomem-short-delay"; Old = "*DelayMs = RDCUTN_NOMEM_MS;"; New = "*DelayMs = 10;" },
+    @{ Name = "watch-counts-idle"; Old = "Seq == 0 || Seq != W->Seq"; New = "Seq != W->Seq" },
+    @{ Name = "watch-ignores-new-seq"; Old = "Seq == 0 || Seq != W->Seq"; New = "Seq == 0" },
+    @{ Name = "watch-keeps-time"; Old = "W->Ms = 0;"; New = "W->Ms = AddMs;" },
+    @{ Name = "watch-keeps-cancelled"; Old = "W->Cancelled = 0;"; New = "W->Cancelled = 1;" },
+    @{ Name = "watch-time-wraps"; Old = "W->Ms = AddMs > maxMs - W->Ms ? maxMs : W->Ms + AddMs;"; New = "(void)maxMs; W->Ms += AddMs;" },
+    @{ Name = "watch-cancel-late"; Old = "W->Ms >= RDCUTN_STUCK_MS"; New = "W->Ms > RDCUTN_STUCK_MS" },
+    @{ Name = "watch-cancel-repeats"; Old = " && !W->Cancelled"; New = "" },
+    @{ Name = "watch-giveup-missing"; Old = "return RDCUTN_WATCH_GIVEUP;"; New = "return RDCUTN_WATCH_NONE;" },
+    @{ Name = "watch-giveup-late"; Old = "W->Ms >= RDCUTN_GIVEUP_MS"; New = "W->Ms > RDCUTN_GIVEUP_MS" },
+    @{ Name = "watch-giveup-once"; Old = "W->Ms >= RDCUTN_GIVEUP_MS"; New = "W->Ms == RDCUTN_GIVEUP_MS" }
 )
 
 function Invoke-Quiet {

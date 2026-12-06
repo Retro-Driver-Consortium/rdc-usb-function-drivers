@@ -268,9 +268,12 @@ unsigned int RdcuMsBrRequest(RDCUMS_BR *Route, RDCU_MSBV_SERVICE Service, void *
                 status = RDCUMS_IP_S_MEDIA_ERROR;
                 break;
             }
-            RdcuMsIpAdvance(Ior, 512, &cur, piece.Bytes);
+            if (!RdcuMsIpAdvance(Ior, 512, &cur, piece.Bytes)) {
+                status = RDCUMS_IP_S_MEDIA_ERROR;
+                break;
+            }
         }
-        if (state == RDCUMS_IP_SHORT) {
+        if (state == RDCUMS_IP_SHORT || state == RDCUMS_IP_BAD) {
             status = RDCUMS_IP_S_MEDIA_ERROR;
         }
         break;

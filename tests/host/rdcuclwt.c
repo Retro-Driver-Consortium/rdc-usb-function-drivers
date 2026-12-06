@@ -607,7 +607,8 @@ static void TestBulk(void)
     a = 13;
     EQ("bulk end: IN short allowed", RdcuClAuBulkEnd(&in, &x, RDCUCL_OK, RDCUCL_OK, &a), RDCUCL_OK);
     a = 600;
-    EQ("bulk end: more than asked", RdcuClAuBulkEnd(&in, &x, RDCUCL_OK, RDCUCL_OK, &a), RDCUCL_OK);
+    EQ("bulk end: over-length IN is babble even with SHORT_OK",
+       RdcuClAuBulkEnd(&in, &x, RDCUCL_OK, RDCUCL_OK, &a), RDCUCL_E_BABBLE);
     EQ("bulk end: held at Length", a, 512);
     x.Flags = 0;
     a = 0;
@@ -714,7 +715,12 @@ static void TestIso(void)
     k[0].Actual = 7;
     EQ("iso end: in got", RdcuClAuIsoPacketEnd(&in, &k[0], 0, 100), 100);
     Check(k[0].Actual == 100 && k[0].Status == RDCUCL_OK, "iso end: in packet", k[0].Actual, (unsigned long)k[0].Status);
-    EQ("iso end: in held at room", RdcuClAuIsoPacketEnd(&in, &k[0], 0, 500), 192);
+    EQ("iso end: in over the room delivers nothing", RdcuClAuIsoPacketEnd(&in, &k[0], 0, 193), 0);
+    Check(k[0].Actual == 0 && k[0].Status == RDCUCL_E_BABBLE, "iso end: in over the room is babble",
+          k[0].Actual, (unsigned long)k[0].Status);
+    EQ("iso end: in at the room", RdcuClAuIsoPacketEnd(&in, &k[0], 0, 192), 192);
+    EQ("iso end: in error over the room", RdcuClAuIsoPacketEnd(&in, &k[0], 0xC0000001UL, 500), 0);
+    EQ("iso end: in error over the room keeps its status", k[0].Status, RDCUCL_E_IO);
     EQ("iso end: in error", RdcuClAuIsoPacketEnd(&in, &k[0], 0xC0000001UL, 0), 0);
     EQ("iso end: in error status", k[0].Status, RDCUCL_E_IO);
     EQ("iso end: in not accessed", (RdcuClAuIsoPacketEnd(&in, &k[0], RDCUCL_AU_US_ISO_NOT_ACCESSED, 0), k[0].Status), RDCUCL_E_IO);
@@ -747,6 +753,11 @@ static void TestIso(void)
         EQ("iso transfer end: refused", RdcuClAuIsoEnd(&x, RDCUCL_E_BAD_FRAME, 8, &sum), RDCUCL_E_BAD_FRAME);
         Check(sum == 0 && k[0].Status == RDCUCL_E_BAD_FRAME && k[1].Status == RDCUCL_E_BAD_FRAME && k[1].Actual == 0,
               "iso transfer end: the refusal every packet's", sum, (unsigned long)k[1].Status);
+        (void)RdcuClAuIsoPacketEnd(&in, &k[0], 0, 100);
+        (void)RdcuClAuIsoPacketEnd(&in, &k[1], 0, 193);
+        EQ("iso transfer end: an impossible packet", RdcuClAuIsoEnd(&x, RDCUCL_OK, 9, &sum), RDCUCL_OK);
+        Check(sum == 100 && k[0].Status == RDCUCL_OK && k[1].Status == RDCUCL_E_BABBLE && k[1].Actual == 0,
+              "iso transfer end: an impossible packet counts no bytes", sum, (unsigned long)k[1].Status);
     }
 }
 

@@ -79,7 +79,7 @@ static int Opens, Closes;
 static ULONG SelIf, SelAlt;
 static int Selects;
 static RDCUCL_STATUS SelectAnswer;
-static int Strings;                 /* what string requests answer: 0 stall, 1 text, 2 timeout */
+static int Strings;                 /* string answers: 0 stall, 1 text, 2 timeout, 3 babble */
 static int StringAsks;
 static int CancelBusy;             /* RdcuClPipeCancel refused, as by a device reset's gate */
 static int RaceOp;                 /* what another processor does inside the next submit */
@@ -139,10 +139,12 @@ RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer
         return RDCUCL_E_TIMEOUT;
     if (setup[2] == 0) {
         b[0] = 4; b[1] = 3; b[2] = 0x09; b[3] = 0x0C;
+        if (Strings == 3)
+            return RDCUCL_E_BABBLE;
         *bytes = 4;
         return RDCUCL_E_SHORT;
     }
-    if (setup[4] != 0x09 || setup[5] != 0x0C || setup[2] > 5)
+    if (setup[4] != 0x09 || setup[5] != (Strings == 3 ? 0x04 : 0x0C) || setup[2] > 5)
         return RDCUCL_E_STALL;
     s = text[setup[2]];
     b[0] = (UCHAR)(2 + 2 * strlen(s));
@@ -151,6 +153,8 @@ RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer
         b[2 + 2 * n] = (UCHAR)s[n];
         b[3 + 2 * n] = 0;
     }
+    if (Strings == 3)
+        return RDCUCL_E_BABBLE;
     *bytes = b[0];
     return RDCUCL_E_SHORT;
 }
@@ -576,6 +580,12 @@ static void TestAttach(void)
     Strings = 2;
     Open(1);
     CHECK(StringAsks == 1 && NameIs(0, "USB MIDI MIDI 1 (RDC)"));
+    Finish(__LINE__);
+    Start(TwoCables, sizeof(TwoCables));
+    Strings = 3;
+    Open(1);
+    CHECK(StringAsks == 5 && NameIs(0, "USB MIDI MIDI 1 (RDC)") &&
+          NameIs(1, "USB MIDI MIDI 2 (RDC)"));
     Finish(__LINE__);
 
     /* not this core's: the audio control interface, MIDI 2.0 only, another

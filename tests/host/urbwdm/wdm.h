@@ -117,6 +117,36 @@ typedef struct _DEVICE_OBJECT {
 /* the driver object: the test's, which the image's hold is made on */
 typedef struct _DRIVER_OBJECT { int Test; } DRIVER_OBJECT, *PDRIVER_OBJECT;
 typedef struct { USHORT Length, MaximumLength; WCHAR *Buffer; } UNICODE_STRING, *PUNICODE_STRING;
+#ifdef RDCU_IOT_PERF_TEST
+typedef ULONG ACCESS_MASK;
+typedef struct { HANDLE RootDirectory; PUNICODE_STRING ObjectName; } OBJECT_ATTRIBUTES;
+typedef struct {
+    ULONG TitleIndex, Type, DataLength;
+    UCHAR Data[1];
+} KEY_VALUE_PARTIAL_INFORMATION, *PKEY_VALUE_PARTIAL_INFORMATION;
+#define KEY_QUERY_VALUE 1
+#define KEY_SET_VALUE 2
+#define KEY_CREATE_SUB_KEY 4
+#define OBJ_CASE_INSENSITIVE 0x40
+#define OBJ_KERNEL_HANDLE 0x200
+#define KeyValuePartialInformation 2
+#define REG_OPTION_NON_VOLATILE 0
+#define REG_SZ 1
+#define REG_BINARY 3
+#define REG_DWORD 4
+#define PASSIVE_LEVEL 0
+#define InitializeObjectAttributes(a, n, f, r, s) \
+    ((void)(f), (void)(s), (a)->ObjectName = (n), (a)->RootDirectory = (r))
+void RtlInitUnicodeString(PUNICODE_STRING n, PCWSTR s);
+KIRQL KeGetCurrentIrql(void);
+NTSTATUS ZwOpenKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a);
+NTSTATUS ZwQueryValueKey(HANDLE key, PUNICODE_STRING name, int kind, PVOID data,
+                        ULONG room, ULONG *bytes);
+NTSTATUS ZwCreateKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a,
+                     ULONG title, PUNICODE_STRING cls, ULONG options, ULONG *disposition);
+NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type,
+                       PVOID data, ULONG size);
+#endif
 #define FILE_DEVICE_UNKNOWN 0x00000022UL
 #define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
 
@@ -166,6 +196,14 @@ BOOLEAN KeInsertQueueDpc(PKDPC d, PVOID a1, PVOID a2);
 void KeInitializeTimerEx(PKTIMER t, int type);
 BOOLEAN KeSetTimer(PKTIMER t, LARGE_INTEGER due, PKDPC dpc);
 BOOLEAN KeCancelTimer(PKTIMER t);
+#if defined(RDCU_IOTR_HOST_TEST) || defined(RDCU_IOT_PERF_TEST)
+BOOLEAN KeRemoveQueueDpc(PKDPC d);
+LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *hz);
+LONG InterlockedExchange(LONG *value, LONG next);
+LONG InterlockedIncrement(LONG *value);
+LONG InterlockedDecrement(LONG *value);
+void RdcuTestLogE9(const char *text, ULONG length);
+#endif
 ULONGLONG KeQueryInterruptTime(void);
 void KeStallExecutionProcessor(ULONG us);
 PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag);

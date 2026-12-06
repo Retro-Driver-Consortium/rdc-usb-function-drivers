@@ -80,6 +80,7 @@ extern "C" {
 /* The largest transfer and the scatter elements a DCB says (winpdr.c). */
 #define RDCUMS_IP_MAX_XFER          0x10000UL
 #define RDCUMS_IP_MAX_SG            16U
+#define RDCUMS_IP_LARGE_SG          255U
 
 /* A DCB's fields as the side writes them. */
 typedef struct _RDCUMS_IP_DCB {
@@ -117,9 +118,13 @@ void RdcuMsIpSize(const RDCUMS_UNIT_INFO *u, unsigned int kind,
 
 /* 1 when the unit's medium is ready and of its kind's block size. */
 int RdcuMsIpServed(const RDCUMS_UNIT_INFO *u, unsigned int kind);
+void RdcuMsIpSizeBlock(const RDCUMS_UNIT_INFO *u, unsigned long block,
+                       unsigned long *low, unsigned long *high);
 
 /* The DCB fields of a unit of a kind (not NONE). */
 void RdcuMsIpDcb(const RDCUMS_UNIT_INFO *u, unsigned int kind, RDCUMS_IP_DCB *d);
+void RdcuMsIpDcbSized(const RDCUMS_UNIT_INFO *u, unsigned int kind, unsigned long block,
+                       unsigned long max, unsigned int sg, RDCUMS_IP_DCB *d);
 
 /* A pair of an IOR's list: on x86, where the side runs, the I/O
    Supervisor's 8 bytes. */
@@ -162,7 +167,7 @@ typedef struct _RDCUMS_IP_PIECE {
 #define RDCUMS_IP_GO        0U      /* a piece is made */
 #define RDCUMS_IP_END       1U      /* every byte moved */
 #define RDCUMS_IP_SHORT     2U      /* the list ends before the IOR's count */
-#define RDCUMS_IP_BAD       3U      /* a byte count that is no whole number of blocks */
+#define RDCUMS_IP_BAD       3U      /* an invalid or overflowing byte count */
 
 /* The cursor of an IOR_READ or IOR_WRITE: GO or BAD. Counts are blocks of
  * BlockSize, or bytes with RDCUMS_IP_F_CHAR; a list's counts likewise. */
@@ -172,7 +177,7 @@ unsigned int RdcuMsIpBegin(const RDCUMS_IP_IOR *r, unsigned long blockSize,
 /* The next piece, limited to maxXfer rounded down to a whole block
  * (at least one block). A scatter piece spans up to 8 KiB across pairs,
  * or up to the bytes left in the first run if that run is larger.
- * GO, END or SHORT. READ or WRITE (10), or (16) when an address past 32
+ * GO, END, SHORT or BAD. READ or WRITE (10), or (16) when an address past 32
  * bits or more than FFFFh blocks would be in it. */
 unsigned int RdcuMsIpNext(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                           unsigned long maxXfer, const RDCUMS_IP_CUR *c,
@@ -185,12 +190,19 @@ unsigned int RdcuMsIpNextDirect(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                                 RDCUMS_IP_PIECE *p);
 
 /* The cursor past a piece of `bytes`. */
-void RdcuMsIpAdvance(const RDCUMS_IP_IOR *r, unsigned long blockSize,
+/* The large IOS path joins a validated, bounded logical list. */
+unsigned int RdcuMsIpBeginLarge(const RDCUMS_IP_IOR *r, unsigned long block, RDCUMS_IP_CUR *c);
+unsigned int RdcuMsIpNextLarge(const RDCUMS_IP_IOR *r, unsigned long block, unsigned long max,
+                               const RDCUMS_IP_CUR *c, RDCUMS_IP_PIECE *p);
+unsigned long RdcuMsIpLargeTimeout(unsigned long bytes);
+
+/* Advance past a piece. Return zero and leave the cursor on failure. */
+int RdcuMsIpAdvance(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                      RDCUMS_IP_CUR *c, unsigned long bytes);
 
 /* Gather or scatter bytes of a planned scatter-list piece. The cursor
- * stays at the start of that piece. */
-void RdcuMsIpCopyPiece(const RDCUMS_IP_IOR *r, unsigned long blockSize,
+ * stays at the start of that piece. Return zero on failure. */
+int RdcuMsIpCopyPiece(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                        const RDCUMS_IP_CUR *c, void *buffer, unsigned long bytes,
                        int toBuffer);
 

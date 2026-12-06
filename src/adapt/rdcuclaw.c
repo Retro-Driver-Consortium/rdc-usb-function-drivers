@@ -70,6 +70,12 @@
 #include "rdcuclaw.h"
 #include "rdcuclau.h"
 #include "rdcuclwh.h"  /* start probe */
+#define RDCUMEM_NO_COPY
+#define RDCUMEM_FILL
+#include "rdcumem.h"
+#if defined(RDCU_IOS_PERF) || (defined(RDCU_IOS_INSTRUMENT) && defined(RDCUCL_LOG_E9))
+#include "rdcuiotr.h"
+#endif
 
 /* A test build alone (RDCUMS_PROBE, scripts/build-msfe.ps1 -Probe, which
    also sets RDCUCL_LOG_E9): a line for each URB of a pipe's transfer as it
@@ -350,6 +356,11 @@ struct AwSlot {
     PURB                Urb;
     AW_SLOT            *Next;           /* the free list, or the function's done list */
     ULONG               Gen;            /* its submission, as Xfer->Lower[1] */
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_ROUTE     *TraceRoute;
+    RDCU_IOTICK         TraceSent, TraceIrp;
+    UCHAR               TraceData;
+#endif
     ULONG               DataActual;     /* the data URB's bytes, while the zero-length packet runs */
     UCHAR               State;          /* AW_S_* */
     UCHAR               Phase;          /* AW_PH_* */
@@ -474,11 +485,7 @@ static KSPIN_LOCK AwList;       /* zero: the state KeInitializeSpinLock gives */
 
 static void AwZero(PVOID p, ULONG n)
 {
-    UCHAR *b = (UCHAR *)p;
-
-    while (n-- != 0) {
-        *b++ = 0;
-    }
+    RdcuMemFill(p, 0, n);
 }
 
 static void AwCopy(PVOID dst, const VOID *src, ULONG n)
@@ -720,6 +727,9 @@ typedef struct AwReq {
     PIRP                Irp;
     PURB                Urb;            /* NULL for a port request or an IRP of another kind */
     PVOID               Data;           /* the request's data, the caller's copied in */
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_ROUTE     *TraceRoute;     /* only the sender can read it */
+#endif
 } AW_REQ;
 
 #define AW_ROUND(n)     (((n) + 7UL) & ~7UL)
@@ -773,6 +783,9 @@ static AW_REQ *AwReqNew(RDCUCL_DEV *dev, ULONG urblen, ULONG datalen)
     at += AW_ROUND(urblen);
     r->Data = datalen != 0 ? (PVOID)((PUCHAR)r + at) : NULL;
     r->DataLength = datalen;
+#ifdef RDCU_IOS_PERF
+    r->TraceRoute = NULL;
+#endif
     KeInitializeEvent(&r->Done, NotificationEvent, FALSE);
     KeInitializeSpinLock(&r->Lock);
     IoInitializeIrp(r->Irp, irpsize, dev->StackSize);
@@ -885,6 +898,15 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
     r->State = AW_RQ_WAITED;
     IoSetCompletionRoutine(r->Irp, AwReqDone, r, TRUE, TRUE, TRUE);
     sent = dev->StallWaits ? 0 : KeQueryInterruptTime();
+#ifdef RDCU_IOS_PERF
+    if (r->TraceRoute != NULL && r->TraceRoute->Start != 0) {
+        KeAcquireSpinLock(&dev->Lock, &irql);
+        if (r->TraceRoute->First == 0) {
+            r->TraceRoute->First = RdcuIoTrNow();
+        }
+        KeReleaseSpinLock(&dev->Lock, irql);
+    }
+#endif
     (void)IoCallDriver(dev->Lower, r->Irp);
     /* what is left of the bound once IoCallDriver has returned, in 100 ns
        units (no 64-bit division linked); none left: the wait only looks */
@@ -943,7 +965,11 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
    16.7: an open judged by what the stack left, not by the mapped answer
    alone). */
 static RDCUCL_STATUS AwUrbRunEx(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID data, ULONG length,
-                                ULONG at, BOOLEAN back, ULONG timeout_ms, BOOLEAN *ended, NTSTATUS *ntout)
+                                ULONG at, BOOLEAN back, ULONG timeout_ms, BOOLEAN *ended, NTSTATUS *ntout
+#ifdef RDCU_IOS_PERF
+                                , RDCU_IOT_ROUTE *route
+#endif
+                                )
 {
     ULONG urblen = urb != NULL ? (ULONG)urb->UrbHeader.Length : 0UL;
     PIO_STACK_LOCATION next;
@@ -983,6 +1009,9 @@ static RDCUCL_STATUS AwUrbRunEx(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID da
     next->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
     next->Parameters.DeviceIoControl.IoControlCode = ioctl;
     next->Parameters.Others.Argument1 = r->Urb;
+#ifdef RDCU_IOS_PERF
+    r->TraceRoute = route;
+#endif
     if (!AwReqRun(dev, r, timeout_ms, &timed_out, &nt)) {
         return RDCUCL_E_GONE;
     }
@@ -1017,7 +1046,11 @@ static RDCUCL_STATUS AwUrbRunEx(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID da
 static RDCUCL_STATUS AwUrbRun(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID data, ULONG length,
                               ULONG at, BOOLEAN back, ULONG timeout_ms)
 {
-    return AwUrbRunEx(dev, ioctl, urb, data, length, at, back, timeout_ms, NULL, NULL);
+    return AwUrbRunEx(dev, ioctl, urb, data, length, at, back, timeout_ms, NULL, NULL
+#ifdef RDCU_IOS_PERF
+                      , NULL
+#endif
+                      );
 }
 
 #define AW_IOCTL_RESUME_STATE   0x00223E73UL
@@ -1812,9 +1845,13 @@ RDCUCL_STATUS RdcuClBusFrame(RDCUCL_DEV *dev, ULONG *frame)
 /* The control transfer (question 602)                                 */
 /* ------------------------------------------------------------------ */
 
-RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
+static RDCUCL_STATUS AwControl(RDCUCL_DEV *dev, const UCHAR *setup,
                                PVOID buffer, ULONG length, ULONG timeout_ms,
-                               ULONG *bytes)
+                               ULONG *bytes
+#ifdef RDCU_IOS_PERF
+                               , RDCU_IOT_ROUTE *route
+#endif
+                               )
 {
     RDCUCL_AU_CONTROL plan;
     URB urb;
@@ -1923,11 +1960,15 @@ RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
     }
     /* the data stage through the request's block, so that a request left
        to the stack reaches none of the core's memory (question 931) */
-    s = AwUrbRun(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, &urb, buf, plan.Length, at,
-                 (BOOLEAN)((plan.TransferFlags & RDCUCL_AU_TF_IN) != 0), timeout_ms);
+    s = AwUrbRunEx(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, &urb, buf, plan.Length, at,
+                   (BOOLEAN)((plan.TransferFlags & RDCUCL_AU_TF_IN) != 0), timeout_ms, NULL, NULL
+#ifdef RDCU_IOS_PERF
+                   , route
+#endif
+                   );
     /* the count the stack gives, in the same field of every form with a
        data stage; none moved without one, nor where the request may not
-       have run; held at wLength */
+       have run */
     if (plan.Length != 0 && s != RDCUCL_E_GONE && s != RDCUCL_E_NOMEM && s != RDCUCL_E_PARAM) {
         moved = urb.UrbControlTransfer.TransferBufferLength;
         switch (plan.Function) {
@@ -1960,12 +2001,39 @@ RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
             break;
         }
         if (moved > plan.Length) {
-            moved = plan.Length;
+            if ((plan.TransferFlags & RDCUCL_AU_TF_IN) != 0) {
+                /* An impossible IN count proves no prefix. */
+                if (s == RDCUCL_OK || s == RDCUCL_E_SHORT) {
+                    s = RDCUCL_E_BABBLE;
+                }
+                moved = 0;
+            } else {
+                moved = plan.Length;
+            }
         }
     }
     *bytes = moved;
     return s;
 }
+
+RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
+                               PVOID buffer, ULONG length, ULONG timeout_ms, ULONG *bytes)
+{
+    return AwControl(dev, setup, buffer, length, timeout_ms, bytes
+#ifdef RDCU_IOS_PERF
+                     , NULL
+#endif
+                     );
+}
+
+#ifdef RDCU_IOS_PERF
+LONG RdcuIoPerfControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer,
+                       ULONG length, ULONG timeout_ms, ULONG *bytes, RDCU_IOT_ROUTE *route)
+{
+    return AwControl(dev, setup, buffer, length, timeout_ms, bytes,
+                     RdcuIoPerfActive() ? route : NULL);
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Pipes                                                              */
@@ -2221,6 +2289,14 @@ static NTSTATUS AwSlotDone(PDEVICE_OBJECT unused, PIRP irp, PVOID ctx)
 
     (void)unused;
     (void)irp;
+#ifdef RDCU_IOS_PERF
+    if (s->TraceSent != 0) {
+        s->TraceIrp = RdcuIoTrNow();
+    }
+#endif
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RdcuIoTrUrb();
+#endif
     AW_P("done slot=%08lx irp=%08lx urb=%08lx len=%lu", s, s->Irp->IoStatus.Status, s->Urb->UrbHeader.Status,
          s->Urb->UrbBulkOrInterruptTransfer.TransferBufferLength);
     KeAcquireSpinLock(&dev->Lock, &irql);
@@ -2254,6 +2330,21 @@ static void AwSend(AW_SLOT *s)
     IoSetCompletionRoutine(s->Irp, AwSlotDone, s, TRUE, TRUE, TRUE);
     AW_P("send slot=%08lx ep=%02lx len=%lu flags=%lx", s, p->Address,
          s->Urb->UrbBulkOrInterruptTransfer.TransferBufferLength, s->Urb->UrbBulkOrInterruptTransfer.TransferFlags);
+#ifdef RDCU_IOS_PERF
+    if (s->TraceRoute != NULL) {
+        /* Other legs of this route can retire while this sender runs. */
+        KeAcquireSpinLock(&dev->Lock, &irql);
+        s->TraceSent = s->TraceRoute->Start != 0 ? RdcuIoTrNow() : 0;
+        s->TraceIrp = 0;
+        if (s->TraceRoute->First == 0) {
+            s->TraceRoute->First = s->TraceSent;
+        }
+        if (s->TraceData) {
+            s->TraceRoute->Urbs++;
+        }
+        KeReleaseSpinLock(&dev->Lock, irql);
+    }
+#endif
 #if defined(RDCUMS_PROBE)
     {
         NTSTATUS called = IoCallDriver(dev->Lower, s->Irp);
@@ -2318,7 +2409,11 @@ static void AwFillIso(RDCUCL_PIPE *p, AW_SLOT *s, const RDCUCL_XFER *x, ULONG fl
     }
 }
 
-RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
+static RDCUCL_STATUS AwSubmit(RDCUCL_XFER *x
+#ifdef RDCU_IOS_PERF
+                              , RDCU_IOT_ROUTE *route, int data
+#endif
+                              )
 {
     RDCUCL_PIPE *p;
     RDCUCL_DEV *dev;
@@ -2353,6 +2448,11 @@ RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
     s->Next = NULL;
     s->State = AW_S_BUSY;
     s->Xfer = x;
+#ifdef RDCU_IOS_PERF
+    s->TraceRoute = route;
+    s->TraceSent = s->TraceIrp = 0;
+    s->TraceData = (UCHAR)data;
+#endif
     s->Gen = ++dev->Gen;
     s->Phase = AW_PH_DATA;
     s->Ended = 0;
@@ -2387,6 +2487,54 @@ RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
     return RDCUCL_OK;
 }
 
+RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
+{
+#ifdef RDCU_IOS_PERF
+    return AwSubmit(x, NULL, 0);
+#else
+    return AwSubmit(x);
+#endif
+}
+
+#ifdef RDCU_IOS_PERF
+LONG RdcuIoPerfSubmit(RDCUCL_XFER *x, RDCU_IOT_ROUTE *route, int data)
+{
+    return AwSubmit(x, RdcuIoPerfActive() ? route : NULL, data);
+}
+
+/* An IRP that ends during an active run did not wait for a DPC to start. */
+static void AwPerfRetire(AW_SLOT *s, RDCU_IOTICK at)
+{
+    RDCU_IOT_ROUTE *r = s->TraceRoute;
+    RDCU_IOTICK irp = s->TraceIrp;
+    RDCUCL_DEV *dev = s->Pipe->Dev;
+    int data = s->TraceData && irp >= s->TraceSent;
+    KIRQL irql;
+
+    if (irp == 0) {
+        return;
+    }
+    s->TraceIrp = 0;
+    if (r != NULL) {
+        KeAcquireSpinLock(&dev->Lock, &irql);
+        if (data) {
+            r->DataTicks += irp - s->TraceSent;
+            r->DataSamples++;
+        }
+        if (at < irp) {
+            at = irp;
+        }
+        r->QueueTicks += at - irp;
+        r->QueueSamples++;
+        r->LastDpc = at;
+        KeReleaseSpinLock(&dev->Lock, irql);
+    }
+    if (data) {
+        RdcuIoPerfLeg(irp - s->TraceSent);
+    }
+}
+#endif
+
 #ifdef RDCUAU_START_TRACE
 /* F9: sample payload-bearing completions before the adapter maps them.
    Context: deferred, in AwFinish; the device lock is not held. */
@@ -2420,7 +2568,7 @@ static void AwTraceIsoIn(AW_SLOT *s)
 /* A slot's transfer ended: its answer mapped, the zero-length packet sent
    after the data where it is owed, else the transfer completed.
    Context: deferred (the function's DPC); lock not held. */
-static void AwFinish(AW_SLOT *s)
+static int AwFinish(AW_SLOT *s)
 {
     RDCUCL_PIPE *p = s->Pipe;
     RDCUCL_DEV *dev = p->Dev;
@@ -2472,6 +2620,9 @@ static void AwFinish(AW_SLOT *s)
                    a cancel or a drain ends it, its data's bytes kept
                    (record 0031, section 16.5) */
                 s->Phase = AW_PH_ZLP;
+#ifdef RDCU_IOS_PERF
+                s->TraceData = 0;
+#endif
                 s->DataActual = actual > x->Length ? x->Length : actual;
                 s->State = AW_S_HELD;
                 s->Ended = 0;
@@ -2484,11 +2635,14 @@ static void AwFinish(AW_SLOT *s)
                 }
                 p->HeldTail = s;
                 KeReleaseSpinLock(&dev->Lock, irql);
-                return;
+                return 0;
             }
             if (!s->CancelAsked && s->Cancelling == 0 && p->Au.State != RDCUCL_AU_P_DRAINING) {
                 zlp = TRUE;
                 s->Phase = AW_PH_ZLP;
+#ifdef RDCU_IOS_PERF
+                s->TraceData = 0;
+#endif
                 s->DataActual = actual > x->Length ? x->Length : actual;
                 s->State = AW_S_BUSY;
                 s->Ended = 0;
@@ -2500,7 +2654,7 @@ static void AwFinish(AW_SLOT *s)
             if (zlp) {
                 AwFillBulk(p, s, 0, NULL, 0);
                 AwSend(s);
-                return;
+                return 0;
             }
         }
         result = RdcuClAuBulkEnd(&p->Au, x, st, RDCUCL_OK, &actual);
@@ -2530,6 +2684,7 @@ static void AwFinish(AW_SLOT *s)
     p->Pending--;
     AwIdleCheck(p);
     KeReleaseSpinLock(&dev->Lock, irql);
+    return 1;
 }
 
 /* The pipe stays dead. Reclaim this slot's storage without sending any
@@ -2565,6 +2720,16 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
     AW_SLOT *s;
     KIRQL irql;
     BOOLEAN freeIt;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK start = RdcuIoTrNow();
+#ifdef RDCUCL_LOG_E9
+    ULONG items = 0, done = 0;
+#endif
+#ifdef RDCU_IOS_PERF
+    ULONG retired = 0;
+    int measure = RdcuIoPerfActive();
+#endif
+#endif
 
     (void)dpc;
     (void)a1;
@@ -2573,6 +2738,12 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
         KeAcquireSpinLock(&dev->Lock, &irql);
         s = dev->DoneHead;
         if (s == NULL) {
+#ifdef RDCU_IOS_PERF
+            /* Publish the turn before unbind can observe the DPC drained. */
+            if (measure) {
+                RdcuIoPerfAdapter(retired);
+            }
+#endif
             /* the last touch of the function: a drain or an unbind may
                free it once this is seen */
             dev->DpcBusy = FALSE;
@@ -2585,17 +2756,35 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
             if (freeIt) {
                 AwDevFree(dev);
             }
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+            RdcuIoTrTurn(RDCU_IOT_URB, start, items, done, 0, 0);
+#endif
             return;
         }
         dev->DoneHead = s->Next;
         if (dev->DoneHead == NULL) {
             dev->DoneTail = NULL;
         }
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+        items++;
+        done += !s->NotSent;
+#endif
         KeReleaseSpinLock(&dev->Lock, irql);
+#ifdef RDCU_IOS_PERF
+        if (measure) {
+            AwPerfRetire(s, start);
+        }
+#endif
         if (s->State == AW_S_RETURNED) {
             AwHandback(s);
         } else {
-            AwFinish(s);
+#ifdef RDCU_IOS_PERF
+            if (AwFinish(s) && measure) {
+                retired++;
+            }
+#else
+            (void)AwFinish(s);
+#endif
         }
     }
 }
@@ -2688,6 +2877,9 @@ static ULONG AwKeep(RDCUCL_PIPE *p, AW_SLOT **list)
            that has ended goes to the DPC */
         if (s->State == AW_S_BUSY && !s->Ended && !s->InSubmit && s->Cancelling == 0) {
             s->State = AW_S_KEPT;
+#ifdef RDCU_IOS_PERF
+            s->TraceRoute = NULL;
+#endif
             s->Next = *list;
             *list = s;
             n++;
@@ -3329,7 +3521,11 @@ static RDCUCL_STATUS AwStreamsOpenOne(RDCUCL_PIPE *p, ULONG want, ULONG flags, A
     os.StreamInfoSize = (USHORT)sizeof(AW_STREAM_INFO);
     os.Streams = info;
     s = AwUrbRunEx(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, (PURB)(PVOID)&os, info, want * (ULONG)sizeof(AW_STREAM_INFO),
-                   (ULONG)FIELD_OFFSET(AW_URB_OPEN_STREAMS, Streams), TRUE, 0, &ended, &nt);
+                   (ULONG)FIELD_OFFSET(AW_URB_OPEN_STREAMS, Streams), TRUE, 0, &ended, &nt
+#ifdef RDCU_IOS_PERF
+                   , NULL
+#endif
+                   );
     *opened = (BOOLEAN)(ended && NT_SUCCESS(nt) && os.Hdr.Status == (USBD_STATUS)RDCUCL_AU_US_SUCCESS);
     if (s != RDCUCL_OK) {
         return s;

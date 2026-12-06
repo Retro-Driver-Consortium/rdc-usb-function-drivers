@@ -165,6 +165,9 @@ extern const RDCUCL_CLASS RdcuUasClass;
    in deferred or work context, never inside the RdcuUasSubmit that
    accepted it (RdcuUasAbort and RdcuUasFlush may complete requests
    inside themselves, in work context, as each says). */
+#ifdef RDCU_IOS_PERF
+#include "rdcuiotr.h"
+#endif
 typedef struct RdcuUasReq RDCUUAS_REQ;
 typedef void (*RDCUUAS_DONE)(RDCUUAS_REQ *req);
 
@@ -190,6 +193,10 @@ typedef void (*RDCUUAS_DONE)(RDCUUAS_REQ *req);
  * request. Core[] is the core's alone while it holds the request.
  */
 struct RdcuUasReq {
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_ROUTE  PerfRoute;
+    int             PerfTrack;
+#endif
     ULONG           Lun;
     UCHAR           Cdb[RDCUUAS_CDB_MAX];
     ULONG           CdbLength;

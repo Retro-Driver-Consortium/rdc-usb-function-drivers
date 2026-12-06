@@ -277,25 +277,12 @@ function Supplied-95([string]$List) {
     $sehHandler = (Test-Path -LiteralPath $seh) -and (Test-Path -LiteralPath $loader) -and
         ([System.IO.File]::ReadAllText($seh) -match '\bWkSehExports\[\]\s*=\s*\{(?:(?!\}\s*;)[\s\S])*?\{\s*"RtlUnwind",\s*\(PVOID\)WkRtlUnwind\s*\}') -and
         ([System.IO.File]::ReadAllText($loader) -match '\bstage2Exports\[\]\s*=\s*\{[^}]*\bWkSehExports\s*,') -and
-        ([System.IO.File]::ReadAllText($loader) -match '\bWkLoaderLookupTables\(stage2Exports\s*,')
+        ([System.IO.File]::ReadAllText($loader) -match '\bWkLoaderLookup(?:Tables|Wdm)\(stage2Exports\s*,')
     $n = 0
     foreach ($l in [System.IO.File]::ReadAllLines($List)) {
         if ($l -notmatch '^[^#!]+!(\w+)$') { continue }
         $name = $Matches[1]
         if ($name -eq "ZwLoadDriver") {
-            $loadCommit = "7d86fa9b5afe149de93731ff1078ae89889c231d"
-            $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $git) {
-                throw "build-msfe.ps1: cannot verify rdc-winwdm ancestry without git"
-            }
-            & $git.Source -C $WinWdm merge-base --is-ancestor $loadCommit HEAD
-            $ancestry = $LASTEXITCODE
-            if ($ancestry -eq 1) {
-                throw "build-msfe.ps1: rdc-winwdm HEAD does not contain $loadCommit; use a checkout that includes the ZwLoadDriver binding"
-            }
-            if ($ancestry -ne 0) {
-                throw "build-msfe.ps1: cannot verify rdc-winwdm ancestry for $loadCommit; use a checkout with the commit history available"
-            }
             if (-not $loadStub) {
                 throw "build-msfe.ps1: rdc-winwdm source lacks the ZwLoadDriver export entry"
             }
@@ -341,7 +328,7 @@ try {
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
-        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT", "/DRDCUMS_WD_UAS", "/I$Uas", "/I$Cdrom", "/Fo$o", $s) + $ProbeFlags))
+        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT", "/DRDCUMS_WD_UAS", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/I$Uas", "/I$Cdrom", "/Fo$o", $s) + $ProbeFlags))
         $objs += $o
     }
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Storage\$Image.rc"))

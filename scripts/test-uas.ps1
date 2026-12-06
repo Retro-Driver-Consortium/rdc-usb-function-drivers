@@ -705,7 +705,7 @@ function Build-Engine {
         "$Root\tests\host\rdcuclfl.c", "$Root\tests\host\rdcuclfh.c", "$Root\tests\host\rdcuclfw.c",
         "$Root\tests\host\rdcuclfb.c", "$Root\tests\host\rdcuasxt.c", "$Root\src\basic\uas\rdcuasdc.c",
         "$Root\src\basic\uas\rdcuasiu.c", "$Root\src\adapt\rdcuclwm.c", $rp, $om) `
-        @("$XpDir", "$Root\src\basic\uas", $cd, "$Root\src\include", "$Root\tests\host")
+        @("$XpDir", "$Root\src\basic\uas", $cd, "$Root\src\common", "$Root\src\include", "$Root\tests\host")
 }
 
 # Runs the engine's mutants: each written from rdcuasxp.c, built with

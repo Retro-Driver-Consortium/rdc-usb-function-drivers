@@ -83,6 +83,7 @@ extern "C" {
 
 typedef struct _RDCUMS_IS_REC RDCUMS_IS_REC;
 typedef struct _RDCUMS_IS_IO RDCUMS_IS_IO;
+typedef struct _IS_BRIDGE IS_BRIDGE;
 
 /* The side's own block for a request given to the unit core (question
    706): the request, its sense and, after the block, Room bytes for its
@@ -109,7 +110,13 @@ typedef struct _RDCUMS_IS_BLK {
     struct _RDCUMS_IS_BLK *AsyncNext;
     unsigned long   AsyncDue;
     int             AsyncAction;
+    int             BridgeWaiting;
+    int             BudgetCharged;
+    IS_BRIDGE      *Bridge;
     int             AsyncNoRetry;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK     TraceDone;
+#endif
     unsigned long   Room;
     unsigned char   Sense[18];
     unsigned char   Pad[2];
@@ -136,6 +143,21 @@ struct _RDCUMS_IS_IO {
     unsigned long   PieceBytes;
     unsigned long   PieceStarted;
     unsigned long   AcceptedMs;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK     TraceAccepted;
+    RDCU_IOTICK     TraceWaiting;
+    RDCU_IOTICK     TracePreviousDone;
+    RDCU_IOTICK     TraceScatterEnd;
+    int             TraceRefill;
+#endif
+#ifdef RDCUCL_LOG_E9
+    unsigned long   IngressBlock;
+    unsigned long   IngressMax;
+    unsigned long   IngressDemands;
+    unsigned char   IngressSg;
+    unsigned char   IngressTraced;
+    unsigned long   IngressPieces;
+#endif
     unsigned long   Attempt;
     unsigned long   DeadlineMs;
     unsigned long   ActiveMs;
@@ -223,6 +245,10 @@ typedef struct _RDCUMS_IS_ENV {
        IOS event context, no side lock held. */
     unsigned long (*Drives)(const void *Dcb);
     long          (*QueryVolume)(unsigned int Drive);
+    /* Timed raw ingress publication after the last call pin drops.
+       A calldown acknowledges it before its interlocked raw scan. */
+    void          (*KickRaw)(void);
+    void          (*ScanRaw)(void);
 #ifdef RDCUMS_PROBE
     /* the probe build alone (design record 0049, section 8, U2): VMM's
        VMM_GetSystemInitState, for the inquiry's line */
@@ -302,8 +328,13 @@ struct _RDCUMS_IS_REC {
     int             AckInUse;     /* all borrowed headers pin the record */
     int             AckRefill;
     RDCUMS_IS_BLK  *FreeBlocks;
+    IS_BRIDGE      *FreeBridge;
+    unsigned int    BridgeBlocks;  /* free plus live blocks, excluding retired */
+    int             BridgeRefill;
     RDCUMS_IS_IO   *WaitHead;
     RDCUMS_IS_IO   *WaitTail;
+    unsigned long   BounceRoom;   /* fixed before the DCB can be published */
+    unsigned long   DiskPieceMax;
     unsigned int    Blocks;
     unsigned int    InUse;
     int             Refill;
@@ -339,9 +370,14 @@ void RdcuMsIsInit(const RDCUMS_IS_ENV *Env, int DiskRetry);
    one-shot timer. Program is called from DPC or work with the side lock
    held. A delay of zero disarms it. */
 void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs));
+void RdcuMsIsEnableIngressTimer(void (*Program)(int Active));
 
 /* Timer DPC, side lock not held. Never runs the calldown body. */
 void RdcuMsIsWatchdog(void);
+#ifdef RDCUCL_LOG_E9
+/* Diagnostic timer DPC. */
+void RdcuMsIsTraceWindow(void);
+#endif
 
 /* The request routine's work, Io filled by the VxD part (section 2.4). */
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io);

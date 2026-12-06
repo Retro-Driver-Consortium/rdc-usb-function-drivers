@@ -7,6 +7,7 @@
 # exactly these rows. Every row is in win98-first.exports and win98-second.exports beside this
 # file, and in winwdm-surface.exports or beside it as scripts/build-msfe.ps1 names.
 hal.dll!KeGetCurrentIrql
+hal.dll!KeQueryPerformanceCounter
 hal.dll!KeStallExecutionProcessor
 hal.dll!KfAcquireSpinLock
 hal.dll!KfLowerIrql
@@ -19,9 +20,11 @@ ntoskrnl.exe!ExQueueWorkItem
 ntoskrnl.exe!ExfInterlockedInsertTailList
 ntoskrnl.exe!ExfInterlockedRemoveHeadList
 ntoskrnl.exe!InterlockedDecrement
+ntoskrnl.exe!InterlockedExchange
 ntoskrnl.exe!InterlockedIncrement
 ntoskrnl.exe!IoAttachDeviceToDeviceStack
 ntoskrnl.exe!IoBuildDeviceIoControlRequest
+ntoskrnl.exe!IoBuildSynchronousFsdRequest
 ntoskrnl.exe!IoCancelIrp
 ntoskrnl.exe!IoCreateDevice
 ntoskrnl.exe!IoCreateSymbolicLink
@@ -30,6 +33,7 @@ ntoskrnl.exe!IoDeleteSymbolicLink
 ntoskrnl.exe!IoDetachDevice
 ntoskrnl.exe!IoGetDeviceObjectPointer
 ntoskrnl.exe!IoGetDeviceProperty
+ntoskrnl.exe!IoGetRelatedDeviceObject
 ntoskrnl.exe!IoInitializeIrp
 ntoskrnl.exe!IoInvalidateDeviceRelations
 ntoskrnl.exe!IoIsWdmVersionAvailable
@@ -45,6 +49,7 @@ ntoskrnl.exe!KeInitializeSpinLock
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeRemoveQueueDpc
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
 ntoskrnl.exe!KeWaitForMultipleObjects
@@ -62,6 +67,7 @@ ntoskrnl.exe!RtlInitUnicodeString
 ntoskrnl.exe!RtlQueryRegistryValues
 ntoskrnl.exe!RtlUnwind
 ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwCreateFile
 ntoskrnl.exe!ZwCreateKey
 ntoskrnl.exe!ZwDeleteKey
 ntoskrnl.exe!ZwLoadDriver

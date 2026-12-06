@@ -170,7 +170,7 @@ static void Put32(UCHAR *p, ULONG v)
 
 /* Feature Units 16 (render), 31 (capture) and selector 32 of the
    mixer vectors. Signed 1/256 dB; per-channel range on channel 2. */
-static int MixOn, MixRefuse, MixShort, MixVersion;
+static int MixOn, MixRefuse, MixShort, MixBabble, MixVersion;
 static int MixVolume[2][3], MixMute[2][3];
 static UCHAR MixSource;
 static ULONG MixWrites;
@@ -183,8 +183,13 @@ static RDCUCL_STATUS MixerAnswer(const UCHAR *q, PVOID buffer, ULONG want, ULONG
     if (unit == 32) {
         CHECK(q[3] == (MixVersion == 1 ? 0 : 1) && ch == 0 && want == 1,
               "mixer selector: version's wValue and size");
-        if (in) b[0] = MixSource;
-        else { MixSource = b[0]; MixWrites++; }
+        if (in) {
+            b[0] = MixSource;
+            if (MixBabble) {
+                *got = 0;
+                return RDCUCL_E_BABBLE;
+            }
+        } else { MixSource = b[0]; MixWrites++; }
         *got = 1; return RDCUCL_OK;
     }
     if ((unit != 16 && unit != 31) || ch > 2 || (sel != 1 && sel != 2)) return RDCUCL_E_STALL;
@@ -356,7 +361,7 @@ static void Ended(PVOID ctx, RDCUCL_STATUS why)
 
 static void Setup(const UCHAR *config, ULONG length, ULONG speed, ULONG mask)
 {
-    MixOn = MixRefuse = MixShort = 0;
+    MixOn = MixRefuse = MixShort = MixBabble = 0;
     ClFhReset();
     ClFhHostInit(&Host, RdcuAuClass.Settings, RdcuAuClass.SettingCount);
     ClFhHostInit(&Peer, NULL, 0);
@@ -1588,6 +1593,10 @@ static void TestMixer(void)
         CHECK(Mixer(1, RDCUAU_CL_SOURCE, -1, 1, &v, NULL) == RDCUCL_E_IO, "mixer: refused source reported");
         MixRefuse = 0; v = 0;
         CHECK(Mixer(1, RDCUAU_CL_SOURCE, -1, 0, &v, NULL) == RDCUCL_OK && v == 2, "mixer: GET confirmed after refusal");
+        MixBabble = 1; v = -1;
+        CHECK(Mixer(1, RDCUAU_CL_SOURCE, -1, 0, &v, NULL) == RDCUCL_E_IO && v == -1,
+              "mixer: babbled selector read fails and leaves the output untouched");
+        MixBabble = 0;
         v = 1; (void)Mixer(1, RDCUAU_CL_SOURCE, -1, 1, &v, NULL);
         (void)Work(NULL);
         CHECK(MixVolume[1][0] == -20 * 256, "mixer: returning source restores its owned level");

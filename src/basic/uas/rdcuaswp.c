@@ -1026,9 +1026,23 @@ ULONG UasSmartResult(const UAS_SMART_PLAN *plan, PUCHAR out, ULONG room,
 }
 
 
-ULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, BOOLEAN ios)
+ULONG UasRequestKB(ULONG value)
 {
-    ULONG commandCeiling = ios ? UAS_POLICY_FALLBACK_BYTES : RDCUUAS_COMMAND_MAX;
+    return value == 128 || value == 256 || value == 512 || value == 1024 ? value : 64;
+}
+
+ULONG UasPieceKB(ULONG value)
+{
+    if (value == 0 || value > 64) {
+        return 64;
+    }
+    return value < 4 ? 4 : value - value % 4;
+}
+
+/* Zero is the NT/mapper route. A native IOS value always has a default. */
+ULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, ULONG iosKB)
+{
+    ULONG commandCeiling = iosKB != 0 ? UasRequestKB(iosKB) * 1024UL : RDCUUAS_COMMAND_MAX;
     ULONG ceiling = pipeCeiling < commandCeiling ? pipeCeiling : commandCeiling;
 
     return policyBytes < ceiling ? policyBytes : ceiling;

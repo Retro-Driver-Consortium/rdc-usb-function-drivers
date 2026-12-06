@@ -17,7 +17,7 @@ LayoutFile=Layout.inf, Layout1.inf, Layout2.inf
 Class=Image
 ClassGUID={6bdd1fc6-810f-11d0-bec7-08002be2092f}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.3.0
+DriverVer=@DRIVERVER_DATE@,0.1.4.0
 
 [Manufacturer]
 %Provider%=Models

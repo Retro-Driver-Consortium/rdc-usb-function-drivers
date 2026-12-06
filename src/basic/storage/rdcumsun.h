@@ -138,6 +138,8 @@ typedef struct _RDCUMS_UNIT_INFO {
     ULONG       MediumGen;      /* the unit's own count of its media, from 1 at its arrival: its
                                    generation, moved at every sign of a medium's change */
     ULONG       MaxXfer;        /* bytes of data in one command to the device */
+    ULONG       IosBridgeHeader; /* optional deferred bridge storage */
+    ULONG       IosPieceBytes;  /* optional own-IOS data piece cap */
     ULONG       Identity;       /* the device's identity, its logical unit number in bits 31-28 */
     UCHAR       Inquiry[36];    /* INQUIRY's answer at the arrival, RMB set */
     UCHAR       Sense[18];      /* the kept sense data, when SenseValid */
@@ -145,11 +147,33 @@ typedef struct _RDCUMS_UNIT_INFO {
 
 typedef struct _RDCUMS_REQ RDCUMS_REQ;
 
+/* Optional own-IOS bridge header and DMA lease. Deferred or work,
+   no lock held. Return each successful Take with the same timing
+   identity, after clean handback or when storage is kept for the session. */
+typedef struct _RDCUMS_PRIVATE {
+    void *(*Take)(void *Context, const RDCUST_TIMING *Timing);
+    void (*Put)(void *Memory, const RDCUST_TIMING *Timing, BOOLEAN Kept);
+} RDCUMS_PRIVATE;
+
+#if defined(RDCU_IOS_INSTRUMENT) || defined(RDCU_IOS_PERF)
+#include "rdcuiotr.h"
+#endif
+
 /* A request (RdcuMsExecute, RdcuMsSubmit). The host fills Unit to Context,
    and Stamp with RDCUMS_RQ_STAMPED; the core answers Status, ScsiStatus,
    SenseLength, Transferred and Told. Next is the core's while the request
    is queued. */
 struct _RDCUMS_REQ {
+#ifdef RDCU_IOTR
+    RDCU_IOTICK TraceGather;
+    RDCU_IOTICK TracePreviousDone;
+    RDCU_IOTICK TraceEngineDone;
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_SPLIT TraceSplit;
+    ULONG       TraceUrbs;
+    int         TraceDisk;
+#endif
+#endif
     RDCUMS_UNIT *Unit;
     UCHAR       Cdb[16];
     UCHAR       CdbLength;
@@ -165,6 +189,7 @@ struct _RDCUMS_REQ {
     UCHAR      *Sense;          /* the host's buffer; 18 bytes filled */
     void      (*Complete)(RDCUMS_REQ *Req);     /* RdcuMsSubmit: called once, in work context */
     void       *Context;        /* the host's */
+    const RDCUMS_PRIVATE *AsyncPrivate; /* only for RDCUMS_RQ_ASYNC_DISK */
     RDCUMS_REQ *Next;
     UCHAR       Status;         /* RDCUMS_S_* */
     UCHAR       ScsiStatus;
@@ -194,6 +219,17 @@ struct _RDCUMS_REQ {
    below kept), ScsiStatus, SenseLength (bytes of Sense given, at most 18;
    0 for none) and Transferred. */
 typedef struct _RDCUMS_XCMD {
+#ifdef RDCU_IOTR
+    RDCU_IOTICK TraceGather;
+    RDCU_IOTICK TracePreviousDone;
+    RDCU_IOTICK TraceEngineDone;
+    int         TracePiece;
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_SPLIT TraceSplit;
+    ULONG       TraceUrbs;
+    int         TraceDisk;      /* own-IOS disk snapshot */
+#endif
+#endif
     UCHAR       Unit;           /* the unit's place in the transport's list, 0 to Units - 1 */
     UCHAR       CdbLength;      /* 1 to 16 */
     UCHAR       Direction;      /* RDCUMS_DIR_*; NONE with DataLength 0 */
@@ -204,6 +240,9 @@ typedef struct _RDCUMS_XCMD {
     ULONG       TimeoutMs;      /* the command's bound, as RDCUMS_REQ's */
     ULONG       ProbeGeneration; /* private qualification, zero for ordinary commands */
     ULONG       ProbeUntil;
+    const RDCUMS_PRIVATE *AsyncPrivate;
+    void       *PrivateContext;
+    BOOLEAN     SharedData;     /* Data is in the side reserve under the lease */
     BOOLEAN     Timed;          /* explicit opt-in */
     RDCUST_TIMING Timing;
     RDCUST_PROOF Proof;
@@ -239,6 +278,8 @@ typedef struct _RDCUMS_XPORT {
     BOOLEAN   (*Qualification)(void *Context, ULONG Generation, BOOLEAN Release);
     void      (*Submit)(void *Context, const RDCUMS_XCMD *Cmd,
                         RDCUMS_XDONE Done, void *DoneContext);
+    ULONG       IosBridgeHeader; /* optional deferred bridge storage */
+    ULONG       IosPieceBytes;  /* optional own-IOS data piece cap */
 } RDCUMS_XPORT;
 
 /* Work: the attach of an instance over a transport, from inside the Attach
@@ -258,6 +299,8 @@ extern const RDCUCL_CLASS RdcuMsClass;          /* rdcumsco.c */
 
 /* Work; the lock not held */
 void    RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out);
+/* Work, at arrival before the upper side publishes the unit. */
+void    RdcuMsUnitLimitXfer(RDCUMS_UNIT *Unit, ULONG Bytes);
 /* Work or deferred; the lock not held. Queued at the tail, or at the head
    with RDCUMS_RQ_CONTINUE_IO. Run by the instance's Work and completed
    once there; RDCUCL_OK. A request with no completion

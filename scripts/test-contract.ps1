@@ -615,7 +615,7 @@ $Mutants = @(
     @{ Name = "ut-compare-signed"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "bytes compared as signed";
        Edits = @(, @("            return (int)x[i] - (int)y[i];", "            return (int)(signed char)x[i] - (int)(signed char)y[i];")) },
     @{ Name = "ut-copy-short"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the last byte not copied";
-       Edits = @(, @("    for (i = 0; i < length; i++) {$NL        t[i] = f[i];", "    for (i = 0; i + 1 < length; i++) {$NL        t[i] = f[i];")) },
+       Edits = @(, @("    RdcuMemCopy(to, from, length);", "    RdcuMemCopy(to, from, length - (length != 0));")) },
     @{ Name = "ut-get32"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "the high half read big-endian";
        Edits = @(, @("((ULONG)RdcuClUtGet16(b + 2) << 16)", "((ULONG)RdcuClUtGetBe16(b + 2) << 16)")) },
     @{ Name = "ut-putbe"; File = "rdcuclut.c"; Dir = "src\common"; Test = "rdcuclct"; Rule = "big-endian written little";

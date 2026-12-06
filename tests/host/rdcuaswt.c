@@ -1284,6 +1284,16 @@ RDCUCL_STATUS RdcuClWhStart(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower, con
     return hostStartAnswer;
 }
 
+PVOID RdcuClWhAllocPrefix(ULONG size, ULONG clear)
+{
+    void *p = malloc(size);
+
+    if (p != NULL) {
+        memset(p, 0, clear);
+    }
+    return p;
+}
+
 void RdcuClWhEnableHandback(RDCUCL_HOST *host)
 {
     (void)host;
@@ -4549,6 +4559,11 @@ void RdcuMsIsEnableAsyncDisk(void)
     sideAsyncEnabled++;
 }
 
+ULONG RdcuUasMuBridgeHeader(void)
+{
+    return 480;
+}
+
 void RdcuUasMuSubmit(void *context, const RDCUMS_XCMD *cmd, RDCUMS_XDONE done, void *arg)
 {
     (void)context;
@@ -4686,7 +4701,7 @@ static void TestVmmSide(void)
     check(enteredAtAttach == &theInst, "the engine's instance admitted before the unit core's attach");
     check(Fdo()->Mu.Fe == (PVOID)Fdo() && Fdo()->Mu.Count == 2 && xportSeen.Units == 2 && xportSeen.MaxXfer == 65536,
           "the transport over the engine's two units, its largest command the engine's");
-    check(xportSeen.Submit == NULL && sideAsyncEnabled == 0,
+    check(xportSeen.Submit == NULL && sideAsyncEnabled == 0 && xportSeen.IosBridgeHeader == 0,
           "WINWDM own-IOS keeps the worker path");
     check(xportSeen.Vendor == 0x0781 && xportSeen.Product == 0x5581, "the device's vendor and product for the log");
     check(sideArrived == 2 && sideFeOther == 0, "each unit's arrival told the side with the function device");
@@ -4728,8 +4743,9 @@ static void TestVmmSide(void)
     check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "a function device on NTKERN");
     fdoDev = lastSource;
     check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "start on NTKERN");
-    check(xportSeen.Submit == RdcuUasMuSubmit && sideAsyncEnabled == 1,
-          "NTKERN VMM enables deferred pieces on both ends");
+    check(xportSeen.Submit == RdcuUasMuSubmit && sideAsyncEnabled == 1 &&
+          xportSeen.IosBridgeHeader == RdcuUasMuBridgeHeader(),
+          "NTKERN VMM enables deferred pieces and gives the side the bridge header size");
     made = lowerCalls;
     check(Pnp(fdoDev, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
           Pnp(fdoDev, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS &&
@@ -5702,6 +5718,51 @@ static void TestPolicy(void)
         check(selectedBytes == effective[i], "piece setting clamps and rounds down");
         check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "VMM clamped policy stop");
     }
+    sideNtkern = 1;
+    UasFvBegin(&driver, NULL);
+    machineCount = 1;
+    RegValue(&machineValues[0], "RdcUsbUasMaxRequestKB", REG_BINARY, 4, 512);
+    RegSet(0, "RdcUsbUasMaxPieceKB", REG_DWORD, 4, 16);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "native IOS machine request start");
+    check(selectedBytes == 0x80000 && xportSeen.MaxXfer == 0x80000 &&
+          xportSeen.IosPieceBytes == 0x4000, "the machine request and piece cap reach the unit separately");
+    check(Fdo()->Mu.IosPieceBytes == xportSeen.IosPieceBytes,
+          "the bridge checks the same piece cap the IOS side receives");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "native IOS machine request stop");
+    RegSet(3, "RdcUsbUasMaxRequestKB", REG_DWORD, 4, 256);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "native IOS device request start");
+    check(selectedBytes == 0x40000 && xportSeen.MaxXfer == 0x40000 &&
+          xportSeen.IosPieceBytes == 0x4000, "the device request takes precedence over the machine request");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "native IOS device request stop");
+    RegSet(3, "RdcUsbUasMaxRequestKB", REG_DWORD, 4, 257);
+    RegSet(0, "RdcUsbUasMaxPieceKB", REG_DWORD, 4, 0);
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "native IOS invalid request start");
+    check(selectedBytes == 0x10000, "invalid device request resets to 64 KiB");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "native IOS invalid request stop");
+    RegSet(3, "RdcUsbUasMaxRequestKB", REG_DWORD, 4, 256);
+    policyStatus = STATUS_NOT_SUPPORTED;
+    limitFound = 1;
+    limitType = REG_DWORD;
+    limitLength = 4;
+    limitValue = 0x100000;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "native IOS starts without a bus grant");
+    check(selectedBytes == 0x10000 && xportSeen.MaxXfer == 0x10000,
+          "without a bus grant a device value cannot enable large requests");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "native IOS without bus grant stops");
+    policyStatus = STATUS_SUCCESS;
+    policyBytes = 0x20000;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "native IOS starts with a smaller bus grant");
+    check(selectedBytes == 0x20000 && xportSeen.MaxXfer == 0x20000,
+          "a larger device override cannot exceed the bus grant");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "native IOS with smaller bus grant stops");
+    policyBytes = 0x200000;
+    limitFound = 0;
+    sideNtkern = 0;
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "WINWDM request start");
+    check(selectedBytes == 0x10000 && xportSeen.MaxXfer == 0x10000,
+          "WINWDM ignores the native IOS request value");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "WINWDM request stop");
+    machineCount = 0;
     sideOffered = 0;
     UasFvBegin(&driver, NULL);
     platVmm = 0;

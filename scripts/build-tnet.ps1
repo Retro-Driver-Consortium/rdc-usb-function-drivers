@@ -1,9 +1,9 @@
-# build-tnet.ps1 - the CDC-ECM test miniport, rdcutnet.sys (src\test\net\
+# build-tnet.ps1 - the CDC-ECM miniport, rdcutnet.sys (src\class\net\
 # rdcutnet; design record 0039, section 7.4; roadmap question 725): an NDIS
 # 5.0 miniport with the WDM lower edge, one x86 image for the readings of
 # record 0039, section 6 (Windows 2000's own stack, and rdc-winwdm's NDIS 5
-# host on Windows NT 3.1 to 4.0 and Windows 95). A test member: never staged
-# or shipped.
+# host on Windows NT 3.1 to 4.0 and Windows 95). A class member since
+# design record 0096.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-tnet.ps1
 #       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Out <dir>]
@@ -23,7 +23,9 @@
 # lists of scripts\check-imports.ps1 are not read: the image is not for
 # Windows 98.
 #
-# What it makes, in -Out (default out\test\net): rdcutnet.sys with
+# -Diag builds the reading image with the log lines on (DbgPrint, the one import added; the
+# list check then expects exactly the list plus DbgPrint). It is for guest readings, never shipped.
+# What it makes, in -Out (default out\class\net): rdcutnet.sys with
 # rdcutnet.inf and its map. Nothing is signed. Exit 0 when it is built and
 # every check passed; 1 otherwise.
 #
@@ -37,7 +39,8 @@ param(
     [string]$Msvc = "",
     [string]$Ddk = "",
     [string]$CoreDir = "",
-    [string]$Out = ""
+    [string]$Out = "",
+    [switch]$Diag
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,8 +52,8 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 if ($Msvc -eq "") { $Msvc = $env:RDCU_MSVC6 }
 if ($Ddk -eq "") { $Ddk = $env:RDCU_W2KDDK }
 if (-not $Ddk) { $Ddk = Join-Path $Root "tools\ntddk" }
-if ($Out -eq "") { $Out = Join-Path $Root "out\test\net" }
-$Src = Join-Path $Root "src\test\net\rdcutnet"
+if ($Out -eq "") { $Out = Join-Path $Root "out\class\net" }
+$Src = Join-Path $Root "src\class\net\rdcutnet"
 $Lists = Join-Path $Root "scripts\imports"
 $Sources = @("rdcutnet", "rdcutnep")
 
@@ -110,6 +113,8 @@ try {
             "/DCONDITION_HANDLING=1", "/DNT_UP=1", "/DNT_INST=0", "/DWIN32=100", "/D_NT1X_=100", "/DWINNT=1",
             "/D_WIN32_WINNT=0x0500", "/DWIN32_LEAN_AND_MEAN=1", "/DDEVL=1", "/Oxs", "/DDBG=0",
             "/DNDIS_MINIPORT_DRIVER=1", "/DNDIS_WDM=1", "/DNDIS50_MINIPORT=1")
+    # -Diag: the log lines of rdcutnet.c (TN_LOG) go to the kernel debugger; a reading image, never shipped.
+    if ($Diag) { $cf += "/DTN_DIAG=1" }
     $inc = @("/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include", "/I$Src", "/I$Root\src\include")
     $objs = @()
     foreach ($s in $Sources) {
@@ -137,6 +142,8 @@ try {
     $list = Read-List "$Lists\rdcutnet.imports"
     $measure = Read-List "$Lists\usbndis5.measure"
     $bad = @()
+    # -Diag allows ntoskrnl.exe!DbgPrint beside the list, and nothing else.
+    if ($Diag) { if (-not $got.Remove("ntoskrnl.exe!DbgPrint")) { $bad += "the -Diag image does not import DbgPrint" } }
     foreach ($i in $got) { if (-not $list.Contains($i)) { $bad += "imports $i, which rdcutnet.imports does not list" } }
     foreach ($i in $list) { if (-not $got.Contains($i)) { $bad += "rdcutnet.imports lists $i, which the image does not import" } }
     foreach ($i in $list) { if (-not $measure.Contains($i)) { $bad += "rdcutnet.imports lists $i, which no miniport of usbndis5.measure imports" } }

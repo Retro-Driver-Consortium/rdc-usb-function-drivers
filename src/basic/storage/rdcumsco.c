@@ -170,6 +170,7 @@ struct _RDCUMS_UNIT {
     UCHAR       Type;           /* the device's type, 0 for every disk type */
     UCHAR       WriteProtect;
     UCHAR       Accessed;       /* a read or write succeeded since the arrival or the last removal */
+    UCHAR       Dirty;          /* a WRITE-class command succeeded since arrival or the last successful flush */
     UCHAR       MediaReady;
     UCHAR       SenseValid;
     UCHAR       DevRmb;         /* the device's own RMB bit */
@@ -187,6 +188,7 @@ struct _RDCUMS_UNIT {
     ULONG       LastLbaLow;     /* the last block's full address, low and high halves */
     ULONG       LastLbaHigh;    /* (record 0009, change S6) */
     ULONG       BlockSize;
+    ULONG       XferCeiling;   /* upper-side capacity, fixed at publication */
     UCHAR       Inquiry[36];
     UCHAR       Sense[18];
 };
@@ -223,6 +225,11 @@ struct RdcuClInst {
     ULONG       ScopedSends;
     UCHAR       ScopedStatus;
     UCHAR       ScopedScsi;
+#ifdef RDCU_IOS_PERF
+    RDCU_IOT_ROUTE *PerfRoute;
+    RDCUMS_REQ *PerfUas;
+    int PerfData;
+#endif
     BOOLEAN     NativeTimed;
     BOOLEAN     NativeRecovering;
     BOOLEAN     NativeResetProved;
@@ -369,7 +376,18 @@ static RDCUCL_STATUS MscXfer(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Buf, ULONG Len, 
     if (m->NativeTimed && Ms == 0) {
         return RDCUCL_E_TIMEOUT;
     }
+#ifdef RDCU_IOS_PERF
+    if (m->PerfRoute != NULL) {
+        ctx->PerfRoute = m->PerfRoute;
+        ctx->PerfData = m->PerfData;
+    }
+#endif
     s = RdcuClSyncTransfer(ctx, p, Buf, Len, (p == m->Out) ? 0 : RDCUCL_XF_SHORT_OK, Ms, &got);
+#ifdef RDCU_IOS_PERF
+    if (m->PerfRoute != NULL) {
+        ctx->PerfRoute = NULL;
+    }
+#endif
     *Got = got;
     return MscSeen(m, s, ctx->Detached);
 }
@@ -387,6 +405,11 @@ static RDCUCL_STATUS MscCtl(MSC_DEV *m, UCHAR Type, UCHAR Req, USHORT Value, USH
     RdcuClUtPut16(setup + 2, Value);
     RdcuClUtPut16(setup + 4, Index);
     RdcuClUtPut16(setup + 6, Len);
+#ifdef RDCU_IOS_PERF
+    if (m->PerfRoute != NULL) {
+        s = RdcuIoPerfControl(m->Dev, setup, Data, Len, Ms, &got, m->PerfRoute);
+    } else
+#endif
     s = RdcuClDevControl(m->Dev, setup, Data, Len, Ms, &got);
     if (Got != NULL) {
         *Got = got;
@@ -469,7 +492,17 @@ static RDCUCL_STATUS MscMove(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Data, ULONG Len,
             part = MSC_PIPE_MAX;
         }
         got = 0;
+#ifdef RDCU_IOS_PERF
+        if (m->PerfRoute != NULL) {
+            m->PerfData = 1;
+        }
+#endif
         s = MscXfer(m, p, Data + *Moved, part, m->StageMs, &got);
+#ifdef RDCU_IOS_PERF
+        if (m->PerfRoute != NULL) {
+            m->PerfData = 0;
+        }
+#endif
         *Moved += got;
         if (s != RDCUCL_OK || got < part) {
             break;
@@ -1175,13 +1208,47 @@ static int XpResult(MSC_DEV *m, UCHAR Lun, ULONG Len, ULONG *Done, const RDCUMS_
     }
 }
 
+#ifdef RDCU_IOS_PERF
+/* Host tests count the counting work done with the switch off and on. */
+#ifdef RDCUMS_PERF_PROBE
+extern ULONG RdcuMsPerfProbe;
+#define MS_PERF_PROBE() (RdcuMsPerfProbe++)
+#else
+#define MS_PERF_PROBE() ((void)0)
+#endif
+
+/* Only for a request the snapshots track (TraceDisk set, which happens
+   only with the switch on). */
+static void UnitPerfMerge(RDCUMS_REQ *r, const RDCUMS_XCMD *x)
+{
+    ULONG i;
+
+    MS_PERF_PROBE();
+    r->TraceUrbs += x->TraceUrbs;
+    r->TraceSplit.Mask |= x->TraceSplit.Mask;
+    for (i = 0; i < 4; i++) {
+        r->TraceSplit.Ticks[i] += x->TraceSplit.Ticks[i];
+    }
+}
+#endif
+
 static int XpCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULONG Len,
                      UCHAR *Data, ULONG *Done)
 {
     RDCUMS_XCMD x;
 
     XpBuild(m, Lun, Cdb, CdbLen, Dir, Len, Data, &x);
+#ifdef RDCU_IOS_PERF
+    x.TracePiece = m->PerfUas != NULL;
+    x.TraceDisk = x.TracePiece;
+#endif
     m->Xport.Command(m->Xport.Context, &x);
+#ifdef RDCU_IOS_PERF
+    if (m->PerfUas != NULL) {
+        m->PerfUas->TraceEngineDone = x.TraceEngineDone;
+        UnitPerfMerge(m->PerfUas, &x);
+    }
+#endif
     return XpResult(m, Lun, Len, Done, &x);
 }
 
@@ -1576,6 +1643,26 @@ static void CompleteFromDevice(RDCUMS_REQ *r, RDCUMS_UNIT *s, int st, ULONG Done
                 (st == MSC_ISOLATED) ? RDCUMS_S_ISOLATED : RDCUMS_S_ERROR;
 }
 
+static BOOLEAN UnitWriteClass(UCHAR Op)
+{
+    switch (Op) {
+    case SCSIOP_WRITE6:
+    case SCSIOP_WRITE10:
+    case SCSIOP_WRITE12:
+    case SCSIOP_WRITE16:
+    case 0x2E:                       /* WRITE AND VERIFY(10) */
+    case 0xAE:                       /* WRITE AND VERIFY(12) */
+    case 0x8E:                       /* WRITE AND VERIFY(16) */
+    case 0x41:                       /* WRITE SAME(10) */
+    case 0x93:                       /* WRITE SAME(16) */
+    case 0x42:                       /* UNMAP */
+    case SCSIOP_FORMAT_UNIT:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
 /* Sends a command whose data lives in the request buffer */
 static int SlotPassThrough(RDCUMS_REQ *r, RDCUMS_UNIT *s, const UCHAR *Cdb, UCHAR CdbLen, BOOLEAN ShortIsError)
 {
@@ -1584,6 +1671,9 @@ static int SlotPassThrough(RDCUMS_REQ *r, RDCUMS_UNIT *s, const UCHAR *Cdb, UCHA
     int st;
 
     st = MscCommandD(m, s->Lun, Cdb, CdbLen, r->Direction, r->DataLength, (UCHAR *)r->Data, &done);
+    if (st == MSC_OK && UnitWriteClass(Cdb[0])) {
+        s->Dirty = 1;
+    }
     CompleteFromDevice(r, s, st, done, ShortIsError);
     return st;
 }
@@ -1626,7 +1716,7 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
 {
     MSC_DEV *m = s->Msc;
     UCHAR *d = (UCHAR *)r->Data;
-    ULONG limit = m->MaxXfer;
+    ULONG limit = s->XferCeiling != 0 ? s->XferCeiling : m->MaxXfer;
     ULONG blocks = UnitRwCount(Cdb);
     ULONG lba = RdcuClUtGetBe32(Cdb + (CdbLen == 16 ? 6 : 2));
     ULONG lbaHigh = (CdbLen == 16) ? RdcuClUtGetBe32(Cdb + 2) : 0;
@@ -1634,6 +1724,16 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
     ULONG doneBlocks = 0;
     ULONG doneBytes = 0;
     int st = MSC_OK;
+#ifdef RDCU_IOS_PERF
+    /* With the switch off nothing below touches the route. */
+    int perf = r->TraceDisk != 0;
+    RDCU_IOT_ROUTE trace;
+
+    if (perf) {
+        MS_PERF_PROBE();
+        RdcuClUtSet(&trace, 0, sizeof(trace));
+    }
+#endif
 
     /* The legacy transports keep their command cap. UAS uses the
        transport's negotiated size (record 0046, section 4). */
@@ -1689,7 +1789,25 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
             RdcuClUtPutBe32(cdb + 2, lo);
         }
         RwSetCount(cdb, n);
+#ifdef RDCU_IOS_PERF
+        if (perf) {
+            if (m->Proto == MSC_PROTO_UAS) {
+                m->PerfUas = r;
+            } else if (m->Proto != MSC_PROTO_VIRT) {
+                if (trace.Start == 0) {
+                    trace.Start = RdcuIoTrNow();
+                }
+                m->PerfRoute = &trace;
+            }
+        }
+#endif
         st = MscCommandD(m, s->Lun, cdb, len, r->Direction, n * bs, d + doneBlocks * bs, &moved);
+#ifdef RDCU_IOS_PERF
+        if (perf) {
+            m->PerfRoute = NULL;
+            m->PerfUas = NULL;
+        }
+#endif
         if (m->Proto != MSC_PROTO_UAS && st == MSC_ERROR && n * bs > 0x10000 && !MscOff(m) &&
             (m->Timing == NULL || r->Direction != RDCUMS_DIR_OUT)) {
             RdcuClUtLog(RDCUCL_UT_INFO, "msc %04x:%04x interface %u: %u byte commands fail, using 64 KB\n",
@@ -1698,12 +1816,27 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
             limit = 0x10000;
             continue;
         }
+        /* A later piece can fail after the device has accepted a write. */
+        if (st == MSC_OK && UnitWriteClass(cdb[0])) {
+            s->Dirty = 1;
+        }
         doneBytes += moved;
         if (st != MSC_OK || moved < n * bs) {
             break;
         }
         doneBlocks += n;
     }
+#ifdef RDCU_IOS_PERF
+    if (perf) {
+        r->TraceUrbs += trace.Urbs;
+        /* A protocol URB may be the only send before an error. */
+        if (trace.First != 0) {
+            r->TraceEngineDone = RdcuIoTrNow();
+            RdcuIoTrSpan(RDCU_IOT_ENGINE, trace.Start, r->TraceEngineDone);
+            RdcuIoPerfAccumulate(&r->TraceSplit, &trace, r->TraceEngineDone);
+        }
+    }
+#endif
     CompleteFromDevice(r, s, st, doneBytes, TRUE);
     if (st != MSC_OK) {
         /* the commands that completed before the one that failed moved their
@@ -1786,6 +1919,9 @@ static void UnitQuiet(RDCUMS_REQ *r, RDCUMS_UNIT *s)
 
     st = MscCommandD(m, s->Lun, r->Cdb, r->CdbLength, r->Direction, r->DataLength, (UCHAR *)r->Data, &done);
     if (st == MSC_OK) {
+        if (UnitWriteClass(r->Cdb[0])) {
+            s->Dirty = 1;
+        }
         r->Transferred = done;
         r->Status = RDCUMS_S_SUCCESS;
     } else if (st == MSC_FAILED) {
@@ -2015,6 +2151,9 @@ static void UnitRun(MSC_DEV *Inst, RDCUMS_REQ *r)
 {
     RDCUMS_UNIT *s = r->Unit;
 
+#ifdef RDCU_IOS_PERF
+    r->TraceEngineDone = 0;
+#endif
     r->Transferred = 0;
     r->SenseLength = 0;
     r->ScsiStatus = SCSIST_GOOD;
@@ -2181,14 +2320,29 @@ static void UnitAsyncData(const RDCUMS_XCMD *x, void *Context)
     ULONG got;
     int st = XpResult(m, s->Lun, r->DataLength, &got, x);
 
+#ifdef RDCU_IOTR
+    r->TraceEngineDone = x->TraceEngineDone;
+#endif
+#ifdef RDCU_IOS_PERF
+    if (r->TraceDisk != 0) {
+        UnitPerfMerge(r, x);
+    }
+#endif
     if (st == MSC_FAILED && !m->SenseValid && !MscOff(m)) {
         RDCUMS_XCMD sense;
         UCHAR cdb[6];
 
         (void)RdcuScmdRequestSense(cdb, 18, 0);
         XpBuild(m, s->Lun, cdb, 6, SCSI_DIR_IN, 18, m->Buf, &sense);
+        /* XpBuild leaves SharedData clear. Sense has its own DMA scratch
+           and cannot overwrite the piece's WRITE snapshot. */
+        sense.AsyncPrivate = r->AsyncPrivate;
+        sense.PrivateContext = r->Context;
         m->Xport.Submit(m->Xport.Context, &sense, UnitAsyncSense, r);
         return;
+    }
+    if (st == MSC_OK && UnitWriteClass(r->Cdb[0])) {
+        s->Dirty = 1;
     }
     CompleteFromDevice(r, s, st, got, TRUE);
     if (x->Status == RDCUMS_S_RESOURCE) {
@@ -2231,6 +2385,10 @@ static RDCUCL_STATUS UnitAsyncSubmit(MSC_DEV *m, RDCUMS_REQ *r)
         RdcuClUnlock(m->Host, tok);
         return RDCUCL_E_REFUSED;
     }
+    if (s->XferCeiling != 0 && r->DataLength > s->XferCeiling) {
+        RdcuClUnlock(m->Host, tok);
+        return RDCUCL_E_PARAM;
+    }
     if (MscCommandOwned(m) || (m->WorkerWaiting &&
         RDCUST_LEFT(RdcuClClockMs(), m->WorkerTurnUntil) > 0)) {
         RdcuClUnlock(m->Host, tok);
@@ -2240,6 +2398,9 @@ static RDCUCL_STATUS UnitAsyncSubmit(MSC_DEV *m, RDCUMS_REQ *r)
     s->CommandOwner = MSC_COMMAND_ASYNC;
     RdcuClUnlock(m->Host, tok);
 
+#ifdef RDCU_IOTR
+    r->TraceEngineDone = 0;
+#endif
     r->Transferred = 0;
     r->SenseLength = 0;
     r->ScsiStatus = SCSIST_GOOD;
@@ -2285,6 +2446,18 @@ static RDCUCL_STATUS UnitAsyncSubmit(MSC_DEV *m, RDCUMS_REQ *r)
             } else {
                 XpBuild(m, s->Lun, r->Cdb, len, r->Direction, r->DataLength, r->Data, &x);
             }
+#ifdef RDCU_IOTR
+            x.TracePiece = 1;
+#ifdef RDCU_IOS_PERF
+            x.TraceDisk = r->TraceDisk;
+#endif
+            x.TraceGather = r->TraceGather;
+            x.TracePreviousDone = r->TracePreviousDone;
+            r->TraceGather = r->TracePreviousDone = 0;
+#endif
+            x.AsyncPrivate = r->AsyncPrivate;
+            x.SharedData = (BOOLEAN)(r->AsyncPrivate != NULL);
+            x.PrivateContext = r->Context;
             m->Xport.Submit(m->Xport.Context, &x, UnitAsyncData, r);
             return RDCUCL_OK;
         }
@@ -2394,11 +2567,24 @@ void RdcuMsUnitInfo(RDCUMS_UNIT *s, RDCUMS_UNIT_INFO *Info)
         Info->Resetting = m->Resetting;
         Info->Gone = (UCHAR)(m->Gone || m->Kept);
         Info->Protocol = m->Proto;
-        Info->MaxXfer = m->MaxXfer;
+        Info->MaxXfer = s->XferCeiling != 0 ? s->XferCeiling : m->MaxXfer;
+        Info->IosBridgeHeader = m->Xport.IosBridgeHeader;
+        Info->IosPieceBytes = m->Xport.IosPieceBytes;
         /* a card reader's unit (roadmap questions 456, 849 and 854) */
         Info->Reader = (UCHAR)(m->MaxLun != 0 || s->NoMedium || m->Proto == MSC_PROTO_VIRT);
         RdcuClUnlock(m->Host, tok);
     }
+}
+
+void RdcuMsUnitLimitXfer(RDCUMS_UNIT *s, ULONG Bytes)
+{
+    MSC_DEV *m = s->Msc;
+    RDCUCL_TOKEN tok = RdcuClLock(m->Host);
+
+    if (Bytes != 0 && Bytes < m->MaxXfer) {
+        s->XferCeiling = Bytes;
+    }
+    RdcuClUnlock(m->Host, tok);
 }
 
 void RdcuMsSetPoll(RDCUMS_UNIT *s, ULONG Ms, ULONG Flags)
@@ -2659,13 +2845,16 @@ void RdcuMsUnitWork(RDCUMS_UNIT *s)
    REQUEST with INVALID COMMAND OPERATION CODE or INVALID FIELD IN CDB, as
    SyncSense reads it: a device with no cache to flush; any other ILLEGAL
    REQUEST is a failure, record 0004, section 13), when it has no medium,
-   and for a unit already made ready for removal; RDCUCL_E_GONE with the
-   device gone, also when it goes during the command or
-   its sense; RDCUCL_E_IO otherwise. A unit attention ends the command
+   when it reports DATA PROTECT with ASC 27h and ASCQ 00h, 01h or 02h
+   and no WRITE-class command succeeded since arrival or the last
+   successful flush, and for a unit already made ready for removal.
+   Other DATA PROTECT sense stays a failure. RDCUCL_E_GONE with the
+   device gone, also when it goes during the command or its sense;
+   RDCUCL_E_IO otherwise. A unit attention ends the command
    before the device runs it (SPC-4, 5.14), so the command is sent once
    more after one, as WINUSB's msc.c does (msc_flush), and an attention for
    a medium change marks the medium to be read again (record 0009, change
-   S5); the unit's state is not otherwise changed. A failure whose sense
+   S5). RDCUCL_OK clears the unit's Dirty flag. A failure whose sense
    data has the sense key NO SENSE is RDCUCL_OK too, with a line in the log:
    the device reports no condition, so no data waits in a cache (record
    0009, change S7). RECOVERED ERROR is RDCUCL_OK as well: the command
@@ -2688,6 +2877,7 @@ RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *s)
         return RDCUCL_E_GONE;
     }
     if (s->Ejected) {
+        s->Dirty = 0;
         return RDCUCL_OK;
     }
     (void)RdcuScmdSyncCache10(cdb, 0, 0, 0);       /* every block, IMMED 0 */
@@ -2730,6 +2920,13 @@ RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *s)
             st = MSC_OK;
             break;
         }
+        if (key == SENSE_DATA_PROTECT && (code >> 8) == 0x27 &&
+            (code & 0xFF) <= 0x02 && !s->Dirty) {
+            RdcuClUtLog(RDCUCL_UT_INFO, "msc %04x:%04x interface %u lun %u: SYNCHRONIZE CACHE refused (%x/%x): write-protected, nothing to flush\n",
+                        s->Msc->Vendor, s->Msc->Product, s->Msc->Iface, s->Lun, key, code);
+            st = MSC_OK;
+            break;
+        }
         if (key != SENSE_UNIT_ATTENTION) {
             RdcuClUtLog(RDCUCL_UT_ERR, "msc %04x:%04x interface %u lun %u: SYNCHRONIZE CACHE failed, sense %x/%x\n",
                         s->Msc->Vendor, s->Msc->Product, s->Msc->Iface, s->Lun, key, code);
@@ -2740,6 +2937,7 @@ RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *s)
         (void)UnitSign(s, sense, s->Msc->SenseLen);
     }
     if (st == MSC_OK) {
+        s->Dirty = 0;
         return RDCUCL_OK;
     }
     RdcuClUtLog(st == MSC_NODEV ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,

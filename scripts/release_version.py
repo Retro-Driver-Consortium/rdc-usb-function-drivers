@@ -16,12 +16,12 @@ COMPONENTS = ("MAJOR", "MINOR", "BUILD", "REVISION")
 INF_LINE = re.compile(r"^(\s*DriverVer[ \t]*=[ \t]*)([^;\r\n]*?)([ \t]*(?:;.*)?)$",
                       re.IGNORECASE)
 DATE_TOKEN = "@DRIVERVER_DATE@"
-MINIPORT = "src/test/net/rdcutnet/rdcutnet.c"
+MINIPORT = "src/class/net/rdcutnet/rdcutnet.c"
 MINIPORT_STAMP = ("case OID_GEN_VENDOR_DRIVER_VERSION: "
                   "v = ((ULONG)RDCU_VERSION_MAJOR << 16) | RDCU_VERSION_MINOR; break;")
 DDB_FIELDS = "0, 0x400, 0, RDCU_VERSION_MAJOR, RDCU_VERSION_MINOR,"
 UNVERSIONED_INFS = {
-    "src/test/net/rdcutnet/rdcutnet.inf", "tests/guests/msprobe/RDCUMSP.INF",
+    "src/class/net/rdcutnet/rdcutnet.inf", "tests/guests/msprobe/RDCUMSP.INF",
     "tests/guests/msprobe/RDCUMSPC.INF", "tests/guests/winwdm/RDCUMST.INF",
     "tests/guests/winwdm/RDCUSRT.INF",
 }

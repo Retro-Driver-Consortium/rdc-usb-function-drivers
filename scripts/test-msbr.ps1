@@ -42,7 +42,7 @@ $headerBase = [IO.File]::ReadAllText($header)
 $opsTail = "    ULONG (RDCU_MSBV_CALL *Resident)(void *Host, ULONG Enter);`r`n    ULONG (RDCU_MSBV_CALL *Poll)(void *Host);"
 $alterations = @(
     @{ Old = 'request.Buffer == NULL || Service(Context, &request) != RDCU_MSBV_ACCEPTED'; New = 'Service(Context, &request) != RDCU_MSBV_ACCEPTED' },
-    @{ Old = 'if (state == RDCUMS_IP_SHORT)'; New = 'if (state == RDCUMS_IP_BAD)' },
+    @{ Old = 'if (state == RDCUMS_IP_SHORT || state == RDCUMS_IP_BAD)'; New = 'if (state == RDCUMS_IP_BAD)' },
     @{ Old = 'RdcuMsIpNextDirect(Ior, 512, MaxXfer, &cur, &piece)'; New = 'RdcuMsIpNext(Ior, 512, MaxXfer, &cur, &piece)' },
     @{ Old = 'RdcuMsBrLine(&Route->Match, RDCUMS_BR_LATE_DRAINED, Out);'; New = 'RdcuMsBrLine(&Route->Match, RDCUMS_BR_HANDED_BACK, Out);' },
     @{ Old = 'if (!RdcuMsBrFlush(Route, Service, Context))'; New = 'if (RdcuMsBrFlush(Route, Service, Context) && Route->Failed)' },

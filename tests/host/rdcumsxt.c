@@ -62,6 +62,59 @@ static void Check(int ok, const char *what, int line)
 }
 #define CHECK(c, w) Check((c) ? 1 : 0, (w), __LINE__)
 
+#ifdef RDCU_IOS_PERF
+static int PerfRefuse, PerfEngine, PerfSplit;
+#ifdef RDCUMS_PERF_PROBE
+ULONG RdcuMsPerfProbe;
+#endif
+
+RDCU_IOTICK RdcuIoTrNow(void) { return (RDCU_IOTICK)RdcuClClockMs() + 1; }
+
+void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    if (phase == RDCU_IOT_ENGINE && start != 0 && end >= start) {
+        PerfEngine++;
+    }
+}
+
+void RdcuIoPerfAccumulate(RDCU_IOT_SPLIT *split, const RDCU_IOT_ROUTE *route, RDCU_IOTICK end)
+{
+    (void)split;
+    (void)route;
+    (void)end;
+    PerfSplit++;
+}
+
+LONG RdcuIoPerfSubmit(RDCUCL_XFER *x, RDCU_IOT_ROUTE *route, int data)
+{
+    RDCUCL_STATUS st;
+
+    if (PerfRefuse == 1 || (PerfRefuse == 2 && data)) {
+        return RDCUCL_E_GONE;
+    }
+    st = RdcuClXferSubmit(x);
+    if (st == RDCUCL_OK) {
+        if (route->First == 0) {
+            route->First = RdcuIoTrNow();
+        }
+        route->Urbs += data != 0;
+    }
+    return st;
+}
+
+LONG RdcuIoPerfControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer,
+                       ULONG length, ULONG timeout, ULONG *bytes, RDCU_IOT_ROUTE *route)
+{
+    if (PerfRefuse == 1) {
+        return RDCUCL_E_GONE;
+    }
+    if (route->First == 0) {
+        route->First = RdcuIoTrNow();
+    }
+    return RdcuClDevControl(dev, setup, buffer, length, timeout, bytes);
+}
+#endif
+
 /* ------------------------------------------------------------------ */
 /* The fake transport: a device of up to eight units                  */
 /* ------------------------------------------------------------------ */
@@ -857,8 +910,12 @@ static void TestBotTimedSense(void)
     ULONG proof;
     ULONG reads;
     int i;
+    int last = 10;
 
-    for (i = 0; i <= 10; i++) {
+#ifdef RDCU_IOS_PERF
+    last = 12;
+#endif
+    for (i = 0; i <= last; i++) {
         Start(1);
         FakeLe.Config = cfg;
         FakeLe.ConfigLength = sizeof(cfg);
@@ -894,6 +951,44 @@ static void TestBotTimedSense(void)
         Req.Timing.AcceptedMs = RdcuClClockMs();
         Req.Timing.ActiveMs = 20000UL;
         Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+#ifdef RDCU_IOS_PERF
+        if (i >= 11) {
+#ifdef RDCUMS_PERF_PROBE
+            /* the switch off: a request the snapshots do not track */
+            Req.TraceDisk = 0;
+            Req.TraceUrbs = 0;
+            RdcuMsPerfProbe = 0;
+            PerfEngine = PerfSplit = 0;
+            RdcuMsExecute(Inst, &Req);
+            CHECK(RdcuMsPerfProbe == 0 && PerfEngine == 0 && PerfSplit == 0 && Req.TraceUrbs == 0,
+                  "perf BOT off: no route set up, nothing merged or sampled");
+#endif
+            Req.TraceDisk = 2;
+            PerfEngine = PerfSplit = 0;
+            Req.TraceEngineDone = 123;
+            Req.SenseRoom = 0;
+            RdcuMsExecute(Inst, &Req);
+            CHECK(Req.TraceEngineDone == 0, "perf BOT: local answer clears the previous attempt's timestamp");
+            Req.SenseRoom = sizeof(SenseBuf);
+            PerfRefuse = i == 11 ? 1 : 2;
+            RdcuMsExecute(Inst, &Req);
+            PerfRefuse = 0;
+            CHECK(Req.Status == RDCUMS_S_NO_DEVICE && Req.TraceUrbs == 0,
+                  "perf BOT: no data URB was submitted");
+#ifdef RDCUMS_PERF_PROBE
+            CHECK(RdcuMsPerfProbe != 0, "perf BOT on: the tracked request sets up its route");
+#endif
+            if (i == 11) {
+                CHECK(Req.TraceEngineDone == 0 && PerfEngine == 0 && PerfSplit == 0,
+                      "perf BOT: refusal before the first URB leaves engine and split empty");
+            } else {
+                CHECK(Req.TraceEngineDone != 0 && PerfEngine == 1 && PerfSplit == 1,
+                      "perf BOT: a protocol URB establishes the engine boundary");
+            }
+            Detach();
+            continue;
+        }
+#endif
         if (i == 10) {
             Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 50000UL;
             /* For this stamped write, reset and medium checks precede
@@ -1443,11 +1538,30 @@ static void TestAsyncAccess(void)
         ClFhSetContext(CLFH_CTX_DEFERRED);
         CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL,
               "async access: submit a deferred write");
+#ifdef RDCU_IOS_PERF
+        CHECK(AsyncDone != NULL && AsyncCmd.TracePiece == 1 && AsyncCmd.TraceDisk == 0,
+              "async perf: a non-snapshot request keeps its legacy piece flag");
+#endif
         if (AsyncDone != NULL) {
             EarlyAccess = AccessUnlocks = PublishedAccess = 0;
             ClFhBeforeLock = XtReadBeforeLock;
             ClFhAfterUnlock = XtReadAfterUnlock;
+#ifdef RDCU_IOS_PERF
+            /* the switch off: whatever the transport left in its counters
+               is not merged into the request */
+            AsyncCmd.TraceUrbs = 5;
+            Req.TraceUrbs = 0;
+#ifdef RDCUMS_PERF_PROBE
+            RdcuMsPerfProbe = 0;
+#endif
+#endif
             XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+#ifdef RDCU_IOS_PERF
+            CHECK(Req.TraceUrbs == 0, "async perf off: nothing merged into an untracked request");
+#ifdef RDCUMS_PERF_PROBE
+            CHECK(RdcuMsPerfProbe == 0, "async perf off: no merge runs");
+#endif
+#endif
             ClFhAfterUnlock = NULL;
             ClFhBeforeLock = NULL;
             ClFhSetContext(CLFH_CTX_WORK);
@@ -1460,8 +1574,56 @@ static void TestAsyncAccess(void)
     Finish(0, __LINE__);
 }
 
+static void TestAsyncLarge(void)
+{
+    RDCUMS_UNIT_INFO info;
+
+    Start(1);
+    Units[0].Bs = 4096;
+    Xp.Submit = XtSubmit;
+    AsyncDone = NULL;
+    AsyncFinished = 0;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "large async core: attach a native 4 KiB disk");
+    if (NArrived == 1) {
+        RdcuMsUnitInfo(Arrived[0], &info);
+        CHECK(info.BlockSize == 4096 && info.MaxXfer == 0x100000,
+              "large async core: native geometry and engine maximum reach the unit");
+        XtMakeWrite(Arrived[0]);
+        memset(Req.Cdb, 0, sizeof(Req.Cdb));
+        Req.Cdb[0] = 0x8A;
+        Req.Cdb[5] = 1;
+        Req.Cdb[12] = 1;    /* 256 blocks */
+        Req.CdbLength = 16;
+        Req.DataLength = 0x100000;
+        Req.TimeoutMs = 20000;
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL &&
+              AsyncCmd.CdbLength == 16 && AsyncCmd.Cdb[0] == 0x8A &&
+              AsyncCmd.DataLength == 0x100000 && AsyncCmd.Timing.DeadlineMs == Req.Timing.DeadlineMs &&
+              AsyncCmd.TimeoutMs == 20000, "large async core: 1 MiB WRITE(16) preserves the deadline");
+        if (AsyncDone != NULL) {
+            XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 0x100000);
+        }
+        CHECK(AsyncFinished == 1 && Req.Transferred == 0x100000,
+              "large async core: full async completion");
+        ClFhSetContext(CLFH_CTX_WORK);
+        RdcuMsUnitLimitXfer(Arrived[0], 0x10000);
+        RdcuMsUnitInfo(Arrived[0], &info);
+        CHECK(info.MaxXfer == 0x10000, "large async core: smaller reservation is published");
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_E_PARAM && AsyncDone == NULL,
+              "large async core: the unit reserve stops an oversize submission");
+        if (AsyncDone != NULL) {
+            XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 0x100000);
+        }
+        ClFhSetContext(CLFH_CTX_WORK);
+    }
+    Finish(0, __LINE__);
+}
+
 static void TestAsyncOwner(void)
 {
+    static const RDCUMS_PRIVATE reserve = { NULL, NULL };
     RDCUMS_REQ flush, secondFlush, other;
     UCHAR flushSense[18];
     int n;
@@ -1478,6 +1640,8 @@ static void TestAsyncOwner(void)
     RdcuMsSetPoll(Arrived[1], 1000, RDCUMS_POLL_WORK);
     ClFhAdvance(1001);
     XtMakeWrite(Arrived[0]);
+    Req.AsyncPrivate = &reserve;
+    Req.Context = &Req;
     other = Req;
     n = NSeen;
     ClFhSetContext(CLFH_CTX_DEFERRED);
@@ -1485,6 +1649,9 @@ static void TestAsyncOwner(void)
           AsyncCmd.Cdb[0] == 0x2A && AsyncCmd.CdbLength == 10 &&
           AsyncCmd.Cdb[8] == 1 && NSeen == n,
           "async core: WRITE(6) normalized and sent with no worker command");
+    CHECK(AsyncCmd.AsyncPrivate == &reserve && AsyncCmd.PrivateContext == &Req &&
+          AsyncCmd.SharedData && AsyncCmd.Data == Req.Data,
+          "async core: data command carries the private reserve");
     if (AsyncDone == NULL) {
         ClFhSetContext(CLFH_CTX_WORK);
         Work();
@@ -1511,6 +1678,9 @@ static void TestAsyncOwner(void)
     XtAsyncAnswer(RDCUMS_S_ERROR, 2, 0);
     CHECK(AsyncDone != NULL && AsyncCmd.Cdb[0] == 3 && AsyncCmd.DataLength == 18 &&
           AsyncFinished == 0, "async core: missing autosense fetches REQUEST SENSE from deferred context");
+    CHECK(AsyncCmd.AsyncPrivate == &reserve && AsyncCmd.PrivateContext == &Req &&
+          !AsyncCmd.SharedData && AsyncCmd.Data != Req.Data,
+          "async core: fallback sense carries the same private reserve");
     if (AsyncDone != NULL) {
         SenseOf((UCHAR *)AsyncCmd.Data, 7, 0x27, 0);
         XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 18);
@@ -1550,6 +1720,9 @@ static void TestAsyncOwner(void)
     Work();
     CHECK(AsyncFinished == 5 && NSeen == n + 3 && Seen[n + 2].Cdb[0] == 0x35,
           "async core: the remaining sibling flush still runs");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !Force.Armed,
+          "write protection fails the flush after an asynchronous write");
     Finish(0, __LINE__);
 }
 
@@ -1607,6 +1780,10 @@ static void TestAsyncAttach(void)
 
 static void TestCacheFlush(void)
 {
+    static const UCHAR unmap[10] = { 0x42, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const UCHAR writeBuffer[10] = { 0x3B, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    UCHAR write10[10];
+    UCHAR data[512] = { 0 };
     static const UCHAR sync10[10] = { 0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
     int base;
     RDCUCL_STATUS status;
@@ -1629,6 +1806,85 @@ static void TestCacheFlush(void)
     status = RdcuMsFlush(Arrived[1]);
     CHECK(status == RDCUCL_OK && !Force.Armed && NSeen == base + 1,
           "an unsupported SYNCHRONIZE CACHE is treated as success");
+
+    base = NSeen;
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Force.Sense[13] = 0x01;
+    status = RdcuMsFlush(Arrived[1]);
+    CHECK(status == RDCUCL_OK && !Force.Armed && NSeen == base + 1 &&
+          strstr(ClFhLogLast, "SYNCHRONIZE CACHE refused (7/2701): write-protected, nothing to flush") != NULL,
+          "a hardware write-protected medium has nothing to flush");
+
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "a clean write-protected unit has nothing to flush");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Force.Sense[13] = 0x02;
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "a clean software write-protected unit has nothing to flush");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Force.Sense[13] = 0x07;
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "space allocation failed write protect fails the flush");
+
+    Read10(write10, 0, 1);
+    write10[0] = 0x2A;
+    Arm(0x2A, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    CHECK(Req.ScsiStatus == 0x02 && (Req.Status & RDCUMS_S_SENSE_VALID) != 0 &&
+          SenseBuf[2] == 0x07 && SenseBuf[12] == 0x27 && !Force.Armed,
+          "the device refused the write with DATA PROTECT");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "a refused write leaves nothing to flush");
+
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    CHECK(Req.Status == RDCUMS_S_SUCCESS, "WRITE(10) completed");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !Force.Armed,
+          "a write does not dirty a sibling unit");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "write protection fails the flush after a successful WRITE(10)");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "the next flush completes successfully");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "a successful flush clears the earlier write");
+
+    Arm(0x3B, RDCUMS_S_SUCCESS, 0, 0, 0, 0, 0);
+    Run(Arrived[1], writeBuffer, sizeof(writeBuffer), RDCUMS_DIR_NONE, NULL, 0);
+    CHECK(Req.Status == RDCUMS_S_SUCCESS && !Force.Armed, "WRITE BUFFER completed");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "WRITE BUFFER does not dirty the unit");
+
+    Arm(0x42, RDCUMS_S_SUCCESS, 0, 0, 0, 0, 0);
+    Run(Arrived[1], unmap, sizeof(unmap), RDCUMS_DIR_NONE, NULL, 0);
+    CHECK(Req.Status == RDCUMS_S_SUCCESS && !Force.Armed, "the host's UNMAP completed");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "write protection fails the flush after a successful pass-through UNMAP");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after pass-through UNMAP");
+    Arm(0x42, RDCUMS_S_SUCCESS, 0, 0, 0, 0, 0);
+    Req.Flags = RDCUMS_RQ_QUIET;
+    RdcuMsExecute(Inst, &Req);
+    CHECK(Req.Status == RDCUMS_S_SUCCESS && !Force.Armed, "the host's quiet UNMAP completed");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "write protection fails the flush after a successful quiet UNMAP");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after quiet UNMAP");
+    Arm(0x42, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Run(Arrived[1], unmap, sizeof(unmap), RDCUMS_DIR_NONE, NULL, 0);
+    CHECK(Req.Status != RDCUMS_S_SUCCESS && !Force.Armed, "the device refused the host's UNMAP with DATA PROTECT");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "a refused pass-through UNMAP leaves nothing to flush");
+
+    base = NSeen;
+    Arm(0x35, 0x84, 0x02, 0x07, 0x74, 18, 0);
+    status = RdcuMsFlush(Arrived[1]);
+    CHECK(status == RDCUCL_E_IO && !Force.Armed && NSeen == base + 1,
+          "DATA PROTECT with another ASC fails the flush");
 
     base = NSeen;
     Arm(0x35, 0x09, 0, 0, 0, 0, 0);
@@ -1861,6 +2117,7 @@ RDCU_TEST_MAIN_VOID(rdcumsxtBody)
     TestCbiQualification();
     TestBotTimedSense();
     TestAsyncOwner();
+    TestAsyncLarge();
     TestAsyncAccess();
     TestAsyncAttach();
     TestCacheFlush();

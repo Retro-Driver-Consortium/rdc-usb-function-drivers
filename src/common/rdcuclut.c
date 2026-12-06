@@ -5,6 +5,8 @@
  */
 
 #include "rdcuclut.h"
+#define RDCUMEM_FILL
+#include "rdcumem.h"
 
 #define UT_DT_INTERFACE     4       /* USB 2.0 Table 9-5 */
 
@@ -16,23 +18,12 @@ ULONG RdcuClUtLevel = RDCUCL_UT_INFO;
 
 void RdcuClUtCopy(PVOID to, const void *from, ULONG length)
 {
-    UCHAR *t = (UCHAR *)to;
-    const UCHAR *f = (const UCHAR *)from;
-    ULONG i;
-
-    for (i = 0; i < length; i++) {
-        t[i] = f[i];
-    }
+    RdcuMemCopy(to, from, length);
 }
 
 void RdcuClUtSet(PVOID to, UCHAR value, ULONG length)
 {
-    UCHAR *t = (UCHAR *)to;
-    ULONG i;
-
-    for (i = 0; i < length; i++) {
-        t[i] = value;
-    }
+    RdcuMemFill(to, value, length);
 }
 
 int RdcuClUtCompare(const void *a, const void *b, ULONG length)

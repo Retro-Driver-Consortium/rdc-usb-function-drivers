@@ -12,6 +12,11 @@
 
 #include "rdcumsis.h"
 #include "rdcuscmd.h"
+#define RDCUMEM_FILL
+#include "rdcumem.h"
+#ifdef RDCUCL_LOG_E9
+#include "rdcuclut.h"
+#endif
 
 /* The poll of a removable disk (section 2.6). */
 #define IS_POLL_MS          1000UL
@@ -22,8 +27,21 @@
 #define IS_ADMISSION_MS     2000UL
 
 /* The largest transfer the side bounces. */
-#define IS_BOUNCE_MAX       0x10000UL
+#define IS_BOUNCE_MAX       RDCUMS_IP_MAX_XFER
+#define IS_LARGE_MAX        0x100000UL
+#define IS_LARGE_BUDGET     0x400000UL
 #define IS_RESERVE          2U
+
+/* Follow the header with bridge-owned storage at the natural alignment
+   of its pointers and the instrumented bridge's 64-bit timestamps. */
+struct _IS_BRIDGE {
+    IS_BRIDGE *Next;
+    RDCUMS_IS_BLK *Owner;
+    ULONG Bytes;
+    ULONG Id;
+    ULONG Attempt;
+    int Retired;
+};
 
 /* SRB statuses the side answers itself (srb.h). */
 #define IS_SRB_ERROR        0x04U
@@ -40,18 +58,108 @@ static RDCUMS_IS_REC *IsIngressNext;    /* DPC's next unit, under the lock */
 #define IS_DPC_BATCH     8
 
 static int IsAsyncDisk;
+static int IsDispatching; /* side lock: the calldown owns dispatch and sweep */
 static RDCUMS_IS_BLK *IsAsyncHead;
 static RDCUMS_IS_BLK *IsAsyncTail;
 static int IsDiskRetry;                /* fixed before the first arrival */
 static int IsWorkQueued;               /* under the side's lock */
+static ULONG IsLargeBytes;            /* includes pinned and kept blocks, side lock */
 static long IsKeptBlocks;               /* blocks kept for the session */
 static void (*IsTimer)(unsigned long DelayMs); /* selected before arrival */
+static void (*IsIngressTimer)(int Active);
 static RDCUMS_IS_IO *IsIngressHead;     /* registered timed IOPs, side lock */
 static RDCUMS_IS_IO *IsIngressTail;
 static unsigned long IsTimingId;
 static int IsRegistering;
 static ULONG IsFenceSerial;    /* allocated under the side lock */
+static IS_BRIDGE *IsBridgeGarbage;     /* clean retired blocks, freed in work */
+static RDCUMS_IS_BLK *IsReserveGarbage; /* clean retired reserves, freed in work */
 static RDCUMS_IS_BLK *IsHandbackHead;   /* pins to release in work, side lock */
+
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+static ULONG IsTraceRegistered, IsTraceSwept, IsTraceExpired, IsTraceWatchBudget;
+#ifdef RDCU_IOS_PERF
+#define IS_TRACE_ENABLED() RdcuIoPerfActive()
+#else
+#define IS_TRACE_ENABLED() 1
+#endif
+#endif
+
+#ifdef RDCUCL_LOG_E9
+static ULONG IsIngressSizes[6], IsIngressPieces[6];
+
+/* IOR.H: IOR_xfer_count and logical SGD counts are in apparent sectors
+   unless IORF_CHAR_COMMAND is set. Saturate a malformed count. */
+static ULONG IsIngressBytes(ULONG Count, ULONG Block)
+{
+    return Count > 0xFFFFFFFFUL / Block ? 0xFFFFFFFFUL : Count * Block;
+}
+
+/* Registration owns the IOP. Snapshot diagnostics before publishing it. */
+static unsigned int IsTraceIngress(RDCUMS_IS_IO *Io)
+{
+    ULONG block = (Io->Ior.Flags & RDCUMS_IP_F_CHAR) != 0 ? 1UL : Io->IngressBlock;
+    ULONG bytes = IsIngressBytes(Io->Ior.Count, block);
+    ULONG first[2] = { 0, 0 };
+    ULONG n = 0, left = bytes;
+    ULONG bound = 4096;
+    unsigned int bucket = 0;
+
+    if ((Io->Ior.Flags & RDCUMS_IP_F_SCATTER) != 0 && Io->Ior.Buffer != 0) {
+        const RDCUMS_IP_SG *sg = (const RDCUMS_IP_SG *)Io->Ior.Buffer;
+
+        while (left != 0 && n < 255 && sg[n].Count != 0) {
+            ULONG span = IsIngressBytes(sg[n].Count, block);
+
+            if (n < 2) {
+                first[n] = span;
+            }
+            n++;
+            left -= span < left ? span : left;
+        }
+    }
+    while (bucket < 5 && bytes > bound) {
+        bucket++;
+        bound *= 2;
+    }
+    RdcuClUtLog(RDCUCL_UT_INFO,
+        "iop%c %p %08lx %08lx %08lx%08lx %08lx%02lx %08lx%08lx %08lx%02lx%08lx\n",
+        Io->Ior.Func == RDCUMS_IP_WRITE ? 'w' : 'r', Io->Iop, Io->TimingId, bytes,
+        Io->Ior.StartHigh, Io->Ior.StartLow, Io->Ior.Flags, n, first[0], first[1],
+        Io->IngressMax, (ULONG)Io->IngressSg, Io->IngressDemands);
+    Io->IngressTraced = 1;
+    return bucket;
+}
+
+static void IsTracePiece(RDCUMS_IS_IO *Io)
+{
+    if (Io->IngressTraced) {
+        Io->IngressPieces++;
+        RdcuClUtLog(RDCUCL_UT_INFO, "iopp %08lx %lu %lu %lu\n",
+                    Io->TimingId, Io->IngressPieces, Io->Cur.Done, Io->PieceBytes);
+    }
+}
+
+void RdcuMsIsTraceWindow(void)
+{
+    ULONG size[6], pieces[6], traffic = 0;
+    unsigned int i;
+
+    Env->Lock();
+    for (i = 0; i < 6; i++) {
+        traffic |= size[i] = IsIngressSizes[i];
+        traffic |= pieces[i] = IsIngressPieces[i];
+        IsIngressSizes[i] = IsIngressPieces[i] = 0;
+    }
+    Env->Unlock();
+    if (traffic != 0) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "ioph bytes %lu %lu %lu %lu %lu %lu\n",
+                    size[0], size[1], size[2], size[3], size[4], size[5]);
+        RdcuClUtLog(RDCUCL_UT_INFO, "ioph pieces %lu %lu %lu %lu %lu %lu\n",
+                    pieces[0], pieces[1], pieces[2], pieces[3], pieces[4], pieces[5]);
+    }
+}
+#endif
 
 static void IsComplete(RDCUMS_REQ *Req);
 
@@ -106,21 +214,48 @@ void RdcuMsIsInit(const RDCUMS_IS_ENV *E, int DiskRetry)
     IsRecs = 0;
     IsIngressNext = 0;
     IsKeptBlocks = 0;
+    IsLargeBytes = 0;
     IsWorkQueued = 0;
     IsDiskRetry = DiskRetry;
     IsAsyncDisk = 0;
+    IsDispatching = 0;
     IsAsyncHead = IsAsyncTail = 0;
     IsTimer = 0;
+    IsIngressTimer = 0;
     IsIngressHead = IsIngressTail = 0;
     IsTimingId = 0;
     IsRegistering = 0;
     IsHandbackHead = 0;
+    IsBridgeGarbage = 0;
+    IsReserveGarbage = 0;
 }
 
 /* Before arrival, lock not held. The legacy route has no timer. */
 void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs))
 {
     IsTimer = Program;
+}
+
+/* Before arrival. Program is called under the side lock. */
+void RdcuMsIsEnableIngressTimer(void (*Program)(int Active))
+{
+#ifdef RDCU_IOS_PERF
+    if (!RdcuIoPerfActive()) {
+        return;
+    }
+#endif
+    IsIngressTimer = Program;
+}
+
+static void IsUpdateIngressTimer(void)
+{
+    RDCUMS_IS_REC *r;
+
+    if (IsIngressTimer != 0) {
+        for (r = IsRecs; r != 0 && r->Closed; r = r->Next) {
+        }
+        IsIngressTimer(r != 0);
+    }
 }
 
 unsigned long RdcuMsIsKept(void)
@@ -143,11 +278,7 @@ unsigned long RdcuMsIsRecords(void)
 
 static void IsZero(void *p, unsigned long n)
 {
-    unsigned char *b = (unsigned char *)p;
-
-    while (n-- != 0) {
-        *b++ = 0;
-    }
+    RdcuMemFill(p, 0, n);
 }
 
 /* A pointer's low 32 bits, for a trace line (the side runs on x86 alone;
@@ -158,16 +289,6 @@ static unsigned long IsWord(const void *P)
 
     return (unsigned long)b[0] | ((unsigned long)b[1] << 8) | ((unsigned long)b[2] << 16) |
            ((unsigned long)b[3] << 24);
-}
-
-static void IsCopy(void *To, const void *From, unsigned long n)
-{
-    unsigned char *t = (unsigned char *)To;
-    const unsigned char *f = (const unsigned char *)From;
-
-    while (n-- != 0) {
-        *t++ = *f++;
-    }
 }
 
 /* Any context, either lock state. A storm should leave room in the log ring. */
@@ -215,12 +336,25 @@ static void IsQueueWork(void)
     }
 }
 
+/* The timed disk gate admits one default-size piece at a time. Larger
+   requests keep the extra side block. The bridge target counts only
+   headers with sense scratch, including a spare after retirement. */
+static unsigned int IsSideTarget(const RDCUMS_IS_REC *r)
+{
+    return r->Info.IosBridgeHeader != 0 && r->BounceRoom <= IS_BOUNCE_MAX ? 1U : IS_RESERVE;
+}
+
+static unsigned int IsBridgeTarget(const RDCUMS_IS_REC *r)
+{
+    return r->BounceRoom <= IS_BOUNCE_MAX ? 2U : IS_RESERVE + 1U;
+}
+
 /* DISPATCH_LEVEL or below, the lock held. Queueing cannot wait for work. */
 static void IsRefill(RDCUMS_IS_REC *r, int Ack)
 {
     if (Ack) {
         r->AckRefill = 1;
-    } else if (r->Blocks < IS_RESERVE) {
+    } else if (r->Blocks < IsSideTarget(r)) {
         r->Refill = 1;
     } else {
         return;
@@ -228,12 +362,56 @@ static void IsRefill(RDCUMS_IS_REC *r, int Ack)
     IsQueueWork();
 }
 
+/* Work allocation or after a free, without the side lock. Kept
+   storage is never uncharged. */
+static int IsCharge(ULONG bytes)
+{
+    Env->Lock();
+    if (bytes > IS_LARGE_BUDGET - IsLargeBytes) {
+        Env->Unlock();
+        return 0;
+    }
+    IsLargeBytes += bytes;
+    Env->Unlock();
+    return 1;
+}
+
+static void IsUncharge(ULONG bytes)
+{
+    Env->Lock();
+    IsLargeBytes -= bytes;
+    Env->Unlock();
+}
+
 /* Work context, the lock not held. A header with zero data capacity
    is reserved for CD acknowledgements. */
 static RDCUMS_IS_BLK *IsAllocBlock(RDCUMS_IS_REC *r, unsigned long Room)
 {
-    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Env->Alloc((unsigned long)sizeof(*b) + Room);
+    RDCUMS_IS_BLK *b;
+    ULONG bytes;
+    int charged = Room > IS_BOUNCE_MAX || (Room != 0 && r->Info.IosBridgeHeader != 0);
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RDCU_IOTICK allocStart = RdcuIoTrNow();
+    ULONG held;
+#endif
 
+    if (Room > 0xFFFFFFFFUL - sizeof(*b)) {
+        return 0;
+    }
+    bytes = (ULONG)sizeof(*b) + Room;
+    if (charged && !IsCharge(bytes)) {
+        return 0;
+    }
+    b = (RDCUMS_IS_BLK *)Env->Alloc(bytes);
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    Env->Lock();
+    held = r->Blocks;
+    Env->Unlock();
+    RdcuIoTrAlloc(1, allocStart, Room, bytes, b != 0, 0, 0, held);
+#endif
+    if (b == 0 && charged) {
+        IsUncharge(bytes);
+    }
     if (b != 0) {
         b->Record = r;
         b->DispatchClaim = 0;
@@ -245,10 +423,163 @@ static RDCUMS_IS_BLK *IsAllocBlock(RDCUMS_IS_REC *r, unsigned long Room)
         b->ReserveRetired = 0;
         b->TransportKept = 0;
         b->HandbackNext = 0;
+        b->Bridge = 0;
+        b->BridgeWaiting = 0;
+        b->BudgetCharged = charged;
         b->Room = Room;
     }
     return b;
 }
+
+/* DPC or work, lock not held. A kept block is never freed or uncharged. */
+static void IsFreeBlock(RDCUMS_IS_BLK *b)
+{
+    ULONG room = b->Room;
+    int charged = b->BudgetCharged;
+
+    Env->Free(b);
+    if (charged) {
+        IsUncharge((ULONG)sizeof(*b) + room);
+    }
+}
+
+/* A header with private REQUEST SENSE scratch must fit the budget. */
+static int IsBridgeSize(const RDCUMS_IS_REC *r, ULONG *bytes)
+{
+    ULONG header = r->Info.IosBridgeHeader;
+
+    if (header > IS_LARGE_BUDGET - sizeof(IS_BRIDGE)) {
+        return 0;
+    }
+    *bytes = (ULONG)sizeof(IS_BRIDGE) + header;
+    return 1;
+}
+
+/* Work, no side lock held. Each allocation retains the old bridge's
+   nonpaged storage property. The HCD still supplies the DMA mappings. */
+static IS_BRIDGE *IsAllocBridge(RDCUMS_IS_REC *r)
+{
+    ULONG bytes;
+    IS_BRIDGE *p;
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RDCU_IOTICK start = RdcuIoTrNow();
+    ULONG held;
+#endif
+
+    if (!IsBridgeSize(r, &bytes) || !IsCharge(bytes)) {
+        return 0;
+    }
+    p = (IS_BRIDGE *)Env->Alloc(bytes);
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    Env->Lock();
+    held = r->BridgeBlocks;
+    Env->Unlock();
+    RdcuIoTrAlloc(0, start, 0, bytes, p != 0, 0, 0, held);
+#endif
+    if (p != 0) {
+        p->Bytes = bytes;
+        p->Retired = 0;
+        p->Owner = 0;
+    } else {
+        IsUncharge(bytes);
+    }
+    return p;
+}
+
+/* Work, no side lock held. */
+static void IsFreeBridge(IS_BRIDGE *p)
+{
+    ULONG bytes = p->Bytes;
+
+    Env->Free(p);
+    IsUncharge(bytes);
+}
+
+/* Side lock held. */
+static void IsRefillBridge(RDCUMS_IS_REC *r)
+{
+    if (!r->Closed && r->BridgeBlocks < IsBridgeTarget(r)) {
+        r->BridgeRefill = 1;
+        IsQueueWork();
+    }
+}
+
+static void IsDrop(PVOID Context);
+static void IsRetireReserve(RDCUMS_IS_BLK *b);
+
+/* Deferred or work, no lock held. The lease pins the side payload
+   separately from the references used by the IOP and completion. */
+static void *IsTakeBridge(void *Context, const RDCUST_TIMING *Timing)
+{
+    RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Context;
+    RDCUMS_IS_REC *r = b->Record;
+    IS_BRIDGE *p = 0;
+
+    Env->Lock();
+    if (!r->Closed && !r->Draining && !b->DispatchClosed && b->Bridge == 0) {
+        p = r->FreeBridge;
+        if (p != 0) {
+            r->FreeBridge = p->Next;
+            p->Owner = b;
+            p->Id = Timing->Id;
+            p->Attempt = Timing->Attempt;
+            b->Bridge = p;
+            (void)Env->Inc(&b->Refs);
+        }
+    }
+    Env->Unlock();
+    return p != 0 ? (void *)(p + 1) : 0;
+}
+
+/* Deferred or work, no lock held. Retired storage never goes on a
+   reusable list. The garbage list needs no reference to the unit. */
+static void IsPutBridge(void *Memory, const RDCUST_TIMING *Timing, BOOLEAN Kept)
+{
+    IS_BRIDGE *p = (IS_BRIDGE *)Memory - 1;
+    RDCUMS_IS_BLK *b;
+    RDCUMS_IS_REC *r;
+    int kick = 0;
+
+    Env->Lock();
+    b = p->Owner;
+    if (b == 0 || p->Id != Timing->Id || p->Attempt != Timing->Attempt) {
+        Env->Unlock();
+        return;
+    }
+    r = b->Record;
+    b->Bridge = 0;
+    if (Kept) {
+        b->TransportKept = 1;
+        IsRetireReserve(b);
+    }
+    p->Owner = 0;
+    if (!p->Retired && (Kept || r->Closed)) {
+        r->BridgeBlocks--;
+    }
+    if (Kept) {
+        (void)Env->Inc(&IsKeptBlocks);
+        (void)Env->Inc(&r->Counts.KeptBlocks);
+        IsRefillBridge(r);
+    } else if (p->Retired || r->Closed) {
+        p->Next = IsBridgeGarbage;
+        IsBridgeGarbage = p;
+        if (p->Retired) {
+            IsRefillBridge(r);
+        }
+        IsQueueWork();
+    } else {
+        kick = r->FreeBridge == 0 && !IsDispatching;
+        p->Next = r->FreeBridge;
+        r->FreeBridge = p;
+    }
+    Env->Unlock();
+    IsDrop(b);
+    if (kick) {
+        Env->Kick();
+    }
+}
+
+static const RDCUMS_PRIVATE IsBridgeOps = { IsTakeBridge, IsPutBridge };
 
 /* DPC or work, the lock held. The record stays until even an orphan returns. */
 static void IsBorrow(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io)
@@ -269,6 +600,7 @@ static void IsRecycle(RDCUMS_IS_BLK *b, int Kept)
     int closed;
     int kick;
     int surplus = 0;
+    int release;
 
     Env->Lock();
     Kept |= b->TransportKept;
@@ -302,7 +634,8 @@ static void IsRecycle(RDCUMS_IS_BLK *b, int Kept)
         r->InUse--;
         if (b->ReserveRetired) {
             b->ReserveRetired = 0;
-            if (!closed && !Kept && r->Blocks < IS_RESERVE) {
+            if (!closed && !Kept && r->Info.IosBridgeHeader == 0 &&
+                r->Blocks < IsSideTarget(r)) {
                 r->Blocks++;
                 b->Next = r->FreeBlocks;
                 r->FreeBlocks = b;
@@ -323,9 +656,20 @@ static void IsRecycle(RDCUMS_IS_BLK *b, int Kept)
         r->FenceUnsafe |= Kept;
         IsQueueWork();
     }
+    release = (closed || surplus) && !Kept;
+    if (release && r->Info.IosBridgeHeader != 0) {
+        /* Uncharge the isolated payload before work tries to replace it. */
+        b->Next = IsReserveGarbage;
+        IsReserveGarbage = b;
+        if (!closed) {
+            IsRefill(r, 0);
+        }
+        IsQueueWork();
+        release = 0;
+    }
     Env->Unlock();
-    if ((closed || surplus) && !Kept) {
-        Env->Free(b);
+    if (release) {
+        IsFreeBlock(b);
     }
     if (kick) {
         Env->Kick();
@@ -345,8 +689,21 @@ static void IsDrop(PVOID Context)
 
 /* Deferred or work, side lock not held. Record true KEPT before
    transferring the unit's reference to the last owner. */
+#ifdef RDCU_IOS_PERF
+static void IsPerfDone(RDCUMS_IS_BLK *b)
+{
+    if (b->Req.TraceDisk != 0) {
+        RdcuIoPerfPieceDone(b->Req.TraceDisk == 2, b->Req.TraceUrbs, &b->Req.TraceSplit);
+        b->Req.TraceDisk = 0;
+    }
+}
+#endif
+
 static void IsReturn(RDCUMS_IS_BLK *b, int Kept)
 {
+#ifdef RDCU_IOS_PERF
+    IsPerfDone(b);
+#endif
     b->ReturnKept = Kept;
     IsDrop(b);
 }
@@ -521,12 +878,36 @@ static void IsAsyncQueue(RDCUMS_IS_BLK *b, int Action, unsigned long Due)
 static void IsAsyncComplete(RDCUMS_REQ *Done)
 {
     RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Done->Context;
+    int kick;
 
     Env->Lock();
+#ifdef RDCU_IOTR
+    b->TraceDone = RdcuIoTrNow();
+    RdcuIoTrSpan(RDCU_IOT_HANDOFF, Done->TraceEngineDone, b->TraceDone);
+#endif
     IsAsyncQueue(b, IS_ASYNC_DONE, Env->Now());
+    kick = !IsDispatching;
     Env->Unlock();
-    Env->Kick();
+    if (kick) {
+        Env->Kick();
+    }
 }
+
+#ifdef RDCU_IOTR
+static void IsTraceWaitEnd(RDCUMS_IS_IO *io)
+{
+    RDCU_IOTICK end;
+
+    if (io->TraceWaiting != 0) {
+        end = RdcuIoTrNow();
+        RdcuIoTrSpan(RDCU_IOT_RESERVE, io->TraceWaiting, end);
+        if (io->TraceRefill) {
+            RdcuIoTrSpan(RDCU_IOT_REFILL, io->TraceWaiting, end);
+        }
+        io->TraceWaiting = 0;
+    }
+}
+#endif
 
 /* The IOP's answer written and its callback called; then, outside the IOP,
    the CHANGED it carried published (section 2.6) and its count lowered.
@@ -539,9 +920,15 @@ static void IsFinish(RDCUMS_IS_IO *Io)
     unsigned long gen = Io->ToldGen;
     unsigned long id = Io->TimingId;
     unsigned long wake = 0;
+#if !defined(RDCUCL_LOG_E9)
+    int abnormal = 0;
+#endif
 
     if (id != 0) {
         Env->Lock();
+#if !defined(RDCUCL_LOG_E9)
+        abnormal = IsStopped(r) || r->FenceGen != 0 || Io->PortWait;
+#endif
         IsRegrantWake(Io);
         wake = Io->WakeGeneration;
         if (Io->Blk != 0) {
@@ -565,12 +952,36 @@ static void IsFinish(RDCUMS_IS_IO *Io)
         }
     }
     IsCountAnswer(Io);
+#ifdef RDCUCL_LOG_E9
+    if (Io->IngressTraced) {
+        unsigned long n = Io->IngressPieces;
+        unsigned int bucket = n <= 2 ? (unsigned int)n : n <= 4 ? 3 : n <= 8 ? 4 : 5;
+
+        Env->Lock();
+        IsIngressPieces[bucket]++;
+        Env->Unlock();
+    }
+#endif
+#ifdef RDCU_IOTR
+    if (Io->TraceAccepted != 0) {
+        IsTraceWaitEnd(Io);
+        RdcuIoTrIop(-1);
+    }
+#endif
     if (id != 0) {
-        Env->Log("rdcumsis: IOP %lu callback age %lu ms\n",
-                 id, Env->Now() - Io->AcceptedMs);
-        Env->Log("rdcumsis: IOP %lu callback IOR/SRB %04lx\n", id,
-                 ((unsigned long)Io->IorStatus << 8) |
-                 (Io->HasSrb ? Io->Answer.SrbStatus : 0UL));
+        unsigned long age = Env->Now() - Io->AcceptedMs;
+
+#if !defined(RDCUCL_LOG_E9)
+        if (age >= 1000UL || Io->IorStatus != RDCUMS_IP_S_SUCCESS ||
+            (Io->HasSrb && (Io->Answer.SrbStatus & 0x3FU) != RDCUMS_IS_SRB_SUCCESS) ||
+            abnormal)
+#endif
+        {
+            Env->Log("rdcumsis: IOP %lu callback age %lu ms\n", id, age);
+            Env->Log("rdcumsis: IOP %lu callback IOR/SRB %04lx\n", id,
+                     ((unsigned long)Io->IorStatus << 8) |
+                     (Io->HasSrb ? Io->Answer.SrbStatus : 0UL));
+        }
     }
     Env->Done(Io);
     if (seq != 0 || id != 0) {
@@ -588,6 +999,13 @@ static void IsFinish(RDCUMS_IS_IO *Io)
             if (r->FenceGen != 0) {
                 IsQueueWork();
             }
+        }
+        if (id != 0 && IsDispatching) {
+            /* The calldown still owns the scan and sweep. Drop the pin
+               before unlocking so its sweep cannot miss this release. */
+            (void)Env->Dec(&r->Outstanding);
+            Env->Unlock();
+            return;
         }
         Env->Unlock();
     }
@@ -613,10 +1031,24 @@ static void IsAnswer(RDCUMS_IS_IO *Io, unsigned int Status)
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
 {
     RDCUMS_IS_REC *r = Io->Rec;
+    int stopped;
 
     /* both counts before the closed flag is read (section 2.4) */
     Env->Inc(&r->Calls);
     Env->Inc(&r->Outstanding);
+#ifdef RDCU_IOTR
+    Io->TraceAccepted = 0;
+    if (IsAsyncDisk && r->Kind == RDCUMS_IP_DISK && !Io->HasSrb &&
+        (Io->Ior.Func == RDCUMS_IP_READ || Io->Ior.Func == RDCUMS_IP_WRITE)) {
+        Io->TraceAccepted = RdcuIoTrNow();
+        if (Io->TraceAccepted != 0) {
+            RdcuIoTrIop(1);
+        }
+    }
+    Io->TraceWaiting = Io->TracePreviousDone = 0;
+    Io->TraceScatterEnd = 0;
+    Io->TraceRefill = 0;
+#endif
     (void)Env->Inc(&r->Counts.Iops);
     Io->Next = 0;
     Io->Stamp = r->Snapshot;
@@ -635,10 +1067,14 @@ void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
     Io->ReserveWait = 0;
     Io->WakeGeneration = 0;
     Io->PortWait = 0;
-    Env->Push(Io, IsStopped(r), IsTimer != 0);
-    Env->Kick();
-    /* as in IsFinish: r not read after its count is lowered */
-    if (Env->Dec(&r->Calls) == 0) {
+    stopped = IsStopped(r);
+    Env->Push(Io, stopped, IsTimer != 0);
+    /* One wake covers publication and the last call pin. The published
+       IOP owns its outstanding pin, and r is no longer accessed here. */
+    (void)Env->Dec(&r->Calls);
+    if (IsTimer != 0 && !stopped) {
+        Env->KickRaw();
+    } else {
         Env->Kick();
     }
 }
@@ -713,6 +1149,9 @@ static void IsReq(RDCUMS_IS_IO *Io, RDCUMS_UNIT *Unit, const unsigned char *Cdb,
         if (IsAsyncDisk && Io->Rec->Kind == RDCUMS_IP_DISK && !Io->HasSrb &&
             (Io->Ior.Func == RDCUMS_IP_READ || Io->Ior.Func == RDCUMS_IP_WRITE)) {
             q->Flags |= RDCUMS_RQ_ASYNC_DISK;
+            if (Io->Rec->Info.IosBridgeHeader != 0) {
+                q->AsyncPrivate = &IsBridgeOps;
+            }
             q->Complete = IsAsyncComplete;
         }
         q->Timing.Id = Io->TimingId;
@@ -740,6 +1179,9 @@ static RDCUMS_IS_IO *IsClaim(RDCUMS_IS_IO **Link, RDCUMS_IS_IO **Tail,
         if (io->Blk != 0) {
             if (LeaveBlock) {
                 io->Blk->DispatchClosed = 1;
+                if (io->Blk->Bridge != 0) {
+                    IsRetireReserve(io->Blk);
+                }
             }
             io->Blk->Io = 0;
             if (LeaveBlock) {
@@ -820,6 +1262,11 @@ static void IsRetireReserve(RDCUMS_IS_BLK *b)
 {
     RDCUMS_IS_REC *r = b->Record;
 
+    if (b->Bridge != 0 && !b->Bridge->Retired && !r->Closed) {
+        b->Bridge->Retired = 1;
+        r->BridgeBlocks--;
+        IsRefillBridge(r);
+    }
     if (b->ReserveRetired || r->Closed) {
         return;
     }
@@ -854,10 +1301,14 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
     RDCUMS_IS_BLK *b;
     int scatter = IsScatterPiece(Io);
     unsigned long bytes = scatter || Io->SrbScatter || Io->Req.Data != 0 ? Io->Req.DataLength : 0UL;
-    int tooLarge = bytes > (Acknowledge ? 0UL : IS_BOUNCE_MAX);
+    int tooLarge = bytes > (Acknowledge ? 0UL : r->BounceRoom);
     int timed = Io->TimingId != 0;
     RDCUCL_STATUS st;
     int taken = 1;
+    int copied = 1;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK gather = 0;
+#endif
 
     Env->Lock();
     if (IsStopped(r) || tooLarge ||
@@ -894,7 +1345,13 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
     } else if (Io->Blk == 0) {
         if (r->FreeBlocks == 0 || r->WaitHead != 0) {
             Io->PieceStarted = Env->Now();
-            if (timed && r->Blocks < IS_RESERVE) {
+#ifdef RDCU_IOTR
+            if (Io->TraceAccepted != 0) {
+                Io->TraceWaiting = RdcuIoTrNow();
+                Io->TraceRefill = r->Blocks < IsSideTarget(r);
+            }
+#endif
+            if (timed && r->Blocks < IsSideTarget(r)) {
                 Io->ReserveWait = 1;
                 Io->ReserveSince = Io->PieceStarted;
             }
@@ -945,6 +1402,14 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
     b->Req.SenseRoom = (UCHAR)sizeof(b->Sense);
     b->Req.Context = b;
     b->AsyncNoRetry = 0;
+    b->BridgeWaiting = 0;
+#ifdef RDCU_IOTR
+    if (Io->TraceAccepted != 0) {
+        IsTraceWaitEnd(Io);
+        b->Req.TracePreviousDone = Io->TracePreviousDone;
+        b->TraceDone = 0;
+    }
+#endif
     if (timed) {
         b->Req.Timing.Attempt = ++Io->Attempt;
         Io->PortWait = 0;
@@ -959,20 +1424,33 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
         b->Req.Timing.Context = b;
     }
     if (bytes != 0 && Io->Req.Direction == RDCUMS_DIR_OUT) {
+#ifdef RDCU_IOTR
+        if (Io->TraceAccepted != 0) {
+            gather = RdcuIoTrNow();
+        }
+#endif
         if (scatter) {
-            RdcuMsIpCopyPiece(&Io->Ior, RdcuMsIpBlockOf(r->Kind), &Io->Cur, b + 1, bytes, 1);
+            copied = RdcuMsIpCopyPiece(&Io->Ior, r->Fields.BlockSize, &Io->Cur, b + 1, bytes, 1);
         } else if (Io->SrbScatter) {
             RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL, (unsigned char *)(b + 1), bytes, bytes, 1);
         } else {
-            IsCopy(b + 1, Io->Req.Data, bytes);
+            RdcuMemCopy(b + 1, Io->Req.Data, bytes);
         }
+#ifdef RDCU_IOTR
+        if (gather != 0) {
+            RDCU_IOTICK end = RdcuIoTrNow();
+
+            b->Req.TraceGather = end >= gather ? end - gather : 0;
+        }
+#endif
     }
 
     if (!timed) {
         Env->Lock();
     }
-    if (IsStopped(r) || (timed && IsTimedLeft(Io, Env->Now()) <= 0)) {
-        unsigned int status = IsStopped(r) ? RDCUMS_IP_S_NO_DEVICE : RDCUMS_IP_S_TIME_OUT;
+    if (IsStopped(r) || !copied || (timed && IsTimedLeft(Io, Env->Now()) <= 0)) {
+        unsigned int status = IsStopped(r) ? RDCUMS_IP_S_NO_DEVICE :
+                              !copied ? RDCUMS_IP_S_MEDIA_ERROR : RDCUMS_IP_S_TIME_OUT;
 
         if (FromDpc) {
             r->Submitting--;
@@ -987,6 +1465,13 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
         r->Transport++;
     }
 #endif
+#ifdef RDCU_IOS_PERF
+    if (RdcuIoPerfActive() && r->Kind == RDCUMS_IP_DISK && !Io->HasSrb &&
+        (Io->Ior.Func == RDCUMS_IP_READ || Io->Ior.Func == RDCUMS_IP_WRITE)) {
+        b->Req.TraceDisk = Io->Ior.Func == RDCUMS_IP_WRITE ? 2 : 1;
+        RdcuIoPerfPiece(b->Req.TraceDisk == 2, bytes);
+    }
+#endif
     if (Acknowledge) {
         b->Io = 0;
         Io->Blk = 0;
@@ -998,12 +1483,16 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
         IsRearm(Io);
     }
     if ((b->Req.Flags & RDCUMS_RQ_ASYNC_DISK) != 0) {
+        int kick = !IsDispatching;
+
         IsAsyncQueue(b, IS_ASYNC_SEND, Env->Now());
         if (FromDpc) {
             r->Submitting--;
         }
         Env->Unlock();
-        Env->Kick();
+        if (kick) {
+            Env->Kick();
+        }
         return;
     }
     Env->Unlock();
@@ -1013,11 +1502,19 @@ static void IsSubmit(RDCUMS_IS_IO *Io, RDCUMS_INST *Inst, int FromDpc, int Ackno
         if (!FromDpc) {
             Env->Kick();
         }
+#if defined(RDCUCL_LOG_E9)
         Env->Log("rdcumsis: IOP %lu submit active cap %lu ms\n",
                  b->Req.Timing.Id, b->Req.Timing.ActiveMs);
         Env->Log("rdcumsis: IOP %lu deadline %lu ms\n",
                  b->Req.Timing.Id, b->Req.Timing.DeadlineMs);
+#endif
     }
+#ifdef RDCU_IOS_PERF
+    if (b->Req.TraceDisk != 0 && Io->TraceAccepted != 0) {
+        RdcuIoTrSample(RDCU_IOT_PREP, b->Req.TraceGather);
+        RdcuIoTrSpan(RDCU_IOT_GAP, b->Req.TracePreviousDone, RdcuIoTrNow());
+    }
+#endif
     st = RdcuMsSubmit(Inst, &b->Req);
     if (st != RDCUCL_OK) {
 #if defined(RDCUMS_WD_BOOT)
@@ -1166,29 +1663,52 @@ static void IsSrbDone(RDCUMS_IS_IO *Io)
     IsFinish(Io);
 }
 
+/* DPC or work, with exclusive ownership of the IOP. */
+static unsigned int IsPlanPiece(RDCUMS_IS_IO *Io, RDCUMS_UNIT *Unit)
+{
+    RDCUMS_IS_REC *r = Io->Rec;
+    RDCUMS_IP_PIECE p;
+    unsigned long block = r->Fields.BlockSize;
+    int large = r->BounceRoom > IS_BOUNCE_MAX;
+    unsigned int n = large ?
+        RdcuMsIpNextLarge(&Io->Ior, block, r->DiskPieceMax, &Io->Cur, &p) :
+        RdcuMsIpNext(&Io->Ior, block,
+                    r->DiskPieceMax != 0 ? r->DiskPieceMax : r->Fields.MaxXfer,
+                    &Io->Cur, &p);
+
+    if (n == RDCUMS_IP_GO) {
+        Io->PieceBytes = p.Bytes;
+#ifdef RDCUCL_LOG_E9
+        IsTracePiece(Io);
+#endif
+        IsReq(Io, Unit, p.Cdb, p.CdbLength, p.Direction, p.Data, p.Bytes,
+              large && Io->ActiveMs == IS_ACTIVE_MS ? RdcuMsIpLargeTimeout(p.Bytes) : 0);
+    }
+    return n;
+}
+
 /* The first piece of a read or write, or its answer: 1 when a request is
    made in Io->Req. */
 static int IsFirstPiece(RDCUMS_IS_REC *r, RDCUMS_IS_IO *Io, unsigned int *Status)
 {
-    RDCUMS_IP_PIECE p;
-    unsigned long block = RdcuMsIpBlockOf(r->Kind);
+    unsigned long block = r->Fields.BlockSize;
     unsigned int n;
 
     if (Io->Ior.Func == RDCUMS_IP_WRITE && !r->Writeable) {
         *Status = RDCUMS_IP_S_WRITE_PROTECT;
         return 0;
     }
-    if (RdcuMsIpBegin(&Io->Ior, block, &Io->Cur) != RDCUMS_IP_GO) {
+    n = r->BounceRoom > IS_BOUNCE_MAX ? RdcuMsIpBeginLarge(&Io->Ior, block, &Io->Cur) :
+        RdcuMsIpBegin(&Io->Ior, block, &Io->Cur);
+    if (n != RDCUMS_IP_GO) {
         *Status = RDCUMS_IP_S_INVALID_COMMAND;
         return 0;
     }
-    n = RdcuMsIpNext(&Io->Ior, block, r->Fields.MaxXfer, &Io->Cur, &p);
+    n = IsPlanPiece(Io, r->Unit);
     if (n != RDCUMS_IP_GO) {
         *Status = n == RDCUMS_IP_END ? RDCUMS_IP_S_SUCCESS : RDCUMS_IP_S_MEDIA_ERROR;
         return 0;
     }
-    Io->PieceBytes = p.Bytes;
-    IsReq(Io, r->Unit, p.Cdb, p.CdbLength, p.Direction, p.Data, p.Bytes, 0);
     return 1;
 }
 
@@ -1344,15 +1864,20 @@ static int IsSweep(void)
         r = gone;
         gone = r->Next;
         if (r->AckBlock != 0) {
-            Env->Free(r->AckBlock);
+            IsFreeBlock(r->AckBlock);
         }
         while (r->FreeBlocks != 0) {
             RDCUMS_IS_BLK *b = r->FreeBlocks;
             r->FreeBlocks = b->Next;
-            Env->Free(b);
+            IsFreeBlock(b);
         }
         Env->Free(r);
     }
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    if (IS_TRACE_ENABLED()) {
+        IsTraceSwept += count;
+    }
+#endif
     return count == IS_DPC_BATCH;
 }
 
@@ -1459,7 +1984,7 @@ static void IsRegrantWake(RDCUMS_IS_IO *Io)
 
 /* DPC only, side lock held. Each interlocked pop transfers ingress
    ownership once, independent of which of the two DPCs runs first. */
-static int IsRegister(void)
+static int IsRegister(int Limit, int Calldown)
 {
     RDCUMS_IS_IO *io;
     RDCUMS_IS_REC *r;
@@ -1471,7 +1996,10 @@ static int IsRegister(void)
         return 0;
     }
     IsRegistering = 1;
-    while (count < IS_DPC_BATCH && (io = IsPopRawIngress()) != 0) {
+    if (Calldown) {
+        Env->ScanRaw();
+    }
+    while (count < Limit && (io = IsPopRawIngress()) != 0) {
         /* Raw FIFO residence counts too. The producer's stamp is final. */
         count++;
         if (++IsTimingId == 0) {
@@ -1495,6 +2023,17 @@ static int IsRegister(void)
                 r->WakeReserved = generation;
             }
         }
+#ifdef RDCUCL_LOG_E9
+        if (io->IngressBlock != 0 && r->Kind == RDCUMS_IP_DISK && !io->HasSrb &&
+            (io->Ior.Func == RDCUMS_IP_READ || io->Ior.Func == RDCUMS_IP_WRITE)) {
+            unsigned int bucket;
+
+            Env->Unlock();
+            bucket = IsTraceIngress(io);
+            Env->Lock();
+            IsIngressSizes[bucket]++;
+        }
+#endif
         IsClassify(io);
         io->Next = 0;
         if (IsIngressTail != 0) {
@@ -1505,7 +2044,12 @@ static int IsRegister(void)
         IsIngressTail = io;
     }
     IsRegistering = 0;
-    return count == IS_DPC_BATCH;
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    if (IS_TRACE_ENABLED()) {
+        IsTraceRegistered += count;
+    }
+#endif
+    return count;
 }
 
 /* DPC or IOS timeout event, side lock held. Taking a linked IOP gives
@@ -1538,7 +2082,9 @@ static void IsWatchList(RDCUMS_IS_IO **Head, RDCUMS_IS_IO **Tail,
             pp = next;
             continue;
         }
-        if (left <= 0 && Tail == 0 && io->Blk != 0 && !io->GivenOnce &&
+        if (left <= 0 && Tail == 0 && io->Blk != 0 && io->Blk->BridgeWaiting && !stopped) {
+            unsent = 1; /* the current SEND never reached the unit core */
+        } else if (left <= 0 && Tail == 0 && io->Blk != 0 && !io->GivenOnce &&
             io->Blk->Launched == 0 && !stopped) {
             unsent = Env->Inc(&io->Blk->DispatchClaim) == 1;
             if (!unsent) {
@@ -1587,7 +2133,10 @@ static void IsWatchList(RDCUMS_IS_IO **Head, RDCUMS_IS_IO **Tail,
    when their retry delay or worker admission delay has not elapsed. */
 static long IsAsyncLeft(const RDCUMS_IS_BLK *b, unsigned long Now)
 {
-    return b->Io == 0 ? 0 : RDCUST_LEFT(Now, b->AsyncDue);
+    if (b->Io == 0 || (b->BridgeWaiting && b->Record->FreeBridge != 0)) {
+        return 0;
+    }
+    return RDCUST_LEFT(Now, b->AsyncDue);
 }
 
 /* DPC or IOS timeout event, no lock held. Timer expiry and AEP use the
@@ -1601,9 +2150,12 @@ static int IsWatchScan(void *Iop, int Kick, int Answers)
     unsigned long delay = 0;
     int match = 0;
     int ready = 0;
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    int count = 0;
+#endif
 
     Env->Lock();
-    if (Kick && IsRegister()) {
+    if (Kick && IsRegister(IS_DPC_BATCH, 0) == IS_DPC_BATCH) {
         ready = 1;
     }
     now = Env->Now();
@@ -1645,7 +2197,16 @@ static int IsWatchScan(void *Iop, int Kick, int Answers)
         io = finished;
         finished = io->Next;
         IsAnswer(io, io->IorStatus);
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+        count++;
+#endif
     }
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    if (Iop == 0 && IS_TRACE_ENABLED()) {
+        IsTraceExpired += count;
+        IsTraceWatchBudget += count == IS_DPC_BATCH;
+    }
+#endif
     if (ready) {
         Env->Kick();
     }
@@ -1721,8 +2282,18 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
     unsigned long portUntil = 0;
     unsigned char portWait = 0;
     int retry = b->AsyncAction == IS_ASYNC_RETRY;
+    unsigned long now;
 
     if (b->AsyncAction == IS_ASYNC_DONE) {
+#ifdef RDCU_IOTR
+        if (b->TraceDone != 0) {
+            RdcuIoTrSpan(RDCU_IOT_DONE, b->TraceDone, RdcuIoTrNow());
+            if (io != 0) {
+                io->TracePreviousDone = b->Req.TraceEngineDone;
+            }
+            b->TraceDone = 0;
+        }
+#endif
         Env->Unlock();
         IsComplete(&b->Req);
         return;
@@ -1732,11 +2303,12 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
         IsReturn(b, 0);
         return;
     }
-    if (IsStopped(r) || r->FenceGen || IsTimedLeft(io, Env->Now()) <= 0 ||
+    now = Env->Now();
+    if (IsStopped(r) || r->FenceGen || IsTimedLeft(io, now) <= 0 ||
         (retry && (io->Stamp != r->Gen ||
-            RDCUST_LEFT(Env->Now(), io->DeadlineMs) <
+            RDCUST_LEFT(now, io->DeadlineMs) <
                 (LONG)(RDCUST_RESERVE(&b->Req.Timing) + RDCUST_MIN_ACTIVE_MS)))) {
-        if (!retry) {
+        if (!retry || b->BridgeWaiting) {
             b->Req.Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
             b->Req.Status = (UCHAR)(IsStopped(r) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_TIMEOUT);
         }
@@ -1744,6 +2316,28 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
         Env->Unlock();
         IsComplete(&b->Req);
         return;
+    }
+    if (b->Req.AsyncPrivate != 0 && r->FreeBridge == 0) {
+        if (!b->BridgeWaiting) {
+            b->BridgeWaiting = 1;
+            io->ReserveWait = 1;
+            io->ReserveSince = now;
+            (void)Env->Inc(&r->Counts.BlockWaits);
+        }
+        IsRefillBridge(r);
+#ifdef RDCU_IOS_PERF
+        RdcuIoPerfEvent(RDCU_IP_BRIDGE);
+#endif
+        IsAsyncQueue(b, b->AsyncAction, now + IS_ASYNC_BUSY_MS);
+        Env->Unlock();
+        return;
+    }
+    if (b->BridgeWaiting) {
+        /* IsTimedLeft already rejected exhaustion, including at wrap. */
+        io->RetryCredit -= now - io->ReserveSince;
+        b->Req.Timing.AdmissionMs = io->RetryCredit;
+        io->ReserveWait = 0;
+        b->BridgeWaiting = 0;
     }
     if (retry) {
         /* Inline engine notices use the attempt before submit returns.
@@ -1765,6 +2359,9 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
         io->PortUntil = portUntil;
     }
     if (st == RDCUCL_E_BUSY) {
+#ifdef RDCU_IOS_PERF
+        RdcuIoPerfEvent(retry ? RDCU_IP_RETRY : RDCU_IP_BUSY);
+#endif
         IsAsyncQueue(b, retry ? IS_ASYNC_RETRY : IS_ASYNC_SEND,
                      Env->Now() + IS_ASYNC_BUSY_MS);
     } else if (st == RDCUCL_OK) {
@@ -1796,12 +2393,25 @@ int RdcuMsIsDpc(void)
     RDCUMS_IS_BLK *b;
     int more = 0;
     int count;
+    int registered = 0;
     int dispatched = 0;
     int actions = 0;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK start = RdcuIoTrNow();
+    LONG depth = RdcuIoTrDepth(), after;
+    int sweep;
+#ifdef RDCUCL_LOG_E9
+    ULONG retired = 0;
+    int measure = start != 0;
+    ULONG popped = IsTraceRegistered + IsTraceSwept + IsTraceExpired;
+    ULONG watchdog = IsTraceWatchBudget;
+    int stopped;
+#endif
+#endif
 
     if (IsTimer != 0) {
         Env->Lock();
-        more = IsRegister();
+        registered = IsRegister(IS_DPC_BATCH, 1);
         Env->Unlock();
         (void)IsWatchScan(0, 0, IS_DPC_BATCH);
     }
@@ -1809,14 +2419,24 @@ int RdcuMsIsDpc(void)
         IsAnswer(io, RDCUMS_IP_S_NO_DEVICE);
     }
     more |= count == IS_DPC_BATCH;
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    stopped = count;
+#endif
     for (;;) {
         Env->Lock();
+        IsDispatching = 1;
         if (actions < IS_DPC_BATCH && (b = IsAsyncPop()) != 0) {
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+            if (measure) {
+                retired += b->AsyncAction == IS_ASYNC_DONE;
+            }
+#endif
             actions++;
             IsAsyncRun(b);
             continue;
         }
         if (dispatched == IS_DPC_BATCH) {
+            IsDispatching = 0;
             Env->Unlock();
             break;
         }
@@ -1835,22 +2455,48 @@ int RdcuMsIsDpc(void)
         } else {
             if (IsTimer != 0) {
                 io = IsPopIngress();
+                if (io == 0 && registered < IS_DPC_BATCH) {
+                    registered += IsRegister(IS_DPC_BATCH - registered, 1);
+                    io = IsPopIngress();
+                }
             } else {
                 io = IsPopRawIngress();
             }
-            Env->Unlock();
             if (io == 0) {
+                IsDispatching = 0;
+                Env->Unlock();
                 break;
             }
+            Env->Unlock();
+#ifdef RDCU_IOTR
+            if (io->TraceAccepted != 0) {
+                RdcuIoTrSpan(RDCU_IOT_INGRESS, io->TraceAccepted, RdcuIoTrNow());
+            }
+#endif
             IsTake(io);
         }
         dispatched++;
     }
-    more |= dispatched == IS_DPC_BATCH || actions == IS_DPC_BATCH;
+    more |= registered == IS_DPC_BATCH || dispatched == IS_DPC_BATCH ||
+            actions == IS_DPC_BATCH;
     if (IsTimer != 0) {
         (void)IsWatchScan(0, 0, 0);
     }
+#ifdef RDCU_IOTR
+    sweep = IsSweep();
+    after = RdcuIoTrDepth();
+    RdcuIoTrTurn(RDCU_IOT_IOS, start,
+#ifdef RDCUCL_LOG_E9
+                 stopped + dispatched + actions + IsTraceRegistered + IsTraceSwept + IsTraceExpired - popped,
+                 retired, sweep || more || IsTraceWatchBudget != watchdog,
+#else
+                 0, 0, sweep || more,
+#endif
+                 depth <= 1 && after <= 1 && (depth == 1 || after == 1));
+    return sweep || more;
+#else
     return IsSweep() || more;
+#endif
 }
 
 /* Serialized unit work, no lower lock held. Match the instance and
@@ -1913,6 +2559,7 @@ void RdcuMsIsWork(void)
 {
     RDCUMS_IS_REC *r;
     RDCUMS_IS_BLK *b;
+    IS_BRIDGE *bridge;
     RDCUMS_IS_IO *failed;
     RDCUMS_IS_IO *io;
     int ack;
@@ -1922,6 +2569,20 @@ void RdcuMsIsWork(void)
 
     for (;;) {
         Env->Lock();
+        bridge = IsBridgeGarbage;
+        if (bridge != 0) {
+            IsBridgeGarbage = bridge->Next;
+            Env->Unlock();
+            IsFreeBridge(bridge);
+            continue;
+        }
+        b = IsReserveGarbage;
+        if (b != 0) {
+            IsReserveGarbage = b->Next;
+            Env->Unlock();
+            IsFreeBlock(b);
+            continue;
+        }
         b = IsHandbackHead;
         if (b != 0) {
             IsHandbackHead = b->HandbackNext;
@@ -1952,7 +2613,8 @@ void RdcuMsIsWork(void)
             continue;
         }
         for (r = IsRecs; r != 0; r = r->Next) {
-            if (!r->Closed && (r->AckRefill || (r->Refill && r->Blocks < IS_RESERVE))) {
+            if (!r->Closed && (r->AckRefill || (r->Refill && r->Blocks < IsSideTarget(r)) ||
+                              (r->BridgeRefill && r->BridgeBlocks < IsBridgeTarget(r)))) {
                 break;
             }
         }
@@ -1960,6 +2622,27 @@ void RdcuMsIsWork(void)
             IsWorkQueued = 0;
             Env->Unlock();
             return;
+        }
+        if (r->BridgeRefill && r->BridgeBlocks < IsBridgeTarget(r)) {
+            r->BridgeRefill = 0;
+            Env->Inc(&r->Calls);
+            Env->Unlock();
+            bridge = IsAllocBridge(r);
+            Env->Lock();
+            if (!r->Closed && bridge != 0) {
+                bridge->Next = r->FreeBridge;
+                r->FreeBridge = bridge;
+                r->BridgeBlocks++;
+                r->BridgeRefill = r->BridgeBlocks < IsBridgeTarget(r);
+                bridge = 0;
+            }
+            Env->Unlock();
+            if (bridge != 0) {
+                IsFreeBridge(bridge);
+            }
+            (void)Env->Dec(&r->Calls);
+            Env->Kick();
+            continue;
         }
         ack = r->AckRefill;
         if (ack) {
@@ -1969,7 +2652,7 @@ void RdcuMsIsWork(void)
         }
         Env->Inc(&r->Calls);
         Env->Unlock();
-        b = IsAllocBlock(r, ack ? 0UL : IS_BOUNCE_MAX);
+        b = IsAllocBlock(r, ack ? 0UL : r->BounceRoom);
         failed = 0;
         Env->Lock();
         if (!r->Closed) {
@@ -1979,11 +2662,11 @@ void RdcuMsIsWork(void)
                     r->AckRefill = 0;
                     b = 0;
                 }
-            } else if (b != 0) {
+            } else if (b != 0 && r->Blocks < IsSideTarget(r)) {
                 b->Next = r->FreeBlocks;
                 r->FreeBlocks = b;
                 r->Blocks++;
-                r->Refill = r->Blocks < IS_RESERVE;
+                r->Refill = r->Blocks < IsSideTarget(r);
                 b = 0;
             } else if (r->Blocks == 0) {
                 failed = r->WaitHead;
@@ -1992,7 +2675,7 @@ void RdcuMsIsWork(void)
         }
         Env->Unlock();
         if (b != 0) {
-            Env->Free(b);
+            IsFreeBlock(b);
         }
         while (failed != 0) {
             io = failed;
@@ -2238,7 +2921,6 @@ static void IsComplete(RDCUMS_REQ *Done)
     unsigned int status;
     unsigned long block;
     unsigned long got;
-    RDCUMS_IP_PIECE p;
     unsigned int n;
     RDCUMS_UNIT *unit;
     RDCUMS_INST *inst;
@@ -2254,6 +2936,14 @@ static void IsComplete(RDCUMS_REQ *Done)
        left, nothing of the IOP read */
     Env->Lock();
     Io = b->Io;
+#ifdef RDCU_IOS_PERF
+    if ((Done->Flags & RDCUMS_RQ_ASYNC_DISK) == 0 && Done->TraceEngineDone != 0) {
+        RdcuIoTrSpan(RDCU_IOT_HANDOFF, Done->TraceEngineDone, RdcuIoTrNow());
+        if (Io != 0) {
+            Io->TracePreviousDone = Done->TraceEngineDone;
+        }
+    }
+#endif
     /* Data-out alone also describes pass-through commands such as
        MODE SELECT. Apply the block-write rule to media writes. */
     write = Io != 0 && !Io->HasSrb ? Io->Ior.Func == RDCUMS_IP_WRITE :
@@ -2324,6 +3014,9 @@ static void IsComplete(RDCUMS_REQ *Done)
     } else if (b->Room == 0 && (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED) {
         IsRetireReserve(b);
     }
+#ifdef RDCU_IOS_PERF
+    IsPerfDone(b);
+#endif
     Env->Unlock();
     if (Io == 0) {
         int kept = (Done->Status & 0x3F) == RDCUMS_S_KEPT;
@@ -2373,18 +3066,38 @@ static void IsComplete(RDCUMS_REQ *Done)
         if (Req->SenseLength > sizeof(Io->Sense)) {
             Req->SenseLength = (UCHAR)sizeof(Io->Sense);
         }
-        IsCopy(Io->Sense, b->Sense, Req->SenseLength);
+        RdcuMemCopy(Io->Sense, b->Sense, Req->SenseLength);
         got = Req->Transferred < b->Req.DataLength ? Req->Transferred : b->Req.DataLength;
         Req->Transferred = got;
         if (got != 0 && Req->Direction == RDCUMS_DIR_IN) {
+#ifdef RDCU_IOTR
+            RDCU_IOTICK scatter = Io->TraceAccepted != 0 ? RdcuIoTrNow() : 0;
+#endif
             if (IsScatterPiece(Io)) {
-                RdcuMsIpCopyPiece(&Io->Ior, RdcuMsIpBlockOf(r->Kind), &Io->Cur, b + 1, got, 0);
+                if (!RdcuMsIpCopyPiece(&Io->Ior, r->Fields.BlockSize, &Io->Cur, b + 1, got, 0)) {
+                    if (timed) {
+                        Env->Unlock();
+                    }
+                    IsAnswer(Io, RDCUMS_IP_S_MEDIA_ERROR);
+                    return;
+                }
             } else if (Io->SrbScatter) {
                 RdcuMsIpListCopy((const RDCUMS_IP_SG *)Io->Ior.Buffer, 2048UL, (unsigned char *)(b + 1), Req->DataLength, got, 0);
             } else {
-                IsCopy(Req->Data, b + 1, got);
+                RdcuMemCopy(Req->Data, b + 1, got);
             }
+#ifdef RDCU_IOTR
+            if (scatter != 0) {
+                Io->TraceScatterEnd = RdcuIoTrNow();
+                RdcuIoTrSpan(RDCU_IOT_SCATTER, scatter, Io->TraceScatterEnd);
+            }
+#endif
         }
+#ifdef RDCU_IOTR
+        else if (Io->TraceAccepted != 0) {
+            Io->TraceScatterEnd = RdcuIoTrNow();
+        }
+#endif
         if (timed) {
             Env->Unlock();
         }
@@ -2420,8 +3133,11 @@ static void IsComplete(RDCUMS_REQ *Done)
         IsAnswer(Io, RDCUMS_IP_S_MEDIA_ERROR);
         return;
     }
-    block = RdcuMsIpBlockOf(r->Kind);
-    RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes);
+    block = r->Fields.BlockSize;
+    if (!RdcuMsIpAdvance(&Io->Ior, block, &Io->Cur, Io->PieceBytes)) {
+        IsAnswer(Io, RDCUMS_IP_S_MEDIA_ERROR);
+        return;
+    }
     Env->Lock();
     unit = IsStopped(r) ? 0 : r->Unit;
     inst = r->Inst;
@@ -2430,13 +3146,14 @@ static void IsComplete(RDCUMS_REQ *Done)
         IsAnswer(Io, RDCUMS_IP_S_NO_DEVICE);
         return;
     }
-    n = RdcuMsIpNext(&Io->Ior, block, r->Fields.MaxXfer, &Io->Cur, &p);
+    n = IsPlanPiece(Io, unit);
     if (n != RDCUMS_IP_GO) {
         IsAnswer(Io, n == RDCUMS_IP_END ? RDCUMS_IP_S_SUCCESS : RDCUMS_IP_S_MEDIA_ERROR);
         return;
     }
-    Io->PieceBytes = p.Bytes;
-    IsReq(Io, unit, p.Cdb, p.CdbLength, p.Direction, p.Data, p.Bytes, 0);
+#ifdef RDCU_IOTR
+    Io->TraceScatterEnd = 0;
+#endif
     IsSubmit(Io, inst, 0, 0);
 }
 
@@ -2949,12 +3666,79 @@ static RDCUMS_IS_REC *IsFind(RDCUMS_UNIT *Unit)
     return r;
 }
 
+/* Work, before publication of a record. */
+static void IsFillReserve(RDCUMS_IS_REC *r)
+{
+    while (r->Blocks < IsSideTarget(r)) {
+        RDCUMS_IS_BLK *b = IsAllocBlock(r, r->BounceRoom);
+
+        if (b == 0) {
+            break;
+        }
+        b->Next = r->FreeBlocks;
+        r->FreeBlocks = b;
+        r->Blocks++;
+    }
+}
+
+/* Work, before publication. A partially built pool cannot advertise a
+   DCB. An impossible request is rejected before trying any allocation. */
+static int IsFillDiskPools(RDCUMS_IS_REC *r)
+{
+    ULONG room = r->BounceRoom;
+    ULONG side;
+    ULONG bridge;
+    unsigned int sides = IsSideTarget(r);
+    unsigned int bridges = IsBridgeTarget(r);
+    IS_BRIDGE *p;
+
+    if (room > IS_LARGE_BUDGET - sizeof(RDCUMS_IS_BLK) ||
+        !IsBridgeSize(r, &bridge)) {
+        return 0;
+    }
+    side = room + (ULONG)sizeof(RDCUMS_IS_BLK);
+    if (side > IS_LARGE_BUDGET / sides ||
+        bridge > (IS_LARGE_BUDGET - sides * side) / bridges) {
+        return 0;
+    }
+    IsFillReserve(r);
+    if (r->Blocks == sides) {
+        while (r->BridgeBlocks < bridges) {
+            p = IsAllocBridge(r);
+            if (p == 0) {
+                break;
+            }
+            p->Next = r->FreeBridge;
+            r->FreeBridge = p;
+            r->BridgeBlocks++;
+        }
+    }
+    if (r->Blocks == sides && r->BridgeBlocks == bridges) {
+        return 1;
+    }
+    while (r->FreeBridge != 0) {
+        p = r->FreeBridge;
+        r->FreeBridge = p->Next;
+        IsFreeBridge(p);
+    }
+    while (r->FreeBlocks != 0) {
+        RDCUMS_IS_BLK *b = r->FreeBlocks;
+
+        r->FreeBlocks = b->Next;
+        IsFreeBlock(b);
+    }
+    r->BridgeBlocks = r->Blocks = 0;
+    return 0;
+}
+
 static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
 {
     RDCUMS_UNIT_INFO info;
     RDCUMS_IS_REC *r;
     unsigned int kind;
-    RDCUMS_IS_BLK *b;
+    int large;
+    int pooled;
+    unsigned long block;
 
     RdcuMsUnitInfo(Unit, &info);
     kind = RdcuMsIpKindOf(info.Type);
@@ -2978,10 +3762,69 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
     r->Gen = info.MediumGen;
     r->Snapshot = info.MediumGen;
     RdcuMsCwInit(&r->Watch, info.MediumGen);
-    r->Served = (unsigned char)RdcuMsIpServed(&info, kind);
+    r->BounceRoom = IS_BOUNCE_MAX;
+    large = IsAsyncDisk && kind == RDCUMS_IP_DISK && info.Protocol == RDCUMS_PROTOCOL_UAS &&
+            info.MaxXfer > IS_BOUNCE_MAX && info.MaxXfer <= IS_LARGE_MAX;
+    pooled = IsAsyncDisk && kind == RDCUMS_IP_DISK && info.Protocol == RDCUMS_PROTOCOL_UAS &&
+             info.IosBridgeHeader != 0;
+    if (!pooled) {
+        r->Info.IosBridgeHeader = 0;
+    }
+    block = info.BlockSize == 4096 ? 4096UL : 512UL;
+    if (pooled) {
+        if (large) {
+            RdcuMsIpDcbSized(&info, kind, block, info.MaxXfer, RDCUMS_IP_LARGE_SG, &r->Fields);
+        } else {
+            RdcuMsIpDcb(&info, kind, &r->Fields);
+        }
+        r->BounceRoom = r->Fields.MaxXfer;
+        if (!IsFillDiskPools(r)) {
+            if (large) {
+                RdcuMsIpDcbSized(&info, kind, block, IS_BOUNCE_MAX, RDCUMS_IP_MAX_SG, &r->Fields);
+                r->BounceRoom = r->Fields.MaxXfer;
+                Env->Log("rdcumsis: unit %lu: large disk pools unavailable, using %lu bytes\n",
+                         r->Number, r->Fields.MaxXfer);
+            }
+            if (!large || !IsFillDiskPools(r)) {
+                Env->Log("rdcumsis: unit %lu: no complete disk reserve for %lu bytes\n",
+                         r->Number, r->Fields.MaxXfer);
+                Env->Free(r);
+                return;
+            }
+        }
+    } else if (large) {
+        RdcuMsIpDcbSized(&info, kind, block, info.MaxXfer, RDCUMS_IP_LARGE_SG, &r->Fields);
+        r->BounceRoom = r->Fields.MaxXfer;
+        IsFillReserve(r);
+        if (r->Blocks < IsSideTarget(r)) {
+            /* No large DCB is visible until its full reserve exists. */
+            while (r->FreeBlocks != 0) {
+                RDCUMS_IS_BLK *b = r->FreeBlocks;
+
+                r->FreeBlocks = b->Next;
+                IsFreeBlock(b);
+            }
+            r->Blocks = 0;
+            r->BounceRoom = IS_BOUNCE_MAX;
+            RdcuMsIpDcbSized(&info, kind, block, IS_BOUNCE_MAX, RDCUMS_IP_MAX_SG, &r->Fields);
+            Env->Log("rdcumsis: unit %lu: large reserve unavailable, using %lu bytes\n",
+                     r->Number, r->Fields.MaxXfer);
+        }
+    } else {
+        RdcuMsIpDcb(&info, kind, &r->Fields);
+    }
+    if ((large || pooled) && r->Fields.MaxXfer < info.MaxXfer) {
+        RdcuMsUnitLimitXfer(Unit, r->Fields.MaxXfer);
+        r->Info.MaxXfer = r->Fields.MaxXfer;
+    }
+    r->DiskPieceMax = large ? r->Fields.MaxXfer : 0;
+    if (large && info.IosPieceBytes != 0 && info.IosPieceBytes < r->DiskPieceMax) {
+        r->DiskPieceMax = info.IosPieceBytes;
+    }
+    r->Served = (unsigned char)(info.MediumReady && info.BlockSize == r->Fields.BlockSize);
     r->Writeable = (unsigned char)(info.WriteProtect == 0);
-    RdcuMsIpSize(&info, kind, &r->SizeLow, &r->SizeHigh);
-    RdcuMsIpDcb(&info, kind, &r->Fields);
+    r->SizeLow = r->Fields.SectorsLow;
+    r->SizeHigh = r->Fields.SectorsHigh;
     if (!r->Served && info.MediumReady) {
         r->Warned = 1;
         Env->Log("rdcumsis: unit %lu: a medium of %lu-byte blocks served as none\n",
@@ -2997,16 +3840,14 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
                      r->Number, 0);
         }
     }
-    while (r->Blocks < IS_RESERVE) {
-        b = IsAllocBlock(r, IS_BOUNCE_MAX);
-        if (b == 0) {
-            Env->Log("rdcumsis: unit %lu: allocated %lu reserve blocks at arrival\n",
-                     r->Number, r->Blocks);
-            break;
+    IsFillReserve(r);
+    if (r->Blocks < IsSideTarget(r)) {
+        Env->Log("rdcumsis: unit %lu: allocated %lu reserve blocks at arrival\n",
+                 r->Number, r->Blocks);
+        if (large && r->Blocks == 0) {
+            Env->Free(r);
+            return;
         }
-        b->Next = r->FreeBlocks;
-        r->FreeBlocks = b;
-        r->Blocks++;
     }
     /* polled without RDCUMS_POLL_ATTENTION: a change the poll finds moves
        the medium's generation, which the watch tells (section 2.6); the
@@ -3019,6 +3860,7 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
     Env->Lock();
     r->Next = IsRecs;
     IsRecs = r;
+    IsUpdateIngressTimer();
     Env->Unlock();
     /* the unit's child devnode (section 2.12): the I/O Supervisor loads the
        port driver file for it, and its events come to RdcuMsIsAer */
@@ -3028,6 +3870,7 @@ static void IsArrived(PVOID Fe, RDCUMS_UNIT *Unit)
         Env->Lock();
         r->Child = 0;
         r->Closed = 1;
+        IsUpdateIngressTimer();
         r->State = RDCUMS_IS_ST_ENDED;
         Env->Unlock();
     }
@@ -3037,6 +3880,7 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
 {
     RDCUMS_IS_REC *r;
     RDCUMS_IS_BLK *blocks = 0;
+    IS_BRIDGE *bridges = 0;
     long busy;
     unsigned long number = 0;
     unsigned long state = 0;
@@ -3048,6 +3892,7 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
     r = IsFind(Unit);
     if (r != 0) {
         r->Closed = 1;
+        IsUpdateIngressTimer();
         number = r->Number;
         state = r->State;
         /* no address of the record's given to the I/O Supervisor yet: it
@@ -3058,6 +3903,11 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
         /* the IOPs given to the core and not come back: answered here, no
            device, their blocks left to the core, which answers them as it
            lets the unit go (question 935) */
+        bridges = r->FreeBridge;
+        while (r->FreeBridge != 0) {
+            r->FreeBridge = r->FreeBridge->Next;
+            r->BridgeBlocks--;
+        }
         blocks = r->FreeBlocks;
         while (r->FreeBlocks != 0) {
             r->FreeBlocks = r->FreeBlocks->Next;
@@ -3074,12 +3924,21 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
         return;
     }
     Env->Trace("rdcumsis: unit %lu left, state %lu\n", number, state);
+    while (bridges != 0) {
+        IS_BRIDGE *p = bridges;
+
+        bridges = p->Next;
+        IsFreeBridge(p);
+    }
     while (blocks != 0) {
         RDCUMS_IS_BLK *b = blocks;
         blocks = b->Next;
-        Env->Free(b);
+        IsFreeBlock(b);
     }
     answered = IsDrain(r, 0);
+    if (IsTimer != 0) {
+        (void)IsWatchScan(0, 0, 0);
+    }
     if (answered != 0) {
         Env->Log("rdcumsis: unit %lu left: %lu IOPs in the unit core answered as no device\n", number, answered);
     }
@@ -3119,9 +3978,9 @@ static void IsChanged(PVOID Fe, RDCUMS_UNIT *Unit)
     r = IsFind(Unit);
     if (r != 0) {
         r->Gen = info.MediumGen;
-        r->Served = (unsigned char)RdcuMsIpServed(&info, r->Kind);
+        r->Served = (unsigned char)(info.MediumReady && info.BlockSize == r->Fields.BlockSize);
         r->Writeable = (unsigned char)(info.WriteProtect == 0);
-        RdcuMsIpSize(&info, r->Kind, &r->SizeLow, &r->SizeHigh);
+        RdcuMsIpSizeBlock(&info, r->Fields.BlockSize, &r->SizeLow, &r->SizeHigh);
         if (!r->Served && info.MediumReady && !r->Warned) {
             r->Warned = 1;
             warn = 1;

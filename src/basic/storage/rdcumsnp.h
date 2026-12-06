@@ -49,6 +49,10 @@
    thread. Context: PASSIVE_LEVEL, a system thread; no lock held. */
 void RdcuMsNtTurn(void);
 
+/* Execute a pending PnP volume command. PASSIVE_LEVEL on the volume
+   thread, with no slot gate held. Also driven by the small kernel. */
+void RdcuMsNtEjectTurn(void);
+
 /* The slot layer's calls of the unit core (rdcumsns.c renames them to
    these), each with the meaning and the answer of its rdcumsun.h name.
    Context: wherever the slot layer runs (above). */

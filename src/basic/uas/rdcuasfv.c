@@ -216,7 +216,7 @@ BOOLEAN UasFvRequest(PDEVICE_OBJECT dev, PIRP irp, NTSTATUS *status)
     return (BOOLEAN)(taken != 0);
 }
 
-void UasFvBind(UAS_FDO *fdo, const RDCUUAS_LUN_INFO *info)
+void UasFvBind(UAS_FDO *fdo, const RDCUUAS_LUN_INFO *info, ULONG pieceKB)
 {
     RDCUCL_HOST *ms = NULL;
     RDCUCL_STATUS s;
@@ -230,8 +230,14 @@ void UasFvBind(UAS_FDO *fdo, const RDCUUAS_LUN_INFO *info)
         return;
     }
     RdcuUasMuInit(&fdo->Mu, ms, FvEnter, FvLeave, fdo, info, &fdo->Xport);
+    fdo->Mu.AllocPrefix = RdcuClWhAllocPrefix;
     if (RdcuMsIvIsBootSide(FvSide)) {
         fdo->Xport.Submit = RdcuUasMuSubmit;
+        fdo->Xport.IosBridgeHeader = RdcuUasMuBridgeHeader();
+        if (fdo->Xport.MaxXfer > RDCUMS_IP_MAX_XFER && pieceKB != 0) {
+            fdo->Xport.IosPieceBytes = UasPieceKB(pieceKB) * 1024UL;
+            fdo->Mu.IosPieceBytes = fdo->Xport.IosPieceBytes;
+        }
     }
     fdo->Xport.Vendor = fdo->Vendor;
     fdo->Xport.Product = fdo->Product;
@@ -301,6 +307,11 @@ void UasFvGone(UAS_FDO *fdo)
     if (FvSide != NULL && FvSide->Gone != NULL) {
         FvSide->Gone(fdo);
     }
+}
+
+BOOLEAN UasFvNative(void)
+{
+    return (BOOLEAN)RdcuMsIvIsBootSide(FvSide);
 }
 
 BOOLEAN UasFvOn(void)

@@ -38,6 +38,7 @@
 #include "rdcuomc.h"
 #include "rdcuclut.h"
 #include "rdcuplat.h"
+#include "rdcuiotr.h"
 
 /* The wait on a thread's handle, where its object cannot be referenced:
    exported by both Windows 98 lists, declared by WDK 7.1 in ntifs.h alone
@@ -730,7 +731,7 @@ static BOOLEAN UasFeSrbChildren(UAS_FDO *fdo)
    Attach. NULL with no setting or no memory, the host then taking every
    default. The field settings fall back to the machine key. Context:
    PASSIVE, the start request. */
-static ULONG *FdSettings(UAS_FDO *fdo, const RDCUCL_CLASS *cls)
+static ULONG *FdSettings(UAS_FDO *fdo, const RDCUCL_CLASS *cls, ULONG *requestKB)
 {
     ULONG *v;
     HANDLE key = NULL;
@@ -742,6 +743,12 @@ static ULONG *FdSettings(UAS_FDO *fdo, const RDCUCL_CLASS *cls)
     open = (BOOLEAN)NT_SUCCESS(IoOpenDeviceRegistryKey(fdo->Pdo, PLUGPLAY_REGKEY_DEVICE, KEY_READ, &key));
     found = (BOOLEAN)(open && FdReadOne(key, "RdcUsbUasMapper", &mapper));
     FdMapper(fdo, mapper, found);
+    *requestKB = 0;
+#if !defined(_WIN64)
+    if (!fdo->Mapper && UasFvNative()) {
+        (void)UasReadFieldSetting(open ? key : NULL, "RdcUsbUasMaxRequestKB", requestKB);
+    }
+#endif
     v = cls->SettingCount != 0 ?
         (ULONG *)ExAllocatePoolWithTag(NonPagedPool, cls->SettingCount * sizeof(ULONG), UAS_FE_TAG) : NULL;
     for (i = 0; v != NULL && i < cls->SettingCount; i++) {
@@ -1063,7 +1070,7 @@ static NTSTATUS FdBind(UAS_FDO *fdo)
     KIRQL irql;
 
     /* the drive's settings, copied by the host (rdcuclwh.h) */
-    values = FdSettings(fdo, &RdcuUasClass);
+    values = FdSettings(fdo, &RdcuUasClass, &policy.MaxRequestKB);
     policy.MaxPieceKB = values != NULL ? values[RDCUUAS_SET_MAX_PIECE_KB] : 0;
     s = RdcuClWhCreate(&RdcuUasClass, values, &host);
     if (values != NULL) {
@@ -1116,7 +1123,7 @@ static NTSTATUS FdBind(UAS_FDO *fdo)
     /* on 98 and ME the unit core over the engine, now that calls into the
        engine are admitted (record 0047, section 5) */
     if (!UasFeSrbChildren(fdo)) {
-        UasFvBind(fdo, &info);
+        UasFvBind(fdo, &info, policy.MaxPieceKB);
     }
 #endif
     return STATUS_SUCCESS;
@@ -1729,6 +1736,9 @@ static NTSTATUS FdAddDevice(PDRIVER_OBJECT driver, PDEVICE_OBJECT pdo)
 static VOID FdUnload(PDRIVER_OBJECT driver)
 {
     (void)driver;
+#ifdef RDCU_IOTR
+    RdcuIoTrStop();
+#endif
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)

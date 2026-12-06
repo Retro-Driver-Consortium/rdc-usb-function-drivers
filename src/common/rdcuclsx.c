@@ -69,6 +69,11 @@ static RDCUCL_STATUS SxPart(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe, PVOID buffer,
     x->Context = ctx;
     ctx->Done = FALSE;
     RdcuClEventReset(ctx->Host, &ctx->Ev);
+#ifdef RDCU_IOS_PERF
+    if (ctx->PerfRoute != NULL) {
+        s = RdcuIoPerfSubmit(x, ctx->PerfRoute, ctx->PerfData);
+    } else
+#endif
     s = RdcuClXferSubmit(x);
     if (s != RDCUCL_OK) {
         return s;

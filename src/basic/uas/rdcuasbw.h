@@ -38,6 +38,7 @@ typedef struct UasWdmPolicy {
     PDEVICE_OBJECT Lower;
     PDEVICE_OBJECT Pdo;
     BOOLEAN        Mapper;
+    ULONG          MaxRequestKB;   /* raw setting, zero on the other routes */
     ULONG          MaxPieceKB;     /* own-IOS diagnostic setting, as read */
     UAS_BR        *Telemetry;       /* optional */
 } UAS_WDM_POLICY;

@@ -106,6 +106,14 @@ PVOID RdcuMsWdFdo(PVOID Fe)
     check(Fe == &hostA || Fe == &hostB, "publish for the bound function");
     return Fe == &hostA ? &functionA : &functionB;
 }
+static int rawDiskRescans;
+
+void RdcuMsWdRescan(PVOID Fe)
+{
+    check(Fe != NULL, "invalidate the parent of the raw disk");
+    rawDiskRescans++;
+}
+
 static RDCUCL_HOST *onExec;         /* the executor the test runs as; NULL: the side's or a caller's thread */
 static int inCore;                  /* inside an entry of the unit core */
 static int inNotice;                /* inside a notice the unit core makes */
@@ -170,6 +178,7 @@ static int RunOthers(void)
 /* ------------------------------------------------------------------ */
 
 static long pool;                   /* pool blocks not freed */
+static ULONG lastAllocationSize;
 static long devices;                /* devices not deleted */
 static int heldLocks;
 static int failAlloc;               /* the n-th allocation from now fails (1: the next) */
@@ -205,6 +214,47 @@ static void (*duringDosDelete)(void);
 static void (*duringSideStart)(void);
 static int inScanThread, scanExits, failScanThread;
 static int closes;
+static PDEVICE_OBJECT rawDisks, checkGoneDisk;
+static void CheckUnlinkedDisk(PDEVICE_OBJECT Disk);
+static int expectEjectThread, inEjectThread, ejectThreadStarts, failEjectThread;
+static PKEVENT slotGate, ejectReady, volumeDone;
+static void (*beforeEjectSlotTurn)(void);
+static PIO_STATUS_BLOCK volumeIos;
+static IRP volumeIrp;
+static DEVICE_OBJECT volumeStack;
+static int ejectDelay, ejectRemoves, volumeOpens, volumeCloses, volumeWaits;
+static ULONG ejectWrites;
+static int ejectFlushes, ejectRawPartition;
+static NTSTATUS ejectLayoutStatus, ejectOpenStatus, ejectAddressStatus;
+static int ejectAddressBuildFails;
+static int volumesExpected;
+#define TEST_LOCK_VOLUME     0x00090018UL
+#define TEST_UNLOCK_VOLUME   0x0009001CUL
+#define TEST_DISMOUNT_VOLUME 0x00090020UL
+
+typedef struct TestVolume {
+    const char *Name;
+    FILE_OBJECT File;
+    int Opened, Locked, Dismounts, Flushes, Locks, Refuse, DismountRefused;
+    NTSTATUS WriteOpenStatus, ReadOpenStatus;
+    int ReadAttempts, Unlocks;
+} TEST_VOLUME;
+
+static TEST_VOLUME volumes[2];
+
+enum { LayoutNormal, LayoutShortReply, LayoutLongReply, LayoutNumberZero, LayoutUnnumbered,
+       LayoutUnsupported, LayoutEmpty, LayoutWhole, LayoutWholeFat, LayoutWholeHuge,
+       LayoutWholeOffset, LayoutWholeHidden, LayoutWholeBoot, LayoutWholeZeroLength,
+       LayoutWholeNegativeLength, LayoutWholeMultiple, LayoutWholeFat12, LayoutNumberedFat12,
+       LayoutAfterPlaceholder, LayoutFromFirstScan };
+static int layoutReply;
+
+static void CheckEjectContext(void)
+{
+    check(inEjectThread && onExec == NULL && !inTurn && !inScanThread &&
+          irqlNow == PASSIVE_LEVEL && heldLocks == 0 && slotGate->Signalled,
+          "volume work runs on its own passive system thread outside the slot gate");
+}
 
 void KeInitializeSpinLock(KSPIN_LOCK *l)
 {
@@ -230,7 +280,6 @@ void KeReleaseSpinLock(KSPIN_LOCK *l, KIRQL irql)
     irqlNow = irql;
 }
 
-static PKEVENT slotGate;
 static PKEVENT diskDone;
 static PIO_STATUS_BLOCK diskIos;
 static NTSTATUS diskStatus;
@@ -268,12 +317,28 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
     (void)timeout;
     check(irqlNow == PASSIVE_LEVEL, "a blocking wait above passive level");
     check(heldLocks == 0, "a wait with a spin lock held");
+    if (e == volumeDone) {
+        CheckEjectContext();
+        volumeWaits++;
+        volumeDone = NULL;
+        (void)KeSetEvent(e, IO_NO_INCREMENT, FALSE);
+    }
+    if (!e->Signalled && ejectReady != NULL && ejectReady->Signalled && !inEjectThread) {
+        check(ejectThreadStarts != 0, "volume work was handed to a system thread");
+        ejectReady->Signalled = 0;
+        inEjectThread = 1;
+        RdcuMsNtEjectTurn();
+        inEjectThread = 0;
+    }
     if (e == diskDone && diskPending) {
         diskWaits++;
         if (duringDiskWait != NULL) {
             duringDiskWait();
         }
         CompleteDisk();
+    }
+    if (!e->Signalled && inEjectThread && beforeEjectSlotTurn != NULL) {
+        beforeEjectSlotTurn();
     }
     while (!e->Signalled && rounds < 50 && RunOthers()) {
         rounds++;
@@ -328,6 +393,7 @@ PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag)
     if (failAlloc > 0 && --failAlloc == 0) {
         return NULL;
     }
+    lastAllocationSize = n;
     p = malloc(n);
     memset(p, 0xA5, n);
     pool++;
@@ -369,7 +435,6 @@ NTSTATUS IoCreateDevice(PDRIVER_OBJECT drv, ULONG extension, PUNICODE_STRING nam
     int i;
     USHORT k;
 
-    (void)extension;
     (void)characteristics;
     (void)exclusive;
     for (i = 0; i < takenPorts; i++) {
@@ -389,19 +454,52 @@ NTSTATUS IoCreateDevice(PDRIVER_OBJECT drv, ULONG extension, PUNICODE_STRING nam
         d->Name[k] = name->Buffer[k];
     }
     devices++;
-    madeDev = d;
+    if (extension != 0) {
+        d->DeviceExtension = calloc(1, extension);
+        d->NextDevice = rawDisks;
+        rawDisks = d;
+    } else {
+        madeDev = d;
+    }
     *out = d;
     return STATUS_SUCCESS;
 }
 
+static void FreeRawDisk(PDEVICE_OBJECT Disk)
+{
+    PDEVICE_OBJECT *at;
+
+    for (at = &rawDisks; *at != Disk; at = &(*at)->NextDevice) {
+    }
+    *at = Disk->NextDevice;
+    free(Disk->DeviceExtension);
+    free(Disk);
+}
+
 void IoDeleteDevice(PDEVICE_OBJECT d)
 {
+    check(!d->Deleted, "each device is deleted once");
+    if (d == checkGoneDisk) {
+        checkGoneDisk = NULL;
+        CheckUnlinkedDisk(d);
+    }
     d->Deleted = 1;
     devices--;
+    if (d->DeviceExtension != NULL && d->References == 0) {
+        FreeRawDisk(d);
+    }
+}
+
+void ObReferenceObject(PVOID Object)
+{
+    PDEVICE_OBJECT d = (PDEVICE_OBJECT)Object;
+
+    check(d->DeviceExtension != NULL && !d->Deleted, "reference a published raw disk");
+    d->References++;
 }
 
 static const char aliasLinkPath[] = "\\Device\\RdcUsbDiskClassImage";
-static const char aliasKeyPath[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\RdcUsbDiskClassAlias";
+static const char aliasKeyPath[] = "\\Registry\\Machine\\Hardware\\RdcUsbDiskClassAlias";
 static int aliasLink, aliasKey, aliasHandle, aliasValues, aliasClass, aliasLoads;
 static int aliasMode, aliasDeletes, aliasLinkDeletes, aliasLoaded;
 static int aliasOldLink, aliasOldKey, aliasHiddenDisk;
@@ -492,6 +590,14 @@ void RtlInitUnicodeString(PUNICODE_STRING s, const WCHAR *text)
 }
 
 static int lastBoost;
+static int nextPowerCalls;
+
+void PoStartNextPowerIrp(PIRP irp)
+{
+    check(irp->Stack[1].MajorFunction == IRP_MJ_POWER && irp->Completed == 0,
+          "start the next power IRP before completing the current one");
+    nextPowerCalls++;
+}
 
 void IofCompleteRequest(PIRP irp, int boost)
 {
@@ -514,6 +620,18 @@ NTSTATUS PsCreateSystemThread(PHANDLE h, ULONG access, PVOID attributes, HANDLE 
     (void)client;
     if (failThread) {
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (expectEjectThread && !inEjectThread) {
+        check(!inScanThread && !inTurn && onExec == NULL && context != NULL && irqlNow == PASSIVE_LEVEL &&
+              !heldLocks && slotGate->Signalled, "start the volume thread outside the slot executor");
+        if (failEjectThread) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        check(ejectReady == NULL, "start just one dedicated volume thread");
+        ejectReady = (PKEVENT)context;
+        ejectThreadStarts++;
+        *h = (HANDLE)&ejectReady;
+        return STATUS_SUCCESS;
     }
     if (threadRoutine != NULL && routine != threadRoutine) {
         check(scanRoutine == NULL && !inScanThread && irqlNow == PASSIVE_LEVEL &&
@@ -638,11 +756,85 @@ BOOLEAN RdcuMsNtLinkRoutines(NT_LINK_ROUTINES *Routines)
     return TRUE;
 }
 
+static TEST_VOLUME *VolumeHandle(HANDLE Handle)
+{
+    if (Handle == &volumes[0]) {
+        return &volumes[0];
+    }
+    return Handle == &volumes[1] ? &volumes[1] : NULL;
+}
+
+NTSTATUS ZwCreateFile(PHANDLE Handle, ACCESS_MASK Access, POBJECT_ATTRIBUTES Attrs, PIO_STATUS_BLOCK Ios,
+                      PLARGE_INTEGER AllocationSize, ULONG Attributes, ULONG Share, ULONG Disposition,
+                      ULONG Options, PVOID Ea, ULONG EaLength)
+{
+    TEST_VOLUME *v = NULL;
+    NTSTATUS st;
+    unsigned i;
+
+    CheckEjectContext();
+    check((Access == (SYNCHRONIZE | FILE_READ_DATA | FILE_WRITE_DATA) ||
+           Access == (SYNCHRONIZE | FILE_READ_DATA)) &&
+          Share == (FILE_SHARE_READ | FILE_SHARE_WRITE) && Disposition == FILE_OPEN &&
+          Options == FILE_SYNCHRONOUS_IO_NONALERT && Attrs->Attributes == OBJ_CASE_INSENSITIVE &&
+          Ios != NULL && AllocationSize == NULL && Attributes == 0 && Ea == NULL && EaLength == 0,
+          "open a named partition volume synchronously with read and write sharing");
+    for (i = 0; i < sizeof(volumes) / sizeof(volumes[0]); i++) {
+        if (volumes[i].Name != NULL && WEqualStr(Attrs->ObjectName, volumes[i].Name)) {
+            v = &volumes[i];
+            break;
+        }
+    }
+    volumeOpens++;
+    if (v == NULL) {
+        check(((layoutReply == LayoutNumberZero || layoutReply == LayoutUnnumbered) &&
+               (WEqualStr(Attrs->ObjectName, "\\Device\\Harddisk0\\Partition2") ||
+                WEqualStr(Attrs->ObjectName, "\\Device\\Harddisk0\\Partition3") ||
+                WEqualStr(Attrs->ObjectName, "\\Device\\Harddisk0\\Partition4"))) ||
+              (ejectAddressStatus == STATUS_IO_DEVICE_ERROR &&
+               (WEqualStr(Attrs->ObjectName, "\\Device\\Harddisk2\\Partition1") ||
+                WEqualStr(Attrs->ObjectName, "\\Device\\Harddisk2\\Partition3"))),
+              "probe only expected missing partition paths");
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    if (Access & FILE_WRITE_DATA) {
+        st = v->WriteOpenStatus;
+    } else {
+        v->ReadAttempts++;
+        st = v->ReadOpenStatus;
+    }
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+    check(!v->Opened, "keep only one open handle per volume");
+    v->Opened = 1;
+    *Handle = v;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER delay)
+{
+    CheckEjectContext();
+    check(mode == KernelMode && !alertable && delay->QuadPart == -5000000L, "retry locks after 500 ms");
+    ejectDelay++;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, ACCESS_MASK Access, PVOID Type,
                                    int Mode, PVOID *Object, PVOID Information)
 {
     TEST_DOS_LINK *link = DosObject(Handle);
+    TEST_VOLUME *v = VolumeHandle(Handle);
 
+    if (v != NULL) {
+        CheckEjectContext();
+        check(v->Opened && !v->File.References && Access == 0 &&
+              Type == NULL && Mode == KernelMode && Information == NULL,
+              "reference the file object of the opened volume");
+        v->File.References++;
+        *Object = &v->File;
+        return STATUS_SUCCESS;
+    }
     CheckScanContext();
     check(link != NULL && link->Handles > 0 && Access == 0 && Type == NULL &&
           Mode == KernelMode && Information == NULL, "reference the opened link");
@@ -656,6 +848,15 @@ NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, ACCESS_MASK Access, PVOID Type
 NTSTATUS ZwClose(HANDLE h)
 {
     TEST_DOS_LINK *link = DosObject(h);
+    TEST_VOLUME *v = VolumeHandle(h);
+
+    if (v != NULL) {
+        CheckEjectContext();
+        check(v->Opened && !v->File.References, "close the volume after dropping its file reference");
+        v->Opened = v->Locked = 0;
+        volumeCloses++;
+        return STATUS_SUCCESS;
+    }
 
     if (link != NULL) {
         CheckScanContext();
@@ -680,9 +881,16 @@ NTSTATUS ZwClose(HANDLE h)
 NTSTATUS ZwCreateKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs, ULONG Title,
                      PUNICODE_STRING Class, ULONG Options, PULONG Disposition)
 {
+    UNICODE_STRING prefix = *Attrs->ObjectName, system;
     int name = AliasName(Attrs->ObjectName, aliasKeyPath);
 
     CheckScanContext();
+    RtlInitUnicodeString(&system, L"\\Registry\\Machine\\System\\");
+    if (prefix.Length >= system.Length) {
+        prefix.Length = system.Length;
+        check(!RtlEqualUnicodeString(&prefix, &system, TRUE),
+              "no key is made under the System hive");
+    }
     check(!aliasHandle && !keyOpen && name && !aliasLoaded &&
           Attrs->Attributes == OBJ_CASE_INSENSITIVE && Access == (KEY_SET_VALUE | DELETE) &&
           !Title && Class == NULL && Options == REG_OPTION_VOLATILE, "only create an RDC volatile alias key");
@@ -896,12 +1104,7 @@ static int layoutPort, addressReads, layoutReads, layoutInvalid;
 static UCHAR addressPath, addressTarget, addressLun;
 static ULONG addressLength, addressBytes;
 static NTSTATUS addressStatus;
-enum { LayoutNormal, LayoutShortReply, LayoutLongReply, LayoutNumberZero,
-       LayoutUnsupported, LayoutEmpty, LayoutWhole, LayoutWholeFat, LayoutWholeHuge,
-       LayoutWholeOffset, LayoutWholeHidden, LayoutWholeBoot, LayoutWholeZeroLength,
-       LayoutWholeNegativeLength, LayoutWholeMultiple, LayoutWholeFat12, LayoutNumberedFat12,
-       LayoutAfterPlaceholder, LayoutFromFirstScan };
-static int layoutReply, pullDuringLayout, failLayoutAlloc;
+static int pullDuringLayout, failLayoutAlloc;
 enum { PartRefresh, PartWrongStart, PartWrongLength, PartWrongNumber, PartWrongOwner,
        PartWrongType, PartUnrecognized, PartShort, PartPull, PartPullBeforeOpen,
        PartNewMedium, PartNewMediumBeforeOpen, PartEarlyAttach,
@@ -993,6 +1196,15 @@ static void CheckScanContext(void)
           "native disk access on its own passive thread outside the slot gate and spin locks");
 }
 
+static void CheckNativeDiskContext(void)
+{
+    if (inEjectThread) {
+        CheckEjectContext();
+    } else {
+        CheckScanContext();
+    }
+}
+
 NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJECT *File, PDEVICE_OBJECT *Device)
 {
     char path[64];
@@ -1009,7 +1221,7 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
         *Device = &storageHost;
         return STATUS_SUCCESS;
     }
-    CheckScanContext();
+    CheckNativeDiskContext();
     check(Access == FILE_READ_ATTRIBUTES, "open the disk without requiring a filesystem mount");
     if (Name->Length == 14 * sizeof(WCHAR)) {
         unsigned letter = Name->Buffer[12] - L'A';
@@ -1078,6 +1290,9 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
         diskChangeOnOpen = 0;
         ChangeScanDisk();
     }
+    if (inEjectThread && n == 0 && ejectOpenStatus != STATUS_SUCCESS) {
+        return ejectOpenStatus;
+    }
     if (n == diskAt && aliasHiddenDisk) {
         return STATUS_IO_DEVICE_ERROR;
     }
@@ -1110,8 +1325,28 @@ void ObDereferenceObject(PVOID Object)
 {
     PFILE_OBJECT File = (PFILE_OBJECT)Object;
     TEST_DOS_LINK *link = DosObject(Object);
+    PDEVICE_OBJECT d;
 
-    if (File != &storageHostFile) CheckScanContext();
+    if (Object == NULL) {
+        check(0, "dereference requires an object");
+        return;
+    }
+    for (d = rawDisks; d != NULL; d = d->NextDevice) {
+        if (Object == d) {
+            check(d->References > 0, "release the held raw disk reference");
+            if (--d->References == 0 && d->Deleted) {
+                FreeRawDisk(d);
+            }
+            return;
+        }
+    }
+    if (File == &volumes[0].File || File == &volumes[1].File) {
+        CheckEjectContext();
+        check(File->References == 1, "release the held volume file reference");
+        File->References--;
+        return;
+    }
+    if (File != &storageHostFile) CheckNativeDiskContext();
     if (link != NULL) {
         check(link->References > 0, "release only a held DOS link object reference");
         link->References--;
@@ -1139,9 +1374,44 @@ static PFILE_OBJECT DiskFile(PDEVICE_OBJECT Device)
     return Device == &surplusDisk ? &surplusFile : NULL;
 }
 
+PDEVICE_OBJECT IoGetRelatedDeviceObject(PFILE_OBJECT File)
+{
+    CheckEjectContext();
+    check((File == &volumes[0].File || File == &volumes[1].File) && File->References == 1,
+          "get the file system stack from the referenced volume file");
+    return &volumeStack;
+}
+
+static PIRP BuildVolumeIrp(UCHAR Major, ULONG Code, PKEVENT Done, PIO_STATUS_BLOCK Ios)
+{
+    CheckEjectContext();
+    check(!Done->Signalled && !volumeDone, "each volume IRP has its own pending completion");
+    memset(&volumeIrp, 0, sizeof(volumeIrp));
+    volumeIrp.CurrentLocation = 2;
+    IoGetNextIrpStackLocation(&volumeIrp)->MajorFunction = Major;
+    IoGetNextIrpStackLocation(&volumeIrp)->Parameters.DeviceIoControl.IoControlCode = Code;
+    volumeDone = Done;
+    volumeIos = Ios;
+    return &volumeIrp;
+}
+
+PIRP IoBuildSynchronousFsdRequest(ULONG Major, PDEVICE_OBJECT Device, PVOID Buffer, ULONG Length,
+                                 PLARGE_INTEGER Offset, PKEVENT Done, PIO_STATUS_BLOCK Ios)
+{
+    check(Major == IRP_MJ_FLUSH_BUFFERS && Device == &volumeStack && !Buffer && !Length && !Offset,
+          "build a synchronous flush to the volume's file system stack");
+    return BuildVolumeIrp((UCHAR)Major, 0, Done, Ios);
+}
+
 PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, ULONG InLen, PVOID Out,
                                   ULONG OutLen, BOOLEAN Internal, PKEVENT Done, PIO_STATUS_BLOCK Ios)
 {
+    if (Device == &volumeStack) {
+        check((Code == TEST_LOCK_VOLUME || Code == TEST_DISMOUNT_VOLUME || Code == TEST_UNLOCK_VOLUME) &&
+              In == NULL && InLen == 0 && Out == NULL && OutLen == 0 && !Internal,
+              "build a bufferless volume lock, dismount or unlock");
+        return BuildVolumeIrp(IRP_MJ_DEVICE_CONTROL, Code, Done, Ios);
+    }
     if (Device == &storageHost) {
         check(Code == TEST_STORAGE_IOCTL && Internal && In != NULL && InLen == sizeof(PDEVICE_OBJECT) &&
               *(PDEVICE_OBJECT *)In == madeDev && OutLen == sizeof(STORAGE_UPDATE) && Out != NULL,
@@ -1152,7 +1422,7 @@ PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, 
         storageHostOutput = Out;
         return &storageHostIrp;
     }
-    CheckScanContext();
+    CheckNativeDiskContext();
     check(In == NULL && InLen == 0 && !Internal && !Done->Signalled, "build a native disk IOCTL");
     if (Code == IOCTL_DISK_FIND_NEW_DEVICES || Code == IOCTL_SCSI_RESCAN_BUS) {
         PFILE_OBJECT file = DiskFile(Device);
@@ -1173,6 +1443,10 @@ PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, 
               (Code == IOCTL_SCSI_GET_ADDRESS ? OutLen == sizeof(SCSI_ADDRESS) :
                Code == IOCTL_DISK_GET_DRIVE_LAYOUT && OutLen >= sizeof(DRIVE_LAYOUT_INFORMATION)),
               "build a bounded native disk address or layout request");
+        if (inEjectThread && Code == IOCTL_SCSI_GET_ADDRESS && Device == &newDisk &&
+            ejectAddressBuildFails) {
+            return NULL;
+        }
     }
     memset(&diskIrp, 0, sizeof(diskIrp));
     diskIrp.CurrentLocation = 2;
@@ -1207,6 +1481,41 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
 {
     PIO_STACK_LOCATION sp = IoGetNextIrpStackLocation(Irp);
 
+    if (Device == &volumeStack) {
+        TEST_VOLUME *v = sp->FileObject == &volumes[0].File ? &volumes[0] : &volumes[1];
+
+        CheckEjectContext();
+        check(Irp == &volumeIrp && v->Opened && v->File.References == 1 && sp->FileObject == &v->File,
+              "send the built IRP with its referenced file object");
+        volumeIos->Status = STATUS_SUCCESS;
+        if (sp->MajorFunction == IRP_MJ_FLUSH_BUFFERS) {
+            v->Flushes++;
+        } else {
+            check(sp->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL && sp->MinorFunction == IRP_MN_USER_FS_REQUEST,
+                  "send a user FS request, patched from the device control IRP");
+            if (sp->Parameters.DeviceIoControl.IoControlCode == TEST_LOCK_VOLUME) {
+                v->Locks++;
+                check(v->Flushes == v->Locks, "flush the same volume before every lock attempt");
+                v->Locked = v->Locks > v->Refuse;
+                if (!v->Locked) {
+                    volumeIos->Status = STATUS_ACCESS_DENIED;
+                }
+            } else if (sp->Parameters.DeviceIoControl.IoControlCode == TEST_UNLOCK_VOLUME) {
+                check(v->Locked && v->Dismounts == 1 && ejectFlushes > 0,
+                      "unlock the still-open volume after dismount and cache flush");
+                v->Unlocks++;
+                v->Locked = 0;
+            } else {
+                check(volumes[0].Locked + volumes[1].Locked == volumesExpected,
+                      "dismount only after every opened volume is locked");
+                v->Dismounts++;
+                if (v->DismountRefused) {
+                    volumeIos->Status = STATUS_NOT_SUPPORTED;
+                }
+            }
+        }
+        return STATUS_PENDING;
+    }
     if (Device == &storageHost) {
         check(Irp == &storageHostIrp && sp->FileObject == &storageHostFile && storageHostFile.References == 1,
               "query a referenced host control device");
@@ -1215,7 +1524,7 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
         storageHostStatus->Information = sizeof(STORAGE_UPDATE);
         return STATUS_SUCCESS;
     }
-    CheckScanContext();
+    CheckNativeDiskContext();
     check(Irp == &diskIrp, "send the built request");
     if (diskCode == IOCTL_DISK_GET_DRIVE_GEOMETRY) {
         NTSTATUS st;
@@ -1275,7 +1584,8 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
             failAlloc = 1;
             failLayoutAlloc = 0;
         }
-        return addressStatus;
+        return inEjectThread && Device == &newDisk && ejectAddressStatus != STATUS_SUCCESS ?
+               ejectAddressStatus : addressStatus;
     }
     if (diskCode == IOCTL_DISK_GET_DRIVE_LAYOUT) {
         PDRIVE_LAYOUT_INFORMATION layout = (PDRIVE_LAYOUT_INFORMATION)diskOutput;
@@ -1296,6 +1606,16 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
         e[2].PartitionType = PARTITION_IFS;
         e[3].PartitionNumber = 4;
         e[3].PartitionType = PARTITION_HUGE;
+        if (inEjectThread) {
+            e[3].PartitionType = PARTITION_ENTRY_UNUSED;
+            if (ejectRawPartition) {
+                e[2].PartitionType = PARTITION_ENTRY_UNUSED;
+                e[3].PartitionType = 0x83;
+            }
+            if (ejectLayoutStatus != STATUS_SUCCESS) {
+                return ejectLayoutStatus;
+            }
+        }
         diskIos->Information = FIELD_OFFSET(DRIVE_LAYOUT_INFORMATION, PartitionEntry) + 4 * sizeof(*e);
         switch (layoutReply) {
         case LayoutFromFirstScan:
@@ -1322,6 +1642,12 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
             break;
         case LayoutNumberZero:
             e[0].PartitionNumber = 0;
+            break;
+        case LayoutUnnumbered:
+            e[1].PartitionNumber = 0;
+            e[2].PartitionNumber = 0;
+            e[2].StartingOffset.QuadPart = 512 * STICK_START;
+            e[2].PartitionLength.QuadPart = 512 * STICK_LENGTH;
             break;
         case LayoutUnsupported:
             e[0].PartitionType = e[2].PartitionType = 0x83;
@@ -1399,6 +1725,7 @@ struct _RDCUMS_UNIT {
     UCHAR Number;
     UCHAR Ready;
     UCHAR Prepared;
+    UCHAR Type;
     UCHAR InsertNext;           /* the reader gets a card on its next poll */
     UCHAR ChangeNext;           /* its next media work tells of a new medium */
     UCHAR Gone;                 /* its requests are answered as of a device gone */
@@ -1447,7 +1774,7 @@ void RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
     Out->Inst = Unit->Inst;
     Out->Host = Unit->Host;
     Out->Number = Unit->Number;
-    Out->Type = 0;
+    Out->Type = Unit->Type;
     Out->Removable = 0x80;
     Out->MediumReady = Unit->Ready;
     Out->Prepared = Unit->Prepared;
@@ -1655,6 +1982,15 @@ ULONG RdcuClEventWait(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG ms)
 RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *Unit)
 {
     OnExecutor(Unit, 1, "RdcuMsFlush");
+    if (inEjectThread) {
+        unsigned i;
+
+        ejectFlushes++;
+        for (i = 0; i < sizeof(volumes) / sizeof(volumes[0]); i++) {
+            check(!volumes[i].Opened || (volumes[i].Locked && volumes[i].Dismounts == 1),
+                  "flush the device cache with every opened volume dismounted and locked");
+        }
+    }
     Unit->Flushes++;
     Unit->WritesAtFlush = Unit->Writes;
     if (Unit->LaterWrite != NULL) {
@@ -1686,6 +2022,14 @@ RDCUCL_STATUS RdcuMsPrepare(RDCUMS_UNIT *Unit)
 RDCUCL_STATUS RdcuMsRemove(RDCUMS_UNIT *Unit)
 {
     OnExecutor(Unit, 1, "RdcuMsRemove");
+    if (inEjectThread) {
+        check(volumes[0].Locked && volumes[1].Locked,
+              "the slot executor removes while the eject thread still holds both volume locks");
+        ejectWrites = Unit->Writes;
+        ejectRemoves++;
+        /* The core prepares the unit and leaves it standing until detach. */
+        Unit->Prepared = 1;
+    }
     return RDCUCL_OK;
 }
 
@@ -1728,6 +2072,8 @@ void RdcuMsUnitWork(RDCUMS_UNIT *Unit)
     }
 }
 
+static UCHAR attachType;
+
 static RDCUCL_STATUS CoreAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, RDCUCL_INST **inst)
 {
     RDCUCL_INST *i;
@@ -1745,6 +2091,7 @@ static RDCUCL_STATUS CoreAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, R
         u->Host = host;
         u->Inst = i;
         u->Number = (UCHAR)k;
+        u->Type = attachType;
         u->Ready = (UCHAR)!emptyReader;
         u->LastLba = modelStick ? STICK_LAST : 7;
         if (modelStick) {
@@ -1779,6 +2126,8 @@ static RDCUCL_STATUS CoreAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, R
     return RDCUCL_OK;
 }
 
+static RDCUCL_INST *keepDetached;
+
 static void CoreDetach(RDCUCL_INST *inst)
 {
     int k;
@@ -1793,7 +2142,9 @@ static void CoreDetach(RDCUCL_INST *inst)
     }
     inCore = 0;
     inst->Host->Inst = NULL;
-    free(inst);
+    if (inst != keepDetached) {
+        free(inst);
+    }
 }
 
 static int workNotices;              /* TWork makes a medium change notice of its first unit */
@@ -3055,6 +3406,7 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
         IoDeleteDevice(port);
         free(port);
     }
+    ejectReady = NULL;
     hostStart = start;
     logText[0] = 0;
     diskAt = 2;
@@ -4239,7 +4591,8 @@ static void TestLetterOwnership(void)
     Detach(&hostA);
     RunScan();
     check(!dosDeletes && !letterPins && !Has("cannot verify DOS letter C:") && dosOccupied[3] &&
-          Has("DOS letter D: reassigned, left in place"),
+          Has("DOS letter D: reassigned, left in place") &&
+          ownedLinks[2].References == 0 && ownedLinks[3].References == 0,
           "retire an absent letter quietly and preserve a replacement to the same target");
 
     BeginScanPort(3);
@@ -4398,6 +4751,740 @@ static void TestStorageInventory(void)
     }
 }
 
+static NTSTATUS DiskPnp(PDEVICE_OBJECT Disk, UCHAR Minor)
+{
+    NTSTATUS st;
+    int taken;
+
+    irp.Stack[1].MinorFunction = Minor;
+    st = Send(Disk, IRP_MJ_PNP, &taken);
+    check(taken && irp.Completed == 1 && irp.IoStatus.Status == st,
+          "the raw disk owns and completes its PnP IRP once");
+    return st;
+}
+
+static NTSTATUS DiskChange(PDEVICE_OBJECT Disk, UCHAR Minor)
+{
+    NewIrp();
+    return DiskPnp(Disk, Minor);
+}
+
+static void CheckDiskId(PDEVICE_OBJECT Disk, int Type, const WCHAR *Id, size_t Bytes)
+{
+    NTSTATUS st;
+
+    NewIrp();
+    irp.Stack[1].Parameters.QueryId.IdType = Type;
+    st = DiskPnp(Disk, IRP_MN_QUERY_ID);
+    check(st == STATUS_SUCCESS && irp.IoStatus.Information != 0xABCD &&
+          lastAllocationSize == Bytes &&
+          memcmp((PVOID)irp.IoStatus.Information, Id, Bytes) == 0, "the raw disk returns the expected id");
+    if (st == STATUS_SUCCESS) {
+        ExFreePool((PVOID)irp.IoStatus.Information);
+    }
+}
+
+static void CheckDiskDispatch(PDEVICE_OBJECT Disk)
+{
+    DEVICE_OBJECT fdo;
+    PDEVICE_OBJECT self = &fdo;
+    int taken;
+
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    irp.Stack[1].MinorFunction = IRP_MN_SET_POWER;
+    nextPowerCalls = 0;
+    check(Send(Disk, IRP_MJ_POWER, &taken) == STATUS_SUCCESS &&
+          taken == 1 && irp.Completed == 1 && nextPowerCalls == 1 &&
+          irp.IoStatus.Status == STATUS_SUCCESS, "the raw disk accepts SET_POWER");
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    irp.Stack[1].MinorFunction = IRP_MN_QUERY_POWER;
+    check(Send(Disk, IRP_MJ_POWER, &taken) == STATUS_SUCCESS &&
+          taken == 1 && irp.Completed == 1 && nextPowerCalls == 2 &&
+          irp.IoStatus.Status == STATUS_SUCCESS, "the raw disk accepts QUERY_POWER");
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    irp.Stack[1].MinorFunction = 0xFF;
+    check(Send(Disk, IRP_MJ_POWER, &taken) == STATUS_NOT_SUPPORTED &&
+          taken == 1 && irp.Completed == 1 && nextPowerCalls == 3 &&
+          irp.IoStatus.Status == STATUS_NOT_SUPPORTED && irp.IoStatus.Information == 0xABCD,
+          "an unknown power minor keeps its incoming status and information");
+    NewIrp();
+    check(Send(Disk, IRP_MJ_CREATE, &taken) == STATUS_INVALID_DEVICE_REQUEST &&
+          taken == 1 && irp.Completed == 1 && nextPowerCalls == 3 &&
+          irp.IoStatus.Status == STATUS_INVALID_DEVICE_REQUEST && irp.IoStatus.Information == 0,
+          "the raw disk rejects an unsupported major");
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    check(DiskPnp(Disk, IRP_MN_QUERY_STOP_DEVICE) == STATUS_SUCCESS, "the raw disk accepts QUERY_STOP");
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    check(DiskPnp(Disk, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "the raw disk accepts STOP");
+    check(DiskChange(Disk, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "restart a stopped disk");
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    check(DiskPnp(Disk, IRP_MN_CANCEL_STOP_DEVICE) == STATUS_SUCCESS, "the raw disk accepts CANCEL_STOP");
+    check(DiskChange(Disk, 0xFF) == 0x12345 && irp.IoStatus.Information == 0xABCD,
+          "the raw disk preserves the incoming result for an unknown PnP minor");
+    NewIrp();
+    irp.Stack[1].Parameters.QueryId.IdType = 0xFF;
+    check(DiskPnp(Disk, IRP_MN_QUERY_ID) == 0x12345 && irp.IoStatus.Information == 0xABCD,
+          "the raw disk preserves the incoming result for an unknown query-id type");
+
+    memset(&fdo, 0, sizeof(fdo));
+    fdo.DeviceType = FILE_DEVICE_MASS_STORAGE;
+    fdo.DriverObject = Disk->DriverObject;
+    fdo.DeviceExtension = &self; /* WD_DEV starts with Self. */
+    NewIrp();
+    (void)Send(&fdo, IRP_MJ_PNP, &taken);
+    check(!taken && !irp.Completed, "leave a mass storage FDO to its front end");
+    fdo.DriverObject = &classDriver;
+    fdo.DeviceExtension = Disk->DeviceExtension;
+    NewIrp();
+    (void)Send(&fdo, IRP_MJ_PNP, &taken);
+    check(!taken && !irp.Completed, "a disk signature from another driver is not ours");
+}
+
+static void CheckUnlinkedDisk(PDEVICE_OBJECT Disk)
+{
+    int taken, power = nextPowerCalls;
+
+    check(DiskChange(Disk, IRP_MN_START_DEVICE) == STATUS_NO_SUCH_DEVICE &&
+          irp.IoStatus.Information == 0, "an unlinked disk owns and refuses START");
+    NewIrp();
+    irp.Stack[1].MinorFunction = IRP_MN_SET_POWER;
+    check(Send(Disk, IRP_MJ_POWER, &taken) == STATUS_NO_SUCH_DEVICE &&
+          taken == 1 && irp.Completed == 1 && nextPowerCalls == power + 1 &&
+          irp.IoStatus.Status == STATUS_NO_SUCH_DEVICE && irp.IoStatus.Information == 0,
+          "an unlinked disk starts the next power IRP before refusing this one");
+}
+
+static void CheckDiskNode(PDEVICE_OBJECT Disk)
+{
+    static const WCHAR hardware[] = L"RDCUMS\\NtDisk\0";
+    DEVICE_CAPABILITIES caps;
+    PDEVICE_RELATIONS rel;
+    NTSTATUS st;
+
+    check(Disk->DeviceType == FILE_DEVICE_MASS_STORAGE, "the raw node stays out of the disk mount path");
+    check((Disk->Flags & DO_DEVICE_INITIALIZING) == 0, "the raw disk is ready to enumerate");
+    CheckDiskId(Disk, BusQueryDeviceID, L"RDCUMS\\NtDisk", sizeof(L"RDCUMS\\NtDisk"));
+    CheckDiskId(Disk, BusQueryHardwareIDs, hardware, sizeof(hardware));
+    CheckDiskId(Disk, BusQueryInstanceID, L"2", sizeof(L"2"));
+    NewIrp();
+    irp.Stack[1].Parameters.QueryId.IdType = BusQueryCompatibleIDs;
+    check(DiskPnp(Disk, IRP_MN_QUERY_ID) == 0x12345 && irp.IoStatus.Information == 0xABCD,
+          "there is no compatible id");
+    NewIrp();
+    irp.Stack[1].Parameters.QueryDeviceText.DeviceTextType = DeviceTextDescription;
+    st = DiskPnp(Disk, IRP_MN_QUERY_DEVICE_TEXT);
+    check(st == STATUS_SUCCESS && irp.IoStatus.Information != 0xABCD &&
+          memcmp((PVOID)irp.IoStatus.Information, L"USB disk", sizeof(L"USB disk")) == 0, "return the disk description");
+    if (st == STATUS_SUCCESS) {
+        ExFreePool((PVOID)irp.IoStatus.Information);
+    }
+    memset(&caps, 0, sizeof(caps));
+    caps.Removable = caps.UniqueID = TRUE;
+    NewIrp();
+    irp.Stack[1].Parameters.DeviceCapabilities.Capabilities = &caps;
+    check(DiskPnp(Disk, IRP_MN_QUERY_CAPABILITIES) == STATUS_SUCCESS &&
+          caps.RawDeviceOK && caps.SurpriseRemovalOK && !caps.Removable && !caps.UniqueID &&
+          caps.Address == 2 && caps.UINumber == 2, "the raw disk has the slot's capabilities");
+
+    NewIrp();
+    irp.Stack[1].Parameters.QueryDeviceRelations.Type = TargetDeviceRelation;
+    st = DiskPnp(Disk, IRP_MN_QUERY_DEVICE_RELATIONS);
+    check(st == STATUS_SUCCESS && irp.IoStatus.Information != 0xABCD, "answer target relations");
+    if (st == STATUS_SUCCESS) {
+        rel = (PDEVICE_RELATIONS)irp.IoStatus.Information;
+        check(rel->Count == 1 && rel->Objects[0] == Disk && Disk->References == 2,
+              "target relation is a reference to the raw disk itself");
+        ObDereferenceObject(rel->Objects[0]);
+        ExFreePool(rel);
+    }
+    NewIrp();
+    irp.Stack[1].Parameters.QueryDeviceRelations.Type = RemovalRelations;
+    check(DiskPnp(Disk, IRP_MN_QUERY_DEVICE_RELATIONS) == 0x12345 && irp.IoStatus.Information == 0xABCD,
+          "leave other relations as received");
+    check(DiskChange(Disk, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "start the raw disk");
+}
+
+static void ResetVolumeCases(void)
+{
+    memset(volumes, 0, sizeof(volumes));
+    volumes[0].Name = "\\Device\\Harddisk0\\Partition1";
+    volumes[1].Name = "\\Device\\Harddisk0\\Partition3";
+    volumesExpected = 2;
+    volumeOpens = volumeCloses = ejectDelay = volumeWaits = ejectFlushes = 0;
+    ejectRawPartition = 0;
+    ejectLayoutStatus = ejectOpenStatus = ejectAddressStatus = STATUS_SUCCESS;
+    ejectAddressBuildFails = 0;
+}
+
+static void CheckVolumeOpenCases(PDEVICE_OBJECT Disk)
+{
+    static const NTSTATUS absent[] = {
+        STATUS_NO_MEDIA_IN_DEVICE, STATUS_UNRECOGNIZED_MEDIA, STATUS_UNRECOGNIZED_VOLUME,
+        STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_NO_SUCH_DEVICE,
+        STATUS_DEVICE_DOES_NOT_EXIST, STATUS_DEVICE_NOT_READY, STATUS_WRONG_VOLUME,
+        STATUS_VERIFY_REQUIRED
+    };
+    unsigned i;
+    int removes = ejectRemoves;
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    volumes[1].WriteOpenStatus = STATUS_SHARING_VIOLATION;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SHARING_VIOLATION &&
+          volumeOpens == 2 && volumes[1].ReadAttempts == 0 && volumeCloses == 1 &&
+          !volumes[0].Opened && !volumes[0].Locked && volumes[0].Dismounts == 0 &&
+          !volumes[1].Opened && Has("eject slot 2 refused at D: status c0000043"),
+          "an unshared volume vetoes removal and closes the earlier lock");
+    check(DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeCloses == 1 && ejectRemoves == removes && !Has("remove SRB status"),
+          "cancel after an open refusal issues no slot removal or extra close");
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    volumes[1].WriteOpenStatus = volumes[1].ReadOpenStatus = STATUS_ACCESS_DENIED;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_ACCESS_DENIED &&
+          volumeOpens == 3 && volumes[1].ReadAttempts == 1 && volumeCloses == 1 &&
+          !volumes[0].Opened && !volumes[1].Opened && volumes[0].Dismounts == 0 &&
+          Has("eject slot 2 open D: Harddisk0 Partition3 status c0000022") &&
+          Has("eject slot 2 open D read-only: Harddisk0 Partition3 status c0000022") &&
+          Has("eject slot 2 refused at D: status c0000022"),
+          "a locked volume still refuses removal after one read-only retry");
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    volumes[0].WriteOpenStatus = STATUS_MEDIA_WRITE_PROTECTED;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 3 && volumes[0].ReadAttempts == 1 &&
+          volumes[0].Flushes == 1 && volumes[0].Locked && volumes[0].Dismounts == 1 &&
+          volumes[1].Locked && volumes[1].Dismounts == 1 &&
+          Has("eject slot 2 open C: Harddisk0 Partition1 status c00000a2") &&
+          Has("eject slot 2 open C read-only: Harddisk0 Partition1 status 0"),
+          "flush, lock and dismount a write-protected volume through the read-only handle");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    volumes[1].WriteOpenStatus = STATUS_IO_DEVICE_ERROR;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_IO_DEVICE_ERROR &&
+          volumeOpens == 2 && volumeCloses == 1 && ejectFlushes == 0 &&
+          Has("eject slot 2 refused at D: status c0000185"),
+          "a volume open I/O error refuses removal before the device cache flush");
+
+    for (i = 0; i < sizeof(absent) / sizeof(absent[0]); i++) {
+        ResetVolumeCases();
+        volumesExpected = 1;
+        volumes[0].WriteOpenStatus = absent[i];
+        check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+              volumeOpens == 3 && volumes[0].ReadAttempts == 0 &&
+              !volumes[0].Opened && volumes[1].Locked && volumes[1].Dismounts == 1,
+              "pass over an absent volume and lock the mounted one");
+        (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    }
+}
+
+static void CheckEjectPartitions(PDEVICE_OBJECT Disk)
+{
+    int reads = layoutReads;
+
+    ResetVolumeCases();
+    ejectRawPartition = 1;
+    volumes[1].Name = "\\Device\\Harddisk0\\Partition4";
+    volumes[1].WriteOpenStatus = STATUS_SHARING_VIOLATION;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SHARING_VIOLATION &&
+          volumeOpens == 2 && volumeCloses == 1 && ejectFlushes == 0 &&
+          Has("eject slot 2 refused at Harddisk0 Partition4: status c0000043"),
+          "an open native-only volume refuses removal");
+
+    ResetVolumeCases();
+    ejectRawPartition = 1;
+    volumes[1].Name = "\\Device\\Harddisk0\\Partition4";
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 2 && volumes[0].Locks == 1 && volumes[1].Locks == 1 &&
+          volumes[0].Dismounts == 1 && volumes[1].Dismounts == 1 &&
+          Has("eject slot 2 open Harddisk0 Partition4: status 0") &&
+          Has("eject slot 2 lock Harddisk0 Partition4: tries 1 status 0") &&
+          Has("eject slot 2 dismount Harddisk0 Partition4: status 0"),
+          "lock and dismount two volumes without letters, skipping container and unused entries");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    layoutReply = LayoutUnnumbered;
+    volumes[1].Name = "\\Device\\Harddisk0\\Partition2";
+    volumes[1].WriteOpenStatus = STATUS_SHARING_VIOLATION;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SHARING_VIOLATION &&
+          volumeOpens == 2 && volumeCloses == 1 && ejectFlushes == 0 &&
+          Has("eject slot 2 refused at Harddisk0 Partition2: status c0000043"),
+          "a held letterless partition whose layout extent has no number refuses removal");
+
+    ResetVolumeCases();
+    volumes[1].Name = NULL;
+    volumesExpected = 1;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 4 && volumes[0].Locks == 1 && volumes[0].Dismounts == 1 && ejectFlushes == 1 &&
+          Has("eject slot 2 open Harddisk0 Partition2: status c0000034"),
+          "pass over missing partition devices and lock the numbered volume only once");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    volumes[0].Name = "\\Device\\Harddisk0\\Partition0";
+    volumes[1].Name = "\\Device\\Harddisk0\\Partition1";
+    volumes[1].WriteOpenStatus = STATUS_SHARING_VIOLATION;
+    layoutReply = LayoutWholeFat;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SHARING_VIOLATION &&
+          volumeOpens == 2 && volumes[0].Locks == 1 && volumeCloses == 1 && ejectFlushes == 0 &&
+          Has("eject slot 2 refused at Harddisk0 Partition1: status c0000043"),
+          "a held numbered partition of a sector-zero volume refuses removal");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    volumes[0].Name = "\\Device\\Harddisk0\\Partition0";
+    volumes[1].Name = "\\Device\\Harddisk0\\Partition1";
+    volumes[1].WriteOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    volumesExpected = 1;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 2 && volumes[0].Locks == 1 && volumes[0].Dismounts == 1 &&
+          Has("eject slot 2 open Harddisk0 Partition1: status c0000034"),
+          "lock Partition0 and pass over the absent numbered partition of a sector-zero volume");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    layoutReply = LayoutNormal;
+
+    ResetVolumeCases();
+    layoutPort = 3;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 0 && ejectFlushes == 1 && layoutReads == reads + 6 &&
+          Has("eject slot 2 no class disk"),
+          "a disk from another port is skipped and a query with no matching disk still flushes");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    layoutPort = 2;
+
+    ResetVolumeCases();
+    ejectLayoutStatus = STATUS_DEVICE_NOT_READY;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 0 && ejectFlushes == 1,
+          "a not-ready layout leaves no volume to open and still flushes");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    ejectLayoutStatus = STATUS_IO_DEVICE_ERROR;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_IO_DEVICE_ERROR &&
+          volumeOpens == 0 && ejectFlushes == 0,
+          "a layout I/O error refuses removal");
+    ResetVolumeCases();
+    layoutReply = LayoutShortReply;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_INVALID_PARAMETER &&
+          volumeOpens == 0 && ejectFlushes == 0,
+          "a malformed layout refuses removal without opening any partitions");
+    layoutReply = LayoutNormal;
+}
+
+static void CheckEjectLetters(PDEVICE_OBJECT Disk)
+{
+    int reads = layoutReads;
+
+    ResetVolumeCases();
+    layoutReply = LayoutNumberZero;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 4 && volumes[0].Opened && volumes[0].Locked &&
+          volumes[0].Locks == 1 && volumes[0].Dismounts == 1 &&
+          volumes[1].Locks == 1 && volumes[1].Dismounts == 1,
+          "a lettered partition with layout number zero is opened, locked and dismounted");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    layoutReply = LayoutNormal;
+
+    ResetVolumeCases();
+    layoutPort = 3;
+    volumes[0].Refuse = 20;
+    logText[0] = 0;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_ACCESS_DENIED &&
+          layoutReads == reads + 1 && volumeOpens == 1 && volumes[0].Locks == 20 &&
+          volumeCloses == 1 && !volumes[0].Opened && volumes[0].Dismounts == 0 &&
+          ejectFlushes == 0 && Has("eject slot 2 no class disk") &&
+          Has("eject slot 2 refused at C: status c0000022"),
+          "a held lettered volume vetoes removal even without a matching class disk");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    layoutPort = 2;
+
+    ResetVolumeCases();
+    ejectLayoutStatus = STATUS_DEVICE_NOT_READY;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 2 && volumes[0].Locked && volumes[1].Locked &&
+          volumes[0].Dismounts == 1 && volumes[1].Dismounts == 1 && ejectFlushes == 1,
+          "a not-ready layout still leaves the lettered volumes to lock and dismount");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+}
+
+static void CheckEjectIdentity(PDEVICE_OBJECT Disk)
+{
+    int oldDiskAt = diskAt;
+    int removes = ejectRemoves;
+    int reads = layoutReads;
+    NTSTATUS st;
+
+    diskAt = -1;
+    ResetVolumeCases();
+    logText[0] = 0;
+    ejectAddressBuildFails = 1;
+    st = DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE);
+    check(st == STATUS_INSUFFICIENT_RESOURCES && layoutReads == reads &&
+          ejectFlushes == 0 && volumeOpens == 0 && !volumes[0].Opened && !volumes[1].Opened &&
+          !newFile.References && Has("eject slot 2 refused: cannot identify Harddisk0 (c000009a)") &&
+          !Has("no class disk"),
+          "an allocation failure building GET_ADDRESS refuses the query before any volume work");
+    if (st == STATUS_INSUFFICIENT_RESOURCES) {
+        check(DiskChange(Disk, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS &&
+              ejectRemoves == removes && !Has("remove SRB status"),
+              "an identity failure leaves no successful query to remove");
+    }
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    ejectOpenStatus = STATUS_INSUFFICIENT_RESOURCES;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_INSUFFICIENT_RESOURCES &&
+          ejectFlushes == 0 && volumeOpens == 0 &&
+          Has("eject slot 2 refused: cannot identify Harddisk0 (c000009a)"),
+          "an allocation failure opening Partition0 refuses the query");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    ResetVolumeCases();
+    addressBytes = sizeof(SCSI_ADDRESS) - 1;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_INVALID_PARAMETER &&
+          ejectFlushes == 0 && volumeOpens == 0 && !newFile.References,
+          "a short GET_ADDRESS reply leaves the class disk unidentified");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    addressBytes = sizeof(SCSI_ADDRESS);
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    ejectAddressStatus = STATUS_INVALID_DEVICE_REQUEST;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          layoutReads == reads && volumeOpens == 2 && volumes[0].Locked && volumes[1].Locked &&
+          ejectFlushes == 1 && Has("no class disk"),
+          "a class disk without GET_ADDRESS is skipped and the slot's letters are locked");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    diskAt = oldDiskAt;
+    layoutPort = 3;
+    ResetVolumeCases();
+    logText[0] = 0;
+    ejectAddressStatus = STATUS_IO_DEVICE_ERROR;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_IO_DEVICE_ERROR &&
+          layoutReads == reads && ejectFlushes == 0 && volumeOpens == 0 &&
+          !newFile.References && !nativeFile.References &&
+          Has("eject slot 2 refused: cannot identify Harddisk0 (c0000185)"),
+          "a GET_ADDRESS I/O error on another disk refuses the query when no disk matches");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+
+    addressStatus = STATUS_INSUFFICIENT_RESOURCES;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_IO_DEVICE_ERROR &&
+          layoutReads == reads && ejectFlushes == 0 && volumeOpens == 0,
+          "return the first identity failure when both class disks fail");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+    addressStatus = STATUS_SUCCESS;
+
+    ResetVolumeCases();
+    layoutPort = 2;
+    logText[0] = 0;
+    ejectAddressStatus = STATUS_IO_DEVICE_ERROR;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          layoutReads == reads + 1 && ejectFlushes == 1 && !Has("cannot identify") &&
+          !newFile.References && !nativeFile.References,
+          "a later matching class disk wins after an earlier GET_ADDRESS I/O error");
+    (void)DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE);
+}
+
+static void CheckEjectCacheFailure(PDEVICE_OBJECT Disk)
+{
+    RDCUMS_UNIT *unit = &hostB.Inst->Units[0];
+    int removes = ejectRemoves;
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    unit->FlushStatus = RDCUCL_E_IO;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_IO_DEVICE_ERROR &&
+          ejectFlushes == 1 && volumes[0].Locks == 1 && volumes[1].Locks == 1 &&
+          volumes[0].Dismounts == 1 && volumes[1].Dismounts == 1 &&
+          volumes[0].Unlocks == 1 && volumes[1].Unlocks == 1 && volumeCloses == 2 &&
+          !volumes[0].Opened && !volumes[1].Opened &&
+          Has("eject slot 2 cache flush SRB status 4") &&
+          Has("eject slot 2 unlock C: status 0") && Has("eject slot 2 unlock D: status 0") &&
+          Has("eject slot 2 refused: cache flush SRB status 4"),
+          "a failed device cache flush refuses removal and unlocks and closes every volume");
+    check(DiskChange(Disk, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          DiskChange(Disk, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          ejectRemoves == removes && volumeCloses == 2 && !Has("remove SRB status"),
+          "a failed query leaves no successful query for REMOVE or CANCEL to act on");
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    unit->FlushStatus = RDCUCL_E_GONE;
+    check(DiskChange(Disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_DEVICE_DOES_NOT_EXIST &&
+          ejectFlushes == 1 && volumes[0].Unlocks == 1 && volumes[1].Unlocks == 1 &&
+          volumeCloses == 2 && Has("eject slot 2 refused: cache flush SRB status a"),
+          "selection timeout reports the device gone and releases both locks");
+    unit->FlushStatus = RDCUCL_OK;
+}
+
+static void TestEject(void)
+{
+    static const UCHAR write10[10] = { 0x2A, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    PVOID a[2] = { NULL, NULL }, b[2] = { NULL, NULL };
+    PDEVICE_OBJECT disk, other;
+    IRP earlier;
+    SCSI_REQUEST_BLOCK earlierSrb;
+    ULONG writes;
+    int rescans;
+
+    BeginScanPort(3);
+    attachType = 5;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNtSide.Children(&hostA, a, 2) == 0 && devices == 1,
+          "a CD unit has no child PDO");
+    if (a[0] != NULL) {
+        ObDereferenceObject(a[0]);
+        a[0] = NULL;
+    }
+    Detach(&hostA);
+    RdcuMsNtSide.Gone(&hostA);
+
+    BeginScanPort(3);
+    diskAppear = 1;
+    layoutPort = 2;
+    /* TestStorageInventory left A's two LUN identities in slots 0 and 1
+       and B's in slot 2. The slot layer keeps identities across replug. */
+    addressTarget = 2;
+    attachType = 0;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNtSide.Children(&hostA, a, 2) == 1 && RdcuMsNtSide.Children(&hostB, b, 2) == 1 &&
+          a[0] != b[0], "each parent reports only its own disk PDO");
+    other = (PDEVICE_OBJECT)a[0];
+    disk = (PDEVICE_OBJECT)b[0];
+    if (other == NULL || disk == NULL) {
+        return;
+    }
+    CheckDiskNode(disk);
+    CheckDiskDispatch(disk);
+
+    ResetVolumeCases();
+    expectEjectThread = failEjectThread = 1;
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_INSUFFICIENT_RESOURCES && volumeOpens == 0,
+          "a thread startup failure issues no volume I/O");
+    failEjectThread = 0;
+
+    /* Exercise the layout on a class disk before the scan assigns letters. */
+    appearedAt = 0;
+    CheckEjectPartitions(disk);
+    expectEjectThread = 0;
+    appearedAt = -1;
+    RunScan();
+    check(dosOwned[2] && dosOwned[3], "the scan assigns two partitions to slot two");
+
+    ResetVolumeCases();
+    logText[0] = 0;
+    check(DiskChange(other, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS && volumeOpens == 0 &&
+          ejectFlushes == 1 && Has("no class disk"),
+          "a disk query excludes a disk with another SCSI target and flushes its own slot");
+    check(DiskChange(other, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS, "cancel the empty query");
+
+    ejectFlushes = 0;
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          ejectFlushes == 1 && volumeOpens == 2 && volumes[0].Locked && volumes[1].Locked &&
+          volumes[0].Dismounts == 1 && volumes[1].Dismounts == 1 &&
+          volumeCloses == 0 && volumeWaits == 6 && ejectDelay == 0,
+          "flush, lock, and dismount both volumes, keeping their handles");
+    check(Has("eject slot 2 open C: Harddisk0 Partition1") && Has("eject slot 2 open D: Harddisk0 Partition3"),
+          "log each opened partition and letter against its slot");
+    check(DiskChange(disk, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeCloses == 2 && !volumes[0].Opened && !volumes[1].Opened,
+          "cancel closes every locked handle on the volume thread");
+    (void)DiskChange(disk, IRP_MN_SURPRISE_REMOVAL);
+
+    ResetVolumeCases();
+    volumes[1].Refuse = 20;
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_ACCESS_DENIED &&
+          volumes[1].Locks == 20 && volumes[1].Flushes == 20 && ejectDelay == 19 &&
+          volumeCloses == 2 && !volumes[0].Locked && !volumes[1].Opened &&
+          volumes[0].Dismounts == 0 && volumes[1].Dismounts == 0 &&
+          Has("eject slot 2 refused at D: status c0000022"),
+          "a persistent lock refusal vetoes the removal and undoes the whole query");
+
+    ResetVolumeCases();
+    volumes[0].Refuse = 2;
+    volumes[1].DismountRefused = 1;
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumes[0].Locks == 3 && volumes[0].Flushes == 3 && ejectDelay == 2 &&
+          volumes[1].Locked && volumes[1].Dismounts == 1 && volumeCloses == 0 &&
+          Has("eject slot 2 dismount D: status c00000bb"),
+          "a retried lock can succeed and a dismount refusal leaves the volume locked");
+    check(DiskChange(disk, IRP_MN_SURPRISE_REMOVAL) == STATUS_SUCCESS &&
+          volumeCloses == 2 && ejectRemoves == 0, "surprise removal closes without a slot request");
+
+    CheckVolumeOpenCases(disk);
+    CheckEjectLetters(disk);
+    CheckEjectIdentity(disk);
+    CheckEjectCacheFailure(disk);
+
+    logText[0] = 0;
+    check(DiskChange(other, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS && !other->Deleted &&
+          ejectRemoves == 0 && !Has("remove SRB status"),
+          "remove without a query keeps the present PDO without a slot request");
+    Detach(&hostA);
+    check(RdcuMsNtSide.Children(&hostA, a, 2) == 0 && !other->Deleted,
+          "a previously removed PDO stays alive when the bus reports it missing");
+    check(DiskChange(other, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS && other->Deleted &&
+          !Has("remove SRB status"), "a second REMOVE deletes the missing PDO at once");
+    CheckUnlinkedDisk(other);
+    RdcuMsNtSide.Gone(&hostA);
+    ObDereferenceObject(other);
+
+    ResetVolumeCases();
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS && ejectFlushes == 1 &&
+          Has("eject slot 2 cache flush SRB status 1"), "flush the cache at query before ordered removal");
+    writes = hostB.Inst->Units[0].Writes;
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 2, write10, 10, 512, SRB_FLAGS_DATA_OUT);
+    earlier = irp;
+    earlierSrb = srb;
+    earlier.Stack[1].Parameters.Scsi.Srb = &earlierSrb;
+    check(SendSrbIrp(&earlier) == STATUS_PENDING, "queue a write before removing the disk");
+    rescans = rawDiskRescans;
+    ObReferenceObject(disk); /* Keep a test reference after WDMHOST forgets the node. */
+    check(DiskChange(disk, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS && !disk->Deleted &&
+          earlier.Completed == 1 && ejectWrites == writes + 1 && ejectRemoves == 1 &&
+          volumeCloses == 2 && !volumes[0].Opened && !volumes[1].Opened &&
+          Has("eject slot 2 remove SRB status 1"),
+          "remove queues internal request 3 behind the write, closes handles and keeps the present PDO");
+    b[0] = NULL;
+    check(rawDiskRescans == rescans && hostB.Inst->Units[0].Prepared &&
+          RdcuMsNsSlot(&hostB.Inst->Units[0]) == 2,
+          "node-only removal prepares the unit without a Left notice");
+    check(RdcuMsNtSide.Children(&hostB, b, 2) == 1 && b[0] == disk,
+          "the same PDO is still in BusRelations after node-only removal");
+    if (b[0] != NULL) {
+        ObDereferenceObject(b[0]);
+    }
+    NewIrp();
+    irp.IoStatus.Status = STATUS_NOT_SUPPORTED;
+    check(DiskPnp(disk, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "restart the removed but present disk");
+    ResetVolumeCases();
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeOpens == 2 && volumes[0].Locked && volumes[1].Locked &&
+          volumes[0].Dismounts == 1 && volumes[1].Dismounts == 1,
+          "the next query after restart opens, locks and dismounts both volumes again");
+    check(DiskChange(disk, IRP_MN_CANCEL_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          volumeCloses == 2 && !volumes[0].Opened && !volumes[1].Opened && ejectRemoves == 1,
+          "cancel after restart closes the new handles");
+
+    Detach(&hostB);
+    check(rawDiskRescans == rescans + 1 && RdcuMsNtSide.Children(&hostB, b, 2) == 0 && !disk->Deleted,
+          "Left requests a rescan and the kept child disappears from BusRelations");
+    ObDereferenceObject(disk);
+    checkGoneDisk = disk;
+    RdcuMsNtSide.Gone(&hostB);
+    check(checkGoneDisk == NULL && disk->Deleted && volumeCloses == 2 && ejectRemoves == 1,
+          "Gone deletes the missing child even without a second REMOVE");
+    checkGoneDisk = NULL;
+    CheckUnlinkedDisk(disk);
+    ObDereferenceObject(disk);
+    RunScan();
+
+    /* Replug with the same slot and remove the parent with a query held. */
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    b[0] = NULL;
+    check(RdcuMsNtSide.Children(&hostB, b, 2) == 1 && dosOwned[2] && dosOwned[3],
+          "a replug reports a new child and reassigns the letters");
+    disk = (PDEVICE_OBJECT)b[0];
+    if (disk == NULL) {
+        return;
+    }
+    ResetVolumeCases();
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS && volumes[0].Locked && volumes[1].Locked,
+          "keep both locks until the parent is removed");
+    Detach(&hostB);
+    check(RdcuMsNtSide.Children(&hostB, b, 2) == 0 && !disk->Deleted,
+          "Left omits a reported child from bus relations until its removal");
+    RdcuMsNtSide.Gone(&hostB);
+    check(disk->Deleted && volumeCloses == 2 && ejectRemoves == 1,
+          "parent removal deletes its remaining child and drops locks without slot I/O");
+    ObDereferenceObject(disk);
+    RunScan();
+    check(rawDisks == NULL, "no raw disk PDO references left");
+}
+
+static void ReplugBeforeEjectSlotTurn(void)
+{
+    beforeEjectSlotTurn = NULL;
+    keepDetached = hostB.Inst;
+    Detach(&hostB);
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+}
+
+static void TestEjectReplug(void)
+{
+    PVOID pdos[2] = { NULL, NULL };
+    PDEVICE_OBJECT disk;
+    ULONG slot;
+    int removes = ejectRemoves;
+
+    expectEjectThread = 0;
+    BeginScanPort(3);
+    attachType = 0;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    slot = (ULONG)RdcuMsNsSlot(&hostB.Inst->Units[0]);
+    check(RdcuMsNtSide.Children(&hostB, pdos, 2) == 1, "report the disk before queuing an eject");
+    disk = (PDEVICE_OBJECT)pdos[0];
+    if (disk == NULL) {
+        return;
+    }
+    expectEjectThread = 1;
+    check(DiskChange(disk, IRP_MN_QUERY_REMOVE_DEVICE) == STATUS_SUCCESS,
+          "query removal before reusing the slot");
+    expectEjectThread = 0;
+    beforeEjectSlotTurn = ReplugBeforeEjectSlotTurn;
+    check(DiskChange(disk, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS &&
+          beforeEjectSlotTurn == NULL && disk->Deleted && ejectRemoves == removes &&
+          hostB.Inst != keepDetached && (ULONG)RdcuMsNsSlot(&hostB.Inst->Units[0]) == slot &&
+          !hostB.Inst->Units[0].Prepared && Has("remove SRB status a"),
+          "a queued eject skips the replacement in the same slot");
+    beforeEjectSlotTurn = NULL;
+    free(keepDetached);
+    keepDetached = NULL;
+    ObDereferenceObject(disk);
+
+    pdos[0] = NULL;
+    check(RdcuMsNtSide.Children(&hostB, pdos, 2) == 1, "report the disk before repeated arrival");
+    disk = (PDEVICE_OBJECT)pdos[0];
+    onExec = &hostB;
+    inNotice = 1;
+    RdcuMsNtSide.Arrived(&hostB, &hostB.Inst->Units[0]);
+    inNotice = 0;
+    onExec = NULL;
+    pdos[0] = pdos[1] = NULL;
+    check(RdcuMsNtSide.Children(&hostB, pdos, 2) == 1 && pdos[0] == disk && devices == 2,
+          "repeated arrival keeps the original PDO without allocating another");
+    ObDereferenceObject(disk);
+    ObDereferenceObject(pdos[0]);
+    if (pdos[1] != NULL) {
+        ObDereferenceObject(pdos[1]);
+    }
+    Detach(&hostB);
+    RdcuMsNtSide.Gone(&hostB);
+    RunScan();
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_ARGS(rdcumsntBody)
 {
@@ -4439,6 +5526,8 @@ RDCU_TEST_MAIN_ARGS(rdcumsntBody)
         TestCacheSrbs();
         TestCacheTwoUnits();
         TestStorageInventory();
+        TestEject();
+        TestEjectReplug();
     }
     check(pool == 0, "no memory left");
     check(devices == 1, "the port device alone stands");

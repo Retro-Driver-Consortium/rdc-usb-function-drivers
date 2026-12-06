@@ -652,7 +652,7 @@ that table:
 - `ZwWaitForSingleObject` is supplied by the NT kernel or the NT 3.1
   host, and by the WINWDM.386 scheduler on Windows 95.
 - `ZwLoadDriver` is supplied by the NT kernel. On Windows 95 the build
-  checks the WINWDM.386 refusal stub and its source ancestry.
+  checks the WINWDM.386 refusal stub in its source.
 - `RtlUnwind`, used by the resolver's exception handling, is supplied by
   the NT kernel. On Windows 95 the build requires its entry in
   `WkSehExports` and checks that the stage-2 loader searches that table.

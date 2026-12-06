@@ -329,6 +329,8 @@ ULONG UasSmartResult(const UAS_SMART_PLAN *plan, PUCHAR out, ULONG room,
    ceiling: 64 KiB on the I/O Supervisor side, RDCUUAS_COMMAND_MAX
    otherwise.
    Context: any. */
-ULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, BOOLEAN ios);
+ULONG UasRequestKB(ULONG value);
+ULONG UasPieceKB(ULONG value);
+ULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, ULONG iosKB);
 
 #endif

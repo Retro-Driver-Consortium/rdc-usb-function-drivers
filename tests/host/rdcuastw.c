@@ -143,6 +143,24 @@ static void good_reply(UAS_BR_POLICY *r, ULONG bytes)
     r->StepBytes = UAS_BR_POLICY_STEP_BYTES;
 }
 
+static void test_request_limit(void)
+{
+    static const ULONG accepted[] = { 64, 128, 256, 512, 1024 };
+    static const ULONG invalid[] = { 0, 63, 65, 127, 257, 1023, 1025, 0xFFFFFFFFUL };
+    unsigned int i;
+
+    for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++) {
+        CHECK_EQ(UasCommandLimit(0x200000, 0x200000, accepted[i]), accepted[i] * 1024,
+                 "own-IOS request limit preserves each exact setting");
+    }
+    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        CHECK_EQ(UasRequestKB(invalid[i]), 64, "invalid own-IOS request limits select 64 KiB");
+    }
+    CHECK_EQ(UasCommandLimit(0x80000, 0x40000, 1024), 0x40000, "pipe ceiling narrows request");
+    CHECK_EQ(UasCommandLimit(0x20000, 0x40000, 1024), 0x20000, "policy ceiling narrows request");
+    CHECK_EQ(UasCommandLimit(0x200000, 0x200000, 0), 0x200000, "other platforms keep engine limit");
+}
+
 static void test_policy(void)
 {
     UAS_BR_POLICY r;
@@ -1237,6 +1255,7 @@ static void test_no_ata_pt(void)
 RDCU_TEST_MAIN_VOID(rdcuastwBody)
 {
     test_policy();
+    test_request_limit();
     test_devlim();
     test_ids();
     test_pt_basics();

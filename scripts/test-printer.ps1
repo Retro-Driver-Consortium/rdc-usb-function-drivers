@@ -91,6 +91,10 @@ $Mutants = @(
        Edits = @(, @('                        RdcuPrQuirks((RDCUPR_U16)', '                        0 * RdcuPrQuirks((RDCUPR_U16)')) },
     @{ Name = 'wrong-interface'; Rule = 'the alternate chosen outside the interface the host names';
        Edits = @(, @('        OnlyInterface(cfg, info.ConfigLength, interface_number);', '        OnlyInterface(cfg, info.ConfigLength, 0);')) },
+    @{ Name = 'read-limit-takes-babble'; Rule = 'a read limit hides a babble failure';
+       Edits = @(, @('        } else if (op->GiveUp && st != RDCUCL_E_BABBLE) {', '        } else if (op->GiveUp) {')) },
+    @{ Name = 'read-cancel-copies-babble'; Rule = 'a cancelled read copies a babble count';
+       Edits = @(, @('    ULONG got = st == RDCUCL_E_BABBLE ? 0 : x->Actual;', '    ULONG got = x->Actual;')) },
     @{ Name = 'no-data-taken'; Rule = 'data taken on protocol 03 alone';
        Edits = @(, @("    else if (write && inst->Alt.Protocol == RDCUPR_PROTO_1284_4)$NL        st = RDCUPR_E_NO_DATA;$NL", "")) },
     @{ Name = 'id-no-fallback'; Rule = 'GET_DEVICE_ID not asked again with the plain interface';

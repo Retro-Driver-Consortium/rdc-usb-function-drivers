@@ -11,6 +11,7 @@
 #include "rdcumsip.h"
 #include "rdcumsib.h"
 #include "rdcuscmd.h"
+#include "rdcumem.h"
 
 /* winpdr.c's made-up geometry: 255 heads of 63 sectors. */
 #define IP_HEADS            255UL
@@ -54,9 +55,15 @@ int RdcuMsIpServed(const RDCUMS_UNIT_INFO *u, unsigned int kind)
 void RdcuMsIpSize(const RDCUMS_UNIT_INFO *u, unsigned int kind,
                   unsigned long *low, unsigned long *high)
 {
+    RdcuMsIpSizeBlock(u, RdcuMsIpBlockOf(kind), low, high);
+}
+
+void RdcuMsIpSizeBlock(const RDCUMS_UNIT_INFO *u, unsigned long block,
+                       unsigned long *low, unsigned long *high)
+{
     *low = 0;
     *high = 0;
-    if (!RdcuMsIpServed(u, kind)) {
+    if (block == 0 || !u->MediumReady || u->BlockSize != block) {
         return;
     }
     /* the last block's full address plus one */
@@ -76,13 +83,16 @@ static void IpPad(char *d, const unsigned char *s, unsigned int n)
 
 void RdcuMsIpDcb(const RDCUMS_UNIT_INFO *u, unsigned int kind, RDCUMS_IP_DCB *d)
 {
-    unsigned long block = RdcuMsIpBlockOf(kind);
-    unsigned long max;
+    RdcuMsIpDcbSized(u, kind, RdcuMsIpBlockOf(kind), RDCUMS_IP_MAX_XFER, RDCUMS_IP_MAX_SG, d);
+}
 
+void RdcuMsIpDcbSized(const RDCUMS_UNIT_INFO *u, unsigned int kind, unsigned long block,
+                       unsigned long max, unsigned int sg, RDCUMS_IP_DCB *d)
+{
     d->DeviceType = (unsigned char)(kind == RDCUMS_IP_CD ? RDCUMS_IP_TYPE_CDROM : RDCUMS_IP_TYPE_DISK);
     d->BusType = (unsigned char)(kind == RDCUMS_IP_CD ? RDCUMS_IP_BUS_SCSI : RDCUMS_IP_BUS_ESDI);
     d->Unit = u->Number;
-    d->MaxSg = (unsigned char)RDCUMS_IP_MAX_SG;
+    d->MaxSg = (unsigned char)sg;
     d->InquiryFlags[0] = d->DeviceType;
     d->InquiryFlags[1] = (unsigned char)(u->Removable != 0 ? 0x80U : 0U);
     d->Pad[0] = d->Pad[1] = 0;
@@ -103,10 +113,10 @@ void RdcuMsIpDcb(const RDCUMS_UNIT_INFO *u, unsigned int kind, RDCUMS_IP_DCB *d)
         d->DeviceFlags |= RDCUMS_IP_DEV_WRITEABLE;
     }
     d->DmdFlags = RDCUMS_IP_DMD_PHYSICAL | RDCUMS_IP_DMD_PROT_MODE;
-    if (kind == RDCUMS_IP_CD) {
+    if (block != 512UL) {
         d->DmdFlags |= RDCUMS_IP_DMD_NOT_512;
     }
-    RdcuMsIpSize(u, kind, &d->SectorsLow, &d->SectorsHigh);
+    RdcuMsIpSizeBlock(u, block, &d->SectorsLow, &d->SectorsHigh);
     d->BlockSize = block;
     d->Heads = IP_HEADS;
     d->SectorsPerTrack = IP_SPT;
@@ -118,7 +128,6 @@ void RdcuMsIpDcb(const RDCUMS_UNIT_INFO *u, unsigned int kind, RDCUMS_IP_DCB *d)
             d->Cylinders = 1;
         }
     }
-    max = RDCUMS_IP_MAX_XFER;
     if (u->MaxXfer != 0 && u->MaxXfer < max) {
         max = u->MaxXfer;
     }
@@ -133,21 +142,26 @@ void RdcuMsIpDcb(const RDCUMS_UNIT_INFO *u, unsigned int kind, RDCUMS_IP_DCB *d)
     IpPad(d->PortName, (const unsigned char *)IpPortName, 8);
 }
 
-/* A count of the IOR or of a pair in bytes, or ~0 when it is no whole
-   number of blocks. */
+#define IP_BAD_BYTES 0xFFFFFFFFUL
+
+/* A count of the IOR or of a pair in bytes, or the sentinel when it
+   does not fit the IOS byte count or is not block aligned. */
 static unsigned long IpBytes(unsigned long count, unsigned long flags, unsigned long block)
 {
-    if ((flags & RDCUMS_IP_F_CHAR) != 0) {
-        return (count % block) == 0 ? count : 0xFFFFFFFFUL;
+    if (block == 0 || count >= IP_BAD_BYTES) {
+        return IP_BAD_BYTES;
     }
-    if (count > 0xFFFFFFFFUL / block) {
-        return 0xFFFFFFFFUL;
+    if ((flags & RDCUMS_IP_F_CHAR) != 0) {
+        return (count % block) == 0 ? count : IP_BAD_BYTES;
+    }
+    if (count > (IP_BAD_BYTES - 1UL) / block) {
+        return IP_BAD_BYTES;
     }
     return count * block;
 }
 
-unsigned int RdcuMsIpBegin(const RDCUMS_IP_IOR *r, unsigned long blockSize,
-                           RDCUMS_IP_CUR *c)
+static unsigned int IpBegin(const RDCUMS_IP_IOR *r, unsigned long blockSize,
+                            RDCUMS_IP_CUR *c, unsigned int maxSg)
 {
     unsigned long total = IpBytes(r->Count, r->Flags, blockSize);
 
@@ -155,28 +169,59 @@ unsigned int RdcuMsIpBegin(const RDCUMS_IP_IOR *r, unsigned long blockSize,
     c->Done = 0;
     c->Entry = 0;
     c->EntryDone = 0;
-    if (total == 0xFFFFFFFFUL) {
+    if (total == IP_BAD_BYTES) {
         return RDCUMS_IP_BAD;
     }
     if ((r->Flags & RDCUMS_IP_F_SCATTER) != 0 && total != 0) {
         const RDCUMS_IP_SG *e = (const RDCUMS_IP_SG *)r->Buffer;
         unsigned long seen = 0;
+        unsigned int n = 0;
 
-        /* every pair the IOR reaches is a whole number of blocks */
-        for (; seen < total && e->Count != 0; e++) {
-            unsigned long b = IpBytes(e->Count, r->Flags, blockSize);
-            if (b == 0xFFFFFFFFUL) {
+        /* A large logical list must cover the whole IOP before any
+           write can reach the device. */
+        if (maxSg != 0 && e == 0) {
+            return RDCUMS_IP_BAD;
+        }
+        for (; seen < total; e++, n++) {
+            unsigned long b;
+
+            if (maxSg != 0 && n == maxSg) {
+                return RDCUMS_IP_BAD;
+            }
+            if (e->Count == 0) {
+                if (maxSg != 0) {
+                    return RDCUMS_IP_BAD;
+                }
+                break;
+            }
+            b = IpBytes(e->Count, r->Flags, blockSize);
+            if (b == IP_BAD_BYTES || (maxSg != 0 && e->Address == 0)) {
                 return RDCUMS_IP_BAD;
             }
             seen += (b > total - seen) ? total - seen : b;
         }
     }
+    if (maxSg != 0 && total != 0 && r->Buffer == 0) {
+        return RDCUMS_IP_BAD;
+    }
     c->Total = total;
     return RDCUMS_IP_GO;
 }
 
+unsigned int RdcuMsIpBegin(const RDCUMS_IP_IOR *r, unsigned long blockSize,
+                           RDCUMS_IP_CUR *c)
+{
+    return IpBegin(r, blockSize, c, 0);
+}
+
+unsigned int RdcuMsIpBeginLarge(const RDCUMS_IP_IOR *r, unsigned long block, RDCUMS_IP_CUR *c)
+{
+    return IpBegin(r, block, c, RDCUMS_IP_LARGE_SG);
+}
+
 /* Walk the logical list across noncontiguous buffers. A null buffer only
-   measures or advances; a short list stops at its zero-count pair. */
+   measures or advances; a short list stops at its zero-count pair.
+   IP_BAD_BYTES distinguishes a malformed span from a short list. */
 static unsigned long IpWalk(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                             RDCUMS_IP_CUR *c, unsigned long bytes,
                             unsigned char *buffer, int toBuffer)
@@ -187,8 +232,12 @@ static unsigned long IpWalk(const RDCUMS_IP_IOR *r, unsigned long blockSize,
     while (moved < bytes && list[c->Entry].Count != 0) {
         const RDCUMS_IP_SG *e = &list[c->Entry];
         unsigned long span = IpBytes(e->Count, r->Flags, blockSize);
-        unsigned long n = span - c->EntryDone;
+        unsigned long n;
 
+        if (span == IP_BAD_BYTES || c->EntryDone >= span) {
+            return IP_BAD_BYTES;
+        }
+        n = span - c->EntryDone;
         if (n > bytes - moved) {
             n = bytes - moved;
         }
@@ -196,11 +245,7 @@ static unsigned long IpWalk(const RDCUMS_IP_IOR *r, unsigned long blockSize,
             unsigned char *page = (unsigned char *)e->Address + c->EntryDone;
             const unsigned char *src = toBuffer ? page : buffer + moved;
             unsigned char *dst = toBuffer ? buffer + moved : page;
-            unsigned long i;
-
-            for (i = 0; i < n; i++) {
-                dst[i] = src[i];
-            }
+            RdcuMemCopy(dst, src, n);
         }
         moved += n;
         c->EntryDone += n;
@@ -214,7 +259,7 @@ static unsigned long IpWalk(const RDCUMS_IP_IOR *r, unsigned long blockSize,
 
 static unsigned int IpNext(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                            unsigned long maxXfer, const RDCUMS_IP_CUR *c,
-                           RDCUMS_IP_PIECE *p, int direct)
+                           RDCUMS_IP_PIECE *p, int direct, int large)
 {
     unsigned long take;
     unsigned long blocks;
@@ -235,6 +280,9 @@ static unsigned int IpNext(const RDCUMS_IP_IOR *r, unsigned long blockSize,
     if (c->Done >= c->Total) {
         return RDCUMS_IP_END;
     }
+    if (blockSize == 0) {
+        return RDCUMS_IP_BAD;
+    }
     take = c->Total - c->Done;
     if (maxXfer < blockSize) {
         maxXfer = blockSize;
@@ -245,8 +293,13 @@ static unsigned int IpNext(const RDCUMS_IP_IOR *r, unsigned long blockSize,
     }
     if ((r->Flags & RDCUMS_IP_F_SCATTER) != 0) {
         const RDCUMS_IP_SG *e = (const RDCUMS_IP_SG *)r->Buffer + c->Entry;
-        unsigned long first = IpBytes(e->Count, r->Flags, blockSize) - c->EntryDone;
+        unsigned long span = IpBytes(e->Count, r->Flags, blockSize);
+        unsigned long first;
 
+        if (span == IP_BAD_BYTES || (c->EntryDone != 0 && c->EntryDone >= span)) {
+            return RDCUMS_IP_BAD;
+        }
+        first = span - c->EntryDone;
         if (direct) {
             if (take > first) {
                 take = first;
@@ -264,10 +317,13 @@ static unsigned int IpNext(const RDCUMS_IP_IOR *r, unsigned long blockSize,
             if (first > gather) {
                 gather = first;
             }
-            if (take > gather) {
+            if (!large && take > gather) {
                 take = gather;
             }
             take = IpWalk(r, blockSize, &next, take, 0, 0);
+            if (take == IP_BAD_BYTES) {
+                return RDCUMS_IP_BAD;
+            }
         }
         if (take == 0) {
             return RDCUMS_IP_SHORT;
@@ -295,32 +351,51 @@ unsigned int RdcuMsIpNext(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                           unsigned long maxXfer, const RDCUMS_IP_CUR *c,
                           RDCUMS_IP_PIECE *p)
 {
-    return IpNext(r, blockSize, maxXfer, c, p, 0);
+    return IpNext(r, blockSize, maxXfer, c, p, 0, 0);
+}
+
+unsigned int RdcuMsIpNextLarge(const RDCUMS_IP_IOR *r, unsigned long block, unsigned long max,
+                               const RDCUMS_IP_CUR *c, RDCUMS_IP_PIECE *p)
+{
+    return IpNext(r, block, max, c, p, 0, 1);
+}
+
+unsigned long RdcuMsIpLargeTimeout(unsigned long bytes)
+{
+    /* The timed IOP still owns the absolute deadline and recovery reserve. */
+    return 4000UL + 1000UL * (bytes / 65536UL + ((bytes % 65536UL) != 0));
 }
 
 unsigned int RdcuMsIpNextDirect(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                                 unsigned long maxXfer, const RDCUMS_IP_CUR *c,
                                 RDCUMS_IP_PIECE *p)
 {
-    return IpNext(r, blockSize, maxXfer, c, p, 1);
+    return IpNext(r, blockSize, maxXfer, c, p, 1, 0);
 }
 
-void RdcuMsIpAdvance(const RDCUMS_IP_IOR *r, unsigned long blockSize,
-                     RDCUMS_IP_CUR *c, unsigned long bytes)
+int RdcuMsIpAdvance(const RDCUMS_IP_IOR *r, unsigned long blockSize,
+                    RDCUMS_IP_CUR *c, unsigned long bytes)
 {
-    c->Done += bytes;
-    if ((r->Flags & RDCUMS_IP_F_SCATTER) != 0) {
-        (void)IpWalk(r, blockSize, c, bytes, 0, 0);
+    RDCUMS_IP_CUR next = *c;
+
+    if (c->Done > c->Total || bytes > c->Total - c->Done ||
+        ((r->Flags & RDCUMS_IP_F_SCATTER) != 0 &&
+         IpWalk(r, blockSize, &next, bytes, 0, 0) != bytes)) {
+        return 0;
     }
+    next.Done += bytes;
+    *c = next;
+    return 1;
 }
 
-void RdcuMsIpCopyPiece(const RDCUMS_IP_IOR *r, unsigned long blockSize,
+int RdcuMsIpCopyPiece(const RDCUMS_IP_IOR *r, unsigned long blockSize,
                        const RDCUMS_IP_CUR *c, void *buffer, unsigned long bytes,
                        int toBuffer)
 {
     RDCUMS_IP_CUR here = *c;
 
-    (void)IpWalk(r, blockSize, &here, bytes, (unsigned char *)buffer, toBuffer);
+    return bytes < IP_BAD_BYTES &&
+           IpWalk(r, blockSize, &here, bytes, (unsigned char *)buffer, toBuffer) == bytes;
 }
 
 unsigned int RdcuMsIpStatus(unsigned int status, const unsigned char *sense,
@@ -461,18 +536,15 @@ void RdcuMsIpListCopy(const RDCUMS_IP_SG *list, unsigned long blockSize,
     }
     for (k = 0; k < 64U && list[k].Count != 0 && off < limit; k++) {
         unsigned long n = list[k].Count * unit;
-        unsigned long i;
         unsigned char *a = (unsigned char *)list[k].Address;
 
         if (n > limit - off) {
             n = limit - off;
         }
-        for (i = 0; i < n; i++) {
-            if (toBuffer) {
-                buffer[off + i] = a[i];
-            } else {
-                a[i] = buffer[off + i];
-            }
+        if (toBuffer) {
+            RdcuMemCopy(buffer + off, a, n);
+        } else {
+            RdcuMemCopy(a, buffer + off, n);
         }
         off += n;
     }

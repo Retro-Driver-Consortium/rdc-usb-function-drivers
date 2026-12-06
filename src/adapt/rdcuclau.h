@@ -321,7 +321,8 @@ void RdcuClAuBulkPlan(const RDCUCL_AU_PIPE *pipe, const RDCUCL_XFER *xfer,
 /* The transfer's status from its URB's mapped status and the bytes the
    URB moved (*actual, held at the transfer's Length): an IN that moved
    fewer bytes than its Length without RDCUCL_XF_SHORT_OK is
-   RDCUCL_E_SHORT, its bytes kept. The zero-length packet's URB, when it
+   RDCUCL_E_SHORT, its bytes kept. A successful IN reported over Length
+   is RDCUCL_E_BABBLE. The zero-length packet's URB, when it
    ran, is passed as zlp_status (RDCUCL_OK when none): its failure is the
    transfer's when the data's URB succeeded. Context: any. */
 RDCUCL_STATUS RdcuClAuBulkEnd(const RDCUCL_AU_PIPE *pipe,
@@ -341,7 +342,9 @@ RDCUCL_STATUS RdcuClAuIsoPlan(const RDCUCL_AU_PIPE *pipe,
 
 /* One packet's answer: its USBD status and the Length the URB gave back
    (IN: the bytes received; OUT: not read). Sets the packet's Status (the
-   USBD status mapped) and Actual (IN: held at its Length; OUT: its Length
+   USBD status mapped) and Actual (IN: the length the stack gave; a length
+   above the packet's Length proves none of its bytes, so the packet gets
+   RDCUCL_E_BABBLE when it answered success and Actual 0; OUT: its Length
    on success, else 0) and returns Actual. Context: any. */
 ULONG RdcuClAuIsoPacketEnd(const RDCUCL_AU_PIPE *pipe, RDCUCL_ISO_PACKET *pkt,
                            ULONG usbd, ULONG length);

@@ -240,8 +240,9 @@ void UasPdEndCmd(UAS_CMD *cmd, ULONG srbStatus);  /* a request ended at once */
 #if !defined(_WIN64)
 void UasFvBegin(PDRIVER_OBJECT driver, PUNICODE_STRING path);
 BOOLEAN UasFvOn(void);
+BOOLEAN UasFvNative(void);
 BOOLEAN UasFvRequest(PDEVICE_OBJECT dev, PIRP irp, NTSTATUS *status);
-void UasFvBind(UAS_FDO *fdo, const RDCUUAS_LUN_INFO *info);
+void UasFvBind(UAS_FDO *fdo, const RDCUUAS_LUN_INFO *info, ULONG pieceKB);
 void UasFvUnbind(UAS_FDO *fdo);
 BOOLEAN UasFvRelations(UAS_FDO *fdo, PIRP irp);
 void UasFvGone(UAS_FDO *fdo);

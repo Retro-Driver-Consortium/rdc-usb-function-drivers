@@ -12,11 +12,59 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define RDCU_IOTR_TEST
 #include "rdcumsis.h"
+#include "rdcumsdk.h"
 #include "rdcumsib.h"
+#include "rdcuiotr.h"
+
+#if defined(_MSC_VER) && _MSC_VER == 1200
+/* The gate vectors call its inline functions repeatedly. MSVC 6 may
+   leave calls out of line in the optimized host leg. */
+#pragma warning(disable: 4710)
+#endif
 
 #ifndef RDCU_IV_PUBLISH_MODE
 #define RDCU_IV_PUBLISH_MODE 1
+#endif
+
+#ifdef RDCU_IOS_PERF
+static ULONG PerfPieces[2], PerfBytes[2], PerfUrbs[2], PerfDone[2];
+static ULONG PerfEvents[RDCU_IP_EVENTS];
+
+static int PerfEnabled = 1;
+int RdcuIoPerfActive(void) { return PerfEnabled; }
+RDCU_IOTICK RdcuIoTrNow(void) { return 0; }
+LONG RdcuIoTrDepth(void) { return 0; }
+void RdcuIoTrIop(int change) { (void)change; }
+void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    (void)phase; (void)start; (void)end;
+}
+void RdcuIoTrSample(ULONG phase, RDCU_IOTICK ticks)
+{
+    (void)phase; (void)ticks;
+}
+void RdcuIoTrTurn(ULONG kind, RDCU_IOTICK start, ULONG items,
+                 ULONG done, ULONG budget, int depth)
+{
+    (void)kind; (void)start; (void)items; (void)done; (void)budget; (void)depth;
+}
+void RdcuIoPerfEvent(ULONG event)
+{
+    PerfEvents[event]++;
+}
+void RdcuIoPerfPiece(int write, ULONG bytes)
+{
+    PerfPieces[write]++;
+    PerfBytes[write] += bytes;
+}
+void RdcuIoPerfPieceDone(int write, ULONG urbs, const RDCU_IOT_SPLIT *split)
+{
+    (void)split;
+    PerfDone[write]++;
+    PerfUrbs[write] += urbs;
+}
 #endif
 
 static int checks;
@@ -60,6 +108,7 @@ static int submits;
 static int workerStalled;
 static RDCUMS_REQ *asyncReq;
 static int asyncSubmits;
+static void *asyncBridge;
 static int asyncBusy;
 static RDCUCL_STATUS submitAnswer;
 static int lockHeld;
@@ -84,6 +133,11 @@ ULONG RdcuMsUnitWakeGeneration(RDCUMS_UNIT *Unit)
 {
     (void)Unit;
     return fakeWakeGeneration;
+}
+
+void RdcuMsUnitLimitXfer(RDCUMS_UNIT *Unit, ULONG Bytes)
+{
+    Unit->Info.MaxXfer = Bytes;
 }
 
 void RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
@@ -116,9 +170,17 @@ RDCUCL_STATUS RdcuMsSubmit(RDCUMS_INST *Inst, RDCUMS_REQ *Req)
         check(asyncReq == NULL, "fake DPC: at most one disk piece in flight");
         asyncReq = Req;
         asyncSubmits++;
+        if (Req->AsyncPrivate != NULL) {
+            asyncBridge = Req->AsyncPrivate->Take(Req->Context, &Req->Timing);
+            check(asyncBridge != NULL, "fake DPC: pooled submit has private bridge storage");
+        }
         (void)Req->Timing.TryDispatch(Req->Timing.Context);
         if (asyncInline) {
             asyncReq = NULL;
+            if (asyncBridge != NULL) {
+                Req->AsyncPrivate->Put(asyncBridge, &Req->Timing, FALSE);
+                asyncBridge = NULL;
+            }
             Req->Status = RDCUMS_S_SUCCESS;
             Req->Transferred = Req->DataLength;
             Req->Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
@@ -345,7 +407,27 @@ static RDCUMS_IS_IO *FPop(RDCUMS_IS_REC *Rec)
     }
     return NULL;
 }
-static void FKick(void) { kicks++; }
+static RDCUMS_DPC_GATE *wakeGate;
+static void FKick(void)
+{
+    kicks++;
+    if (wakeGate != NULL) {
+        (void)RdcuMsDkPublish(wakeGate, 0);
+    }
+}
+static void FKickRaw(void)
+{
+    kicks++;
+    if (wakeGate != NULL) {
+        (void)RdcuMsDkPublish(wakeGate, 1);
+    }
+}
+static void FScanRaw(void)
+{
+    if (wakeGate != NULL) {
+        RdcuMsDkScanRaw(wakeGate);
+    }
+}
 static long FInc(long *p) { return ++*p; }
 static long FDec(long *p) { return --*p; }
 static int allocFail;
@@ -362,6 +444,7 @@ typedef union FakeHead {
 #define MAX_GRAVE 4096
 static void *grave[MAX_GRAVE];
 static int ngrave;
+static ULONG allocBytes;
 /* uncleared, as pool is */
 static void *FAlloc(unsigned long n)
 {
@@ -376,6 +459,7 @@ static void *FAlloc(unsigned long n)
     }
     h->N = n;
     allocs++;
+    allocBytes += n;
     memset(h + 1, 0xA5, n);
     return h + 1;
 }
@@ -383,6 +467,7 @@ static void FFree(void *p)
 {
     FAKE_HEAD *h = (FAKE_HEAD *)p - 1;
     allocs--;
+    allocBytes -= h->N;
     memset(p, 0xEE, h->N);
     if (ngrave < MAX_GRAVE) {
         grave[ngrave++] = h;
@@ -590,12 +675,21 @@ static void FDone(RDCUMS_IS_IO *Io)
 }
 static int holdNotes, holdChanges, holdReleases;
 static unsigned long holdDrained, holdOther;
+static int callbackAges, callbackStatuses;
+static unsigned long callbackAge, callbackStatus;
 
 static void FLog(const char *What, unsigned long A, unsigned long B)
 {
     (void)A;
-    (void)B;
     logs++;
+    if (strstr(What, "callback age") != NULL) {
+        callbackAges++;
+        callbackAge = B;
+    }
+    if (strstr(What, "callback IOR/SRB") != NULL) {
+        callbackStatuses++;
+        callbackStatus = B;
+    }
     if (strstr(What, "removal still held") != NULL) {
         holdNotes++;
     }
@@ -694,7 +788,7 @@ static const RDCUMS_IS_ENV env = {
     FLock, FUnlock, FPush, FPop, FKick, FInc, FDec, FAlloc, FFree, FPause,
     FChild, FUnchild, FCreateDdb, FFillDcb, FSizeDcb, FInsert,
     FBios, FDone, FLog, FTrace, FNow, FRearm, FQueueWork, FRetryPause,
-    FDrives, FQueryVolume
+    FDrives, FQueryVolume, FKickRaw, FScanRaw
 };
 
 /* The I/O Supervisor loads the port driver file for every present child
@@ -748,7 +842,8 @@ static void Drop(void)
 static void Reset(void)
 {
     RdcuMsIsInit(&env, 1);
-    asyncReq = NULL; asyncSubmits = 0; asyncBusy = 0; asyncInline = 0;
+    wakeGate = NULL;
+    asyncReq = NULL; asyncBridge = NULL; asyncSubmits = 0; asyncBusy = 0; asyncInline = 0;
     nreq = 0; submits = 0; workerStalled = 0; submitAnswer = RDCUCL_OK;
     nin = 0; nstopped = 0; kicks = 0; childFail = 0; childAsks = 0; unchilds = 0; nkid = 0; ddbs = 0; lastDevNode = 0;
     memset(kids, 0, sizeof(kids));
@@ -771,6 +866,8 @@ static void Reset(void)
     memset(volumeQueries, 0, sizeof(volumeQueries));
     holdNotes = holdChanges = holdReleases = 0;
     holdDrained = holdOther = 0;
+    callbackAges = callbackStatuses = 0;
+    callbackAge = callbackStatus = 0;
     unlocksToHold = 0;
     unlockHold = NULL;
     holdRequest = NULL;
@@ -986,6 +1083,35 @@ static void TestPure(void)
     sg[0].Count = 1000; sg[1].Count = 1048;
     check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_BAD, "begin: a byte pair of no whole block");
     sg[0].Count = 3; sg[1].Count = 5;
+
+    r.Flags = 0;
+    r.Count = 0x7FFFFFUL;
+    check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_GO && c.Total == 0xFFFFFE00UL,
+          "begin: largest whole 512-byte block count fits");
+    r.Count++;
+    check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_BAD && c.Total == 0 &&
+          RdcuMsIpBegin(&r, 0, &c) == RDCUMS_IP_BAD,
+          "begin: overflowing IOR and zero block size refused");
+
+    r.Flags = RDCUMS_IP_F_SCATTER;
+    r.Count = 4;
+    sg[0].Count = 1;
+    sg[1].Count = 0x800000UL;
+    check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_BAD &&
+          RdcuMsIpBeginLarge(&r, 512, &c) == RDCUMS_IP_BAD,
+          "begin: overflowing pair refused before any piece is sent");
+    sg[1].Count = 3;
+    check(RdcuMsIpBegin(&r, 512, &c) == RDCUMS_IP_GO, "begin: repaired pair");
+    sg[1].Count = 0x800000UL;
+    check(RdcuMsIpNext(&r, 512, 4096, &c, &p) == RDCUMS_IP_BAD && p.Bytes == 0,
+          "next: gather refuses an overflowing later pair");
+    check(!RdcuMsIpAdvance(&r, 512, &c, 2048) && c.Done == 0 && c.Entry == 0,
+          "advance: malformed walk leaves the cursor at the original piece");
+    check(RdcuMsIpAdvance(&r, 512, &c, 512) &&
+          RdcuMsIpNextDirect(&r, 512, 4096, &c, &p) == RDCUMS_IP_BAD && p.Bytes == 0,
+          "direct: refuses an overflowing current pair");
+    check(!RdcuMsIpCopyPiece(&r, 512, &c, data, 512, 1),
+          "copy: refuses an overflowing current pair");
 
     /* answers */
     check(RdcuMsIpStatus(RDCUMS_S_SUCCESS, NULL, 0) == RDCUMS_IP_S_SUCCESS, "status: success");
@@ -3619,6 +3745,52 @@ static void TestPublishedIngressDeadline(void)
     RdcuMsIsSide.Left(NULL, &disk);
 }
 
+static int ingressTimerActive;
+
+static void FakeIngressTimer(int Active)
+{
+    check(lockHeld, "ingress timer is programmed under the side lock");
+    ingressTimerActive = Active;
+}
+
+static void TestIngressTimerLifecycle(void)
+{
+    Reset();
+    ingressTimerActive = 0;
+    RdcuMsIsEnableIngressTimer(FakeIngressTimer);
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    MakeUnit(&disk2, 0, 0, 512, 99999);
+    disk2.Info.Number = 1;
+    Arrive(&disk);
+    Arrive(&disk2);
+    check(ingressTimerActive, "ingress timer: first arrival enables the timer");
+    RdcuMsIsSide.Left(NULL, &disk);
+    check(ingressTimerActive, "ingress timer: another live unit keeps it enabled");
+    RdcuMsIsSide.Left(NULL, &disk2);
+    check(!ingressTimerActive, "ingress timer: last departure cancels before the sweep");
+    Drop();
+    Arrive(&disk);
+    check(ingressTimerActive, "ingress timer: reattachment enables the timer again");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+#ifdef RDCU_IOS_PERF
+static void TestIngressTimerOff(void)
+{
+    Reset();
+    ingressTimerActive = 0;
+    PerfEnabled = 0;
+    RdcuMsIsEnableIngressTimer(FakeIngressTimer);
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    check(!ingressTimerActive, "perf off: arrival leaves the ingress timer disabled");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+    PerfEnabled = 1;
+}
+#endif
+
 static void TestWatchdogEarliest(void)
 {
     RDCUMS_IS_REC *rec;
@@ -3648,6 +3820,7 @@ static void TestWatchdogEarliest(void)
     check(ndone == 1 && doneIo[0] == first && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
           watchdogDelay != 0, "watchdog: only the earlier IOP expires");
     RdcuMsIsSide.Left(NULL, &disk);
+    check(watchdogDelay == 0, "watchdog: removal cancels before the next calldown");
     RdcuMsIsDpc();
     RdcuMsIsWatchdog();
     check(ndone == 2 && doneIo[1] == later && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
@@ -3726,6 +3899,11 @@ static void CompleteAsync(UCHAR status, UCHAR scsi, ULONG proof, ULONG bytes)
     RDCUMS_REQ *q = asyncReq;
 
     asyncReq = NULL;
+    if (asyncBridge != NULL) {
+        q->AsyncPrivate->Put(asyncBridge, &q->Timing,
+                            (BOOLEAN)(status == RDCUMS_S_KEPT || (proof & RDCUST_HANDBACK) == 0));
+        asyncBridge = NULL;
+    }
     q->Proof.Flags = proof;
     CompleteReq(q, status, scsi, NULL, bytes);
 }
@@ -3751,6 +3929,61 @@ static RDCUMS_IS_IO *AsyncDiskRequest(RDCUMS_IS_REC *rec, unsigned int op, ULONG
     Request(io);
     RdcuMsIsDpc();
     return io;
+}
+
+static void TestCallbackLog(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_REQ *q;
+    unsigned long ages[] = { 999, 1000, 1 };
+    int async, i, before;
+
+    for (async = 0; async <= 1; async++) {
+        if (async) {
+            rec = StartAsyncDisk();
+        } else {
+            Reset();
+            nio = 0;
+            EnableFakeWatchdog();
+            MakeUnit(&disk, 0, 0, 512, 99999);
+            Arrive(&disk);
+            Load();
+            rec = RecOf(0);
+        }
+        for (i = 0; i < 3; i++) {
+            UCHAR status = (UCHAR)(i == 2 ? RDCUMS_S_NO_DEVICE : RDCUMS_S_SUCCESS);
+            unsigned long bytes = i == 2 ? 0UL : 512UL;
+
+            before = logs;
+            callbackAges = callbackStatuses = 0;
+            (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+            q = async ? asyncReq : Take();
+            check(q != NULL && logs == before, "callback log: a timed submit is quiet");
+            if (q == NULL) {
+                break;
+            }
+            nowMs += ages[i];
+            if (async) {
+                CompleteAsync(status, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, bytes);
+                RdcuMsIsDpc();
+            } else {
+                CompleteReq(q, status, 0, NULL, bytes);
+            }
+            check(ndone == i + 1 &&
+                  doneStatus[i] == (i == 2 ? RDCUMS_IP_S_NO_DEVICE : RDCUMS_IP_S_SUCCESS),
+                  "callback log: IOS receives the answer");
+            if (i == 0) {
+                check(logs == before && callbackAges == 0 && callbackStatuses == 0,
+                      "callback log: a fast success is quiet");
+            } else {
+                check(callbackAges == 1 && callbackStatuses == 1 && callbackAge == ages[i] &&
+                      callbackStatus == ((unsigned long)doneStatus[i] << 8),
+                      "callback log: a slow or failed IOP logs its age and status");
+            }
+        }
+        RdcuMsIsSide.Left(NULL, &disk);
+        Drop();
+    }
 }
 
 static void AsyncHolding(RDCUMS_IS_IO *io)
@@ -3869,6 +4102,551 @@ static void TestAsyncDisk(void)
     Drop();
 }
 
+static unsigned char largeData[0x200000 + 4096];
+
+static void TestLargeIos(void)
+{
+    static const ULONG caps[] = { 0x20000, 0x40000, 0x80000, 0x100000 };
+    RDCUMS_IP_SG sg[257];
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    ULONG block, bytes, done, want, i, mode, cap, total;
+
+    for (i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        for (mode = 0; mode < 2; mode++) {
+            ULONG j;
+
+            Reset();
+            EnableFakeWatchdog();
+            RdcuMsIsEnableAsyncDisk();
+            block = mode ? 4096UL : 512UL;
+            cap = caps[i];
+            total = mode ? 0x100000UL + block : 0x100000UL;
+            if (i == 2 && mode == 0) {
+                total = 0x200000;
+            }
+            MakeUnit(&disk, 0, 0, block, 0xFFFFFFFFUL);
+            disk.Info.Protocol = RDCUMS_PROTOCOL_UAS;
+            disk.Info.MaxXfer = cap;
+            Arrive(&disk);
+            Load();
+            rec = RecOf(0);
+            check(rec->Fields.MaxXfer == cap && rec->Fields.MaxSg == 255 &&
+                  rec->Fields.BlockSize == block && rec->Blocks == 2 &&
+                  rec->FreeBlocks->Room == cap && rec->FreeBlocks->Next->Room == cap &&
+                  !!(rec->Fields.DmdFlags & RDCUMS_IP_DMD_NOT_512) == !!mode,
+                  "large IOS: aligned DCB and two full-sized data blocks");
+            memset(largeData, mode ? 0 : 0x5C, total);
+            io = Iop(rec, mode ? RDCUMS_IP_READ : RDCUMS_IP_WRITE, mode ? 0xFFFFFFF1UL : 7UL,
+                     total / block, largeData);
+            if (mode) {
+                for (j = 0; j < 32; j++) {
+                    sg[j].Count = 32768 / block;
+                    sg[j].Address = largeData + j * 32768;
+                }
+                sg[32].Count = 1;
+                sg[32].Address = largeData + 0x100000;
+                sg[33].Count = 0;
+                io->Ior.Buffer = sg;
+                io->Ior.Flags = RDCUMS_IP_F_SCATTER;
+            }
+            Request(io);
+            RdcuMsIsDpc();
+            for (done = 0; done < total; done += bytes) {
+                bytes = total - done < cap ? total - done : cap;
+                want = 4000UL + ((bytes + 65535UL) / 65536UL) * 1000UL;
+                check(asyncReq != NULL && ndone == 0 && nreq == 0, "large IOS: serial DPC piece");
+                if (asyncReq == NULL) {
+                    break;
+                }
+                check(asyncReq->DataLength == bytes && asyncReq->TimeoutMs == want &&
+                      asyncReq->Timing.DeadlineMs == io->DeadlineMs &&
+                      asyncReq->CdbLength == (mode ? 16 : 10),
+                      "large IOS: exact length, scaled timeout, original deadline and CDB form");
+                if (mode) {
+                    memset(asyncReq->Data, 0x6D, bytes);
+                } else {
+                    check(((UCHAR *)asyncReq->Data)[0] == 0x5C &&
+                          ((UCHAR *)asyncReq->Data)[bytes - 1] == 0x5C,
+                          "large IOS: write gathered through the last byte");
+                }
+                CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, bytes);
+                RdcuMsIsDpc();
+                if (mode) {
+                    check(largeData[done] == 0x6D && largeData[done + bytes - 1] == 0x6D,
+                          "large IOS: scatter landed at the cursor and covered the full piece");
+                }
+            }
+            check(done == total && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS &&
+                  (ULONG)asyncSubmits == (total + cap - 1) / cap, "large IOS: every byte, one IOP callback");
+            RdcuMsIsSide.Left(NULL, &disk);
+            Drop();
+            check(allocs == allocBase, "large IOS: both reserves released on removal");
+        }
+    }
+
+    /* Accept every advertised entry, but never read a 256th descriptor. */
+    memset(sg, 0, sizeof(sg));
+    for (i = 0; i < 256; i++) {
+        sg[i].Count = 1;
+        sg[i].Address = largeData + i * 512;
+    }
+    {
+        RDCUMS_IP_CUR cur;
+        RDCUMS_IP_IOR ior;
+        RDCUMS_IP_DCB d;
+
+        memset(&ior, 0, sizeof(ior));
+        ior.Flags = RDCUMS_IP_F_SCATTER;
+        ior.Buffer = sg;
+        ior.Count = 255;
+        check(RdcuMsIpBeginLarge(&ior, 512, &cur) == RDCUMS_IP_GO, "large IOS: 255 entries admitted");
+        ior.Count++;
+        check(RdcuMsIpBeginLarge(&ior, 512, &cur) == RDCUMS_IP_BAD, "large IOS: 256 entries refused");
+        ior.Count = 32;
+        sg[4].Count = 0;
+        check(RdcuMsIpBeginLarge(&ior, 512, &cur) == RDCUMS_IP_BAD, "large IOS: short SG refused before write");
+        sg[4].Count = 1;
+        sg[4].Address = NULL;
+        check(RdcuMsIpBeginLarge(&ior, 512, &cur) == RDCUMS_IP_BAD, "large IOS: missing fragment address refused");
+        ior.Count = 513;
+        ior.Flags |= RDCUMS_IP_F_CHAR;
+        check(RdcuMsIpBeginLarge(&ior, 512, &cur) == RDCUMS_IP_BAD, "large IOS: odd byte count refused");
+        RdcuMsIpDcbSized(&disk.Info, RDCUMS_IP_DISK, 4096, 0x40001, 255, &d);
+        check(d.MaxXfer == 0x40000, "large IOS: DCB maximum rounded down to a block");
+    }
+
+    Reset();
+    EnableFakeWatchdog();
+    RdcuMsIsEnableAsyncDisk();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    disk.Info.Protocol = RDCUMS_PROTOCOL_UAS;
+    disk.Info.MaxXfer = 0x40000;
+    failAllocCall = allocCalls + 3;  /* record, first large block, second fails */
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    check(rec->Fields.MaxXfer == 0x10000 && rec->Fields.MaxSg == 16 &&
+          disk.Info.MaxXfer == 0x10000 && rec->Blocks == 2 &&
+          rec->FreeBlocks->Room == 0x10000 && rec->FreeBlocks->Next->Room == 0x10000,
+          "large IOS: a partial allocation falls back before DCB publication");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+    check(allocs == allocBase, "large IOS: partial large reserve freed on fallback");
+
+    Reset();
+    EnableFakeWatchdog();
+    RdcuMsIsEnableAsyncDisk();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    disk.Info.Protocol = RDCUMS_PROTOCOL_UAS;
+    disk.Info.MaxXfer = 0x100000;
+    disk2 = disk;
+    disk2.Info.Number = 1;
+    Arrive(&disk);
+    Arrive(&disk2);
+    Load();
+    check(disk.Info.MaxXfer == 0x100000 && disk2.Info.MaxXfer == 0x10000,
+          "large IOS: aggregate budget forces the second 1 MiB disk to fall back");
+    RdcuMsIsSide.Left(NULL, &disk);
+    RdcuMsIsSide.Left(NULL, &disk2);
+    Drop();
+    check(allocs == allocBase, "large IOS: budget all released after both disks leave");
+
+    Reset();
+    EnableFakeWatchdog();
+    RdcuMsIsEnableAsyncDisk();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    disk.Info.Protocol = RDCUMS_PROTOCOL_UAS;
+    disk.Info.MaxXfer = 0x40000;
+    disk.Info.IosPieceBytes = 0x10000;
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    fakeWakeGeneration = 7;
+    io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 129);
+    check(rec->Fields.MaxXfer == 0x40000 && asyncReq != NULL &&
+          asyncReq->DataLength == 0x10000 && io->Cur.Total == 0x10200,
+          "large IOS: smaller piece cap leaves the DCB maximum alone");
+    check(asyncReq != NULL && asyncReq->TimeoutMs == 0 &&
+          asyncReq->Timing.ActiveMs == 55000 && asyncReq->Timing.WakeGeneration == 7,
+          "large IOS: unconfirmed readiness keeps the wake budget");
+    if (asyncReq != NULL) {
+        RDCUMS_REQ *kept = asyncReq;
+
+        CompleteAsync(RDCUMS_S_KEPT, 0, 0, 0);
+        RdcuMsIsDpc();
+        check(refillQueued && rec->Blocks == 1 && RdcuMsIsKept() == 1 &&
+              ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE,
+              "large IOS: kept storage is retired before the single failed callback");
+        RunRefill();
+        check(rec->Blocks == 2 && rec->FreeBlocks->Room == 0x40000,
+              "large IOS: work refills at the same size");
+        FFree(kept);  /* the fake lower layer no longer needs the retained block */
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+    check(allocs == allocBase, "large IOS: remaining reserve released on removal");
+}
+
+static void StartPooledDisk(ULONG limit)
+{
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    RdcuMsIsEnableAsyncDisk();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    disk.Info.Protocol = RDCUMS_PROTOCOL_UAS;
+    disk.Info.MaxXfer = limit;
+    disk.Info.IosBridgeHeader = 512; /* fake transport's private header */
+}
+
+static void TestShortPooledRead(void)
+{
+    RDCUMS_IS_REC *rec;
+    ULONG i;
+
+    StartPooledDisk(0x10000);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    memset(data, 0x5A, 0x10000);
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 128);
+    check(asyncReq != NULL && asyncReq->Data != data && asyncReq->DataLength == 0x10000,
+          "pooled short READ: the engine uses the reserve, not the IOS buffer");
+    if (asyncReq != NULL) {
+        memset(asyncReq->Data, 0xE5, 0x10000);
+        memset(asyncReq->Data, 0x33, 513);
+        CompleteAsync(RDCUMS_S_ERROR, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 513);
+        RdcuMsIsDpc();
+    }
+    for (i = 0; i < 0x10000 && data[i] == (i < 513 ? 0x33 : 0x5A); i++) {
+    }
+    check(i == 0x10000 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_MEDIA_ERROR,
+          "pooled short READ: scatter copies only the reported prefix into IOS");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestDefaultBridgeReserve(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    unsigned long callsBefore;
+    long before;
+    RDCUMS_IS_BLK *old;
+    RDCUST_TIMING stale;
+    ULONG used = allocBytes;
+    ULONG charged;
+    int retired = 0;
+
+    StartPooledDisk(0x10000);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    check(rec != NULL && rec->Fields.MaxXfer == 0x10000 &&
+          rec->Blocks == 1 && rec->BridgeBlocks == 2 && allocs == allocBase + 4,
+          "bridge reserve: default has one side block and two bridge blocks");
+    check(allocBytes - used >= 0x10000 && allocBytes - used < 0x12000,
+          "bridge reserve: default charges exactly one payload and two small headers");
+    callsBefore = allocCalls;
+    allocFail = 1;
+    asyncInline = 1;
+    memset(data, 0x5A, 0x10000);
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 128);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS &&
+          allocCalls == callsBefore && rec->FreeBlocks != NULL &&
+          rec->FreeBlocks->Refs == 1 && rec->FreeBlocks->Bridge == NULL,
+          "bridge reserve: inline 64 KiB WRITE returns exactly one lease without allocation");
+    asyncInline = 0;
+    allocFail = 0;
+
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 0x800000UL);
+    check(ndone == 2 && doneStatus[1] == RDCUMS_IP_S_INVALID_COMMAND && asyncSubmits == 1,
+          "async disk: overflowing write count is answered without a transport request");
+
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 128);
+    before = allocs;
+    if (asyncReq != NULL) {
+        old = io->Blk;
+        stale = asyncReq->Timing;
+        stale.Attempt++;
+        asyncReq->AsyncPrivate->Put(asyncBridge, &stale, FALSE);
+        check(old->Refs == 2 && old->Bridge != NULL &&
+              asyncReq->Data == (void *)(old + 1) && asyncReq->Data != data &&
+              memcmp(asyncReq->Data, data, 0x10000) == 0,
+              "bridge reserve: stale handback leaves the gathered reserve leased");
+        charged = allocBytes;
+        nowMs = io->DeadlineMs;
+        RdcuMsIsWatchdog();
+        retired = ndone == 3 && doneStatus[2] == RDCUMS_IP_S_TIME_OUT &&
+                  rec->Blocks == 0 && rec->FreeBlocks == NULL &&
+                  old->Io == NULL && old->Refs == 2 && allocBytes == charged &&
+                  rec->BridgeBlocks == 1 && rec->FreeBridge != NULL;
+        allocFail = 1;
+        RunRefill();
+        retired = retired && rec->Blocks == 0 && rec->FreeBlocks == NULL &&
+                  allocBytes == charged;
+        allocFail = 0;
+        nowMs += 10;
+        /* Clean handback rechecks refill even if work previously failed. */
+        CompleteAsync(RDCUMS_S_NO_DEVICE, 0, RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+        RunRefill();
+        retired = retired && rec->Blocks == 1 && rec->FreeBlocks != old &&
+                  rec->BridgeBlocks == 2 && ndone == 3 && allocs == before && allocBytes == charged;
+    }
+    check(retired, "bridge reserve: watchdog replaces the leased payload and late return frees it once");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+    check(allocs == allocBase, "bridge reserve: the minimum pool is released on removal");
+}
+
+static void TestBridgeReserve(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_BLK owner[3];
+    const RDCUMS_PRIVATE *ops;
+    void *memory[3];
+    RDCUMS_IS_BLK *kept;
+    void *keptHeader;
+    RDCUST_TIMING timing;
+    ULONG charged;
+    unsigned long until;
+    unsigned long callsBefore;
+    long before;
+    int i;
+
+    StartPooledDisk(0x20000);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    check(rec != NULL && rec->Fields.MaxXfer == 0x20000 &&
+          rec->Blocks == 2 && rec->BridgeBlocks == 3,
+          "bridge reserve: five resident blocks at the opt-in limit");
+    callsBefore = allocCalls;
+    allocFail = 1;
+    memset(data, 0x5A, 0x10000);
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 128);
+    check(asyncReq != NULL && asyncBridge != NULL && asyncReq->DataLength == 0x10000 &&
+          allocCalls == callsBefore && memcmp(asyncReq->Data, data, 0x10000) == 0,
+          "bridge reserve: one 64 KiB write starts with hot allocations disabled");
+    ops = asyncReq != NULL ? asyncReq->AsyncPrivate : NULL;
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 0x10000);
+    }
+    RdcuMsIsDpc();
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS && allocCalls == callsBefore,
+          "bridge reserve: no memory error or hot pool call for 64 KiB");
+    allocFail = 0;
+    if (ops == NULL) {
+        check(0, "bridge reserve: side supplies ownership callbacks");
+        return;
+    }
+
+    memset(owner, 0, sizeof(owner));
+    memset(&timing, 0, sizeof(timing));
+    for (i = 0; i < 3; i++) {
+        owner[i].Record = rec;
+        owner[i].Refs = 1;
+        memory[i] = ops->Take(&owner[i], &timing);
+        check(memory[i] != NULL, "bridge reserve: each preallocated header can be borrowed");
+    }
+    check(rec->FreeBridge == NULL && rec->BridgeBlocks == 3,
+          "bridge reserve: all preallocated headers are busy");
+    callsBefore = allocCalls;
+    nowMs = 0xFFFFFFF8UL;
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 128);
+    until = io->DeadlineMs;
+    check(asyncReq == NULL && ndone == 1 && allocCalls == callsBefore &&
+          io->ReserveWait && io->Attempt == 1,
+          "bridge reserve: empty header pool queues without calling the transport");
+    nowMs = 12;
+    if (memory[0] != NULL) {
+        ops->Put(memory[0], &timing, FALSE);
+    }
+    RdcuMsIsDpc();
+    check(asyncReq != NULL && asyncReq->Timing.AdmissionMs == io->RetryCredit &&
+          io->RetryCredit == 1980UL && io->DeadlineMs == until && io->Attempt == 1,
+          "bridge reserve: a refill resumes promptly and charges only elapsed credit across wrap");
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 0x10000);
+    }
+    RdcuMsIsDpc();
+    check(ndone == 2 && doneStatus[1] == RDCUMS_IP_S_SUCCESS,
+          "bridge reserve: the waiting write completes exactly once");
+
+    /* Make all three blocks busy again, then expire the next unsent piece. */
+    memory[0] = ops->Take(&owner[0], &timing);
+    nowMs = 0xFFFFFFF8UL;
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 128);
+    nowMs = (ULONG)(io->ReserveSince + io->RetryCredit);
+    RdcuMsIsDpc();
+    check(asyncReq == NULL && ndone == 3 && doneStatus[2] == RDCUMS_IP_S_TIME_OUT &&
+          rec->FenceGen == 0, "bridge reserve: equality expires an unsent wait without a fence");
+    for (i = 0; i < 3; i++) {
+        if (memory[i] != NULL) {
+            ops->Put(memory[i], &timing, FALSE);
+        }
+    }
+
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 128);
+    before = allocs;
+    kept = io->Blk;
+    keptHeader = kept != NULL ? kept->Bridge : NULL;
+    charged = allocBytes;
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_KEPT, 0, 0, 0);
+    }
+    RdcuMsIsDpc();
+    check(ndone == 4 && rec->Blocks == 1 && rec->BridgeBlocks == 2 &&
+          RdcuMsIsKept() == 2 && allocBytes == charged && allocs == before,
+          "bridge reserve: permanent KEPT quarantines and charges payload and header");
+    RunRefill();
+    RdcuMsIsSide.Left(NULL, &disk);
+    RunRefill();
+    Drop();
+    check(allocs == allocBase + 2, "bridge reserve: only the two KEPT allocations survive removal");
+    if (keptHeader != NULL) {
+        FFree(keptHeader);
+    }
+    if (kept != NULL) {
+        FFree(kept);
+    }
+    check(allocs == allocBase, "bridge reserve: fake releases its kept storage");
+}
+
+static void TestSharedReplayAndRemoval(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    RDCUMS_IS_BLK *old;
+    void *payload;
+
+    StartPooledDisk(0x10000);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    asyncBusy = 1;
+    memset(data, 0x41, 512);
+    io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    old = io->Blk;
+    check(asyncReq == NULL && old != NULL && old->Refs == 1 && old->Bridge == NULL,
+          "shared reserve: unit gate refusal leaves no DMA lease");
+    asyncBusy = 0;
+    nowMs += watchdogDelay;
+    RdcuMsIsDpc();
+    if (asyncReq != NULL) {
+        payload = asyncReq->Data;
+        CompleteAsync(RDCUMS_S_ERROR, 0x08, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+        check(old->Refs == 1 && old->Bridge == NULL && ndone == 0,
+              "shared reserve: withdrawal returns the lease but keeps the WRITE snapshot");
+        memset(data, 0x52, 512);
+        nowMs += watchdogDelay;
+        RdcuMsIsDpc();
+        check(asyncReq != NULL && asyncReq->Data == payload && old->Refs == 2 &&
+              ((UCHAR *)payload)[0] == 0x41 && ((UCHAR *)payload)[511] == 0x41,
+              "shared reserve: retry leases the original WRITE snapshot after caller reuse");
+    } else {
+        check(0, "shared reserve: expected first submit after unit gate refusal");
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && asyncReq != NULL &&
+          old != NULL && old->Io == NULL && old->Bridge != NULL && old->Refs == 2 &&
+          rec->FreeBlocks == NULL,
+          "shared reserve: removal answers the IOP while DMA retains the detached payload");
+    if (asyncReq != NULL) {
+        memset(data, 0x63, 512);
+        check(((UCHAR *)asyncReq->Data)[0] == 0x41,
+              "shared reserve: IOS buffer reuse after removal cannot alter outstanding DMA");
+        CompleteAsync(RDCUMS_S_NO_DEVICE, 0, RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+    }
+    RunRefill();
+    Drop();
+    check(ndone == 1 && allocs == allocBase,
+          "shared reserve: late handback after removal releases the lease and answers nobody");
+}
+
+static void TestBridgeBudget(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_UNIT small[4];
+    unsigned long callsBefore;
+    int i;
+
+    StartPooledDisk(0x10000);
+    disk.Info.IosBridgeHeader = 0xFFFFFFFFUL;
+    callsBefore = allocCalls;
+    Arrive(&disk);
+    check(childAsks == 0 && allocCalls == callsBefore + 1 && allocs == allocBase,
+          "bridge reserve: overflowing bridge sum refused before pool allocation");
+
+    StartPooledDisk(0x20000);
+    disk.Info.IosBridgeHeader = 0x55555555UL;
+    callsBefore = allocCalls;
+    Arrive(&disk);
+    check(childAsks == 0 && allocCalls == callsBefore + 1 && allocs == allocBase,
+          "bridge reserve: overflowing bridge total refused at both limits");
+
+    StartPooledDisk(0x100000);
+    disk2 = disk;
+    disk2.Info.Number = 1;
+    Arrive(&disk);
+    Arrive(&disk2);
+    Load();
+    rec = RecOf(0);
+    check(rec != NULL && disk.Info.MaxXfer == 0x100000 && rec->Blocks == 2 &&
+          rec->Fields.MaxXfer == 0x100000 && disk2.Info.MaxXfer == 0x10000,
+          "bridge reserve: one 1 MiB reserve fits and its sibling falls back under 4 MiB");
+    RdcuMsIsSide.Left(NULL, &disk);
+    RdcuMsIsSide.Left(NULL, &disk2);
+    Drop();
+    check(allocs == allocBase, "bridge reserve: fallback and raised charges released at removal");
+
+    StartPooledDisk(0x100000);
+    disk2 = disk;
+    disk2.Info.Number = 1;
+    disk2.Info.MaxXfer = 0xE0000;
+    Arrive(&disk);
+    Arrive(&disk2);
+    for (i = 0; i < 4; i++) {
+        small[i] = disk;
+        small[i].Info.Number = (UCHAR)(i + 2);
+        small[i].Info.MaxXfer = 0x10000;
+        Arrive(&small[i]);
+    }
+    check(childAsks == 5, "bridge reserve: the default side payload also counts against 4 MiB");
+    RdcuMsIsSide.Left(NULL, &disk);
+    RdcuMsIsSide.Left(NULL, &disk2);
+    for (i = 0; i < 4; i++) {
+        RdcuMsIsSide.Left(NULL, &small[i]);
+    }
+    Drop();
+    check(allocs == allocBase, "bridge reserve: failed default charge is unwound");
+
+    StartPooledDisk(0x40000);
+    callsBefore = allocCalls;
+    failAllocCall = callsBefore + 5; /* record, two side blocks, first bridge, failed second bridge */
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    check(rec != NULL && rec->Blocks == 1 && rec->BridgeBlocks == 2 &&
+          rec->Fields.MaxXfer == 0x10000 && childAsks == 1 &&
+          allocs == allocBase + 4 && allocCalls == callsBefore + 8,
+          "bridge reserve: partial bridge provisioning falls back before publication");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+    check(allocs == allocBase, "bridge reserve: all clean allocations released");
+
+    StartPooledDisk(0x10000);
+    failAllocCall = allocCalls + 4; /* the second bridge fails in the default pool */
+    Arrive(&disk);
+    check(childAsks == 0 && allocs == allocBase,
+          "bridge reserve: failed minimum pool publishes no child and leaves no charge");
+}
+
 static void TestAsyncRetryAdmission(void)
 {
     int scenario;
@@ -3943,6 +4721,55 @@ static void TestAsyncRetryAdmission(void)
     }
 }
 
+#ifdef RDCU_IOS_PERF
+static void TestPerfPieces(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+
+    memset(PerfPieces, 0, sizeof(PerfPieces));
+    memset(PerfBytes, 0, sizeof(PerfBytes));
+    memset(PerfDone, 0, sizeof(PerfDone));
+    memset(PerfUrbs, 0, sizeof(PerfUrbs));
+    memset(PerfEvents, 0, sizeof(PerfEvents));
+    asyncBusy = 1;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(PerfEvents[RDCU_IP_BUSY] == 1 && PerfPieces[0] == 1,
+          "perf: the READ and its ten-millisecond admission wait each count once");
+    asyncBusy = 0;
+    nowMs += 10;
+    RdcuMsIsDpc();
+    if (asyncReq != NULL) {
+        asyncReq->TraceUrbs += 2;
+        CompleteAsync(RDCUMS_S_RESOURCE, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
+        RdcuMsIsDpc();
+        asyncBusy = 1;
+        nowMs += 100;
+        RdcuMsIsDpc();
+        asyncBusy = 0;
+        nowMs += 10;
+        RdcuMsIsDpc();
+    }
+    if (asyncReq != NULL) {
+        asyncReq->TraceUrbs++;
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+        RdcuMsIsDpc();
+    }
+    check(PerfPieces[0] == 1 && PerfBytes[0] == 512 && PerfDone[0] == 1 &&
+          PerfUrbs[0] == 3 && PerfEvents[RDCU_IP_RETRY] == 1,
+          "perf: a retry preserves the READ piece and accumulates its data URBs");
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 2);
+    if (asyncReq != NULL) {
+        asyncReq->TraceUrbs++;
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 1024);
+        RdcuMsIsDpc();
+    }
+    check(PerfPieces[1] == 1 && PerfBytes[1] == 1024 && PerfDone[1] == 1 &&
+          PerfUrbs[1] == 1 && PerfPieces[0] == 1, "perf: WRITE totals are separate");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+#endif
+
 static void TestAsyncRetryRefusal(void)
 {
     RDCUMS_IS_REC *rec = StartAsyncDisk();
@@ -3990,6 +4817,206 @@ static void StoppedFollower(RDCUMS_IS_IO *io)
 static void PublishAfterFinalScan(void)
 {
     Request(Iop(batchRecord, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+}
+
+static void PublishDoneAfterFinalScan(void)
+{
+    CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+}
+
+static void TestCalldownGate(void)
+{
+    RDCUMS_DPC_GATE gate = {0};
+
+    check(RdcuMsDkPublish(&gate, 0) && !RdcuMsDkPublish(&gate, 0),
+          "idle calldown: only the first publisher claims a queued turn");
+    check(RdcuMsDkBegin(&gate, 0), "direct calldown: starts the owner");
+    check(!RdcuMsDkPublish(&gate, 0) && !RdcuMsDkPublish(&gate, 0),
+          "active calldown: publishers coalesce behind the owner");
+    check(RdcuMsDkEnd(&gate, 0) == RDCUMS_DK_RELAY && !RdcuMsDkPublish(&gate, 0),
+          "late publish: the relay already owns the wake");
+    check(RdcuMsDkBegin(&gate, 0) && RdcuMsDkEnd(&gate, 0) == RDCUMS_DK_IDLE,
+          "relay turn: no stale owed wake and no pause below the budget");
+    check(!RdcuMsDkBegin(&gate, 0) && RdcuMsDkPublish(&gate, 0) &&
+          RdcuMsDkBegin(&gate, 0) && !RdcuMsDkPublish(&gate, 0) &&
+          RdcuMsDkEnd(&gate, 1) == RDCUMS_DK_TIMER && !RdcuMsDkPublish(&gate, 0) &&
+          !RdcuMsDkBegin(&gate, 0), "exhausted budget: timer owns the wake even with a stale direct DPC");
+    check(RdcuMsDkBegin(&gate, 1) && RdcuMsDkEnd(&gate, 0) == RDCUMS_DK_IDLE &&
+          !RdcuMsDkBegin(&gate, 1), "timer: only one turn resumes the paused gate");
+}
+
+static void TestDeferredWake(void)
+{
+    RDCUMS_IS_REC *rec;
+    int before, i, more;
+
+    rec = StartAsyncDisk();
+    rec->Fields.MaxXfer = 512;
+    before = kicks;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 12, data));
+    check(kicks == before + 1, "ingress: one wake covers publication and the call pin");
+    before = kicks;
+    check(!RdcuMsIsDpc() && asyncSubmits == 1 && kicks == before,
+          "first SEND: consumes one dispatch with no extra kick or pause");
+    for (i = 1; i <= 12 && asyncReq != NULL; i++) {
+        before = kicks;
+        PublishDoneAfterFinalScan();
+        check(kicks == before + 1, "off-turn DONE: one wake");
+        before = kicks;
+        more = RdcuMsIsDpc();
+        check(!more && kicks == before,
+              "depth one: DONE and next SEND fit in the current turn without a kick or pause");
+    }
+    check(asyncSubmits == 12 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS,
+          "depth one: all pieces and one successful answer");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    rec->Fields.MaxXfer = 512;
+    asyncInline = 1;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 3, data));
+    before = kicks;
+    more = RdcuMsIsDpc();
+    check(!more && asyncSubmits == 3 && ndone == 1 && kicks == before,
+          "inline DONE and SEND: the calldown sweeps without a cleanup kick");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    rec = StartAsyncDisk();
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+    watchdogPrograms = 0;
+    afterTimerProgram = PublishDoneAfterFinalScan;
+    before = kicks;
+    more = RdcuMsIsDpc();
+    check(!more && ndone == 0 && kicks == before + 1,
+          "DONE after the final action scan: publishes a new wake");
+    check(!RdcuMsIsDpc() && ndone == 1, "next calldown: the late DONE is answered once");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+/* Drive the same wake transitions as the native calldown. */
+static int WakeTurn(int timer)
+{
+    int more;
+
+    check(RdcuMsDkBegin(wakeGate, timer), "native calldown: wake owns the turn");
+    more = RdcuMsIsDpc();
+    return RdcuMsDkEnd(wakeGate, more);
+}
+
+static RDCUMS_IS_IO *callbackFollower;
+static int followerCase;
+
+static void PublishCallbackFollower(RDCUMS_IS_IO *io)
+{
+    RDCUMS_IS_REC *rec = io->Rec;
+
+    callbackFollower = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    Request(callbackFollower);
+    check(rec->HoldingIo == io->TimingId && asyncReq == NULL &&
+          callbackFollower->TimingId == 0,
+          "callback ingress: no registration or SEND inside the IOS callback");
+    if (followerCase == 1) {
+        nowMs += 70000;
+    } else if (followerCase == 2) {
+        rec->Draining = 1;
+    }
+}
+
+static void PublishCallbackBatch(RDCUMS_IS_IO *io)
+{
+    if (ndone < 9) {
+        doneHook = PublishCallbackBatch;
+        Request(Iop(io->Rec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    }
+}
+
+static void TestCallbackIngress(void)
+{
+    RDCUMS_DPC_GATE gate;
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *first;
+    int before, next;
+
+    for (followerCase = 0; followerCase < 3; followerCase++) {
+        rec = StartAsyncDisk();
+        memset(&gate, 0, sizeof(gate));
+        wakeGate = &gate;
+        first = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+        Request(first);
+        check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 1,
+              "callback ingress: A starts in the first calldown");
+        doneHook = PublishCallbackFollower;
+        PublishDoneAfterFinalScan();
+        before = kicks;
+        next = WakeTurn(0);
+        check(next == RDCUMS_DK_IDLE && kicks == before + 1 && nin == 0 &&
+              doneIo[0] == first && doneStatus[0] == RDCUMS_IP_S_SUCCESS,
+              "callback ingress: B is consumed and owes no relay or cleanup kick");
+        if (followerCase == 0) {
+            check(asyncReq != NULL && asyncSubmits == 2 && ndone == 1 &&
+                  rec->HoldingIo == callbackFollower->TimingId &&
+                  callbackFollower->TimingId != 0,
+                  "callback ingress: B is SENT in A's completion turn");
+        } else {
+            unsigned int status = followerCase == 1 ?
+                                  RDCUMS_IP_S_TIME_OUT : RDCUMS_IP_S_NO_DEVICE;
+
+            check(asyncReq == NULL && asyncSubmits == 1 && ndone == 2 &&
+                  doneIo[1] == callbackFollower && doneStatus[1] == status,
+                  "callback ingress: expired or stopped B answers once without a SEND");
+        }
+        if (asyncReq != NULL) {
+            PublishDoneAfterFinalScan();
+            before = kicks;
+            check(WakeTurn(0) == RDCUMS_DK_IDLE && kicks == before && ndone == 2 &&
+                  doneIo[1] == callbackFollower && doneStatus[1] == RDCUMS_IP_S_SUCCESS,
+                  "callback ingress: B completes once without a trailing kick");
+        }
+        wakeGate = NULL;
+        rec->Draining = 0;
+        RdcuMsIsSide.Left(NULL, &disk);
+        Drop();
+    }
+
+    batchRecord = StartAsyncDisk();
+    memset(&gate, 0, sizeof(gate));
+    wakeGate = &gate;
+    doneHook = PublishCallbackBatch;
+    PublishAfterFinalScan();
+    next = WakeTurn(0);
+    check(next == RDCUMS_DK_TIMER && ndone == 8 && nin == 1 &&
+          !RdcuMsDkBegin(&gate, 0),
+          "callback ingress: eight registrations and dispatches leave the timer owning the ninth");
+    if (next == RDCUMS_DK_TIMER) {
+        check(WakeTurn(1) == RDCUMS_DK_IDLE && ndone == 9 && nin == 0,
+              "callback ingress: the continuation dispatches the ninth once");
+    }
+    wakeGate = NULL;
+    doneHook = NULL;
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+
+    batchRecord = StartAsyncDisk();
+    memset(&gate, 0, sizeof(gate));
+    wakeGate = &gate;
+    (void)RdcuMsDkPublish(&gate, 0);
+    afterTimerProgram = PublishAfterFinalScan;
+    next = WakeTurn(0);
+    check(next == RDCUMS_DK_RELAY && nin == 1 && ndone == 0 && watchdogDelay == 0 &&
+          !RdcuMsDkPublish(&gate, 1),
+          "callback ingress: a raw publisher after the last scan reserves the relay");
+    if (next == RDCUMS_DK_RELAY) {
+        check(WakeTurn(0) == RDCUMS_DK_IDLE && ndone == 1 && nin == 0,
+              "callback ingress: the relay dispatches the late IOP once");
+    }
+    check(RdcuMsDkPublish(&gate, 1),
+          "callback ingress: an idle raw publisher reserves a direct turn");
+    wakeGate = NULL;
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
 }
 
 static void TestDeferredBatches(void)
@@ -4920,10 +5947,38 @@ static void TestTimedSurpriseRemoval(void)
     HoldEnd(holdRec);
 }
 
+static void TestIoTrace(void)
+{
+    RDCU_IOT_ACC a = {0, 0, 0};
+
+    check(IoTrAverage(&a, 10000000UL) == 0, "trace: no phase samples");
+    IoTrAdd(&a, 10);
+    IoTrAdd(&a, 30);
+    check(a.Count == 2 && a.Sum == 40 && IoTrAverage(&a, 10000000UL) == 2,
+          "trace: accumulated average in microseconds");
+    IoTrAdd(&a, ((RDCU_IOTICK)1 << 32));
+    check(a.Count == 3 && a.Sum == ((RDCU_IOTICK)1 << 32) + 40 &&
+          a.Max == ((RDCU_IOTICK)1 << 32),
+          "trace: sum holds more than 32 bits");
+    check(IoTrUs(3579, 3579545UL) == 999 && IoTrUs(3580, 3579545UL) == 1000,
+          "trace: PIT frequency and sub-millisecond rounding");
+    check(IoTrUs((RDCU_IOTICK)10000000 * 4294 + 9672950, 10000000UL) == 0xFFFFFFFFUL &&
+          IoTrUs((RDCU_IOTICK)10000000 * 4296, 10000000UL) == 0xFFFFFFFFUL &&
+          IoTrUs(~(RDCU_IOTICK)0, 10000000UL) == 0xFFFFFFFFUL,
+          "trace: conversion saturates on long waits");
+    check(IoTrBucket(0) == 0 && IoTrBucket(999) == 0 && IoTrBucket(1000) == 1 &&
+          IoTrBucket(19999) == 19 && IoTrBucket(20000) == 20 && IoTrBucket(30000000) == 20,
+          "trace: one-millisecond histogram buckets and overflow");
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcumsitBody)
 {
     TestPure();
+    TestIoTrace();
+#ifdef RDCU_IOS_PERF
+    TestPerfPieces();
+#endif
     TestBridge();
     TestBridge95();
     TestArrival();
@@ -4952,12 +6007,26 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestTimedPinnedAck();
     TestTimedFirstSend();
     TestTimedRetryProof();
+    TestCallbackLog();
     TestAsyncDisk();
+    TestLargeIos();
+    TestShortPooledRead();
+    TestDefaultBridgeReserve();
+    TestBridgeReserve();
+    TestSharedReplayAndRemoval();
+    TestBridgeBudget();
     TestAsyncRetryAdmission();
     TestAsyncRetryRefusal();
+    TestCalldownGate();
+    TestDeferredWake();
+    TestCallbackIngress();
     TestDeferredBatches();
     TestUnsentAsyncResults();
     TestTimedPortEvent();
+    TestIngressTimerLifecycle();
+#ifdef RDCU_IOS_PERF
+    TestIngressTimerOff();
+#endif
     TestWatchdogEarliest();
     TestRecovery();
     TestReserve();

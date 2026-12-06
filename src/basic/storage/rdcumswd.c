@@ -48,6 +48,7 @@ const RDCU_MSBV_DESCRIPTOR RdcuMsBootSys = RDCU_MSBV_DESCRIPTOR_INIT(RDCU_MSBV_R
 #endif
 #include "rdcuclut.h"
 #include "rdcuplat.h"
+#include "rdcuiotr.h"
 #if defined(RDCUMS_WD_IOS)
 #include "rdcumsis.h"
 #endif
@@ -1853,6 +1854,9 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
 static VOID WdUnload(PDRIVER_OBJECT Driver)
 {
     (void)Driver;
+#ifdef RDCU_IOTR
+    RdcuIoTrStop();
+#endif
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)

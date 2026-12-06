@@ -41,6 +41,7 @@
 #include "rdcumsis.h"
 #include "rdcumsib.h"
 #include "rdcumsil.h"
+#include "rdcumsdk.h"
 #include "rdcuclut.h"
 
 #if !defined(_M_IX86)
@@ -162,9 +163,15 @@ static KSPIN_LOCK IvIngressLock;
 static KDPC IvDpc;
 static KDPC IvWatchdogDpc;
 static KTIMER IvWatchdogTimer;
+#ifdef RDCUCL_LOG_E9
+static KTIMER IvIngressTimer;
+static KDPC IvIngressDpc;
+static int IvIngressActive; /* side lock */
+#endif
 static KDPC IvKickDpc;
 static KTIMER IvContinueTimer;
-static BOOLEAN IvContinuing; /* single-processor IOS DPC dispatch */
+static KDPC IvContinueDpc;
+static RDCUMS_DPC_GATE IvDpcGate;
 static LIST_ENTRY IvStoppedIngress;
 static KEVENT IvNever;
 static WORK_QUEUE_ITEM IvRefillWork;
@@ -523,8 +530,27 @@ static void __cdecl IvAerBody(IV_AEP *A)
     RDCUMS_IS_AEP e;
     unsigned int r;
 
+    /* IOS delivers this notice with interrupts off, even in probe builds. */
+    if (A->Func == RDCUMS_IS_AEP_SYSTEM_CRIT_SHUTDOWN) {
+#if defined(RDCU_IOTR) && (defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9))
+        RdcuIoTrStopNote();
+#endif
+        A->Result = RDCUMS_IS_AEP_SUCCESS;
+        return;
+    }
+
     IV_P("aer func=%lu ddb=%08lx lgn=%lx", A->Func, A->Ddb, A->Lgn, 0);
     IV_CTX("aer");
+#if defined(RDCU_IOTR) && (defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9))
+    if (A->Func == RDCUMS_IS_AEP_SYSTEM_SHUTDOWN ||
+        A->Func == RDCUMS_IS_AEP_SYSTEM_REBOOT) {
+#ifdef RDCU_IOS_PERF
+        RdcuIoPerfStopRequest();
+#else
+        RdcuIoTrStop();
+#endif
+    }
+#endif
 #ifdef RDCUMS_PROBE
     if (A->Func == RDCUMS_IS_AEP_INITIALIZE) {
         IV_AEP_INIT *pi = (IV_AEP_INIT *)A;
@@ -681,6 +707,21 @@ static void __cdecl IvRequestBody(void *Packet)
              ps->SenseLength, ps->Function);
     }
 #endif
+#ifdef RDCUCL_LOG_E9
+    if (IvHost == RDCUMS_IB_HOST_NTKERN
+#ifdef RDCU_IOS_PERF
+        && RdcuIoPerfActive()
+#endif
+       ) {
+        const IV_DCB *original = P->OriginalDcb != 0 ? (const IV_DCB *)P->OriginalDcb : d;
+        unsigned int shift = original->ApparentBlkShift;
+
+        io->IngressBlock = shift >= 9 && shift <= 12 ? 1UL << shift : d->ActualBlkSize;
+        io->IngressMax = d->MaxXferLen;
+        io->IngressSg = d->MaxSgElements;
+        io->IngressDemands = original->DmdFlags;
+    }
+#endif
     IV_CTX("req");
     RdcuMsIsRequest(io);
 }
@@ -704,39 +745,129 @@ static __declspec(naked) void IvRequestEntry(void)
     }
 }
 
-static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+/* Native IOS can publish with IF clear. Keep each gate transition
+   indivisible on its single processor and restore the caller's IF. */
+static ULONG IvDisableInterrupts(void)
 {
-    LARGE_INTEGER due;
+    ULONG flags;
 
-    (void)Dpc;
-    (void)Ctx;
-    (void)A1;
-    (void)A2;
-    IvContinuing = FALSE;
-    IV_CTX("dpc");
-    if (RdcuMsIsDpc()) {
-        if (IvHost == RDCUMS_IB_HOST_NTKERN) {
-            IvContinuing = TRUE;
-            due.QuadPart = -10000; /* let other dispatch and work run */
-            (void)KeSetTimer(&IvContinueTimer, due, &IvDpc);
-        } else {
-            (void)KeInsertQueueDpc(&IvKickDpc, NULL, NULL);
-        }
+    _asm {
+        pushfd
+        pop eax
+        cli
+        mov flags, eax
+    }
+    return flags;
+}
+
+static void IvRestoreInterrupts(ULONG flags)
+{
+    _asm {
+        push flags
+        popfd
     }
 }
 
-/* A publisher can run after the calldown's last scan. Queue a distinct
-   DPC so the kick can survive a calldown already running. On single-CPU
-   IOS, the relay either queues the calldown or leaves the armed timer
-   responsible for the next turn. */
+static void IvQueueRelay(void)
+{
+#ifdef RDCU_IOS_PERF
+    if (KeInsertQueueDpc(&IvKickDpc, NULL, NULL)) {
+        RdcuIoPerfEvent(RDCU_IP_RELAY);
+    }
+#else
+    (void)KeInsertQueueDpc(&IvKickDpc, NULL, NULL);
+#endif
+}
+
+static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+{
+    LARGE_INTEGER due;
+    int more, next;
+    int native = IvHost == RDCUMS_IB_HOST_NTKERN;
+    int timer = Dpc == &IvContinueDpc;
+#ifdef RDCU_IOTR
+    static RDCU_IOTICK pauseAt;
+#ifndef RDCU_IOS_PERF
+    LONG depth;
+#endif
+#endif
+
+    (void)Ctx;
+    (void)A1;
+    (void)A2;
+#ifdef RDCU_IOS_PERF
+    RdcuIoPerfEvent(RDCU_IP_IOS);
+    if (timer) {
+        RdcuIoPerfEvent(RDCU_IP_EXPIRE);
+    }
+#endif
+    if (native) {
+        ULONG flags = IvDisableInterrupts();
+        int entered = RdcuMsDkBegin(&IvDpcGate, timer);
+
+        IvRestoreInterrupts(flags);
+        if (!entered) {
+            return;
+        }
+    }
+#ifdef RDCU_IOTR
+#ifndef RDCU_IOS_PERF
+    depth = RdcuIoTrDepth();
+#endif
+    if (timer && pauseAt != 0) {
+        RdcuIoTrContinue(pauseAt, RdcuIoTrNow());
+        pauseAt = 0;
+    }
+#endif
+    IV_CTX("dpc");
+    more = RdcuMsIsDpc();
+    if (native) {
+        ULONG flags = IvDisableInterrupts();
+
+        next = RdcuMsDkEnd(&IvDpcGate, more);
+        IvRestoreInterrupts(flags);
+    } else {
+        next = more ? RDCUMS_DK_RELAY : RDCUMS_DK_IDLE;
+    }
+    if (next == RDCUMS_DK_TIMER) {
+        due.QuadPart = -10000; /* let other dispatch and work run */
+#ifdef RDCU_IOS_PERF
+        RdcuIoPerfEvent(RDCU_IP_ARM);
+        pauseAt = RdcuIoTrNow();
+#elif defined(RDCU_IOTR)
+        {
+            LONG after = RdcuIoTrDepth();
+
+            if (depth <= 1 && after <= 1 && (depth == 1 || after == 1)) {
+                pauseAt = RdcuIoTrNow();
+            }
+        }
+#endif
+        (void)KeSetTimer(&IvContinueTimer, due, &IvContinueDpc);
+    } else if (next == RDCUMS_DK_RELAY) {
+        IvQueueRelay();
+    }
+}
+
+/* The relay runs after the exiting calldown returns. If the calldown
+   exhausted its budget, the continuation DPC already owns its wake. */
 static VOID IvKickRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
 {
     (void)Dpc;
     (void)Ctx;
     (void)A1;
     (void)A2;
-    if (!IvContinuing) {
+#ifdef RDCU_IOS_PERF
+    RdcuIoPerfEvent(RDCU_IP_RELAY_RUN);
+#endif
+    if (IvHost != RDCUMS_IB_HOST_NTKERN || IvDpcGate.Pending) {
+#ifdef RDCU_IOS_PERF
+        if (KeInsertQueueDpc(&IvDpc, NULL, NULL)) {
+            RdcuIoPerfEvent(RDCU_IP_KICK);
+        }
+#else
         (void)KeInsertQueueDpc(&IvDpc, NULL, NULL);
+#endif
     }
 }
 
@@ -801,16 +932,8 @@ static void IvPush(RDCUMS_IS_IO *Io, int Stopped, int Timed)
             KeRaiseIrql(DISPATCH_LEVEL, &previous);
         }
 #elif RDCU_IV_PUBLISH_MODE == 2
-        ULONG flags;
-
-        /* IOS can enter with IF clear. Save it without an IRQL
-           transition that could dispatch DPCs on the IOS stack. */
-        _asm {
-            pushfd
-            pop eax
-            cli
-            mov flags, eax
-        }
+        /* Avoid an IRQL transition that could dispatch DPCs here. */
+        ULONG flags = IvDisableInterrupts();
 #endif
         Io->AcceptedMs = IvNow();
         ExInterlockedInsertTailList(head, (PLIST_ENTRY)Io->Link, &IvIngressLock);
@@ -819,10 +942,7 @@ static void IvPush(RDCUMS_IS_IO *Io, int Stopped, int Timed)
             KeLowerIrql(previous);
         }
 #elif RDCU_IV_PUBLISH_MODE == 2
-        _asm {
-            push flags
-            popfd
-        }
+        IvRestoreInterrupts(flags);
 #endif
     } else {
         ExInterlockedInsertTailList(head, (PLIST_ENTRY)Io->Link, &IvIngressLock);
@@ -834,7 +954,34 @@ static RDCUMS_IS_IO *IvPop(RDCUMS_IS_REC *Rec)
 
     return (RDCUMS_IS_IO *)ExInterlockedRemoveHeadList(head, &IvIngressLock);
 }
-static void IvKick(void) { (void)KeInsertQueueDpc(&IvKickDpc, NULL, NULL); }
+static void IvPublishWake(int Raw)
+{
+    if (IvHost == RDCUMS_IB_HOST_NTKERN) {
+        ULONG flags = IvDisableInterrupts();
+        int publish = RdcuMsDkPublish(&IvDpcGate, Raw);
+
+        IvRestoreInterrupts(flags);
+        if (!publish) {
+            return;
+        }
+        if (KeInsertQueueDpc(&IvDpc, NULL, NULL)) {
+#ifdef RDCU_IOS_PERF
+            RdcuIoPerfEvent(RDCU_IP_KICK);
+#endif
+            return;
+        }
+    }
+    IvQueueRelay();
+}
+static void IvKick(void) { IvPublishWake(0); }
+static void IvKickRaw(void) { IvPublishWake(1); }
+static void IvScanRaw(void)
+{
+    ULONG flags = IvDisableInterrupts();
+
+    RdcuMsDkScanRaw(&IvDpcGate);
+    IvRestoreInterrupts(flags);
+}
 static long IvInc(long *P) { return InterlockedIncrement((PLONG)P); }
 static long IvDec(long *P) { return InterlockedDecrement((PLONG)P); }
 static void *IvAlloc(unsigned long Bytes) { return ExAllocatePoolWithTag(NonPagedPool, Bytes, IV_TAG); }
@@ -908,8 +1055,14 @@ static void IvRearm(void *Iop)
    device keeps the image resident for this work item. */
 static VOID IvRefill(PVOID Context)
 {
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RDCU_IOTICK start = RdcuIoTrNow();
+#endif
     (void)Context;
     RdcuMsIsWork();
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RdcuIoTrTurn(RDCU_IOT_REPLENISH, start, 1, 0, 0, 0);
+#endif
 }
 
 /* DISPATCH_LEVEL or below, the side's lock held. */
@@ -1049,6 +1202,9 @@ static int IvInsert(void *Dcb, void *Ddb, unsigned int Lgn)
     c.Ddb = (ULONG)Ddb;
     c.ExpanLen = (USHORT)sizeof(RDCUMS_IS_IO);
     c.Flags = RDCUMS_IP_DMD_PHYSICAL | RDCUMS_IP_DMD_PROT_MODE;
+    if (((IV_DCB *)Dcb)->ActualBlkSize == 4096) {
+        c.Flags |= RDCUMS_IP_DMD_NOT_512;
+    }
     c.Lgn = (UCHAR)(Lgn != 0 ? Lgn : IV_LGN_MISC_PD);
     (void)IvIsp(&c);
     IV_P("isp insert-calldown result=%lu dcb=%08lx ddb=%08lx lgn=%lx", c.Hdr.Result, Dcb, Ddb, c.Lgn);
@@ -1123,6 +1279,9 @@ static void IvDone(RDCUMS_IS_IO *Io)
 {
     IV_IOP *p = (IV_IOP *)Io->Iop;
     ULONG *cb;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK start, scatterEnd;
+#endif
 
     p->Ior.Status = (USHORT)Io->IorStatus;
 #ifdef RDCUCL_LOG_E9
@@ -1171,7 +1330,17 @@ static void IvDone(RDCUMS_IS_IO *Io)
     IV_P("done iop=%08lx func=%lu status=%lu srbst=%lu", p, p->Ior.Func, Io->IorStatus,
          Io->HasSrb ? Io->Answer.SrbStatus : 0);
     IV_CTX("done");
+#ifdef RDCU_IOTR
+    start = Io->TraceAccepted != 0 ? RdcuIoTrNow() : 0;
+    scatterEnd = Io->TraceScatterEnd;
+#endif
     IvCall1(cb[0], p);
+#ifdef RDCU_IOTR
+    if (start != 0) {
+        RdcuIoTrSpan(RDCU_IOT_CALLBACK, start, RdcuIoTrNow());
+        RdcuIoTrSpan(RDCU_IOT_DELIVERY, scatterEnd, start);
+    }
+#endif
     IV_P("done-back iop=%08lx", p, 0, 0, 0);
 }
 
@@ -1664,7 +1833,7 @@ static const RDCUMS_IS_ENV IvEnv = {
     IvLockFn, IvUnlockFn, IvPush, IvPop, IvKick, IvInc, IvDec, IvAlloc, IvFree, IvPause,
     IvChildFn, IvUnchildFn, IvCreateDdb, IvFillDcb, IvSizeDcb, IvInsert,
     IvBiosDisk, IvDone, IvLog, IvTrace, IvNow, IvRearm, IvQueueWork, IvRetryPause,
-    IvDrives, IvQueryVolume
+    IvDrives, IvQueryVolume, IvKickRaw, IvScanRaw
 #ifdef RDCUMS_PROBE
     , IvInitState
 #endif
@@ -1684,10 +1853,66 @@ int RdcuMsIvIsBootSide(const RDCUMS_WD_SIDE *Side)
    table and its dispatch stands, so that no request reaches the device
    before the table that takes it is there. Context: DriverEntry, after
    RdcuMsIvSide has returned the table. */
+#ifdef RDCUCL_LOG_E9
+/* Side lock held. A queued DPC may survive cancellation. */
+static void IvIngressProgram(int Active)
+{
+    LARGE_INTEGER due;
+
+    if (Active == IvIngressActive) {
+        return;
+    }
+    IvIngressActive = Active;
+    if (!Active) {
+        (void)KeCancelTimer(&IvIngressTimer);
+    } else {
+        due.QuadPart = -10000000;
+        (void)KeSetTimer(&IvIngressTimer, due, &IvIngressDpc);
+    }
+}
+
+static VOID IvIngressRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+{
+    LARGE_INTEGER due;
+    int active;
+
+    (void)Dpc;
+    (void)Ctx;
+    (void)A1;
+    (void)A2;
+    IvLockFn();
+    active = IvIngressActive;
+    if (active) {
+        due.QuadPart = -10000000;
+        (void)KeSetTimer(&IvIngressTimer, due, &IvIngressDpc);
+    }
+    IvUnlockFn();
+    if (active) {
+        RdcuMsIsTraceWindow();
+    }
+}
+#endif
+
 static long IvBegin(PVOID Driver, PVOID Path)
 {
     (void)Driver;
     (void)Path;
+#ifdef RDCU_IOTR
+    if (IvHost == RDCUMS_IB_HOST_NTKERN) {
+        RdcuIoTrStart();
+    }
+#endif
+#ifdef RDCUCL_LOG_E9
+    if (IvHost == RDCUMS_IB_HOST_NTKERN
+#ifdef RDCU_IOS_PERF
+        && RdcuIoPerfActive()
+#endif
+       ) {
+        KeInitializeTimerEx(&IvIngressTimer, NotificationTimer);
+        KeInitializeDpc(&IvIngressDpc, IvIngressRoutine, NULL);
+        RdcuMsIsEnableIngressTimer(IvIngressProgram);
+    }
+#endif
     IvHold->Flags &= ~DO_DEVICE_INITIALIZING;
     return 0;
 }
@@ -1734,7 +1959,7 @@ const RDCUMS_WD_SIDE *RdcuMsIvSide(PVOID Driver, const unsigned short *Path, uns
     KeInitializeSpinLock(&IvIngressLock);
     KeInitializeSpinLock(&IvChildLock);
     InitializeListHead(&IvStoppedIngress);
-    IvContinuing = FALSE;
+    IvDpcGate.Running = IvDpcGate.Owed = IvDpcGate.Paused = IvDpcGate.Pending = 0;
     KeInitializeDpc(&IvDpc, IvDpcRoutine, NULL);
     KeInitializeDpc(&IvKickDpc, IvKickRoutine, NULL);
     ExInitializeWorkItem(&IvRefillWork, IvRefill, NULL);
@@ -1745,6 +1970,7 @@ const RDCUMS_WD_SIDE *RdcuMsIvSide(PVOID Driver, const unsigned short *Path, uns
     RdcuMsIsInit(&IvEnv, host == RDCUMS_IB_HOST_NTKERN);
     if (host == RDCUMS_IB_HOST_NTKERN) {
         KeInitializeTimerEx(&IvContinueTimer, NotificationTimer);
+        KeInitializeDpc(&IvContinueDpc, IvDpcRoutine, NULL);
         KeInitializeTimerEx(&IvWatchdogTimer, NotificationTimer);
         KeInitializeDpc(&IvWatchdogDpc, IvWatchdogRoutine, NULL);
         RdcuMsIsEnableTiming(IvWatchdogProgram);

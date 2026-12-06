@@ -119,6 +119,9 @@
 #include "rdcuasdc.h"
 #include "rdcuomc.h"
 #include "rdcuasrp.h"
+#define RDCUMEM_NO_COPY
+#define RDCUMEM_FILL
+#include "rdcumem.h"
 
 /* xHCI98's uas.h 52-60. */
 #define UAS_STATUS_BUFFER       288     /* a SENSE IU with all 252 sense bytes (16 + 252) */
@@ -497,14 +500,9 @@ static void uasActRun(RDCUCL_INST *u, UAS_ACT *a);
 /* Small helpers                                                      */
 /* ------------------------------------------------------------------ */
 
-/* UasZero and UasCopy (uas_entry.c 55-77): no C library in a core. */
 static void UasZero(PVOID p, ULONG n)
 {
-    PUCHAR b = (PUCHAR)p;
-
-    while (n-- != 0) {
-        *b++ = 0;
-    }
+    RdcuMemFill(p, 0, n);
 }
 
 static void UasCopy(PVOID dst, const void *src, ULONG n)
@@ -1063,6 +1061,10 @@ static void uasActRun(RDCUCL_INST *u, UAS_ACT *a)
     ULONG i;
 
     for (i = 0; i < a->SubmitCount; i++) {
+#ifdef RDCU_IOS_PERF
+        RDCU_IOT_ROUTE *trace = NULL;
+#endif
+
         x = a->Submit[i];
         tok = RdcuClLock(u->Host);
         /* A refused status or data post faults the slot. Leave the
@@ -1071,7 +1073,18 @@ static void uasActRun(RDCUCL_INST *u, UAS_ACT *a)
             x->Slot->NeedsData && !x->Slot->DataIn &&
             x->Slot->Request != NULL &&
             (x->Slot->Request->Flags & RDCUUAS_RF_TIMED) != 0);
+#ifdef RDCU_IOS_PERF
+        if (x->Slot != NULL && x->Slot->Request != NULL && !x->Slot->Tmf &&
+            x->Slot->Request->PerfTrack) {
+            trace = &x->Slot->Request->PerfRoute;
+        }
+#endif
         RdcuClUnlock(u->Host, tok);
+#ifdef RDCU_IOS_PERF
+        if (trace != NULL) {
+            st = skip ? RDCUCL_E_REFUSED : RdcuIoPerfSubmit(&x->X, trace, x->Kind == UAS_XFER_DATA);
+        } else
+#endif
         st = skip ? RDCUCL_E_REFUSED : RdcuClXferSubmit(&x->X);
         if (st != RDCUCL_OK) {
             uasXferRefused(u, x, st);

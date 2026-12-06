@@ -1,6 +1,6 @@
 /*
  * rdcutnpt.c - host test of the CDC-ECM test miniport's part with no system
- * header (src/test/net/rdcutnet/rdcutnep.c; design record 0039, section
+ * header (src/class/net/rdcutnet/rdcutnep.c; design record 0039, section
  * 7.2): QEMU's usb-net configurations as dev-network.c builds them (lines
  * 115 to 291), and altered descriptors, MAC strings and notifications.
  *
@@ -93,6 +93,7 @@ static void TestFind(void)
     EQ(f.DataIf, 1, "qemu cdc: data interface");
     EQ(f.DataIdleEndpoints, 0, "qemu cdc: data alternate 0 endpoints");
     EQ(f.DataAlt, 1, "qemu cdc: data alternate");
+    EQ(f.DataEndpoints, 2, "qemu cdc: data alternate endpoints");
     EQ(f.BulkIn, 0x82, "qemu cdc: bulk in");
     EQ(f.BulkOut, 0x02, "qemu cdc: bulk out");
     EQ(f.BulkInMax, 64, "qemu cdc: bulk in size");
@@ -143,6 +144,15 @@ static void TestFind(void)
     EQ(FindAltered(69, 3, &f), RDCUTN_E_NO_DATA, "bulk IN as interrupt");
     EQ(FindAltered(70, 0, &f), RDCUTN_E_NO_DATA, "bulk IN of size 0");
     EQ(FindAltered(75, 0x82, &f), RDCUTN_E_NO_DATA, "bulk OUT as IN");
+    /* The selected alternate also has an interrupt OUT endpoint. */
+    memcpy(big, QemuCdc, sizeof(QemuCdc));
+    memcpy(big + sizeof(QemuCdc), QemuCdc + 73, 7);
+    big[2] = 87;
+    big[61] = 3;
+    big[82] = 0x03;
+    big[83] = 3;
+    EQ(RdcuTnFindEcm(big, 87, &f), RDCUTN_OK, "data alternate with a third endpoint");
+    EQ(f.DataEndpoints, 3, "selected alternate declares three endpoints");
     /* a high-speed size with the high-bandwidth bits */
     memcpy(Buf, QemuCdc, sizeof(QemuCdc));
     Buf[70] = 0x00; Buf[71] = 0x1A;
@@ -266,6 +276,235 @@ static void TestFrames(void)
     EQ(RdcuTnFrameOk(600, 500), 0, "a smaller segment");
 }
 
+static void TestNotifyLength(void)
+{
+    EQ(RdcuTnNotifyLength(0), 16, "unknown notification packet size");
+    EQ(RdcuTnNotifyLength(8), 16, "two packets for the speed change");
+    EQ(RdcuTnNotifyLength(6), 18, "round up the notification to whole packets");
+    EQ(RdcuTnNotifyLength(9), 18, "nine byte packets: two");
+    EQ(RdcuTnNotifyLength(12), 24, "twelve byte packets: two");
+    EQ(RdcuTnNotifyLength(15), 30, "fifteen byte packets: two");
+    EQ(RdcuTnNotifyLength(16), 16, "one speed change packet");
+    EQ(RdcuTnNotifyLength(17), 17, "one packet just above the minimum");
+    EQ(RdcuTnNotifyLength(32), 32, "notification packet larger than its payload");
+    EQ(RdcuTnNotifyLength(64), 64, "notification packet fills the buffer");
+    EQ(RdcuTnNotifyLength(65), 64, "notification buffer caps the request");
+    EQ(RdcuTnNotifyLength(0xFFFF), 64, "largest input still fits the buffer");
+}
+
+static void TestRetryStop(void)
+{
+    static const ULONG gone[] = { 0xC000009DUL, 0xC00002B6UL, 0xC000000EUL, 0xC0000056UL };
+    RDCUTN_RETRY r = { 0, 0 };
+    ULONG delay, i;
+
+    for (i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) {
+        EQ(RdcuTnStatusGone(gone[i], 0), 1, "NT removal status");
+        EQ(RdcuTnRetryFailure(&r, gone[i], 0, 0, &delay), RDCUTN_RETRY_STOP, "NT removal stops retry");
+        EQ(delay, 0, "NT removal schedules no delay");
+    }
+    EQ(RdcuTnStatusGone(0, 0xC0007000UL), 1, "USB removal status");
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0007000UL, 0, &delay), RDCUTN_RETRY_STOP, "USB removal stops retry");
+    EQ(delay, 0, "USB removal schedules no delay");
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000004UL, 1, &delay), RDCUTN_RETRY_STOP, "stopping overrides stall");
+    EQ(delay, 0, "stopping schedules no delay");
+    EQ(r.Rounds, 0, "stop never counts a round");
+    EQ(r.Armed, 0, "stop never arms a round");
+}
+
+static void TestRetryTransient(void)
+{
+    RDCUTN_RETRY r = { 0, 0 };
+    ULONG delay, i;
+
+    EQ(RdcuTnStatusGone(0xC0000120UL, 0), 0, "NT cancellation alone is retryable");
+    EQ(RdcuTnStatusGone(0, 0xC0010000UL), 0, "USB cancellation alone is retryable");
+    EQ(RdcuTnRetryFailure(&r, 0xC0000120UL, 0xC0010000UL, 0, &delay), RDCUTN_RETRY_WAIT, "cancellation starts a retry round");
+    EQ(delay, 10, "first round delay");
+    EQ(r.Rounds, 1, "first round counted");
+    EQ(r.Armed, 1, "first round armed");
+    RdcuTnRetryFired(&r);
+    EQ(r.Armed, 0, "timer opened the next round");
+    EQ(r.Rounds, 1, "timer kept the consecutive failure count");
+    RdcuTnRetrySuccess(&r);
+    EQ(r.Rounds, 0, "success clears a transient failure");
+
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000004UL, 0, &delay), RDCUTN_RETRY_WAIT, "first stalled receive arms the timer");
+    EQ(delay, 10, "first delay starts over after success");
+    for (i = 0; i < 3; i++) {
+        delay = 10;
+        EQ(RdcuTnRetryFailure(&r, 0, 0xC0000004UL, 0, &delay), RDCUTN_RETRY_JOIN, "other stalled receive joins the round");
+        EQ(delay, 0, "joiner schedules no delay");
+    }
+    EQ(r.Rounds, 1, "four failed receives count as one round");
+    EQ(RdcuTnRetryFailure(&r, 0xC0000056UL, 0, 0, &delay), RDCUTN_RETRY_STOP, "removal takes priority over joining");
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000004UL, 1, &delay), RDCUTN_RETRY_STOP, "shutdown takes priority over joining");
+    RdcuTnRetrySuccess(&r);
+    EQ(r.Rounds, 0, "success clears the count with a timer pending");
+    EQ(r.Armed, 1, "success preserves the pending retry");
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000004UL, 0, &delay), RDCUTN_RETRY_JOIN, "another receive can still join after success");
+    RdcuTnRetryFired(&r);
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000004UL, 0, &delay), RDCUTN_RETRY_WAIT, "failure after the timer fires arms a new round");
+    EQ(delay, 10, "new round starts at the first delay");
+}
+
+static void TestRetryBackoff(void)
+{
+    static const ULONG delays[] = {
+        10, 20, 40, 80, 160, 320, 640, 1000,
+        1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000
+    };
+    RDCUTN_RETRY r = { 0, 0 };
+    ULONG delay, i;
+
+    EQ(RDCUTN_RETRY_ROUNDS, 16, "retry round limit");
+    EQ(RDCUTN_RETRY_HANG_ROUNDS, 4, "hang threshold");
+    EQ(RdcuTnHung(&r), 0, "fresh state is not hung");
+    for (i = 0; i < sizeof(delays) / sizeof(delays[0]); i++) {
+        EQ(RdcuTnRetryFailure(&r, 0, 0xC0000012UL, 0, &delay), RDCUTN_RETRY_WAIT, "babble arms a retry round");
+        EQ(delay, delays[i], "retry backoff delay");
+        EQ(r.Rounds, i + 1, "one round counted per arm");
+        EQ(RdcuTnHung(&r), i >= 3, "hung from the fourth failed round");
+        if (i == 15) {
+            EQ(RdcuTnRetryFailure(&r, 0, 0xC0000012UL, 0, &delay), RDCUTN_RETRY_JOIN, "other receives can join the last round");
+        }
+        RdcuTnRetryFired(&r);
+    }
+    delay = 10;
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000012UL, 0, &delay), RDCUTN_RETRY_DEAD, "no retry after sixteen rounds");
+    EQ(delay, 0, "dead state schedules no delay");
+    EQ(r.Rounds, 16, "dead state preserves the exhausted count");
+    EQ(r.Armed, 0, "dead state leaves the timer idle");
+
+    /* Reset can also happen while NDIS is waiting for an armed round. */
+    r.Rounds = 4;
+    r.Armed = 1;
+    RdcuTnRetryReset(&r);
+    EQ(r.Rounds, 0, "reset clears consecutive failures");
+    EQ(r.Armed, 0, "reset clears the pending round");
+    EQ(RdcuTnHung(&r), 0, "reset clears the hang");
+    EQ(RdcuTnRetryFailure(&r, 0, 0xC0000012UL, 0, &delay), RDCUTN_RETRY_WAIT, "failure after reset can arm a new round");
+    EQ(delay, 10, "reset restores the first delay");
+}
+
+static void TestResetAttempts(void)
+{
+    RDCUTN_RESETS r = { 0 };
+    int i;
+
+    EQ(RDCUTN_RESET_MAX, 4, "full reset limit");
+    for (i = 0; i < 4; i++) {
+        EQ(RdcuTnResetGaveUp(&r), 0, "self reset budget remains");
+        EQ(RdcuTnResetBegin(&r, 0), 1, "self reset allowed within budget");
+        EQ(r.Fails, i + 1, "allowed self reset spends one attempt");
+    }
+    EQ(RdcuTnResetGaveUp(&r), 1, "four resets spend the budget");
+    EQ(RdcuTnResetBegin(&r, 0), 0, "fifth self reset refused");
+    EQ(r.Fails, 4, "refused reset spends no attempt");
+    EQ(RdcuTnResetBegin(&r, -1), 1, "any nonzero host request can reset at the limit");
+    EQ(r.Fails, 5, "allowed host reset also spends an attempt");
+    EQ(RdcuTnResetGaveUp(&r), 1, "self reset budget stays spent above the limit");
+    EQ(RdcuTnResetBegin(&r, 0), 0, "self reset still refused above the limit");
+
+    r.Fails = 254;
+    EQ(RdcuTnResetBegin(&r, 1), 1, "host reset reaches saturation");
+    EQ(r.Fails, 255, "reset count reaches 255");
+    EQ(RdcuTnResetBegin(&r, 1), 1, "host reset allowed at saturation");
+    EQ(r.Fails, 255, "reset count does not wrap");
+    RdcuTnResetGood(&r);
+    EQ(r.Fails, 0, "good input clears the reset count");
+    EQ(RdcuTnResetGaveUp(&r), 0, "good input restores the reset budget");
+    EQ(RdcuTnResetBegin(&r, 0), 1, "self reset allowed again after good input");
+}
+
+static void TestRetryNoMem(void)
+{
+    RDCUTN_RETRY r = { 0, 0 };
+    ULONG delay = 17;
+    int i;
+
+    EQ(RDCUTN_NOMEM_MS, 1000, "allocation retry delay");
+    EQ(RdcuTnRetryNoMem(&r, 1, &delay), RDCUTN_RETRY_STOP, "shutdown stops allocation retries");
+    EQ(delay, 0, "allocation stop clears the delay");
+    EQ(r.Armed, 0, "allocation stop leaves an idle timer idle");
+    EQ(r.Rounds, 0, "allocation stop spends no device round");
+
+    for (i = 0; i <= RDCUTN_RETRY_ROUNDS; i++) {
+        EQ(RdcuTnRetryNoMem(&r, 0, &delay), RDCUTN_RETRY_WAIT, "allocation failure arms a timer");
+        EQ(delay, 1000, "allocation retry always waits one second");
+        EQ(r.Rounds, 0, "allocation retry spends no device round");
+        RdcuTnRetryFired(&r);
+    }
+    EQ(RdcuTnHung(&r), 0, "repeated allocation failures cannot cause a hang");
+
+    r.Rounds = RDCUTN_RETRY_ROUNDS;
+    EQ(RdcuTnRetryNoMem(&r, 0, &delay), RDCUTN_RETRY_WAIT, "allocation retry works with no device rounds left");
+    EQ(r.Armed, 1, "allocation retry leaves the timer armed");
+    EQ(r.Rounds, RDCUTN_RETRY_ROUNDS, "allocation wait preserves the exhausted count");
+    EQ(RdcuTnRetryNoMem(&r, 0, &delay), RDCUTN_RETRY_JOIN, "allocation failure joins the pending timer");
+    EQ(delay, 0, "allocation join clears the delay");
+    EQ(r.Armed, 1, "allocation join leaves the timer armed");
+    EQ(r.Rounds, RDCUTN_RETRY_ROUNDS, "allocation join preserves the exhausted count");
+    delay = 17;
+    EQ(RdcuTnRetryNoMem(&r, -1, &delay), RDCUTN_RETRY_STOP, "shutdown takes priority over joining");
+    EQ(delay, 0, "allocation stop clears the delay with a pending timer");
+    EQ(r.Armed, 1, "allocation stop preserves a pending timer");
+    EQ(r.Rounds, RDCUTN_RETRY_ROUNDS, "allocation stop preserves the exhausted count");
+}
+
+static void TestNoResponse(void)
+{
+    EQ(RdcuTnStatusNoResponse(0xC0000001UL, 0xC0000005UL), 1, "USB device did not respond");
+    EQ(RdcuTnStatusNoResponse(0, 0xC0000005UL), 1, "USB no response with NT success");
+    EQ(RdcuTnStatusNoResponse(0xC0000001UL, 0xC0007000UL), 0, "USB device gone");
+    EQ(RdcuTnStatusNoResponse(0xC0000001UL, 0xC0000004UL), 0, "USB stall");
+    EQ(RdcuTnStatusNoResponse(0, 0), 0, "successful statuses");
+    EQ(RdcuTnStatusNoResponse(0xC0000001UL, 0), 0, "NT failure alone");
+    EQ(RdcuTnStatusNoResponse(0xC0000005UL, 0), 0, "same code on the NT edge");
+    EQ(RdcuTnStatusNoResponse(0xC000009DUL, 0), 0, "NT device gone alone");
+}
+
+static void TestWatch(void)
+{
+    RDCUTN_WATCH w = { 0, 0, 0 };
+    const ULONG maxMs = ~(ULONG)0;
+
+    EQ(RDCUTN_STUCK_MS, 6000, "watchdog cancel threshold");
+    EQ(RDCUTN_GIVEUP_MS, 12000, "watchdog give-up threshold");
+    EQ(RdcuTnWatch(&w, 0, 12000), RDCUTN_WATCH_NONE, "idle watch ignores elapsed time");
+    EQ(w.Ms, 0, "idle watch stays at zero");
+    EQ(RdcuTnWatch(&w, 7, 12000), RDCUTN_WATCH_NONE, "first sighting starts a new step");
+    EQ(w.Seq, 7, "watch stores the submit sequence");
+    EQ(w.Ms, 0, "new step ignores elapsed time");
+    EQ(RdcuTnWatch(&w, 7, 5999), RDCUTN_WATCH_NONE, "no cancel before 6000 ms");
+    EQ(w.Ms, 5999, "same step accumulates elapsed time");
+    EQ(RdcuTnWatch(&w, 7, 1), RDCUTN_WATCH_CANCEL, "cancel at exactly 6000 ms");
+    EQ(w.Cancelled, 1, "watch records cancellation");
+    EQ(RdcuTnWatch(&w, 7, 5999), RDCUTN_WATCH_NONE, "cancel does not repeat before give-up");
+    EQ(w.Ms, 11999, "same step keeps accumulating after cancel");
+    EQ(RdcuTnWatch(&w, 7, 1), RDCUTN_WATCH_GIVEUP, "give up at exactly 12000 ms");
+    EQ(RdcuTnWatch(&w, 7, 0), RDCUTN_WATCH_GIVEUP, "give-up persists without more time");
+    EQ(RdcuTnWatch(&w, 7, 1), RDCUTN_WATCH_GIVEUP, "give-up persists above the threshold");
+
+    EQ(RdcuTnWatch(&w, 8, 12000), RDCUTN_WATCH_NONE, "new sequence clears an overdue step");
+    EQ(w.Seq, 8, "watch stores the new sequence");
+    EQ(w.Ms, 0, "new sequence starts fresh");
+    EQ(w.Cancelled, 0, "new sequence can be cancelled again");
+    EQ(RdcuTnWatch(&w, 8, 6000), RDCUTN_WATCH_CANCEL, "new sequence gets its own cancel");
+    EQ(RdcuTnWatch(&w, 0, 12000), RDCUTN_WATCH_NONE, "idle clears the pending step");
+    EQ(w.Seq, 0, "idle clears the sequence");
+    EQ(w.Ms, 0, "idle clears elapsed time");
+    EQ(w.Cancelled, 0, "idle clears cancellation");
+
+    EQ(RdcuTnWatch(&w, 9, 0), RDCUTN_WATCH_NONE, "another step starts the watch");
+    EQ(RdcuTnWatch(&w, 9, 1), RDCUTN_WATCH_NONE, "watch starts below the thresholds");
+    EQ(RdcuTnWatch(&w, 9, maxMs), RDCUTN_WATCH_GIVEUP, "a large tick gives up before cancelling");
+    EQ(w.Ms == maxMs, 1, "elapsed time saturates instead of wrapping");
+    EQ(w.Cancelled, 0, "give-up does not report a cancel");
+    EQ(RdcuTnWatch(&w, 9, 1), RDCUTN_WATCH_GIVEUP, "saturated watch keeps giving up");
+    EQ(w.Ms == maxMs, 1, "elapsed time stays saturated");
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcutnptBody)
 {
@@ -273,6 +512,14 @@ RDCU_TEST_MAIN_VOID(rdcutnptBody)
     TestMac();
     TestNotify();
     TestFrames();
+    TestNotifyLength();
+    TestRetryStop();
+    TestRetryTransient();
+    TestRetryBackoff();
+    TestResetAttempts();
+    TestRetryNoMem();
+    TestNoResponse();
+    TestWatch();
     printf("%lu checks, %lu failures\n", Checks, Failures);
     return Failures == 0 ? 0 : 1;
 }

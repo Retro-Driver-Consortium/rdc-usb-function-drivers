@@ -30,6 +30,10 @@
 #include "rdcuclaw.h"
 #include "rdcuclen.h"
 
+/* Work or deferred. Pool storage freed by RdcuClMemFree. Only the
+   leading clear bytes are initialized. The caller owns the rest. */
+PVOID RdcuClWhAllocPrefix(ULONG size, ULONG clear);
+
 /* The standalone MIDI start probe (record 0062). */
 #if defined(RDCUMD_START_TRACE) || defined(RDCUAU_START_TRACE)
 void RdcuClStartTrace(const char *stage, ULONG a, ULONG b, ULONG c, ULONG d);

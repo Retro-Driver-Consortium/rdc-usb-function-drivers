@@ -3,7 +3,7 @@
 # ASCII and CRLF, class models, referenced sections, hardware settings,
 # string keys and agreement of the shared sections.
 #
-#   python -B scripts/check-uasinf.py               check both INFs
+#   python -B scripts/check-uasinf.py               check UAS INFs and the storage switch
 #   python -B scripts/check-uasinf.py --self-test   also check altered copies
 #
 # No file of Windows is read here.
@@ -16,11 +16,18 @@ import argparse
 import os
 import re
 import sys
+from pathlib import Path
 
 DEFAULT_INF = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "..", "src", "basic", "uas", "rdcuas.inf")
 
 DEFAULT_LAB_INF = os.path.join(os.path.dirname(DEFAULT_INF), "lab", "rdcuasmp.inf")
+
+DEFAULT_STORAGE_INF = os.path.join(os.path.dirname(DEFAULT_INF),
+                                   "..", "storage", "rdcumsc.inf")
+
+SRC = Path(DEFAULT_INF).resolve().parents[2]
+TARGET_DRIVERS = {"rdcumsc.sys", "rdcuas.sys"}
 
 CLASS_ID = "USB\\Class_08&SubClass_06&Prot_62"
 MANUFACTURER_VALUE = "UasModels,NTamd64"
@@ -55,14 +62,18 @@ PARAMNT_ADDREG = (
     "RdcUsbUasFastReset,0x00010003,0",
 )
 MACHINE_KEY = r"HKLM,SYSTEM\CurrentControlSet\Services\RdcUsb,"
+PERF_OFF = "RdcUsbUasPerf,0x00000001,00,00,00,00"
 FIELD_SWITCHES = ("RdcUsbUasMaxCommands", "RdcUsbUasFixedTag", "RdcUsbUasMaxPieceKB")
 SETTINGS = (
     ("Uas.Param98.AddReg", "HKR,,", PARAM98_ADDREG),
     ("Uas.ParamNt.AddReg", "HKR,,", PARAMNT_ADDREG),
     ("Uas.Machine98.AddReg", MACHINE_KEY,
-     tuple(name + ",0x00000003,00,00,00,00" for name in FIELD_SWITCHES)),
+     tuple(name + ",0x00000003,00,00,00,00" for name in FIELD_SWITCHES) +
+     ("RdcUsbUasMaxRequestKB,0x00000003,40,00,00,00",
+      PERF_OFF)),
     ("Uas.MachineNt.AddReg", MACHINE_KEY,
-     tuple(name + ",0x00010003,0" for name in FIELD_SWITCHES)),
+     tuple(name + ",0x00010003,0" for name in FIELD_SWITCHES) +
+     ("RdcUsbUasMaxRequestKB,0x00010003,64", PERF_OFF)),
     ("Uas.Map.HW.AddReg", "HKR,,", (
         'upperfilters,0,"USBNTMAP.SYS"',
         "RdcUsbUasMapper,0x00000001,01,00,00,00",
@@ -291,6 +302,61 @@ def check_pair(shipped, lab, labels):
     return checks, fails
 
 
+def check_perf_paths(data, label):
+    """Check each CopyFiles path for either driver and its local AddReg links."""
+    sections = {}
+    section = []
+    for raw in data.decode("latin-1").splitlines():
+        line = raw.partition(";")[0].strip().casefold()
+        if line.startswith("[") and line.endswith("]"):
+            section = sections.setdefault(line[1:-1].strip(), [])
+        elif line:
+            section.append(line)
+
+    def fields(line):
+        return tuple(part.strip().strip('"') for part in line.split(","))
+
+    def targets(name, directive):
+        for line in sections.get(name, []):
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == directive:
+                yield from fields(value)
+
+    def copies_driver(target):
+        if target.startswith("@"):
+            return target[1:] in TARGET_DRIVERS
+        return any(TARGET_DRIVERS.intersection(fields(line)[:2])
+                   for line in sections.get(target, []))
+
+    wanted = fields((MACHINE_KEY + PERF_OFF).casefold())
+    checks = 0
+    fails = []
+    for name in sections:
+        if not any(copies_driver(t) for t in targets(name, "copyfiles")):
+            continue
+        checks += 1
+        pending = [name, name + ".hw", name + ".services"]
+        visited = set()
+        addreg = set()
+        while pending:
+            install = pending.pop()
+            if install in visited:
+                continue
+            visited.add(install)
+            pending.extend(targets(install, "needs"))
+            pending.extend(fields(line.partition("=")[2])[2]
+                           for line in sections.get(install, [])
+                           if line.partition("=")[0].strip() == "addservice"
+                           and len(fields(line.partition("=")[2])) >= 3)
+            addreg.update(targets(install, "addreg"))
+        settings = [row for target in addreg for line in sections.get(target, [])
+                    for row in [fields(line)] if row[:3] == wanted[:3]]
+        if settings != [wanted]:
+            fails.append("%s: [%s] must overwrite the performance switch with binary zero"
+                         % (label, name))
+    return checks, fails
+
+
 def replace(data, old, new):
     count = data.count(old)
     if count != 1:
@@ -332,7 +398,16 @@ def add_model_line(data, line):
 MAP_LINE = b"%UasMapDesc%=Uas.MapDev,USB\\Class_08&SubClass_06&Prot_62"
 OWN_LINE = b"%UasDesc%=Uas.Dev,USB\\Class_08&SubClass_06&Prot_62"
 
-MUTANTS = (
+PERF_MUTANTS = (
+    ("performance switch written on and preserved",
+     lambda d: d.replace(PERF_OFF.encode("ascii"),
+                       b"RdcUsbUasPerf,0x00000003,01,00,00,00")),
+    ("performance switch preserves an existing value",
+     lambda d: d.replace(PERF_OFF.encode("ascii"),
+                       b"RdcUsbUasPerf,0x00000003,00,00,00,00")),
+)
+
+MUTANTS = PERF_MUTANTS + (
     ("field default put in the device key",
      lambda d: replace_first(d, (MACHINE_KEY + "RdcUsbUasMaxCommands").encode("ascii"),
                              b"HKR,,RdcUsbUasMaxCommands")),
@@ -422,7 +497,7 @@ MUTANTS = (
 )
 
 
-LAB_MUTANTS = (
+LAB_MUTANTS = PERF_MUTANTS + (
     ("own-IOS model added", lambda d: add_model_line(d, OWN_LINE)),
     ("Map model duplicated", lambda d: add_model_line(d, MAP_LINE)),
     ("Map model missing", lambda d: remove_line(d, MAP_LINE)),
@@ -452,6 +527,8 @@ def main(argv):
                         help="the shipped INF to check")
     parser.add_argument("--lab-inf", default=DEFAULT_LAB_INF,
                         help="the Map lab INF to check")
+    parser.add_argument("--storage-inf", default=DEFAULT_STORAGE_INF,
+                        help="the storage INF whose shared switch is checked")
     parser.add_argument("--self-test", action="store_true",
                         help="also check altered copies, each of which must "
                              "be caught")
@@ -469,12 +546,36 @@ def main(argv):
             return 1
 
     checks, fails = check_pair(*pair, labels)
+    storage_path = Path(args.storage_inf)
+    paths_by_source = dict(zip((Path(DEFAULT_INF).resolve(),
+                                Path(DEFAULT_LAB_INF).resolve(),
+                                Path(DEFAULT_STORAGE_INF).resolve()),
+                               (Path(args.inf), Path(args.lab_inf), storage_path)))
+    realtek = None
+    checked = []
+    try:
+        for source in sorted(SRC.rglob("*.inf")):
+            path = paths_by_source.get(source, source)
+            data = path.read_bytes()
+            if not any(driver.encode("ascii") in data.lower() for driver in TARGET_DRIVERS):
+                continue
+            count, errors = check_perf_paths(data, path.name)
+            if count:
+                checked.append(path.name)
+                checks += count
+                fails.extend(errors)
+            if source.name == "rdcurtsm.inf":
+                realtek = data
+        storage = storage_path.read_bytes()
+    except OSError as error:
+        print("FAIL: cannot read INF: %s" % error)
+        return 1
     if fails:
         for failure in fails:
             print("FAIL: " + failure)
         print("FAIL: check-uasinf: %d checks, %d failures" % (checks, len(fails)))
         return 1
-    print("OK: check-uasinf: %s, %d checks, no failures" % (", ".join(labels), checks))
+    print("OK: check-uasinf: %s, %d checks, no failures" % (", ".join(checked), checks))
     if not args.self_test:
         return 0
 
@@ -496,7 +597,21 @@ def main(argv):
             else:
                 print("FAIL: altered copy %r passed the check" % name)
                 bad += 1
-    total = len(MUTANTS) + len(LAB_MUTANTS)
+    for name, mutate in PERF_MUTANTS:
+        if not check_perf_paths(mutate(storage), storage_path.name)[1]:
+            print("FAIL: storage altered copy %r passed the check" % name)
+            bad += 1
+        else:
+            caught += 1
+    altered = remove_line(realtek, (MACHINE_KEY + PERF_OFF).encode("ascii"))
+    _, altered_fails = check_perf_paths(altered, "rdcurtsm.inf")
+    if altered_fails:
+        print("Caught altered copy: " + altered_fails[0])
+        caught += 1
+    else:
+        print("FAIL: Realtek altered copy without the performance switch passed the check")
+        bad += 1
+    total = len(MUTANTS) + len(LAB_MUTANTS) + len(PERF_MUTANTS) + 1
     status = "FAIL" if bad else "OK"
     print("%s: check-uasinf self-test: %d of %d altered copies caught"
           % (status, caught, total))

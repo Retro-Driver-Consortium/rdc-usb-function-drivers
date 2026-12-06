@@ -48,6 +48,9 @@
 #include "rdcuclwh.h"
 #include "rdcusjcf.h"
 #include "rdcuclau.h"
+#if defined(RDCU_IOTR_HOST_TEST) || defined(RDCU_IOT_PERF_TEST)
+#include "rdcuiotr.h"
+#endif
 #ifdef RDCU_TEST_UAS
 #include "rdcuasif.h"
 #include "rdcuasiu.h"
@@ -79,6 +82,13 @@ static void Fatal(const char *what)
 
 static ULONGLONG Now;               /* 100 ns */
 static int LocksHeld;
+#ifdef RDCU_IOT_PERF_TEST
+static ULONG PerfLockTakes, PerfTickReads, PerfAtomics;
+static int PerfInterruptsOff;
+static RDCU_IOT_ROUTE *WatchedRoute;
+static RDCU_IOT_ROUTE BeforeLock;
+static ULONG LockedFirst, LockedUrbs, LockedRetire;
+#endif
 static int InCompletion;            /* an IRP's completion routine runs */
 static int InDpc;                   /* a DPC runs */
 static PKDPC DpcHead;
@@ -101,6 +111,15 @@ void KeAcquireSpinLock(KSPIN_LOCK *l, KIRQL *irql)
         Fatal("a spin lock taken while held");
     }
     l->Held = 1;
+#ifdef RDCU_IOT_PERF_TEST
+    if (PerfInterruptsOff) {
+        CHECK(0, "perf critical shutdown: interrupts-off note takes no spin lock");
+    }
+    PerfLockTakes++;
+    if (WatchedRoute != NULL && LocksHeld == 0) {
+        BeforeLock = *WatchedRoute;
+    }
+#endif
     LocksHeld++;
     *irql = (KIRQL)(LocksHeld == 1 ? 0 : 2);
 }
@@ -113,6 +132,13 @@ void KeReleaseSpinLock(KSPIN_LOCK *l, KIRQL irql)
     }
     l->Held = 0;
     LocksHeld--;
+#ifdef RDCU_IOT_PERF_TEST
+    if (WatchedRoute != NULL && LocksHeld == 0) {
+        LockedFirst += WatchedRoute->First != BeforeLock.First;
+        LockedUrbs += WatchedRoute->Urbs - BeforeLock.Urbs;
+        LockedRetire += WatchedRoute->QueueSamples - BeforeLock.QueueSamples;
+    }
+#endif
     if (OnLetGo != NULL && LocksHeld == 0) {
         /* as on another processor, in the gap after a let-go */
         void (*f)(void) = OnLetGo;
@@ -135,6 +161,11 @@ LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
 
     (void)inc;
     (void)wait;
+#ifdef RDCU_IOT_PERF_TEST
+    if (PerfInterruptsOff) {
+        CHECK(0, "perf critical shutdown: interrupts-off note signals no event");
+    }
+#endif
     e->Signalled = 1;
     return was;
 }
@@ -170,6 +201,273 @@ BOOLEAN KeInsertQueueDpc(PKDPC d, PVOID a1, PVOID a2)
     return TRUE;
 }
 
+#ifdef RDCU_IOT_PERF_TEST
+static int PerfSwitch, PerfNoKey, PerfFailCommit;
+static ULONG PerfSwitchOpens, PerfSetCalls, PerfFailedCommits;
+static ULONG PerfGiveUpLogs;
+static unsigned int PerfGiveUpMatch;
+static KIRQL PerfIrql;
+static ULONG PerfSeq, PerfVersion, PerfWrites, PerfRegCalls;
+static char PerfLines[36][111];
+
+KIRQL KeGetCurrentIrql(void) { return PerfIrql; }
+
+void RtlInitUnicodeString(PUNICODE_STRING n, PCWSTR s)
+{
+    n->Length = (USHORT)(wcslen(s) * sizeof(WCHAR));
+    n->MaximumLength = (USHORT)(n->Length + sizeof(WCHAR));
+    n->Buffer = (WCHAR *)s;
+}
+
+NTSTATUS ZwOpenKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a)
+{
+    CHECK(PerfIrql == PASSIVE_LEVEL && LocksHeld == 0,
+          "perf registry: open in passive context without a lock");
+    CHECK(access == KEY_QUERY_VALUE && a->RootDirectory == NULL &&
+          wcscmp(a->ObjectName->Buffer,
+          L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\RdcUsb") == 0,
+          "perf registry: switch opens the shared key");
+    PerfSwitchOpens++;
+    *key = (HANDLE)1;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS ZwQueryValueKey(HANDLE key, PUNICODE_STRING name, int kind, PVOID data,
+                        ULONG room, ULONG *bytes)
+{
+    PKEY_VALUE_PARTIAL_INFORMATION v = (PKEY_VALUE_PARTIAL_INFORMATION)data;
+    *(ULONG *)v->Data = PerfSwitch > 0 ? 1 : 0;
+    v->Type = PerfSwitch == 3 ? REG_SZ : PerfSwitch == 2 ? REG_BINARY : REG_DWORD;
+    v->DataLength = PerfSwitch == 4 ? 3 : sizeof(ULONG);
+    *bytes = 16;
+    CHECK(key == (HANDLE)1 && wcscmp(name->Buffer, L"RdcUsbUasPerf") == 0 &&
+          kind == KeyValuePartialInformation && room >= *bytes,
+          "perf registry: reads the documented DWORD");
+    return PerfSwitch < 0 ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
+}
+
+NTSTATUS ZwCreateKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a,
+                     ULONG title, PUNICODE_STRING cls, ULONG options, ULONG *disposition)
+{
+    (void)title;
+    (void)cls;
+    (void)options;
+    *disposition = 0;
+    PerfRegCalls++;
+    CHECK(PerfIrql == PASSIVE_LEVEL && LocksHeld == 0,
+          "perf registry: snapshots open keys at PASSIVE_LEVEL");
+    if (a->RootDirectory == NULL) {
+        CHECK(access == KEY_CREATE_SUB_KEY && key != NULL &&
+              wcscmp(a->ObjectName->Buffer,
+              L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\RdcUsb") == 0,
+              "perf registry: opens shared parent");
+        *key = (HANDLE)1;
+    } else if (a->RootDirectory == (HANDLE)1) {
+        CHECK(access == KEY_CREATE_SUB_KEY && wcscmp(a->ObjectName->Buffer, L"UasPerf") == 0,
+              "perf registry: opens common performance key");
+        *key = (HANDLE)2;
+    } else {
+        CHECK(a->RootDirectory == (HANDLE)2 && access == KEY_SET_VALUE &&
+              wcscmp(a->ObjectName->Buffer, L"Storage") == 0,
+              "perf registry: writes only the storage subkey");
+        *key = (HANDLE)3;
+    }
+    return PerfNoKey ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
+}
+
+NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type,
+                       PVOID data, ULONG size)
+{
+    WCHAR *value = (WCHAR *)data;
+    const WCHAR *n = name->Buffer;
+    ULONG idx, i, len = size / sizeof(WCHAR);
+    int ascii = 1;
+
+    (void)title;
+    PerfSetCalls++;
+    CHECK(PerfIrql == PASSIVE_LEVEL && LocksHeld == 0 && key == (HANDLE)3,
+          "perf registry: writes only at passive level and to the chosen subkey");
+    if (wcscmp(n, L"Version") == 0) {
+        CHECK(type == REG_DWORD && size == sizeof(ULONG) && PerfSeq == 0,
+              "perf registry: Version is written inside a snapshot");
+        PerfVersion = *(ULONG *)data;
+    } else if (wcscmp(n, L"Seq") == 0) {
+        CHECK(type == REG_DWORD && size == sizeof(ULONG), "perf registry: Seq is a DWORD");
+        if (PerfFailCommit && *(ULONG *)data != 0) {
+            PerfFailedCommits++;
+            return STATUS_UNSUCCESSFUL;
+        }
+        PerfSeq = *(ULONG *)data;
+        if (PerfSeq != 0) {
+            PerfWrites++;
+        }
+    } else {
+        idx = (ULONG)(n[4] - L'0') * 10 + (ULONG)(n[5] - L'0');
+        CHECK(wcsncmp(n, L"Line", 4) == 0 && wcslen(n) == 6 && idx >= 1 && idx <= 36 &&
+              PerfSeq == 0 && type == REG_SZ && len != 0 && len <= 111 &&
+              value[len - 1] == 0, "perf registry: numbered, bounded REG_SZ inside a snapshot");
+        if (idx >= 1 && idx <= 36 && len != 0 && len <= 111) {
+            for (i = 0; i + 1 < len; i++) {
+                ascii = ascii && value[i] >= 32 && value[i] <= 126;
+                PerfLines[idx - 1][i] = (char)value[i];
+            }
+            PerfLines[idx - 1][i] = 0;
+            CHECK(ascii, "perf registry: printable ASCII text");
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+void RdcuIoPerfTestReport(void);
+int RdcuIoPerfTestHost(int entering);
+#endif
+
+#ifdef RDCU_IOTR_HOST_TEST
+static PKTIMER HeartbeatTimer;
+static PKDPC HeartbeatDpc;
+static int HeartbeatCancels, HeartbeatReads;
+static int HeartbeatReadLocked, HeartbeatCheckRead;
+#endif
+
+#if defined(RDCU_IOTR_HOST_TEST) || defined(RDCU_IOT_PERF_TEST)
+
+BOOLEAN KeRemoveQueueDpc(PKDPC d)
+{
+    PKDPC *link = &DpcHead, prev = NULL;
+
+    while (*link != NULL && *link != d) {
+        prev = *link;
+        link = &prev->Next;
+    }
+    if (*link == NULL) {
+        return FALSE;
+    }
+    *link = d->Next;
+    if (DpcTail == d) {
+        DpcTail = prev;
+    }
+    d->Queued = 0;
+    return TRUE;
+}
+
+LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *hz)
+{
+    LARGE_INTEGER count;
+
+#ifdef RDCU_IOTR_HOST_TEST
+    HeartbeatReads++;
+    if (HeartbeatCheckRead) {
+        HeartbeatReadLocked = LocksHeld != 0;
+        HeartbeatCheckRead = 0;
+    }
+#endif
+#ifdef RDCU_IOT_PERF_TEST
+    PerfTickReads++;
+#endif
+    if (hz != NULL) {
+        hz->QuadPart = 10000000;
+    }
+    count.QuadPart = Now;
+    return count;
+}
+
+LONG InterlockedExchange(LONG *value, LONG next)
+{
+    LONG before = *value;
+
+#ifdef RDCU_IOT_PERF_TEST
+    PerfAtomics++;
+#endif
+    *value = next;
+    return before;
+}
+
+LONG InterlockedIncrement(LONG *value)
+{
+#ifdef RDCU_IOT_PERF_TEST
+    PerfAtomics++;
+#endif
+    return ++*value;
+}
+
+LONG InterlockedDecrement(LONG *value)
+{
+#ifdef RDCU_IOT_PERF_TEST
+    PerfAtomics++;
+#endif
+    return --*value;
+}
+
+#endif
+
+#ifdef RDCU_IOTR_HOST_TEST
+void RdcuTestLogE9(const char *text, ULONG length)
+{
+    (void)text;
+    (void)length;
+}
+
+#ifndef RDCU_IOT_PERF_TEST
+static void TestHeartbeat(void)
+{
+    int reads;
+
+    RdcuIoTrStop();
+    CHECK(HeartbeatCancels == 0, "heartbeat: stop before start is quiet");
+    RdcuIoTrStart();
+    CHECK(HeartbeatTimer != NULL && HeartbeatTimer->Set && HeartbeatDpc != NULL,
+          "heartbeat: start sets the timer and its DPC");
+    if (HeartbeatTimer == NULL || HeartbeatDpc == NULL) {
+        return;
+    }
+
+    HeartbeatTimer->Set = 0;
+    HeartbeatCheckRead = 1;
+    HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
+    CHECK(HeartbeatTimer->Set && HeartbeatReadLocked,
+          "heartbeat: live DPC samples the locked window and re-arms the timer");
+
+    RdcuIoTrStop();
+    RdcuIoTrStop();
+    CHECK(!HeartbeatTimer->Set && HeartbeatCancels == 1,
+          "heartbeat: stop cancels a live timer once");
+
+    reads = HeartbeatReads;
+    HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
+    CHECK(HeartbeatReads == reads && !HeartbeatTimer->Set,
+          "heartbeat: a DPC delivered after stop does no work and cannot re-arm");
+
+    RdcuIoTrStart();
+    HeartbeatTimer->Set = 0;
+    (void)KeInsertQueueDpc(HeartbeatDpc, NULL, NULL);
+    RdcuIoTrStop();
+    CHECK(HeartbeatCancels == 2 && !HeartbeatDpc->Queued,
+          "heartbeat: stop removes the queued DPC when the timer already expired");
+    (void)KeRemoveQueueDpc(HeartbeatDpc);
+
+    RdcuIoTrStart();
+    HeartbeatTimer->Set = 0;
+    OnLetGo = RdcuIoTrStop;
+    HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
+    CHECK(HeartbeatCancels == 3 && !HeartbeatTimer->Set,
+          "heartbeat: a stop after the DPC's first check still prevents re-arm");
+    RdcuIoTrStop();
+
+    RdcuIoTrStart();
+    HeartbeatTimer->Set = 0;
+    OnLetGo = RdcuIoTrStopNote;
+    HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
+    CHECK(!HeartbeatTimer->Set,
+          "heartbeat: a critical stop note during the DPC prevents re-arm");
+    reads = HeartbeatReads;
+    HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
+    CHECK(HeartbeatReads == reads && !HeartbeatTimer->Set,
+          "heartbeat: a DPC delivered after a critical stop note does no work");
+    RdcuIoTrStop();
+}
+#endif
+#endif
+
 void KeInitializeTimerEx(PKTIMER t, int type)
 {
     t->Kind = 2;
@@ -183,7 +481,14 @@ BOOLEAN KeSetTimer(PKTIMER t, LARGE_INTEGER due, PKDPC dpc)
 {
     BOOLEAN was = (BOOLEAN)t->Set;
 
+#ifdef RDCU_IOTR_HOST_TEST
+    if (dpc != NULL) {
+        HeartbeatTimer = t;
+        HeartbeatDpc = dpc;
+    }
+#else
     (void)dpc;
+#endif
     t->Set = 1;
     t->Signalled = 0;
     t->Due = due.QuadPart < 0 ? Now + (ULONGLONG)(-due.QuadPart) : (ULONGLONG)due.QuadPart;
@@ -194,6 +499,9 @@ BOOLEAN KeCancelTimer(PKTIMER t)
 {
     BOOLEAN was = (BOOLEAN)t->Set;
 
+#ifdef RDCU_IOTR_HOST_TEST
+    HeartbeatCancels++;
+#endif
     t->Set = 0;
     return was;
 }
@@ -205,6 +513,9 @@ static void RunDpcs(void);
 
 ULONGLONG KeQueryInterruptTime(void)
 {
+#ifdef RDCU_IOT_PERF_TEST
+    PerfTickReads++;
+#endif
     if (ForbidClockReads) Fatal("an interrupt clock read during VMM reopen");
     return NoTimedWaits || FrozenInterruptClock ? 0 : Now;
 }
@@ -634,6 +945,11 @@ NTSTATUS ZwClose(HANDLE h)
 {
     TH *t = (TH *)h;
 
+#ifdef RDCU_IOT_PERF_TEST
+    if (h == (HANDLE)1 || h == (HANDLE)2 || h == (HANDLE)3) {
+        return STATUS_SUCCESS;
+    }
+#endif
     if (ThReal && t >= &Th[1] && t < &Th[TH_MAX]) {
         if (!t->HandleOpen) {
             Fatal("ZwClose: a thread's handle closed twice");
@@ -647,9 +963,30 @@ ULONG DbgPrint(const char *format, ...)
 {
     va_list ap;
 
+#ifdef RDCU_IOT_PERF_TEST
+    static const char giveUp[] = "uasperf: giving up shutdown snapshots\n";
+#endif
+
     va_start(ap, format);
     if (strlen(format) < 8) {
         vsprintf(LogText, format, ap);
+#ifdef RDCU_IOT_PERF_TEST
+        if (strcmp(format, "%s") == 0) {
+            const char *p;
+
+            /* The log drain may split this line across two chunks. */
+            for (p = LogText; *p != 0; p++) {
+                if (*p == giveUp[PerfGiveUpMatch]) {
+                    if (++PerfGiveUpMatch == sizeof(giveUp) - 1) {
+                        PerfGiveUpLogs++;
+                        PerfGiveUpMatch = 0;
+                    }
+                } else {
+                    PerfGiveUpMatch = *p == giveUp[0] ? 1 : 0;
+                }
+            }
+        }
+#endif
     }
     va_end(ap);
     return 0;
@@ -2462,14 +2799,16 @@ static void TestBulk(void)
     CHECK(a.St == RDCUCL_OK && a.Actual == 300, "bulk: a short IN with SHORT_OK: OK");
     TxInit(&a, in, 100, 0);
     (void)Submit(&a);
-    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 200);
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 101);
     RunDpcs();
-    CHECK(a.St == RDCUCL_OK && a.Actual == 100, "bulk: more bytes than asked held at the length");
+    CHECK(a.St == RDCUCL_E_BABBLE && a.Actual == 100,
+          "bulk: over-length successful IN is babble with a clamped count");
     TxInit(&a, in, 100, 0);
     (void)Submit(&a);
-    BusEnd(0, USBD_STATUS_STALL_PID, STATUS_UNSUCCESSFUL, 0);
+    BusEnd(0, USBD_STATUS_STALL_PID, STATUS_UNSUCCESSFUL, 100);
     RunDpcs();
-    CHECK(a.St == RDCUCL_E_STALL, "bulk: a stall: E_STALL");
+    CHECK(a.St == RDCUCL_E_STALL && a.Actual == 100,
+          "bulk: the full reported count does not turn a stall into success");
     TxInit(&a, in, 100, 0);
     (void)Submit(&a);
     BusEnd(0, USBD_STATUS_DEV_NOT_RESPONDING, STATUS_DEVICE_NOT_CONNECTED, 0);
@@ -2872,8 +3211,31 @@ static void TestControl(void)
           "control: SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE refused");
     CHECK(Ctl(dev, 0xC0, 1, 0, 0, 65, buf, 64, &bytes) == RDCUCL_E_PARAM, "control: wLength above the length refused");
     CHECK(Bus.Ctls == ctls, "control: nothing sent for a refusal");
+    Bus.CtlBytes = 17;
+    CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_E_BABBLE && bytes == 0,
+          "control: an IN count above wLength is babble with zero bytes");
+    CHECK(Ctl(dev, 0x80, 6, 0x0300, 0x0409, 16, buf, 64, &bytes) == RDCUCL_E_BABBLE && bytes == 0,
+          "control: a descriptor IN count above wLength is babble with zero bytes");
+    CHECK(Ctl(dev, 0xA1, 0xFE, 0, 0, 16, buf, 64, &bytes) == RDCUCL_E_BABBLE && bytes == 0,
+          "control: a class IN count above wLength is babble with zero bytes");
+    Bus.CtlNt = STATUS_UNSUCCESSFUL;
+    Bus.CtlUsbd = USBD_STATUS_DATA_UNDERRUN;
+    CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_E_BABBLE && bytes == 0,
+          "control: a short IN with an over-length count is babble with zero bytes");
+    Bus.CtlBytes = 15;
+    CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_E_SHORT && bytes == 15,
+          "control: an in-range short IN keeps its count");
+    Bus.CtlBytes = 17;
+    Bus.CtlUsbd = USBD_STATUS_STALL_PID;
+    CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_E_STALL && bytes == 0,
+          "control: an over-length count is zero on other IN errors");
+    Bus.CtlNt = STATUS_SUCCESS;
+    Bus.CtlUsbd = USBD_STATUS_SUCCESS;
     Bus.CtlBytes = 200;
-    CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_OK && bytes == 16, "control: the bytes held at wLength");
+    CHECK(Ctl(dev, 0x40, 0x33, 0, 0, 16, buf, 64, &bytes) == RDCUCL_OK && bytes == 16,
+          "control: an OUT count held at wLength");
+    Bus.CtlBytes = 16;
+    CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_OK && bytes == 16, "control: an IN count at wLength");
     Bus.CtlBytes = 0xFFFFFFFFUL;
     Bus.CtlUsbd = USBD_STATUS_STALL_PID;
     Bus.CtlNt = STATUS_UNSUCCESSFUL;
@@ -3997,7 +4359,7 @@ static ULONG HWork(RDCUCL_INST *i, ULONG *nb)
     return RDCUCL_WORK_IDLE;
 }
 
-static char LongLine[3000];
+static char LongLine[9000];
 
 static RDCUCL_STATUS HRestore(RDCUCL_INST *i)
 {
@@ -4084,6 +4446,11 @@ static void TestHost(void)
     CHECK(p != NULL && p[0] == 0 && p[39] == 0, "host: memory zeroed");
     RdcuClMemFree(p);
     RdcuClMemFree(NULL);
+    p = (UCHAR *)RdcuClWhAllocPrefix(40, 19);
+    CHECK(p != NULL && p[0] == 0 && p[18] == 0 && p[19] == 0xA5 && p[39] == 0xA5,
+          "host: prefix clear leaves the pool payload untouched");
+    RdcuClMemFree(p);
+    CHECK(RdcuClWhAllocPrefix(19, 40) == NULL, "host: rejects clear beyond allocation");
     dev = 7;
     p = (UCHAR *)RdcuClDmaAlloc(host, 100, 256, &dev);
     CHECK(p != NULL && ((ULONG_PTR)p & (PAGE_SIZE - 1)) == 0 && p[0] == 0 && p[99] == 0 && Contig == 1,
@@ -5270,12 +5637,434 @@ static void TestHold(void)
     RdcuClAwTestUnhold();
 }
 
+#ifdef RDCU_IOT_PERF_TEST
+static void TestPerfOff(int setting, const char *label)
+{
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG locks = PerfLockTakes, ticks = PerfTickReads, atomics = PerfAtomics;
+    ULONG opens = PerfSwitchOpens, sets = PerfSetCalls, creates = PerfRegCalls;
+#ifdef RDCU_IOTR_HOST_TEST
+    PKTIMER before = HeartbeatTimer;
+    int cancels = HeartbeatCancels;
+#endif
+
+    PerfSwitch = setting;
+    RdcuIoTrStart();
+    RdcuIoTrIop(1);
+    RdcuIoTrIop(-1);
+    RdcuIoPerfEvent(RDCU_IP_BUSY);
+    RdcuIoPerfEvent(RDCU_IP_KICK);
+    RdcuIoPerfEvent(RDCU_IP_RELAY);
+    RdcuIoPerfAdapter(99);
+    RdcuIoPerfPiece(1, 4096);
+    RdcuIoPerfPieceDone(1, 1, &split);
+    RdcuIoPerfLeg(1);
+    RdcuIoTrSample(RDCU_IOT_ENGINE, 1000);
+    RdcuIoTrTurn(RDCU_IOT_WORK, 1, 1, 0, 0, 0);
+#ifdef RDCUCL_LOG_E9
+    RdcuIoTrUrb();
+#endif
+    CHECK(!RdcuIoPerfActive() && RdcuIoTrNow() == 0 &&
+          PerfLockTakes == locks && PerfTickReads == ticks && PerfAtomics == atomics,
+          label);
+    RdcuIoPerfStopRequest();
+    RdcuIoTrStop();
+#ifdef RDCU_IOTR_HOST_TEST
+    CHECK(HeartbeatTimer == before && HeartbeatCancels == cancels,
+          "perf: LogE9 does not start or cancel the disabled heartbeat");
+#endif
+    CHECK(PerfSwitchOpens == opens + 1 && PerfRegCalls == creates &&
+          PerfSetCalls == sets && PerfWrites == 0,
+          "perf: disabled service does one switch lookup and no snapshot registry I/O");
+}
+
+static void TestPerf(void)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *pipe;
+    TX a, b, status;
+    RDCU_IOT_ROUTE route;
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG calls, i, writes;
+    static const char *const families[] = {
+        "ioperf image=rdcumsc.sys", "read pieces=", "write pieces=",
+        "ios turns=", "continue arms=", "adapter runs=", "worker turns=",
+        "retry busy10=", "hops-per-piece ", "read-data-urbs ", "write-data-urbs ",
+        "read-size <=4k=", "write-size <=4k=", "read-size <=32k=",
+        "write-size <=32k=", "hcd-split n/a", "in n=", "p n=", "x n=",
+        "d n=", "s n=", "cb n=", "g n=", "reserve n=", "refill n=",
+        "pause n=", "lateness n=", "h n=", "d-return n=", "submit-send n=",
+        "send-irp n=", "irp-dpc n=", "dpc-engine n=", "data-leg-us lt250=",
+        "data-leg-us lt2000=", "registry open-fail="
+    };
+
+    Now = 100000;
+    TestPerfOff(-1, "perf: absent switch leaves locks, clocks and atomics untouched");
+    TestPerfOff(0, "perf: zero switch leaves locks, clocks and atomics untouched");
+    TestPerfOff(3, "perf: unsupported switch type stays off");
+    TestPerfOff(4, "perf: switch with the wrong size stays off");
+
+    PerfSwitch = 1;
+    RdcuIoTrStart();
+    (void)RdcuIoPerfTestHost(1);
+    dev = BindHigh();
+    pipe = Open(dev, 0, 0, 0x81, 2, 1024);
+    memset(&route, 0, sizeof(route));
+    RdcuIoPerfPiece(0, 1024);
+    route.Start = RdcuIoTrNow();
+    WatchedRoute = &route;
+    Now += 1000;
+    TxInit(&a, pipe, 512, 0);
+    TxInit(&b, pipe, 512, 0);
+    CHECK(RdcuIoPerfSubmit(&a.X, &route, 1) == RDCUCL_OK &&
+          RdcuIoPerfSubmit(&b.X, &route, 1) == RDCUCL_OK,
+          "perf: two real data URBs are submitted for one READ");
+    Now += 2000;
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
+    Now += 2000;
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
+    Now += 1000;
+    RunDpcs();
+    TxInit(&status, pipe, 16, 0);
+    CHECK(RdcuIoPerfSubmit(&status.X, &route, 0) == RDCUCL_OK,
+          "perf: a protocol URB shares the piece route");
+    Now += 3000;
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 16);
+    Now += 1000;
+    RunDpcs();
+    Now += 500;
+    WatchedRoute = NULL;
+    CHECK(LockedFirst == 1 && LockedUrbs == 2,
+          "perf: route first-send and data URB count change under the device lock");
+    CHECK(LockedRetire == 3,
+          "perf: each retiring leg updates the route under the device lock");
+    RdcuIoPerfAccumulate(&split, &route, RdcuIoTrNow());
+    RdcuIoPerfPieceDone(0, route.Urbs, &split);
+    memset(&split, 0, sizeof(split));
+    CHECK(route.Urbs == 2 && route.DataTicks == 6000 && route.QueueTicks == 5000,
+          "perf: only data sends count, two coalesced slots retain distinct IRP wait times");
+    RdcuIoPerfEvent(RDCU_IP_BUSY);
+    RdcuIoPerfEvent(RDCU_IP_KICK);
+    RdcuIoPerfEvent(RDCU_IP_ARM);
+    RdcuIoPerfEvent(RDCU_IP_EXPIRE);
+    RdcuIoTrContinue(1, 15001);
+    RdcuIoTrSample(RDCU_IOT_ENGINE, ((RDCU_IOTICK)1 << 32) - 10);
+    RdcuIoTrSample(RDCU_IOT_ENGINE, 20);
+    Now = 4999 * (RDCU_IOTICK)10000 + 100000;
+    RdcuIoPerfPiece(1, 8192);
+    RdcuIoPerfPieceDone(1, 0, &split);
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 0, "perf cadence: active rewrite waits five seconds");
+    Now += 10000;
+    PerfIrql = 2;
+    RdcuIoPerfTestReport();
+    CHECK(PerfRegCalls == 0, "perf cadence: a DPC cannot even open the dump key");
+    PerfIrql = PASSIVE_LEVEL;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 1 && PerfSeq == 1 && PerfVersion == 1,
+          "perf cadence: first active write commits a complete snapshot");
+    for (i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
+        CHECK(strncmp(PerfLines[i], families[i], strlen(families[i])) == 0,
+              "perf snapshot: every counter family present");
+    }
+    CHECK(strcmp(PerfLines[1], "read pieces=1 bytes=1024") == 0 &&
+          strcmp(PerfLines[2], "write pieces=1 bytes=8192") == 0 &&
+          strcmp(PerfLines[3], "ios turns=0 kicks=1 relay=0") == 0 &&
+          strcmp(PerfLines[5], "adapter runs=2 slots=3 max-slots=2") == 0 &&
+          strcmp(PerfLines[4], "continue arms=1 expires=1") == 0 &&
+          strcmp(PerfLines[7], "retry busy10=1 retry10=0 bridge10=0") == 0 &&
+          strstr(PerfLines[9], "min=2 max=2 avg1000=2000 pieces=1") != NULL &&
+          strstr(PerfLines[18], "sum-us=429496730") != NULL &&
+          strstr(PerfLines[26], "sum-us=500 max-us=500") != NULL &&
+          strstr(PerfLines[30], "n=1 sum-us=600 max-us=600") != NULL &&
+          strstr(PerfLines[33], "lt250=1 lt500=1 lt1000=0") != NULL,
+          "perf snapshot: enabled events, data, cadence and wrap counters are decimal");
+    Now += 1998 * (RDCU_IOTICK)10000;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 1, "perf cadence: no idle rewrite before two seconds");
+    Now += 10000;
+    PerfNoKey = 1;
+    calls = PerfRegCalls;
+    RdcuIoPerfTestReport();
+    CHECK(PerfRegCalls == calls + 1 && PerfWrites == 1,
+          "perf registry: a failed key open writes nothing");
+    PerfNoKey = 0;
+    Now += 1000 * (RDCU_IOTICK)10000;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 1, "perf cadence: idle rewrite is attempted once");
+    RdcuIoPerfPiece(0, 512);
+    RdcuIoPerfPieceDone(0, 0, &split);
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 1, "perf cadence: renewed activity respects the active interval");
+    Now += 2000 * (RDCU_IOTICK)10000;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 2 && strstr(PerfLines[35], "open-fail=1") != NULL,
+          "perf cadence: the next idle snapshot records the key failure");
+    CHECK(RdcuIoPerfTestHost(0), "perf cadence: last executor asks to flush");
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 3, "perf cadence: last executor flushes");
+    Now += 3000 * (RDCU_IOTICK)10000;
+    (void)RdcuIoPerfTestHost(1);
+    RdcuIoPerfPiece(0, 512);
+    Now += 2000 * (RDCU_IOTICK)10000;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 3, "perf cadence: re-add starts a fresh active interval");
+    RdcuIoPerfPieceDone(0, 0, &split);
+    (void)RdcuIoPerfTestHost(0);
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 4 && strcmp(PerfLines[1], "read pieces=3 bytes=2048") == 0,
+          "perf cadence: totals survive removal and re-add");
+    RdcuClAwUnbind(dev);
+    RdcuIoTrStop();
+    RdcuIoTrStop();
+    CHECK(PerfWrites == 5 && !RdcuIoPerfActive() && RdcuIoTrNow() == 0,
+          "perf cadence: stop publishes exactly once and clears timing");
+    RdcuIoTrStart();
+    RdcuIoPerfPiece(1, 512);
+    RdcuIoPerfPieceDone(1, 1, &split);
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 5, "perf cadence: restart clears the stop request");
+    Now += 2000 * (RDCU_IOTICK)10000;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == 6 && strcmp(PerfLines[2], "write pieces=2 bytes=8704") == 0,
+          "perf cadence: restart can publish again and keeps cumulative totals");
+    RdcuIoTrStop();
+
+    PerfSwitch = 2;
+    RdcuIoTrStart();
+    CHECK(RdcuIoPerfActive(), "perf: nonzero four-byte binary enables collection");
+    (void)RdcuIoPerfTestHost(1);
+    RdcuIoPerfPiece(0, 256);
+    writes = PerfWrites;
+    RdcuIoPerfStopRequest();
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == writes + 1, "perf shutdown: early snapshot is written");
+    RdcuIoPerfPieceDone(0, 3, &split);
+    RdcuIoPerfEvent(RDCU_IP_RELAY);
+    (void)RdcuIoPerfTestHost(0);
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == writes + 2 && strstr(PerfLines[3], "relay=1") != NULL &&
+          strstr(PerfLines[9], "max=3") != NULL,
+          "perf shutdown: last executor publishes late completions after early flush");
+    RdcuIoTrStop();
+    CHECK(PerfWrites == writes + 2, "perf shutdown: successful final is not repeated");
+
+    RdcuIoTrStart();
+    (void)RdcuIoPerfTestHost(1);
+    RdcuIoPerfStopRequest();
+    (void)RdcuIoPerfTestHost(0);
+    writes = PerfWrites;
+    PerfFailCommit = 1;
+    RdcuIoPerfTestReport();
+    CHECK(PerfWrites == writes && PerfSeq == 0,
+          "perf shutdown: failed final commit leaves the sequence invalid");
+    PerfFailCommit = 0;
+    RdcuIoTrStop();
+    CHECK(PerfWrites == writes + 1 && strstr(PerfLines[35], "write-fail=1") != NULL,
+          "perf shutdown: passive unload retries the failed final write");
+
+}
+
+static RDCUCL_HOST *PerfBindExecutor(void)
+{
+    static RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+
+    RdcuIoTrStart();
+    memset(&X, 0, sizeof(X));
+    memset(&cls, 0, sizeof(cls));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = XDetach;
+    cls.Work = XWork;
+    cls.Deferred = XDeferred;
+    ThReal = 1;
+    BusReset(CfgHigh, sizeof(CfgHigh));
+    if (RdcuClWhCreate(&cls, NULL, &host) != RDCUCL_OK ||
+        RdcuClWhStart(host, &Lower, NULL, 0) != RDCUCL_OK)
+        Fatal("perf poweroff: start the bound executor");
+    return host;
+}
+
+static void TestPerfBoundShutdown(void)
+{
+    RDCUCL_HOST *host = PerfBindExecutor();
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG writes, sets, start;
+
+    RdcuIoPerfPiece(1, 512);
+    XLetRun(1);
+    writes = PerfWrites;
+    start = RdcuClClockMs();
+    RdcuIoPerfStopRequest();
+    XLetRun(1);
+    CHECK(PerfWrites == writes + 1 && RdcuClClockMs() - start < 100,
+          "perf poweroff: stop wakes the bound executor before its timeout");
+
+    start = RdcuClClockMs();
+    PerfIrql = 2;
+    RdcuIoPerfPieceDone(1, 1, &split);
+    PerfIrql = PASSIVE_LEVEL;
+    XLetRun(1);
+    CHECK(PerfWrites == writes + 2 && PerfSeq != 0 && RdcuClClockMs() - start < 100 &&
+          strstr(PerfLines[10], "max=1") != NULL,
+          "perf poweroff: a late completion wakes the bound executor before its timeout");
+
+    RdcuIoPerfPiece(1, 512);
+    writes = PerfWrites;
+    sets = PerfSetCalls;
+    PerfFailCommit = 1;
+    RdcuIoPerfPieceDone(1, 2, &split);
+    XLetRun(100);
+    CHECK(PerfWrites == writes && PerfSeq == 0 && PerfSetCalls > sets,
+          "perf poweroff: a failed settle commit invalidates Seq");
+    PerfFailCommit = 0;
+    XLetRun(101);
+    CHECK(PerfWrites == writes + 1 && PerfSeq != 0 &&
+          strstr(PerfLines[10], "max=2") != NULL,
+          "perf poweroff: the next executor turn retries the failed settle commit");
+    writes = PerfWrites;
+    XLetRun(101);
+    CHECK(PerfWrites == writes, "perf poweroff: a quiet point with nothing new writes nothing");
+    RdcuClWhStop(host);
+    CHECK(PerfWrites == writes + 1, "perf poweroff: the final after the drain is still due");
+    RdcuClWhDelete(host);
+    ThReal = 0;
+    RdcuIoTrStop();
+    CHECK(PerfWrites == writes + 1, "perf poweroff: the final is not repeated");
+}
+
+static void TestPerfCriticalShutdown(void)
+{
+    RDCUCL_HOST *host = PerfBindExecutor();
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG writes = PerfWrites;
+
+    RdcuIoPerfPiece(1, 512);
+    XLetRun(1);
+    PerfInterruptsOff = 1;
+    RdcuIoTrStopNote();
+    PerfInterruptsOff = 0;
+    XLetRun(100);
+    CHECK(PerfWrites == writes + 1 && PerfSeq != 0,
+          "perf critical shutdown: the bound executor commits a flush by its timeout");
+    RdcuIoPerfPieceDone(1, 1, &split);
+    XLetRun(1);
+    CHECK(PerfWrites == writes + 2 && PerfSeq != 0,
+          "perf critical shutdown: completion after the flush makes a settle due");
+    RdcuClWhStop(host);
+    RdcuClWhDelete(host);
+    ThReal = 0;
+    RdcuIoTrStop();
+
+    writes = PerfWrites;
+    host = PerfBindExecutor();
+    RdcuIoPerfPiece(1, 512);
+    XLetRun(1);
+    CHECK(PerfWrites == writes, "perf critical shutdown: image restart clears the stop note");
+    RdcuIoTrStopNote();
+    RdcuIoPerfPieceDone(1, 1, &split);
+    XLetRun(1);
+    CHECK(PerfWrites == writes + 1 && PerfSeq != 0,
+          "perf critical shutdown: a piece ending before the timed turn still wakes the executor");
+    RdcuClWhStop(host);
+    RdcuClWhDelete(host);
+    ThReal = 0;
+    RdcuIoTrStop();
+}
+
+static void TestPerfStopWriteRetry(void)
+{
+    RDCUCL_HOST *host = PerfBindExecutor();
+    ULONG writes = PerfWrites, failures = PerfFailedCommits;
+
+    XLetRun(1);
+    PerfFailCommit = 1;
+    RdcuIoPerfStopRequest();
+    XLetRun(1);
+    CHECK(PerfFailedCommits == failures + 1 && PerfSeq == 0 && PerfWrites == writes,
+          "perf poweroff: a failed initial stop flush waits for another turn");
+    PerfFailCommit = 0;
+    XLetRun(100);
+    CHECK(PerfWrites == writes + 1 && PerfSeq != 0,
+          "perf poweroff: the next timed turn retries the failed stop flush without a late piece");
+    RdcuClWhStop(host);
+    RdcuClWhDelete(host);
+    ThReal = 0;
+    RdcuIoTrStop();
+}
+
+static void TestPerfStopWriteLimit(void)
+{
+    RDCUCL_HOST *host = PerfBindExecutor();
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG failures = PerfFailedCommits, opens, logs = PerfGiveUpLogs;
+
+    RdcuIoPerfPiece(1, 512);
+    XLetRun(1);
+    PerfFailCommit = 1;
+    RdcuIoPerfStopRequest();
+    XLetRun(1);
+    XLetRun(100);
+    XLetRun(100);
+    CHECK(PerfFailedCommits == failures + 3 && PerfSeq == 0,
+          "perf poweroff: exactly three failed writes exhaust the shutdown budget");
+    opens = PerfRegCalls;
+    RdcuIoPerfPieceDone(1, 1, &split);
+    XLetRun(400);
+    CHECK(PerfRegCalls == opens,
+          "perf poweroff: later turns and a late completion cannot write after the limit");
+    RdcuClWhStop(host);
+    RdcuClWhDelete(host);
+    ThReal = 0;
+    RdcuIoTrStop();
+    CHECK(PerfRegCalls == opens && PerfFailedCommits == failures + 3,
+          "perf poweroff: detach and passive unload cannot write after the limit");
+    CHECK(PerfGiveUpLogs == logs + 1,
+          "perf poweroff: hitting the failure limit logs giving up once");
+    PerfFailCommit = 0;
+}
+static void TestPerfStopSharedFailureLimit(void)
+{
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG failures = PerfFailedCommits, writes = PerfWrites, logs = PerfGiveUpLogs;
+
+    RdcuIoTrStart();
+    (void)RdcuIoPerfTestHost(1);
+    RdcuIoPerfPiece(1, 512);
+    RdcuIoPerfStopRequest();
+    PerfFailCommit = 1;
+    RdcuIoPerfTestReport();
+    PerfFailCommit = 0;
+    RdcuIoPerfTestReport();
+    CHECK(PerfFailedCommits == failures + 1 && PerfWrites == writes + 1,
+          "perf poweroff: a successful flush retry follows one failure");
+
+    RdcuIoPerfPieceDone(1, 1, &split);
+    PerfFailCommit = 1;
+    RdcuIoPerfTestReport();
+    CHECK(PerfFailedCommits == failures + 2,
+          "perf poweroff: the settle failure shares the shutdown budget");
+    (void)RdcuIoPerfTestHost(0);
+    RdcuIoPerfTestReport();
+    CHECK(PerfFailedCommits == failures + 3 && PerfGiveUpLogs == logs + 1,
+          "perf poweroff: a failed final exhausts the budget despite an earlier success");
+    PerfFailCommit = 0;
+    RdcuIoTrStop();
+    CHECK(PerfWrites == writes + 1 && PerfSeq == 0,
+          "perf poweroff: passive unload skips the final retry at the shared limit");
+}
+#endif
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuclwxBody)
 {
     long base = Allocs;
 
 
+#if defined(RDCU_IOTR_HOST_TEST) && !defined(RDCU_IOT_PERF_TEST)
+    TestHeartbeat();
+#endif
     ThInit();
     TestNoImage();
     TestBind();
@@ -5307,6 +6096,14 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
 #endif
     TestHostBare();
     TestHostJoin98();
+#ifdef RDCU_IOT_PERF_TEST
+    TestPerf();
+    TestPerfBoundShutdown();
+    TestPerfCriticalShutdown();
+    TestPerfStopWriteRetry();
+    TestPerfStopWriteLimit();
+    TestPerfStopSharedFailureLimit();
+#endif
     CHECK(HoldLive == 1 && HoldMade == HoldDeleted + 1, "hold: the session's device stands at the run's end");
     CHECK(Allocs == base + KeptAllocs, "the whole run: no memory left but what a drain kept for the run");
     CHECK(LocksHeld == 0 && DpcHead == NULL, "the whole run: no lock held, no DPC queued");

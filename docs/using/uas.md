@@ -152,8 +152,9 @@ For machine-wide settings, put the values directly under
 The driver checks the hardware key first for each switch. A present
 zero selects standard behavior and takes precedence over the machine
 value. A present value of the wrong type or length selects the built-in
-default. An absent value falls back to the machine key, where the INF
-supplies zero defaults and preserves existing values. To use the machine
+default. An absent value falls back to the machine key. The INF supplies
+64 for MaxRequestKB and zero for the other switches, preserving existing
+values. To use the machine
 setting on a drive installed with an older INF, delete any corresponding
 per-drive value, including an old zero. Unplug and reconnect the drive
 after each change.
@@ -162,15 +163,48 @@ after each change.
 |---|---|
 | `RdcUsbUasMaxCommands` | A positive value caps the number of normal commands in flight at the lower of the requested and negotiated depths. Use 1 for depth one with rotating tags. Recovery retains task-management capacity. |
 | `RdcUsbUasFixedTag` | 1 uses tag 1 for every normal command and stream 1 on the streamed status and data pipes. This forces depth one if the requested depth is anything other than 1. Task management uses a separate tag. Values other than 1 keep rotation. |
-| `RdcUsbUasMaxPieceKB` | Caps own-IOS command size in KiB. Zero uses the usual 64 KiB ceiling. A nonzero value is clamped to 4 through 64 and rounded down to a multiple of 4 KiB. The IOS splitter keeps pieces block-aligned. Mapper and NT command sizes follow their usual policy. |
+| `RdcUsbUasMaxPieceKB` | Caps the size of each own-IOS disk command in KiB. Zero uses the effective request limit. A nonzero value is clamped to 4 through 64 and rounded down to a multiple of 4 KiB. The IOS splitter keeps pieces block-aligned. |
+| `RdcUsbUasMaxRequestKB` | Sets the own-IOS disk request ceiling on Windows 98 and ME with NTKERN. Accepted values are 64, 128, 256, 512 and 1024 KiB. The default and every other value select 64 KiB. The device key overrides the machine key. The effective size is limited by the controller, device, data pipes and IOS reserve. |
 
-The startup log labels each value as hardware key, machine key or
-built-in default. It shows the requested command cap and effective depth in
-hexadecimal, whether fixed tag forced depth one, and the piece setting
-and its effective ceiling in KiB, including any clamping. The
+The startup log labels the command, tag and piece values as hardware
+key, machine key or built-in default. It shows the requested command
+cap and effective depth in hexadecimal, whether fixed tag forced depth
+one, and the piece setting and its effective ceiling in KiB. The native
+IOS log shows the nonzero request value, its normalized setting and the
+engine limit. The
 `RdcUsbUasCommandBytes` note reports the final byte limit after pipe and
 policy bounds.
 
+
+## Own-IOS performance snapshots
+
+On Windows 98 and ME, the x86 own-IOS images can publish cumulative
+counters in the registry. After a test, leave the drive idle for about
+two seconds before exporting its key in Registry Editor.
+
+- `HKLM\SYSTEM\CurrentControlSet\Services\RdcUsb\UasPerf\Uas` for `rdcuas.sys`
+- `HKLM\SYSTEM\CurrentControlSet\Services\RdcUsb\UasPerf\Storage` for `rdcumsc.sys`
+
+The key contains a DWORD schema version, a DWORD sequence number, and
+numbered text lines. A zero sequence means a snapshot is being written.
+For a programmatic read, accept the lines when the same nonzero sequence
+appears before and after the read. The driver log carries the same lines.
+Send the USB Tree report alongside the snapshot when reporting speeds.
+
+Collection is off by default. A missing or unreadable value also leaves
+it off. The drivers do no performance counting, timing, heartbeat or
+snapshot publication while it is off. Existing snapshots stay in the
+registry.
+
+Set the machine-wide `RdcUsbUasPerf` DWORD to 1 directly under
+`HKLM\SYSTEM\CurrentControlSet\Services\RdcUsb` and restart Windows
+to enable collection. The driver also accepts a four-byte binary value.
+Every install section of the UAS, mapper lab, storage and Realtek card
+reader installation files overwrites the switch with binary zero,
+including on update from a test kit that set it to 1: the Windows 98
+and ME sections of all four, and the Windows 2000 and later (NT x86 and
+x64) sections of rdcuas.inf and rdcuasmp.inf. To keep collection on, set
+the value to 1 again after each install or update and restart Windows.
 
 ## Limits
 

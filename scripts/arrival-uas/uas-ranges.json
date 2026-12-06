@@ -1344,8 +1344,8 @@
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
       "code": true,
-      "text": "ULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, BOOLEAN ios);\n\n#endif",
-      "reason": "Task 4.7 declares the shared UAS size calculation before the closing include guard. Design record 0037, section 4 (roadmap questions 595 and 698): the end of rdcuaswp.h's own include guard. After the pass-through and SMART part since Design record 0046, section 6.1 (roadmap question 1022)."
+      "text": "ULONG UasRequestKB(ULONG value);\nULONG UasPieceKB(ULONG value);\nULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, ULONG iosKB);\n\n#endif",
+      "reason": "Task 4.7 declares the shared UAS size calculation before the closing include guard, with the native I/O Supervisor request size helpers of design record 0089. Design record 0037, section 4 (roadmap questions 595 and 698): the end of rdcuaswp.h's own include guard. After the pass-through and SMART part since Design record 0046, section 6.1 (roadmap question 1022)."
     },
     {
       "dest": "src/basic/uas/rdcuaswp.c",
@@ -1383,8 +1383,8 @@
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
       "code": true,
-      "text": "\nULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, BOOLEAN ios)\n{\n    ULONG commandCeiling = ios ? UAS_POLICY_FALLBACK_BYTES : RDCUUAS_COMMAND_MAX;\n    ULONG ceiling = pipeCeiling < commandCeiling ? pipeCeiling : commandCeiling;\n\n    return policyBytes < ceiling ? policyBytes : ceiling;\n}\n",
-      "reason": "Record 0046, section 4 (task 4.7): bound the UAS policy by the engine, adapter and I/O Supervisor limits."
+      "text": "\nULONG UasRequestKB(ULONG value)\n{\n    return value == 128 || value == 256 || value == 512 || value == 1024 ? value : 64;\n}\n\nULONG UasPieceKB(ULONG value)\n{\n    if (value == 0 || value > 64) {\n        return 64;\n    }\n    return value < 4 ? 4 : value - value % 4;\n}\n\n/* Zero is the NT/mapper route. A native IOS value always has a default. */\nULONG UasCommandLimit(ULONG policyBytes, ULONG pipeCeiling, ULONG iosKB)\n{\n    ULONG commandCeiling = iosKB != 0 ? UasRequestKB(iosKB) * 1024UL : RDCUUAS_COMMAND_MAX;\n    ULONG ceiling = pipeCeiling < commandCeiling ? pipeCeiling : commandCeiling;\n\n    return policyBytes < ceiling ? policyBytes : ceiling;\n}\n",
+      "reason": "Record 0046, section 4 (task 4.7): bound the UAS policy by the engine, adapter and I/O Supervisor limits. The native I/O Supervisor request size is a selectable 64 to 1024 KiB value (UasRequestKB and the size argument of UasCommandLimit), and the command piece size a 4 to 64 KiB value in 4 KiB steps (UasPieceKB), design record 0089."
     },
     {
       "dest": "tests/host/rdcuastw.c",
@@ -2869,6 +2869,32 @@
       "code": true,
       "text": "#define UAS_PTR_CANCELLED           7UL /* STATUS_CANCELLED               */",
       "reason": "Record 0083: the optical pass-through path maps confirmed cancellation."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        602
+      ],
+      "sha1": "08ed959881dc82e68359839acff4b8f460f0d569",
+      "code": true,
+      "text": "static void test_request_limit(void)\n{\n    static const ULONG accepted[] = { 64, 128, 256, 512, 1024 };\n    static const ULONG invalid[] = { 0, 63, 65, 127, 257, 1023, 1025, 0xFFFFFFFFUL };\n    unsigned int i;\n\n    for (i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++) {\n        CHECK_EQ(UasCommandLimit(0x200000, 0x200000, accepted[i]), accepted[i] * 1024,\n                 \"own-IOS request limit preserves each exact setting\");\n    }\n    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {\n        CHECK_EQ(UasRequestKB(invalid[i]), 64, \"invalid own-IOS request limits select 64 KiB\");\n    }\n    CHECK_EQ(UasCommandLimit(0x80000, 0x40000, 1024), 0x40000, \"pipe ceiling narrows request\");\n    CHECK_EQ(UasCommandLimit(0x20000, 0x40000, 1024), 0x20000, \"policy ceiling narrows request\");\n    CHECK_EQ(UasCommandLimit(0x200000, 0x200000, 0), 0x200000, \"other platforms keep engine limit\");\n}\n\n",
+      "reason": "Design record 0089: the vectors of the native I/O Supervisor request size, UasRequestKB and UasCommandLimit's size argument, as a function of this test program's own, before the policy vectors."
+    },
+    {
+      "dest": "tests/host/rdcuastw.c",
+      "source": "test/test_uas.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        2267
+      ],
+      "sha1": "5515a8d08688e13cbe5019c794e17fae6c3d76d0",
+      "code": true,
+      "text": "    test_request_limit();\n",
+      "reason": "Design record 0089: the call of the request size vectors, after the policy vectors."
     }
   ]
 }

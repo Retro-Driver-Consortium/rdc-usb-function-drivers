@@ -1,3 +1,5 @@
+This is the source repository's README, included for reference; its links point into the repository. For this package, see README.TXT and release-notes.md.
+
 # rdc-usb-function-drivers
 
 rdc-usb-function-drivers is a from-scratch implementation of USB class drivers for Windows and DOS, including HID, mass storage, UAS, floppy, audio (UAC), MIDI, video (UVC), serial and printers.
@@ -7,6 +9,8 @@ Everything that knows a device kind is here. This repository contains the source
 The drivers are compiled for a minimum of WDM 1.0 (Windows 98). They work with any USB host controller driver, including Windows' own and rdc-usb-windows's.
 
 ## Release 1 and installation
+
+Release 1 (0.1.4.0), 2026-12-06
 
 Release 1 has been cut. It includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. Windows 98 first edition, Windows 95 retail and OSR2, Windows NT 3.1 to 4.0 and rdc-winwdm-based support are for release 2.
 
@@ -148,6 +152,8 @@ The [driver guides](docs/using/README.md) document settings for these drivers.
 - Audio, MIDI and video need Windows 98 or later until their framework stand-ins exist. Audio needs at least Windows 98 Second Edition.
 - This repository provides no driver for scanners.
 - Known open issues: under long UAS write load with the 16 KiB piece setting (`RdcUsbUasMaxPieceKB=16`), a Windows 9x fatal exception has been seen on the emulator, on Windows ME with the release code and on Windows 98 SE only with experimental builds; the cause is not known and it is not fixed, and runs at the default piece size were clean (issue 0001, [issue record](docs/issues/0001-9x-piece16-ring3-fault.md)). On Windows ME the same load has also shown a read-back mismatch after a reported Disk Write Error (issue 0002, [issue record](docs/issues/0002-me-piece16-readback-mismatch.md)). On Windows 98 SE, unplugging a MIDI device while MIDI input is open makes the system hang; unplugging with output only is clean, MIDI programs should be closed before unplugging, it is fixed on Windows ME, and a native input path for Windows 9x is planned for the next release (issue 0003). Pulling a USB disk out during a large copy can end in a Disk Write Error followed by a fault, a hang or a black screen on Windows 98 SE and a hang on Windows ME ([issue record](docs/issues/storage-ios-pull-during-copy.md)).
+- UAS disk throughput on Windows 98 SE and ME is below that of xHCI98's UAS driver; it is a known limit of this release (rdc-usb-windows's task 5.9).
+- Release 0.1.4.0 adds an opt-in larger UAS request size and performance snapshots that are off by default on Windows 98 SE and ME (records 0089 and 0095), and takes a write-protected drive's refused cache flush as nothing to flush when nothing was written. For rdc-usb-windows's NT 3.1 to 4.0 package it adds safe removal of a USB disk, keeps the disk class alias key out of `Services`, and makes the CDC-ECM miniport a class driver (records 0097, 0098 and 0096). The [release notes](docs/using/release-notes.md) say what each change does.
 - Release 0.1.3.0 adds USB Audio 3.0 to the audio driver and moves the UAS disk data path on Windows 98 SE and ME off the unit's worker thread (records 0090 and 0089). On Windows 98 SE and ME a MIDI port that a program closes and opens again at once is no longer refused as busy (record 0092). The [release notes](docs/using/release-notes.md) say what each change does and does not fix.
 
 For what this release serves and what it does not serve, see the [release notes](docs/using/release-notes.md). Individual issues are recorded in [docs/issues/](docs/issues/README.md).
@@ -231,7 +237,7 @@ Decided by the maintainers, for these drivers and for the host controller driver
 
 ## Repository layout
 
-The [latest release](releases/) holds the package tree from `rdc-usb-function-drivers-0.1.3.0.zip`. The [release manifest](releases/MANIFEST.md) lists each package file's size and SHA-256.
+The [latest release](releases/) holds the package tree from `rdc-usb-function-drivers-0.1.4.0.zip`. The [release manifest](releases/MANIFEST.md) lists each package file's size and SHA-256.
 
 | Path | Contents |
 |---|---|

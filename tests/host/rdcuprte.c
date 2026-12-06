@@ -185,6 +185,8 @@ static RDCUCL_STATUS Answer(const UCHAR *setup, PVOID buffer, ULONG want, ULONG 
         if (PortFail != RDCUCL_OK) {
             st = PortFail;
             PortFail = RDCUCL_OK;
+            if (st == RDCUCL_E_BABBLE && want >= 1)
+                b[0] = PortByte;
             return st;
         }
         if (want >= 1)
@@ -788,6 +790,11 @@ static void TestClass(void)
     PortFail = RDCUCL_E_STALL;
     CHECK(PortSt(Inst, &st) == RDCUCL_E_STALL);
     CHECK(RdcuPrLastStatus(Inst, &st) && st == 0x30);
+    PortByte = 0x18;
+    PortFail = RDCUCL_E_BABBLE;
+    st = 0xFF;
+    CHECK(PortSt(Inst, &st) == RDCUCL_E_BABBLE && st == 0xFF);
+    CHECK(RdcuPrLastStatus(Inst, &st) && st == 0x30);
 
     /* SOFT_RESET: 21h */
     SetupCount = 0;
@@ -1211,6 +1218,25 @@ static void TestRead(void)
     CHECK(Read(b, 64) == RDCUCL_OK);
     Cancel(RDCUPR_READ);
     CHECK(FakeLeCancelWork() == 1 && Reads == 5 && RStatus == RDCUCL_E_CANCELLED);
+
+    /* An over-length completion won the race with the read-limit cancel. */
+    memset(b, 0xA5, sizeof(b));
+    CHECK(Read(b, sizeof(b)) == RDCUCL_OK);
+    Advance(250);
+    CHECK(FakeLeCancelsPending() == 1);
+    memset(Pipe(0x82)->Head->Buffer, 0x42, 13);
+    CHECK(Fail(0x82, RDCUCL_E_BABBLE, sizeof(b)) && Reads == 5);
+    (void)FakeLeCancelWork();
+    Work();
+    CHECK(Reads == 6 && RStatus == RDCUCL_E_BABBLE && RMoved == 0);
+    CHECK(b[0] == 0xA5 && b[sizeof(b) - 1] == 0xA5);
+
+    CHECK(Read(b, sizeof(b)) == RDCUCL_OK);
+    Cancel(RDCUPR_READ);
+    CHECK(Fail(0x82, RDCUCL_E_BABBLE, sizeof(b)));
+    (void)FakeLeCancelWork();
+    CHECK(Reads == 7 && RStatus == RDCUCL_E_CANCELLED && RMoved == 0);
+    CHECK(b[0] == 0xA5 && b[sizeof(b) - 1] == 0xA5);
     Finish(__LINE__, 0);
 }
 

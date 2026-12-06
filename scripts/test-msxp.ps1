@@ -43,6 +43,7 @@ if ($Out -eq "") { $Out = Join-Path $Root "out\msxp-test" }
 $Storage = Join-Path $Root "src\basic\storage"
 $Uas = Join-Path $Root "src\basic\uas"
 $Common = Join-Path $Root "src\common"
+$Adapt = Join-Path $Root "src\adapt"
 $Inc = Join-Path $Root "src\include"
 $Host_ = Join-Path $Root "tests\host"
 $Fake = @("$Host_\rdcuclfh.c", "$Host_\rdcuclfw.c")
@@ -54,8 +55,9 @@ $Tests = @(
                            "rdcuclfl.c" = $Host_ };
        Incs = @($Storage, $Inc, $Common, $Host_, $Inc) },
     @{ Name = "rdcuasmt"; Main = "$Host_\rdcuasmt.c"; Defs = @();
-       Units = [ordered]@{ "rdcuasmu.c" = $Uas; "rdcuclut.c" = $Common; "rdcuclfh.c" = $Host_; "rdcuclfw.c" = $Host_ };
-       Incs = @($Uas, $Storage, $Inc, $Common, $Host_, $Inc) },
+       Units = [ordered]@{ "rdcuasmu.c" = $Uas; "rdcuclau.c" = $Adapt; "rdcuclut.c" = $Common;
+                           "rdcuclfh.c" = $Host_; "rdcuclfw.c" = $Host_ };
+       Incs = @($Uas, $Storage, $Inc, $Common, $Host_, $Adapt) },
     @{ Name = "rdcumsin"; Main = "$Host_\rdcumsin.c"; Defs = @();
        Units = [ordered]@{ "rdcumsib.c" = $Storage; "rdcumsip.c" = $Storage; "rdcuscmd.c" = $Common };
        Incs = @($Storage, $Inc, $Common, $Host_, $Inc) },
@@ -69,8 +71,35 @@ $ProbeTest.Name = "rdcumsro"
 $ProbeTest.Defs = @("RDCUMS_READ_ONLY_PROBE")
 $Tests += $ProbeTest
 
+$PerfTest = $Tests[0].Clone()
+$PerfTest.Name = "rdcumsperf"
+$PerfTest.Defs = @("RDCU_IOS_INSTRUMENT", "RDCU_IOS_PERF", "RDCUMS_PERF_PROBE")
+$Tests += $PerfTest
+
 # The altered copies: a name, the test that must catch it, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "bulk-in-over-length-succeeds"; Test = "rdcuasmt"; File = "rdcuclau.c"; Old = "status = RDCUCL_E_BABBLE;"; New = "status = RDCUCL_OK;" },
+    @{ Name = "perf-bot-samples-without-urb"; Test = "rdcumsperf"; File = "rdcumsco.c"; Old = "if (trace.First != 0) {"; New = "if (trace.Start != 0) {" },
+    @{ Name = "perf-bot-keeps-previous-attempt"; Test = "rdcumsperf"; File = "rdcumsco.c"; Old = "#ifdef RDCU_IOS_PERF`r`n    r->TraceEngineDone = 0;`r`n#endif"; New = "" },
+    @{ Name = "perf-off-async-merges"; Test = "rdcumsperf"; File = "rdcumsco.c"; Old = "    if (r->TraceDisk != 0) {`r`n        UnitPerfMerge(r, x);`r`n    }"; New = "    UnitPerfMerge(r, x);" },
+    @{ Name = "perf-off-sync-route"; Test = "rdcumsperf"; File = "rdcumsco.c"; Old = "    if (perf) {`r`n        MS_PERF_PROBE();"; New = "    {`r`n        MS_PERF_PROBE();" },
+    @{ Name = "perf-suppresses-legacy-piece"; Test = "rdcumsperf"; File = "rdcumsco.c"; Old = "x.TraceDisk = r->TraceDisk;"; New = "x.TraceDisk = r->TraceDisk; x.TracePiece = r->TraceDisk != 0;" },
+    @{ Name = "async-unit-ignores-reserve"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "s->XferCeiling != 0 && r->DataLength > s->XferCeiling"; New = "s->XferCeiling != 0 && r->DataLength > m->MaxXfer" },
+    @{ Name = "pooled-bridge-hot-alloc"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "if (Prefix != 0 && Cmd->AsyncPrivate != NULL) {"; New = "if (Prefix != 0 && Cmd->AsyncPrivate != NULL && Cmd->PrivateContext == NULL) {" },
+    @{ Name = "pooled-data-uses-second-buffer"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "bytes != 0 && !(pooled && Cmd->SharedData) ?"; New = "bytes != 0 ?" },
+    @{ Name = "pooled-data-does-not-share"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "x.SharedData = (BOOLEAN)(r->AsyncPrivate != NULL);"; New = "x.SharedData = FALSE;" },
+    @{ Name = "pooled-sense-aliases-write"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "sense.AsyncPrivate = r->AsyncPrivate;"; New = "sense.AsyncPrivate = r->AsyncPrivate; sense.SharedData = TRUE; sense.Data = r->Data;" },
+    @{ Name = "pooled-refusal-leaks-lease"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "cmd.AsyncPrivate->Put(a, &cmd.Timing, FALSE);"; New = "(void)a;" },
+    @{ Name = "pooled-bridge-dirty-tail"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = 'if (proved < cmd->DataLength) {'; New = 'if (proved == 0) {' },
+    @{ Name = "pooled-bridge-trusts-error-count"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = 'cmd->Status == RDCUMS_S_SUCCESS ||'; New = 'cmd->Status != RDCUMS_S_TIMEOUT ||' },
+    @{ Name = "pooled-bridge-trusts-non-good-scsi"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = 'cmd->ScsiStatus == UAS_SCSI_GOOD &&'; New = 'TRUE &&' },
+    @{ Name = "pooled-bridge-preclears-read"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = '        RdcuClUtSet(memory, 0, Prefix + sizeof(MU_BLK) +'; New = "        if (Cmd->SharedData && Cmd->Direction == RDCUMS_DIR_IN) RdcuClUtSet(Cmd->Data, 0, bytes);`r`n        RdcuClUtSet(memory, 0, Prefix + sizeof(MU_BLK) +" },
+    @{ Name = "pooled-bridge-bypasses-handback"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(req->Proof.Flags & RDCUST_HANDBACK) == 0));"; New = "(req->Proof.Flags & RDCUST_HANDBACK) == 0 && req->Length == 0));" },
+    @{ Name = "pooled-sense-allocates"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "sense.AsyncPrivate = r->AsyncPrivate;"; New = "sense.AsyncPrivate = NULL;" },
+    @{ Name = "mu-dirty-read-payload"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "Cmd->Direction == RDCUMS_DIR_OUT ? head : head + bytes"; New = "head" },
+    @{ Name = "mu-clears-write-payload"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "Cmd->Direction == RDCUMS_DIR_OUT ? head : head + bytes"; New = "head + bytes" },
+    @{ Name = "mu-large-over-cap"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "(Prefix != 0 && bytes > mu->MaxXfer)"; New = "(Prefix != 0 && bytes > mu->MaxXfer + 1)" },
+    @{ Name = "mu-large-write-truncated"; Test = "rdcuasmt"; File = "rdcuasmu.c"; Old = "MuCopyLarge(b->Req.Buffer, Cmd->Data, bytes, Cmd);"; New = "MuCopyLarge(b->Req.Buffer, Cmd->Data, bytes > 65536UL ? 65536UL : bytes, Cmd);" },
     @{ Name = "async-access-after-unlock"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    tok = RdcuClLock(m->Host);`r`n    if (r->Status == RDCUMS_S_SUCCESS) {`r`n        s->Accessed = 1;`r`n    }`r`n    s->CommandOwner = MSC_COMMAND_IDLE;`r`n    if (m->WorkerWaiting) {`r`n        m->WorkerTurnUntil = RdcuClClockMs() + MSC_WORK_TURN_MS;`r`n        RdcuClWakeWork(m->Host);`r`n    }`r`n    RdcuClUnlock(m->Host, tok);`r`n    r->Complete(r);"; New = "    tok = RdcuClLock(m->Host);`r`n    s->CommandOwner = MSC_COMMAND_IDLE;`r`n    if (m->WorkerWaiting) {`r`n        m->WorkerTurnUntil = RdcuClClockMs() + MSC_WORK_TURN_MS;`r`n        RdcuClWakeWork(m->Host);`r`n    }`r`n    RdcuClUnlock(m->Host, tok);`r`n    if (r->Status == RDCUMS_S_SUCCESS) {`r`n        s->Accessed = 1;`r`n    }`r`n    r->Complete(r);" },
     @{ Name = "async-access-outside-lock"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    tok = RdcuClLock(m->Host);`r`n    if (r->Status == RDCUMS_S_SUCCESS) {`r`n        s->Accessed = 1;`r`n    }`r`n    s->CommandOwner = MSC_COMMAND_IDLE;"; New = "    if (r->Status == RDCUMS_S_SUCCESS) {`r`n        s->Accessed = 1;`r`n    }`r`n    tok = RdcuClLock(m->Host);`r`n    s->CommandOwner = MSC_COMMAND_IDLE;" },
     @{ Name = "scoped-write-marked-replay-safe"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "op == SCSIOP_READ12 || op == SCSIOP_READ16) {"; New = "op == SCSIOP_READ12 || op == SCSIOP_READ16 || op == SCSIOP_WRITE10) {" },
@@ -95,6 +124,16 @@ $Mutants = @(
     @{ Name = "flush-gone-logged-as-error"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "RdcuClUtLog(st == MSC_NODEV ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,"; New = "RdcuClUtLog(RDCUCL_UT_ERR," },
     @{ Name = "flush-sets-immed"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "RdcuScmdSyncCache10(cdb, 0, 0, 0)"; New = "RdcuScmdSyncCache10(cdb, 1, 0, 0)" },
     @{ Name = "flush-unsupported-rejected"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "SyncNotKnown(sense, s->Msc->SenseLen, cdb, 10) ||"; New = "(SyncNotKnown(sense, s->Msc->SenseLen, cdb, 10) && key == 0) ||" },
+    @{ Name = "flush-write-protected-rejected"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "key == SENSE_DATA_PROTECT && (code >> 8) == 0x27 &&"; New = "key == SENSE_DATA_PROTECT && (code >> 8) == 0 &&" },
+    @{ Name = "flush-all-data-protect-ignored"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "key == SENSE_DATA_PROTECT && (code >> 8) == 0x27 &&`r`n            (code & 0xFF) <= 0x02 && !s->Dirty"; New = "key == SENSE_DATA_PROTECT" },
+    @{ Name = "flush-dirty-ignored"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = '(code & 0xFF) <= 0x02 && !s->Dirty'; New = '(code & 0xFF) <= 0x02' },
+    @{ Name = "flush-any-ascq-accepted"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = '(code & 0xFF) <= 0x02 && !s->Dirty'; New = '!s->Dirty' },
+    @{ Name = "flush-dirty-not-set-split-write"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        if (st == MSC_OK && UnitWriteClass(cdb[0])) {`r`n            s->Dirty = 1;`r`n        }`r`n"; New = '' },
+    @{ Name = "flush-dirty-not-set-pass-through"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    if (st == MSC_OK && UnitWriteClass(Cdb[0])) {`r`n        s->Dirty = 1;`r`n    }`r`n"; New = '' },
+    @{ Name = "flush-dirty-not-set-quiet"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        if (UnitWriteClass(r->Cdb[0])) {`r`n            s->Dirty = 1;`r`n        }`r`n"; New = '' },
+    @{ Name = "flush-dirty-not-set-async"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    if (st == MSC_OK && UnitWriteClass(r->Cdb[0])) {`r`n        s->Dirty = 1;`r`n    }`r`n"; New = '' },
+    @{ Name = "flush-dirty-set-on-failure"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    if (st == MSC_OK && UnitWriteClass(Cdb[0])) {"; New = "    if (UnitWriteClass(Cdb[0])) {" },
+    @{ Name = "flush-dirty-not-cleared"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    if (st == MSC_OK) {`r`n        s->Dirty = 0;`r`n        return RDCUCL_OK;"; New = "    if (st == MSC_OK) {`r`n        return RDCUCL_OK;" },
     @{ Name = "flush-timeout-ignored"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "        if (st != MSC_FAILED) {`r`n            break;`r`n        }`r`n        /* the sense data says why"; New = "        if (st != MSC_FAILED) {`r`n            st = MSC_OK;`r`n            break;`r`n        }`r`n        /* the sense data says why" },
     @{ Name = "xp-legacy-cap"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "m->Proto != MSC_PROTO_UAS && limit > MSC_CMD_MAX"; New = "limit > MSC_CMD_MAX" },
     @{ Name = "xp-mask"; Test = "rdcumsxt"; File = "rdcumsco.c"; Old = "    switch (x->Status & 0x3F) {"; New = "    switch (x->Status) {" },
@@ -258,14 +297,14 @@ try {
         $caught = 0
         $timedOut = @()
         foreach ($x in $Mutants) {
-            $src = Join-Path $(if ($x.File -eq "rdcuasmu.c") { $Uas } else { $Storage }) $x.File
+            $t = @($Tests | Where-Object { $_.Name -eq $x.Test })[0]
+            $src = Join-Path $t.Units[$x.File] $x.File
             $text = [System.IO.File]::ReadAllText($src)
             $at = $text.IndexOf($x.Old)
             if ($at -lt 0 -or $text.IndexOf($x.Old, $at + 1) -ge 0) { Write-Host "mutant $($x.Name): its fragment is not found once"; $bad = $true; continue }
             $dir = Join-Path $Out "mutant\$($x.Name)"
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $dir $x.File), $text.Substring(0, $at) + $x.New + $text.Substring($at + $x.Old.Length))
-            $t = @($Tests | Where-Object { $_.Name -eq $x.Test })[0]
             $exe = Build-One $t $dir "msvc6" $dir
             if ($exe -eq "") { Write-Host "mutant $($x.Name): caught (does not build)"; $caught++; continue }
             $r = Run-One $exe $MutantSeconds

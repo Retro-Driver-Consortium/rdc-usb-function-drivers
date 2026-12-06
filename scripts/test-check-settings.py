@@ -84,7 +84,9 @@ def _case_service_alias(script, base):
     _write(root, "src/x.c", '#define NT_CLASS_ALIAS_LEAF L"RdcUsbDiskClassAlias"\n')
     _expect_fail(script, root, "RdcUsbDiskClassAlias is read (in src/x.c) but not documented")
     _write(root, "docs/using/x.md",
-           "The driver creates the volatile service key `RdcUsbDiskClassAlias`.\n")
+           "The driver creates the volatile key `RdcUsbDiskClassAlias` under\n"
+           "`HKLM\\HARDWARE`. A volatile key under `Services` stops the NT 3.50\n"
+           "and 3.51 loader at the next start.\n")
     _expect_pass(script, root)
 
 
