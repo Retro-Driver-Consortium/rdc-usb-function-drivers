@@ -18,6 +18,8 @@
 #      the kit fallback check       scripts\check-kits.ps1: every script that reads
 #                                   RDCU_MSVC6, WATCOM or RDCU_WDK71 has its tools\ fallback
 #      the serial INF check         scripts\check-serinf.py and its self-test
+#      the CDC serial INF check     scripts\check-cdcinf.py --self-test: no CDC
+#                                   serial line reaches RNDIS, ECM or NCM
 #      the DriverVer check          scripts\check-driverver.ps1: every tracked INF
 #                                   writes its date as @DRIVERVER_DATE@; after the
 #                                   images are collected, the staged INFs carry one
@@ -56,6 +58,7 @@
 #      then the still image INF scripts\check-ptpinf.py, its altered copies
 #      with it; then the MIDI and audio INFs scripts\check-midinf.py, its altered
 #      copies with it; and the UAS INF scripts\check-uasinf.py, its altered
+#      copies with it; the RNDIS INF scripts\check-rndisinf.py, its altered
 #      copies with it; the catalogs the INFs name, scripts\check-infcat.py,
 #      its altered copies with it; then the storage INFs scripts\check-msinf.py, its
 #      altered copies with it)
@@ -547,6 +550,7 @@ $steps = @(
     @{ Name = "kit fallback check"; Run = (Script-Step "check-kits.ps1") },
     @{ Name = "serial INF check"; Run = (Python-Step "check-serinf.py" @()) },
     @{ Name = "serial INF check, its self-test"; Run = (Python-Step "check-serinf.py" @("--selftest")) },
+    @{ Name = "CDC serial INF check, its self-test"; Run = (Python-Step "check-cdcinf.py" @("--self-test")) },
     @{ Name = "suites check"; Run = (Python-Step "check-suites.py" @()) },
     @{ Name = "suites check, its self-test"; Run = (Python-Step "check-suites.py" @("--self-test")) },
     @{ Name = "lists lint (strict)"; Run = (Script-Step "check-lists.ps1" @("-Lint", "-Strict")) },
@@ -603,6 +607,7 @@ $steps = @(
     @{ Name = "check: the Windows ME PTP camera INF"; Run = (Python-Step "check-ptpinf.py" @("--self-test")) },
     @{ Name = "check: the MIDI and audio INFs"; Run = (Python-Step "check-midinf.py" @("--self-test")) },
     @{ Name = "check: the UAS INF"; Run = (Python-Step "check-uasinf.py" @("--self-test")) },
+    @{ Name = "check: the RNDIS INF"; Run = (Python-Step "check-rndisinf.py" @("--self-test")) },
     @{ Name = "check: the INFs' catalogs"; Run = (Python-Step "check-infcat.py" @("--self-test")) },
     @{ Name = "check: the storage INFs, front end and readers"; Run = (Python-Step "check-msinf.py" @("--self-test")) },
     @{ Name = "arrival check: snapshot evidence"; Run = (Python-Step "arrival\snapshot.py" @()) },

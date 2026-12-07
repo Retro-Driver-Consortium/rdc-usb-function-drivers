@@ -148,6 +148,7 @@ struct _RDCUMS_IS_IO {
     RDCU_IOTICK     TraceWaiting;
     RDCU_IOTICK     TracePreviousDone;
     RDCU_IOTICK     TraceScatterEnd;
+    RDCU_IOTICK     TraceTurnFrom;  /* its record's last callback start, taken at ingress */
     int             TraceRefill;
 #endif
 #ifdef RDCUCL_LOG_E9
@@ -249,6 +250,12 @@ typedef struct _RDCUMS_IS_ENV {
        A calldown acknowledges it before its interlocked raw scan. */
     void          (*KickRaw)(void);
     void          (*ScanRaw)(void);
+    /* An async disk DONE published while no calldown scan owns it, from
+       the engine's completion, no lock held: run the calldown turn here
+       when the caller is a DPC and no turn is running, reserved or
+       paused, and return 1; else return 0 and the side kicks (record
+       0089, section 17). NULL: the side always kicks. */
+    int           (*Inline)(void);
 #ifdef RDCUMS_PROBE
     /* the probe build alone (design record 0049, section 8, U2): VMM's
        VMM_GetSystemInitState, for the inquiry's line */
@@ -351,6 +358,12 @@ struct _RDCUMS_IS_REC {
     RDCUMS_IS_COUNTS Counts;
     RDCUMS_IP_DCB   Fields;
     RDCUMS_UNIT_INFO Info;          /* at the arrival */
+#ifdef RDCU_IOTR
+    RDCU_IOTICK     TraceLastDone;  /* the last async disk piece's engine completion, until
+                                       the next piece's submit takes it; side lock */
+    RDCU_IOTICK     TraceCbStart;   /* the last timed READ or WRITE callback's start, until
+                                       the next such IOP's ingress takes it */
+#endif
 };
 
 #define RDCUMS_IS_ST_NEW        0U  /* its child asked; no AEP_INITIALIZE for it, or its devnode uninitialized with its unit standing */

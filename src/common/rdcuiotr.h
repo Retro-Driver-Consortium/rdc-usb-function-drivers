@@ -25,8 +25,13 @@ enum {
     RDCU_IOT_SCATTER, RDCU_IOT_CALLBACK, RDCU_IOT_GAP, RDCU_IOT_RESERVE,
     RDCU_IOT_REFILL, RDCU_IOT_PAUSE, RDCU_IOT_LATE, RDCU_IOT_HANDOFF,
     RDCU_IOT_DELIVERY, RDCU_IOT_SUBMIT_SEND, RDCU_IOT_SEND_IRP,
-    RDCU_IOT_IRP_DPC, RDCU_IOT_DPC_ENGINE, RDCU_IOT_PHASES
+    RDCU_IOT_IRP_DPC, RDCU_IOT_DPC_ENGINE, RDCU_IOT_IDLE, RDCU_IOT_TURN,
+    RDCU_IOT_PHASES
 };
+
+/* A gap at or above this many milliseconds is idle time of the workload,
+   not of the request path: RdcuIoTrGap leaves it out. */
+#define RDCU_IOT_GAP_MS 100UL
 
 typedef struct {
     RDCU_IOTICK Sum;
@@ -48,6 +53,8 @@ void RdcuIoTrAlloc(int Side, RDCU_IOTICK Start, ULONG Payload, ULONG Total,
                    int Ok, ULONG Id, ULONG Attempt, ULONG Held);
 #endif
 void RdcuIoTrSpan(ULONG Phase, RDCU_IOTICK Start, RDCU_IOTICK End);
+/* RdcuIoTrSpan for a gap between requests, under RDCU_IOT_GAP_MS only. */
+void RdcuIoTrGap(ULONG Phase, RDCU_IOTICK Start, RDCU_IOTICK End);
 void RdcuIoTrSample(ULONG Phase, RDCU_IOTICK Ticks);
 LONG RdcuIoTrDepth(void);
 void RdcuIoTrIop(int Change);
@@ -65,7 +72,7 @@ enum {
     RDCU_IP_ARM, RDCU_IP_EXPIRE, RDCU_IP_ADAPTER, RDCU_IP_SLOTS,
     RDCU_IP_SLOT_MAX, RDCU_IP_WORK, RDCU_IP_DEFER, RDCU_IP_REFILL,
     RDCU_IP_BUSY, RDCU_IP_RETRY, RDCU_IP_BRIDGE, RDCU_IP_OPEN_FAIL,
-    RDCU_IP_WRITE_FAIL, RDCU_IP_EVENTS
+    RDCU_IP_WRITE_FAIL, RDCU_IP_INLINE, RDCU_IP_EVENTS
 };
 
 typedef struct {

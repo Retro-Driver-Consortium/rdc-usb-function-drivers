@@ -873,8 +873,9 @@ static void IsAsyncQueue(RDCUMS_IS_BLK *b, int Action, unsigned long Due)
     IsAsyncTail = b;
 }
 
-/* Engine deferred or work context, no lock held. Only the calldown
-   DPC consumes the result and can call the I/O Supervisor. */
+/* Engine deferred or work context, no lock held. Only a calldown turn
+   consumes the result and can call the I/O Supervisor. Nothing of b is
+   read after the unlock: the turn below may recycle it. */
 static void IsAsyncComplete(RDCUMS_REQ *Done)
 {
     RDCUMS_IS_BLK *b = (RDCUMS_IS_BLK *)Done->Context;
@@ -888,7 +889,9 @@ static void IsAsyncComplete(RDCUMS_REQ *Done)
     IsAsyncQueue(b, IS_ASYNC_DONE, Env->Now());
     kick = !IsDispatching;
     Env->Unlock();
-    if (kick) {
+    /* An idle side runs the turn in the completion's DPC, as a queued
+       calldown would (section 17); otherwise the wake is published. */
+    if (kick && (Env->Inline == 0 || !Env->Inline())) {
         Env->Kick();
     }
 }
@@ -966,6 +969,7 @@ static void IsFinish(RDCUMS_IS_IO *Io)
     if (Io->TraceAccepted != 0) {
         IsTraceWaitEnd(Io);
         RdcuIoTrIop(-1);
+        r->TraceCbStart = RdcuIoTrNow();
     }
 #endif
     if (id != 0) {
@@ -1037,12 +1041,16 @@ void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
     Env->Inc(&r->Calls);
     Env->Inc(&r->Outstanding);
 #ifdef RDCU_IOTR
-    Io->TraceAccepted = 0;
+    Io->TraceAccepted = Io->TraceTurnFrom = 0;
     if (IsAsyncDisk && r->Kind == RDCUMS_IP_DISK && !Io->HasSrb &&
         (Io->Ior.Func == RDCUMS_IP_READ || Io->Ior.Func == RDCUMS_IP_WRITE)) {
         Io->TraceAccepted = RdcuIoTrNow();
         if (Io->TraceAccepted != 0) {
             RdcuIoTrIop(1);
+            /* One IOP takes each callback start. An IOP published while
+               another is still before its callback finds none. */
+            Io->TraceTurnFrom = r->TraceCbStart;
+            r->TraceCbStart = 0;
         }
     }
     Io->TraceWaiting = Io->TracePreviousDone = 0;
@@ -2283,6 +2291,9 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
     unsigned char portWait = 0;
     int retry = b->AsyncAction == IS_ASYNC_RETRY;
     unsigned long now;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK idleFrom, idleTo;
+#endif
 
     if (b->AsyncAction == IS_ASYNC_DONE) {
 #ifdef RDCU_IOTR
@@ -2291,6 +2302,7 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
             if (io != 0) {
                 io->TracePreviousDone = b->Req.TraceEngineDone;
             }
+            r->TraceLastDone = b->Req.TraceEngineDone;
             b->TraceDone = 0;
         }
 #endif
@@ -2348,10 +2360,28 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
         io->PortWait = 0;
     }
     r->Submitting++;
+#ifdef RDCU_IOTR
+    idleFrom = r->TraceLastDone;
+    r->TraceLastDone = 0;
+#endif
     Env->Unlock();
+#ifdef RDCU_IOTR
+    idleTo = idleFrom != 0 ? RdcuIoTrNow() : 0;
+#endif
     st = RdcuMsSubmit(r->Inst, &b->Req);
     Env->Lock();
     r->Submitting--;
+#ifdef RDCU_IOTR
+    /* A refused piece keeps the gap open for its retry, unless a later
+       completion has replaced it. */
+    if (st != RDCUCL_OK) {
+        if (r->TraceLastDone == 0) {
+            r->TraceLastDone = idleFrom;
+        }
+    } else {
+        RdcuIoTrGap(RDCU_IOT_IDLE, idleFrom, idleTo);
+    }
+#endif
     io = b->Io;
     if (st != RDCUCL_OK && retry && io != 0) {
         b->Req.Timing.Attempt = --io->Attempt;
@@ -2471,6 +2501,7 @@ int RdcuMsIsDpc(void)
 #ifdef RDCU_IOTR
             if (io->TraceAccepted != 0) {
                 RdcuIoTrSpan(RDCU_IOT_INGRESS, io->TraceAccepted, RdcuIoTrNow());
+                RdcuIoTrGap(RDCU_IOT_TURN, io->TraceTurnFrom, io->TraceAccepted);
             }
 #endif
             IsTake(io);

@@ -58,6 +58,20 @@ static __inline int RdcuMsDkBegin(RDCUMS_DPC_GATE *gate, int timer)
     return 1;
 }
 
+/* An engine completion's own turn (record 0089, section 17): only an
+   idle gate, so a running, reserved or paused turn keeps its owner and
+   the caller publishes as before. */
+static __inline int RdcuMsDkInline(RDCUMS_DPC_GATE *gate)
+{
+    if (gate->Running || gate->Pending || gate->Paused) {
+        return 0;
+    }
+    gate->Owed = 0;
+    gate->RawOwed = 0;
+    gate->Running = 1;
+    return 1;
+}
+
 static __inline int RdcuMsDkEnd(RDCUMS_DPC_GATE *gate, int more)
 {
     int owed = gate->Owed || gate->RawOwed;

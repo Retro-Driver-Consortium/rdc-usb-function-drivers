@@ -594,6 +594,14 @@ void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
     }
 }
 
+void RdcuIoTrGap(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    if (start != 0 && end >= start &&
+        end - start < (RDCU_IOTICK)WhIoHz * RDCU_IOT_GAP_MS / 1000UL) {
+        RdcuIoTrSample(phase, end - start);
+    }
+}
+
 void RdcuIoTrContinue(RDCU_IOTICK start, RDCU_IOTICK end)
 {
     if (start != 0 && end >= start) {

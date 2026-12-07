@@ -1701,6 +1701,30 @@
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
       "text": "/* CH341: the divisor and prescaler value for `rate` (0: none); and for a\n   restricted part (AC_CF_CHLIMIT), whose prescalers below 3 take no factor. */\nAC_U32 AcCh341Divisor(AC_U32 rate);\nAC_U32 AcCh341DivisorLimited(AC_U32 rate);\n",
       "reason": "Question 211: the CH341's divisor and prescaler for a rate, and the divisor for a restricted part."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        132
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "\n/* Whether an interface association of RNDIS's function classes, E0/01/03\n   (wireless controller, RNDIS) or EF/04/01 (miscellaneous, RNDIS over\n   Ethernet), groups interface `number`: the one sign in the descriptors that\n   tells an RNDIS control interface, 02/02/FF, from an ACM port of a\n   vendor's protocol, FF (a Nokia PC Suite channel), whose descriptors are\n   alike. Only a sound association counts: 8 bytes, a count of 1 or more,\n   a range that ends at interface 255 or below, and an interface descriptor\n   for every number in it. The configuration walks (AcScan has checked it). */\nstatic int AcHasInterface(const AC_U8 *cfg, AC_U32 total, AC_U32 number)\n{\n    AC_U32 off;\n\n    for (off = cfg[0]; off < total; off += cfg[off])\n        if (cfg[off + 1] == AC_DT_INTERFACE && cfg[off + 2] == number)\n            return 1;\n    return 0;\n}\n\nstatic int AcRndisIad(const AC_U8 *cfg, AC_U8 number)\n{\n    AC_U32 total = AcLe16(cfg + 2), off, k;\n\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        const AC_U8 *d = cfg + off;\n        if (d[1] != 0x0B || d[0] != 8 || d[3] == 0 ||\n            (AC_U32)d[2] + d[3] > 256)\n            continue;\n        if (number < d[2] || (AC_U32)number >= (AC_U32)d[2] + d[3])\n            continue;\n        if (!((d[4] == 0xE0 && d[5] == 0x01 && d[6] == 0x03) ||\n              (d[4] == 0xEF && d[5] == 0x04 && d[6] == 0x01)))\n            continue;\n        for (k = d[2]; k < (AC_U32)d[2] + d[3]; k++)\n            if (!AcHasInterface(cfg, total, k))\n                break;\n        if (k == (AC_U32)d[2] + d[3])\n            return 1;\n    }\n    return 0;\n}",
+      "reason": "Design record 0101: an RNDIS association (E0/01/03 or EF/04/01) found around an interface, the one sign that tells an RNDIS control interface from an ACM port of a vendor's protocol."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        205
+      ],
+      "sha1": "2ef0ff6afaa2c3f156980658fbb805153b36b1bc",
+      "text": "        /* Protocol FF is a vendor's own. RNDIS presents its control\n           interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite\n           channel); only an RNDIS association tells them apart (design\n           record 0101). Grouped so, it is not a serial port; with no other\n           function the attach is refused. A plain 02/02/FF interface is\n           served: no class line of the INFs names it, so it is here by a\n           user's choice. */\n        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))\n            continue;",
+      "reason": "Design record 0101: a control interface of protocol FF that an RNDIS association groups is not a serial port; one with no such association is served."
     }
   ]
 }

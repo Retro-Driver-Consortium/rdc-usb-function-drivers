@@ -299,6 +299,22 @@ static ULONG Queued(ULONG ep)
 
 /* ---- attach --------------------------------------------------------------------- */
 
+/* The first function's control interface given protocol FF and grouped,
+   with its data interface, by an association of class c/s/p placed before
+   it. */
+static void RndisIad(UCHAR c, UCHAR s, UCHAR p)
+{
+    static const UCHAR head[8] = { 8, 0x0B, 0, 2, 0, 0, 0, 0 };
+    memmove(FakeSrConfig + 17, FakeSrConfig + 9, FakeSrConfigLength - 9);
+    memcpy(FakeSrConfig + 9, head, 8);
+    FakeSrConfig[13] = c; FakeSrConfig[14] = s; FakeSrConfig[15] = p;
+    FakeSrConfigLength += 8;
+    FakeSrConfig[2] = (UCHAR)FakeSrConfigLength;
+    FakeSrConfig[3] = (UCHAR)(FakeSrConfigLength >> 8);
+    FakeLe.ConfigLength = FakeSrConfigLength;
+    FakeSrConfig[17 + 7] = 0xFF;
+}
+
 static void TestAttach(void)
 {
     RDCUSR_PORT_INFO info;
@@ -324,6 +340,23 @@ static void TestAttach(void)
     End();
     Begin(); FakeSrCdc(2, 0, 16); FakeLe.IfMask = 0x01;     /* half a function */
     CHECK(Attach() == RDCUCL_E_NOT_SUPPLIED);
+    End();
+
+    /* Protocol FF on the first function's control interface. Grouped by an
+       RNDIS association (E0/01/03), the attach is refused with no request
+       sent and no pipe opened, and beside an ACM function that function is
+       served alone; with no association it is a vendor's ACM port and
+       served (design record 0101). */
+    Begin(); FakeSrCdc(1, 0, 8); RndisIad(0xE0, 0x01, 0x03);
+    CHECK(Attach() == RDCUCL_E_NOT_SUPPLIED && FakeSr.Count == 0 && FakeSrPipe(0x81) == NULL);
+    End();
+    Begin(); FakeSrCdc(2, 0, 16); RndisIad(0xEF, 0x04, 0x01);
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 1 && FakeSrPipe(0x81) == NULL &&
+          FakeSrPipe(0x85) != NULL);
+    CHECK(RdcuSrPortInfo(g_i, 0, &info) == RDCUCL_OK && info.Interface == 2);
+    End();
+    Begin(); FakeSrCdc(1, 0, 8); FakeSrConfig[9 + 7] = 0xFF;
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 1 && FakeSrPipe(0x81) != NULL);
     End();
 
     Begin(); FakeSrFtdi(0x0600);

@@ -39,7 +39,7 @@ Signature="$CHICAGO$"
 Class=USB
 ClassGUID={36FC9E60-C465-11CF-8056-444553540000}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.4.0
+DriverVer=@DRIVERVER_DATE@,0.1.5.0
 
 [Manufacturer]
 %Provider%=Models

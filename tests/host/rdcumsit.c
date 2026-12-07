@@ -33,13 +33,24 @@ static ULONG PerfPieces[2], PerfBytes[2], PerfUrbs[2], PerfDone[2];
 static ULONG PerfEvents[RDCU_IP_EVENTS];
 
 static int PerfEnabled = 1;
+/* Zero: timing inactive, as before. Otherwise the clock IOS timing reads. */
+static RDCU_IOTICK PerfClock;
+static ULONG GapCount[RDCU_IOT_PHASES];
+static RDCU_IOTICK GapLast[RDCU_IOT_PHASES];
 int RdcuIoPerfActive(void) { return PerfEnabled; }
-RDCU_IOTICK RdcuIoTrNow(void) { return 0; }
+RDCU_IOTICK RdcuIoTrNow(void) { return PerfClock; }
 LONG RdcuIoTrDepth(void) { return 0; }
 void RdcuIoTrIop(int change) { (void)change; }
 void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
 {
     (void)phase; (void)start; (void)end;
+}
+void RdcuIoTrGap(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    if (start != 0 && end >= start) {
+        GapCount[phase]++;
+        GapLast[phase] = end - start;
+    }
 }
 void RdcuIoTrSample(ULONG phase, RDCU_IOTICK ticks)
 {
@@ -428,6 +439,32 @@ static void FScanRaw(void)
         RdcuMsDkScanRaw(wakeGate);
     }
 }
+/* The VxD part's Inline over the same gate: inlineDeferred stands for a
+   completion in a DPC (a drain's work-context completion leaves it 0). */
+static int inlineDeferred;
+static int inlineTurns;
+static int inlineDepth;
+static int inlineMaxDepth;
+static int inlineNext;
+static int FInline(void)
+{
+    int more;
+
+    if (lockHeld) {
+        badLockCalls++;
+    }
+    if (!inlineDeferred || wakeGate == NULL || !RdcuMsDkInline(wakeGate)) {
+        return 0;
+    }
+    inlineTurns++;
+    if (++inlineDepth > inlineMaxDepth) {
+        inlineMaxDepth = inlineDepth;
+    }
+    more = RdcuMsIsDpc();
+    inlineNext = RdcuMsDkEnd(wakeGate, more);
+    inlineDepth--;
+    return 1;
+}
 static long FInc(long *p) { return ++*p; }
 static long FDec(long *p) { return --*p; }
 static int allocFail;
@@ -788,7 +825,7 @@ static const RDCUMS_IS_ENV env = {
     FLock, FUnlock, FPush, FPop, FKick, FInc, FDec, FAlloc, FFree, FPause,
     FChild, FUnchild, FCreateDdb, FFillDcb, FSizeDcb, FInsert,
     FBios, FDone, FLog, FTrace, FNow, FRearm, FQueueWork, FRetryPause,
-    FDrives, FQueryVolume, FKickRaw, FScanRaw
+    FDrives, FQueryVolume, FKickRaw, FScanRaw, FInline
 };
 
 /* The I/O Supervisor loads the port driver file for every present child
@@ -843,6 +880,8 @@ static void Reset(void)
 {
     RdcuMsIsInit(&env, 1);
     wakeGate = NULL;
+    inlineDeferred = 0; inlineTurns = 0; inlineDepth = 0; inlineMaxDepth = 0;
+    inlineNext = -1;
     asyncReq = NULL; asyncBridge = NULL; asyncSubmits = 0; asyncBusy = 0; asyncInline = 0;
     nreq = 0; submits = 0; workerStalled = 0; submitAnswer = RDCUCL_OK;
     nin = 0; nstopped = 0; kicks = 0; childFail = 0; childAsks = 0; unchilds = 0; nkid = 0; ddbs = 0; lastDevNode = 0;
@@ -3986,6 +4025,97 @@ static void TestCallbackLog(void)
     }
 }
 
+#ifdef RDCU_IOS_PERF
+/* The fake engine completes the piece in flight at engine time Done. */
+static void IdleComplete(RDCU_IOTICK Done)
+{
+    PerfClock = Done;
+    if (asyncReq == NULL) {
+        check(0, "idle gap: expected a piece in flight");
+        exit(EXIT_FAILURE);
+    }
+    asyncReq->TraceEngineDone = Done;
+    CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+}
+
+/* Section 5.9 of the roadmap: the device's idle time between one piece's
+   engine completion and the next piece's submit, across IOPs, and the time
+   from an IOS callback to the next READ or WRITE IOP. */
+static void TestIdleTurn(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_IS_IO *io;
+
+    memset(GapCount, 0, sizeof(GapCount));
+    memset(GapLast, 0, sizeof(GapLast));
+    PerfClock = 1000;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(asyncReq != NULL && GapCount[RDCU_IOT_IDLE] == 0 && GapCount[RDCU_IOT_TURN] == 0,
+          "idle gap: the first piece has no previous completion or callback");
+    IdleComplete(2000);
+    PerfClock = 2100;
+    RdcuMsIsDpc();
+    check(ndone == 1 && rec->TraceLastDone == 2000 && rec->TraceCbStart == 2100,
+          "idle gap: the record keeps the engine completion and the callback start");
+
+    PerfClock = 2500;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(asyncReq != NULL && GapCount[RDCU_IOT_IDLE] == 1 && GapLast[RDCU_IOT_IDLE] == 500,
+          "idle gap: the next IOP's submit samples the gap from the previous engine completion");
+    check(GapCount[RDCU_IOT_TURN] == 1 && GapLast[RDCU_IOT_TURN] == 400,
+          "idle gap: the next IOP's ingress samples the turn from the previous callback");
+    check(rec->TraceLastDone == 0 && rec->TraceCbStart == 0,
+          "idle gap: each completion and callback start is taken once");
+
+    /* An IOP published before the previous one's callback finds no turn. */
+    PerfClock = 2600;
+    io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(GapCount[RDCU_IOT_TURN] == 1 && io->TraceTurnFrom == 0,
+          "idle gap: an IOP queued ahead of a callback samples no turn");
+    IdleComplete(3000);
+    PerfClock = 3050;
+    RdcuMsIsDpc();
+    RdcuMsIsDpc();
+    check(ndone == 2 && asyncReq != NULL && GapCount[RDCU_IOT_IDLE] == 2 &&
+          GapLast[RDCU_IOT_IDLE] == 50 && GapCount[RDCU_IOT_TURN] == 1,
+          "idle gap: the waiting IOP's submit samples the gap, its ingress no turn");
+
+    /* A refused submit keeps the gap for its retry. */
+    IdleComplete(4000);
+    PerfClock = 4050;
+    RdcuMsIsDpc();
+    asyncBusy = 1;
+    PerfClock = 4500;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(asyncReq == NULL && GapCount[RDCU_IOT_IDLE] == 2 && rec->TraceLastDone == 4000,
+          "idle gap: a refused submit samples nothing and keeps the completion");
+    asyncBusy = 0;
+    nowMs += watchdogDelay;
+    PerfClock = 4700;
+    RdcuMsIsWatchdog();
+    RdcuMsIsDpc();
+    check(asyncReq != NULL && GapCount[RDCU_IOT_IDLE] == 3 && GapLast[RDCU_IOT_IDLE] == 700,
+          "idle gap: the retry samples the whole gap");
+    IdleComplete(5000);
+    PerfClock = 5050;
+    RdcuMsIsDpc();
+
+    /* Inactive timing (zero clock) records nothing. */
+    PerfClock = 0;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(GapCount[RDCU_IOT_IDLE] == 3 && GapCount[RDCU_IOT_TURN] == 2,
+          "idle gap: an IOP accepted with timing inactive samples nothing of its own");
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+        RdcuMsIsDpc();
+    }
+    check(ndone == 5 && rec->TraceCbStart == 5050,
+          "idle gap: a callback with timing inactive stamps nothing");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+#endif
+
 static void AsyncHolding(RDCUMS_IS_IO *io)
 {
     check(io->Rec->HoldingIo == io->TimingId && nreq == 0,
@@ -5019,6 +5149,180 @@ static void TestCallbackIngress(void)
     Drop();
 }
 
+/* Record 0089, section 17: the engine completion's DPC runs the calldown
+   turn when the gate is idle, with the queued calldown's owner, budgets,
+   deadline and teardown. */
+static RDCUMS_IS_IO *InlineStart(RDCUMS_DPC_GATE *gate, ULONG pieces)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_IS_IO *io;
+
+    rec->Fields.MaxXfer = 512;
+    memset(gate, 0, sizeof(*gate));
+    wakeGate = gate;
+    inlineDeferred = 1;
+    io = Iop(rec, RDCUMS_IP_WRITE, 0, pieces, data);
+    Request(io);
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 1 && asyncReq != NULL &&
+          inlineTurns == 0, "inline: the first SEND is the queued calldown's");
+    return io;
+}
+
+static void InlineEnd(void)
+{
+    check(badLockCalls == 0, "inline: nothing called under the side lock");
+    wakeGate = NULL;
+    inlineDeferred = 0;
+    asyncInline = 0;
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+/* The engine completion of the piece in flight; a missing piece fails
+   the case instead of faulting. */
+static void InlineDone(void)
+{
+    check(asyncReq != NULL, "inline: a piece is in flight to complete");
+    if (asyncReq != NULL) {
+        PublishDoneAfterFinalScan();
+    }
+}
+
+static void TestInlineCompletion(void)
+{
+    RDCUMS_DPC_GATE gate;
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *io;
+    unsigned long accepted, deadline;
+    int before, i, next;
+
+    /* Depth one: each DONE and the next SEND in the completion. */
+    io = InlineStart(&gate, 6);
+    accepted = io->AcceptedMs;
+    deadline = io->DeadlineMs;
+    for (i = 2; i <= 6; i++) {
+        before = kicks;
+        nowMs++;
+        InlineDone();
+        check(kicks == before && inlineTurns == i - 1 && inlineNext == RDCUMS_DK_IDLE &&
+              asyncSubmits == i && asyncReq != NULL && ndone == 0 &&
+              !gate.Running && !gate.Pending && !gate.Paused,
+              "inline: a DONE and the next SEND run in the completion without a wake");
+        check(io->AcceptedMs == accepted && io->DeadlineMs == deadline,
+              "inline: the acceptance stamp and deadline stay those of publication");
+    }
+    before = kicks;
+    InlineDone();
+    check(kicks == before && inlineTurns == 6 && ndone == 1 && doneIo[0] == io &&
+          doneStatus[0] == RDCUMS_IP_S_SUCCESS && asyncReq == NULL,
+          "inline: the last DONE answers the IOP in the completion, no cleanup wake");
+    check(inlineMaxDepth == 1 && badLockCalls == 0,
+          "inline: one turn deep, nothing called under the side lock");
+    InlineEnd();
+
+    /* A work-context completion (a drain) keeps the queued calldown. */
+    io = InlineStart(&gate, 2);
+    inlineDeferred = 0;
+    before = kicks;
+    InlineDone();
+    check(kicks == before + 1 && inlineTurns == 0 && asyncSubmits == 1 && gate.Pending,
+          "inline: outside a DPC the DONE publishes a wake as before");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 2,
+          "inline: the queued calldown takes the work-context DONE");
+    InlineEnd();
+
+    /* A reserved turn keeps its owner. */
+    io = InlineStart(&gate, 2);
+    check(RdcuMsDkPublish(&gate, 0), "inline: a publisher reserves the calldown");
+    InlineDone();
+    check(inlineTurns == 0 && asyncSubmits == 1 && gate.Pending && !gate.Running,
+          "inline: a reserved calldown keeps the DONE");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 2,
+          "inline: the reserved calldown takes the DONE once");
+    InlineEnd();
+
+    /* A turn that ended on its budget: the timer keeps the wake. */
+    io = InlineStart(&gate, 2);
+    check(RdcuMsDkPublish(&gate, 0) && RdcuMsDkBegin(&gate, 0) &&
+          RdcuMsDkEnd(&gate, 1) == RDCUMS_DK_TIMER, "inline: a budget pause is armed");
+    InlineDone();
+    check(inlineTurns == 0 && asyncSubmits == 1 && gate.Paused && !gate.Running &&
+          !RdcuMsDkBegin(&gate, 0),
+          "inline: no turn inside the budget pause, not even a direct one");
+    check(WakeTurn(1) == RDCUMS_DK_IDLE && asyncSubmits == 2,
+          "inline: the continuation takes the DONE");
+    InlineEnd();
+
+    /* Completions inside the inline turn's own submits: the scan owns
+       them, the budget of eight still ends the turn, the timer resumes. */
+    io = InlineStart(&gate, 12);
+    asyncInline = 1;
+    before = kicks;
+    InlineDone();
+    check(inlineTurns == 1 && inlineMaxDepth == 1 && inlineNext == RDCUMS_DK_TIMER &&
+          gate.Paused && asyncSubmits == 5 && ndone == 0 && kicks == before,
+          "inline: eight actions end the completion's turn on the continuation timer");
+    for (i = 0; i < 4 && ndone == 0; i++) {
+        next = WakeTurn(1);
+        check(next == RDCUMS_DK_TIMER || next == RDCUMS_DK_IDLE,
+              "inline: each continuation stays inside its budget");
+    }
+    check(inlineTurns == 1 && asyncSubmits == 12 && ndone == 1 &&
+          doneStatus[0] == RDCUMS_IP_S_SUCCESS && !gate.Paused,
+          "inline: the continuations finish the IOP once");
+    InlineEnd();
+
+    /* A DONE after the inline turn's final scan: no nested turn; the
+       running turn's end hands it to the relay. */
+    io = InlineStart(&gate, 3);
+    watchdogPrograms = 0;
+    afterTimerProgram = InlineDone;
+    before = kicks;
+    InlineDone();
+    check(inlineTurns == 1 && inlineMaxDepth == 1 && inlineNext == RDCUMS_DK_RELAY &&
+          asyncSubmits == 2 && asyncReq == NULL && kicks == before + 1 && gate.Pending,
+          "inline: a DONE while the turn runs owes the relay, not a nested turn");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 3 && inlineTurns == 1,
+          "inline: the relay takes the late DONE once");
+    InlineDone();
+    check(inlineTurns == 2 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS,
+          "inline: the idle gate takes the last DONE inline again");
+    InlineEnd();
+
+    /* Deadline: the next piece is not sent past the IOP's cutoff. */
+    io = InlineStart(&gate, 3);
+    nowMs = io->DeadlineMs + 1;
+    InlineDone();
+    check(inlineTurns == 1 && asyncSubmits == 1 && asyncReq == NULL && ndone == 1 &&
+          doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
+          "inline: past the deadline the turn answers instead of sending");
+    InlineEnd();
+
+    /* Teardown: the unit left with a piece in flight; the late return
+       releases the private block once in the completion's turn. */
+    io = InlineStart(&gate, 2);
+    rec = io->Rec;
+    RdcuMsIsSide.Left(NULL, &disk);
+    check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && rec->InUse == 1 &&
+          asyncReq != NULL, "inline removal: answered while the engine owns the piece");
+    check(gate.Pending && WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 1 && rec->InUse == 1,
+          "inline removal: the removal's own calldown runs and leaves the piece with the engine");
+    before = kicks;
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_NO_DEVICE, 0, RDCUST_HANDBACK, 0);
+    }
+    check(inlineTurns == 1 && ndone == 1 && rec->InUse == 0 && asyncSubmits == 1 &&
+          !gate.Running,
+          "inline removal: the late return releases the block once, no SEND");
+    check(inlineNext == RDCUMS_DK_RELAY && gate.Pending && kicks == before + 1,
+          "inline removal: the closed record's release owes one relay for its sweep");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && ndone == 1 && asyncSubmits == 1 && inlineTurns == 1,
+          "inline removal: the relay sweeps without another answer or SEND");
+    wakeGate = NULL;
+    inlineDeferred = 0;
+    Drop();
+}
+
 static void TestDeferredBatches(void)
 {
     RDCUMS_IS_REC *rec = StartAsyncDisk();
@@ -6009,6 +6313,9 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestTimedRetryProof();
     TestCallbackLog();
     TestAsyncDisk();
+#ifdef RDCU_IOS_PERF
+    TestIdleTurn();
+#endif
     TestLargeIos();
     TestShortPooledRead();
     TestDefaultBridgeReserve();
@@ -6020,6 +6327,7 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestCalldownGate();
     TestDeferredWake();
     TestCallbackIngress();
+    TestInlineCompletion();
     TestDeferredBatches();
     TestUnsentAsyncResults();
     TestTimedPortEvent();

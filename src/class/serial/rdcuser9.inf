@@ -15,6 +15,17 @@
 ; manual model alone, as usbcom's INF did. scripts/check-serinf.ps1 holds
 ; the lists of this file and rdcuser2.inf to those files.
 ;
+; The class match names the ACM subclass with each protocol an ACM port
+; uses: 00 (none), the AT command sets 01 to 06 and FE, commands named by a
+; Command Set descriptor (CDC 1.2, table 5). It names no line without a
+; protocol and none of protocol FF: RNDIS's control interface is 02/02/FF,
+; and Windows' own hub gives such a device USB\Class_02&SubClass_02, which
+; a protocol-less line would bind to this driver. A vendor's ACM port of
+; protocol FF is reached by its id or the manual model; the driver refuses
+; an interface of protocol FF only where an RNDIS association groups it
+; (design record 0101). scripts/check-cdcinf.py holds the lines to ACM,
+; RNDIS, ECM and NCM devices' descriptors.
+;
 ; Windows 2000 and XP use rdcuser2.inf; Windows 95 and NT 3.1 to 4.0 are
 ; installed by rdc-winwdm and its installer, with no INF of this repository.
 ;
@@ -25,7 +36,7 @@ Signature="$CHICAGO$"
 Class=Ports
 ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.4.0
+DriverVer=@DRIVERVER_DATE@,0.1.5.0
 
 [Manufacturer]
 %Provider%=Models
@@ -217,7 +228,14 @@ DriverVer=@DRIVERVER_DATE@,0.1.4.0
 %Pl2303%=RDCUSER,USB\VID_067B&PID_23F3
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA70
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA71
-%Generic%=RDCUSER,USB\Class_02&SubClass_02
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_00
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_01
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_02
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_03
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_04
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_05
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_06
+%Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_FE
 %Manual%=RDCUSER,RDCUSER\MANUAL_SERIAL
 
 [SourceDisksNames]

@@ -57,6 +57,10 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msis.
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
     @{ Name = "perf-off-programs-ingress-timer"; File = "rdcumsis.c"; Perf = $true; Old = "    if (!RdcuIoPerfActive()) {`r`n        return;`r`n    }`r`n#endif`r`n    IsIngressTimer = Program;"; New = "#endif`r`n    IsIngressTimer = Program;" },
+    @{ Name = "perf-turn-not-taken"; File = "rdcumsis.c"; Perf = $true; Old = "            Io->TraceTurnFrom = r->TraceCbStart;`r`n            r->TraceCbStart = 0;"; New = "            Io->TraceTurnFrom = r->TraceCbStart;" },
+    @{ Name = "perf-idle-lost-on-refusal"; File = "rdcumsis.c"; Perf = $true; Old = "        if (r->TraceLastDone == 0) {`r`n            r->TraceLastDone = idleFrom;`r`n        }"; New = "" },
+    @{ Name = "perf-idle-not-taken"; File = "rdcumsis.c"; Perf = $true; Old = "    idleFrom = r->TraceLastDone;`r`n    r->TraceLastDone = 0;"; New = "    idleFrom = r->TraceLastDone;" },
+    @{ Name = "perf-no-callback-start"; File = "rdcumsis.c"; Perf = $true; Old = "        r->TraceCbStart = RdcuIoTrNow();"; New = "" },
     @{ Name = "perf-no-piece"; File = "rdcumsis.c"; Perf = $true; Old = "RdcuIoPerfPiece(b->Req.TraceDisk == 2, bytes);"; New = "(void)bytes;" },
     @{ Name = "perf-no-retry-wait"; File = "rdcumsis.c"; Perf = $true; Old = "RdcuIoPerfEvent(retry ? RDCU_IP_RETRY : RDCU_IP_BUSY);"; New = "RdcuIoPerfEvent(RDCU_IP_BUSY);" },
     @{ Name = "callback-log-every-iop"; File = "rdcumsis.c"; Old = "        if (age >= 1000UL || Io->IorStatus != RDCUMS_IP_S_SUCCESS ||`r`n            (Io->HasSrb && (Io->Answer.SrbStatus & 0x3FU) != RDCUMS_IS_SRB_SUCCESS) ||`r`n            abnormal)"; New = "        if (abnormal || id != 0)" },
@@ -94,6 +98,12 @@ $Mutants = @(
     @{ Name = "kick-current-send"; File = "rdcumsis.c"; Old = "        int kick = !IsDispatching;"; New = "        int kick = 1;" },
     @{ Name = "lose-owed-calldown"; File = "rdcumsdk.h"; Old = "    return owed ? RDCUMS_DK_RELAY : RDCUMS_DK_IDLE;"; New = "    return RDCUMS_DK_IDLE;" },
     @{ Name = "timer-for-owed-without-budget"; File = "rdcumsdk.h"; Old = "    if (more) {`r`n        return RDCUMS_DK_TIMER;"; New = "    if (more || gate->Owed) {`r`n        return RDCUMS_DK_TIMER;" },
+    @{ Name = "inline-never"; File = "rdcumsis.c"; Old = "    if (kick && (Env->Inline == 0 || !Env->Inline())) {"; New = "    if (kick) {" },
+    @{ Name = "inline-and-kick"; File = "rdcumsis.c"; Old = "    if (kick && (Env->Inline == 0 || !Env->Inline())) {"; New = "    if (kick && (Env->Inline == 0 || Env->Inline() >= 0)) {" },
+    @{ Name = "inline-while-running"; File = "rdcumsdk.h"; Old = "    if (gate->Running || gate->Pending || gate->Paused) {"; New = "    if (gate->Pending || gate->Paused) {" },
+    @{ Name = "inline-while-reserved"; File = "rdcumsdk.h"; Old = "    if (gate->Running || gate->Pending || gate->Paused) {"; New = "    if (gate->Running || gate->Paused) {" },
+    @{ Name = "inline-in-budget-pause"; File = "rdcumsdk.h"; Old = "    if (gate->Running || gate->Pending || gate->Paused) {"; New = "    if (gate->Running || gate->Pending) {" },
+    @{ Name = "inline-turn-not-owner"; File = "rdcumsdk.h"; Old = "    gate->Running = 1;`r`n    return 1;"; New = "    return 1;" },
     @{ Name = "busy-admission-spins"; File = "rdcumsis.c"; Old = "Env->Now() + IS_ASYNC_BUSY_MS"; New = "Env->Now()" },
     @{ Name = "async-resource-not-retried"; File = "rdcumsis.c"; Old = "    if (st == RDCUMS_S_RESOURCE && (proof & RDCUST_NEVER_STARTED) != 0) {"; New = "    if (st == RDCUMS_S_RESOURCE && (proof & RDCUST_NEVER_STARTED) == 0) {" },
     @{ Name = "async-resource-reported-as-media"; File = "rdcumsip.c"; Old = "    case RDCUMS_S_RESOURCE:`r`n        return RDCUMS_IP_S_MEMORY_ERROR;"; New = "    case RDCUMS_S_RESOURCE:`r`n        return RDCUMS_IP_S_MEDIA_ERROR;" },

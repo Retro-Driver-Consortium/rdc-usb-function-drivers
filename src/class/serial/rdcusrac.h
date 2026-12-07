@@ -79,7 +79,9 @@ typedef struct AC_IFACE {
  * Walks a configuration descriptor of `len` bytes (wTotalLength already
  * fetched). Fills up to `max` functions; returns how many, or -1 if the
  * descriptor is malformed. Bounds are checked on every descriptor; nothing
- * is read past `len` or past wTotalLength.
+ * is read past `len` or past wTotalLength. A function is a communication
+ * interface of class 02, subclass 02 (ACM) with any protocol, but not one of
+ * protocol FF that an RNDIS association (E0/01/03, EF/04/01) groups.
  */
 int  AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
                      AC_FUNC *out, int max);

@@ -139,7 +139,7 @@ static void IpNumber(IP_WRITER *w, const char *key, RDCU_IOTICK value)
 static const char *const IpPhases[RDCU_IOT_PHASES] = {
     "in", "p", "x", "d", "s", "cb", "g", "reserve", "refill", "pause",
     "lateness", "h", "d-return", "submit-send", "send-irp", "irp-dpc",
-    "dpc-engine"
+    "dpc-engine", "idle", "ios-turn"
 };
 
 #define IP_LINES (16 + RDCU_IOT_PHASES)
@@ -176,6 +176,7 @@ static void IpLine(char *line, ULONG i, const IP_COUNTS *c, ULONG hz, ULONG seq,
     case 4:
         IpNumber(&w, "continue arms=", e[RDCU_IP_ARM]);
         IpNumber(&w, " expires=", e[RDCU_IP_EXPIRE]);
+        IpNumber(&w, " inline=", e[RDCU_IP_INLINE]);
         break;
     case 5:
         IpNumber(&w, "adapter runs=", e[RDCU_IP_ADAPTER]);

@@ -19,7 +19,7 @@
 Signature="$CHICAGO$"
 Class=Storage
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.4.0
+DriverVer=@DRIVERVER_DATE@,0.1.5.0
 
 [ClassInstall]
 AddReg=Class.AddReg

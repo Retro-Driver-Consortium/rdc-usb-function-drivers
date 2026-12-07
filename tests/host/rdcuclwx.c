@@ -208,7 +208,7 @@ static ULONG PerfGiveUpLogs;
 static unsigned int PerfGiveUpMatch;
 static KIRQL PerfIrql;
 static ULONG PerfSeq, PerfVersion, PerfWrites, PerfRegCalls;
-static char PerfLines[36][111];
+static char PerfLines[38][111];
 
 KIRQL KeGetCurrentIrql(void) { return PerfIrql; }
 
@@ -303,10 +303,10 @@ NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type
         }
     } else {
         idx = (ULONG)(n[4] - L'0') * 10 + (ULONG)(n[5] - L'0');
-        CHECK(wcsncmp(n, L"Line", 4) == 0 && wcslen(n) == 6 && idx >= 1 && idx <= 36 &&
+        CHECK(wcsncmp(n, L"Line", 4) == 0 && wcslen(n) == 6 && idx >= 1 && idx <= 38 &&
               PerfSeq == 0 && type == REG_SZ && len != 0 && len <= 111 &&
               value[len - 1] == 0, "perf registry: numbered, bounded REG_SZ inside a snapshot");
-        if (idx >= 1 && idx <= 36 && len != 0 && len <= 111) {
+        if (idx >= 1 && idx <= 38 && len != 0 && len <= 111) {
             for (i = 0; i + 1 < len; i++) {
                 ascii = ascii && value[i] >= 32 && value[i] <= 126;
                 PerfLines[idx - 1][i] = (char)value[i];
@@ -477,9 +477,70 @@ void KeInitializeTimerEx(PKTIMER t, int type)
     t->Due = 0;
 }
 
+/* Timers with a DPC, fired only by FireTimers. */
+#define TIMER_DPCS 8
+static PKTIMER TimerOf[TIMER_DPCS];
+static PKDPC TimerDpc[TIMER_DPCS];
+
+static void TimerNote(PKTIMER t, PKDPC dpc)
+{
+    int i, free = -1;
+
+    for (i = 0; i < TIMER_DPCS; i++) {
+        if (TimerOf[i] == t) {
+            TimerDpc[i] = dpc;
+            return;
+        }
+        if (TimerOf[i] == NULL && free < 0) {
+            free = i;
+        }
+    }
+    if (free < 0) {
+        Fatal("too many timers with a DPC");
+    }
+    TimerOf[free] = t;
+    TimerDpc[free] = dpc;
+}
+
+/* A cancelled or fired timer leaves the table, so that a freed one is
+   never read. */
+static void TimerForget(PKTIMER t)
+{
+    int i;
+
+    for (i = 0; i < TIMER_DPCS; i++) {
+        if (TimerOf[i] == t) {
+            TimerOf[i] = NULL;
+        }
+    }
+}
+
+/* The number of set timers with a DPC; with Fire, their DPCs queued as
+   at expiry. */
+static int FireTimers(int Fire)
+{
+    int i, n = 0;
+
+    for (i = 0; i < TIMER_DPCS; i++) {
+        if (TimerOf[i] != NULL && TimerOf[i]->Set && TimerDpc[i] != NULL) {
+            n++;
+            if (Fire) {
+                TimerOf[i]->Set = 0;
+                (void)KeInsertQueueDpc(TimerDpc[i], NULL, NULL);
+                TimerOf[i] = NULL;
+            }
+        }
+    }
+    return n;
+}
+
 BOOLEAN KeSetTimer(PKTIMER t, LARGE_INTEGER due, PKDPC dpc)
 {
     BOOLEAN was = (BOOLEAN)t->Set;
+
+    if (dpc != NULL) {
+        TimerNote(t, dpc);
+    }
 
 #ifdef RDCU_IOTR_HOST_TEST
     if (dpc != NULL) {
@@ -498,6 +559,8 @@ BOOLEAN KeSetTimer(PKTIMER t, LARGE_INTEGER due, PKDPC dpc)
 BOOLEAN KeCancelTimer(PKTIMER t)
 {
     BOOLEAN was = (BOOLEAN)t->Set;
+
+    TimerForget(t);
 
 #ifdef RDCU_IOTR_HOST_TEST
     HeartbeatCancels++;
@@ -2470,7 +2533,7 @@ typedef struct {
     int Done;
     RDCUCL_STATUS St;
     ULONG Actual;
-    int Resubmit;               /* submit again from the completion, once */
+    int Resubmit;               /* submit again from the completion, this many times */
     RDCUCL_STATUS ResubmitSt;
     UCHAR Buf[1024];
 } TX;
@@ -2490,7 +2553,7 @@ static void TDone(RDCUCL_XFER *x)
     t->St = x->Status;
     t->Actual = x->Actual;
     if (t->Resubmit) {
-        t->Resubmit = 0;
+        t->Resubmit--;
         t->ResubmitSt = RdcuClXferSubmit(x);
     }
 }
@@ -4334,6 +4397,52 @@ static void TestUnbind(void)
     CHECK(Allocs == base, "unbind: nothing left of either");
 }
 
+/* A stack that completes successfully inside IoCallDriver on this
+   processor and a core that submits again from every completion: one
+   DPC run retires the slots answered before it began and 32 more, then
+   a one-shot timer resumes the list (record 0089, section 17). */
+static void TestDpcBudget(void)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *out;
+    TX a;
+    int runs, before;
+    long base = Allocs;
+
+    dev = BindHigh();
+    out = Open(dev, 0, 0, 0x02, 2, 512);
+    Bus.EndAtOnce = 1;
+    Bus.AtOnceBytes = 10;
+    TxInit(&a, out, 10, 0);
+    a.Resubmit = 99;
+    CHECK(Submit(&a) == RDCUCL_OK && a.Done == 0 && DpcHead != NULL,
+          "dpc budget: answered inside IoCallDriver, the DPC queued");
+    (void)Pump();
+    CHECK(a.Done == 33 && DpcHead == NULL && FireTimers(0) == 1,
+          "dpc budget: one run retires the answered slot and 32 late ones, then the timer owns the list");
+    for (runs = 0; runs < 8 && a.Done < 100; runs++) {
+        before = a.Done;
+        (void)FireTimers(1);
+        (void)Pump();
+        CHECK(a.Done - before <= 33 && a.Done - before > 0,
+              "dpc budget: each timer run stays inside the budget");
+    }
+    CHECK(a.Done == 100 && runs == 3 && a.St == RDCUCL_OK && FireTimers(0) == 0 && DpcHead == NULL,
+          "dpc budget: three timer runs finish the chain, no timer left");
+    CHECK(ContextBad == 0, "dpc budget: every completion outside the submit and every lock");
+
+    /* the unbind of a paused list: the waiter resumes it at once */
+    TxInit(&a, out, 10, 0);
+    a.Resubmit = 99;
+    (void)Submit(&a);
+    (void)Pump();
+    CHECK(a.Done == 33 && FireTimers(0) == 1, "dpc budget: paused again before the unbind");
+    Bus.EndAtOnce = 0;
+    RdcuClAwUnbind(dev);
+    CHECK(FireTimers(0) == 0 && DpcHead == NULL && Allocs == base,
+          "dpc budget: the unbind takes the paused run without its timer and frees everything");
+}
+
 /* ------------------------------------------------------------------ */
 /* The WDM host's services                                            */
 /* ------------------------------------------------------------------ */
@@ -5242,6 +5351,78 @@ static void TestHandback(void)
     }
 }
 
+/* Kept transfers on a closed pipe whose late handbacks arrive while the
+   DPC runs: each handback's callback lets the stack end the next one, so
+   the run pauses on its budget with only handbacks queued. The unbind
+   finds no pipe to drain and must resume the run itself, with the timer
+   still armed (Expired 0) or its expiry already queued (Expired 1). */
+#define HB_CHAIN 40
+static TX HbTx[HB_CHAIN];
+static int HbLeft;
+static int HbCalls;
+
+static void HbChainDone(RDCUCL_XFER *x)
+{
+    TDone(x);
+    if (x->Status == RDCUCL_E_HANDBACK || x->Status == RDCUCL_E_HANDBACK_GONE) {
+        HbCalls++;
+        if (HbLeft > 0) {
+            HbLeft--;
+            BusEnd(0, USBD_STATUS_SUCCESS, STATUS_DEVICE_NOT_CONNECTED, 0);
+        }
+    }
+}
+
+static void TestDpcHandbackPause(void)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *p;
+    RDCUCL_PIPE *q;
+    long base = Allocs;
+    int released, expired, i, once;
+
+    for (expired = 0; expired != 2; ++expired) {
+        released = 0;
+        HbCalls = 0;
+        dev = BindHigh();
+        RdcuClAwKeepHandbacks(dev, HandbackRelease, &released);
+        p = Open(dev, 0, 0, 0x81, HB_CHAIN / 2, 512);
+        q = Open(dev, 0, 0, 0x02, HB_CHAIN / 2, 512);
+        for (i = 0; i < HB_CHAIN; i++) {
+            TxInit(&HbTx[i], i < HB_CHAIN / 2 ? p : q, 512, i < HB_CHAIN / 2 ? RDCUCL_XF_SHORT_OK : 0);
+            HbTx[i].X.Complete = HbChainDone;
+            (void)Submit(&HbTx[i]);
+        }
+        CHECK(Bus.PendCount == HB_CHAIN, "dpc handback pause: every transfer with the stack");
+        Bus.Deaf = 1;
+        CHECK(RdcuClPipeClose(p) == RDCUCL_E_KEPT && RdcuClPipeClose(q) == RDCUCL_E_KEPT,
+              "dpc handback pause: the closed pipes keep their transfers");
+        HbLeft = HB_CHAIN - 1;
+        BusEnd(0, USBD_STATUS_SUCCESS, STATUS_DEVICE_NOT_CONNECTED, 0);
+        (void)Pump();
+        CHECK(HbCalls == 33 && FireTimers(0) == 1 && DpcHead == NULL,
+              "dpc handback pause: the run pauses on its budget with only handbacks queued");
+        if (expired) {
+            (void)FireTimers(1);
+            CHECK(DpcHead != NULL && FireTimers(0) == 0, "dpc handback pause: the expiry already queued the run");
+        }
+        RdcuClAwUnbind(dev);
+        while (Bus.PendCount != 0) {
+            BusEnd(0, USBD_STATUS_CANCELED, STATUS_CANCELLED, 0);
+        }
+        RunDpcs();
+        once = 1;
+        for (i = 0; i < HB_CHAIN; i++) {
+            once &= HbTx[i].Done == 2;
+        }
+        CHECK(once && HbCalls == HB_CHAIN && ContextBad == 0,
+              "dpc handback pause: one callback for each handback, outside every lock");
+        CHECK(released == 1 && FireTimers(0) == 0 && DpcHead == NULL && Allocs == base,
+              "dpc handback pause: one final release, no timer or DPC left, nothing kept");
+        Bus.Deaf = 0;
+    }
+}
+
 static void TestStallDrain(void)
 {
     long base = Allocs;
@@ -5694,7 +5875,8 @@ static void TestPerf(void)
         "write-size <=32k=", "hcd-split n/a", "in n=", "p n=", "x n=",
         "d n=", "s n=", "cb n=", "g n=", "reserve n=", "refill n=",
         "pause n=", "lateness n=", "h n=", "d-return n=", "submit-send n=",
-        "send-irp n=", "irp-dpc n=", "dpc-engine n=", "data-leg-us lt250=",
+        "send-irp n=", "irp-dpc n=", "dpc-engine n=", "idle n=", "ios-turn n=",
+        "data-leg-us lt250=",
         "data-leg-us lt2000=", "registry open-fail="
     };
 
@@ -5747,7 +5929,15 @@ static void TestPerf(void)
     RdcuIoPerfEvent(RDCU_IP_KICK);
     RdcuIoPerfEvent(RDCU_IP_ARM);
     RdcuIoPerfEvent(RDCU_IP_EXPIRE);
+    RdcuIoPerfEvent(RDCU_IP_INLINE);
+    RdcuIoPerfEvent(RDCU_IP_INLINE);
     RdcuIoTrContinue(1, 15001);
+    /* A gap of 100 ms or more is the workload's idle time, left out. */
+    RdcuIoTrGap(RDCU_IOT_IDLE, 1, 7001);
+    RdcuIoTrGap(RDCU_IOT_IDLE, 1, 1000001);
+    RdcuIoTrGap(RDCU_IOT_IDLE, 0, 5000);
+    RdcuIoTrGap(RDCU_IOT_TURN, 1000001, 1);
+    RdcuIoTrGap(RDCU_IOT_TURN, 1, 1000000);
     RdcuIoTrSample(RDCU_IOT_ENGINE, ((RDCU_IOTICK)1 << 32) - 10);
     RdcuIoTrSample(RDCU_IOT_ENGINE, 20);
     Now = 4999 * (RDCU_IOTICK)10000 + 100000;
@@ -5771,13 +5961,15 @@ static void TestPerf(void)
           strcmp(PerfLines[2], "write pieces=1 bytes=8192") == 0 &&
           strcmp(PerfLines[3], "ios turns=0 kicks=1 relay=0") == 0 &&
           strcmp(PerfLines[5], "adapter runs=2 slots=3 max-slots=2") == 0 &&
-          strcmp(PerfLines[4], "continue arms=1 expires=1") == 0 &&
+          strcmp(PerfLines[4], "continue arms=1 expires=1 inline=2") == 0 &&
           strcmp(PerfLines[7], "retry busy10=1 retry10=0 bridge10=0") == 0 &&
           strstr(PerfLines[9], "min=2 max=2 avg1000=2000 pieces=1") != NULL &&
           strstr(PerfLines[18], "sum-us=429496730") != NULL &&
           strstr(PerfLines[26], "sum-us=500 max-us=500") != NULL &&
           strstr(PerfLines[30], "n=1 sum-us=600 max-us=600") != NULL &&
-          strstr(PerfLines[33], "lt250=1 lt500=1 lt1000=0") != NULL,
+          strstr(PerfLines[33], "idle n=1 sum-us=700 max-us=700") != NULL &&
+          strstr(PerfLines[34], "ios-turn n=1 sum-us=99999 max-us=99999") != NULL &&
+          strstr(PerfLines[35], "lt250=1 lt500=1 lt1000=0") != NULL,
           "perf snapshot: enabled events, data, cadence and wrap counters are decimal");
     Now += 1998 * (RDCU_IOTICK)10000;
     RdcuIoPerfTestReport();
@@ -5798,7 +5990,7 @@ static void TestPerf(void)
     CHECK(PerfWrites == 1, "perf cadence: renewed activity respects the active interval");
     Now += 2000 * (RDCU_IOTICK)10000;
     RdcuIoPerfTestReport();
-    CHECK(PerfWrites == 2 && strstr(PerfLines[35], "open-fail=1") != NULL,
+    CHECK(PerfWrites == 2 && strstr(PerfLines[37], "open-fail=1") != NULL,
           "perf cadence: the next idle snapshot records the key failure");
     CHECK(RdcuIoPerfTestHost(0), "perf cadence: last executor asks to flush");
     RdcuIoPerfTestReport();
@@ -5860,7 +6052,7 @@ static void TestPerf(void)
           "perf shutdown: failed final commit leaves the sequence invalid");
     PerfFailCommit = 0;
     RdcuIoTrStop();
-    CHECK(PerfWrites == writes + 1 && strstr(PerfLines[35], "write-fail=1") != NULL,
+    CHECK(PerfWrites == writes + 1 && strstr(PerfLines[37], "write-fail=1") != NULL,
           "perf shutdown: passive unload retries the failed final write");
 
 }
@@ -6083,7 +6275,9 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestStreamsAndValues();
     TestStreamsBus();
     TestUnbind();
+    TestDpcBudget();
     TestHandback();
+    TestDpcHandbackPause();
     TestStallDrain();
     TestDeaf();
     TestHold();

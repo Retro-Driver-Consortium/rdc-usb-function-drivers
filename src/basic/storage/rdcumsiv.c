@@ -779,18 +779,63 @@ static void IvQueueRelay(void)
 #endif
 }
 
-static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+#ifdef RDCU_IOTR
+static RDCU_IOTICK IvPauseAt;
+#endif
+
+/* DISPATCH_LEVEL, the turn owned: the native gate entered, or any turn
+   of the WINWDM route. The gate's end decides the next wake. */
+static void IvTurn(int native, int timer)
 {
     LARGE_INTEGER due;
     int more, next;
-    int native = IvHost == RDCUMS_IB_HOST_NTKERN;
-    int timer = Dpc == &IvContinueDpc;
-#ifdef RDCU_IOTR
-    static RDCU_IOTICK pauseAt;
-#ifndef RDCU_IOS_PERF
+#if defined(RDCU_IOTR) && !defined(RDCU_IOS_PERF)
     LONG depth;
 #endif
+
+#ifdef RDCU_IOTR
+#ifndef RDCU_IOS_PERF
+    depth = RdcuIoTrDepth();
 #endif
+    if (timer && IvPauseAt != 0) {
+        RdcuIoTrContinue(IvPauseAt, RdcuIoTrNow());
+        IvPauseAt = 0;
+    }
+#endif
+    IV_CTX("dpc");
+    more = RdcuMsIsDpc();
+    if (native) {
+        ULONG flags = IvDisableInterrupts();
+
+        next = RdcuMsDkEnd(&IvDpcGate, more);
+        IvRestoreInterrupts(flags);
+    } else {
+        next = more ? RDCUMS_DK_RELAY : RDCUMS_DK_IDLE;
+    }
+    if (next == RDCUMS_DK_TIMER) {
+        due.QuadPart = -10000; /* let other dispatch and work run */
+#ifdef RDCU_IOS_PERF
+        RdcuIoPerfEvent(RDCU_IP_ARM);
+        IvPauseAt = RdcuIoTrNow();
+#elif defined(RDCU_IOTR)
+        {
+            LONG after = RdcuIoTrDepth();
+
+            if (depth <= 1 && after <= 1 && (depth == 1 || after == 1)) {
+                IvPauseAt = RdcuIoTrNow();
+            }
+        }
+#endif
+        (void)KeSetTimer(&IvContinueTimer, due, &IvContinueDpc);
+    } else if (next == RDCUMS_DK_RELAY) {
+        IvQueueRelay();
+    }
+}
+
+static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
+{
+    int native = IvHost == RDCUMS_IB_HOST_NTKERN;
+    int timer = Dpc == &IvContinueDpc;
 
     (void)Ctx;
     (void)A1;
@@ -810,43 +855,34 @@ static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
             return;
         }
     }
-#ifdef RDCU_IOTR
-#ifndef RDCU_IOS_PERF
-    depth = RdcuIoTrDepth();
-#endif
-    if (timer && pauseAt != 0) {
-        RdcuIoTrContinue(pauseAt, RdcuIoTrNow());
-        pauseAt = 0;
-    }
-#endif
-    IV_CTX("dpc");
-    more = RdcuMsIsDpc();
-    if (native) {
-        ULONG flags = IvDisableInterrupts();
+    IvTurn(native, timer);
+}
 
-        next = RdcuMsDkEnd(&IvDpcGate, more);
-        IvRestoreInterrupts(flags);
-    } else {
-        next = more ? RDCUMS_DK_RELAY : RDCUMS_DK_IDLE;
+/* The side's Inline (record 0089, section 17): an async DONE from the
+   engine's completion, no lock held. Only native IOS and only in a DPC:
+   a work-context completion (a drain) keeps the queued calldown. The
+   gate is taken as a DPC entry takes it, so publishers during the turn
+   owe their wake to its end, and its budgets, timer pause and relay are
+   the queued calldown's. */
+static int IvInline(void)
+{
+    ULONG flags;
+    int entered;
+
+    if (IvHost != RDCUMS_IB_HOST_NTKERN || KeGetCurrentIrql() != DISPATCH_LEVEL) {
+        return 0;
     }
-    if (next == RDCUMS_DK_TIMER) {
-        due.QuadPart = -10000; /* let other dispatch and work run */
+    flags = IvDisableInterrupts();
+    entered = RdcuMsDkInline(&IvDpcGate);
+    IvRestoreInterrupts(flags);
+    if (!entered) {
+        return 0;
+    }
 #ifdef RDCU_IOS_PERF
-        RdcuIoPerfEvent(RDCU_IP_ARM);
-        pauseAt = RdcuIoTrNow();
-#elif defined(RDCU_IOTR)
-        {
-            LONG after = RdcuIoTrDepth();
-
-            if (depth <= 1 && after <= 1 && (depth == 1 || after == 1)) {
-                pauseAt = RdcuIoTrNow();
-            }
-        }
+    RdcuIoPerfEvent(RDCU_IP_INLINE);
 #endif
-        (void)KeSetTimer(&IvContinueTimer, due, &IvContinueDpc);
-    } else if (next == RDCUMS_DK_RELAY) {
-        IvQueueRelay();
-    }
+    IvTurn(1, 0);
+    return 1;
 }
 
 /* The relay runs after the exiting calldown returns. If the calldown
@@ -1833,7 +1869,7 @@ static const RDCUMS_IS_ENV IvEnv = {
     IvLockFn, IvUnlockFn, IvPush, IvPop, IvKick, IvInc, IvDec, IvAlloc, IvFree, IvPause,
     IvChildFn, IvUnchildFn, IvCreateDdb, IvFillDcb, IvSizeDcb, IvInsert,
     IvBiosDisk, IvDone, IvLog, IvTrace, IvNow, IvRearm, IvQueueWork, IvRetryPause,
-    IvDrives, IvQueryVolume, IvKickRaw, IvScanRaw
+    IvDrives, IvQueryVolume, IvKickRaw, IvScanRaw, IvInline
 #ifdef RDCUMS_PROBE
     , IvInitState
 #endif

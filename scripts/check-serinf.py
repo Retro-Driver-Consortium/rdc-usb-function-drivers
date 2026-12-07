@@ -40,7 +40,10 @@ from arrival.candidate_history import candidate_bytes
 CLASS_GUID = "{4D36E978-E325-11CE-BFC1-08002BE10318}"
 MODULES = ("ftdi/rdcusrft.c", "pl2303/rdcusrpl.c", "cp210x/rdcusrcp.c")
 MANUAL_ID = "RDCUSER\\MANUAL_SERIAL"
-CDC_CLASS = "USB\\CLASS_02&SUBCLASS_02"
+# The ACM subclass with each protocol an ACM port uses (00, 01 to 06, FE);
+# no line without a protocol, which would reach RNDIS (02/02/FF).
+CDC_CLASS = frozenset("USB\\CLASS_02&SUBCLASS_02&PROT_%02X" % p
+                      for p in list(range(7)) + [0xFE])
 UNO = ("USB\\VID_2341&PID_0043", "USB\\VID_2A03&PID_0043")
 PICO = "USB\\VID_2E8A&PID_000A"
 SETTINGS = (  # name, 9x bytes, NT dword
@@ -271,14 +274,14 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
     if "Models" in s:
         m = model_ids(s["Models"], path, "Models", "RDCUSER")
         ids = set(i for k, i in m)
-        want = cdc_ids | inf_ids | {CDC_CLASS, MANUAL_ID}
+        want = cdc_ids | inf_ids | CDC_CLASS | {MANUAL_ID}
         check(ids == want, "%s: model ids; missing [%s] extra [%s]"
               % (path, " ".join(sorted(want - ids)), " ".join(sorted(ids - want))))
         check(len(m) == len(ids), "%s: %d model lines for %d ids" % (path, len(m), len(ids)))
         check(not (ids & manual_ids),
               "%s: a manual-only id listed automatically: %s"
               % (path, ", ".join(sorted(ids & manual_ids))))
-        check(CDC_CLASS in ids and MANUAL_ID in ids, "%s: class or manual model" % path)
+        check(CDC_CLASS <= ids and MANUAL_ID in ids, "%s: class or manual model" % path)
         check("USB\\VID_2E8A&PID_000A" in ids, "%s: the Pico's whole id" % path)
     check(s.get("SourceDisksFiles") == ["rdcuser.sys=1"], "%s: SourceDisksFiles" % path)
     check(s.get("DestinationDirs") == ["RDCUSER.Copy=10,system32\\drivers"],

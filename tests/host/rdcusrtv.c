@@ -228,6 +228,178 @@ static void TestDescriptors(void)
     Fix(&b);
     CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 0);
 
+    /* A vendor's ACM port, protocol FF, with no association: the Nokia 6120
+       classic's PC Suite channel (0421:002F), control 02/02/FF at interface
+       10 with a Union to data 11 (0A), an interrupt IN and a bulk pair.
+       Served: no class line of the INFs names it, so it is here by a user's
+       choice (design record 0101). Legacy RNDIS with no association has the
+       same descriptors and is kept off by the INFs alone. */
+    Cfg(&b, 2);
+    If(&b, 10, 0, 1, 2, 2, 0xFF); Header(&b); Union(&b, 10, 11);
+    Ep(&b, 0x87, 3, 8, 8);
+    If(&b, 11, 0, 2, 0x0A, 0, 0); Ep(&b, 0x88, 2, 64, 0); Ep(&b, 0x09, 2, 64, 0);
+    Fix(&b);
+    n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+    CHECK(n == 1 && f[0].CommIf == 10 && f[0].DataIf == 11 && f[0].Flags == AC_F_UNION);
+    CHECK(f[0].BulkIn == 0x88 && f[0].BulkOut == 0x09 && f[0].NotifyEp == 0x87);
+    /* RNDIS grouped by its association, E0/01/03 (a phone's tethering) or
+       EF/04/01 (RNDIS over Ethernet): control 02/02/FF with the Header, Call
+       Management, ACM (no capabilities) and Union an ACM port has, data 0A.
+       Not a serial port, alone or combined in one interface. */
+    {
+        static const unsigned char rndis[2][3] = { { 0xE0, 0x01, 0x03 }, { 0xEF, 0x04, 0x01 } };
+        int t;
+        for (t = 0; t < 2; t++) {
+            unsigned char iad[8] = { 8, 0x0B, 0, 2, 0, 0, 0, 0 };
+            iad[4] = rndis[t][0]; iad[5] = rndis[t][1]; iad[6] = rndis[t][2];
+            Cfg(&b, 2); Put(&b, iad, 8);
+            If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); CallMgmt(&b, 1); Acm(&b, 0);
+            Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 32);
+            If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+            Fix(&b);
+            CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 0);
+            iad[3] = 1;
+            Cfg(&b, 1); Put(&b, iad, 8);
+            If(&b, 0, 0, 3, 2, 2, 0xFF); Header(&b); Acm(&b, 0);
+            Ep(&b, 0x81, 3, 8, 10); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x03, 2, 64, 0);
+            Fix(&b);
+            CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 0);
+            /* RNDIS first, an ACM port after it: the port alone. */
+            iad[3] = 2;
+            Cfg(&b, 4); Put(&b, iad, 8);
+            If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); CallMgmt(&b, 1); Acm(&b, 0);
+            Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 32);
+            If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+            Iad(&b, 2, 2); Pair(&b, 2, 0x83, 0x84, 0x04); Fix(&b);
+            n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+            CHECK(n == 1 && f[0].CommIf == 2 && f[0].DataIf == 3 && f[0].BulkIn == 0x84);
+            /* The association covers interfaces 0 and 1 only: a vendor's
+               port at 2 and 3 beside it is served. */
+            Cfg(&b, 4); Put(&b, iad, 8);
+            If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); CallMgmt(&b, 1); Acm(&b, 0);
+            Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 32);
+            If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+            If(&b, 2, 0, 1, 2, 2, 0xFF); Header(&b); Union(&b, 2, 3); Ep(&b, 0x83, 3, 8, 8);
+            If(&b, 3, 0, 2, 0x0A, 0, 0); Ep(&b, 0x84, 2, 64, 0); Ep(&b, 0x04, 2, 64, 0);
+            Fix(&b);
+            n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+            CHECK(n == 1 && f[0].CommIf == 2 && f[0].DataIf == 3);
+        }
+    }
+    /* An ACM association (02/02/00) around a protocol FF port is no RNDIS
+       sign: served. */
+    Cfg(&b, 2); Iad(&b, 0, 2);
+    If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 8);
+    If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+    Fix(&b);
+    CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 1);
+    /* An ACM port first and RNDIS (EF/04/01 at interfaces 2 and 3) after it:
+       the port alone. An RNDIS association around an ACM interface of
+       protocol 01 (Pair's), and an association of a near class (E0/01/00) around a
+       protocol FF one, are no refusal. */
+    {
+        static const unsigned char after[8] = { 8, 0x0B, 2, 2, 0xEF, 0x04, 0x01, 0 };
+        static const unsigned char acm0[8] = { 8, 0x0B, 0, 2, 0xE0, 0x01, 0x03, 0 };
+        static const unsigned char nearby[8] = { 8, 0x0B, 0, 2, 0xE0, 0x01, 0x00, 0 };
+        Cfg(&b, 4); Iad(&b, 0, 2); Pair(&b, 0, 0x81, 0x82, 0x02);
+        Put(&b, after, 8);
+        If(&b, 2, 0, 1, 2, 2, 0xFF); Header(&b); CallMgmt(&b, 3); Acm(&b, 0);
+        Union(&b, 2, 3); Ep(&b, 0x83, 3, 8, 32);
+        If(&b, 3, 0, 2, 0x0A, 0, 0); Ep(&b, 0x84, 2, 64, 0); Ep(&b, 0x04, 2, 64, 0);
+        Fix(&b);
+        n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+        CHECK(n == 1 && f[0].CommIf == 0 && f[0].DataIf == 1);
+        Cfg(&b, 2); Put(&b, acm0, 8); Pair(&b, 0, 0x81, 0x82, 0x02); Fix(&b);
+        CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 1);
+        Cfg(&b, 2); Put(&b, nearby, 8);
+        If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 8);
+        If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+        Fix(&b);
+        CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 1);
+    }
+    /* An RNDIS association that is not sound refuses nothing: 7 bytes, a
+       count of 0, a range past interface 255, or a range naming an
+       interface the configuration lacks. The protocol FF port is served. */
+    {
+        static const unsigned char bad[4][8] = {
+            { 7, 0x0B, 0, 2, 0xE0, 0x01, 0x03, 0 },
+            { 8, 0x0B, 0, 0, 0xE0, 0x01, 0x03, 0 },
+            { 8, 0x0B, 0xFE, 3, 0xEF, 0x04, 0x01, 0 },
+            { 8, 0x0B, 0, 3, 0xE0, 0x01, 0x03, 0 } };
+        int t;
+        for (t = 0; t < 4; t++) {
+            unsigned char c0 = (unsigned char)(t == 2 ? 0xFE : 0);
+            Cfg(&b, 2); Put(&b, bad[t], bad[t][0]);
+            If(&b, c0, 0, 1, 2, 2, 0xFF); Header(&b);
+            Union(&b, c0, (unsigned char)(c0 + 1)); Ep(&b, 0x81, 3, 8, 8);
+            If(&b, (unsigned char)(c0 + 1), 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0);
+            Ep(&b, 0x02, 2, 64, 0);
+            Fix(&b);
+            n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+            CHECK(n == 1 && f[0].CommIf == c0 && f[0].DataIf == c0 + 1);
+        }
+        /* The same sound association, 8 bytes over interfaces 0 and 1 that
+           exist, refuses. */
+        Cfg(&b, 2); Put(&b, bad[3], 8); b.b[9 + 3] = 2;
+        If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 8);
+        If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+        Fix(&b);
+        CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 0);
+        /* A range naming interfaces 0 to 2 where 1, a middle one, is
+           absent: served. */
+        Cfg(&b, 2); Put(&b, bad[3], 8);
+        If(&b, 0, 0, 1, 2, 2, 0xFF); Header(&b); Union(&b, 0, 2); Ep(&b, 0x81, 3, 8, 8);
+        If(&b, 2, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+        Fix(&b);
+        n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+        CHECK(n == 1 && f[0].CommIf == 0 && f[0].DataIf == 2);
+        /* A sound association ending at interface 255 (FFh, count 1) over a
+           combined protocol FF interface FFh: refused. */
+        Cfg(&b, 1); Put(&b, bad[3], 8); b.b[9 + 2] = 0xFF; b.b[9 + 3] = 1;
+        If(&b, 0xFF, 0, 3, 2, 2, 0xFF); Header(&b);
+        Ep(&b, 0x81, 3, 8, 8); Ep(&b, 0x82, 2, 64, 0); Ep(&b, 0x02, 2, 64, 0);
+        Fix(&b);
+        CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 0);
+    }
+    /* CDC-NCM (0D) and the RNDIS interface classes E0/01/03 and EF/04/01
+       are not ACM. */
+    {
+        static const unsigned char other[3][3] = {
+            { 0x02, 0x0D, 0x00 }, { 0xE0, 0x01, 0x03 }, { 0xEF, 0x04, 0x01 } };
+        int t;
+        for (t = 0; t < 3; t++) {
+            Cfg(&b, 2);
+            If(&b, 0, 0, 1, other[t][0], other[t][1], other[t][2]);
+            Header(&b); Union(&b, 0, 1); Ep(&b, 0x81, 3, 8, 32);
+            If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0);
+            Ep(&b, 0x02, 2, 64, 0);
+            Fix(&b);
+            CHECK(Find(b.b, b.n, 0, f, AC_MAX_FUNCS) == 0);
+        }
+    }
+    /* ACM under every protocol the INFs name is a port: none (00), the AT
+       command sets (01 to 06), an external protocol (FE) with its Command
+       Set descriptor (WMC 1.1, 8.1.2.2: 22 bytes, subtype 16h,
+       iCommandSet, bcdVersion and a 16-byte UUID). */
+    {
+        static const unsigned char prot[8] = { 0, 1, 2, 3, 4, 5, 6, 0xFE };
+        static const unsigned char cmdset[22] = { 22, 0x24, 0x16, 0, 0x00, 0x01 };
+        int t;
+        for (t = 0; t < 8; t++) {
+            Cfg(&b, 2);
+            If(&b, 0, 0, 1, 2, 2, prot[t]); Header(&b); CallMgmt(&b, 1);
+            Acm(&b, 0x02); Union(&b, 0, 1);
+            if (prot[t] == 0xFE)
+                Put(&b, cmdset, 22);
+            Ep(&b, 0x81, 3, 8, 16);
+            If(&b, 1, 0, 2, 0x0A, 0, 0); Ep(&b, 0x82, 2, 64, 0);
+            Ep(&b, 0x02, 2, 64, 0);
+            Fix(&b);
+            n = Find(b.b, b.n, 0, f, AC_MAX_FUNCS);
+            CHECK(n == 1 && f[0].CommIf == 0 && f[0].DataIf == 1 && f[0].Flags == AC_F_UNION);
+        }
+    }
+
     /* Malformed. */
     Cfg(&b, 2); Pair(&b, 0, 0x82, 0x83, 0x04); Fix(&b);
     CHECK(Find(b.b, b.n - 1, 0, f, AC_MAX_FUNCS) == -1);     /* total > len */

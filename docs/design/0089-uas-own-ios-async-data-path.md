@@ -538,3 +538,129 @@ DONE publication at exit, stop, deadline expiry and the eight-slot
 continuation. Keep callbacks in the existing IOS contexts.
 
 Guest readings of this section's change are in the testing record. On 98 SE it shows no consistent speed gain over the previous commit; on ME unbuffered writes and reads rise about 15 percent. A LogE9 reading shows about 24 to 27 percent fewer calldown turns per completion on both systems.
+
+## 17. Run the calldown turn in the engine completion's DPC
+
+Roadmap task 5.9, second stage. The first stage (testing record
+[uas-98me-speed-stage1.md](../testing/uas-98me-speed-stage1.md)) found
+that neither the one payload copy nor the continuation timer explains
+the gap to xHCI98: per piece the driver still waits for two deferred
+calls between the last URB's completion and the next submit, the URB
+adapter's DPC and then the calldown DPC (`d` in record 0095). This
+section removes the second. It is option B of the first stage's
+proposal, taken as a delegated decision while the maintainers were
+away, not as their pick.
+
+What changes:
+
+- An async disk DONE published while no scan owns it asks the host's
+  new `Inline` entry before it kicks. On native IOS the VxD part accepts
+  only at DISPATCH_LEVEL and only when the wake gate of section 12 is
+  idle: no turn running, none reserved by a publisher, no budget pause.
+  It takes the gate as a DPC entry does, with interrupts disabled, runs
+  the same calldown turn and ends it through the same gate exit: the
+  continuation timer when a budget is exhausted, the relay when a wake
+  was owed during the turn. In any other case the side publishes its
+  wake exactly as before.
+- At depth one the DONE, the IOS callback and the next piece's SEND of
+  a split IOP therefore run in the adapter's DPC; the next IOP that IOS
+  publishes still enters through its own publication.
+- The adapter's deferred completion boundary of section 12 stays: the
+  turn runs in the adapter's DPC after it has retired the slot, never in
+  an IRP completion routine. The one payload copy (sections 13 and 15)
+  is unchanged. WINWDM keeps its relay; work-context completions (a
+  drain) keep the queued calldown.
+- The snapshot line `continue arms= expires=` gains `inline=`, the
+  number of turns run in a completion (record 0095). `ios turns` still
+  counts calldown DPC entries, so `hops-per-piece` falls when the
+  completion takes the turn.
+
+Why the 0075 argument (no worker in the hot path; submission and
+completion from a bounded deferred turn; the IOS deadline stamped at
+publication) still holds:
+
+1. One owner. The gate's running mark is the owner, as for the queued
+   calldown. It is taken only from idle, with interrupts disabled, at
+   DISPATCH_LEVEL on the one processor IOS dispatch assumes, where no
+   other DPC of the driver (calldown, continuation, relay, watchdog)
+   can run until the turn returns. Every publication made during the
+   turn finds it running: a completion inside the turn's own submit is
+   seen by the scan (the side's dispatching flag), and an IOS callback
+   publishing the next IOP or a DONE after the final scan leaves an owed
+   wake for the relay. A second inline turn cannot start inside the
+   first. The DPCs already queued find the gate taken and return.
+2. No layer is entered in a state it does not allow. The URB adapter
+   frees the slot before it calls the completion so that a core that
+   submits again from it finds one; the unit core clears its command
+   owner before it answers; the UAS bridge snapshots the answer and
+   returns the private block before it calls the unit core; the engine
+   takes its lock per step and already calls its pump from submit and
+   completion contexts. Nothing on the way back reads the side's block.
+3. Bounded. The turn is the calldown's, with its budgets of eight. A
+   turn that ends on a budget pauses the gate as the DPC does, and
+   `Inline` is refused while paused, so only the continuation timer
+   resumes and other dispatch and work get their pause. The gate's
+   budget does not bound the adapter's DPC around it: a lower stack can
+   complete a successful URB inside IoCallDriver, which puts the slot
+   on the done list the DPC is draining, and the turn that sent it ends
+   below its budget, so the next slot would start another turn with a
+   fresh budget, also across IOPs. The adapter's DPC therefore has its
+   own budget: a run retires the slots answered before it began and at
+   most 32 answered while it runs, then leaves its busy mark set and
+   resumes the list from a one-shot timer armed with a relative due
+   time of 1 ms (at the system clock's granularity, so often longer). A
+   drain or an unbind waiting for the run cancels that timer; when the
+   cancel succeeds it queues the run at once, because the VMM can lose
+   its timer during removal, and when the timer has already expired it
+   leaves the run to the DPC the expiry queued. An unbind's last run is
+   not paused. Each answered slot runs at most one bounded turn,
+   and a refused SEND is retried by the 10 ms timer, not inside the
+   loop.
+4. Deadline. The acceptance stamp is written at publication (section 8)
+   and not touched; every SEND in the turn passes the same remaining-time
+   checks as in the queued calldown.
+5. Teardown. Stop and removal run in work context and wait for the
+   adapter's DPC to drain. An ordinary completion keeps the engine's
+   per-unit request count through its callback, so through the turn. A
+   late handback after a recoverable KEPT has already dropped that
+   count; it is covered by the engine's provisional handback reference
+   and by the adapter's DPC and kept-slot rundown. A record is freed
+   only by a turn's sweep. A completion delivered from a drain in
+   work context is below DISPATCH_LEVEL and keeps the queued calldown.
+6. Context. The IOS callback still runs at DISPATCH_LEVEL in one of the
+   driver's DPCs (section 16: callbacks stay in the existing IOS
+   contexts). The stack under it is deeper by the adapter's and the
+   engine's completion frames, one turn at most; xHCI98 calls IOS's
+   mapper from the same depth. Not measured.
+
+xHCI98: its URB IRP completion routine (`uasXferDone`, the bus's
+completion context) finishes the slot and completes the SRB's IRP
+(`uasActRun`, `uasFinish`, `uasCompleteRequest`, IoCompleteRequest up
+to the mapper), then starts the next queued command from the same
+context (`uasPump`); the FDO's I/O count, taken at the transfer's build
+and dropped at the routine's last line, covers rundown. This repository
+keeps one deferred call more than xHCI98, the adapter's DPC (section 12).
+
+Exercise the completion turn at depth one with no wake, a work-context
+completion, a reserved and a paused gate, completions inside the turn's
+own submits up to the budget, a DONE after the turn's final scan, the
+deadline and removal with a piece in flight. The cases fail with the
+side of the previous commit. In the adapter's suite, a lower stack that
+completes every URB inside IoCallDriver and a core that submits again
+from each completion: a run stops at its budget, the timer runs finish
+the chain, and an unbind of a paused list ends without the timer; these
+fail with the adapter of the previous commit. Guest readings are in the testing record.
+
+Measured, on the emulated host (testing record uas-98me-speed-stage2): the
+turn in the completion's DPC removes one deferred hop per piece, 2.5 to
+1.5 on Windows ME and 2.7 to 1.7 on Windows 98 SE. The time of a request
+from its submit to its final completion falls by about 10 percent on ME
+and about 25 percent on 98 SE; the throughput gain on ME is of the order of the
+spread of the emulated disk, and 98 SE has no completed throughput table.
+
+Known limits. The gap between requests (`idle`, `ios-turn`) is set by
+IOS handing one IOP at a time and by the load program's own compare and
+flush, and this change does not reduce it. No hardware figure of any
+phase exists yet. The 98 SE load leg ends in the system's post-load stall
+at the step limit on the parent and on the candidate alike, so it is a
+limit of the rig and the system, not of this change.

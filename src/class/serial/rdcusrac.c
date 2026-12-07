@@ -187,6 +187,47 @@ static int AcClaimed(const AC_FUNC *f, int n, AC_U8 number)
     return 0;
 }
 
+/* Whether an interface association of RNDIS's function classes, E0/01/03
+   (wireless controller, RNDIS) or EF/04/01 (miscellaneous, RNDIS over
+   Ethernet), groups interface `number`: the one sign in the descriptors that
+   tells an RNDIS control interface, 02/02/FF, from an ACM port of a
+   vendor's protocol, FF (a Nokia PC Suite channel), whose descriptors are
+   alike. Only a sound association counts: 8 bytes, a count of 1 or more,
+   a range that ends at interface 255 or below, and an interface descriptor
+   for every number in it. The configuration walks (AcScan has checked it). */
+static int AcHasInterface(const AC_U8 *cfg, AC_U32 total, AC_U32 number)
+{
+    AC_U32 off;
+
+    for (off = cfg[0]; off < total; off += cfg[off])
+        if (cfg[off + 1] == AC_DT_INTERFACE && cfg[off + 2] == number)
+            return 1;
+    return 0;
+}
+
+static int AcRndisIad(const AC_U8 *cfg, AC_U8 number)
+{
+    AC_U32 total = AcLe16(cfg + 2), off, k;
+
+    for (off = cfg[0]; off < total; off += cfg[off]) {
+        const AC_U8 *d = cfg + off;
+        if (d[1] != 0x0B || d[0] != 8 || d[3] == 0 ||
+            (AC_U32)d[2] + d[3] > 256)
+            continue;
+        if (number < d[2] || (AC_U32)number >= (AC_U32)d[2] + d[3])
+            continue;
+        if (!((d[4] == 0xE0 && d[5] == 0x01 && d[6] == 0x03) ||
+              (d[4] == 0xEF && d[5] == 0x04 && d[6] == 0x01)))
+            continue;
+        for (k = d[2]; k < (AC_U32)d[2] + d[3]; k++)
+            if (!AcHasInterface(cfg, total, k))
+                break;
+        if (k == (AC_U32)d[2] + d[3])
+            return 1;
+    }
+    return 0;
+}
+
 int AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                       AC_FUNC *out, int max)
 {
@@ -258,6 +299,15 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
         AC_U8 uCtl = 0, uSub = 0, cmData = 0, dataNum = 0;
 
         if (c->If.Class != 0x02 || c->If.SubClass != 0x02)
+            continue;
+        /* Protocol FF is a vendor's own. RNDIS presents its control
+           interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite
+           channel); only an RNDIS association tells them apart (design
+           record 0101). Grouped so, it is not a serial port; with no other
+           function the attach is refused. A plain 02/02/FF interface is
+           served: no class line of the INFs names it, so it is here by a
+           user's choice. */
+        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))
             continue;
         if (AcClaimed(out, found, c->If.Number))
             continue;

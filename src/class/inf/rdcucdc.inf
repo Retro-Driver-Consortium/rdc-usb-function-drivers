@@ -14,9 +14,16 @@
 ; descriptors compose the interfaces at run time and do not fix the CDC
 ; function at interface 0 (the arduino-esp32 boards) is listed by neither
 ; whole nor interface here: on Windows 2000 rdcucdcm.inf alone binds it
-; whole, and the class match serves it on XP and later. The class line
-; binds a CDC-ACM function a bus splits off, because no in-box INF binds
-; it. The USBCOM id is for manual "Have Disk" selection only: no device
+; whole, and the class match serves it on XP and later. The class lines
+; bind a CDC-ACM function a bus splits off, because no in-box INF binds
+; it: the ACM subclass with each protocol an ACM port uses, 00 (none), the
+; AT command sets 01 to 06 and FE, commands named by a Command Set
+; descriptor (CDC 1.2, table 5), and no line without a protocol or of
+; protocol FF. RNDIS's control interface is 02/02/FF; Windows 2000 bound
+; usbser.sys to an RNDIS device by a protocol-less line, and usbser.sys
+; does not refuse it (design record 0101). scripts/check-cdcinf.py holds
+; the lines to ACM, RNDIS, ECM and NCM devices' descriptors. The USBCOM id
+; is for manual "Have Disk" selection only: no device
 ; reports it. XP and later: usbccgp splits composites and the ACM
 ; interface-class match serves their functions, so only single-function
 ; CDC devices are listed whole.
@@ -27,7 +34,7 @@ Signature="$Windows NT$"
 Class=Ports
 ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.4.0
+DriverVer=@DRIVERVER_DATE@,0.1.5.0
 
 [Manufacturer]
 %Provider%=Models,NTx86,NTamd64
@@ -126,7 +133,14 @@ DriverVer=@DRIVERVER_DATE@,0.1.4.0
 %ArduinoBoot%=ACM,USB\VID_2A03&PID_0037
 %Arduino%=ACM,USB\VID_2A03&PID_8036&MI_00
 %Arduino%=ACM,USB\VID_2A03&PID_8037&MI_00
-%Generic%=ACM,USB\Class_02&SubClass_02
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_00
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_01
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_02
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_03
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_04
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_05
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_06
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_FE
 %Manual%=ACM,USBCOM\MANUAL_CDC_ACM
 
 ; XP and later: single-function CDC devices are listed whole.
@@ -146,7 +160,14 @@ DriverVer=@DRIVERVER_DATE@,0.1.4.0
 %ArduinoBoot%=ACM,USB\VID_2341&PID_0237
 %ArduinoBoot%=ACM,USB\VID_2A03&PID_0036
 %ArduinoBoot%=ACM,USB\VID_2A03&PID_0037
-%Generic%=ACM,USB\Class_02&SubClass_02
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_00
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_01
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_02
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_03
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_04
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_05
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_06
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_FE
 %Manual%=ACM,USBCOM\MANUAL_CDC_ACM
 
 [Models.NTamd64]
@@ -165,7 +186,14 @@ DriverVer=@DRIVERVER_DATE@,0.1.4.0
 %ArduinoBoot%=ACM,USB\VID_2341&PID_0237
 %ArduinoBoot%=ACM,USB\VID_2A03&PID_0036
 %ArduinoBoot%=ACM,USB\VID_2A03&PID_0037
-%Generic%=ACM,USB\Class_02&SubClass_02
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_00
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_01
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_02
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_03
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_04
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_05
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_06
+%Generic%=ACM,USB\Class_02&SubClass_02&Prot_FE
 %Manual%=ACM,USBCOM\MANUAL_CDC_ACM
 
 [ACM.NT]

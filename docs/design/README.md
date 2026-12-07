@@ -120,3 +120,5 @@ A record carries no date, copies no code of another project, names no review too
 | [0097](0097-nt-disk-safe-removal.md) | Safe removal of a USB disk on Windows NT 3.1 to 4.0 (flush, lock, dismount, refusal, a disk node for the Tree) | Proposed | - |
 | [0098](0098-nt-class-alias-key-outside-services.md) | The disk class alias key is kept out of Services (NT 3.50 and 3.51 loader stop) | Proposed | - |
 | [0099](0099-parallel-build-steps.md) | The build runs independent steps at the same time (`-Jobs N`) | Accepted under the blanket agreement (requested by the maintainers) | - |
+| [0100](0100-rndis-cdc-descriptor-binding.md) | RNDIS and CDC devices bound by the selected interface, never by a device id | Proposed, a draft for the maintainers' agreement | 11.2 |
+| [0101](0101-cdc-serial-class-lines-and-rndis.md) | CDC serial class lines by ACM protocol (00 to 06, FE), and RNDIS kept off the serial driver | Proposed, a draft for the maintainers' agreement | 9.2, 11.2 |

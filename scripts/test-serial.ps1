@@ -123,6 +123,18 @@ $NL = "`r`n"
 $Mutants = @(
     @{ Name = "walk-past-end"; File = "rdcusrac.c"; Rule = "a descriptor longer than what is left walked";
        Edits = @(, @("if (dlen < 2 || dlen > *total - off)", "if (dlen < 2)")) },
+    @{ Name = "rndis-as-acm"; File = "rdcusrac.c"; Rule = "an RNDIS control interface, protocol FF in an RNDIS association, taken as a port";
+       Edits = @(, @("        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))$NL            continue;$NL", "        (void)AcRndisIad;$NL")) },
+    @{ Name = "iad-short-taken"; File = "rdcusrac.c"; Rule = "an association shorter than 8 bytes taken for RNDIS";
+       Edits = @(, @("if (d[1] != 0x0B || d[0] != 8 || d[3] == 0 ||", "if (d[1] != 0x0B || d[0] < 7 || d[3] == 0 ||")) },
+    @{ Name = "iad-members-unchecked"; File = "rdcusrac.c"; Rule = "an association naming an interface the configuration lacks taken for RNDIS";
+       Edits = @(, @("        if (k == (AC_U32)d[2] + d[3])$NL            return 1;", "        (void)k;$NL            return 1;")) },
+    @{ Name = "iad-end-255-refused"; File = "rdcusrac.c"; Rule = "an association ending at interface 255 not taken";
+       Edits = @(, @("(AC_U32)d[2] + d[3] > 256)", "(AC_U32)d[2] + d[3] >= 256)")) },
+    @{ Name = "rndis-iad-ignored"; File = "rdcusrac.c"; Rule = "an association of RNDIS over Ethernet, EF/04/01, not taken for RNDIS";
+       Edits = @(, @("(d[4] == 0xEF && d[5] == 0x04 && d[6] == 0x01)", "0")) },
+    @{ Name = "ff-refused-whole"; File = "rdcusrac.c"; Rule = "every interface of protocol FF refused, a vendor's ACM port with it";
+       Edits = @(, @("        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))", "        if (c->If.Protocol == 0xFF || AcRndisIad(cfg, c->If.Number))")) },
     @{ Name = "union-swapped"; File = "rdcusrac.c"; Rule = "a Union that names the pair the wrong way round not followed";
        Edits = @(, @("dataNum = uCtl; haveData = 1;", "haveData = 0;")) },
     @{ Name = "call-mgmt"; File = "rdcusrac.c"; Rule = "Call Management's data interface not followed";

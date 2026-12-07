@@ -32,6 +32,19 @@ adapter's call down, IRP completion and DPC timestamps. Count actual
 class URBs and leave HCD splits unavailable. Keep tick sums in 64
 bits and convert when preparing a snapshot.
 
+Two phases measure the time between requests (roadmap task 5.9, first
+stage). `idle` runs from one async disk piece's engine completion to the
+next piece's submit to the unit core on the same unit, at every piece
+boundary, so across IOPs too (`g` is its subset inside one IOP). A piece
+refused at submit keeps the gap for its retry. `ios-turn` runs from a
+timed READ or WRITE IOP's callback on a unit to the acceptance of that
+unit's next such IOP. An IOP published before the previous one reached
+its callback takes no turn. Each stamp is taken once. Gaps of 100 ms or
+more are the workload's idle time and are left out. The callback stamp
+is handed over without the side lock, because the request routine does
+not take it; a callback in that window can cost one `ios-turn` sample.
+The snapshot has 38 lines with these two.
+
 Use the WDM executor's passive log service to copy changed counters
 under the timing lock and to write and log the snapshot after releasing
 that lock. Allow one active snapshot per five seconds and an idle
@@ -125,3 +138,8 @@ completion itself (no separate UAS adapter DPC or timer on the normal
 path), and ships an interrupt moderation of 160 x 250 ns. This layer keeps
 its copy for the buffer-lifetime reasons of record 0089 section 13 and
 section 15, and counts the extra hops instead of removing them.
+
+Readings of the phases with the inline turn of record 0089 section 17 are
+in the testing record uas-98me-speed-stage2: hops per piece, `d`, `x`,
+`send-irp` and `irp-dpc` on the parent and the candidate, on ME and 98 SE.
+They are emulator readings; no hardware times exist yet.

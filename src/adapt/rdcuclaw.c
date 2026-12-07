@@ -421,6 +421,11 @@ typedef struct AwIf {
 #define AW_RESET_RESTORE    3UL
 #define AW_RESET_END        4UL
 
+/* A DPC run retires the slots answered before it began and at most this
+   many answered while it runs; then it pauses 1 ms (record 0089,
+   section 17). */
+#define AW_DPC_LATE         32UL
+
 struct RdcuClDev {
     ULONG               Magic;          /* set once bound; a reservation has none */
     RDCUCL_DEV         *Next;           /* every function bound or being bound, under AwList */
@@ -429,10 +434,13 @@ struct RdcuClDev {
     KSPIN_LOCK          Lock;
     KDPC                Dpc;            /* runs the done list */
     KEVENT              DpcIdle;
+    KTIMER              DpcTimer;       /* resumes a run that used its budget */
     AW_SLOT            *DoneHead;
     AW_SLOT            *DoneTail;
+    ULONG               DoneCount;      /* slots on the done list */
     BOOLEAN             DpcBusy;
     BOOLEAN             DpcWait;
+    BOOLEAN             DpcPaused;      /* DpcTimer owns the next run */
     BOOLEAN             InEntry;        /* the function's reset entry runs */
     BOOLEAN             Dead;           /* a request or transfer the stack did not end in time:
                                            nothing more is sent (question 931) */
@@ -1616,6 +1624,7 @@ RDCUCL_STATUS RdcuClAwBindSized(struct _DEVICE_OBJECT *lower, const ULONG *mask,
     KeInitializeSpinLock(&dev->Lock);
     KeInitializeDpc(&dev->Dpc, AwDpcRun, dev);
     KeInitializeEvent(&dev->DpcIdle, NotificationEvent, FALSE);
+    KeInitializeTimerEx(&dev->DpcTimer, NotificationTimer);
 
     /* the device descriptor, then the configuration's head and the whole */
     s = AwGetDescriptor(dev, 1, dev->Device, 18, &got);
@@ -2199,6 +2208,7 @@ static void AwQueue(RDCUCL_DEV *dev, AW_SLOT *s)
         dev->DoneHead = s;
     }
     dev->DoneTail = s;
+    dev->DoneCount++;
     if (!dev->DpcBusy) {
         dev->DpcBusy = TRUE;
         (void)KeInsertQueueDpc(&dev->Dpc, NULL, NULL);
@@ -2714,12 +2724,25 @@ static void AwHandback(AW_SLOT *s)
     KeReleaseSpinLock(&dev->Lock, irql);
 }
 
+/* Lock held. A waiter for the DPC's last run (the drain, the unbind)
+   must not depend on the pause's timer: the VMM can lose its timer
+   during removal. A run the timer has already queued is left to it. */
+static void AwDpcResume(RDCUCL_DEV *dev)
+{
+    if (dev->DpcPaused && KeCancelTimer(&dev->DpcTimer)) {
+        dev->DpcPaused = FALSE;
+        (void)KeInsertQueueDpc(&dev->Dpc, NULL, NULL);
+    }
+}
+
 static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
 {
     RDCUCL_DEV *dev = (RDCUCL_DEV *)ctx;
     AW_SLOT *s;
     KIRQL irql;
     BOOLEAN freeIt;
+    ULONG budget;
+    LARGE_INTEGER due;
 #ifdef RDCU_IOTR
     RDCU_IOTICK start = RdcuIoTrNow();
 #ifdef RDCUCL_LOG_E9
@@ -2734,9 +2757,33 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
     (void)dpc;
     (void)a1;
     (void)a2;
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    dev->DpcPaused = FALSE;
+    budget = dev->DoneCount + AW_DPC_LATE;
+    KeReleaseSpinLock(&dev->Lock, irql);
     for (;;) {
         KeAcquireSpinLock(&dev->Lock, &irql);
         s = dev->DoneHead;
+        if (s != NULL && budget == 0 && !dev->DpcWait) {
+            /* Slots answered during this run (a lower stack completing
+               inside IoCallDriver, a core submitting from its completion)
+               wait for the timer: DpcBusy stays set, so the drain and the
+               unbind still see one run in progress (record 0089, section
+               17). An unbind waiting for the last run gets it whole. */
+            dev->DpcPaused = TRUE;
+            due.QuadPart = -10000;
+            (void)KeSetTimer(&dev->DpcTimer, due, &dev->Dpc);
+#ifdef RDCU_IOS_PERF
+            if (measure) {
+                RdcuIoPerfAdapter(retired);
+            }
+#endif
+            KeReleaseSpinLock(&dev->Lock, irql);
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+            RdcuIoTrTurn(RDCU_IOT_URB, start, items, done, 1, 0);
+#endif
+            return;
+        }
         if (s == NULL) {
 #ifdef RDCU_IOS_PERF
             /* Publish the turn before unbind can observe the DPC drained. */
@@ -2765,6 +2812,8 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
         if (dev->DoneHead == NULL) {
             dev->DoneTail = NULL;
         }
+        dev->DoneCount--;
+        budget--;
 #if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
         items++;
         done += !s->NotSent;
@@ -2943,6 +2992,7 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
         KeAcquireSpinLock(&dev->Lock, &irql);
         /* the transfers waiting on a held pipe, which no stack holds,
            ended by the drain itself (record 0031, section 16.6) */
+        AwDpcResume(dev);
         AwHeldEnd(p);
         if (p->Pending == 0 && p->Holds == 0) {
             was = p->Kept;
@@ -3745,6 +3795,7 @@ void RdcuClAwUnbind(RDCUCL_DEV *dev)
     KeAcquireSpinLock(&dev->Lock, &irql);
     wait = dev->DpcBusy;
     if (wait) {
+        AwDpcResume(dev);
         KeClearEvent(&dev->DpcIdle);
         dev->DpcWait = TRUE;
     }
