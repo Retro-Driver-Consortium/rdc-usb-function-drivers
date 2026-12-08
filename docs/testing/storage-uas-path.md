@@ -158,3 +158,202 @@ modelled disk. Other Windows 95 configurations and physical hardware
 were outside this reading.
 
 Windows NT 3.1 was not read: no FAT16 base was available.
+
+## Readings through Setup (rdc-usb-windows task 18.7)
+
+rdc-usb-windows task 18.7 places this storage set, which is the UAS
+driver of Windows 95 and NT 3.1 to 4.0, in its package's `95\` and
+`nt3-4\` folders beside the controller drivers (that repository's design
+record 0072, section 2.5), and reads it installed by its Setup. These are
+emulator readings, each single, with the same StoreJet UAS model on
+`qemu-xhci` (SuperSpeed, streams) and one disk, through guestq on the
+second remote machine (NT) or there and on this repository's build host
+(Windows 95, as its table says).
+
+- **Package.** An unsigned test kit: the 0.1.5.0 download with the storage
+  set moved into `95\` and `nt3-4\` and its Setup programs built from
+  rdc-usb-windows `b7673b506`. Installed `rdcumsc.sys`
+  `23e6b3abd65eeb1c1ba2bccd537a9869e80eb9e050e635f9a2d2a9ce56f15be7` (the
+  same file in both folders), `rdcumscw.inf`
+  `3a2ec664a991a5e1cd3d5bdaf32b356e3c9e9de36b3e833f726511912fe39b10`,
+  `RDCUINST.EXE`
+  `4f9e4d20e70004ec1dbb2e1ae9fc66dfa8080ea8e26729a10f668cc9b761c8f9`.
+- **rdc-winwdm.** The 1.2 release, as its `releases/rdc-winwdm-1.2` holds
+  it: `NT3/SETUP.EXE`
+  `fa569a72beac366d2716a9c981a2364b6a1155facb2f4880f566b3ce3c3c274d`
+  (NT 3.x), `DESKTOP/SETUP.EXE`
+  `1e85cd4434afb39e4bbc515ab0a3bacdd86b4d31434c2876a6866c8b65d1c324`
+  (NT 4.0), `HOST/WDMHOST.SYS`
+  `55ca18499321907bf51863b0672d8d565a23fbdc570dc4b67493493ac958e085`,
+  `HOST/HOSTCTL.EXE`
+  `1b2096e24948a6e85a32949065b4014095dd7cfa2a94d5551ad09c72b3ab3ba3`.
+- **Rig.** `tests/guests/winwdm/uassetup.py`, at `ed153854` for NT and at
+  the commit each row of the Windows 95 table names: rdc-winwdm's
+  setup, then the package's `tools\rdcuinst\RDCUINST.EXE /yes`, then the
+  host start, the guest's write and read with byte compare, a host
+  readback of the written file, the drive unplugged by QMP `device_del`,
+  and a shutdown. Its checks are `stochecks.py`'s `sj_checks` and its own
+  install (a) and unplug (d) lines.
+
+### Windows NT 3.1, 3.5, 3.51 and 4.0
+
+| Job | System | Exit | Seconds | Checks |
+|---|---|---|---|---|
+| `fd160-uas-nt31-r5` | NT 3.1 | 0 | 328 | 25 of 25 passed |
+| `fd160-uas-nt35-r5` | NT 3.5 | 0 | 281 | 25 of 25 passed |
+| `fd160-uas-nt351-r5` | NT 3.51 | 0 | 768 | 25 of 25 passed |
+| `fd160-uas-nt40-r5` | NT 4.0 | 0 | 271 | 25 of 25 passed |
+| `fd160-bulk-nt40-r5` | NT 4.0, Bulk-Only | 0 | 274 | 20 of 20 passed |
+
+Each UAS leg read: rdc-winwdm installed and its host service registered;
+Setup's run exited 0 and named `rdcumsc.sys` hosted by rdc-winwdm; the
+installed `rdcumsc.sys`, `rdcuxhci.sys` and `usbd.sys` equal to the
+package's bytes; the UAS path bound, `SET_INTERFACE` 1, a command IU and a
+successful sense IU for LUN 0 and a nonzero stream in QEMU's trace, with no
+Bulk-Only attach or CBW after the guest storage boundary; the NT upper
+side, its imports, the started device, LUN 0 a disk slot and a drive
+letter; the guest's read and write compares and the host readback of
+65,536 equal bytes; after `device_del`, the driver's `slot 0: device
+removed`, the guest's `ST UNPLUGGED` and `ST END`, HOSTCTL's tree answering
+and no stop screen within 240 s of the shutdown keys (the shutdown's last
+screen was not judged).
+
+The Bulk-Only leg sets `RdcUsbForceBulkOnly` to 1 in the medium's copy of
+`rdcuxhcw.inf` (a test copy, SHA-256 beginning `66bc4201`), so the bus
+presents the StoreJet's alternate 0 and the UAS engine is not tried: no
+`UAS path bound`, a Bulk-Only attach at protocol 50 and CBW traffic, no UAS
+command IU and no stream, then the same compare, readback and unplug
+checks, all passing.
+
+### Windows 95
+
+Windows 95 runs rdc-winwdm 1.2's `WINWDM.386`
+(`6fab3ddf82a68b520bd73a1de91d02ba9d19fb51a581c3eddcf5b68bc39d0044`, the
+file its `DESKTOP/SETUP.EXE` installs). The guest's helper `RST95.EXE`
+(`b6b0e1560b868a6e5bc6097d9c45296176652fe2813f04e6aee69a8812130df5`)
+finds the drive and writes, reads and compares a file. Every job below
+exited nonzero or was stopped; none passes as a whole. The paragraphs
+after the table say what each one read.
+
+| Job | System, leg | Where | Rig | Exit | Seconds |
+|---|---|---|---|---|---|
+| `fd160-uas-95osr2-l12` | OSR2, unplug | build host | `785012aa` | 1 | 1688 |
+| `fd160-uas-95osr2-ctl3` | OSR2, no unplug (control) | build host | `785012aa` | 1 | 2219 |
+| `fd160-uas-95osr2-s3r` | OSR2, unplug, 600 s shutdown wait | remote | `9b53f98e` | 1 | 2160 |
+| `fd160-uas-95osr2-s4r` | OSR2, no unplug, 600 s shutdown wait | remote | `9b53f98e` | 1 | 2144 |
+| `fd160-bulk-95osr2-b1r` | OSR2, Bulk-Only, no unplug | remote | `04c973a6` | 1 | 2117 |
+| `fd160-uas-95osr2-g1r` | OSR2, no unplug, processor samples | remote | `04c973a6` | 1 | 1999 |
+| `fd160-uas-95rtm-r4` | first release | remote | `ed153854` | 2 | 3185 |
+| `fd160-uas-95rtm-g1r` | first release, processor samples | remote | `04c973a6` | 2 | 3286 |
+| `fd160-uas-95osr2-h1r`, `-h2r` | OSR2, drive plugged in at the step | remote | `12c7ba77` | 2 | 2830, 2836 |
+| `fd160-uas-95osr2-nd4` | OSR2, no drive (control) | build host | `48ba1aca` | 2 | 1149 |
+| `fd160-uas-95osr2-nm2` | OSR2, drive, `rdcumsc.sys` not loading (control) | build host | `3c2781fa` | stopped | - |
+
+`-b1r` and `-rtm-r4` ran on the rig just before the commits `04c973a6` and
+`ed153854` that their rows name; the changes of those commits do not touch
+those legs.
+
+**Windows 95 OSR2, through the data compares.** In each OSR2 leg with the
+drive attached from the power-on and the kit's `rdcumsc.sys` (every OSR2
+row but `-h1r`, `-h2r`, `-nd4` and `-nm2`): Setup's Windows 95 route ran (`RDCUINST /yes` done, the
+controller installed); the installed `rdcumsc.sys`, `rdcuxhci.sys`,
+`INF\OTHER\rdcumscw.inf` and `IOSUBSYS\rdcumsio.pdr` equal the package's
+bytes from `95\`; `rdcumsc.sys` loaded with all 66 imports resolved; the
+UAS path bound with the I/O Supervisor upper side, and QEMU's trace shows
+alternate 1, command and sense IUs and nonzero streams with no Bulk-Only
+traffic after the guest storage boundary; D: was given, the guest's read
+and write compares passed and the host read back the written file equal.
+The Bulk-Only leg sets `RdcUsbForceBulkOnly` to 1 as the NT leg does: a
+Bulk-Only attach at protocol 50, CBW traffic, no UAS command IU or stream,
+and the same compares and readback passing. Its two failed rows, named
+`LUN 0 is an slot` and `storage device started`, look for lines only the
+NT upper side writes and do not apply to Windows 95.
+
+**The unplug.** In `-l12` and `-s3r`, after QMP `device_del`, WINWDM
+logged the drive gone and the disk child's and the drive's
+`REMOVE_DEVICE` and the surprise removal, each 0, and the system went on
+answering: the guest's batch copied a file on C: and compared it equal,
+`dir D:` returned, D: was gone, the batch reached `ST UNPLUGGED`, and the
+screen changed on Ctrl+Esc and again on Esc 33 and 64 seconds after the
+unplug.
+
+The earlier legs, whose batch waited in timed `CHOICE` steps after the
+unplug, stopped in the first one with Windows still running. A control
+without the unplug (`fd160-uas-95osr2-ctl2`, lost when its session ended,
+its screens and serial log kept) stopped in the same first `CHOICE` with
+the drive still attached, so the unplug is not needed for that stop; it
+is taken as the rig's timed wait, as
+`winusb9x.py` notes for `CHOICE /T` with another VxD; the legs above wait
+by directory scans instead.
+
+**The shutdown: not reached, with or without the unplug.** No OSR2 leg
+whose Windows start used the drive powered off or showed the "safe to
+turn off" screen. In the legs whose debug output was kept (`-l12`, `-ctl3`, `-ctl-nopull`,
+`-nd4`, `-nm2`), WINWDM's shutdown pass ended with every stack told and none
+passed over (the debug output of the box legs `-s3r`, `-s4r`, `-b1r` and `-g1r` was
+not kept). In every OSR2 leg the screen went black, and the guest stayed so
+for the 600 s `-s3r` and `-s4r` wait (unplugged and not); the Bulk-Only
+leg `-b1r` stopped the same way within the same 600 s. The processor samples of `-g1r` after the exit to MS-DOS
+are all at `A000:AE4B` to `A000:AEB2` with interrupts off: a loop in the
+display memory window, which suggests no program is loaded there. Each earlier start of the
+same legs, with the controller's driver not yet started, powered off.
+
+In these legs the drive is attached from the power-on, so the firmware
+meets it first:
+QEMU's trace opens with SeaBIOS's own Bulk-Only commands to it (tag
+`0x3e7`) before Windows starts, so it is also the firmware's disk on the
+controller `rdcuxhci.sys` later drives. Two further controls on the
+build host separate the parts:
+
+- `fd160-uas-95osr2-nd4` (rig `48ba1aca`, exit 2, 1149 s): no drive
+  attached, the controller's driver and its root hub started, the same
+  batch less the helper and the D: probes. Windows powered itself off at
+  the end of both of its later starts, the ones in which the other legs
+  have the drive.
+- `fd160-uas-95osr2-nm2` (rig `3c2781fa`, stopped after its second start):
+  the drive attached from the power-on, `rdcumsc.sys` replaced in the
+  medium by a file that does not load (WINWDM: `function driver
+  rdcumsc.sys could not load`), the batch less the helper. The shutdown
+  stopped the same way, black, the samples again at `A000:AE4B` to
+  `A000:AEB2`.
+
+So the stop needs the drive attached from the power-on (which also makes it
+the firmware's disk on the controller) and does not
+need `rdcumsc.sys` loaded. `rdcumsio.pdr`, this repository's I/O
+Supervisor port driver file, was still loaded in `-nm2` with no upper
+side to serve, so it is not excluded by these legs; nothing in them
+points at it. Whether the stop is rdc-usb-windows's
+`rdcuxhci.sys` and its shutdown hand-back of the controller to the
+firmware (that repository's
+design record 0060, section 18; its reading on Windows 95 owed under its
+task 18.6-R) or the firmware itself is rdc-usb-windows's question; a
+drive that the firmware never met could not be read here, as the root
+hub reported no device when the drive was plugged in at the step
+(`-h1r`, `-h2r`) or 25 s after the power-on (`fd160-uas-95rtm-lp1`, a
+first-release leg on the build host, stopped once that was seen).
+
+**Windows 95, the first release.** `fd160-uas-95rtm-r4`: Setup's route ran
+(the New Hardware box, then `RDCUINST` installing the controller and
+restarting), the installed files equal the package's, `rdcumsc.sys` loaded
+with its 66 imports and the UAS path bound with alternate 1, a command and
+a sense IU and streams. No drive letter came: at each New Hardware Found
+box of the start with the drive (the root hub, then the StoreJet), the
+guest stopped answering for 15 to 25 minutes at a time, its clock
+standing, and the run reached its limit. The processor samples of
+`-g1r` in those stops are in SeaBIOS's code (`CS` 0008 at `F0BC4` and
+`ECAC3`, and `F000` code in virtual 8086 mode), which fits the
+firmware's disk on the controller as on OSR2; the cause is not
+established. The first release's install, the
+UAS binding and the stops are read; the data path and the unplug are not.
+
+Earlier jobs of these legs (NT `-r1` to `-r4`; Windows 95 OSR2 `-r1`,
+`-r4`, `-l1` to `-l11`, `-c1` to `-c4`, `-ctl-nopull`, `-ctl2`, `-s1r`,
+`-s2r`, `-nd1r` to `-nd3r`, `-nd3`, `-nm2r`, `-nd4r`, `-lp1r` and `-lp2r`;
+the first release's `-r1`, `-l1` to `-l7`, `-r6` to `-r8`, `-r7r`,
+`-r8r`, `-g1`, `-h1`, `-h1r`, `-h2`, `-h2r`, `-lp1` and `-lp1r`) ran with
+rdc-winwdm pieces that were not the 1.2 release's, with a rig fault
+later corrected (a path typed into the wrong box, a 600 s set-up wait, a
+control that waited for a drive it did not have, or one named a control
+that did unplug), or were stopped or never ran; they are not used here,
+except `-ctl2`'s screens and serial log and `-lp1`'s root hub line
+above.
