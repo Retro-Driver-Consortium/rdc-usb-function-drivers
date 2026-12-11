@@ -26,13 +26,13 @@
  *     the interrupt time; the log a bounded queue that the executors give
  *     to DbgPrint.
  * A thread's end is waited for on an event the thread sets as its last
- * act, then, on a system that answers WDM 1.10 (2000 and later; NT 3.1 to
+ * act, then, on NT with WDM 1.10 or later (2000 and later; NT 3.1 to
  * 4.0 under rdc-winwdm's host), on the thread itself (its object,
  * referenced when it is made; where the reference fails, its handle, kept
  * open until then), so that no code of the driver runs once a stop or a
- * failed start has returned. Windows 98 and ME answer 1.00 alone, and 98
- * SE was read never ending a wait on a thread's object at a stick's pull:
- * there a pause of 10 ms follows the event instead (record 0031, section
+ * failed start has returned. A thread-object wait can fault
+ * on Windows 98 SE and ME, even if WKW120 raises the WDM level.
+ * On VMM a pause of 10 ms follows the event instead (record 0031, section
  * 14; question 930, as record 0044's question 894 for the webcam's thread).
  * HostLock guards the host's own state; with the instance's lock held a
  * core may call RdcuClWakeWork and RdcuClTimerAt, so HostLock is taken
@@ -44,6 +44,7 @@
 #include <wdm.h>
 #include "rdcuclwh.h"
 #include "rdcuclwm.h"
+#include "rdcuplat.h"
 #if defined(RDCU_IOS_INSTRUMENT) || defined(RDCU_IOS_PERF)
 #define RDCU_IOTR_ARITHMETIC
 #include "rdcuiotr.h"
@@ -134,7 +135,7 @@ struct RdcuClHost {
     BOOLEAN                 WorkTimed;
     BOOLEAN                 TimerPending;
     volatile BOOLEAN        StallWaits;      /* VMM can lose its timer during removal */
-    BOOLEAN                 JoinThread;     /* WDM 1.10 answered: a thread's end also waited on the thread */
+    BOOLEAN                 JoinThread;     /* NT with WDM 1.10: also wait on the thread */
     UCHAR                   Reserved[2];
     ULONG                   WorkDue;
     ULONG                   TimerDue;
@@ -1163,7 +1164,7 @@ static BOOLEAN WhThread(RDCUCL_HOST *host, PKSTART_ROUTINE routine, WH_THREAD *t
 }
 
 /* Waits for a thread's end, then lets its object or handle go: the event
-   the thread sets as its last act first; then, where WDM 1.10 was answered,
+   the thread sets as its last act first; then, on NT with WDM 1.10 or later,
    the thread itself, so that it has left the driver's code; elsewhere a
    pause of 10 ms in its place, for the few instructions the thread runs
    after its event (question 930: 98 SE never ended the wait on the
@@ -1548,7 +1549,7 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
     /* asked here, at PASSIVE_LEVEL, for every join of the run (question
        930): 2000 and later, and NT under rdc-winwdm's host, answer 1.10;
        98 and ME answer 1.00 alone (record 0013, section 7.1) */
-    host->JoinThread = IoIsWdmVersionAvailable(1, 0x10);
+    host->JoinThread = (BOOLEAN)(RdcuPlatIsNt() && IoIsWdmVersionAvailable(1, 0x10));
     if (lower == NULL) {
         /* an instance over no function of its own (design record 0047,
            section 6): no interface to match */

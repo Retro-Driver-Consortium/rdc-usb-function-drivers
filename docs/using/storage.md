@@ -107,7 +107,8 @@ See the export steps in [USB Attached SCSI](uas.md#own-ios-performance-snapshots
 - Booting Windows 95, Windows 98 and Windows ME from a USB disk is for release 2, including the USB-boot handoff on Windows 98 Second Edition and ME.
 - A SCSI command block is 1 to 16 bytes; one of another length is refused.
 - On Windows 95 and 98 a disk is served only with 512-byte blocks and a CD or DVD only with 2048; a medium of another block size is shown as no medium and noted once in the log.
-- A device may be unplugged at any time. Its drives leave the system and a request in flight fails with a device error; plugged in again, they come back.
+- A device can be unplugged once Windows has stopped writing to it. Its drives leave the system and a request in flight fails with a device error; plugged in again, they come back.
+- On Windows 98 SE, unplugging a device while Windows is still writing to it can end in a fatal exception 0E in the I/O Supervisor, and data on the device can be lost or its file system damaged. Let copies finish, then stop the device with the USB Tree (Action > Safely Remove in its window, or `RDCUTR32 /eject "id=<instance id>"` with the id from `RDCUTR32 /devices`), and unplug once its drive letter is gone. [Issue 0004](../issues/0004-98se-storage-pull-during-write.md)
 - On Windows 95 and 98 a USB disk that the BIOS presents as an INT 13h drive is left to the BIOS's drive letters; the driver makes no drive for it, and notes it once in the log. The check uses the size in bytes as a stand-in for identity, so an unrelated disk of the same size as a BIOS drive is also left unserved, until the next start (record 0034, section 2.8).
 
 ## See also

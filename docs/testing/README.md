@@ -4,6 +4,8 @@ Records of test runs: what was run, on what, and what was read. A record carries
 
 A record keeps the paths it read at its commit. Roadmap task 0.11 moved `src/storage`, `src/cdrom`, `src/uas` and `src/hid` to `src/basic/storage`, `src/basic/cdrom`, `src/basic/uas` and `src/basic/hid`, and `src/inf` to `src/class/inf` (design record 0011, section 2.1); a record that names an old path means the folder now at the new one. UAS was later read at `src/class/uas` (`layout-move.md`) and has since returned to `src/basic/uas`.
 
+- [join-platform.md](join-platform.md) records the worker-join host checks and emulator readings on Windows 98 SE, Me, XP SP3 and 2000 SP4 (record 0102).
+
 - [host-warnings.md](host-warnings.md) records the host suites built with warnings as errors and the altered copies they caught.
 
 - [viewer.md](viewer.md) records the viewer build, JPEG helper, snapshot handling, JPEG rendering, BMP saves and command modes on the build host (record 0075, task 8.6). It also records QEMU guest readings on Windows 98 SE, ME and 2000 (task 8.6-R).

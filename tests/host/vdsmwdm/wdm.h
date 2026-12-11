@@ -151,7 +151,7 @@ void ExFreePool(PVOID p);
 void ExQueueWorkItem(PWORK_QUEUE_ITEM item, WORK_QUEUE_TYPE type);
 NTSTATUS PsCreateSystemThread(HANDLE *h, ACCESS_MASK access, PVOID attributes, HANDLE process,
                               PVOID client, PKSTART_ROUTINE routine, PVOID context);
-NTSTATUS PsTerminateSystemThread(NTSTATUS status);
+NTSTATUS VDSM_STDCALL PsTerminateSystemThread(NTSTATUS status);
 NTSTATUS ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK access, PVOID type, KPROCESSOR_MODE mode,
                                    PVOID *object, PVOID info);
 void ObDereferenceObject(PVOID object);

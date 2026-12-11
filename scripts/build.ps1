@@ -26,6 +26,7 @@
 #                                   date and none the token (RDCU_DRIVERVER_DATE)
 #      the suites check             scripts\check-suites.py: every
 #                                   PowerShell host suite in scripts or tests/host
+#                                   and Python host suite in tests/host
 #                                   is a step of this build or
 #                                   named with its reason, and every test script
 #                                   this build runs is there; its self-test
@@ -119,8 +120,8 @@
 # -ListSuites runs nothing: the build goes through its steps as it does, but
 # Invoke-Native, the one place a program is started, starts none and prints
 # "suite: <script>" instead for a script of scripts\ or tests\host\ it would start as
-# -NoProfile -ExecutionPolicy Bypass -File <path> (a step that is not reached,
-# asks for help with -? or starts a program another way, prints nothing), which
+# -NoProfile -ExecutionPolicy Bypass -File <path>, or as python -B <path>
+# for Python host tests (skipped steps and help calls print nothing), which
 # scripts\check-suites.py reads, with and without -NoImages. It is refused with -SelfTest (exit 2).
 #
 # Exit 0 when every step passed; 1 at the first that did not.
@@ -196,19 +197,24 @@ function Invoke-Native {
     if ($ListSuites) {
         # -ListSuites: the one place the build starts a program. Nothing is
         # started. A script of scripts or tests/host that PowerShell would run as
-        # -NoProfile -ExecutionPolicy Bypass -File <path> is listed, one
-        # "suite: <name>" line each; any other way of starting a program is
-        # listed as nothing, so a suite run another way is not a step.
+        # -NoProfile -ExecutionPolicy Bypass -File <path>, or a host test
+        # run as python -B <path>, is listed with one "suite: <name>" line.
         $listed = $Arguments.Count -ge 5 -and $Exe -eq $PS -and $Arguments[0] -eq "-NoProfile" -and
             $Arguments[1] -eq "-ExecutionPolicy" -and $Arguments[2] -eq "Bypass" -and $Arguments[3] -eq "-File"
-        # A help request ("-?") shows the script's help and runs nothing.
-        foreach ($a in $Arguments) { if ($a -eq "-?" -or $a -eq "/?") { $listed = $false } }
-        if ($listed) {
-            $full = [System.IO.Path]::GetFullPath($Arguments[4])
+        $pythonSuite = $Exe -eq "python" -and $Arguments.Count -ge 2 -and
+            $Arguments[0] -eq "-B" -and (Split-Path -Leaf $Arguments[1]) -match '^test[-_].+\.py$'
+        # A help request shows the script's help and runs nothing.
+        foreach ($a in $Arguments) {
+            if ($a -in @("-?", "/?")) { $listed = $false }
+            if ($a -in @("-h", "--help")) { $pythonSuite = $false }
+        }
+        if ($listed -or $pythonSuite) {
+            $path = if ($pythonSuite) { $Arguments[1] } else { $Arguments[4] }
+            $full = [System.IO.Path]::GetFullPath($path)
             $here = [System.IO.Path]::GetFullPath($PSScriptRoot).TrimEnd("\", "/")
             $directory = [System.IO.Path]::GetDirectoryName($full)
             $name = [System.IO.Path]::GetFileName($full)
-            if ($directory -eq $here) {
+            if ($listed -and $directory -eq $here) {
                 Write-Host "suite: $name"
             } elseif ($directory -eq (Join-Path (Split-Path -Parent $here) "tests\host")) {
                 Write-Host "suite: tests/host/$name"
@@ -562,6 +568,7 @@ $steps = @(
     @{ Name = "host suite: MIDI"; Run = (Script-Step "test-midi.ps1" @()) },
     @{ Name = "host suite: video"; Run = (Script-Step "test-video.ps1" @()) },
     @{ Name = "host suite: port driver version converter"; Run = (Python-Step "..\tests\host\test_vxd_version.py" @()) },
+    @{ Name = "host suite: worker join platforms"; Run = (Python-Step "..\tests\host\test-join-platform.py" @()) },
     @{ Name = "host suite: VxD link checks"; Run = (Script-Step "..\tests\host\test-vxd-link.ps1" @()) },
     @{ Name = "host suite: camera viewer rig"; Run = (Python-Step "..\tests\guests\video\run_view.py" @("selftest")) },
     @{ Name = "host suite: camera viewer snapshots, JPEG handling and rendering, and BMP saves"; Run = (Script-Step "test-viewer.ps1") },

@@ -345,7 +345,7 @@ $KMutants = @(
     @{ Name = "aw-kept-function-freed"; File = "rdcuclaw.c"; Old = "    freeIt = (BOOLEAN)(dev->KeptSlots == 0 && !dev->DpcBusy);"; New = "    freeIt = (BOOLEAN)(!dev->DpcBusy);" },
     @{ Name = "aw-held-answer"; File = "rdcuclaw.c"; Old = "        /* a transfer of it was kept: nothing of it ends again */`r`n        return RDCUCL_E_KEPT;"; New = "        return RDCUCL_E_BUSY;" },
     @{ Name = "wh-join-object-98"; File = "rdcuclwh.c"; Old = "    if (host->JoinThread) {"; New = "    if (host != NULL) {" },
-    @{ Name = "wh-join-version"; File = "rdcuclwh.c"; Old = "host->JoinThread = IoIsWdmVersionAvailable(1, 0x10);"; New = "host->JoinThread = IoIsWdmVersionAvailable(1, 0x00);" },
+    @{ Name = "wh-join-version"; File = "rdcuclwh.c"; Old = "host->JoinThread = (BOOLEAN)(RdcuPlatIsNt() && IoIsWdmVersionAvailable(1, 0x10));"; New = "host->JoinThread = (BOOLEAN)(RdcuPlatIsNt() && IoIsWdmVersionAvailable(1, 0x00));" },
     @{ Name = "wh-def-exited-lost"; File = "rdcuclwh.c"; Old = "    (void)KeSetEvent(&host->DefExited, IO_NO_INCREMENT, FALSE);"; New = "    (void)0;" },
     @{ Name = "wh-join-no-pause"; File = "rdcuclwh.c"; Old = "        pause.QuadPart = -100000;   /* 10 ms, relative, in 100 ns */`r`n        (void)KeDelayExecutionThread(KernelMode, FALSE, &pause);"; New = "        pause.QuadPart = -100000;   /* 10 ms, relative, in 100 ns */`r`n        (void)pause;" },
     # record 0031, section 14, item 4: the image's hold (questions 930 and 933, maintainers: "hold images"; question 977)

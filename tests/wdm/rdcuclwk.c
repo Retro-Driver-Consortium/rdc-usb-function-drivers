@@ -16,6 +16,7 @@
 
 #include <wdm.h>
 #include "rdcuclwh.h"
+#include "rdcuplat.h"
 
 static RDCUCL_STATUS WkAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG n, RDCUCL_INST **inst)
 {
@@ -106,6 +107,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING path)
     const WK_REFS *volatile refs = &WkRefs;
 
     (void)driver;
-    (void)path;
+    RdcuPlatInit(path ? (const unsigned short *)path->Buffer : NULL,
+                 path ? (unsigned int)path->Length : 0);
     return refs->Class != NULL ? STATUS_NOT_SUPPORTED : STATUS_UNSUCCESSFUL;
 }

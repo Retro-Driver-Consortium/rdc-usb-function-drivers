@@ -582,7 +582,7 @@ static BOOLEAN FdThreadStart(UAS_FDO *fdo)
     fdo->ResumeCheck = FALSE;
     RdcuClUtSet(&fdo->BusPower, 0, sizeof(fdo->BusPower));
     fdo->Asleep = FALSE;
-    fdo->JoinThread = IoIsWdmVersionAvailable(1, 0x10);
+    fdo->JoinThread = (BOOLEAN)(RdcuPlatIsNt() && IoIsWdmVersionAvailable(1, 0x10));
     KeInitializeEvent(&fdo->Wake, SynchronizationEvent, FALSE);
     KeInitializeEvent(&fdo->Ended, NotificationEvent, FALSE);
     /* the bus's records: a new instance's (question 1099), the first pass
@@ -611,7 +611,7 @@ static BOOLEAN FdThreadStart(UAS_FDO *fdo)
 /* No request taken from here; the thread ends the ones on its list and
    its end is waited for, as the WDM host joins its own threads (rdcuclwh.c,
    WhJoin; question 1003): the event the thread sets as its last act first;
-   then, where WDM 1.10 was answered, the thread itself, so that it has
+   then, on NT with WDM 1.10 or later, the thread itself, so that it has
    left the driver's code; elsewhere a pause of 10 ms in its place, for the
    few instructions the thread runs after its event (98 SE never ended a
    wait on a thread's object, record 0031, section 14, question 930); the

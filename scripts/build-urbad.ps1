@@ -67,7 +67,7 @@ if ($Out -eq "") { $Out = Join-Path $Root "out\adapt-wdm" }
 $Adapt = Join-Path $Root "src\adapt"
 $Inc = Join-Path $Root "src\include"
 $Stub = Join-Path $Root "tests\wdm\rdcuclwk.c"
-$Sources = @("$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c", $Stub)
+$Sources = @("$Root\src\common\rdcuplat.c", "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c", $Stub)
 
 function Fail([string]$m) { Write-Host "build-urbad.ps1: $m"; exit 1 }
 

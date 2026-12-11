@@ -69,7 +69,7 @@ $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $Sources = @("$Video\rdcuvdsm.c", "$Video\rdcuvdfl.c", "$Video\rdcuvdfm.c", "$Video\rdcuvdpc.c",
-             "$Video\rdcuvdco.c", "$Common\rdcuclut.c", "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
+             "$Video\rdcuvdco.c", "$Common\rdcuclut.c", "$Common\rdcuplat.c", "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 $Image = "rdcuvdu"
 
 function Fail([string]$m) { Write-Host "build-video.ps1: $m"; exit 1 }
@@ -83,7 +83,7 @@ $need = @("$Msvc\VC98\BIN\CL.EXE", "$Msvc\VC98\BIN\LINK.EXE", "$Msvc\Common\MSDe
           "$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib",
           "$W98Lib\LIB_I386_FREE_WDM.LIB", "$W98Lib\LIB_I386_FREE_HAL.LIB", "$W98Lib\LIB_I386_FREE_NTOSKRNL.LIB",
           $Stream98, "$Inc\rdcutypes.h",
-          "$Video\rdcuvdsm.c", "$Video\rdcuvdfl.c", "$Video\rdcuvdco.c", "$Common\rdcuclut.c",
+          "$Video\rdcuvdsm.c", "$Video\rdcuvdfl.c", "$Video\rdcuvdco.c", "$Common\rdcuclut.c", "$Common\rdcuplat.c",
           "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 foreach ($f in $need) { if (-not (Test-Path -LiteralPath $f)) { Fail "missing $f" } }
 foreach ($f in @("$Video\rdcuvdfm.c", "$Video\rdcuvdpc.c")) {

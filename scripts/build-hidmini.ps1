@@ -65,7 +65,7 @@ $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Hid = Join-Path $Root "src\basic\hid"
 $Inc = Join-Path $Root "src\include"
-$Sources = @("$Hid\rdcuhdmw.c", "$Hid\rdcuhdco.c", "$Hid\rdcuhdrp.c", "$Hid\rdcuhdtp.c", "$Common\rdcuclut.c",
+$Sources = @("$Hid\rdcuhdmw.c", "$Hid\rdcuhdco.c", "$Hid\rdcuhdrp.c", "$Hid\rdcuhdtp.c", "$Common\rdcuclut.c", "$Common\rdcuplat.c",
              "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 $Image = "rdcuhdu"
 # The names beyond winwdm-surface.exports that both of rdc-winwdm's loaders give (record 0036, section 2.6)

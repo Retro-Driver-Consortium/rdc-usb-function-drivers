@@ -49,6 +49,13 @@
 #define RDCUHID_CONTRACT_ONLY
 #include "rdcuhdin.h"
 #include "rdcuclut.h"
+#include "rdcuplat.h"
+
+void __stdcall RdcuPlatInit(const unsigned short *path, unsigned int bytes)
+{
+    (void)path;
+    (void)bytes;
+}
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path);
 

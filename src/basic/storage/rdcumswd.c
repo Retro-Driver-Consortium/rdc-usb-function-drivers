@@ -1588,7 +1588,7 @@ static BOOLEAN WdPowerStart(WD_DEV *d)
     d->PowerEnding = d->Asleep = d->Shutdown = FALSE;
     d->PowerObject = NULL;
     d->PowerHandle = NULL;
-    d->PowerJoin = IoIsWdmVersionAvailable(1, 0x10);
+    d->PowerJoin = (BOOLEAN)(RdcuPlatIsNt() && IoIsWdmVersionAvailable(1, 0x10));
     if (!NT_SUCCESS(PsCreateSystemThread(&h, THREAD_ALL_ACCESS, NULL, NULL, NULL, WdPowerThread, d)))
         return FALSE;
     if (NT_SUCCESS(ObReferenceObjectByHandle(h, THREAD_ALL_ACCESS, NULL, KernelMode, &d->PowerObject, NULL)))

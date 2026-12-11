@@ -436,6 +436,18 @@ payload in contiguous clusters and a zero next-cluster entry for its
 starting cluster in both FAT copies. The cause of the missing BOT
 metadata is open. The mixed-I/O leg did not remove the device.
 
+### Instrumented NT joins (record 0102)
+
+**PASS.** Windows XP SP3 and Windows 2000 SP4 QEMU EHCI emulator readings
+with test-only `RDCUAS.SYS` showed the exit-event return followed by the
+thread-object return at `FdThreadEnd` and `WhJoin`. The image stayed loaded
+after surprise removal. The judges marked `queued`, `content` and
+`abort-task` as `not_read`. See the [NT join record](join-platform.md#instrumented-nt-joins-record-0102).
+
+A separate Windows 95 OSR2 QEMU xHCI emulator reading passed the
+storage front end's power-worker join after removal of the StoreJet UAS
+model. See the [storage power-worker record](join-platform.md#storage-power-worker-emulator-reading).
+
 ## Standby identity (record 0078)
 
 On the build host, the new fake-device power tests in `test-uas.ps1`

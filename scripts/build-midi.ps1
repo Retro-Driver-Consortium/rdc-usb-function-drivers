@@ -81,7 +81,7 @@ $Common = Join-Path $Root "src\common"
 $Midi = Join-Path $Root "src\class\midi"
 $Inc = Join-Path $Root "src\include"
 $Sources = @("$Midi\rdcumdwd.cpp", "$Midi\rdcumdwg.c", "$Midi\rdcumden.c", "$Midi\rdcumdpk.c", "$Midi\rdcumdds.c", "$Midi\rdcumdum.c",
-             "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
+             "$Common\rdcuplat.c", "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 $Image = "rdcumidi"
 # The Windows 2000 DDK calls its IUnknown header unknown.h while its portcls.h
 # includes punknown.h: the test set's punknown.h, which includes the kit's
@@ -170,7 +170,7 @@ try {
               "/I$Midi", "/I$Adapt", "/I$Common", "/I$Inc", "/I$PUnknown")
     if ($LogE9) { $cf86 += @("/DRDCUCL_LOG_E9", "/DRDCUMD_START_TRACE") }
     $objs = @()
-    foreach ($s in ($Sources + "$Root\src\common\rdcuplat.c")) {
+    foreach ($s in $Sources) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
         $extra = if ($s.EndsWith(".cpp")) { @("/GR-") } else { @() }
         [void](Run "$vc\CL.EXE" ($cf86 + $extra + @("/Fo$o", $s)))

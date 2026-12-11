@@ -71,6 +71,7 @@ host suite: CD and DVD
 host suite: MIDI
 host suite: video
 host suite: port driver version converter
+host suite: worker join platforms
 host suite: VxD link checks
 host suite: camera viewer rig
 host suite: camera viewer snapshots, JPEG handling and rendering, and BMP saves

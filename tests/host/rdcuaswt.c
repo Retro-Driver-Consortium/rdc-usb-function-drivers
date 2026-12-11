@@ -257,6 +257,7 @@ static void RunToEnd(TTHREAD *t)
    wait on a thread's object or handle never ends (reading 13 of record
    0031's section 14, read on 98 SE), so such a wait is a failure here. */
 static int wdm100;
+static int platVmm;
 static int objectWaits;         /* waits on a thread's object */
 static int handleWaits;         /* waits on a thread's handle */
 static int pauses;
@@ -313,9 +314,9 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
     check(curIrql == PASSIVE_LEVEL, "a wait at passive");
     if (((TTHREAD *)o)->Kind == THREAD_KIND) {
         check(((TTHREAD *)o)->Refs > 0, "a thread's end waited for on an object referenced");
-        check(!wdm100, "no wait on a thread's object where WDM 1.10 is not answered");
+        check(!platVmm && !wdm100, "thread-object waits require NT with WDM 1.10");
         objectWaits++;
-        if (!wdm100) {
+        if (!platVmm && !wdm100) {
             RunToEnd((TTHREAD *)o);
         }
         return STATUS_SUCCESS;
@@ -410,9 +411,9 @@ NTSTATUS ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, PLARGE_INTEGER timeo
     (void)timeout;
     check(((TTHREAD *)h)->HandleOpen, "a thread's end waited for on its open handle");
     check(locksHeld == 0 && curIrql == PASSIVE_LEVEL, "a wait on a handle at passive, no spin lock held");
-    check(!wdm100, "no wait on a thread's handle where WDM 1.10 is not answered");
+    check(!platVmm && !wdm100, "thread-handle waits require NT with WDM 1.10");
     handleWaits++;
-    if (!wdm100) {
+    if (!platVmm && !wdm100) {
         RunToEnd((TTHREAD *)h);
     }
     return STATUS_SUCCESS;
@@ -428,7 +429,6 @@ static int regCount;
 static TVALUE machineValues[3];
 static int machineCount;
 static int machineQueries;
-static int platVmm;
 static int failRegOpen;
 static int regOpens;
 static ULONG lastRegWhich;
@@ -5369,48 +5369,50 @@ static void TestPortLimits(void)
     }
 }
 
-/* The thread's join where WDM 1.10 is not answered (98, 98 SE, ME; question
-   1003): the end event, then a pause of 10 ms, never a wait on the thread's
-   object or handle, which 98 SE never ends; the object let go, the handle
-   closed. */
-static void TestJoin98(void)
+/* On 9x at either level and on NT below WDM 1.10, the end event and the
+   pause stand in for both thread wait forms. */
+static void TestEventJoin(int vmm, int lowWdm)
 {
     TTHREAD *t;
     long devs;
 
-    platVmm = 1;
-    wdm100 = 1;
-    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "a function device on 98");
+    platVmm = vmm;
+    wdm100 = lowWdm;
+    check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "a function device on the event route");
     fdoDev = lastSource;
     devs = devicesAlive;
     InfoUnits(1);
-    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "the start on 98");
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "the start on the event route");
     t = &threads[threadCount - 1];
-    check(!Fdo()->JoinThread && t->Refs == 1 && !t->Ended, "on 98 the thread made, its object referenced, no join on it to come");
+    check(!Fdo()->JoinThread && t->Refs == 1 && !t->Ended, "on the event route the thread made, its object referenced, no join on it to come");
     objectWaits = 0;
     handleWaits = 0;
     pauses = 0;
     lastPause = 0;
     pauseAfterEnd = 0;
     Reset();
-    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "the stop on 98 returns");
-    check(t->Ended && t->Refs == 0, "on 98 the thread ended by its event, its object let go");
+    check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "the stop on the event route returns");
+    check(t->Ended && t->Refs == 0, "on the event route the thread ended by its event, its object let go");
     check(objectWaits == 0 && pauses == 1 && lastPause == -100000 && pauseAfterEnd,
-          "on 98 a pause of 10 ms after the thread's end in place of the wait on its object");
+          "on the event route a pause of 10 ms after the thread's end in place of the wait on its object");
     check(strstr(trail, "pause hoststop") != NULL, "the join before the engine is detached");
 
     /* the thread's object not referenced: its handle kept, closed unwaited */
     failObRef = 1;
-    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "the restart on 98");
+    check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "the restart on the event route");
     failObRef = 0;
     t = &threads[threadCount - 1];
     check(t->HandleOpen && !t->Ended, "the thread's handle kept");
     pauseAfterEnd = 0;
-    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "the removal on 98 returns");
-    check(t->Ended && !t->HandleOpen, "on 98 the thread ended by its event, its handle closed");
+    if (!vmm) {
+        check(Pnp(Unit(0)->Self, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS,
+              "on NT the unit's removal precedes the function's");
+    }
+    check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "the removal on the event route returns");
+    check(t->Ended && !t->HandleOpen, "on the event route the thread ended by its event, its handle closed");
     check(handleWaits == 0 && objectWaits == 0 && pauses == 2 && lastPause == -100000 && pauseAfterEnd,
-          "on 98 a pause of 10 ms in place of the wait on the thread's handle");
-    check(devicesAlive == devs - 1, "the function device deleted on 98");
+          "on the event route a pause of 10 ms in place of the wait on the thread's handle");
+    check(devicesAlive == devs - 1, "the function device deleted on the event route");
     wdm100 = 0;
     platVmm = 0;
 }
@@ -5823,7 +5825,9 @@ RDCU_TEST_MAIN_VOID(rdcuaswtBody)
 #endif
     TestPortNumbers();
     TestPortLimits();
-    TestJoin98();
+    TestEventJoin(1, 1);
+    TestEventJoin(1, 0);
+    TestEventJoin(0, 1);
     TestTelemetry();
     TestPolicy();
     TestDiskStop();

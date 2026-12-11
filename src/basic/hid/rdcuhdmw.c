@@ -35,6 +35,7 @@
 #include <wdm.h>
 #include <hidclass.h>
 #include "rdcuclwh.h"
+#include "rdcuplat.h"
 #define RDCUHID_CONTRACT_ONLY
 #include "rdcuhdin.h"
 #include "rdcuclut.h"
@@ -669,6 +670,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 {
     HID_MINIDRIVER_REGISTRATION reg;
 
+    RdcuPlatInit(Path != NULL ? (const unsigned short *)Path->Buffer : NULL,
+                 Path != NULL ? (unsigned int)Path->Length : 0);
     /* the image held while anything of it can be called back (rdcuclaw.h;
        record 0031, section 14, questions 930 and 933) */
     RdcuClAwImage(Driver);

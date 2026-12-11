@@ -71,7 +71,7 @@ $Video = "$Root\src\class\video"
 $File = "$Video\rdcuvdsm.c"
 $Srcs = @("$Root\tests\host\rdcuvdtw.c", "$Root\tests\host\rdcuvdtx.c", $File, "$Video\rdcuvdfl.c")
 $Inc = @("$Root\tests\host\vdsmwdm", $Video, "$Root\src\include", "$Root\src\adapt",
-    "$Root\src\include", "$Root\tests\host")
+    "$Root\src\common", "$Root\tests\host")
 
 $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, and its edits (fragment,
@@ -134,10 +134,16 @@ $Mutants = @(
        Edits = @(, @("$NL        VsDone(s, STATUS_SUCCESS);  /* the last access */", "$NL        VsDone(s, STATUS_SUCCESS); d->Ready = FALSE;")) },
     @{ Name = "end-by-timer"; Rule = "the uninitialize left to a class timer armed beside the end's LowToHigh step";
        Edits = @(, @("    d->Joined = d->JoinOk;", "    d->Joined = d->JoinOk; d->TimerArmed = TRUE; StreamClassScheduleTimer(NULL, d, VS_TIMER_US, VsTimer, d);")) },
+    @{ Name = "vmm-handle-kept"; Rule = "9x closes the creation handle without using it to join";
+       Edits = @(, @("            (void)ZwClose(h);", "            d->ThreadHandle = h;")) },
+    @{ Name = "vmm-stale-thread-object"; Rule = "a stale object remains available to the 9x join";
+       Edits = @(, @("            d->ThreadObj = NULL;$NL            d->ThreadHandle = NULL;", "            d->ThreadObj = (PVOID)h;$NL            d->ThreadHandle = NULL;")) },
+    @{ Name = "vmm-stale-thread-handle"; Rule = "a stale handle remains available to the 9x join";
+       Edits = @(, @("            d->ThreadHandle = NULL;$NL            (void)ZwClose(h);", "            d->ThreadHandle = h;$NL            (void)ZwClose(h);")) },
     @{ Name = "thread-handle-not-waited"; Rule = "the thread's end taken from its Exited event alone where its object is not waited on (question 894)";
        Edits = @(, @("NTSTATUS st = ZwWaitForSingleObject(d->ThreadHandle, FALSE, NULL);", "NTSTATUS st = STATUS_SUCCESS;")) },
     @{ Name = "thread-handle-not-kept"; Rule = "the thread's handle closed where its object is not waited on, so the join has nothing to wait for (question 894)";
-       Edits = @(, @("        else d->ThreadHandle = h;", "        else (void)ZwClose(h);")) },
+       Edits = @(, @("            else d->ThreadHandle = h;", "            else (void)ZwClose(h);")) },
     @{ Name = "stop-busy-taken"; Rule = "a stop the core refuses as busy completed as if the camera had stopped (question 922)";
        Edits = @(, @("        if (r != RDCUCL_E_BUSY) return r;", "        if (1) return (r == RDCUCL_E_BUSY) ? RDCUCL_OK : r;")) },
     @{ Name = "boot-pause-restored"; Rule = "a timed pause in place of the start's item having left this image (question 894)";
@@ -298,7 +304,7 @@ function Test-Kit {
             "/DCONDITION_HANDLING=1", "/DNT_UP=1", "/DNT_INST=0", "/DWIN32=100", "/D_NT1X_=100", "/DWINNT=1",
             "/D_WIN32_WINNT=0x0500", "/DWIN32_LEAN_AND_MEAN=1", "/DDEVL=1", "/Oxs", "/DDBG=0")
     $inc = @("/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$($env:RDCU_MSVC6)\VC98\Include",
-             "/I$Video", "/I$Root\src\include", "/I$Root\src\adapt", "/I$Root\src\include")
+             "/I$Video", "/I$Root\src\include", "/I$Root\src\adapt", "/I$Root\src\common")
     $savedInc = $env:INCLUDE
     $old = $ErrorActionPreference
     try {
@@ -330,10 +336,10 @@ function Test-Kit {
     # adapter's, for the image's hold).
     $own = @{}
     $heads = @("$Root\src\adapt\rdcuclwh.h", "$Root\src\adapt\rdcuclaw.h", "$Video\rdcuvdco.h", "$Video\rdcuvdfl.h")
-    $heads += @("$Video\rdcuvdfm.h", "$Video\rdcuvdpc.h")
+    $heads += @("$Root\src\common\rdcuplat.h", "$Video\rdcuvdfm.h", "$Video\rdcuvdpc.h")
     foreach ($h in $heads) {
         $t = [System.IO.File]::ReadAllText($h)
-        foreach ($m in [regex]::Matches($t, '\b((RdcuClWh|RdcuClAw|RdcuVd|UvFlow|UvOwn|UvdPc)\w+)\s*\(')) { $own[$m.Groups[1].Value] = 1 }
+        foreach ($m in [regex]::Matches($t, '\b((RdcuClWh|RdcuClAw|RdcuPlat|RdcuVd|UvFlow|UvOwn|UvdPc)\w+)\s*\(')) { $own[$m.Groups[1].Value] = 1 }
         foreach ($m in [regex]::Matches($t, 'extern\s+const\s+\w+\s+(\w+)\s*;')) { $own[$m.Groups[1].Value] = 1 }
     }
     $first = Read-List "$Root\scripts\imports\win98-first.exports"

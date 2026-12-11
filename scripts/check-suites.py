@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check-suites.py - every test-*.ps1 in scripts/ and tests/host/ is run by
+"""check-suites.py - every host test script in scripts/ and tests/host/ is run by
 the build: it is a step of scripts/build.ps1 or is named with its reason in
 NOT_A_BUILD_STEP below (roadmap tasks 2.3, 6.4 and 10.2; docs/build-and-test.md,
 "Building").
@@ -9,7 +9,7 @@ NOT_A_BUILD_STEP below (roadmap tasks 2.3, 6.4 and 10.2; docs/build-and-test.md,
 The steps are not read from build.ps1's text. PowerShell runs
 `scripts/build.ps1 -ListSuites`, which goes through the build's steps as a build
 does, but Invoke-Native, the one place the build starts a program, starts none
-and prints "suite: <script>" for the script named after -File instead. What
+and prints "suite: <script>" for the PowerShell or Python host test instead. What
 the build would run is therefore what PowerShell itself executes: a call in a
 comment or a string, an unused variable, array or hashtable, a block nothing
 invokes, a table replaced or filtered, a step skipped or its block replaced
@@ -44,7 +44,6 @@ Python 3, standard library only.
 Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 """
 
-import fnmatch
 import os
 import re
 import shutil
@@ -60,7 +59,7 @@ NOT_A_BUILD_STEP = {
 }
 
 _SUITE_LINE = re.compile(r"suite: (\S+)\s*\Z")
-_TEST_NAME = re.compile(r"(?:tests/host/)?test-[^\\/]+\.ps1\Z", re.IGNORECASE)
+_TEST_NAME = re.compile(r"(?:tests/host/)?test-[^\\/]+\.ps1\Z|tests/host/test[-_][^\\/]+\.py\Z", re.IGNORECASE)
 
 
 def _suite_path(name):
@@ -73,7 +72,7 @@ def _present_suites(root):
         if os.path.isdir(directory):
             for name in os.listdir(directory):
                 if (os.path.isfile(os.path.join(directory, name))
-                        and fnmatch.fnmatch(name, "test-*.ps1")):
+                        and _TEST_NAME.fullmatch(prefix + name)):
                     yield prefix + name
 
 
@@ -197,7 +196,8 @@ def run_self_test(real_root):
     tests = [n for n in base_names if _TEST_NAME.match(n)]
     victim = "test-tnet.ps1"
     host_fixture = "tests/host/test-vxd-link.ps1"
-    for name in (victim, host_fixture):
+    python_fixture = "tests/host/test-join-platform.py"
+    for name in (victim, host_fixture, python_fixture):
         if name not in tests:
             sys.stdout.write("self-test: %s is not a step of the real build.ps1\n"
                              % name)
@@ -256,6 +256,9 @@ def run_self_test(real_root):
     bare = line.rstrip(",")
     run("the clean build.ps1", lambda t: t, {}, None)
     inplace("a step row removed", "")
+    run("a Python host step row removed",
+        lambda t: re.sub(r"(?m)^.*test-join-platform[.]py.*\n", "", t), {},
+        python_fixture + " is not a step")
     inplace("a step named in a comment only", "# " + line + "\n")
     inplace("a step wrapped in a block comment", "<#\n" + line + "\n#>\n")
     outside("a step in a here-string", "$note = @'\n" + line + "\n'@\n")
@@ -445,7 +448,7 @@ def main(argv):
     if errors:
         return 1
     count = sum(1 for name in _present_suites(root))
-    sys.stdout.write("check-suites: every test-*.ps1 in scripts/ and "
+    sys.stdout.write("check-suites: every host test script in scripts/ and "
                      "tests/host/ is a step of "
                      "scripts/build.ps1 or has its reason (%d scripts, %d "
                      "reasoned)\n" % (count, len(NOT_A_BUILD_STEP)))

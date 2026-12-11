@@ -36,7 +36,7 @@ Signature="$CHICAGO$"
 Class=Ports
 ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=@DRIVERVER_DATE@,0.1.5.0
+DriverVer=@DRIVERVER_DATE@,0.1.6.0
 
 [Manufacturer]
 %Provider%=Models

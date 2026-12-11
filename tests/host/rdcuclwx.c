@@ -732,7 +732,13 @@ typedef struct {
 
 static TH Th[TH_MAX];
 static int ThReal;
-static int Wdm98;               /* the WDM version and thread objects of 98 and ME (IoIsWdmVersionAvailable) */
+static int Wdm98;               /* kernel with the Windows 98 and ME thread objects */
+static int Wdm98Raised;         /* WKW120 raises the reported WDM level */
+
+int __stdcall RdcuPlatIsNt(void)
+{
+    return !Wdm98;
+}
 static int ObRefFail;           /* ObReferenceObjectByHandle refuses */
 static int ThCur;
 static int ThIdle;              /* turns given since the last progress of any thread */
@@ -1312,8 +1318,9 @@ NTSTATUS ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, LARGE_INTEGER *timeo
 }
 
 /* The WDM version the system answers (record 0031, section 14; question
-   930): 1.20 and below, as XP; with Wdm98, 1.00 alone, as Windows 98 and
-   ME answer (record 0013, section 7.1), and then a thread's object is
+   930): 1.20 and below on XP or with WKW120 enabled; 1.00 alone on
+   Windows 98 and ME without WKW120 (record 0013, section 7.1). With
+   Wdm98 set, a thread's object is
    never signalled at its end (PsTerminateSystemThread), as reading 13 of
    docs/testing/storage-probe-98-me.md found 98 SE never ending a wait on
    it: such a wait is the test's "a wait that never ends". Wdm98 is
@@ -1332,7 +1339,7 @@ BOOLEAN IoIsWdmVersionAvailable(UCHAR major, UCHAR minor)
     if (major != 1) {
         return (BOOLEAN)(major < 1);
     }
-    return (BOOLEAN)(minor == 0 || (!Wdm98 && minor <= 0x20));
+    return (BOOLEAN)(minor == 0 || ((!Wdm98 || Wdm98Raised) && minor <= 0x20));
 }
 
 /* A pause of the thread: the others run meanwhile, the test's time
@@ -5218,7 +5225,7 @@ static void TestHostBare(void)
 
 static void BindUnbind(void);
 
-static void TestHostJoin98(void)
+static void TestHostJoin98(int raised)
 {
     RDCUCL_CLASS cls;
     RDCUCL_HOST *host = NULL;
@@ -5234,6 +5241,7 @@ static void TestHostJoin98(void)
     cls.Deferred = XDeferred;
     ThReal = 1;
     Wdm98 = 1;
+    Wdm98Raised = raised;
     Delays = 0;
     WdmAsks = 0;
     CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK, "join98: host made");
@@ -5250,8 +5258,8 @@ static void TestHostJoin98(void)
     /* a thread's object never signalled at its end, as on 98 SE: a wait on
        it would never end (the test's kernel stops the run) */
     BusReset(CfgHigh, sizeof(CfgHigh));
-    CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_OK && X.Attaches == 1 && WdmAsks == 1,
-          "join98: started, WDM 1.10 asked and not answered");
+    CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_OK && X.Attaches == 1 && WdmAsks == 0,
+          "join98: started, WDM level not used to select a thread-object wait");
     CHECK(HoldLive == 1 && HoldDescsAtMake == 0, "join98: the image held before the bind's first request");
     XLetRun(10);
     CHECK(X.Works >= 1, "join98: Work run");
@@ -5283,6 +5291,7 @@ static void TestHostJoin98(void)
     BindUnbind();
     CHECK(HoldLive == 1 && HoldMade == made, "join98: a bind and unbind after it change nothing: held for the session");
     Wdm98 = 0;
+    Wdm98Raised = 0;
     ThReal = 0;
 }
 
@@ -6289,7 +6298,8 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestStoreJetUas();
 #endif
     TestHostBare();
-    TestHostJoin98();
+    TestHostJoin98(0);
+    TestHostJoin98(1);
 #ifdef RDCU_IOT_PERF_TEST
     TestPerf();
     TestPerfBoundShutdown();

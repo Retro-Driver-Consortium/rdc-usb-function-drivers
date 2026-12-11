@@ -6,9 +6,9 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1 (0.1.5.0), 2026-12-07
+Release 1 (0.1.6.0), 2026-12-11
 
-Every INF carries the shared version `0.1.5.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.5.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF carries the shared version `0.1.6.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.6.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -36,6 +36,15 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.1.6.0
+
+- **Worker joins by fact on Windows 98 SE and ME.** The worker-thread joins of the shared WDM host (`rdcuclwh.c`), the storage power worker (`rdcumswd.c`) and the UAS front end (`rdcuasfd.c`) wait on the thread object only where the kernel is NT and reports WDM 1.10 or later; on Windows 98 and ME, whatever WDM level a raised-level shim reports, they keep their exit-event joins. This removes the controller disable and removal faults read on 98 SE and ME (record 0102, section 1; commit c5df7a7c, merged at 730990bb).
+- **Video worker end on Windows 9x.** The video stream's thread (`rdcuvdsm.c`) joins by its Exited event and ends through a tail call, so no image code runs after the signal; both saved thread fields are cleared before the creation handle is closed (record 0102; commits c5df7a7c and 25a0c7ca).
+- **Platform initialisation in the HID minidriver.** The HID minidriver image calls `RdcuPlatInit`, so its platform answer is set before a join is chosen (record 0102; commit c5df7a7c).
+- **No driver change for the UAS path reading.** The storage set's UAS path was read on Windows 95 and NT 3.1 to 4.0 through rdc-usb-windows Setup; this added a rig and a testing record only (task 18.7, `docs/testing/storage-uas-path.md`; commit 21596f22).
+- **Known issue 0004 recorded.** On Windows 98 SE, unplugging a USB disk served by `rdcumsc.sys` while Windows is still writing to it can end in a fatal exception 0E; the issue record gives the USB Tree workaround. See the mass storage limits below. Nothing in the drivers changes for it (`docs/issues/0004-98se-storage-pull-during-write.md`).
+- **Testing records.** The join-platform record and its guest readings are in `docs/testing/join-platform.md` (commits b50805b7, 212f8113, 660184ee, a4bc71a6 and d6d0ca2a).
 
 ### Release 0.1.5.0
 
@@ -91,7 +100,7 @@ These are the limits of the drivers as they stand in this release. What has not 
 - On Windows 98 SE the installer uses `rdcumsc.inf` to bind Bulk-Only and CBI where NUSB storage is absent. On Windows 98 Second Edition and later, `rdcuas.inf` supplies the separate RDC binding for UAS interfaces. A drive presented as Bulk-Only uses the mass storage driver installed for it. See [USB storage](storage.md).
 - A CD drive that refuses a lock or an eject is reported to the program; a disk's refusal is answered as success.
 - A failed SYNCHRONIZE CACHE is taken as "nothing to flush" only for ILLEGAL REQUEST 20h/00h and 24h/00h, and for a write-protected answer (DATA PROTECT 27h/00h to 02h) when no write to the drive has succeeded since its last flush; any other failure is reported.
-- Pulling a USB disk out during a large copy can end in a Disk Write Error followed by a fault, a hang or a black screen with an hourglass on Windows 98 Second Edition, and by a hang on Windows ME; the copy and the system do not recover. The 0.1.1.0 code showed the same (`docs/issues/storage-ios-pull-during-copy.md`).
+- On Windows 98 Second Edition, unplugging a USB disk served by `rdcumsc.sys` while Windows is still writing to it, as during a large copy, can end in Disk Write Error and then a fatal exception 0E in the I/O Supervisor, a fault in VMM or a black screen with an hourglass; the system does not recover and data on the disk can be lost. Let copies finish, then stop the disk with the USB Tree (Action > Safely Remove, or `RDCUTR32 /eject "id=<instance id>"` with the id from `RDCUTR32 /devices`) and unplug once its drive letter is gone. A fix is planned for the next release. On Windows ME, where Windows' own storage driver serves USB sticks, a pull during a copy can hang the system whatever the driver (rdc-usb-windows issue 0076). [Issue 0004](../issues/0004-98se-storage-pull-during-write.md)
 
 ### UAS
 

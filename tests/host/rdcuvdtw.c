@@ -43,11 +43,10 @@
  *     while its recovery holds the stream, pending until the camera stops;
  *   - a surprise removal (the WDM host stopped on the private thread, reads
  *     refused, the state change and the close succeeding), the uninitialize
- *     completed last, after the thread's end, by the timer that arms no
- *     other, the device's storage not touched after it, the join run by an
- *     item of its own in the system process, on a thread object only where
- *     IoIsWdmVersionAvailable(1, 0x10) references one, else on the thread's
- *     kept handle, and published only once its wait took the thread's end;
+ *     completed last by the timer that arms no other, the device's storage
+ *     untouched after it, the join run by its own item in the system process.
+ *     NT joins by object or kept handle. On 9x the join ends at the Exited
+ *     signal even if the thread is still in the kernel terminator;
  *     a start again after an uninitialize;
  *   - no wait inside the serialization, no wait with a spin lock held,
  *     every request completed exactly once and inside the serialization,
@@ -227,6 +226,18 @@ static void Settle(void)
 static int Pool, PoolFailAt;
 static int Waits, WaitsInClass, ThreadObjWaits, HandleWaits;
 static int Wdm110;
+static int IsNt = 1;
+
+void __stdcall RdcuPlatInit(const unsigned short *path, unsigned int bytes)
+{
+    (void)path;
+    (void)bytes;
+}
+
+int __stdcall RdcuPlatIsNt(void)
+{
+    return IsNt;
+}
 static int MapFail, Maps;
 static int ObRefs, ObRefsMade, ObRefFail, HandlesOpen;
 static int ThreadFail;
@@ -336,7 +347,7 @@ NTSTATUS KeWaitForSingleObject(PVOID o, KWAIT_REASON reason, KPROCESSOR_MODE mod
     MUST(LocksHeld == 0, "no wait with a spin lock held");
     if (IsThreadObject(o)) {
         ThreadObjWaits++;
-        MUST(Wdm110, "no wait on a thread object where WDM 1.10 is not available");
+        MUST(IsNt && Wdm110, "thread objects are only waited on on NT with WDM 1.10");
     }
     if (t == 0) {
         MUST(e->Signalled, "the test's thread never waits");
@@ -450,7 +461,7 @@ NTSTATUS PsCreateSystemThread(HANDLE *h, ACCESS_MASK access, PVOID attributes, H
 /* The thread's end: its event signalled, then the thread gone. Held by the
    test after its Exited event, it stays in the kernel: the join must wait
    for the thread itself, not a pause after the event. */
-NTSTATUS PsTerminateSystemThread(NTSTATUS status)
+NTSTATUS VDSM_STDCALL PsTerminateSystemThread(NTSTATUS status)
 {
     int t = TxCurrent(), i;
     (void)status;
@@ -470,7 +481,7 @@ NTSTATUS ObReferenceObjectByHandle(HANDLE h, ACCESS_MASK access, PVOID type, KPR
     (void)type;
     (void)mode;
     (void)info;
-    MUST(Wdm110, "the thread object referenced only where WDM 1.10 is available");
+    MUST(IsNt && Wdm110, "thread objects are only referenced on NT with WDM 1.10");
     ObRefsMade++;
     if (ObRefFail) return STATUS_INSUFFICIENT_RESOURCES;    /* the handle kept for the join */
     ObRefs++;
@@ -516,6 +527,7 @@ NTSTATUS ZwWaitForSingleObject(HANDLE h, BOOLEAN alertable, PLARGE_INTEGER timeo
          "the thread's handle waited on by the join's item in the system process at PASSIVE_LEVEL");
     MUST(IsThreadObject((PVOID)f) && f->Tx != 0 && f->Tx != t,
          "the private thread's handle waited on from another thread");
+    MUST(IsNt, "9x never waits on a thread handle");
     HandleWaits++;
     if (JoinWaitFail > 0) {
         JoinWaitFail--;
@@ -650,7 +662,7 @@ VOID STREAMAPI StreamClassCallAtNewPriority(PHW_STREAM_OBJECT stream, PVOID ext,
     } else if (priority == LowToHigh) {
         MUST(t != 0 && Co[t].Kind == KIND_LOW, "LowToHigh asked from the Low callback");
         MUST(PendHigh == NULL, "one LowToHigh step at a time");
-        if (Wdm110 && t != 0) {
+        if (IsNt && Wdm110 && t != 0) {
             /* on Windows 2000's form the class runs the step at once,
                inside this call, on the caller's thread; on 98's later */
             int was = Co[t].Irql;
@@ -2030,9 +2042,9 @@ static void Removal(int wdm110, ULONG extent)
     EQ(u->ThreadEndedAtDone, 1, "the private thread ended when the uninitialize completes");
     EQ(u->InHighAtDone, 1, "completed by the end's LowToHigh step");
     EQ(HostDeletes, 1, "the host deleted");
-    EQ(ThreadObjWaits, wdm110 && !ObRefFail ? 1 : 0,
+    EQ(ThreadObjWaits, IsNt && wdm110 && !ObRefFail ? 1 : 0,
         "the thread object waited on only where WDM 1.10 is available and referenced");
-    EQ(HandleWaits, wdm110 && !ObRefFail ? 0 : 1, "else the thread's handle waited on");
+    EQ(HandleWaits, IsNt && (!wdm110 || ObRefFail) ? 1 : 0, "only NT waits on a kept handle");
     EQ(HandlesOpen, 0, "the thread's handle closed by the join");
     EQ(ObRefs, 0, "the thread object let go");
     CHECK(HeldRanges && HeldRanges[4]->FormatSize == sizeof(KS_DATARANGE_VIDEO),
@@ -2201,6 +2213,45 @@ static void EndStall(int wdm110, int refFail)
     PrivTx = 0;
 }
 
+/* On 9x the thread may still be in the kernel terminator when the
+   last request completes. Exercise both exits at each reported level. */
+static void VmmEnd(int wdm110, int failStart)
+{
+    TSRB *r;
+    ResetCounts();
+    IsNt = 0;
+    Wdm110 = wdm110;
+    LowIrql = 1;
+    if (!failStart) {
+        r = Start();
+        EQ(r->St, STATUS_SUCCESS, "9x started");
+        EQ(HandlesOpen, 0, "9x closes the creation handle before the join");
+    }
+    StallEnd = 1;
+    EndGate.Signalled = 0;
+    if (failStart) {
+        StartFail = 1;
+        NewDevice();
+        r = Initialize();
+    } else {
+        r = Simple(SRB_UNINITIALIZE_DEVICE);
+    }
+    Advance(60);
+    EQ(r->Completed, 1, "9x joins while the thread is in the kernel terminator");
+    EQ(r->St, failStart ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS, "9x join status");
+    EQ(r->ThreadEndedAtDone, 0, "9x join does not need the kernel terminator to return");
+    EQ(HandleWaits, 0, "9x never waits on the creation handle");
+    EQ(HandlesOpen, 0, "9x leaves no creation handle open");
+    EQ(ObRefsMade, 0, "9x never references the thread object");
+    EQ(ThreadObjWaits, 0, "9x never waits on the thread object");
+    EQ(Pool, 0, "9x join releases all allocations");
+    StallEnd = 0;
+    KeSetEvent(&EndGate, IO_NO_INCREMENT, FALSE);
+    Settle();
+    PrivTx = 0;
+    IsNt = 1;
+}
+
 /* The join's wait on the thread's handle refused once (question 894): the
    uninitialize is not completed until a join takes the thread's end, the
    handle kept and the join's item asked again. */
@@ -2209,7 +2260,7 @@ static void JoinRefused(void)
     TSRB *r, *u;
     ResetCounts();
     Wdm110 = 0;
-    LowIrql = 1;            /* Windows 98's Low at APC_LEVEL */
+    LowIrql = 1;            /* exercise Low at APC_LEVEL */
     JoinWaitFail = 1;       /* the join's first wait on the handle fails */
     r = Start();
     EQ(r->St, STATUS_SUCCESS, "started for a refused join");
@@ -2234,7 +2285,7 @@ static void StartJoinRefused(void)
     TSRB *r, *u;
     ResetCounts();
     Wdm110 = 0;
-    LowIrql = 1;            /* Windows 98's Low at APC_LEVEL */
+    LowIrql = 1;            /* exercise Low at APC_LEVEL */
     StartFail = 1;          /* the thread made, the host not started */
     JoinWaitFail = 2;
     EndGate.Signalled = 0;
@@ -2553,7 +2604,7 @@ RDCU_TEST_MAIN_VOID(rdcuvdtwBody)
     MakeCamera();
     Registration();
     StartFailures();
-    StartAndInfo(0, 1);         /* Windows 98: no WDM 1.10, Low at APC_LEVEL */
+    StartAndInfo(0, 1);         /* WDM 1.0, Low at APC_LEVEL */
     Streams();
     Removal(0, 4000);
     Mismatch();
@@ -2561,10 +2612,14 @@ RDCU_TEST_MAIN_VOID(rdcuvdtwBody)
     StartAndInfo(1, 0);         /* Windows 2000: WDM 1.10 */
     Open(&SubYuy2, 0x32595559, 16, 64, 48, YUY64, 0);
     Removal(1, YUY64);
-    EndStall(0, 0);             /* Windows 98: the handle kept for the join */
+    EndStall(0, 0);             /* NT below WDM 1.10: the handle kept */
     EndStall(1, 0);             /* Windows 2000: the thread object */
     EndStall(1, 1);             /* its reference failing: the handle kept */
-    JoinRefused();              /* Windows 98: the join's wait refused once */
+    VmmEnd(0, 0);
+    VmmEnd(0, 1);
+    VmmEnd(1, 0);
+    VmmEnd(1, 1);
+    JoinRefused();              /* NT: the handle wait refused once */
     StartJoinRefused();         /* a failed start's join refused twice, the thread held */
     BootStall();
     OrdinaryEnd();

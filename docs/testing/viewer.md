@@ -233,6 +233,13 @@ deadline fails the rig's guest-exit check. Release 1 counts the 98 SE
 and ME viewer readings on their functional checks under the
 [maintainers' decision](../roadmap.md#windows-98-se-shutdown-spin-release-1-acceptance).
 
+### Video worker join (record 0102)
+
+**PASS.** Single QEMU EHCI emulator readings on Windows 98 SE and Me
+captured from an emulated YUY2 UVC webcam. After streaming stopped,
+QMP removed the camera and the test-only driver showed the 9x
+exit-event-only join. See the [9x video join record](join-platform.md#video-worker-join-record-0102).
+
 ### Remaining readings
 
 Task 8.6-R remains open. Read the 24-bit build at 16 colours on Windows

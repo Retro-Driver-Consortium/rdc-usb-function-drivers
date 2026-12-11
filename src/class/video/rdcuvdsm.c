@@ -53,6 +53,7 @@
 #include <strmini.h>
 #include <ksmedia.h>
 #include "rdcuclwh.h"
+#include "rdcuplat.h"
 #include "rdcuvdco.h"
 #include "rdcuvdfl.h"
 #include "rdcuvdfm.h"
@@ -136,7 +137,7 @@ typedef struct VsDev {
     BOOLEAN         Exiting;            /* the exit given: the timer waits for the join */
     BOOLEAN         TimerArmed;
     BOOLEAN         HaveFill;           /* a read given with Fill, held between its waits */
-    BOOLEAN         WaitThread;         /* IoIsWdmVersionAvailable(1, 0x10) (question 894) */
+    BOOLEAN         WaitThread;         /* NT with WDM 1.10 or later (question 894) */
     BOOLEAN         ThreadMade;
     PDEVICE_OBJECT  Lower;              /* ConfigInfo->PhysicalDeviceObject */
     PHW_STREAM_REQUEST_BLOCK Init;      /* SRB_INITIALIZE_DEVICE, while held */
@@ -147,7 +148,7 @@ typedef struct VsDev {
     KEVENT          Exited;             /* notification: the private thread's last act */
     KEVENT          JobReady;           /* synchronization: a job given */
     KEVENT          FrameEvent;         /* synchronization: a frame, or the timer's word to stop waiting */
-    PVOID           ThreadObj;          /* WDM 1.10 systems only: referenced, waited for, released */
+    PVOID           ThreadObj;          /* referenced only when WaitThread is set */
     HANDLE          ThreadHandle;       /* kept where the object is not: waited for, then closed */
     LONG            JobDone;            /* Interlocked: the job's result published */
     LONG            StopWait;           /* Interlocked: the fill is to end its wait */
@@ -963,14 +964,40 @@ static void VsPropJob(VS_DEV *d)
     else d->PropStatus = UvdPcGet(&d->Pc, d->Inst, d->PropId, &d->PropOut);
 }
 
+/* On x86 9x, KeSetEvent signals Exited first and returns directly into
+   the kernel's PsTerminateSystemThread. No instruction of this image
+   runs after the signal, so the join needs no pause. */
+static void VsThreadEnd(PKEVENT exited)
+{
+#if defined(_MSC_VER) && defined(_M_IX86)
+    if (!RdcuPlatIsNt()) {
+        LONG (VS_STDCALL *signal)(PKEVENT, LONG, BOOLEAN) = KeSetEvent;
+        NTSTATUS (VS_STDCALL *terminate)(NTSTATUS) = PsTerminateSystemThread;
+        __asm {
+            mov edx, exited
+            mov eax, signal
+            mov ecx, terminate
+            push 0              ; PsTerminateSystemThread: STATUS_SUCCESS
+            push 0              ; unused return address: PsTerminateSystemThread does not return
+            push 0              ; KeSetEvent: Wait = FALSE
+            push 0              ; KeSetEvent: Increment = IO_NO_INCREMENT
+            push edx
+            push ecx            ; KeSetEvent returns to PsTerminateSystemThread
+            jmp eax
+        }
+    }
+#endif
+    KeSetEvent(exited, IO_NO_INCREMENT, FALSE);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 static VOID VsThread(PVOID Context)
 {
     VS_DEV *d = (VS_DEV *)Context;
     d->BootStatus = VsStart(d);
     if (!NT_SUCCESS(d->BootStatus)) {
         KeSetEvent(&d->BootDone, IO_NO_INCREMENT, FALSE);
-        KeSetEvent(&d->Exited, IO_NO_INCREMENT, FALSE);    /* last access */
-        (void)PsTerminateSystemThread(STATUS_SUCCESS);
+        VsThreadEnd(&d->Exited);
         return;
     }
     KeSetEvent(&d->BootDone, IO_NO_INCREMENT, FALSE);
@@ -984,20 +1011,20 @@ static VOID VsThread(PVOID Context)
         InterlockedExchange(&d->JobDone, 1);
     }
     VsUndo(d);
-    KeSetEvent(&d->Exited, IO_NO_INCREMENT, FALSE);    /* last access */
-    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+    VsThreadEnd(&d->Exited);
 }
 
 /* The join (question 894; uvcwork.c 225-237; rdcuclwh.c's WhJoin), run by
    its own executive work item in the system process at PASSIVE_LEVEL, never
    in a Low step: STRMINI.H lets Low run at APC_LEVEL in a process it does
    not state, where a process-local handle can resolve to another thread's,
-   and ZwClose may not be called. The private thread's Exited event, then on
-   WDM 1.10 systems its object, or elsewhere the handle the start's item
-   kept open; the wait is on the thread, not a pause after its event, so
-   that no code of this image runs once the join has returned. The handle
-   wait's status is kept: the join is not published unless the thread's end
-   is taken. Context: the system process. */
+   and ZwClose may not be called. On 9x, KeSetEvent signals Exited first
+   and returns directly into the kernel's PsTerminateSystemThread. No
+   instruction of this image runs after the signal, so Exited needs no
+   following pause. NT also waits on the referenced object or kept handle
+   to join the thread itself.
+   If the NT handle wait fails, the caller retries the join.
+   Context: the system process. */
 static VOID VS_STDCALL VsJoinBody(VS_JOIN *j)
 {
     VS_DEV *d = j->Dev;
@@ -1017,7 +1044,7 @@ static VOID VS_STDCALL VsJoinBody(VS_JOIN *j)
             d->JoinOk = FALSE;          /* the handle kept for the next try */
         }
     } else {
-        d->JoinOk = TRUE;               /* no thread was made: nothing to wait for */
+        d->JoinOk = TRUE;               /* the Exited wait is sufficient on 9x */
     }
 }
 
@@ -1073,9 +1100,9 @@ static VOID STREAMAPI VsEndLow(PVOID Context)
 }
 
 /* The start's item (record 0044, section 3; uvcwork.c 17-26, 305-315): the
-   private thread made in the system process; its object referenced on WDM
-   1.10 systems, its handle closed then; elsewhere, and where that reference
-   fails, its handle kept for the join, as rdcuclwh.c's WhThread keeps one.
+   private thread is made in the system process. On NT keep the handle
+   when there is no object reference. On 9x the join uses Exited alone
+   and closes the handle here (record 0102).
    Context: the system process, at PASSIVE_LEVEL, from the executive work
    item. */
 static VOID VS_STDCALL VsBootBody(VS_BOOT *b)
@@ -1086,11 +1113,17 @@ static VOID VS_STDCALL VsBootBody(VS_BOOT *b)
     st = PsCreateSystemThread(&h, THREAD_ALL_ACCESS, NULL, NULL, NULL, VsThread, d);
     if (NT_SUCCESS(st)) {
         d->ThreadMade = TRUE;
-        if (d->WaitThread &&
-            !NT_SUCCESS(ObReferenceObjectByHandle(h, SYNCHRONIZE, NULL, KernelMode, &d->ThreadObj, NULL)))
-            d->ThreadObj = NULL;    /* the join then waits its handle */
-        if (d->ThreadObj) (void)ZwClose(h);
-        else d->ThreadHandle = h;
+        if (!RdcuPlatIsNt()) {
+            d->ThreadObj = NULL;
+            d->ThreadHandle = NULL;
+            (void)ZwClose(h);
+        } else {
+            if (d->WaitThread &&
+                !NT_SUCCESS(ObReferenceObjectByHandle(h, SYNCHRONIZE, NULL, KernelMode, &d->ThreadObj, NULL)))
+                d->ThreadObj = NULL;    /* the join then waits its handle */
+            if (d->ThreadObj) (void)ZwClose(h);
+            else d->ThreadHandle = h;
+        }
     } else d->BootStatus = st;
 }
 
@@ -1611,7 +1644,7 @@ static VOID STREAMAPI VsReceive(PHW_STREAM_REQUEST_BLOCK s)
         KeInitializeEvent(&d->FrameEvent, SynchronizationEvent, FALSE);
         KeInitializeEvent(&d->Join.Done, SynchronizationEvent, FALSE);
         ExInitializeWorkItem(&d->JoinItem, VsJoinItem, &d->Join);
-        d->WaitThread = IoIsWdmVersionAvailable(1, 0x10);
+        d->WaitThread = (BOOLEAN)(RdcuPlatIsNt() && IoIsWdmVersionAvailable(1, 0x10));
         UvFlowInitialize(&d->Flow);
         d->BootStatus = STATUS_SUCCESS;
         d->Init = s;
@@ -1740,6 +1773,9 @@ static VOID STREAMAPI VsTimeout(PHW_STREAM_REQUEST_BLOCK s)
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 {
     HW_INITIALIZATION_DATA init;
+
+    RdcuPlatInit(Path != NULL ? (const unsigned short *)Path->Buffer : NULL,
+                 Path != NULL ? (unsigned int)Path->Length : 0);
     /* the image held while anything of it can be called back (rdcuclaw.h;
        record 0031, section 14, questions 930 and 933): without it the
        WDM host's start binds nothing */

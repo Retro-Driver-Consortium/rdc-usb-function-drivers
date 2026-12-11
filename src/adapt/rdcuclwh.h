@@ -7,7 +7,8 @@
  * services"; record 0030, section 2.1, item 3). It knows no device kind.
  *
  * DRAFT, as the contract is (draft 0.3). How a front end uses it: at its
- * DriverEntry, RdcuClAwImage with its driver object (rdcuclaw.h, the
+ * DriverEntry, RdcuPlatInit with its registry path (rdcuplat.h) and
+ * RdcuClAwImage with its driver object (rdcuclaw.h, the
  * image's hold; without it no start binds); at its start request, once
  * the bus below has completed it, RdcuClWhCreate with the core's class
  * table and the settings it read, then RdcuClWhStart on
@@ -67,10 +68,9 @@ RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values,
    function unbound and no thread left; the host may be started again or
    deleted. RDCUCL_E_BUSY: already started. The bind holds the image for
    the session before its first request and before any thread is made
-   (rdcuclaw.h; record 0031, section 14, question 930), so a thread whose
-   end RdcuClWhStop takes by its event and a pause, where
-   IoIsWdmVersionAvailable does not answer 1.10 (98, ME, 95 under
-   WINWDM.386), is never unloaded under.
+   (rdcuclaw.h; record 0031, section 14, question 930). On VMM or when
+   WDM 1.10 is unavailable, RdcuClWhStop waits for the thread's end event
+   and pauses. The image hold covers the thread's final instructions.
    Context: work (PASSIVE_LEVEL) in the system process, where
    PsCreateSystemThread is to be called on Windows 98, ME and 2000: the
    front end's start path, on the thread that delivers its start request

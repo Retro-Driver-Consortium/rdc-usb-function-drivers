@@ -357,3 +357,10 @@ control that waited for a drive it did not have, or one named a control
 that did unplug), or were stopped or never ran; they are not used here,
 except `-ctl2`'s screens and serial log and `-lp1`'s root hub line
 above.
+
+## Storage power-worker emulator reading (record 0102)
+
+**PASS.** A single Windows 95 OSR2 QEMU xHCI emulator reading used the
+StoreJet UAS model. The test-only storage driver completed its
+power-worker exit-event join after QMP removal. See the
+[storage power-worker record](join-platform.md#storage-power-worker-emulator-reading).
