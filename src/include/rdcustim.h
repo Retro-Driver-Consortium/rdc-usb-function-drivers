@@ -53,6 +53,7 @@ typedef struct RdcuStorageTiming {
 #define RDCUST_PROGRESS      0x10UL
 #define RDCUST_UNCERTAIN     0x20UL
 #define RDCUST_REPLAY_SAFE   0x40UL
+#define RDCUST_ENGINE_LOCAL  0x80UL
 
 typedef struct RdcuStorageProof {
     ULONG Flags;

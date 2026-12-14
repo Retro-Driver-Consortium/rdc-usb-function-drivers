@@ -5421,13 +5421,21 @@ static void TestDeferredBatches(void)
 static void TestUnsentAsyncResults(void)
 {
     static const unsigned long delays[] = { 100, 500, 1000 };
-    int shortage, attempt;
+    int scenario, attempt;
 
-    for (shortage = 0; shortage < 2; shortage++) {
+    for (scenario = 0; scenario < 3; scenario++) {
         RDCUMS_IS_REC *rec = StartAsyncDisk();
+        RDCUMS_IS_IO *io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+        int shortage = scenario != 0;
+        int recover = scenario == 2;
 
-        (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
+        /* A write refused for lack of resources can succeed on its third retry. */
         for (attempt = 0; attempt < 4 && asyncReq != NULL; attempt++) {
+            if (recover && attempt == 3) {
+                CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+                (void)RdcuMsIsDpc();
+                break;
+            }
             CompleteAsync((UCHAR)(shortage ? RDCUMS_S_RESOURCE : RDCUMS_S_ERROR),
                           (UCHAR)(shortage ? 0 : 0x08), RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
             (void)RdcuMsIsDpc();
@@ -5438,9 +5446,16 @@ static void TestUnsentAsyncResults(void)
                 (void)RdcuMsIsDpc();
             }
         }
-        check(attempt == 4 && ndone == 1 && rec->FenceGen == 0 && rec->InUse == 0 &&
-              doneStatus[0] == (shortage ? RDCUMS_IP_S_MEMORY_ERROR : RDCUMS_IP_S_TIME_OUT),
-              "unsent write: retry exhaustion reports the cause without fencing");
+        if (recover) {
+            check(attempt == 3 && asyncSubmits == 4 && rec->Counts.Retries == 3 &&
+                  ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_RETRIED &&
+                  rec->FenceGen == 0 && rec->InUse == 0,
+                  "unsent write: the third resource retry completes the original IOP");
+        } else {
+            check(attempt == 4 && ndone == 1 && rec->FenceGen == 0 && rec->InUse == 0 &&
+                  doneStatus[0] == (shortage ? RDCUMS_IP_S_MEMORY_ERROR : RDCUMS_IP_S_TIME_OUT),
+                  "unsent write: retry exhaustion reports the cause without fencing");
+        }
         RdcuMsIsSide.Left(NULL, &disk);
         Drop();
     }

@@ -707,6 +707,26 @@ static RDCUMS_UNIT units[RDCUMS_WD_UNITS + 2];
 static int unitsToArrive;       /* how many arrive inside the core's start */
 static int arrivedNow;
 
+void RdcuMsSetControlEx(RDCUMS_UNIT *Unit, RDCUMS_CONTROL_EX Control)
+{
+    (void)Unit;
+    (void)Control;
+}
+
+RDCUCL_STATUS RdcuClDevControlEx(RDCUCL_DEV *dev, const UCHAR *setup,
+                                 PVOID buffer, ULONG length, ULONG timeout_ms, ULONG *bytes,
+                                 BOOLEAN *submitted)
+{
+    (void)dev;
+    (void)setup;
+    (void)buffer;
+    (void)length;
+    (void)timeout_ms;
+    *bytes = 0;
+    *submitted = FALSE;
+    return RDCUCL_E_REFUSED;
+}
+
 void RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out)
 {
     memset(Out, 0, sizeof(*Out));

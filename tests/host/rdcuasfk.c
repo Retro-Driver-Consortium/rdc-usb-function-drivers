@@ -191,7 +191,6 @@ static void FkSense(FK_TASK *t, UCHAR status, BOOLEAN withSense)
 #define FK_ACT_PROBE_ATTENTION 11UL
 #define FK_ACT_NO_MEDIUM       12UL
 #define FK_ACT_NOT_READY       13UL
-#define FK_ACT_CLEAN_REFUSAL   14UL
 
 static void FkSpecialSense(FK_TASK *t, UCHAR key, UCHAR asc, UCHAR ascq)
 {

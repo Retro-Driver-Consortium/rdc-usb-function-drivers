@@ -103,15 +103,19 @@ LONG RdcuIoPerfSubmit(RDCUCL_XFER *x, RDCU_IOT_ROUTE *route, int data)
 }
 
 LONG RdcuIoPerfControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer,
-                       ULONG length, ULONG timeout, ULONG *bytes, RDCU_IOT_ROUTE *route)
+                       ULONG length, ULONG timeout, ULONG *bytes, RDCU_IOT_ROUTE *route,
+                       BOOLEAN *submitted)
 {
     if (PerfRefuse == 1) {
+        if (submitted != NULL) {
+            *submitted = FALSE;
+        }
         return RDCUCL_E_GONE;
     }
     if (route->First == 0) {
         route->First = RdcuIoTrNow();
     }
-    return RdcuClDevControl(dev, setup, buffer, length, timeout, bytes);
+    return FakeLeControlEx(dev, setup, buffer, length, timeout, bytes, submitted);
 }
 #endif
 
@@ -141,6 +145,7 @@ typedef struct {
     ULONG   Length;
     ULONG   TimeoutMs;
     int     DataNull;
+    BOOLEAN Timed;
 } XT_SEEN;
 
 /* An answer forced on the next command of the operation code (0xFF any). */
@@ -152,6 +157,7 @@ typedef struct {
     UCHAR   SenseLength;    /* given (may be more than 18, as a fault) */
     UCHAR   Sense[18];
     ULONG   Transferred;
+    ULONG   ProofFlags;
 } XT_FORCE;
 
 static XT_UNIT Units[XT_UNITS];
@@ -166,6 +172,7 @@ static int TimedSplit;
 static int SplitFirstProgress;
 static ULONG WriteLba[4];       /* each write's first block */
 static int NWrites;
+static ULONG ShortSenseBytes;   /* a REQUEST SENSE answers with this many bytes when set */
 static UCHAR NoSenseKey;        /* the key a REQUEST SENSE answers with */
 static int GoneAfter = -1;      /* commands from this one on answered NO_DEVICE; -1 none */
 
@@ -224,6 +231,7 @@ static void XtCommand(void *Context, RDCUMS_XCMD *c)
         Seen[NSeen].Length = c->DataLength;
         Seen[NSeen].TimeoutMs = c->TimeoutMs;
         Seen[NSeen].DataNull = (c->Data == NULL);
+        Seen[NSeen].Timed = c->Timed;
         NSeen++;
     }
     c->SenseLength = 0;
@@ -255,6 +263,7 @@ static void XtCommand(void *Context, RDCUMS_XCMD *c)
         Answer(c, Force.Status, Force.ScsiStatus, Force.Transferred);
         memcpy(c->Sense, Force.Sense, 18);
         c->SenseLength = Force.SenseLength;
+        c->Proof.Flags = Force.ProofFlags;
         if (Force.Transferred != 0 && d != NULL) {
             for (i = 0; i < Force.Transferred && i < c->DataLength; i++) {
                 d[i] = (UCHAR)i;
@@ -290,6 +299,9 @@ static void XtCommand(void *Context, RDCUMS_XCMD *c)
         return;
     case 0x03:                                  /* REQUEST SENSE */
         n = c->DataLength < 18 ? c->DataLength : 18;
+        if (ShortSenseBytes != 0 && ShortSenseBytes < n) {
+            n = ShortSenseBytes;
+        }
         {
             UCHAR s[18];
             SenseOf(s, NoSenseKey, (UCHAR)(NoSenseKey != 0 ? 0x44 : 0), 0);
@@ -373,6 +385,7 @@ static RDCUMS_UNIT *LeftLast;
 void RdcuMsUnitArrived(RDCUCL_HOST *Host, RDCUMS_UNIT *Unit)
 {
     (void)Host;
+    RdcuMsSetControlEx(Unit, FakeLeControlEx);
     if (NArrived < 16) {
         Arrived[NArrived] = Unit;
     }
@@ -425,6 +438,7 @@ static void Start(ULONG units)
     NChanged = 0;
     LeftLast = NULL;
     NoSenseKey = 0;
+    ShortSenseBytes = 0;
     CommandHook = NULL;
     Inst = NULL;
     memset(&Xp, 0, sizeof(Xp));
@@ -490,11 +504,10 @@ static void Finish(int kept, int line)
     Check(ClFhViolations() == 0, "no service called against its rules", line);
 }
 
-/* A request run now (RdcuMsExecute), in work context. */
 static UCHAR SenseBuf[18];
 static RDCUMS_REQ Req;
 
-static void Run(RDCUMS_UNIT *u, const UCHAR *cdb, UCHAR len, UCHAR dir, void *data, ULONG length)
+static void MakeRequest(RDCUMS_UNIT *u, const UCHAR *cdb, UCHAR len, UCHAR dir, void *data, ULONG length)
 {
     memset(&Req, 0, sizeof(Req));
     memset(SenseBuf, 0, sizeof(SenseBuf));
@@ -506,6 +519,12 @@ static void Run(RDCUMS_UNIT *u, const UCHAR *cdb, UCHAR len, UCHAR dir, void *da
     Req.Sense = SenseBuf;
     Req.Data = data;
     Req.DataLength = length;
+}
+
+/* A request run now (RdcuMsExecute), in work context. */
+static void Run(RDCUMS_UNIT *u, const UCHAR *cdb, UCHAR len, UCHAR dir, void *data, ULONG length)
+{
+    MakeRequest(u, cdb, len, dir, data, length);
     RdcuMsExecute(Inst, &Req);
 }
 
@@ -530,6 +549,7 @@ static void Arm(UCHAR op, UCHAR status, UCHAR scsi, UCHAR key, UCHAR asc, UCHAR 
     SenseOf(Force.Sense, key, asc, 0);
     Force.SenseLength = senseLen;
     Force.Transferred = moved;
+    Force.ProofFlags = 0;
 }
 
 static UCHAR Big[0x200200];
@@ -633,7 +653,45 @@ static void TestQualification(void)
     }
 }
 
+/* Delay the first stage after admission has sampled its cutoff. */
+static ULONG NativeLaunchStallMs;
+
+static void StallAfterAdmission(void)
+{
+    ClFhAfterUnlock = NULL;
+    ClFhAdvance(NativeLaunchStallMs);
+}
+
+static BOOLEAN AdmitThenStall(PVOID context)
+{
+    *(int *)context = 1;
+    ClFhAfterUnlock = StallAfterAdmission;
+    return TRUE;
+}
+
+static void SetNativeTiming(void)
+{
+    Req.Flags = RDCUMS_RQ_TIMED;
+    Req.Timing.AcceptedMs = RdcuClClockMs();
+    Req.Timing.ActiveMs = 20000UL;
+    Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+}
+
+static void SetNativeLaunchStall(int *admitted, ULONG stallMs)
+{
+    *admitted = 0;
+    NativeLaunchStallMs = stallMs;
+    SetNativeTiming();
+    Req.Timing.TryDispatch = AdmitThenStall;
+    Req.Timing.Context = admitted;
+}
+
 static UCHAR CbiOp;
+static int CbiProtectSense;
+static int CbiFailFlush;
+static int CbiFailAdsc;
+static UCHAR CbiFailCommand;
+static UCHAR CbiStallCommand;
 static int CbiBadReset;
 static int CbiRejectWrite;
 static int CbiFailWriteData;
@@ -649,6 +707,16 @@ static RDCUCL_STATUS CbiTestControl(const UCHAR *setup, PVOID buffer, ULONG want
     }
     *n = want;
     CbiOp = cdb[0];
+    if (CbiOp == 0x2A && CbiFailAdsc) {
+        CbiFailAdsc = 0;
+        *n = 0;
+        return RDCUCL_E_NOMEM;
+    }
+    if (CbiOp == CbiStallCommand && CbiStallCommand != 0) {
+        CbiStallCommand = 0;
+        *n = 0;
+        return RDCUCL_E_STALL;
+    }
     if (CbiOp == 0x2A && CbiRejectWrite) {
         CbiRejectWrite = 0;
         *n = 0;
@@ -692,6 +760,12 @@ static void CbiTestWait(RDCUCL_HOST *host, PVOID context)
             }
             if (CbiOp == 0x1D && CbiBadReset) {
                 data[1] = 1;
+            } else if (CbiOp == CbiFailCommand && CbiFailCommand != 0) {
+                data[1] = 1;
+                CbiFailCommand = 0;
+            } else if (CbiOp == 0x35 && CbiFailFlush) {
+                data[1] = 1;
+                CbiFailFlush = 0;
             }
         } else if (CbiOp == 0x12 && x->Length >= 36) {
             data[4] = 31;
@@ -701,7 +775,9 @@ static void CbiTestWait(RDCUCL_HOST *host, PVOID context)
         } else if (CbiOp == 0x5A && x->Length >= 8) {
             data[1] = 6;
         } else if (CbiOp == 0x03 && x->Length >= 18) {
-            if (CbiFailWriteData == 1) {
+            if (CbiProtectSense) {
+                SenseOf(data, 7, 0x27, 0);
+            } else if (CbiFailWriteData == 1) {
                 SenseOf(data, 0x0B, 0, 0);
             } else {
                 SenseOf(data, 6, 0x29, 0);
@@ -711,7 +787,7 @@ static void CbiTestWait(RDCUCL_HOST *host, PVOID context)
     }
 }
 
-static void TestCbiQualification(void)
+static void AttachCbi(int badReset)
 {
     static const UCHAR cfg[] = {
         9, 2, 39, 0, 1, 1, 0, 0x80, 50,
@@ -720,22 +796,29 @@ static void TestCbiQualification(void)
         7, 5, 0x02, 2, 64, 0, 0,
         7, 5, 0x83, 3, 2, 0, 1
     };
+    Start(1);
+    FakeLe.Config = cfg;
+    FakeLe.ConfigLength = sizeof(cfg);
+    FakeLe.ControlAnswer = CbiTestControl;
+    Host.WaitHook = CbiTestWait;
+    CbiBadReset = badReset;
+    CbiRejectWrite = CbiFailWriteData = CbiProtectSense = CbiFailFlush = 0;
+    CbiFailAdsc = CbiFailCommand = CbiStallCommand = 0;
+    CbiResets = CbiProbes = 0;
+    ClFhEnter(&Host, CLFH_ENT_ATTACH);
+    CHECK(RdcuMsClass.Attach(&Host, FakeLeDev(), 0, &Inst) == RDCUCL_OK,
+          "native CBI attach");
+    ClFhLeave(&Host, CLFH_ENT_ATTACH);
+    ClFhSetContext(CLFH_CTX_WORK);
+    CHECK(NArrived == 1 && CbiResets == 0, "CBI attach reads fixed medium");
+}
+
+static void TestCbiQualification(void)
+{
     int fail;
 
     for (fail = 0; fail <= 1; fail++) {
-        Start(1);
-        FakeLe.Config = cfg;
-        FakeLe.ConfigLength = sizeof(cfg);
-        FakeLe.ControlAnswer = CbiTestControl;
-        Host.WaitHook = CbiTestWait;
-        CbiBadReset = fail;
-        CbiResets = CbiProbes = 0;
-        ClFhEnter(&Host, CLFH_ENT_ATTACH);
-        CHECK(RdcuMsClass.Attach(&Host, FakeLeDev(), 0, &Inst) == RDCUCL_OK,
-              "native CBI attach");
-        ClFhLeave(&Host, CLFH_ENT_ATTACH);
-        ClFhSetContext(CLFH_CTX_WORK);
-        CHECK(NArrived == 1 && CbiResets == 0, "CBI attach reads fixed medium");
+        AttachCbi(fail);
         if (Inst != NULL) {
             Qualified = Proved = 0;
             CbiProbes = 0;
@@ -794,10 +877,21 @@ static void TestCbiQualification(void)
                 FakeLe.PipeCancelStatus = RDCUCL_E_REFUSED;
                 RdcuMsExecute(Inst, &Req);
                 CHECK(Req.Status == RDCUMS_S_ISOLATED &&
-                      (Req.Proof.Flags & (RDCUST_UNCERTAIN | RDCUST_HANDBACK |
-                                          RDCUST_TASK_ENDED | RDCUST_REPLAY_SAFE)) == RDCUST_UNCERTAIN &&
+                      Req.Proof.Flags == RDCUST_NEVER_STARTED &&
                       CbiResets == 4,
-                      "timed CBI: failed drain isolates before reset and supplies no handback or task end");
+                      "timed CBI: failed recovery drain isolates before ADSC without handback");
+
+                CbiFailWriteData = 0;
+                RdcuMsExecute(Inst, &Req);
+                CHECK(CbiResets == 5 && Req.Status == RDCUMS_S_SUCCESS,
+                      "timed CBI: successful recovery lets the next write reach the device");
+                CbiFailWriteData = 2;
+                FakeLe.PipeCancelStatus = RDCUCL_E_REFUSED;
+                RdcuMsExecute(Inst, &Req);
+                CHECK(Req.Status == RDCUMS_S_ISOLATED &&
+                      Req.Proof.Flags == (RDCUST_DISPATCHED | RDCUST_UNCERTAIN) &&
+                      CbiResets == 5,
+                      "timed CBI: a failed drain after ADSC isolates a dispatched write");
                 CbiFailWriteData = 0;
             }
         }
@@ -805,6 +899,62 @@ static void TestCbiQualification(void)
         CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
               "CBI qualifier retires the unit and uses the contract's work context");
     }
+}
+
+static void TestCbiDirty(void)
+{
+    UCHAR cdb[10];
+    ULONG controls;
+    ULONG resets;
+    int admitted;
+
+    AttachCbi(0);
+    if (Inst != NULL && NArrived == 1) {
+        Read10(cdb, 0, 1);
+        cdb[0] = 0x2A;
+        CbiProtectSense = 1;
+        controls = FakeLe.Controls;
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        SetNativeLaunchStall(&admitted, 41000UL);
+        RdcuMsExecute(Inst, &Req);
+        CHECK(admitted && ClFhAfterUnlock == NULL && Req.Status == RDCUMS_S_ISOLATED &&
+              Req.Proof.DispatchMs == Req.Timing.AcceptedMs &&
+              FakeLe.Controls == controls, "CBI: admitted write expires before submitting ADSC");
+        ClFhAfterUnlock = NULL;
+        CbiFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !CbiFailFlush,
+              "CBI: a write that sent no ADSC leaves the unit clean");
+
+        controls = FakeLe.Controls;
+        resets = CbiResets;
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        SetNativeLaunchStall(&admitted, 21000UL);
+        RdcuMsExecute(Inst, &Req);
+        CHECK(admitted && ClFhAfterUnlock == NULL && Req.Status == RDCUMS_S_TIMEOUT &&
+              Req.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK) &&
+              Req.Proof.DispatchMs == Req.Timing.AcceptedMs && Req.Proof.ActiveMs == 20000UL &&
+              FakeLe.Controls == controls + 1 && CbiResets == resets + 1,
+              "CBI: only the recovery ADSC reaches the device after the write cutoff");
+        ClFhAfterUnlock = NULL;
+        CbiFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !CbiFailFlush,
+              "CBI: recovery after an unsent write leaves the unit clean");
+
+        CbiFailWriteData = 1;
+        Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+              Req.Transferred == 0 && Req.SenseLength == 18 &&
+              SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+              "untimed CBI: a zero-byte write stall returns DATA PROTECT");
+        CbiFailWriteData = 0;
+        CbiFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !CbiFailFlush,
+              "untimed CBI: a stalled data phase leaves the unit dirty");
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "CBI: a good flush clears the unit");
+    }
+    Detach();
+    CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+          "CBI dirty tests retire the device and use the contract's work context");
 }
 
 static ULONG BotTag;
@@ -815,11 +965,17 @@ static UCHAR BotAsc;
 static UCHAR BotAscq;
 static int BotFailed;
 static int BotMoved;
+static ULONG BotWriteResidue;
+static int BotBogusInquiryResidue;
 static int BotCutoff;
 static int BotDeferred;
 static ULONG BotSenseReads;
 static int BotDataPending;
 static int BotRemovable;
+static int BotFailFlush;
+static int BotFailCbw;
+static UCHAR BotFailCommand;
+static ULONG BotCbws;
 
 static void BotTestWait(RDCUCL_HOST *host, PVOID context)
 {
@@ -842,18 +998,26 @@ static void BotTestWait(RDCUCL_HOST *host, PVOID context)
         got = x->Length;
         status = RDCUCL_OK;
         if (pipe->Address == 0x02 && got == 31 && RdcuClUtGet32(data) == 0x43425355UL) {
+            BotCbws++;
             BotTag = RdcuClUtGet32(data + 4);
             BotLength = RdcuClUtGet32(data + 8);
             BotOp = data[15];
+            if (BotOp == 0x2A && BotFailCbw) {
+                BotFailCbw = 0;
+                CHECK(FakeLeComplete(pipe, RDCUCL_E_NOMEM, 0), "BOT model completes an accepted CBW with NOMEM");
+                return;
+            }
             BotDataPending = BotLength != 0;
             if (BotOp == 0x03) {
                 BotSenseReads++;
             }
         } else if (BotDataPending) {
             BotDataPending = 0;
-            if (BotFailed && (BotOp == 0x28 || BotOp == 0x2A)) {
+            if (BotFailed && (BotOp == 0x28 || BotOp == 0x2A || BotOp == 0x2E)) {
                 got = BotMoved ? got : 0;
                 status = BotFailed == 2 ? RDCUCL_E_IO : RDCUCL_E_STALL;
+            } else if (BotOp == BotFailCommand && BotFailCommand != 0) {
+                got = 0;
             } else if (pipe->Address == 0x81) {
                 memset(data, 0, got);
                 if (BotOp == 0x12 && got >= 36) {
@@ -875,13 +1039,22 @@ static void BotTestWait(RDCUCL_HOST *host, PVOID context)
             memset(data, 0, got);
             RdcuClUtPut32(data, 0x53425355UL);
             RdcuClUtPut32(data + 4, BotTag);
-            if (BotFailed && (BotOp == 0x28 || BotOp == 0x2A)) {
-                RdcuClUtPut32(data + 8, BotLength);
+            if (BotFailed && (BotOp == 0x28 || BotOp == 0x2A || BotOp == 0x2E)) {
+                RdcuClUtPut32(data + 8, BotWriteResidue != 0 ? BotWriteResidue : BotLength);
                 data[12] = 1;
                 BotFailed = 0;
                 if (BotCutoff) {
                     ClFhAdvance(21501UL);
                 }
+            } else if (BotOp == BotFailCommand && BotFailCommand != 0) {
+                RdcuClUtPut32(data + 8, BotLength);
+                data[12] = 1;
+                BotFailCommand = 0;
+            } else if (BotOp == 0x12 && BotBogusInquiryResidue) {
+                RdcuClUtPut32(data + 8, BotLength);
+            } else if (BotOp == 0x35 && BotFailFlush) {
+                data[12] = 1;
+                BotFailFlush = 0;
             }
         }
         CHECK(FakeLeComplete(pipe, status, got), "BOT model completes submitted transfer");
@@ -898,7 +1071,7 @@ static void BotStallBeforeLaunch(void)
     }
 }
 
-static void TestBotTimedSense(void)
+static void AttachBot(int removable, int bogusInquiryResidue)
 {
     static const UCHAR cfg[] = {
         9, 2, 32, 0, 1, 1, 0, 0x80, 50,
@@ -906,6 +1079,26 @@ static void TestBotTimedSense(void)
         7, 5, 0x81, 2, 64, 0, 0,
         7, 5, 0x02, 2, 64, 0, 0
     };
+    Start(1);
+    FakeLe.Config = cfg;
+    FakeLe.ConfigLength = sizeof(cfg);
+    Host.WaitHook = BotTestWait;
+    BotFailed = BotCutoff = BotDeferred = BotFailFlush = 0;
+    BotFailCbw = BotFailCommand = 0;
+    BotCbws = BotSenseReads = 0;
+    BotRemovable = removable;
+    BotBogusInquiryResidue = bogusInquiryResidue;
+    BotWriteResidue = 0;
+    ClFhEnter(&Host, CLFH_ENT_ATTACH);
+    CHECK(RdcuMsClass.Attach(&Host, FakeLeDev(), 0, &Inst) == RDCUCL_OK,
+          "native BOT attach");
+    ClFhLeave(&Host, CLFH_ENT_ATTACH);
+    ClFhSetContext(CLFH_CTX_WORK);
+    CHECK(NArrived == 1 && Arrived[0] != NULL, "BOT disk is available");
+}
+
+static void TestBotTimedSense(void)
+{
     RDCUMS_UNIT_INFO info;
     ULONG proof;
     ULONG reads;
@@ -916,18 +1109,7 @@ static void TestBotTimedSense(void)
     last = 12;
 #endif
     for (i = 0; i <= last; i++) {
-        Start(1);
-        FakeLe.Config = cfg;
-        FakeLe.ConfigLength = sizeof(cfg);
-        Host.WaitHook = BotTestWait;
-        BotFailed = 0;
-        BotRemovable = i >= 3 && i < 9;
-        ClFhEnter(&Host, CLFH_ENT_ATTACH);
-        CHECK(RdcuMsClass.Attach(&Host, FakeLeDev(), 0, &Inst) == RDCUCL_OK,
-              "native BOT attach");
-        ClFhLeave(&Host, CLFH_ENT_ATTACH);
-        ClFhSetContext(CLFH_CTX_WORK);
-        CHECK(NArrived == 1 && Arrived[0] != NULL, "BOT disk is available");
+        AttachBot(i >= 3 && i < 9, 0);
         if (Inst == NULL || NArrived != 1) {
             Detach();
             return;
@@ -1053,6 +1235,378 @@ static void TestBotTimedSense(void)
         CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
               "timed BOT retires the device and uses the contract's work context");
     }
+}
+
+static void TestBotDirty(void)
+{
+    UCHAR cdb[10];
+    ULONG cbws;
+    ULONG controls;
+    int admitted;
+    int i;
+
+    Read10(cdb, 0, 1);
+    cdb[0] = 0x2A;
+    AttachBot(0, 0);
+    if (Inst != NULL && NArrived == 1) {
+        BotKey = 7;
+        BotAsc = 0x27;
+        BotAscq = 0;
+        for (i = 0; i <= 1; i++) {
+            BotFailed = 1;
+            BotMoved = i;
+            Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+            CHECK(!BotFailed && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                  Req.Transferred == 0 && SenseBuf[2] == 7 && SenseBuf[12] == 0x27,
+                  "BOT: failed write with full CSW residue reports DATA PROTECT and zero bytes");
+            BotFailFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == (i ? RDCUCL_E_IO : RDCUCL_OK) && !BotFailFlush,
+                  i ? "BOT: raw data progress leaves the unit dirty despite full residue" :
+                      "BOT: a refusal with zero data progress leaves the unit clean");
+        }
+
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "BOT: a successful flush clears the dirty unit");
+        BotFailed = 1;
+        BotMoved = 0;
+        BotWriteResidue = 256;
+        Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        CHECK(!BotFailed && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+              Req.Transferred == 0 && SenseBuf[2] == 7 && SenseBuf[12] == 0x27,
+              "BOT: the failed CSW reports partial residue after a zero-byte data phase");
+        BotFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !BotFailFlush,
+              "BOT: partial residue on the failed write leaves the unit dirty");
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "BOT: a good flush clears the partial-residue case");
+
+        for (i = 0; i <= 1; i++) {
+            cbws = BotCbws;
+            Req.Flags = RDCUMS_RQ_TIMED | (i ? RDCUMS_RQ_QUIET : 0);
+            Req.Timing.AcceptedMs = RdcuClClockMs();
+            Req.Timing.ActiveMs = 20000UL;
+            Req.Timing.DeadlineMs = Req.Timing.AcceptedMs;
+            RdcuMsExecute(Inst, &Req);
+            CHECK(Req.Status == RDCUMS_S_TIMEOUT && BotCbws == cbws &&
+                  (Req.Proof.Flags & RDCUST_NEVER_STARTED) != 0,
+                  "BOT: expired regular or quiet write does not send a CBW");
+            BotFailFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !BotFailFlush,
+                  "BOT: a write rejected before dispatch leaves the unit clean");
+        }
+
+        cbws = BotCbws;
+        controls = FakeLe.Controls;
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        SetNativeLaunchStall(&admitted, 41000UL);
+        RdcuMsExecute(Inst, &Req);
+        CHECK(admitted && ClFhAfterUnlock == NULL && Req.Status == RDCUMS_S_ISOLATED &&
+              Req.Proof.DispatchMs == Req.Timing.AcceptedMs &&
+              BotCbws == cbws && FakeLe.Controls == controls,
+              "BOT: admitted write expires before submitting a CBW or reset");
+        ClFhAfterUnlock = NULL;
+        BotFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !BotFailFlush,
+              "BOT: a write that sent no transfer leaves the unit clean");
+
+        cbws = BotCbws;
+        controls = FakeLe.Controls;
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        SetNativeLaunchStall(&admitted, 21000UL);
+        RdcuMsExecute(Inst, &Req);
+        CHECK(admitted && ClFhAfterUnlock == NULL && Req.Status == RDCUMS_S_TIMEOUT &&
+              Req.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK) &&
+              Req.Proof.DispatchMs == Req.Timing.AcceptedMs && Req.Proof.ActiveMs == 20000UL &&
+              BotCbws == cbws && FakeLe.Controls == controls + 1 &&
+              FakeLe.LastSetup[0] == 0x21 && FakeLe.LastSetup[1] == 0xFF,
+              "BOT: recovery sends a class reset after the cutoff rejects the CBW");
+        ClFhAfterUnlock = NULL;
+        BotFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !BotFailFlush,
+              "BOT: recovery after an unsent write leaves the unit clean");
+    }
+    Detach();
+    CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+          "BOT dirty tests retire the device and use the contract's work context");
+
+    /* A known bogus residue leaves a full-residue CSW unable to prove no
+       data moved. Native proof is the write's only movement evidence. */
+    AttachBot(0, 1);
+    if (Inst != NULL && NArrived == 1) {
+        BotKey = 7;
+        BotAsc = 0x27;
+        BotAscq = 0;
+        BotFailed = 1;
+        BotMoved = 0;
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        Req.Flags = RDCUMS_RQ_TIMED;
+        Req.Timing.AcceptedMs = RdcuClClockMs();
+        Req.Timing.ActiveMs = 20000UL;
+        Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+        RdcuMsExecute(Inst, &Req);
+        CHECK(!BotFailed && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+              Req.Transferred == 0 && SenseBuf[0] == 0x70 && SenseBuf[2] == 7 &&
+              SenseBuf[12] == 0x27 && SenseBuf[13] == 0 &&
+              (Req.Proof.Flags & (RDCUST_UNCERTAIN | RDCUST_PROGRESS)) == RDCUST_UNCERTAIN,
+              "timed BOT: a zero-byte stall with current DATA PROTECT leaves native uncertainty");
+        BotFailFlush = 1;
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !BotFailFlush,
+              "timed BOT: native uncertainty leaves the unit dirty");
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "BOT: a good flush clears the timed case");
+
+        for (i = 0; i < 3; i++) {
+            cdb[0] = (UCHAR)(i == 1 ? 0x2E : 0x2A);  /* WRITE AND VERIFY passes through */
+            MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+            Req.Flags = (UCHAR)(i == 2 ? RDCUMS_RQ_QUIET : 0);
+            BotFailed = 1;
+            RdcuMsExecute(Inst, &Req);
+            CHECK(!BotFailed && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                  Req.Transferred == 0 && Req.SenseLength == 18 &&
+                  SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+                  "untimed BOT: a zero-byte write stall returns DATA PROTECT");
+            BotFailFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !BotFailFlush,
+                  "untimed BOT: a stalled write with untrusted residue leaves the unit dirty");
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "BOT: a good flush clears the untimed case");
+        }
+    }
+    Detach();
+    CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+          "timed BOT dirty test retires the device and uses the contract's work context");
+}
+
+static const struct {
+    UCHAR Op, Byte1, Length;
+    ULONG DataLength;
+    int Dirty;
+} NoDataCdbs[] = {
+    { 0x04, 0x00,  6, 512, 1 },   /* FORMAT UNIT without FMTDATA */
+    { 0x93, 0x01, 16, 512, 1 },   /* WRITE SAME(16) with NDOB */
+    { 0x04, 0x10,  6, 512, 0 },   /* FORMAT UNIT with parameters */
+    { 0x93, 0x00, 16, 512, 0 },   /* WRITE SAME(16) with data */
+    { 0x41, 0x08, 10, 512, 1 },   /* WRITE SAME(10) with UNMAP */
+    { 0x41, 0x10, 10, 512, 1 },   /* WRITE SAME(10) with ANCHOR */
+    { 0x41, 0x01, 10, 512, 0 },   /* WRITE SAME(10) has no NDOB bit */
+    { 0x93, 0x08, 16, 512, 1 },   /* WRITE SAME(16) with UNMAP */
+    { 0x93, 0x10, 16, 512, 1 },   /* WRITE SAME(16) with ANCHOR */
+    { 0x3F, 0x40, 10, 512, 1 },   /* WRITE LONG(10) with WR_UNCOR */
+    { 0x3F, 0x00, 10, 512, 0 },   /* WRITE LONG(10) with data */
+    { 0x9F, 0x51, 16, 512, 1 },   /* WRITE LONG(16) with WR_UNCOR */
+    { 0x9F, 0x11, 16, 512, 0 },   /* WRITE LONG(16) with data */
+    { 0x2C, 0x00, 10, 512, 1 },   /* ERASE(10) */
+    { 0x48, 0x01, 10,   8, 0 },   /* SANITIZE OVERWRITE with parameters */
+    { 0x48, 0x02, 10, 512, 1 },   /* SANITIZE BLOCK ERASE */
+    { 0x48, 0x03, 10, 512, 1 },   /* SANITIZE CRYPTOGRAPHIC ERASE */
+    { 0x48, 0x1F, 10, 512, 1 },   /* SANITIZE EXIT FAILURE MODE */
+    { 0x48, 0x04, 10, 512, 1 },   /* SANITIZE reserved service action */
+    { 0x48, 0x01, 10,   0, 1 },   /* SANITIZE OVERWRITE without a buffer */
+    /* Quiet pass-through sees stale bytes beyond the supplied CDB length. */
+    { 0x04, 0x10,  1, 512, 1 },   /* short FORMAT UNIT clears FMTDATA */
+    { 0x41, 0x08,  1, 512, 0 },   /* short WRITE SAME(10) clears UNMAP */
+    { 0x93, 0x01,  1, 512, 0 },   /* short WRITE SAME(16) clears NDOB */
+    { 0x3F, 0x40,  1, 512, 0 },   /* short WRITE LONG(10) clears WR_UNCOR */
+    { 0x9F, 0x51,  1, 512, 0 },   /* short SERVICE ACTION OUT clears service action */
+    { 0x48, 0x01,  1, 512, 1 }    /* short SANITIZE has reserved service action 0 */
+};
+
+static void MakeWriteForm(RDCUMS_UNIT *unit, unsigned int i)
+{
+    static UCHAR overwrite[] = { 1, 0, 0, 4, 0xA5, 0xA5, 0xA5, 0xA5 };
+    UCHAR cdb[16];
+    ULONG length = NoDataCdbs[i].DataLength;
+    void *data = length != 0 ? Big : NULL;
+
+    memset(cdb, 0, sizeof(cdb));
+    cdb[0] = NoDataCdbs[i].Op;
+    cdb[1] = NoDataCdbs[i].Byte1;
+    if (cdb[0] == 0x48 && cdb[1] == 0x01 && length == sizeof(overwrite)) {
+        cdb[8] = sizeof(overwrite);
+        data = overwrite;
+    }
+    MakeRequest(unit, cdb, NoDataCdbs[i].Length, RDCUMS_DIR_OUT, data, length);
+    if (Req.CdbLength == 1) {
+        Req.Cdb[1] = cdb[1];
+        Req.Flags = RDCUMS_RQ_QUIET;
+    }
+}
+
+static void TestNativeNoData(int cbi)
+{
+    static const UCHAR ops[] = { 0x04, 0x04, 0x07, 0x3F, 0x2C, 0x04 };
+    UCHAR cdb[16];
+    unsigned int i;
+    int admitted;
+    ULONG before;
+    int *failFlush = cbi ? &CbiFailFlush : &BotFailFlush;
+    UCHAR *failCommand = cbi ? &CbiFailCommand : &BotFailCommand;
+
+    if (cbi) {
+        AttachCbi(0);
+    } else {
+        /* Trust the CSW so the IN case depends on the no-OUT rule,
+           even when a full residue and zero bytes prove no movement. */
+        AttachBot(0, 0);
+    }
+    if (Inst != NULL && NArrived == 1) {
+        CbiProtectSense = 1;
+        BotKey = 7;
+        BotAsc = 0x27;
+        BotAscq = 0;
+        memset(cdb, 0, sizeof(cdb));
+        for (i = 0; i < 2; i++) {
+            MakeWriteForm(Arrived[0], i);
+            SetNativeLaunchStall(&admitted, 21000UL);
+            before = cbi ? FakeLe.Controls : BotCbws;
+            RdcuMsExecute(Inst, &Req);
+            CHECK(admitted && ClFhAfterUnlock == NULL && Req.Status == RDCUMS_S_TIMEOUT &&
+                  Req.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK) &&
+                  (cbi ? FakeLe.Controls : BotCbws) == before + (ULONG)cbi,
+                  "native no-data CDB with an OUT buffer expires before its own CBW or ADSC");
+            ClFhAfterUnlock = NULL;
+            *failFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !*failFlush,
+                  "an unsent native no-data CDB leaves the unit clean");
+        }
+
+        for (i = 0; i < sizeof(ops); i++) {
+            if (i == 5 && cbi) {
+                continue;
+            }
+            cdb[0] = ops[i];
+            cdb[1] = (UCHAR)(i == 5 ? 0x10 : 0);  /* isolate the buffer rule from FMTDATA */
+            MakeRequest(Arrived[0], cdb, (UCHAR)(i <= 2 || i == 5 ? 6 : 10),
+                        (UCHAR)(i == 5 ? RDCUMS_DIR_IN : i == 1 && !cbi ? RDCUMS_DIR_OUT : RDCUMS_DIR_NONE),
+                        i == 5 ? Big : NULL, i == 5 ? 16 : 0);
+            if (i == 1) {
+                Req.Flags = RDCUMS_RQ_QUIET;
+            }
+            *failCommand = cdb[0];
+            RdcuMsExecute(Inst, &Req);
+            CHECK(!*failCommand && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                  Req.Transferred == 0 && Req.SenseLength == 18 &&
+                  SenseBuf[0] == 0x70 && SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+                  "native write-class command without data returns current DATA PROTECT");
+            *failFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !*failFlush,
+                  "a dispatched native write-class command without data leaves the unit dirty");
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the unit");
+        }
+
+        for (i = 0; i < sizeof(NoDataCdbs) / sizeof(NoDataCdbs[0]); i++) {
+            MakeWriteForm(Arrived[0], i);
+            /* An accepted ADSC that stalls and a full-residue CSW both
+               allow the test to distinguish the CDB forms at zero bytes. */
+            failCommand = cbi ? &CbiStallCommand : &BotFailCommand;
+            *failCommand = Req.Cdb[0];
+            RdcuMsExecute(Inst, &Req);
+            CHECK(!*failCommand && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                  Req.Transferred == 0 && Req.SenseLength == 18 &&
+                  SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+                  "native write-class CDB with an OUT buffer returns current DATA PROTECT");
+            *failFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == (NoDataCdbs[i].Dirty ? RDCUCL_E_IO : RDCUCL_OK) &&
+                  !*failFlush, "native dirty state follows the CDB even with an OUT buffer");
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the native CDB case");
+        }
+    }
+    Detach();
+    CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+          "native no-data tests retire the device and use the contract's work context");
+}
+
+static void TestNativeRefusal(int cbi)
+{
+    UCHAR cdb[10];
+    int step;
+    int accepted;
+    int sent;
+    ULONG before;
+    ULONG after;
+    int *failFlush = cbi ? &CbiFailFlush : &BotFailFlush;
+    int *failCommand = cbi ? &CbiFailAdsc : &BotFailCbw;
+    RDCUCL_STATUS *refuse = cbi ? &FakeLe.RefuseControl : &FakeLe.RefuseNext;
+
+    if (cbi) {
+        AttachCbi(0);
+    } else {
+        AttachBot(0, 0);
+    }
+    if (Inst != NULL && NArrived == 1) {
+        Read10(cdb, 0, 1);
+        cdb[0] = 0x2A;
+        CbiProtectSense = 1;
+        BotKey = 7;
+        BotAsc = 0x27;
+        BotAscq = 0;
+        for (step = 0; step < (cbi ? 3 : 2); step++) {
+            accepted = step == 1;
+            sent = step != 0;
+            if (step == 2) {
+                RdcuMsSetControlEx(Arrived[0], NULL);
+            }
+            before = cbi ? FakeLe.Controls : BotCbws;
+            MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+            SetNativeTiming();
+            *refuse = accepted ? RDCUCL_OK : RDCUCL_E_NOMEM;
+            *failCommand = accepted;
+            RdcuMsExecute(Inst, &Req);
+            after = cbi ? FakeLe.Controls : BotCbws;
+            CHECK(*refuse == RDCUCL_OK && !*failCommand &&
+                  after == before + (ULONG)(accepted + cbi) &&
+                  Req.Status == RDCUMS_S_ERROR && Req.Transferred == 0,
+                  accepted ? "the accepted native command completes with NOMEM" :
+                         "only recovery reaches the device after allocation refusal");
+            CHECK((Req.Proof.Flags & (RDCUST_NEVER_STARTED | RDCUST_DISPATCHED)) ==
+                  (sent ? RDCUST_DISPATCHED : RDCUST_NEVER_STARTED),
+                  "native proof distinguishes submission refusal from NOMEM completion");
+            *failFlush = 1;
+            CHECK(RdcuMsFlush(Arrived[0]) == (sent ? RDCUCL_E_IO : RDCUCL_OK) && !*failFlush,
+                  step == 2 ? "without submission evidence a control refusal leaves the unit dirty" :
+                  sent ? "an accepted command completing with NOMEM leaves the unit dirty" :
+                         "a pre-submission allocation refusal leaves the unit clean");
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the native refusal case");
+        }
+    }
+    Detach();
+    CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+          "native refusal tests retire the device and use the contract's work context");
+}
+
+static void TestNativeUnsentDrain(int cbi, int expires)
+{
+    UCHAR cdb[6] = { 0x04, 0, 0, 0, 0, 0 };
+    RDCUCL_STATUS *refuse = cbi ? &FakeLe.RefuseControl : &FakeLe.RefuseNext;
+    int admitted = 0;
+    ULONG commands;
+    ULONG controls;
+
+    if (cbi) {
+        AttachCbi(0);
+    } else {
+        AttachBot(0, 0);
+    }
+    if (Inst != NULL && NArrived == 1) {
+        commands = BotCbws;
+        controls = FakeLe.Controls;
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_NONE, NULL, 0);
+        if (expires) {
+            SetNativeLaunchStall(&admitted, 39000UL);
+        } else {
+            SetNativeTiming();
+            *refuse = RDCUCL_E_NOMEM;
+            FakeLe.PipeCancelStatus = RDCUCL_E_REFUSED;
+        }
+        RdcuMsExecute(Inst, &Req);
+        CHECK(Req.Status == RDCUMS_S_ISOLATED && Req.Proof.Flags == RDCUST_NEVER_STARTED &&
+              BotCbws == commands && FakeLe.Controls == controls,
+              expires ? "expired recovery reserve isolates the unsent command without handback" :
+                        "refused recovery cancel isolates the unsent command without handback");
+        CHECK(expires ? admitted && ClFhAfterUnlock == NULL :
+                        *refuse == RDCUCL_OK && FakeLe.PipeCancelStatus == RDCUCL_OK,
+              "the injected launch and recovery failures were exercised");
+        ClFhAfterUnlock = NULL;
+    }
+    Detach();
+    CHECK(ClFhMemLive == 0 && FakeLe.Violations == 0 && ClFhViolations() == 0,
+          "unsent drain tests retire the device and use the contract's work context");
 }
 
 static void TestRefused(void)
@@ -1449,7 +2003,7 @@ static void XtSubmit(void *context, const RDCUMS_XCMD *cmd, RDCUMS_XDONE done, v
     AsyncContext = arg;
 }
 
-static void XtAsyncAnswer(UCHAR status, UCHAR scsi, ULONG bytes)
+static void XtAsyncAnswerProof(UCHAR status, UCHAR scsi, ULONG bytes, ULONG flags)
 {
     RDCUMS_XDONE done = AsyncDone;
     void *context = AsyncContext;
@@ -1458,8 +2012,26 @@ static void XtAsyncAnswer(UCHAR status, UCHAR scsi, ULONG bytes)
     AsyncCmd.Status = status;
     AsyncCmd.ScsiStatus = scsi;
     AsyncCmd.Transferred = bytes;
-    AsyncCmd.Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED;
+    AsyncCmd.Proof.Flags = RDCUST_HANDBACK | RDCUST_TASK_ENDED | flags;
     done(&AsyncCmd, context);
+}
+
+static void XtAsyncAnswerExact(UCHAR status, UCHAR scsi, ULONG bytes, ULONG flags)
+{
+    RDCUMS_XDONE done = AsyncDone;
+    void *context = AsyncContext;
+
+    AsyncDone = NULL;
+    AsyncCmd.Status = status;
+    AsyncCmd.ScsiStatus = scsi;
+    AsyncCmd.Transferred = bytes;
+    AsyncCmd.Proof.Flags = flags;
+    done(&AsyncCmd, context);
+}
+
+static void XtAsyncAnswer(UCHAR status, UCHAR scsi, ULONG bytes)
+{
+    XtAsyncAnswerProof(status, scsi, bytes, 0);
 }
 
 static void XtComplete(RDCUMS_REQ *req)
@@ -1836,7 +2408,47 @@ static void TestCacheFlush(void)
           "the device refused the write with DATA PROTECT");
     Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
     CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
-          "a refused write leaves nothing to flush");
+          "a refused write with full fixed sense leaves nothing to flush");
+
+    Arm(0x2A, 0x84, 0x02, 0, 0, 4, 0);
+    Force.Sense[0] = 0x72;
+    Force.Sense[1] = 0x07;
+    Force.Sense[2] = 0x27;
+    Force.Sense[3] = 0;
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && Req.Transferred == 0 &&
+          SenseBuf[0] == 0x72 && SenseBuf[1] == 7 && SenseBuf[2] == 0x27 &&
+          SenseBuf[3] == 0 && !Force.Armed, "the write returned four-byte descriptor sense");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "truncated descriptor DATA PROTECT leaves the unit dirty");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after truncated descriptor sense");
+
+    Arm(0x2A, 0x84, 0x02, 0x07, 0x27, 18, 256);
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && !Force.Armed,
+          "the device failed WRITE(10) with DATA PROTECT after moving half the data");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "write protection fails the flush after a write moved bytes and failed");
+    Arm(0x2A, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "a failed flush and a later clean refusal preserve the earlier dirty state");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "a good flush follows the failed flushes");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
+          "a good flush clears a failed partial write");
+
+    Arm(0x2A, RDCUMS_S_SUCCESS, 0, 0, 0, 0, 256);
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    CHECK(Req.Status == RDCUMS_S_ERROR && Req.Transferred == 256 && !Force.Armed,
+          "a short WRITE(10) reports the bytes moved");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "write protection fails the flush after a short successful transport write");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after a short write");
 
     Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
     CHECK(Req.Status == RDCUMS_S_SUCCESS, "WRITE(10) completed");
@@ -1877,25 +2489,83 @@ static void TestCacheFlush(void)
     Run(Arrived[1], unmap, sizeof(unmap), RDCUMS_DIR_NONE, NULL, 0);
     CHECK(Req.Status != RDCUMS_S_SUCCESS && !Force.Armed, "the device refused the host's UNMAP with DATA PROTECT");
     Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
-    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && !Force.Armed,
-          "a refused pass-through UNMAP leaves nothing to flush");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "a refused pass-through UNMAP without a data phase stays dirty");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after write-protected pass-through UNMAP");
+
+    Arm(0x42, 0x84, 0x02, 0x03, 0x0C, 18, 0);
+    Run(Arrived[1], unmap, sizeof(unmap), RDCUMS_DIR_NONE, NULL, 0);
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && !Force.Armed,
+          "pass-through UNMAP failed with MEDIUM ERROR and no bytes moved");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "MEDIUM ERROR on a write-class command leaves the unit dirty");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after failed pass-through UNMAP");
+
+    Req.Flags = RDCUMS_RQ_QUIET;
+    Arm(0x42, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    RdcuMsExecute(Inst, &Req);
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && !Force.Armed,
+          "quiet UNMAP returned DATA PROTECT");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "a refused quiet UNMAP without a data phase stays dirty");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after write-protected quiet UNMAP");
+
+    Arm(0x42, 0x84, 0x02, 0x03, 0x0C, 18, 0);
+    RdcuMsExecute(Inst, &Req);
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && !Force.Armed,
+          "quiet UNMAP failed with MEDIUM ERROR");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "a failed quiet write-class command leaves the unit dirty");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK, "flush after failed quiet UNMAP");
+
+    Arm(0x2A, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Force.ProofFlags = RDCUST_UNCERTAIN;
+    Run(Arrived[1], write10, sizeof(write10), RDCUMS_DIR_OUT, data, sizeof(data));
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && !Force.Armed,
+          "synchronous xport write reports DATA PROTECT with uncertain progress");
+    base = NSeen;
+    Arm(0x35, 0x84, 0x02, 0, 0, 2, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed && NSeen == base + 1,
+          "flush: two bytes of fixed autosense cannot establish NO SENSE");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed,
+          "a write with uncertain progress stays dirty after a truncated flush reply");
+
+    CHECK(RdcuMsPrepare(Arrived[1]) == RDCUCL_OK, "successful prepare flushes and ejects the unit");
+    base = NSeen;
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && NSeen == base,
+          "a clean ejected unit needs no command");
+    Req.Flags = RDCUMS_RQ_QUIET;
+    RdcuMsExecute(Inst, &Req);
+    CHECK(Req.Status == RDCUMS_S_SUCCESS && NSeen == base + 1 && Seen[base].Op == 0x2A,
+          "a quiet write reaches the device after eject");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_E_IO && !Force.Armed && NSeen == base + 2,
+          "a dirty ejected unit sends SYNCHRONIZE CACHE and reports its failure");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && NSeen == base + 3,
+          "a successful SYNCHRONIZE CACHE clears the ejected unit");
+    CHECK(RdcuMsFlush(Arrived[1]) == RDCUCL_OK && NSeen == base + 3,
+          "the ejected unit needs no further command once clean");
 
     base = NSeen;
     Arm(0x35, 0x84, 0x02, 0x07, 0x74, 18, 0);
-    status = RdcuMsFlush(Arrived[1]);
+    status = RdcuMsFlush(Arrived[0]);
     CHECK(status == RDCUCL_E_IO && !Force.Armed && NSeen == base + 1,
           "DATA PROTECT with another ASC fails the flush");
 
     base = NSeen;
     Arm(0x35, 0x09, 0, 0, 0, 0, 0);
-    status = RdcuMsFlush(Arrived[1]);
+    status = RdcuMsFlush(Arrived[0]);
     CHECK(status == RDCUCL_E_IO && !Force.Armed && NSeen == base + 1,
           "a transport command timeout fails the flush without another command");
 
     ClFhLogLast[0] = '\0';
     RdcuClUtLevel = RDCUCL_UT_ERR;
     Arm(0x35, RDCUMS_S_NO_DEVICE, 0, 0, 0, 0, 0);
-    status = RdcuMsFlush(Arrived[1]);
+    status = RdcuMsFlush(Arrived[0]);
     RdcuClUtLevel = RDCUCL_UT_INFO;
     CHECK(status == RDCUCL_E_GONE && !Force.Armed &&
           strstr(ClFhLogLast, "did not flush its cache") == NULL,
@@ -1911,6 +2581,542 @@ static void TestCacheFlush(void)
               strstr(ClFhLogLast, "did not flush its cache") != NULL,
               "device removal during a flush is reported at info level");
     }
+    Finish(0, __LINE__);
+}
+
+static void TestAsyncCacheFlush(void)
+{
+    static const ULONG proof[] = { 0, 0, RDCUST_PROGRESS, RDCUST_UNCERTAIN };
+    ULONG moved;
+    unsigned int i;
+    int fallback;
+
+    Start(1);
+    Xp.Submit = XtSubmit;
+    AsyncDone = NULL;
+    AsyncFinished = 0;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for asynchronous write failures");
+    if (NArrived != 1) {
+        Finish(0, __LINE__);
+        return;
+    }
+    for (fallback = 0; fallback <= 1; fallback++) {
+        for (i = 0; i < sizeof(proof) / sizeof(proof[0]); i++) {
+            moved = (i == 1) ? 256UL : 0;
+            XtMakeWrite(Arrived[0]);
+            ClFhSetContext(CLFH_CTX_DEFERRED);
+            CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL,
+                  "asynchronous write was submitted");
+            if (AsyncDone != NULL) {
+                if (!fallback) {
+                    SenseOf(AsyncCmd.Sense, 7, 0x27, 0);
+                    AsyncCmd.SenseLength = 18;
+                }
+                XtAsyncAnswerProof(RDCUMS_S_ERROR, 2, moved, proof[i]);
+                if (fallback) {
+                    CHECK(AsyncDone != NULL && AsyncCmd.Cdb[0] == 3,
+                          "asynchronous write without autosense requests sense");
+                    if (AsyncDone != NULL) {
+                        SenseOf((UCHAR *)AsyncCmd.Data, 7, 0x27, 0);
+                        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 18);
+                    }
+                }
+            }
+            CHECK(AsyncDone == NULL && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                  Req.Transferred == 0 && Req.SenseLength == 18 &&
+                  SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+                  "asynchronous write reports complete DATA PROTECT sense");
+            ClFhSetContext(CLFH_CTX_WORK);
+            Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+            CHECK(RdcuMsFlush(Arrived[0]) == (i != 0 ? RDCUCL_E_IO : RDCUCL_OK) && !Force.Armed,
+                  i == 0 ? "a cleanly refused asynchronous write leaves nothing to flush" :
+                  fallback ? "fallback sense preserves asynchronous movement evidence" :
+                             "inline sense preserves asynchronous movement evidence");
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the asynchronous case");
+        }
+    }
+    CHECK(AsyncFinished == 8, "each asynchronous write completes once");
+    Finish(0, __LINE__);
+}
+
+static void TestSyncWriteProtect(void)
+{
+    RDCUMS_UNIT_INFO info;
+    UCHAR cdb[10];
+
+    Start(1);
+    Units[0].Wp = 1;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit with MODE SENSE write protection");
+    if (NArrived == 1) {
+        RdcuMsUnitInfo(Arrived[0], &info);
+        CHECK(info.WriteProtect, "attach reads MODE SENSE write protection");
+        Read10(cdb, 0, 1);
+        cdb[0] = 0x2A;
+        Arm(0x2A, 0x84, 2, 7, 0x27, 18, 256);
+        Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        CHECK(!Force.Armed && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+              Req.SenseLength == 18 && SenseBuf[0] == 0x70 && SenseBuf[2] == 7 &&
+              SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+              "a write that moved bytes returns complete DATA PROTECT sense");
+        Arm(0x35, 0x84, 2, 7, 0x27, 18, 0);
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !Force.Armed,
+              "a write that moved bytes leaves the unit dirty despite MODE SENSE write protection");
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestUasNoData(void)
+{
+    static const UCHAR ops[] = { 0x04, 0x93 };
+    UCHAR cdb[16];
+    unsigned int i;
+    int sent;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one UAS unit for no-data writes");
+    if (NArrived == 1) {
+        for (i = 0; i < sizeof(ops); i++) {
+            memset(cdb, 0, sizeof(cdb));
+            cdb[0] = ops[i];
+            cdb[1] = (UCHAR)(i != 0);    /* WRITE SAME(16) NDOB */
+            for (sent = 0; sent <= 1; sent++) {
+                if (sent) {
+                    Arm(cdb[0], 0x84, 0x02, 7, 0x27, 18, 0);
+                } else {
+                    Arm(cdb[0], RDCUMS_S_ERROR, 0, 0, 0, 0, 0);
+                    Force.ProofFlags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+                }
+                Run(Arrived[0], cdb, (UCHAR)(i == 0 ? 6 : 16), RDCUMS_DIR_NONE, NULL, 0);
+                CHECK(!Force.Armed && Req.Status == (sent ? (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) :
+                                                            RDCUMS_S_ERROR) && Req.Transferred == 0,
+                      "the UAS no-data command returns the injected refusal");
+                Arm(0x35, 0x84, 0x02, 7, 0x27, 18, 0);
+                CHECK(RdcuMsFlush(Arrived[0]) == (sent ? RDCUCL_E_IO : RDCUCL_OK) && !Force.Armed,
+                      sent ? "a sent UAS no-data write stays dirty after DATA PROTECT" :
+                             "a refused UAS command IU leaves the unit clean");
+                CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the UAS case");
+            }
+        }
+
+        for (i = 0; i < sizeof(NoDataCdbs) / sizeof(NoDataCdbs[0]); i++) {
+            for (sent = 0; sent <= 1; sent++) {
+                MakeWriteForm(Arrived[0], i);
+                if (sent) {
+                    Arm(Req.Cdb[0], 0x84, 0x02, 7, 0x27, 18, 0);
+                } else {
+                    Arm(Req.Cdb[0], RDCUMS_S_ERROR, 0, 0, 0, 0, 0);
+                    Force.ProofFlags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+                }
+                RdcuMsExecute(Inst, &Req);
+                CHECK(!Force.Armed && Req.Transferred == 0 &&
+                      Req.Status == (sent ? (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) : RDCUMS_S_ERROR) &&
+                      (!sent || (SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && SenseBuf[13] == 0)),
+                      "UAS write-class CDB with an OUT buffer returns the injected refusal");
+                Arm(0x35, 0x84, 0x02, 7, 0x27, 18, 0);
+                CHECK(RdcuMsFlush(Arrived[0]) == (sent && NoDataCdbs[i].Dirty ? RDCUCL_E_IO : RDCUCL_OK) &&
+                      !Force.Armed, "UAS dirty state follows the CDB and whether it was sent");
+                CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the UAS CDB case");
+            }
+        }
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestWriteClassCdb(void)
+{
+    static const struct {
+        UCHAR Op, Length, Byte1, Byte2;
+        int Dirty, Quiet;
+    } cases[] = {
+        { 0x89, 16, 0,       0, 1, 0 },  /* COMPARE AND WRITE */
+        { 0x48, 10, 2,       0, 1, 0 },  /* SANITIZE BLOCK ERASE */
+        { 0x9F, 16, 0x11,    0, 1, 0 },  /* WRITE LONG(16) */
+        { 0x9F, 16, 0x10,    0, 0, 0 },  /* other SERVICE ACTION OUT */
+        { 0x9F,  1, 0x11,    0, 0, 0 },  /* short SERVICE ACTION OUT */
+        { 0xA1, 12, 5 << 1,  0, 1, 1 },  /* ATA PIO data-out */
+        { 0x85, 16, 6 << 1,  0, 1, 0 },  /* ATA DMA to device */
+        { 0x85, 16, 11 << 1, 0, 1, 0 },  /* ATA UDMA data-out */
+        { 0x85, 16, 12 << 1, 0, 1, 0 },  /* ATA NCQ data-out */
+        { 0x85, 16, 12 << 1, 8, 0, 0 },  /* ATA NCQ from device */
+        { 0xA1, 12, 4 << 1,  8, 0, 0 },  /* ATA PIO data-in */
+        { 0xA1, 12, 4 << 1,  0, 0, 0 },  /* read protocol with T_DIR clear */
+        { 0x85, 16, 6 << 1,  8, 0, 0 },  /* ATA DMA from device */
+        { 0x85,  2, 5 << 1,  8, 1, 0 },  /* absent T_DIR byte */
+        { 0x85,  1, 5 << 1,  0, 0, 0 }   /* absent protocol byte */
+    };
+    UCHAR cdb[16];
+    unsigned int i;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one UAS unit for write-class CDBs");
+    if (NArrived == 1) {
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            memset(cdb, 0, sizeof(cdb));
+            cdb[0] = cases[i].Op;
+            cdb[1] = cases[i].Byte1;
+            cdb[2] = cases[i].Byte2;
+            MakeRequest(Arrived[0], cdb, cases[i].Length, RDCUMS_DIR_NONE, NULL, 0);
+            if (cases[i].Length < 10) {
+                /* Quiet uses the request CDB directly, including any
+                   stale bytes past the length the host actually supplied. */
+                memcpy(Req.Cdb, cdb, sizeof(cdb));
+                Req.Flags = RDCUMS_RQ_QUIET;
+            }
+            if (cases[i].Quiet) {
+                Req.Flags = RDCUMS_RQ_QUIET;
+            }
+            Arm(cdb[0], RDCUMS_S_SUCCESS, 0, 0, 0, 0, 0);
+            RdcuMsExecute(Inst, &Req);
+            CHECK(!Force.Armed && Req.Status == RDCUMS_S_SUCCESS, "write-class CDB reaches the transport");
+            Arm(0x35, 0x84, 0x02, 7, 0x27, 18, 0);
+            CHECK(RdcuMsFlush(Arrived[0]) == (cases[i].Dirty ? RDCUCL_E_IO : RDCUCL_OK) && !Force.Armed,
+                  "the write-class opcode or SAT protocol determines dirty state");
+            CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the CDB case");
+        }
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestSyncUntimedRefusal(void)
+{
+    UCHAR cdb[10];
+    int write;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for an untimed transport refusal");
+    if (NArrived == 1) {
+        write = NSeen;
+        Read10(cdb, 0, 1);
+        cdb[0] = 0x2A;
+        Arm(0x2A, RDCUMS_S_RESOURCE, 0, 0, 0, 0, 0);
+        Force.ProofFlags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        CHECK(!Force.Armed && NSeen == write + 1 && Seen[write].Op == 0x2A &&
+              !Seen[write].Timed && Req.Status == RDCUMS_S_ERROR && Req.Transferred == 0,
+              "the untimed write receives the transport's no-start resource refusal");
+        Arm(0x35, 0x84, 2, 7, 0x27, 18, 0);
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !Force.Armed,
+              "an untimed resource refusal with handback leaves the unit clean");
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestLocalAtaCacheFlush(void)
+{
+    UCHAR cdb[16];
+    ULONG noStart = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+    int timed, local;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for ATA pass-through refusals");
+    if (NArrived == 1) {
+        memset(cdb, 0, sizeof(cdb));
+        cdb[0] = 0x85;
+        cdb[1] = 5 << 1;     /* PIO data-out */
+        for (timed = 0; timed <= 1; timed++) {
+            for (local = 0; local <= 1; local++) {
+                MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+                if (timed) {
+                    Req.Flags = RDCUMS_RQ_TIMED;
+                    Req.Timing.AcceptedMs = RdcuClClockMs();
+                    Req.Timing.ActiveMs = 20000UL;
+                    Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+                }
+                Arm(0x85, 0x84, 0x02, 5, 0x24, 18, 0);
+                Force.ProofFlags = noStart | (local ? RDCUST_ENGINE_LOCAL : 0);
+                RdcuMsExecute(Inst, &Req);
+                CHECK(!Force.Armed && Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+                      Req.ScsiStatus == 0x02 && Req.Transferred == 0 &&
+                      SenseBuf[2] == 5 && SenseBuf[12] == 0x24 &&
+                      (!timed || Req.Proof.Flags == Force.ProofFlags),
+                      "ATA PIO data-out returns the injected CHECK CONDITION and ILLEGAL REQUEST");
+                Arm(0x35, 0x84, 0x02, 7, 0x27, 18, 0);
+                CHECK(RdcuMsFlush(Arrived[0]) == (local ? RDCUCL_OK : RDCUCL_E_IO) && !Force.Armed,
+                      "only the engine's local CHECK CONDITION leaves the unit clean");
+                CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the ATA refusal case");
+            }
+        }
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestSyncTimedCacheFlush(void)
+{
+    static const struct {
+        UCHAR status;
+        UCHAR scsi;
+        UCHAR key;
+        UCHAR asc;
+        ULONG bytes;
+        ULONG proof;
+        int clean;
+        const char *name;
+    } cases[] = {
+        { RDCUMS_S_TIMEOUT, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "timed expiry with no-start and handback leaves the unit clean" },
+        { RDCUMS_S_RESOURCE, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "timed resource refusal with no-start and handback leaves the unit clean" },
+        { RDCUMS_S_INVALID_REQUEST, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "timed invalid request with no-start and handback leaves the unit clean" },
+        { RDCUMS_S_ABORTED, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "a queued abort with no-start and handback leaves the unit clean" },
+        { RDCUMS_S_REQUEST_FLUSHED, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "a queued flush with no-start and handback leaves the unit clean" },
+        { RDCUMS_S_ABORTED, 0, 0, 0, 0, RDCUST_NEVER_STARTED, 0,
+          "an abort without handback leaves the unit dirty" },
+        { RDCUMS_S_REQUEST_FLUSHED, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_PROGRESS, 0,
+          "a flushed request with progress leaves the unit dirty" },
+        { RDCUMS_S_INVALID_REQUEST, 0, 0, 0, 0, 0, 0,
+          "timed invalid request without proof leaves the unit dirty" },
+        { RDCUMS_S_INVALID_REQUEST, 0, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_UNCERTAIN, 0,
+          "timed invalid request with possible movement leaves the unit dirty" },
+        { RDCUMS_S_ERROR, 0x08, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "timed SCSI BUSY reported as ERROR with no-start and handback leaves the unit clean" },
+        { RDCUMS_S_BUSY, 0x08, 0, 0, 0,
+          RDCUST_DISPATCHED | RDCUST_TASK_ENDED | RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "UAS BUSY before WRITE READY leaves the unit clean" },
+        { RDCUMS_S_BUSY, 0x28, 0, 0, 0,
+          RDCUST_DISPATCHED | RDCUST_TASK_ENDED | RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 1,
+          "UAS TASK SET FULL before WRITE READY leaves the unit clean" },
+        { RDCUMS_S_BUSY, 0x08, 0, 0, 0, 0, 0,
+          "UAS BUSY without proof leaves the unit dirty" },
+        { RDCUMS_S_BUSY, 0x28, 0, 0, 0, 0, 0,
+          "UAS TASK SET FULL without proof leaves the unit dirty" },
+        { RDCUMS_S_TIMEOUT, 0, 0, 0, 0, RDCUST_NEVER_STARTED, 0,
+          "timed expiry without handback leaves the unit dirty" },
+        { RDCUMS_S_RESOURCE, 0, 0, 0, 256, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0,
+          "timed resource refusal reporting bytes leaves the unit dirty" },
+        { RDCUMS_S_ERROR, 0x08, 0, 0, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_PROGRESS, 0,
+          "timed BUSY with progress leaves the unit dirty" },
+        { RDCUMS_S_ERROR, 0x02, 5, 0x24, 0, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0,
+          "timed ILLEGAL REQUEST with no-start and handback leaves the unit dirty" },
+        { RDCUMS_S_ERROR, 0x02, 7, 0x27, 0, RDCUST_PROGRESS | RDCUST_HANDBACK, 0,
+          "timed DATA PROTECT with progress and zero bytes leaves the unit dirty" }
+    };
+    UCHAR cdb[10];
+    UCHAR senseLen;
+    unsigned int i;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for timed synchronous writes");
+    if (NArrived != 1) {
+        Finish(0, __LINE__);
+        return;
+    }
+    Read10(cdb, 0, 1);
+    cdb[0] = 0x2A;
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+        Req.Flags = RDCUMS_RQ_TIMED;
+        Req.Timing.AcceptedMs = RdcuClClockMs();
+        Req.Timing.ActiveMs = 20000UL;
+        Req.Timing.DeadlineMs = Req.Timing.AcceptedMs + 40000UL;
+        senseLen = (UCHAR)(cases[i].scsi == 0x02 ? 18 : 0);
+        Arm(0x2A, cases[i].status, cases[i].scsi, cases[i].key, cases[i].asc, senseLen, cases[i].bytes);
+        Force.ProofFlags = cases[i].proof;
+        RdcuMsExecute(Inst, &Req);
+        CHECK(!Force.Armed && Req.Proof.Flags == cases[i].proof && Req.Transferred == 0 &&
+              Req.Status == (cases[i].status == RDCUMS_S_TIMEOUT ? RDCUMS_S_TIMEOUT :
+                  (RDCUMS_S_ERROR | (senseLen != 0 ? RDCUMS_S_SENSE_VALID : 0))),
+              "timed synchronous write reports the forced result and transport proof");
+        Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+        CHECK(RdcuMsFlush(Arrived[0]) == (cases[i].clean ? RDCUCL_OK : RDCUCL_E_IO) && !Force.Armed,
+              cases[i].name);
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the timed synchronous case");
+    }
+    Finish(0, __LINE__);
+}
+
+static void TestEjectedCacheFlush(int remove)
+{
+    RDCUCL_STATUS (*ready)(RDCUMS_UNIT *) = remove ? RdcuMsRemove : RdcuMsPrepare;
+    UCHAR cdb[10];
+    int base;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for repeated prepare or removal");
+    if (NArrived != 1) {
+        Finish(0, __LINE__);
+        return;
+    }
+    CHECK(RdcuMsPrepare(Arrived[0]) == RDCUCL_OK, "prepare makes the unit ready for removal");
+    base = SeenOp(0x35);
+    CHECK(ready(Arrived[0]) == RDCUCL_OK && SeenOp(0x35) == base,
+          "a clean ejected unit sends no SYNCHRONIZE CACHE");
+
+    Read10(cdb, 0, 1);
+    cdb[0] = 0x2A;
+    MakeRequest(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_OUT, Big, 512);
+    Req.Flags = RDCUMS_RQ_QUIET;
+    RdcuMsExecute(Inst, &Req);
+    CHECK(Req.Status == RDCUMS_S_SUCCESS && Req.Transferred == 512,
+          "a quiet write reaches the ejected unit");
+    CHECK(ready(Arrived[0]) == RDCUCL_OK && SeenOp(0x35) == base + 1,
+          remove ? "removing a dirty ejected unit flushes its cache" :
+                   "preparing a dirty ejected unit flushes its cache");
+    base = SeenOp(0x35);
+    CHECK(ready(Arrived[0]) == RDCUCL_OK && SeenOp(0x35) == base,
+          "a second call skips SYNCHRONIZE CACHE once the ejected unit is clean");
+    Finish(0, __LINE__);
+}
+
+static void TestStaleSense(void)
+{
+    UCHAR cdb[10];
+    int reads;
+
+    Start(1);
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for a refusal with no sense read");
+    if (NArrived != 1) {
+        Finish(0, __LINE__);
+        return;
+    }
+    Read10(cdb, 0, 1);
+    Arm(0x28, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    Run(Arrived[0], cdb, sizeof(cdb), RDCUMS_DIR_IN, Big, 512);
+    CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+          SenseBuf[2] == 7 && SenseBuf[12] == 0x27 && !Force.Armed,
+          "the preceding read leaves full DATA PROTECT sense in the request and its length in the core");
+
+    Req.Cdb[0] = 0x2A;
+    Req.Direction = RDCUMS_DIR_OUT;
+    reads = SeenOp(0x03);
+    ShortSenseBytes = 4;
+    Arm(0x2A, RDCUMS_S_ERROR, 0x02, 0, 0, 0, 0);
+    RdcuMsExecute(Inst, &Req);
+    ShortSenseBytes = 0;
+    CHECK(Req.Status == RDCUMS_S_ERROR && Req.SenseLength == 0 && !Force.Armed &&
+          SeenOp(0x03) == reads + 1 && SenseBuf[0] == 0x70 && SenseBuf[2] == 7 &&
+          SenseBuf[12] == 0x27 && SenseBuf[13] == 0,
+          "the failed sense read leaves the previous DATA PROTECT bytes without marking them valid");
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !Force.Armed,
+          "sense left in the request from before does not clear a write");
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears it");
+    Finish(0, __LINE__);
+}
+
+static void TestAsyncNeverDispatched(void)
+{
+    static const struct {
+        UCHAR status;
+        UCHAR scsi;
+        ULONG bytes;
+        ULONG flags;
+        int clean;
+        const char *name;
+    } cases[] = {
+        { RDCUMS_S_RESOURCE, 0, 0, RDCUST_NEVER_STARTED, 1, "no buffer before submit" },
+        { RDCUMS_S_TIMEOUT, 0, 0, RDCUST_NEVER_STARTED, 1, "expiry before dispatch" },
+        { RDCUMS_S_ABORTED, 0, 0, RDCUST_NEVER_STARTED, 1, "queued write aborted before dispatch" },
+        { RDCUMS_S_REQUEST_FLUSHED, 0, 0, RDCUST_NEVER_STARTED, 1, "queued write flushed before dispatch" },
+        { RDCUMS_S_ERROR, 0x08, 0, RDCUST_NEVER_STARTED, 1, "busy with no command issued" },
+        { RDCUMS_S_RESOURCE, 0, 0, 0, 0, "no buffer with no proof of a refusal" },
+        { RDCUMS_S_TIMEOUT, 0, 0, RDCUST_NEVER_STARTED | RDCUST_PROGRESS, 0, "expiry after progress" },
+        { RDCUMS_S_RESOURCE, 0, 256, RDCUST_NEVER_STARTED, 0, "refusal that moved bytes" },
+        { RDCUMS_S_ERROR, 0x02, 0, RDCUST_NEVER_STARTED, 0, "CHECK CONDITION with no-start proof" }
+    };
+    unsigned int i;
+    RDCUMS_REQ first;
+
+    Start(1);
+    Xp.Submit = XtSubmit;
+    AsyncDone = NULL;
+    AsyncFinished = 0;
+    CHECK(Attach() == RDCUCL_OK && NArrived == 1, "one unit for asynchronous writes never dispatched");
+    if (NArrived != 1) {
+        Finish(0, __LINE__);
+        return;
+    }
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        XtMakeWrite(Arrived[0]);
+        ClFhSetContext(CLFH_CTX_DEFERRED);
+        CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL && Req.AsyncWasDirty == 0,
+              "asynchronous write on a clean unit was submitted");
+        if (AsyncDone != NULL) {
+            if (cases[i].scsi == 0x02) {
+                SenseOf(AsyncCmd.Sense, 5, 0x24, 0);
+                AsyncCmd.SenseLength = 18;
+            }
+            XtAsyncAnswerProof(cases[i].status, cases[i].scsi, cases[i].bytes, cases[i].flags);
+        }
+        CHECK(AsyncDone == NULL, cases[i].name);
+        if (cases[i].scsi == 0x02) {
+            CHECK(Req.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) && SenseBuf[2] == 5,
+                  "asynchronous CHECK CONDITION returns current ILLEGAL REQUEST sense");
+        }
+        ClFhSetContext(CLFH_CTX_WORK);
+        Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+        CHECK(RdcuMsFlush(Arrived[0]) == (cases[i].clean ? RDCUCL_OK : RDCUCL_E_IO) && !Force.Armed,
+              cases[i].clean ? "an asynchronous write never handed to the transport leaves nothing to flush" :
+                               "an asynchronous write that may have started leaves the unit dirty");
+        CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the unit");
+    }
+    /* The proof of a refusal needs the handback with it. */
+    XtMakeWrite(Arrived[0]);
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL, "a write is submitted for a refusal with no handback");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswerExact(RDCUMS_S_RESOURCE, 0, 0, RDCUST_NEVER_STARTED);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !Force.Armed,
+          "a refusal with no handback proof leaves the unit dirty");
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears it");
+    /* A retry of a refused write starts from the value the first attempt found. */
+    XtMakeWrite(Arrived[0]);
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL && Req.AsyncWasDirty == 0,
+          "a write to be retried is submitted on a clean unit");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswerProof(RDCUMS_S_RESOURCE, 0, 0, RDCUST_NEVER_STARTED);
+    }
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL && Req.AsyncWasDirty == 0,
+          "the retry finds the unit as the first attempt found it");
+    if (AsyncDone != NULL) {
+        SenseOf(AsyncCmd.Sense, 7, 0x27, 0);
+        AsyncCmd.SenseLength = 18;
+        XtAsyncAnswerProof(RDCUMS_S_ERROR, 2, 0, 0);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !Force.Armed,
+          "the retry's clean refusal leaves nothing to flush");
+    /* An earlier write is not forgotten by a later write that is never dispatched. */
+    XtMakeWrite(Arrived[0]);
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL, "an earlier write is submitted");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswer(RDCUMS_S_SUCCESS, 0, 512);
+    }
+    XtMakeWrite(Arrived[0]);
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL && Req.AsyncWasDirty == 1,
+          "the later write sees the unit already dirty");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswerProof(RDCUMS_S_RESOURCE, 0, 0, RDCUST_NEVER_STARTED);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_E_IO && !Force.Armed,
+          "a refused later write does not clear an earlier one");
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK, "a good flush clears the earlier write");
+    /* A second submission refused as busy leaves the first one's state alone. */
+    XtMakeWrite(Arrived[0]);
+    first = Req;
+    ClFhSetContext(CLFH_CTX_DEFERRED);
+    CHECK(RdcuMsSubmit(Inst, &Req) == RDCUCL_OK && AsyncDone != NULL && Req.AsyncWasDirty == 0,
+          "an overlapped write: the first piece is submitted on a clean unit");
+    first.AsyncWasDirty = 1;
+    CHECK(RdcuMsSubmit(Inst, &first) == RDCUCL_E_BUSY && Req.AsyncWasDirty == 0 && first.AsyncWasDirty == 1,
+          "an overlapped write: the second piece is refused and changes nothing of the first");
+    if (AsyncDone != NULL) {
+        XtAsyncAnswerProof(RDCUMS_S_RESOURCE, 0, 0, RDCUST_NEVER_STARTED);
+    }
+    ClFhSetContext(CLFH_CTX_WORK);
+    Arm(0x35, 0x84, 0x02, 0x07, 0x27, 18, 0);
+    CHECK(RdcuMsFlush(Arrived[0]) == RDCUCL_OK && !Force.Armed,
+          "the first piece, never dispatched, restores the unit's own earlier state");
     Finish(0, __LINE__);
 }
 
@@ -2115,12 +3321,33 @@ RDCU_TEST_MAIN_VOID(rdcumsxtBody)
     TestScopedActiveCaps();
     TestQualification();
     TestCbiQualification();
+    TestCbiDirty();
     TestBotTimedSense();
+    TestBotDirty();
+    TestNativeNoData(0);
+    TestNativeNoData(1);
+    TestNativeRefusal(0);
+    TestNativeRefusal(1);
+    TestNativeUnsentDrain(0, 0);
+    TestNativeUnsentDrain(0, 1);
+    TestNativeUnsentDrain(1, 0);
+    TestNativeUnsentDrain(1, 1);
     TestAsyncOwner();
     TestAsyncLarge();
     TestAsyncAccess();
     TestAsyncAttach();
     TestCacheFlush();
+    TestSyncTimedCacheFlush();
+    TestUasNoData();
+    TestWriteClassCdb();
+    TestLocalAtaCacheFlush();
+    TestSyncUntimedRefusal();
+    TestSyncWriteProtect();
+    TestEjectedCacheFlush(0);
+    TestEjectedCacheFlush(1);
+    TestAsyncCacheFlush();
+    TestAsyncNeverDispatched();
+    TestStaleSense();
     TestGoneRefused();
     TestKept();
     TestPoll();

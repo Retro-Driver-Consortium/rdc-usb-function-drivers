@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "rdcuasfk.h"
+#include "rdcuasmu.h"
 #include "rdcuomc.h"
 #include "rdcuasrp.h"
 #include "../../src/adapt/rdcuclwm.h"
@@ -794,6 +795,30 @@ static void TestCheckCondition(void)
     Done(__LINE__);
 }
 
+static void TestUntimedWriteProof(void)
+{
+    int streamed;
+
+    for (streamed = 0; streamed < 2; streamed++) {
+        Start((BOOLEAN)streamed);
+        CHECK(Attach((BOOLEAN)streamed) == RDCUCL_OK);
+        Fk.Script[0] = FK_ACT_CHECK_READY;
+        Fk.ScriptLength = 1;
+        ReqInit(0, 0, 0x2A, 1);
+        Req[0].R.Proof.Flags = RDCUST_DISPATCHED;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 1 &&
+              Req[0].R.SrbStatus == (RDCUUAS_SRB_ERROR | RDCUUAS_SRB_AUTOSENSE_VALID));
+        CHECK(FakeLe.CancelWorks == 1 && Req[0].R.Transferred == 0);
+        /* Streamless WRITE READY proves progress. The streamed data leg
+           was posted without a READY, so its cancel proves only uncertainty. */
+        CHECK(Req[0].R.Proof.Flags ==
+              (streamed ? RDCUST_UNCERTAIN : RDCUST_PROGRESS | RDCUST_UNCERTAIN));
+        Done(__LINE__);
+    }
+}
+
 static void TestResponse(void)
 {
     RDCUUAS_STATS s;
@@ -868,6 +893,60 @@ static void TestResponse(void)
 /* ------------------------------------------------------------------ */
 
 #if defined(RDCUUAS_RF_TIMED)
+static void TestPreExecutionSenseProof(void)
+{
+    static const struct {
+        UCHAR Sense[14];
+        ULONG Length;
+        BOOLEAN PreExecution;
+    } cases[] = {
+        { { 0x72, 0x02, 0x04, 0x01 }, 4, FALSE },
+        { { 0x72, 0x02, 0x04, 0x01 }, 8, TRUE },
+        { { 0x72, 0x06, 0x29, 0x00 }, 4, FALSE },
+        { { 0x72, 0x06, 0x29, 0x00 }, 8, TRUE },
+        { { 0x70, 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x01 }, 14, FALSE },
+        { { 0x70, 0, 0x02, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0x04, 0x01 }, 14, TRUE }
+    };
+    FK_IU *iu;
+    unsigned int i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ULONG length = cases[i].Length;
+
+        Start(FALSE);
+        CHECK(Attach(FALSE) == RDCUCL_OK);
+        Fk.Script[0] = FK_ACT_SILENT;
+        Fk.ScriptLength = 1;
+        ReqInit(0, 0, 0x2A, 1);
+        Req[0].R.Flags = RDCUUAS_RF_TIMED;
+        Req[0].R.Timing.AcceptedMs = Now();
+        Req[0].R.Timing.DeadlineMs = Now() + 40000UL;
+        Req[0].R.Timing.ActiveMs = 20000UL;
+        Req[0].R.Timing.AdmissionMs = 2000UL;
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[0].Done == 0 && FkLive() == 1 && Fk.StatCount == 0);
+        /* End the command with CHECK CONDITION before any WRITE READY. */
+        iu = &Fk.StatQ[Fk.StatCount++];
+        memset(iu, 0, sizeof(*iu));
+        iu->Tag = Fk.LastTag;
+        iu->Length = UAS_IU_SENSE_HEADER + length;
+        iu->Bytes[0] = UAS_IU_SENSE;
+        iu->Bytes[2] = (UCHAR)(iu->Tag >> 8);
+        iu->Bytes[3] = (UCHAR)iu->Tag;
+        iu->Bytes[6] = UAS_SCSI_CHECK_CONDITION;
+        iu->Bytes[15] = (UCHAR)length;
+        memcpy(iu->Bytes + UAS_IU_SENSE_HEADER, cases[i].Sense, length);
+        Settle();
+        CHECK(Req[0].Done == 1 && FkLive() == 0 && Req[0].R.Transferred == 0);
+        CHECK(Req[0].R.SrbStatus == (RDCUUAS_SRB_ERROR | RDCUUAS_SRB_AUTOSENSE_VALID) &&
+              Req[0].R.SenseLength == length && memcmp(Req[0].Sense, cases[i].Sense, length) == 0);
+        CHECK(Req[0].R.Proof.Flags == (RDCUST_DISPATCHED | RDCUST_TASK_ENDED | RDCUST_HANDBACK |
+              (cases[i].PreExecution ? RDCUST_NEVER_STARTED : 0)));
+        Done(__LINE__);
+    }
+}
+
 static ULONG ScopeEpoch;
 static ULONG ScopeUntil;
 static ULONG ScopeCutoffs;
@@ -1421,6 +1500,43 @@ static void TestTimeout(void)
 /* ------------------------------------------------------------------ */
 /* Refused submits, a stall, a device gone                            */
 /* ------------------------------------------------------------------ */
+
+static void RefuseCommandSubmit(RDCUCL_XFER *xfer)
+{
+    if (xfer->Pipe == FkPipe(Fk.EpCommand)) {
+        FakeLe.RefuseNext = RDCUCL_E_NOMEM;
+    } else {
+        FakeLe.SubmitHook = RefuseCommandSubmit;
+    }
+}
+
+static void TestCommandSubmitRefused(void)
+{
+    ULONG commands;
+    int timed;
+
+    for (timed = 0; timed <= 1; timed++) {
+        Start(TRUE);
+        CHECK(Attach(TRUE) == RDCUCL_OK);
+        commands = Fk.Commands;
+        FakeLe.SubmitHook = RefuseCommandSubmit;
+        ReqInit(0, 0, 0x2A, 1);
+        if (timed) {
+            Req[0].R.Flags = RDCUUAS_RF_TIMED;
+            Req[0].R.Timing.AcceptedMs = Now();
+            Req[0].R.Timing.DeadlineMs = Now() + 40000UL;
+            Req[0].R.Timing.ActiveMs = 20000UL;
+        }
+        CHECK(Submit(0) == RDCUCL_OK);
+        Settle();
+        CHECK(FakeLe.SubmitHook == NULL && FakeLe.RefuseNext == RDCUCL_OK &&
+              Fk.Commands == commands && Req[0].Done == 1);
+        CHECK(Req[0].R.SrbStatus == RDCUUAS_SRB_ERROR && Req[0].R.ScsiStatus == 0 &&
+              Req[0].R.Transferred == 0 &&
+              Req[0].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK));
+        Done(__LINE__);
+    }
+}
 
 static void TestRefused(void)
 {
@@ -1983,7 +2099,11 @@ static void TestResetFlush(void)
     Fk.Script[0] = FK_ACT_SILENT;
     Fk.ScriptLength = 1;
     ReqInit(0, 1, 0x28, 1);
-    ReqInit(1, 1, 0x00, 0);
+    ReqInit(1, 1, 0x2A, 1);
+    Req[1].R.Flags = RDCUUAS_RF_TIMED | RDCUUAS_RF_ASYNC_IOS;
+    Req[1].R.Timing.AcceptedMs = Now();
+    Req[1].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[1].R.Timing.ActiveMs = 20000UL;
     ReqInit(2, 0, 0x00, 0);
     ReqInit(3, 1, 0x00, 0);
     CHECK(Submit(0) == RDCUCL_OK);
@@ -1995,7 +2115,9 @@ static void TestResetFlush(void)
     st = RdcuUasFlush(Inst, 1);
     ClFhLeave(&Host, CLFH_ENT_WORK);
     CHECK(st == RDCUCL_OK);
-    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_REQUEST_FLUSHED);
+    CHECK(Req[1].Done == 1 && Req[1].R.SrbStatus == RDCUUAS_SRB_REQUEST_FLUSHED &&
+          Req[1].R.Transferred == 0 &&
+          Req[1].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK));
     CHECK(Req[2].Done == 0);
 
     /* A LOGICAL UNIT RESET of LUN 1: the command in flight BUS_RESET. */
@@ -4336,7 +4458,12 @@ static void AtaInit(int i, ULONG lun, UCHAR op)
     Req[i].R.CdbLength = (op == 0x85) ? 16 : 12;
 }
 
-/* The answer given with no device contact: CHECK CONDITION, nothing
+static int LocalProof(int i)
+{
+    return Req[i].R.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL);
+}
+
+/* CHECK CONDITION, nothing
    moved, fixed sense ILLEGAL REQUEST with the ASC given (24h, INVALID
    FIELD IN CDB; 20h, INVALID COMMAND OPERATION CODE). */
 static int LocalAnswer(int i, UCHAR asc)
@@ -4403,14 +4530,22 @@ static void TestSettings(void)
     CHECK(s.NoAtaPassThrough && !s.FastReset);
     cmds = Fk.Commands;
     AtaInit(0, 0, 0x85);
+    Req[0].R.Cdb[1] = 5 << 1;    /* PIO data-out */
+    Req[0].R.Direction = UAS_DIR_OUT;
+    Req[0].R.Buffer = Req[0].Buf;
+    Req[0].R.Length = 512;
     CHECK(Submit(0) == RDCUCL_OK);
     CHECK(Req[0].Done == 0);
     Settle();
-    CHECK(LocalAnswer(0, 0x24));
+    CHECK(LocalAnswer(0, 0x24) && LocalProof(0));
     AtaInit(1, 1, 0xA1);
+    Req[1].R.Flags = RDCUUAS_RF_TIMED;
+    Req[1].R.Timing.AcceptedMs = Now();
+    Req[1].R.Timing.DeadlineMs = Now() + 40000UL;
+    Req[1].R.Timing.ActiveMs = 20000UL;
     CHECK(Submit(1) == RDCUCL_OK);
     Settle();
-    CHECK(LocalAnswer(1, 0x24));
+    CHECK(LocalAnswer(1, 0x24) && LocalProof(1));
     AtaInit(2, 0, 0x85);
     Req[2].R.Flags = RDCUUAS_RF_NO_SENSE;
     CHECK(Submit(2) == RDCUCL_OK);
@@ -4428,6 +4563,8 @@ static void TestSettings(void)
        sense whatever the request had room for, no slot and no timeout */
     Fails();
     CHECK(Fl.Count == 4 && FailEvents(RDCUUAS_FAIL_E_LOCAL) == 4);
+    CHECK(FailAt(1) != NULL && FailAt(1)->Opcode == 0xA1 &&
+          FailAt(1)->ProofFlags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL));
     CHECK(FailAt(2) != NULL && FailAt(2)->SenseLength == 18 && FailAt(2)->Sense[12] == 0x24);
     if (FailAt(3) != NULL) {
         const RDCUUAS_FAIL *f = FailAt(3);
@@ -4571,7 +4708,7 @@ static void TestAtaReplay(void)
     AtaInit(0, 0, 0x85);
     CHECK(Submit(0) == RDCUCL_OK);
     Settle();
-    CHECK(LocalAnswer(0, 0x20));
+    CHECK(LocalAnswer(0, 0x20) && (Req[0].R.Proof.Flags & RDCUST_ENGINE_LOCAL) == 0);
     Stats(&s);
     CHECK(s.AtaRefused == 0x2UL);
     /* the drive's own refusal noted as event 1 at its end */
@@ -4582,7 +4719,7 @@ static void TestAtaReplay(void)
     CHECK(Submit(1) == RDCUCL_OK);
     CHECK(Req[1].Done == 0);
     Settle();
-    CHECK(LocalAnswer(1, 0x20));
+    CHECK(LocalAnswer(1, 0x20) && LocalProof(1));
     CHECK(Fk.Commands == cmds);
     AtaInit(2, 0, 0xA1);
     CHECK(Submit(2) == RDCUCL_OK);
@@ -5444,6 +5581,83 @@ static void TestOpticalRundownQueue(void)
 }
 
 /* Context: host test. Locks: none held. */
+static RDCUCL_INST *TestMuEnter(PVOID context)
+{
+    return (RDCUCL_INST *)context;
+}
+
+static void TestMuLeave(PVOID context)
+{
+    (void)context;
+}
+
+static void TestMuUnexpectedHandback(PVOID context, ULONG flags)
+{
+    (void)context;
+    (void)flags;
+    CHECK(FALSE);
+}
+
+/* Context: host test. Locks: none held. */
+static void TestBusyWriteBridge(BOOLEAN streamed)
+{
+    static const UCHAR statuses[] = { UAS_SCSI_BUSY, UAS_SCSI_TASK_SET_FULL };
+    RDCUUAS_LUN_INFO info;
+    RDCUUAS_MU mu;
+    RDCUMS_XPORT xport;
+    RDCUMS_XCMD cmd;
+    UCHAR data[512];
+    ULONG before, proof;
+    UCHAR status;
+    unsigned int i;
+
+    Start(streamed);
+    CHECK(Attach(streamed) == RDCUCL_OK);
+    LunInfo(&info);
+    CHECK(info.Streamed == streamed);
+    RdcuUasMuInit(&mu, &Host, TestMuEnter, TestMuLeave, Inst, &info, &xport);
+    memset(data, 0, sizeof(data));
+    for (i = 0; i < sizeof(statuses); i++) {
+        Fk.Script[i] = FK_ACT_CLEAN_REFUSAL;
+        Fk.ScriptLength = i + 1;
+        status = streamed ? UAS_SCSI_BUSY : statuses[i];
+        Fk.RefuseStatus = status;
+        before = Fk.Commands;
+        proof = RDCUST_NEVER_STARTED;
+        memset(&cmd, 0, sizeof(cmd));
+        if (!streamed || i == 0) {
+            cmd.Cdb[0] = 0x2A;
+            cmd.Cdb[8] = 1;
+            cmd.CdbLength = 10;
+            cmd.Direction = RDCUMS_DIR_OUT;
+            cmd.Data = data;
+            cmd.DataLength = sizeof(data);
+            /* Streams post the data transfer before any READY IU. */
+            if (streamed) {
+                proof = RDCUST_UNCERTAIN;
+            }
+        } else {
+            cmd.CdbLength = 6;    /* TEST UNIT READY */
+        }
+        cmd.Timed = TRUE;
+        cmd.Timing.AcceptedMs = Now();
+        cmd.Timing.DeadlineMs = Now() + 40000UL;
+        cmd.Timing.ActiveMs = 20000UL;
+        cmd.Timing.Hold = TestMuLeave;
+        cmd.Timing.Drop = TestMuLeave;
+        cmd.Timing.Handback = TestMuUnexpectedHandback;
+        ClFhEnter(&Host, CLFH_ENT_WORK);
+        xport.Command(xport.Context, &cmd);
+        ClFhLeave(&Host, CLFH_ENT_WORK);
+        CHECK(Fk.Commands == before + 1 && Fk.ScriptAt == i + 1 && Fk.WriteLength == 0);
+        CHECK(cmd.Status == RDCUMS_S_BUSY && cmd.ScsiStatus == status &&
+              cmd.Transferred == 0 && cmd.SenseLength == 0);
+        CHECK(cmd.Proof.Flags == (RDCUST_DISPATCHED | RDCUST_TASK_ENDED | proof | RDCUST_HANDBACK));
+    }
+    Done(__LINE__);
+}
+
+/* Context: host test. Locks: none held. */
 static void TestReserveRefusal(void)
 {
     ULONG test, cmds;
@@ -6169,6 +6383,8 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestAbortTagRange();
     TestOpticalRundownQueue();
     TestReserveRefusal();
+    TestBusyWriteBridge(FALSE);
+    TestBusyWriteBridge(TRUE);
     TestBackgroundProtection();
     TestPrivateBlank();
     TestOpticalNoManagementTag();
@@ -6190,10 +6406,12 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestCommands();
     TestQueue();
     TestCheckCondition();
+    TestUntimedWriteProof();
     TestResponse();
     TestTimeout();
 #if defined(RDCUUAS_RF_TIMED)
     TestScopedExpiry();
+    TestPreExecutionSenseProof();
     TestScopedRecovery();
     TestScopedLadder();
     TestScopedStreamCutoff();
@@ -6203,6 +6421,7 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestScopedAbortSkip();
     TestScopedMixedVictims();
 #endif
+    TestCommandSubmitRefused();
     TestRefused();
     TestGoneDuringCancel();
     TestParams();

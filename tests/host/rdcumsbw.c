@@ -464,6 +464,8 @@ void RdcuMsMediumChanged(RDCUCL_HOST *host, RDCUMS_UNIT *unit)
 #define F_FAIL          12  /* CHECK CONDITION with the sense in Sense (no data stage fault) */
 #define F_NOSHORT       13  /* less data than asked, not ended by a short packet: the stall ends the transfer */
 #define F_UNSUPPORTED   14  /* command fails with ILLEGAL REQUEST 20h */
+#define F_PROTECT       15  /* command refused with DATA PROTECT before data */
+#define F_PROTECT_MOVED 16  /* WRITE moves all bytes, then fails with full residue */
 
 static UCHAR Disk[DV_BLOCKS * DV_BLOCK];
 static UCHAR Pat[DV_BLOCKS * DV_BLOCK];
@@ -587,9 +589,11 @@ static void ModCommand(void)
     Mod.SrcAt = 0;
     Mod.WriteAt = 0;
     memset(Mod.Buf, 0, 64);
-    if (Mod.Fault == F_FAIL || Mod.Fault == F_UNSUPPORTED) {
+    if (Mod.Fault == F_FAIL || Mod.Fault == F_UNSUPPORTED || Mod.Fault == F_PROTECT) {
         if (Mod.Fault == F_UNSUPPORTED) {
             Sense(5, 0x20, 0x00);
+        } else if (Mod.Fault == F_PROTECT) {
+            Sense(7, 0x27, 0);
         } else {
             Sense(3, 0x11, 0x00);
         }
@@ -676,7 +680,7 @@ done:
         }
         Mod.Cap = 0;
     }
-    Mod.Residue = 0;
+    Mod.Residue = Mod.Status == 1 ? Mod.Dlen : 0;
 }
 
 static NTSTATUS ModEnd(PIRP irp, PURB urb, LONG usbd, NTSTATUS nt, ULONG bytes)
@@ -765,8 +769,18 @@ static NTSTATUS ModBulkOut(PIRP irp, PURB urb)
         Trail("D");
         if (Mod.SrcAt >= Mod.Dlen) {
             Mod.Stage = ST_CSW;
+            if (Mod.Fault == F_PROTECT_MOVED) {
+                Mod.Status = 1;
+                Mod.Residue = Mod.Dlen;
+                Sense(7, 0x27, 0);
+                memcpy(Mod.LastSense, Mod.Sense, 18);
+            }
         }
         return ModOk(irp, urb, n);
+    }
+    if (Mod.Stage == ST_CSW && Mod.Dir == 0 && Mod.Dlen != 0 && Mod.Status == 1) {
+        Trail("D!");
+        return ModStall(irp, urb, 0);
     }
     if (Mod.Stage != ST_IDLE || len != 31 || GetLe32(buf) != 0x43425355UL) {
         /* a wrapper the device does not take: it stalls (section 6.6.1) */
@@ -1563,6 +1577,40 @@ static void TestCacheFlush(void)
     CHECK(Allocs == base && LocksHeld == 0 && DpcHead == NULL, "flush: no memory, lock or DPC left");
 }
 
+static void TestWriteProtectFlush(void)
+{
+    long base = Allocs;
+    int datas;
+    int moved;
+    RDCUCL_STATUS status;
+
+    Fresh();
+    for (moved = 0; moved <= 1; moved++) {
+        Rw(0x2A, 3, 1, 0);
+        memset(Rq.Data, 0xA5, DV_BLOCK);
+        Mod.Fault = moved ? F_PROTECT_MOVED : F_PROTECT;
+        datas = Mod.Datas;
+        Exec();
+        CHECK(Rq.R.Status == (RDCUMS_S_ERROR | RDCUMS_S_SENSE_VALID) &&
+              Rq.R.Transferred == 0 && Rq.Sense[2] == 7 && Rq.Sense[12] == 0x27,
+              "full-residue WRITE reports zero bytes and DATA PROTECT");
+        CHECK(Mod.Datas == datas + moved + 1 &&
+              (memcmp(Disk + 3 * DV_BLOCK, Rq.Data, DV_BLOCK) == 0) == moved,
+              "the fake bus completed only sense data or both write and sense data");
+
+        ModClear();
+        Mod.Fault = F_PROTECT;
+        status = RdcuMsFlush(TheUnit);
+        CHECK(status == (moved ? RDCUCL_E_IO : RDCUCL_OK) &&
+              TRAIL("C S C D S") && Mod.BotResets == 0,
+              moved ? "write-protected flush fails after the data phase moved bytes" :
+                      "write-protected flush succeeds after a clean refusal");
+    }
+    Done();
+    CHECK(Allocs == base && LocksHeld == 0 && DpcHead == NULL,
+          "write-protected flush: no memory, lock or DPC left");
+}
+
 static void TestDetach(void)
 {
     long base = Allocs;
@@ -1844,6 +1892,7 @@ RDCU_TEST_MAIN_ARGS(rdcumsbwBody)
     TestQualification();
     TestTimeout();
     TestCacheFlush();
+    TestWriteProtectFlush();
     TestDetach();
     TestPull();
     TestExecutor();

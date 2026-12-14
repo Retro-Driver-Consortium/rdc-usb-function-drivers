@@ -269,6 +269,7 @@ void RdcuMsUnitArrived(RDCUCL_HOST *Host, RDCUMS_UNIT *Unit)
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcumswd: a unit past %u not passed up\n", (unsigned)RDCUMS_WD_UNITS);
         return;
     }
+    RdcuMsSetControlEx(Unit, RdcuClDevControlEx);
     d->Units[d->UnitCount++] = Unit;
     WdSideNow->Arrived(d, Unit);
 }

@@ -95,6 +95,8 @@
 #define MSC_ISOLATED        6       /* private transport work still outstanding */
 #define MSC_TIMEOUT         5       /* scoped send gate or command expired */
 #define MSC_KEPT            4       /* a transfer of the instance kept by the layer below */
+#define MSC_CB_DISPATCHED   0x01    /* the command was handed to the transport */
+#define MSC_CB_MOVED        0x02    /* data may have moved, whatever the residue says */
 
 #define CBW_SIGNATURE       0x43425355
 #define CSW_SIGNATURE       0x53425355
@@ -170,7 +172,7 @@ struct _RDCUMS_UNIT {
     UCHAR       Type;           /* the device's type, 0 for every disk type */
     UCHAR       WriteProtect;
     UCHAR       Accessed;       /* a read or write succeeded since the arrival or the last removal */
-    UCHAR       Dirty;          /* a WRITE-class command succeeded since arrival or the last successful flush */
+    UCHAR       Dirty;          /* set when a WRITE-class command is issued, unless cleanly refused */
     UCHAR       MediaReady;
     UCHAR       SenseValid;
     UCHAR       DevRmb;         /* the device's own RMB bit */
@@ -204,6 +206,10 @@ struct RdcuClInst {
     UCHAR       Gone;           /* detached, the device gone or a wait cancelled; under the lock, never cleared */
     UCHAR       Resetting;     /* failed restore remains gated until retry */
     UCHAR       InCmd;          /* commands in hand (MscCommandD), under the lock */
+    UCHAR       CmdBits;        /* MSC_CB_* for the last MscCommandD, read by its caller at once.
+                                   BotCheckCsw, XpResult and the native proof OR in MSC_CB_MOVED.
+                                   XpResult clears MSC_CB_DISPATCHED for a proved pre-send refusal.
+                                   MscCommandD clears it when the native command's first stage was not submitted. */
     ULONG       ResetGen;       /* device resets begun, under the lock */
     ULONG       CmdGen;         /* ResetGen when the command in hand began */
     UCHAR       CdbPad12;
@@ -231,9 +237,11 @@ struct RdcuClInst {
     int PerfData;
 #endif
     BOOLEAN     NativeTimed;
+    BOOLEAN     NativeSent;     /* the command submitted its own CBW or ADSC */
     BOOLEAN     NativeRecovering;
     BOOLEAN     NativeResetProved;
     BOOLEAN     NativeDrainFailed;
+    RDCUMS_CONTROL_EX ControlEx;
     BOOLEAN     NativeTaskEnded;
     BOOLEAN     NativeNoData;    /* validated BOT failure before a data transfer */
     ULONG       NativeUntil;
@@ -361,28 +369,21 @@ static void MscNativeRecovery(MSC_DEV *m)
     m->NativeRecovering = TRUE;
 }
 
-/* Serialized work, lock not held. An IN transfer may be short. */
-static RDCUCL_STATUS MscXfer(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Buf, ULONG Len, ULONG Ms, ULONG *Got)
+/* Serialized work, lock not held. The pipe and stage time were checked.
+   An IN transfer may be short. */
+static RDCUCL_STATUS MscSubmitXfer(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Buf, ULONG Len, ULONG Ms, ULONG *Got, BOOLEAN *Submitted)
 {
     RDCUCL_SYNC *ctx = (p != NULL && p == m->Intr) ? &m->SyncInt : &m->Sync;
     ULONG got = 0;
     RDCUCL_STATUS s;
 
-    *Got = 0;
-    if (p == NULL) {
-        return RDCUCL_E_PARAM;
-    }
-    Ms = MscStageLeft(m, Ms);
-    if (m->NativeTimed && Ms == 0) {
-        return RDCUCL_E_TIMEOUT;
-    }
 #ifdef RDCU_IOS_PERF
     if (m->PerfRoute != NULL) {
         ctx->PerfRoute = m->PerfRoute;
         ctx->PerfData = m->PerfData;
     }
 #endif
-    s = RdcuClSyncTransfer(ctx, p, Buf, Len, (p == m->Out) ? 0 : RDCUCL_XF_SHORT_OK, Ms, &got);
+    s = RdcuClSyncTransferEx(ctx, p, Buf, Len, (p == m->Out) ? 0 : RDCUCL_XF_SHORT_OK, Ms, &got, Submitted);
 #ifdef RDCU_IOS_PERF
     if (m->PerfRoute != NULL) {
         ctx->PerfRoute = NULL;
@@ -392,9 +393,26 @@ static RDCUCL_STATUS MscXfer(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Buf, ULONG Len, 
     return MscSeen(m, s, ctx->Detached);
 }
 
+static RDCUCL_STATUS MscXfer(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Buf, ULONG Len, ULONG Ms,
+                            ULONG *Got, BOOLEAN *Submitted)
+{
+    *Got = 0;
+    if (Submitted != NULL) {
+        *Submitted = FALSE;
+    }
+    if (p == NULL) {
+        return RDCUCL_E_PARAM;
+    }
+    Ms = MscStageLeft(m, Ms);
+    if (m->NativeTimed && Ms == 0) {
+        return RDCUCL_E_TIMEOUT;
+    }
+    return MscSubmitXfer(m, p, Buf, Len, Ms, Got, Submitted);
+}
+
 /* Serialized work, lock not held. */
 static RDCUCL_STATUS MscCtl(MSC_DEV *m, UCHAR Type, UCHAR Req, USHORT Value, USHORT Index, USHORT Len,
-                            void *Data, ULONG Ms, ULONG *Got)
+                            void *Data, ULONG Ms, ULONG *Got, BOOLEAN *Submitted)
 {
     UCHAR setup[8];
     ULONG got = 0;
@@ -407,10 +425,18 @@ static RDCUCL_STATUS MscCtl(MSC_DEV *m, UCHAR Type, UCHAR Req, USHORT Value, USH
     RdcuClUtPut16(setup + 6, Len);
 #ifdef RDCU_IOS_PERF
     if (m->PerfRoute != NULL) {
-        s = RdcuIoPerfControl(m->Dev, setup, Data, Len, Ms, &got, m->PerfRoute);
+        s = RdcuIoPerfControl(m->Dev, setup, Data, Len, Ms, &got, m->PerfRoute, Submitted);
     } else
 #endif
-    s = RdcuClDevControl(m->Dev, setup, Data, Len, Ms, &got);
+    if (Submitted != NULL && m->ControlEx != NULL) {
+        s = m->ControlEx(m->Dev, setup, Data, Len, Ms, &got, Submitted);
+    } else {
+        /* The legacy control call offers no submission evidence. */
+        if (Submitted != NULL) {
+            *Submitted = TRUE;
+        }
+        s = RdcuClDevControl(m->Dev, setup, Data, Len, Ms, &got);
+    }
     if (Got != NULL) {
         *Got = got;
     }
@@ -440,7 +466,7 @@ static RDCUCL_STATUS MscCommandCtl(MSC_DEV *m, UCHAR Type, UCHAR Req, USHORT Val
         }
         return RDCUCL_E_TIMEOUT;
     }
-    return MscCtl(m, Type, Req, Value, Index, Len, Data, Ms, Got);
+    return MscCtl(m, Type, Req, Value, Index, Len, Data, Ms, Got, NULL);
 }
 
 /* Serialized command work, no lock held. */
@@ -497,7 +523,7 @@ static RDCUCL_STATUS MscMove(MSC_DEV *m, RDCUCL_PIPE *p, UCHAR *Data, ULONG Len,
             m->PerfData = 1;
         }
 #endif
-        s = MscXfer(m, p, Data + *Moved, part, m->StageMs, &got);
+        s = MscXfer(m, p, Data + *Moved, part, m->StageMs, &got, NULL);
 #ifdef RDCU_IOS_PERF
         if (m->PerfRoute != NULL) {
             m->PerfData = 0;
@@ -595,7 +621,7 @@ static RDCUCL_STATUS BotReadCsw(MSC_DEV *m, ULONG *Got)
     int tries;
 
     for (tries = 0; tries < 2; tries++) {
-        r = MscXfer(m, m->In, m->Cbw + 32, 13, m->StageMs, Got);
+        r = MscXfer(m, m->In, m->Cbw + 32, 13, m->StageMs, Got, NULL);
         if (r == RDCUCL_E_STALL) {
             if (MscResetting(m)) {
                 break;
@@ -615,6 +641,9 @@ static int BotCheckCsw(MSC_DEV *m, RDCUCL_STATUS r, ULONG Got, ULONG Len, ULONG 
     UCHAR *csw = m->Cbw + 32;
     ULONG residue;
 
+    if (Moved != 0) {
+        m->CmdBits |= MSC_CB_MOVED;     /* before the residue can hide it */
+    }
     if (r != RDCUCL_OK || Got < 13 || RdcuClUtGet32(csw) != CSW_SIGNATURE || RdcuClUtGet32(csw + 4) != m->Tag) {
         if (r == RDCUCL_E_GONE || MscOff(m)) {
             return MSC_NODEV;
@@ -624,6 +653,9 @@ static int BotCheckCsw(MSC_DEV *m, RDCUCL_STATUS r, ULONG Got, ULONG Len, ULONG 
         return BotStageError(m, r);
     }
     residue = RdcuClUtGet32(csw + 8);
+    if (csw[12] == 1 && residue < Len) {
+        m->CmdBits |= MSC_CB_MOVED;     /* the device says part of it was processed */
+    }
     if (m->NativeTimed && csw[12] > 1) {
         return BotStageError(m, RDCUCL_E_IO);
     }
@@ -639,12 +671,10 @@ static int BotCheckCsw(MSC_DEV *m, RDCUCL_STATUS r, ULONG Got, ULONG Len, ULONG 
         RdcuClUtLog(RDCUCL_UT_INFO, "msc %04x:%04x interface %u: bogus CSW data residue (%u for %u bytes): ignored from now on\n",
                     m->Vendor, m->Product, m->Iface, residue, Len);
     }
-    if (m->NativeTimed) {
-        /* A full residue can hide bytes already moved on the wire. */
-        m->NativeTaskEnded = TRUE;
-        m->NativeNoData = (BOOLEAN)(csw[12] == 1 && Moved == 0 &&
-            residue == Len && (Len == 0 || !m->IgnoreResidue));
-    }
+    /* A full residue can hide bytes already moved on the wire. */
+    m->NativeTaskEnded = TRUE;
+    m->NativeNoData = (BOOLEAN)(csw[12] == 1 && Moved == 0 &&
+        residue == Len && (Len == 0 || !m->IgnoreResidue));
     if (m->IgnoreResidue) {
         residue = 0;
     }
@@ -655,6 +685,7 @@ static int BotCheckCsw(MSC_DEV *m, RDCUCL_STATUS r, ULONG Got, ULONG Len, ULONG 
     return (csw[12] == 0) ? MSC_OK : MSC_FAILED;
 }
 
+/* Only acceptance of this command's CBW counts as sending it. */
 static int BotCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULONG Len,
                       UCHAR *Data, ULONG *Done)
 {
@@ -664,7 +695,7 @@ static int BotCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCH
 
     *Done = 0;
     BuildCbw(m, Lun, Cdb, CdbLen, Dir, Len);
-    r = MscXfer(m, m->Out, m->Cbw, 31, 5000, &got);
+    r = MscXfer(m, m->Out, m->Cbw, 31, 5000, &got, &m->NativeSent);
     if (r != RDCUCL_OK || got != 31) {
         return BotStageError(m, r);
     }
@@ -697,8 +728,7 @@ static int BotCommand(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCH
    send its sense data (SPC-4, 4.5). Len bytes were received; a code or a
    qualifier past them, or past what the fixed format's additional sense
    length says, was not given and reads as FFh. FALSE for a deferred error
-   (71h, 73h): it describes an earlier command and says nothing of this
-   one. Decoded by RdcuScmdSense (design record 0025, section 7), the FFh
+   (71h, 73h) or when no sense key was received. Decoded by RdcuScmdSense (design record 0025, section 7), the FFh
    written where its mark says a field was not given. */
 static BOOLEAN SyncSense(const UCHAR *Sense, ULONG Len, UCHAR *Key, USHORT *Code)
 {
@@ -706,6 +736,9 @@ static BOOLEAN SyncSense(const UCHAR *Sense, ULONG Len, UCHAR *Key, USHORT *Code
     ULONG asc, ascq;
 
     (void)RdcuScmdSense(Sense, Len, &d);
+    if ((d.Given & RDCU_SCMD_GIVEN_KEY) == 0) {
+        return FALSE;       /* truncated: no key to read, so no verdict */
+    }
     asc = (d.Given & RDCU_SCMD_GIVEN_ASC) ? (ULONG)d.Asc : 0xFFUL;
     ascq = (d.Given & RDCU_SCMD_GIVEN_ASCQ) ? (ULONG)d.Ascq : 0xFFUL;
     *Key = (UCHAR)d.Key;
@@ -791,7 +824,7 @@ static RDCUCL_STATUS CbiResetWait(MSC_DEV *m)
     RDCUCL_STATUS r;
 
     if (m->Proto == MSC_PROTO_CBI_INT && m->Intr != NULL) {
-        r = MscXfer(m, m->Intr, m->Cbw + 48, 2, CBI_RESET_MS, &got);
+        r = MscXfer(m, m->Intr, m->Cbw + 48, 2, CBI_RESET_MS, &got, NULL);
         if (r == RDCUCL_OK || r == RDCUCL_E_GONE) {
             if (m->NativeTimed && r == RDCUCL_OK &&
                 (got != 2 || m->Cbw[48] != 0 || m->Cbw[49] != 0)) {
@@ -926,7 +959,7 @@ static int CbiSenseStatus(MSC_DEV *m, UCHAR Op)
             return MSC_ERROR;
         }
         if (r == RDCUCL_OK) {
-            r = MscXfer(m, m->In, m->Cbw, 18, m->StageMs, &got);
+            r = MscXfer(m, m->In, m->Cbw, 18, m->StageMs, &got, NULL);
         }
         if (r != RDCUCL_E_STALL || MscResetting(m)) {
             break;
@@ -965,6 +998,7 @@ static int CbiCommand(MSC_DEV *m, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULO
     RDCUCL_PIPE *p = NULL;
     ULONG moved = 0;
     ULONG got = 0;
+    ULONG ms;
     RDCUCL_STATUS r;
     int st;
 
@@ -983,7 +1017,11 @@ static int CbiCommand(MSC_DEV *m, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULO
     /* REQUEST SENSE and INQUIRY leave the last command's failure as it is and
        are taken while it stands (UFI 1.0, sections 3.5 and 4.11) */
     keeps = (UCHAR)(cmd[0] == SCSIOP_REQUEST_SENSE || cmd[0] == SCSIOP_INQUIRY);
-    r = MscCommandCtl(m, MSC_RT_CLASS_OUT, 0, 0, m->Iface, 12, cmd, 5000, NULL);
+    ms = MscStageLeft(m, 5000);
+    if (ms == 0) {
+        return CbiError(m, RDCUCL_E_TIMEOUT);
+    }
+    r = MscCtl(m, MSC_RT_CLASS_OUT, 0, 0, m->Iface, 12, cmd, ms, NULL, &m->NativeSent);
     if (r == RDCUCL_E_STALL) {
         m->NativeTaskEnded = TRUE;
         m->NativeNoData = TRUE;
@@ -1018,7 +1056,7 @@ static int CbiCommand(MSC_DEV *m, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULO
     if (m->Proto == MSC_PROTO_CBI_INT && m->Intr != NULL) {
         UCHAR *st = m->Cbw + 48;
         BOOLEAN ok;
-        r = MscXfer(m, m->Intr, st, 2, m->StageMs, &got);
+        r = MscXfer(m, m->Intr, st, 2, m->StageMs, &got, NULL);
         if (r == RDCUCL_E_STALL) {
             if (MscResetting(m)) {
                 return MSC_ERROR;
@@ -1155,11 +1193,36 @@ static void XpBuild(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen,
     }
 }
 
+/* Work or deferred completion, no lock held. Serialized by the unit's
+   CommandOwner for async commands or by the worker for sync commands.
+   A refusal needs handback, no-start proof and no evidence of movement.
+   A CHECK CONDITION can prove refusal only if the engine answered locally. */
+static BOOLEAN XpNeverSent(const RDCUMS_XCMD *x, BOOLEAN Moved)
+{
+    UCHAR st = (UCHAR)(x->Status & 0x3F);
+
+    return (BOOLEAN)(!Moved &&
+        (x->Proof.Flags & (RDCUST_NEVER_STARTED | RDCUST_HANDBACK)) ==
+            (RDCUST_NEVER_STARTED | RDCUST_HANDBACK) &&
+        (st == RDCUMS_S_RESOURCE || st == RDCUMS_S_INVALID_REQUEST || st == RDCUMS_S_TIMEOUT ||
+         st == RDCUMS_S_ABORTED || st == RDCUMS_S_REQUEST_FLUSHED || st == RDCUMS_S_BUSY ||
+         (st == RDCUMS_S_ERROR && (x->ScsiStatus == 0 || x->ScsiStatus == 0x08 ||
+          (x->ScsiStatus == SCSIST_CHECK_CONDITION && (x->Proof.Flags & RDCUST_ENGINE_LOCAL) != 0)))));
+}
+
 static int XpResult(MSC_DEV *m, UCHAR Lun, ULONG Len, ULONG *Done, const RDCUMS_XCMD *x)
 {
     ULONG n;
+    BOOLEAN moved = (BOOLEAN)(x->Transferred != 0 ||
+        (x->Proof.Flags & (RDCUST_PROGRESS | RDCUST_UNCERTAIN)) != 0);
 
     *Done = 0;
+    if (moved) {
+        m->CmdBits |= MSC_CB_MOVED;
+    }
+    if (XpNeverSent(x, moved)) {
+        m->CmdBits &= (UCHAR)~MSC_CB_DISPATCHED;
+    }
     if (x->Timed) {
         if (m->ScopedSends++ == 0) {
             m->Proof = x->Proof;
@@ -1188,6 +1251,10 @@ static int XpResult(MSC_DEV *m, UCHAR Lun, ULONG Len, ULONG *Done, const RDCUMS_
         if (x->ScsiStatus != SCSIST_CHECK_CONDITION) {
             return MSC_ERROR;
         }
+        /* A failed write can still leave data for the cache to flush, so the
+           transport's count is kept here as evidence of movement. The callers
+           answer the request with no bytes, and UnitRestoreDirty reads it. */
+        *Done = (x->Transferred < Len) ? x->Transferred : Len;
         n = (x->SenseLength < 18) ? x->SenseLength : 18;
         if (n != 0) {
             RdcuClUtSet(m->Sense, 0, sizeof(m->Sense));
@@ -1261,6 +1328,28 @@ static void ProbeRefused(void)
 }
 #endif
 
+/* Serialized unit work, instance lock held. */
+static ULONG MscNativeProof(MSC_DEV *m, int st, UCHAR Dir, ULONG Done)
+{
+    ULONG proof = 0;
+    BOOLEAN same = (BOOLEAN)(m->CmdGen == m->ResetGen && !m->Resetting);
+    BOOLEAN ended = (BOOLEAN)(same && !m->NativeDrainFailed &&
+        (st == MSC_OK || (m->NativeTaskEnded && !m->Recover) || m->NativeResetProved));
+
+    if (ended) {
+        proof |= RDCUST_TASK_ENDED;
+    }
+    if (Done != 0) {
+        proof |= RDCUST_PROGRESS;
+    }
+    if (m->NativeDrainFailed || (st == MSC_FAILED && (!ended ||
+        (!m->NativeNoData && (m->Proto == MSC_PROTO_BOT || Dir == SCSI_DIR_OUT)))) ||
+        (st == MSC_ERROR && Dir == SCSI_DIR_OUT && !m->NativeNoData)) {
+        proof |= RDCUST_UNCERTAIN;
+    }
+    return proof;
+}
+
 /* Serialized unit work, lock not held. */
 static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UCHAR Dir, ULONG Len,
                        UCHAR *Data, ULONG *Done)
@@ -1270,9 +1359,12 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
     int st;
     ULONG now;
     ULONG cap = 0;
+    ULONG proof = 0;
     LONG left;
+    BOOLEAN native = (BOOLEAN)(m->Proto != MSC_PROTO_UAS && m->Proto != MSC_PROTO_VIRT);
 
     *Done = 0;
+    m->CmdBits = 0;
 #if defined(RDCUMS_READ_ONLY_PROBE)
     if (!RdcuMsProbeReadOnly(Cdb, CdbLen, Dir, Len)) {
         ProbeRefused();
@@ -1325,20 +1417,23 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
         }
         cap = (ULONG)left < m->StageMs ? (ULONG)left : m->StageMs;
     }
-    if (m->Proto != MSC_PROTO_UAS && m->Proto != MSC_PROTO_VIRT &&
-        (m->Timing != NULL || m->ProbeGeneration != 0)) {
-        m->NativeTimed = TRUE;
-        m->NativeRecovering = FALSE;
+    if (native) {
+        m->NativeSent = FALSE;
         m->NativeResetProved = FALSE;
         m->NativeDrainFailed = FALSE;
         m->NativeTaskEnded = FALSE;
         m->NativeNoData = FALSE;
-        m->NativeUntil = m->ProbeGeneration != 0 ? m->ProbeUntil : now + cap;
+        if (m->Timing != NULL || m->ProbeGeneration != 0) {
+            m->NativeTimed = TRUE;
+            m->NativeRecovering = FALSE;
+            m->NativeUntil = m->ProbeGeneration != 0 ? m->ProbeUntil : now + cap;
+        }
     }
     if (m->InCmd++ == 0) {
         m->CmdGen = m->ResetGen;
     }
     RdcuClUnlock(m->Host, tok);
+    m->CmdBits |= MSC_CB_DISPATCHED;
     switch (m->Proto) {
     case MSC_PROTO_VIRT:
         st = VirtCommand(m, cdb, CdbLen, Dir, Len, Data, Done);
@@ -1354,32 +1449,26 @@ static int MscCommandD(MSC_DEV *m, UCHAR Lun, const UCHAR *Cdb, UCHAR CdbLen, UC
         break;
     }
     tok = RdcuClLock(m->Host);
+    if (native) {
+        proof = MscNativeProof(m, st, Dir, *Done);
+        if ((proof & (RDCUST_PROGRESS | RDCUST_UNCERTAIN)) != 0) {
+            m->CmdBits |= MSC_CB_MOVED;
+        }
+        if (!m->NativeSent) {
+            m->CmdBits &= (UCHAR)~MSC_CB_DISPATCHED;
+        }
+    }
     if (m->NativeTimed) {
-        ULONG proof = RDCUST_DISPATCHED;
-        BOOLEAN same = (BOOLEAN)(m->CmdGen == m->ResetGen && !m->Resetting);
-        BOOLEAN ended = (BOOLEAN)(same && !m->NativeDrainFailed &&
-            (st == MSC_OK || (m->NativeTaskEnded && !m->Recover) || m->NativeResetProved));
-
+        proof |= RDCUST_DISPATCHED;
         if (!MscOff(m) && !m->NativeDrainFailed) {
             proof |= RDCUST_HANDBACK;
         }
-        if (ended) {
-            proof |= RDCUST_TASK_ENDED;
-        }
-        if (*Done != 0) {
-            proof |= RDCUST_PROGRESS;
-        }
         if (m->NativeDrainFailed) {
-            proof |= RDCUST_UNCERTAIN;
             m->ScopedStatus = RDCUMS_S_ISOLATED;
             st = MSC_ISOLATED;
-        } else if ((st == MSC_FAILED && (!ended ||
-            (!m->NativeNoData && (m->Proto == MSC_PROTO_BOT || Dir == SCSI_DIR_OUT)))) ||
-            (st == MSC_ERROR && Dir == SCSI_DIR_OUT && !m->NativeNoData)) {
-            proof |= RDCUST_UNCERTAIN;
         }
         if (m->Timing != NULL && m->ScopedSends++ == 0) {
-            m->Proof.Flags = proof;
+            m->Proof.Flags = m->NativeSent ? proof : (RDCUST_NEVER_STARTED | (proof & RDCUST_HANDBACK));
             m->Proof.DispatchMs = now;
             m->Proof.ActiveMs = cap;
             m->Proof.Generation = m->CmdGen;
@@ -1412,7 +1501,7 @@ static BOOLEAN MscCurrentSense(const UCHAR *sense, ULONG length, RDCU_SCMD_SENSE
 {
     unsigned int format = RdcuScmdSense(sense, length, out);
 
-    return (BOOLEAN)((format == RDCU_SCMD_SENSE_FIXED ||
+    return (BOOLEAN)(length >= 8 && (format == RDCU_SCMD_SENSE_FIXED ||
                       format == RDCU_SCMD_SENSE_DESCRIPTOR) && !out->Deferred &&
                      (out->Given & (RDCU_SCMD_GIVEN_ASC | RDCU_SCMD_GIVEN_ASCQ)) ==
                                    (RDCU_SCMD_GIVEN_ASC | RDCU_SCMD_GIVEN_ASCQ));
@@ -1656,6 +1745,10 @@ static BOOLEAN UnitWriteClass(UCHAR Op)
     case 0x41:                       /* WRITE SAME(10) */
     case 0x93:                       /* WRITE SAME(16) */
     case 0x42:                       /* UNMAP */
+    case 0x07:                       /* REASSIGN BLOCKS */
+    case 0x3F:                       /* WRITE LONG(10) */
+    case 0x2C:                       /* ERASE(10) */
+    case 0x48:                       /* SANITIZE */
     case SCSIOP_FORMAT_UNIT:
         return TRUE;
     default:
@@ -1663,18 +1756,113 @@ static BOOLEAN UnitWriteClass(UCHAR Op)
     }
 }
 
+/* The SAT protocol and direction are in the CDB. Only inspect fields
+   present in the supplied CDB. */
+static BOOLEAN UnitWriteClassCdb(const UCHAR *Cdb, UCHAR Len)
+{
+    UCHAR protocol;
+
+    if (Len == 0) {
+        return FALSE;
+    }
+    switch (Cdb[0]) {
+    case 0x89:                       /* COMPARE AND WRITE */
+        return TRUE;
+    case 0x9F:                       /* SERVICE ACTION OUT(16) */
+        return (BOOLEAN)(Len >= 2 && (Cdb[1] & 0x1F) == 0x11);  /* WRITE LONG(16) */
+    case 0xA1:                       /* ATA PASS-THROUGH(12) */
+    case 0x85:                       /* ATA PASS-THROUGH(16) */
+        if (Len < 2 || (Len >= 3 && (Cdb[2] & 0x08) != 0)) {
+            return FALSE;
+        }
+        protocol = (UCHAR)((Cdb[1] >> 1) & 0x0F);
+        return (BOOLEAN)(protocol == 5 || protocol == 6 || protocol == 11 || protocol == 12);
+    default:
+        return UnitWriteClass(Cdb[0]);
+    }
+}
+
+/* Work or deferred completion, no lock held. Serialized by the unit's
+   CommandOwner for async commands or by the worker for sync commands.
+   A command never handed to the transport wrote nothing. Complete, current
+   DATA PROTECT sense 27h/00h through 27h/02h proves a clean refusal only
+   when there is no evidence of data movement, regardless of the residue.
+   Earlier writes still need a flush. */
+static void UnitRestoreDirty(RDCUMS_REQ *r, RDCUMS_UNIT *s, int st, BOOLEAN Moved, UCHAR WasDirty, UCHAR Bits)
+{
+    RDCU_SCMD_SENSE sense;
+
+    if (WasDirty) {
+        return;
+    }
+    if ((Bits & MSC_CB_DISPATCHED) == 0) {
+        s->Dirty = WasDirty;
+        return;
+    }
+    if (st == MSC_FAILED && !Moved && (Bits & MSC_CB_MOVED) == 0 &&
+        (r->Status & RDCUMS_S_SENSE_VALID) != 0 &&
+        MscCurrentSense(r->Sense, s->Msc->SenseLen, &sense) &&
+        sense.Key == SENSE_DATA_PROTECT && sense.Asc == 0x27 && sense.Ascq <= 0x02) {
+        s->Dirty = WasDirty;
+    }
+}
+
+/* These forms can change the medium regardless of the caller's buffer. */
+static BOOLEAN UnitWriteNoDataCdb(const UCHAR *Cdb, UCHAR Len)
+{
+    if (Len == 0) {
+        return FALSE;
+    }
+    switch (Cdb[0]) {
+    case SCSIOP_FORMAT_UNIT:
+        return (BOOLEAN)(Len < 2 || (Cdb[1] & 0x10) == 0);  /* FMTDATA */
+    case 0x41:                       /* WRITE SAME(10): UNMAP or ANCHOR */
+        return (BOOLEAN)(Len >= 2 && (Cdb[1] & 0x18) != 0);
+    case 0x93:                       /* WRITE SAME(16): also NDOB */
+        return (BOOLEAN)(Len >= 2 && (Cdb[1] & 0x19) != 0);
+    case 0x3F:                       /* WRITE LONG(10): WR_UNCOR */
+        return (BOOLEAN)(Len >= 2 && (Cdb[1] & 0x40) != 0);
+    case 0x9F:                       /* WRITE LONG(16): WR_UNCOR */
+        return (BOOLEAN)(Len >= 2 && (Cdb[1] & 0x5F) == 0x51);
+    case 0x48:                       /* SANITIZE: OVERWRITE carries a parameter list */
+        return (BOOLEAN)(Len < 2 || (Cdb[1] & 0x1F) != 0x01);
+    case 0x2C:                       /* ERASE(10) */
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static UCHAR UnitPassBits(const MSC_DEV *m, const RDCUMS_REQ *r,
+                          const UCHAR *Cdb, UCHAR CdbLen, BOOLEAN Write)
+{
+    UCHAR bits = m->CmdBits;
+
+    if (Write && m->Proto != MSC_PROTO_VIRT &&
+        (r->Direction != SCSI_DIR_OUT || r->DataLength == 0 || UnitWriteNoDataCdb(Cdb, CdbLen))) {
+        bits |= MSC_CB_MOVED;
+    }
+    return bits;
+}
+
 /* Sends a command whose data lives in the request buffer */
 static int SlotPassThrough(RDCUMS_REQ *r, RDCUMS_UNIT *s, const UCHAR *Cdb, UCHAR CdbLen, BOOLEAN ShortIsError)
 {
     MSC_DEV *m = s->Msc;
     ULONG done = 0;
+    UCHAR wasDirty = 1;
+    UCHAR bits;
     int st;
+    BOOLEAN write = UnitWriteClassCdb(Cdb, CdbLen);
 
-    st = MscCommandD(m, s->Lun, Cdb, CdbLen, r->Direction, r->DataLength, (UCHAR *)r->Data, &done);
-    if (st == MSC_OK && UnitWriteClass(Cdb[0])) {
+    if (write) {
+        wasDirty = s->Dirty;
         s->Dirty = 1;
     }
+    st = MscCommandD(m, s->Lun, Cdb, CdbLen, r->Direction, r->DataLength, (UCHAR *)r->Data, &done);
+    bits = UnitPassBits(m, r, Cdb, CdbLen, write);
     CompleteFromDevice(r, s, st, done, ShortIsError);
+    UnitRestoreDirty(r, s, st, (BOOLEAN)(done != 0), wasDirty, bits);
     return st;
 }
 
@@ -1723,6 +1911,8 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
     ULONG bs;
     ULONG doneBlocks = 0;
     ULONG doneBytes = 0;
+    UCHAR wasDirty = 1;
+    UCHAR bits = 0;
     int st = MSC_OK;
 #ifdef RDCU_IOS_PERF
     /* With the switch off nothing below touches the route. */
@@ -1801,24 +1991,26 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
             }
         }
 #endif
+        if (UnitWriteClass(cdb[0])) {
+            wasDirty = s->Dirty;
+            s->Dirty = 1;
+        }
         st = MscCommandD(m, s->Lun, cdb, len, r->Direction, n * bs, d + doneBlocks * bs, &moved);
+        bits = m->CmdBits;
 #ifdef RDCU_IOS_PERF
         if (perf) {
             m->PerfRoute = NULL;
             m->PerfUas = NULL;
         }
 #endif
-        if (m->Proto != MSC_PROTO_UAS && st == MSC_ERROR && n * bs > 0x10000 && !MscOff(m) &&
+        if ((bits & MSC_CB_DISPATCHED) != 0 && m->Proto != MSC_PROTO_UAS &&
+            st == MSC_ERROR && n * bs > 0x10000 && !MscOff(m) &&
             (m->Timing == NULL || r->Direction != RDCUMS_DIR_OUT)) {
             RdcuClUtLog(RDCUCL_UT_INFO, "msc %04x:%04x interface %u: %u byte commands fail, using 64 KB\n",
                         m->Vendor, m->Product, m->Iface, n * bs);
             m->MaxXfer = 0x10000;
             limit = 0x10000;
             continue;
-        }
-        /* A later piece can fail after the device has accepted a write. */
-        if (st == MSC_OK && UnitWriteClass(cdb[0])) {
-            s->Dirty = 1;
         }
         doneBytes += moved;
         if (st != MSC_OK || moved < n * bs) {
@@ -1838,6 +2030,7 @@ static BOOLEAN SlotReadWrite(RDCUMS_REQ *r, RDCUMS_UNIT *s, UCHAR *Cdb, UCHAR Cd
     }
 #endif
     CompleteFromDevice(r, s, st, doneBytes, TRUE);
+    UnitRestoreDirty(r, s, st, (BOOLEAN)(doneBytes != 0), wasDirty, bits);
     if (st != MSC_OK) {
         /* the commands that completed before the one that failed moved their
            data: the host is told so, the sense data the failed one's (record
@@ -1908,20 +2101,25 @@ static void ModeSense6As10(RDCUMS_REQ *r, RDCUMS_UNIT *s)
 
 /* The host's own command (RDCUMS_RQ_QUIET): sent as it is, as WINUSB 1.4's
    partition reads were (ReadBlocks), the sense data of a failure read into
-   the request and nothing of the unit changed (record 0016, section 18)
-   but a sign of a medium's change, counted; the watch is not asked (record
-   0022, section 13) */
+   the request. The unit tracks a possible write (record 0103) and counts
+   a sign of a medium's change. The watch is not asked (record 0016,
+   section 18, and record 0022, section 13). */
 static void UnitQuiet(RDCUMS_REQ *r, RDCUMS_UNIT *s)
 {
     MSC_DEV *m = s->Msc;
     ULONG done = 0;
+    UCHAR wasDirty = 1;
+    UCHAR bits;
     int st;
+    BOOLEAN write = UnitWriteClassCdb(r->Cdb, r->CdbLength);
 
+    if (write) {
+        wasDirty = s->Dirty;
+        s->Dirty = 1;
+    }
     st = MscCommandD(m, s->Lun, r->Cdb, r->CdbLength, r->Direction, r->DataLength, (UCHAR *)r->Data, &done);
+    bits = UnitPassBits(m, r, r->Cdb, r->CdbLength, write);
     if (st == MSC_OK) {
-        if (UnitWriteClass(r->Cdb[0])) {
-            s->Dirty = 1;
-        }
         r->Transferred = done;
         r->Status = RDCUMS_S_SUCCESS;
     } else if (st == MSC_FAILED) {
@@ -1941,6 +2139,7 @@ static void UnitQuiet(RDCUMS_REQ *r, RDCUMS_UNIT *s)
     } else {
         r->Status = (st == MSC_KEPT) ? RDCUMS_S_KEPT : (st == MSC_NODEV) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_ERROR;
     }
+    UnitRestoreDirty(r, s, st, (BOOLEAN)(done != 0), wasDirty, bits);
 }
 
 /* The watch asked for a request about to run (record 0022, sections 4 and
@@ -2302,6 +2501,7 @@ static void UnitAsyncSense(const RDCUMS_XCMD *x, void *Context)
         m->SenseLun = s->Lun;
         m->SenseValid = 1;
         CompleteFromDevice(r, s, MSC_FAILED, 0, TRUE);
+        UnitRestoreDirty(r, s, MSC_FAILED, r->AsyncDataMoved, r->AsyncWasDirty, MSC_CB_DISPATCHED);
     } else {
         r->Status = st == MSC_KEPT ? RDCUMS_S_KEPT :
                     st == MSC_NODEV ? RDCUMS_S_NO_DEVICE : RDCUMS_S_ERROR;
@@ -2319,6 +2519,9 @@ static void UnitAsyncData(const RDCUMS_XCMD *x, void *Context)
     MSC_DEV *m = s->Msc;
     ULONG got;
     int st = XpResult(m, s->Lun, r->DataLength, &got, x);
+    BOOLEAN moved = (BOOLEAN)(x->Transferred != 0 ||
+        (x->Proof.Flags & (RDCUST_PROGRESS | RDCUST_UNCERTAIN)) != 0);
+    UCHAR bits = (UCHAR)(XpNeverSent(x, moved) ? 0 : MSC_CB_DISPATCHED);
 
 #ifdef RDCU_IOTR
     r->TraceEngineDone = x->TraceEngineDone;
@@ -2338,13 +2541,12 @@ static void UnitAsyncData(const RDCUMS_XCMD *x, void *Context)
            and cannot overwrite the piece's WRITE snapshot. */
         sense.AsyncPrivate = r->AsyncPrivate;
         sense.PrivateContext = r->Context;
+        r->AsyncDataMoved = moved;
         m->Xport.Submit(m->Xport.Context, &sense, UnitAsyncSense, r);
         return;
     }
-    if (st == MSC_OK && UnitWriteClass(r->Cdb[0])) {
-        s->Dirty = 1;
-    }
     CompleteFromDevice(r, s, st, got, TRUE);
+    UnitRestoreDirty(r, s, st, moved, r->AsyncWasDirty, bits);
     if (x->Status == RDCUMS_S_RESOURCE) {
         r->Status = x->Status;
     }
@@ -2458,6 +2660,12 @@ static RDCUCL_STATUS UnitAsyncSubmit(MSC_DEV *m, RDCUMS_REQ *r)
             x.AsyncPrivate = r->AsyncPrivate;
             x.SharedData = (BOOLEAN)(r->AsyncPrivate != NULL);
             x.PrivateContext = r->Context;
+            r->AsyncWasDirty = 1;
+            r->AsyncDataMoved = 0;
+            if (UnitWriteClass(op)) {
+                r->AsyncWasDirty = s->Dirty;
+                s->Dirty = 1;
+            }
             m->Xport.Submit(m->Xport.Context, &x, UnitAsyncData, r);
             return RDCUCL_OK;
         }
@@ -2846,8 +3054,10 @@ void RdcuMsUnitWork(RDCUMS_UNIT *s)
    SyncSense reads it: a device with no cache to flush; any other ILLEGAL
    REQUEST is a failure, record 0004, section 13), when it has no medium,
    when it reports DATA PROTECT with ASC 27h and ASCQ 00h, 01h or 02h
-   and no WRITE-class command succeeded since arrival or the last
-   successful flush, and for a unit already made ready for removal.
+   and the unit is clean, and for a clean unit already made ready for
+   removal. Dirty is set before a WRITE-class command and restored when
+   it was never dispatched or was refused as write-protected without
+   evidence of data movement.
    Other DATA PROTECT sense stays a failure. RDCUCL_E_GONE with the
    device gone, also when it goes during the command or its sense;
    RDCUCL_E_IO otherwise. A unit attention ends the command
@@ -2876,9 +3086,8 @@ RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *s)
     if (s->Msc == NULL || !s->Standing) {
         return RDCUCL_E_GONE;
     }
-    if (s->Ejected) {
-        s->Dirty = 0;
-        return RDCUCL_OK;
+    if (s->Ejected && !s->Dirty) {
+        return RDCUCL_OK;       /* a write after the eject is flushed like any other */
     }
     (void)RdcuScmdSyncCache10(cdb, 0, 0, 0);       /* every block, IMMED 0 */
     for (tries = 0; tries < 2; tries++) {
@@ -2899,7 +3108,7 @@ RDCUCL_STATUS RdcuMsFlush(RDCUMS_UNIT *s)
             }
             break;
         }
-        if (!SyncSense(sense, s->Msc->SenseLen, &key, &code)) {   /* of an earlier command: a failure */
+        if (!SyncSense(sense, s->Msc->SenseLen, &key, &code)) {
             break;
         }
         if (key == 0x00) {                      /* NO SENSE: no condition to report (S7) */
@@ -2959,7 +3168,8 @@ RDCUCL_STATUS RdcuMsPrepare(RDCUMS_UNIT *s)
         return RDCUCL_E_GONE;
     }
     if (s->Ejected) {
-        return RDCUCL_OK;
+        /* a write that reached the unit after the eject is flushed first */
+        return s->Dirty ? RdcuMsFlush(s) : RDCUCL_OK;
     }
     st = RdcuMsFlush(s);
     if (st != RDCUCL_OK) {
@@ -3000,7 +3210,7 @@ RDCUCL_STATUS RdcuMsRemove(RDCUMS_UNIT *s)
         return RDCUCL_E_GONE;
     }
     if (s->Ejected) {
-        return RDCUCL_OK;
+        return s->Dirty ? RdcuMsFlush(s) : RDCUCL_OK;
     }
     fl = RdcuMsFlush(s);
     if (fl != RDCUCL_OK) {
@@ -3182,7 +3392,7 @@ static ULONG ReadIdentity(MSC_DEV *m, const UCHAR *dd)
     ULONG i;
 
     if (dd[16] != 0 && !MscOff(m) &&
-        MscCtl(m, MSC_RT_STD_IN, 6, (USHORT)((MSC_DT_STRING << 8) | dd[16]), 0x0409, (USHORT)sizeof(buf), buf, 1000, &got) == RDCUCL_OK) {
+        MscCtl(m, MSC_RT_STD_IN, 6, (USHORT)((MSC_DT_STRING << 8) | dd[16]), 0x0409, (USHORT)sizeof(buf), buf, 1000, &got, NULL) == RDCUCL_OK) {
         for (i = 2; i < got; i++) {
             h = (h << 5) ^ (h >> 27) ^ buf[i];
         }
@@ -3376,7 +3586,7 @@ static RDCUCL_STATUS MsClAttach(RDCUCL_HOST *Host, RDCUCL_DEV *Dev, ULONG Ifn, R
     if (m->Proto == MSC_PROTO_BOT) {
         UCHAR maxlun = 0;
         ULONG got = 0;
-        r = MscCtl(m, MSC_RT_CLASS_IN, 0xFE, 0, m->Iface, 1, &maxlun, 1000, &got);
+        r = MscCtl(m, MSC_RT_CLASS_IN, 0xFE, 0, m->Iface, 1, &maxlun, 1000, &got, NULL);
         if (r == RDCUCL_OK && got == 1 && maxlun < 16) {
             m->MaxLun = maxlun;
         }
@@ -3918,6 +4128,15 @@ static const RDCUCL_SETTING RdcuMsSettings[1] = {
 static const RDCUCL_MATCH RdcuMsMatch[1] = {
     { RDCUCL_MATCH_CLASS, MSC_CLASS_MSC, 0, 0, 0, 0, 0 }
 };
+
+void RdcuMsSetControlEx(RDCUMS_UNIT *Unit, RDCUMS_CONTROL_EX Control)
+{
+    MSC_DEV *m = Unit->Msc;
+
+    if (m->Proto == MSC_PROTO_CBI || m->Proto == MSC_PROTO_CBI_INT) {
+        m->ControlEx = Control;
+    }
+}
 
 /* The class table (rdcuclen.h): every mass storage interface, an instance each */
 const RDCUCL_CLASS RdcuMsClass = {

@@ -54,7 +54,7 @@ static BOOLEAN SxDone(RDCUCL_SYNC *ctx)
 /* One part: submitted, waited for, cancelled if its time passes or the
    instance is being detached. Returns with the part ended. */
 static RDCUCL_STATUS SxPart(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe, PVOID buffer,
-                            ULONG length, ULONG flags, ULONG ms)
+                            ULONG length, ULONG flags, ULONG ms, BOOLEAN *submitted)
 {
     RDCUCL_XFER *x = &ctx->X;
     RDCUCL_STATUS s;
@@ -77,6 +77,9 @@ static RDCUCL_STATUS SxPart(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe, PVOID buffer,
     s = RdcuClXferSubmit(x);
     if (s != RDCUCL_OK) {
         return s;
+    }
+    if (submitted != NULL) {
+        *submitted = TRUE;
     }
     w = RdcuClEventWait(ctx->Host, &ctx->Ev, ms);
     if (w == RDCUCL_WAIT_CANCELLED) {
@@ -107,15 +110,18 @@ static RDCUCL_STATUS SxPart(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe, PVOID buffer,
     return s;
 }
 
-RDCUCL_STATUS RdcuClSyncTransfer(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
-                                 PVOID buffer, ULONG length, ULONG flags,
-                                 ULONG ms, ULONG *moved)
+RDCUCL_STATUS RdcuClSyncTransferEx(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
+                                  PVOID buffer, ULONG length, ULONG flags,
+                                  ULONG ms, ULONG *moved, BOOLEAN *submitted)
 {
     RDCUCL_STATUS s = RDCUCL_OK;
     ULONG done = 0;
     ULONG part;
 
     *moved = 0;
+    if (submitted != NULL) {
+        *submitted = FALSE;
+    }
     if (ctx->MaxLength == 0 || ctx->MaxLength % SX_PACKET_MAX != 0 ||
         (flags & ~(RDCUCL_XF_SHORT_OK | RDCUCL_XF_ZERO_PACKET)) != 0 ||
         (length != 0 && buffer == NULL)) {
@@ -137,7 +143,7 @@ RDCUCL_STATUS RdcuClSyncTransfer(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
             part = ctx->MaxLength;
         }
         s = SxPart(ctx, pipe, buffer == NULL ? NULL : (UCHAR *)buffer + done, part,
-                   done + part < length ? flags & ~RDCUCL_XF_ZERO_PACKET : flags, ms);
+                   done + part < length ? flags & ~RDCUCL_XF_ZERO_PACKET : flags, ms, submitted);
         if (s == RDCUCL_E_KEPT) {
             ctx->Kept = TRUE;
             break;
@@ -157,4 +163,11 @@ RDCUCL_STATUS RdcuClSyncTransfer(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
     ctx->Busy = FALSE;
     *moved = done;
     return s;
+}
+
+RDCUCL_STATUS RdcuClSyncTransfer(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
+                                 PVOID buffer, ULONG length, ULONG flags,
+                                 ULONG ms, ULONG *moved)
+{
+    return RdcuClSyncTransferEx(ctx, pipe, buffer, length, flags, ms, moved, NULL);
 }

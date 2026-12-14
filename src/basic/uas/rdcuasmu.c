@@ -258,6 +258,10 @@ static void MuAnswer(const MU_BLK *b, RDCUMS_XCMD *Cmd)
 
             MuCopyLarge(Cmd->Data, b->Req.Buffer, Cmd->Transferred, Cmd);
         }
+    } else {
+        Cmd->Proof.Flags |= b->Req.Proof.Flags &
+            (RDCUST_PROGRESS | RDCUST_UNCERTAIN | RDCUST_NEVER_STARTED | RDCUST_HANDBACK |
+             RDCUST_ENGINE_LOCAL);
     }
     Cmd->SenseLength = (UCHAR)n;
     if (n != 0) {
@@ -365,9 +369,8 @@ static MU_BLK *MuPrepare(RDCUUAS_MU *mu, RDCUMS_XCMD *Cmd, ULONG Prefix)
 #endif
     }
     if (memory == NULL) {
-        if (Prefix != 0) {
-            Cmd->Status = RDCUMS_S_RESOURCE;
-        }
+        Cmd->Status = RDCUMS_S_RESOURCE;
+        Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
         return NULL;
     }
     b = (MU_BLK *)(memory + Prefix);
@@ -418,6 +421,9 @@ static void MuRefused(RDCUMS_XCMD *Cmd, RDCUCL_STATUS s)
         Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
     } else {
         Cmd->Status = (UCHAR)((s == RDCUCL_E_GONE) ? RDCUMS_S_NO_DEVICE : RDCUMS_S_INVALID_REQUEST);
+        if (s == RDCUCL_E_PARAM) {
+            Cmd->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        }
     }
 }
 

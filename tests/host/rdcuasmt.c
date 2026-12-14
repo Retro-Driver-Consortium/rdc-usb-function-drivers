@@ -63,6 +63,7 @@ static RDCUUAS_REQ *Held;               /* the request submitted, not yet comple
 static RDCUUAS_REQ Copy;                /* what was submitted */
 static int Submits;
 static RDCUCL_STATUS SubmitAnswer;
+static ULONG CommandBytes;
 static int Users;                       /* the host's count of calls */
 static int Enters;
 static int Leaves;
@@ -90,6 +91,9 @@ RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *inst, RDCUUAS_REQ *req)
         return RDCUCL_E_PARAM;
     }
     Copy = *req;
+    if (req->Length > CommandBytes) {
+        return RDCUCL_E_PARAM;
+    }
     if (SubmitAnswer != RDCUCL_OK) {
         return SubmitAnswer;
     }
@@ -176,6 +180,7 @@ static RDCUUAS_MU Mu;
 static RDCUMS_XPORT Xp;
 static RDCUMS_XCMD Cmd;
 static UCHAR Data[4096];
+static UCHAR BigData[0x100001];
 
 static void Start(void)
 {
@@ -196,6 +201,7 @@ static void Start(void)
     memset(&Copy, 0, sizeof(Copy));
     Submits = 0;
     SubmitAnswer = RDCUCL_OK;
+    CommandBytes = info.MaxTransfer;
     Users = 0;
     Enters = 0;
     Leaves = 0;
@@ -346,6 +352,25 @@ static void TestAnswers(void)
     Finish(0, __LINE__);
 }
 
+static void TestUntimedWriteProof(void)
+{
+    static const ULONG flags[] = { RDCUST_PROGRESS, RDCUST_UNCERTAIN,
+                                   RDCUST_NEVER_STARTED | RDCUST_HANDBACK };
+    unsigned int i;
+
+    for (i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+        Start();
+        Make(0, 0x2A, RDCUMS_DIR_OUT, 512, 20000);
+        AnsStatus = RDCUUAS_SRB_ERROR;
+        InlineProof = flags[i];
+        Go();
+        CHECK(Submits == 1 && Copy.Flags == 0 && Cmd.Status == RDCUMS_S_ERROR &&
+              Cmd.Transferred == 0 && Cmd.Proof.Flags == flags[i],
+              "untimed write: pass through movement or no-start proof on a zero-byte failure");
+        Finish(0, __LINE__);
+    }
+}
+
 static void TestRefused(void)
 {
     Start();
@@ -360,13 +385,17 @@ static void TestRefused(void)
     SubmitAnswer = RDCUCL_E_GONE;
     Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
     Go();
-    CHECK(Cmd.Status == RDCUMS_S_NO_DEVICE && Submits == 1 && Leaves == 1, "a submit refused gone: no device");
+    CHECK(Cmd.Status == RDCUMS_S_NO_DEVICE && Submits == 1 && Leaves == 1 && Cmd.Proof.Flags == 0,
+          "a submit refused gone reports no device");
     Finish(0, __LINE__);
     Start();
-    SubmitAnswer = RDCUCL_E_PARAM;
-    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Make(0, 0x2E, RDCUMS_DIR_OUT, CommandBytes + 512, 20000);
+    Cmd.Data = BigData;
     Go();
-    CHECK(Cmd.Status == RDCUMS_S_INVALID_REQUEST && Leaves == 1, "a submit refused for a parameter: invalid");
+    CHECK(Copy.Cdb[0] == 0x2E && Copy.Length > CommandBytes && Held == NULL &&
+          Submits == 1 && Leaves == 1 && Cmd.Status == RDCUMS_S_INVALID_REQUEST &&
+          Cmd.Transferred == 0 && Cmd.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK),
+          "oversize WRITE AND VERIFY is refused by the engine before admission");
     Finish(0, __LINE__);
     Start();
     Make(2, 0x28, RDCUMS_DIR_IN, 512, 20000);
@@ -383,9 +412,12 @@ static void TestRefused(void)
     Finish(0, __LINE__);
     Start();
     ClFhMemFailAt = 1;
-    Make(0, 0x28, RDCUMS_DIR_IN, 512, 20000);
+    Make(0, 0x2A, RDCUMS_DIR_OUT, 512, 20000);
     Go();
-    CHECK(Cmd.Status == RDCUMS_S_ERROR && Submits == 0 && Enters == 0, "no memory: an error, nothing submitted");
+    CHECK(Cmd.Status == RDCUMS_S_RESOURCE && Cmd.Transferred == 0 &&
+          Cmd.Proof.Flags == (RDCUST_NEVER_STARTED | RDCUST_HANDBACK) &&
+          Submits == 0 && Enters == 0 && Held == NULL,
+          "synchronous allocation failure returns resource with handback and sends no write");
     ClFhMemFailAt = 0;
     Finish(0, __LINE__);
 }
@@ -412,6 +444,36 @@ static void TimedLate(PVOID context, ULONG flags)
     (void)context;
     handbacks++;
     handbackFlags = flags;
+}
+
+static void TestLocalAtaProof(void)
+{
+    int timed;
+    ULONG flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL;
+
+    for (timed = 0; timed <= 1; timed++) {
+        Start();
+        Make(0, 0x85, RDCUMS_DIR_OUT, 512, 20000);
+        Cmd.Cdb[1] = 5 << 1;    /* PIO data-out */
+        Cmd.CdbLength = 16;
+        Cmd.Timed = (BOOLEAN)timed;
+        Cmd.Timing.ActiveMs = 20000UL;
+        Cmd.Timing.DeadlineMs = RdcuClClockMs() + 40000UL;
+        Cmd.Timing.Hold = TimedHold;
+        Cmd.Timing.Drop = TimedDrop;
+        Cmd.Timing.Handback = TimedLate;
+        AnsStatus = RDCUUAS_SRB_ERROR | RDCUUAS_SRB_AUTOSENSE_VALID;
+        AnsScsi = 0x02;
+        AnsSenseLength = 18;
+        InlineProof = flags;
+        Go();
+        CHECK(Submits == 1 && Copy.Cdb[0] == 0x85 && Copy.Cdb[1] == (5 << 1) &&
+              Copy.Direction == UAS_DIR_OUT && Copy.Length == 512 &&
+              Cmd.Status == RDCUMS_S_ERROR && Cmd.ScsiStatus == 0x02 &&
+              Cmd.SenseLength == 18 && Cmd.Transferred == 0 && Cmd.Proof.Flags == flags,
+              "the bridge forwards local ATA CHECK CONDITION and no-start proof");
+        Finish(0, __LINE__);
+    }
 }
 
 static void TestQualificationBusy(void)
@@ -740,8 +802,6 @@ static void TestAsyncBridge(void)
     Finish(0, __LINE__);
 }
 
-static UCHAR BigData[0x100001];
-
 static void TestAsyncLarge(void)
 {
     RDCUUAS_LUN_INFO info;
@@ -752,6 +812,7 @@ static void TestAsyncLarge(void)
         memset(&info, 0, sizeof(info));
         info.Count = 1;
         info.MaxTransfer = 0x100000;
+        CommandBytes = info.MaxTransfer;
         RdcuUasMuInit(&Mu, &Host, Enter, Leave, (PVOID)&Users, &info, &Xp);
         Mu.AllocPrefix = DirtyPool;
         memset(BigData, 0x31, sizeof(BigData));
@@ -1118,6 +1179,7 @@ static void TestProvisionedSense(void)
 
 static void TestAsyncUnsent(void)
 {
+    ULONG proof = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
     int posted;
 
     Make(1, 0x2A, RDCUMS_DIR_OUT, 512, 1500);
@@ -1146,14 +1208,28 @@ static void TestAsyncUnsent(void)
             Complete();
         }
         CHECK(AsyncAnswers == 1 && ClFhMemLive == 0 &&
-              AsyncAnswer.Status == (posted ? RDCUUAS_SRB_ABORTED : RDCUMS_S_ERROR) &&
-              AsyncAnswer.ScsiStatus == (posted ? 0 : 0x08) &&
+              AsyncAnswer.Status == (posted ? RDCUMS_S_ABORTED : RDCUMS_S_ERROR) &&
+              AsyncAnswer.Transferred == 0 && AsyncAnswer.ScsiStatus == (posted ? 0 : 0x08) &&
               AsyncAnswer.Proof.Flags == (RDCUST_HANDBACK |
                   (posted ? RDCUST_DISPATCHED | RDCUST_UNCERTAIN : RDCUST_NEVER_STARTED)),
               "async bridge: only a proven unsent withdrawal becomes BUSY");
         ClFhSetContext(CLFH_CTX_WORK);
         Finish(0, __LINE__);
     }
+
+    Make(1, 0x2A, RDCUMS_DIR_OUT, 512, 1500);
+    StartAsync();
+    if (Held != NULL) {
+        AnsStatus = RDCUUAS_SRB_REQUEST_FLUSHED;
+        Held->Proof.Flags = proof;
+        Complete();
+    }
+    CHECK(AsyncAnswers == 1 && ClFhMemLive == 0 &&
+          AsyncAnswer.Status == RDCUMS_S_REQUEST_FLUSHED && AsyncAnswer.ScsiStatus == 0 &&
+          AsyncAnswer.Transferred == 0 && AsyncAnswer.Proof.Flags == proof,
+          "async bridge: a flushed queued write returns its no-start proof");
+    ClFhSetContext(CLFH_CTX_WORK);
+    Finish(0, __LINE__);
 }
 
 #endif
@@ -1230,6 +1306,7 @@ RDCU_TEST_MAIN_VOID(rdcuasmtBody)
     TestInit();
     TestRequest();
     TestAnswers();
+    TestUntimedWriteProof();
     TestRefused();
     TestWait();
 #if defined(RDCUMS_S_ISOLATED)
@@ -1237,6 +1314,7 @@ RDCU_TEST_MAIN_VOID(rdcuasmtBody)
     TestAsyncBridge();
     TestAsyncLarge();
     TestAsyncUnsent();
+    TestLocalAtaProof();
     TestProvisionedBridge();
     TestProvisionedRead();
     TestProvisionedBabble();

@@ -206,6 +206,7 @@ $Mutants = @(
 # The kernel part's and the WDM host's altered copies (record 0031,
 # section 12): a name, the file, the fragment and its replacement.
 $KMutants = @(
+    @{ Name = "control-completion-loses-submission"; File = "rdcuclaw.c"; Old = '*submitted = TRUE;'; New = '*submitted = FALSE;' },
     @{ Name = "perf-counts-protocol-urbs"; File = "rdcuclaw.c"; Perf = $true; Old = "if (s->TraceData) {`r`n            s->TraceRoute->Urbs++;"; New = "if (s->TraceData || s->TraceSent != 0) {`r`n            s->TraceRoute->Urbs++;" },
     @{ Name = "perf-start-misses-cadence"; File = "rdcuipwd.h"; Perf = $true; Old = "WhPerfCadence.LastWrite = RdcuClClockMs();"; New = "WhPerfCadence.LastWrite = RdcuClClockMs() - 5000UL;" },
     @{ Name = "perf-writes-at-dpc"; File = "rdcuipwd.h"; Perf = $true; Old = "if (!WhPerfActive || KeGetCurrentIrql() != PASSIVE_LEVEL) {"; New = "if (!WhPerfActive) {" },

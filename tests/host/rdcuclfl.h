@@ -192,6 +192,7 @@ struct FakeLeState {
     ULONG           SelectFails;    /* the next if_selects this many fail NOMEM before anything is done (0 none) */
     BOOLEAN         NoInterval;     /* no route for an Interval: the descriptor's */
     ULONG           NoBwOpen;       /* pipe_open of this periodic endpoint fails NOBW (0 none) */
+    RDCUCL_STATUS   RefuseControl;  /* the next control refused before sending, if not OK */
     RDCUCL_STATUS   ControlStatus;  /* what the next RdcuClDevControl answers */
     /* When set, the device's answer to every control transfer that
        reaches it, in place of ControlStatus and ControlIn: its status and,
@@ -344,5 +345,8 @@ ULONG FakeLeCancelsPending(void);
 
 /* Transfers held at the gate of pipe's cancels, all routes. */
 ULONG FakeLeGateHeld(RDCUCL_PIPE *pipe);
+
+RDCUCL_STATUS FakeLeControlEx(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer,
+                               ULONG length, ULONG timeout_ms, ULONG *bytes, BOOLEAN *submitted);
 
 #endif /* RDCUCLFL_H */

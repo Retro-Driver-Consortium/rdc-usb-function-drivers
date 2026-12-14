@@ -62,10 +62,13 @@ typedef struct _RDCUMS_UNIT RDCUMS_UNIT;    /* a logical unit of an instance */
 /* A request's Status: the SRB numbers of roadmap question 122, under this
    interface's names; RDCUMS_S_SENSE_VALID is a bit beside them. */
 #define RDCUMS_S_SUCCESS            0x01
+#define RDCUMS_S_ABORTED            0x02
 #define RDCUMS_S_ERROR              0x04
+#define RDCUMS_S_BUSY               0x05
 #define RDCUMS_S_INVALID_REQUEST    0x06
 #define RDCUMS_S_TIMEOUT            0x09    /* a scoped command or send gate expired */
 #define RDCUMS_S_NO_DEVICE          0x08    /* the device went, or is going */
+#define RDCUMS_S_REQUEST_FLUSHED    0x16
 #define RDCUMS_S_RESOURCE           0x3D    /* private deferred buffer unavailable before submit */
 #define RDCUMS_S_ISOLATED           0x3E    /* scoped work returned with private ownership outstanding */
 #define RDCUMS_S_KEPT               0x3F    /* the layer below kept a transfer of the instance for
@@ -195,6 +198,8 @@ struct _RDCUMS_REQ {
     UCHAR       ScsiStatus;
     UCHAR       SenseLength;
     UCHAR       Pad;
+    UCHAR       AsyncWasDirty;  /* the core's: Dirty before this async write, or 1 for a read */
+    UCHAR       AsyncDataMoved; /* the core's: data movement kept across the async REQUEST SENSE */
     ULONG       Transferred;
     ULONG       Stamp;          /* the generation told when the request was made: the host's with
                                    RDCUMS_RQ_STAMPED, else written by the core when RdcuMsSubmit
@@ -296,6 +301,13 @@ RDCUCL_STATUS RdcuMsAttachOver(RDCUCL_HOST *Host, const RDCUMS_XPORT *Xport, RDC
 /* The class table (rdcuclen.h): every mass storage interface, an instance
    each; one setting, RdcUsbStorageMaxTransferKB */
 extern const RDCUCL_CLASS RdcuMsClass;          /* rdcumsco.c */
+
+/* Optional synchronous control with submission evidence. The host may
+   supply it when the CBI unit arrives, before publishing the unit. */
+typedef RDCUCL_STATUS (*RDCUMS_CONTROL_EX)(RDCUCL_DEV *Dev, const UCHAR *Setup,
+                                          PVOID Buffer, ULONG Length, ULONG TimeoutMs,
+                                          ULONG *Bytes, BOOLEAN *Submitted);
+void RdcuMsSetControlEx(RDCUMS_UNIT *Unit, RDCUMS_CONTROL_EX Control);
 
 /* Work; the lock not held */
 void    RdcuMsUnitInfo(RDCUMS_UNIT *Unit, RDCUMS_UNIT_INFO *Out);

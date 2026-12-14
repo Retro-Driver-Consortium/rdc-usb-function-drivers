@@ -96,7 +96,8 @@ void RdcuIoPerfStopRequest(void);
 struct RdcuClXfer;
 struct RdcuClDev;
 LONG RdcuIoPerfControl(struct RdcuClDev *Dev, const UCHAR *Setup, PVOID Buffer,
-                       ULONG Length, ULONG Timeout, ULONG *Bytes, RDCU_IOT_ROUTE *Route);
+                       ULONG Length, ULONG Timeout, ULONG *Bytes, RDCU_IOT_ROUTE *Route,
+                       BOOLEAN *Submitted);
 LONG RdcuIoPerfSubmit(struct RdcuClXfer *X, RDCU_IOT_ROUTE *Route, int Data);
 #endif
 #endif

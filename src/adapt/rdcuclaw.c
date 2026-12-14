@@ -881,7 +881,8 @@ long RdcuClAwStallWait(void *event, void *other, ULONG ms)
    by its completion whenever that comes, and the function is marked dead
    (question 931). During handoff the unsent block is freed here.
    Context: work. */
-static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *timed_out, NTSTATUS *nt)
+static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *timed_out, NTSTATUS *nt,
+                        BOOLEAN *submitted)
 {
     LARGE_INTEGER due;
     KIRQL irql;
@@ -915,6 +916,9 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
         KeReleaseSpinLock(&dev->Lock, irql);
     }
 #endif
+    if (submitted != NULL) {
+        *submitted = TRUE;
+    }
     (void)IoCallDriver(dev->Lower, r->Irp);
     /* what is left of the bound once IoCallDriver has returned, in 100 ns
        units (no 64-bit division linked); none left: the wait only looks */
@@ -973,7 +977,8 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
    16.7: an open judged by what the stack left, not by the mapped answer
    alone). */
 static RDCUCL_STATUS AwUrbRunEx(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID data, ULONG length,
-                                ULONG at, BOOLEAN back, ULONG timeout_ms, BOOLEAN *ended, NTSTATUS *ntout
+                                ULONG at, BOOLEAN back, ULONG timeout_ms, BOOLEAN *ended, NTSTATUS *ntout,
+                                BOOLEAN *submitted
 #ifdef RDCU_IOS_PERF
                                 , RDCU_IOT_ROUTE *route
 #endif
@@ -1020,7 +1025,7 @@ static RDCUCL_STATUS AwUrbRunEx(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID da
 #ifdef RDCU_IOS_PERF
     r->TraceRoute = route;
 #endif
-    if (!AwReqRun(dev, r, timeout_ms, &timed_out, &nt)) {
+    if (!AwReqRun(dev, r, timeout_ms, &timed_out, &nt, submitted)) {
         return RDCUCL_E_GONE;
     }
     if (ended != NULL) {
@@ -1054,7 +1059,7 @@ static RDCUCL_STATUS AwUrbRunEx(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID da
 static RDCUCL_STATUS AwUrbRun(RDCUCL_DEV *dev, ULONG ioctl, PURB urb, PVOID data, ULONG length,
                               ULONG at, BOOLEAN back, ULONG timeout_ms)
 {
-    return AwUrbRunEx(dev, ioctl, urb, data, length, at, back, timeout_ms, NULL, NULL
+    return AwUrbRunEx(dev, ioctl, urb, data, length, at, back, timeout_ms, NULL, NULL, NULL
 #ifdef RDCU_IOS_PERF
                       , NULL
 #endif
@@ -1101,7 +1106,7 @@ static BOOLEAN AwIoctlRun(RDCUCL_DEV *dev, ULONG ioctl, PVOID arg, ULONG arglen,
     if (ioctl == AW_IOCTL_RESUME_STATE) {
         r->Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
     }
-    if (!AwReqRun(dev, r, 0, NULL, nt)) {
+    if (!AwReqRun(dev, r, 0, NULL, nt, NULL)) {
         return FALSE;
     }
     AwCopy(arg, r->Data, arglen);
@@ -1228,7 +1233,7 @@ static int AwBusHighSpeed(RDCUCL_DEV *dev)
     next->Parameters.QueryInterface.Version = AW_USBDI_VERSION_1;
     next->Parameters.QueryInterface.Interface = (PINTERFACE)q->Data;
     next->Parameters.QueryInterface.InterfaceSpecificData = NULL;
-    ok = AwReqRun(dev, q, 0, NULL, &nt);
+    ok = AwReqRun(dev, q, 0, NULL, &nt, NULL);
     if (!ok) {
         /* left to the stack: an interface it may give later is not let go */
         return -1;
@@ -1487,7 +1492,7 @@ static void AwStreamsAsk(RDCUCL_DEV *dev)
     next->Parameters.QueryInterface.Version = (USHORT)RDCUCL_AU_V1_CONTRACT;
     next->Parameters.QueryInterface.Interface = (PINTERFACE)q->Data;
     next->Parameters.QueryInterface.InterfaceSpecificData = NULL;
-    if (!AwReqRun(dev, q, 0, NULL, &nt)) {
+    if (!AwReqRun(dev, q, 0, NULL, &nt, NULL)) {
         /* left to the stack: an interface it may give later is not let go */
         return;
     }
@@ -1856,7 +1861,7 @@ RDCUCL_STATUS RdcuClBusFrame(RDCUCL_DEV *dev, ULONG *frame)
 
 static RDCUCL_STATUS AwControl(RDCUCL_DEV *dev, const UCHAR *setup,
                                PVOID buffer, ULONG length, ULONG timeout_ms,
-                               ULONG *bytes
+                               ULONG *bytes, BOOLEAN *submitted
 #ifdef RDCU_IOS_PERF
                                , RDCU_IOT_ROUTE *route
 #endif
@@ -1870,6 +1875,9 @@ static RDCUCL_STATUS AwControl(RDCUCL_DEV *dev, const UCHAR *setup,
     PVOID buf;
     RDCUCL_STATUS s;
 
+    if (submitted != NULL) {
+        *submitted = FALSE;
+    }
     if (bytes != NULL) {
         *bytes = 0;
     }
@@ -1970,7 +1978,7 @@ static RDCUCL_STATUS AwControl(RDCUCL_DEV *dev, const UCHAR *setup,
     /* the data stage through the request's block, so that a request left
        to the stack reaches none of the core's memory (question 931) */
     s = AwUrbRunEx(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, &urb, buf, plan.Length, at,
-                   (BOOLEAN)((plan.TransferFlags & RDCUCL_AU_TF_IN) != 0), timeout_ms, NULL, NULL
+                   (BOOLEAN)((plan.TransferFlags & RDCUCL_AU_TF_IN) != 0), timeout_ms, NULL, NULL, submitted
 #ifdef RDCU_IOS_PERF
                    , route
 #endif
@@ -2025,21 +2033,28 @@ static RDCUCL_STATUS AwControl(RDCUCL_DEV *dev, const UCHAR *setup,
     return s;
 }
 
-RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
-                               PVOID buffer, ULONG length, ULONG timeout_ms, ULONG *bytes)
+RDCUCL_STATUS RdcuClDevControlEx(RDCUCL_DEV *dev, const UCHAR *setup,
+                                 PVOID buffer, ULONG length, ULONG timeout_ms, ULONG *bytes,
+                                 BOOLEAN *submitted)
 {
-    return AwControl(dev, setup, buffer, length, timeout_ms, bytes
+    return AwControl(dev, setup, buffer, length, timeout_ms, bytes, submitted
 #ifdef RDCU_IOS_PERF
                      , NULL
 #endif
                      );
 }
 
+RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
+                               PVOID buffer, ULONG length, ULONG timeout_ms, ULONG *bytes)
+{
+    return RdcuClDevControlEx(dev, setup, buffer, length, timeout_ms, bytes, NULL);
+}
+
 #ifdef RDCU_IOS_PERF
 LONG RdcuIoPerfControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer,
-                       ULONG length, ULONG timeout_ms, ULONG *bytes, RDCU_IOT_ROUTE *route)
+                       ULONG length, ULONG timeout_ms, ULONG *bytes, RDCU_IOT_ROUTE *route, BOOLEAN *submitted)
 {
-    return AwControl(dev, setup, buffer, length, timeout_ms, bytes,
+    return AwControl(dev, setup, buffer, length, timeout_ms, bytes, submitted,
                      RdcuIoPerfActive() ? route : NULL);
 }
 #endif
@@ -3571,7 +3586,7 @@ static RDCUCL_STATUS AwStreamsOpenOne(RDCUCL_PIPE *p, ULONG want, ULONG flags, A
     os.StreamInfoSize = (USHORT)sizeof(AW_STREAM_INFO);
     os.Streams = info;
     s = AwUrbRunEx(dev, IOCTL_INTERNAL_USB_SUBMIT_URB, (PURB)(PVOID)&os, info, want * (ULONG)sizeof(AW_STREAM_INFO),
-                   (ULONG)FIELD_OFFSET(AW_URB_OPEN_STREAMS, Streams), TRUE, 0, &ended, &nt
+                   (ULONG)FIELD_OFFSET(AW_URB_OPEN_STREAMS, Streams), TRUE, 0, &ended, &nt, NULL
 #ifdef RDCU_IOS_PERF
                    , NULL
 #endif

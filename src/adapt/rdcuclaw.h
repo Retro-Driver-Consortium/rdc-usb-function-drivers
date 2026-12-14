@@ -112,6 +112,11 @@ void RdcuClAwUnbind(RDCUCL_DEV *dev);
    The caller serializes this with unbind. Context: work. */
 RDCUCL_STATUS RdcuClAwHandoff(RDCUCL_DEV *dev, int hold);
 
+/* Synchronous control with the independent result of handing the IRP down. */
+RDCUCL_STATUS RdcuClDevControlEx(RDCUCL_DEV *dev, const UCHAR *setup,
+                                 PVOID buffer, ULONG length, ULONG timeout_ms, ULONG *bytes,
+                                 BOOLEAN *submitted);
+
 /* A function's reset entries: rdcuclen.h's ResetBegin, ResetRestore and
    ResetEnd, with the meaning rdcuclac.h gives RDCUCL_AC_RESET_OPS, given to
    this adapter by the host (rdcuclwh.c) with the context it passes back.

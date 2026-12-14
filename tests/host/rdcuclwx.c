@@ -3281,6 +3281,21 @@ static void TestControl(void)
           "control: SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE refused");
     CHECK(Ctl(dev, 0xC0, 1, 0, 0, 65, buf, 64, &bytes) == RDCUCL_E_PARAM, "control: wLength above the length refused");
     CHECK(Bus.Ctls == ctls, "control: nothing sent for a refusal");
+    {
+        UCHAR setup[8] = { 0x21, 0, 0, 0, 0, 0, 12, 0 };
+        BOOLEAN submitted = TRUE;
+
+        AllocFailAt = AllocSeen + 1;
+        CHECK(RdcuClDevControlEx(dev, setup, buf, 12, 1000, &bytes, &submitted) == RDCUCL_E_NOMEM &&
+              !submitted && Bus.Ctls == ctls, "control: allocation refusal occurs before submission");
+        AllocFailAt = 0;
+        Bus.CtlNt = STATUS_INSUFFICIENT_RESOURCES;
+        Bus.CtlUsbd = (LONG)RDCUCL_AU_US_NO_MEMORY;
+        CHECK(RdcuClDevControlEx(dev, setup, buf, 12, 1000, &bytes, &submitted) == RDCUCL_E_NOMEM &&
+              submitted && Bus.Ctls == ctls + 1, "control: accepted IRP completes with the same NOMEM status");
+        Bus.CtlNt = STATUS_SUCCESS;
+        Bus.CtlUsbd = USBD_STATUS_SUCCESS;
+    }
     Bus.CtlBytes = 17;
     CHECK(Ctl(dev, 0xC0, 1, 0, 0, 16, buf, 64, &bytes) == RDCUCL_E_BABBLE && bytes == 0,
           "control: an IN count above wLength is babble with zero bytes");

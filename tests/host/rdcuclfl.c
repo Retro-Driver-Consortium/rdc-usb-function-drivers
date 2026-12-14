@@ -642,13 +642,15 @@ RDCUCL_STATUS RdcuClDevInfo(RDCUCL_DEV *dev, RDCUCL_DEV_INFO *info)
     return RDCUCL_OK;
 }
 
-RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
+RDCUCL_STATUS FakeLeControlEx(RDCUCL_DEV *dev, const UCHAR *setup,
                                PVOID buffer, ULONG length, ULONG timeout_ms,
-                               ULONG *bytes)
+                               ULONG *bytes, BOOLEAN *submitted)
 {
     ULONG want, n;
     RDCUCL_STATUS st;
 
+    if (submitted != NULL)
+        *submitted = FALSE;
     if (!FakeLeAllowed("RdcuClDevControl", FAKE_CTX_WORK))
         return RDCUCL_E_PARAM;
     if (dev != &FakeLe.Dev || setup == NULL || bytes == NULL)
@@ -666,6 +668,13 @@ RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
         return RDCUCL_E_PARAM;
     if (dev->Gone)
         return RDCUCL_E_GONE;
+    if (FakeLe.RefuseControl != RDCUCL_OK) {
+        st = FakeLe.RefuseControl;
+        FakeLe.RefuseControl = RDCUCL_OK;
+        return st;
+    }
+    if (submitted != NULL)
+        *submitted = TRUE;
     memcpy(FakeLe.LastSetup, setup, 8);
     FakeLe.Controls++;
     st = FakeLe.ControlStatus;
@@ -710,6 +719,13 @@ RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
     }
     *bytes = n;
     return RDCUCL_OK;
+}
+
+RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup,
+                               PVOID buffer, ULONG length, ULONG timeout_ms,
+                               ULONG *bytes)
+{
+    return FakeLeControlEx(dev, setup, buffer, length, timeout_ms, bytes, NULL);
 }
 
 /* A destructive drain's last step: the pipe, already marked draining,

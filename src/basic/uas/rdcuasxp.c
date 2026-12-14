@@ -286,6 +286,7 @@ typedef struct UasSlot {
     ULONG               ActiveUntil;    /* absolute for scoped requests */
     ULONG               Generation;
     BOOLEAN             RefusedBeforeData;
+    BOOLEAN             CommandRefused;
     BOOLEAN             TaskEnded;     /* accounted for by a successful TMF */
     BOOLEAN             FinalStatus;    /* validated SENSE IU */
     BOOLEAN             Progress;       /* READY or observed data movement */
@@ -1031,6 +1032,9 @@ static void uasXferRefused(RDCUCL_INST *u, UAS_XFER *x, RDCUCL_STATUS st)
         u->Gone = TRUE;
         a.Recover = TRUE;
     }
+    if (x->Slot != NULL && x->Kind == UAS_XFER_COMMAND && !x->Slot->Tmf) {
+        x->Slot->CommandRefused = TRUE;
+    }
     uasXferFault(u, x, &a);
     if (x->Slot != NULL) {
         uasCheckDone(u, x->Slot, &a);
@@ -1718,7 +1722,16 @@ static void uasFinish(RDCUCL_INST *u, UAS_SLOT *slot)
     req->Transferred = (slot->NeedsData && !slot->Kept) ? slot->Transferred : 0;
     req->SrbStatus = st;
 
-    if ((req->Flags & (RDCUUAS_RF_TIMED | RDCUUAS_RF_PROBE)) != 0) {
+    /* A streamed data leg can be posted before its command IU. A
+       zero-byte cancel of that leg cannot make a refused IU's command
+       uncertain once the slot has handed its transfers back. */
+    if (slot->CommandRefused && !slot->Kept && !slot->Progress && req->Transferred == 0) {
+        req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
+        if (st != RDCUUAS_SRB_NO_DEVICE) {
+            req->SrbStatus = st = RDCUUAS_SRB_ERROR;
+            req->ScsiStatus = 0;
+        }
+    } else if ((req->Flags & (RDCUUAS_RF_TIMED | RDCUUAS_RF_PROBE)) != 0) {
         /* uasCheckDone handed off the idle slot, including cancel refs.
            KEPT transfers still own their storage after that handoff. */
         req->Proof.Flags = RDCUST_DISPATCHED;
@@ -1737,6 +1750,15 @@ static void uasFinish(RDCUCL_INST *u, UAS_SLOT *slot)
         if (!slot->Kept && !slot->Progress && !slot->UncertainData &&
             slot->FinalStatus && (busy || slot->RefusedBeforeData)) {
             req->Proof.Flags |= RDCUST_NEVER_STARTED;
+        }
+    } else {
+        /* An untimed request still says whether its data may have moved:
+           the unit core keeps a write dirty on that evidence. */
+        if (slot->Progress) {
+            req->Proof.Flags |= RDCUST_PROGRESS;
+        }
+        if (slot->UncertainData) {
+            req->Proof.Flags |= RDCUST_UNCERTAIN;
         }
     }
 
@@ -1908,6 +1930,7 @@ static void uasSlotReset(UAS_SLOT *slot)
     slot->FinalAt = 0;
     slot->ActiveUntil = 0;
     slot->RefusedBeforeData = FALSE;
+    slot->CommandRefused = FALSE;
     slot->TaskEnded = FALSE;
     slot->FinalStatus = FALSE;
     slot->Progress = FALSE;
@@ -2503,11 +2526,11 @@ static BOOLEAN uasPreExecutionSense(const UCHAR *sense, ULONG length)
     ULONG asc;
     ULONG ascq;
 
-    if (length >= 14 && (sense[0] & 0x7FU) == 0x70U) {
+    if (length >= 14 && (sense[0] & 0x7FU) == 0x70U && sense[7] >= 6U) {
         key = sense[2] & 0x0FU;
         asc = sense[12];
         ascq = sense[13];
-    } else if (length >= 4 && (sense[0] & 0x7FU) == 0x72U) {
+    } else if (length >= 8 && (sense[0] & 0x7FU) == 0x72U) {
         key = sense[1] & 0x0FU;
         asc = sense[2];
         ascq = sense[3];
@@ -4609,6 +4632,7 @@ static void uasSrbNoAta(RDCUCL_INST *u, RDCUUAS_REQ *req, BOOLEAN replay)
         st |= RDCUUAS_SRB_AUTOSENSE_VALID;
     }
     req->SrbStatus = st;
+    req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL;
     uasCompleteRequest(u, req);
 }
 
@@ -5979,10 +6003,8 @@ RDCUCL_STATUS RdcuUasSubmit(RDCUCL_INST *u, RDCUUAS_REQ *req)
             local = &uasLocalReplay;
         }
         if (local != NULL) {
-            if ((req->Flags & RDCUUAS_RF_TIMED) != 0) {
-                req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;
-            }
             req->Core[2] = (PVOID)local;
+            req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL;
             uasFailNoteLocal(u, req, (BOOLEAN)(local == &uasLocalReplay));
             uasQueuePut(&u->LHead, &u->LTail, req);
         } else {

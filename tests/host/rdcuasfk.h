@@ -52,6 +52,7 @@
                                        a unit's first answers after a port reset */
 #define FK_ACT_BAD_OPCODE  10UL    /* CHECK CONDITION, INVALID COMMAND OPERATION CODE (5/20/00),
                                        before any READY */
+#define FK_ACT_CLEAN_REFUSAL 14UL   /* Fk.RefuseStatus before any READY */
 
 /* What the device does with a task management function. */
 #define FK_TMF_ANSWER       0UL     /* RESPONSE, TMF COMPLETE, the task(s) ended */

@@ -161,6 +161,11 @@ $EngineRunLimit = 60
 # When an edit removes a helper's only call, sizeof keeps a reference
 # without running the helper or changing the planted fault.
 $EngineMutants = @(
+    @{ Name = "command-submit-refusal-loses-proof"; Rule = "lose the command-pipe submission refusal before completion";
+       Edits = @(, @("x->Slot->CommandRefused = TRUE;", "x->Slot->CommandRefused = FALSE;")) },
+    @{ Name = "refused-command-preposted-data-uncertain"; Rule = "treat a zero-byte data cancel as uncertain after the command IU was refused";
+       Edits = @(, @("slot->CommandRefused && !slot->Kept && !slot->Progress && req->Transferred == 0",
+                    "slot->CommandRefused && !slot->Kept && !slot->Progress && !slot->UncertainData")) },
     @{ Name = "optical-rundown-leaves-queue"; Rule = "leave unsent optical maintenance in the queue at rundown";
        Edits = @(, @('uasOpticalMaintenance(u, req) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0',
                      '(!u->OpticalRundown && uasOpticalMaintenance(u, req)) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0')) },
@@ -274,6 +279,12 @@ $EngineMutants = @(
        Edits = @(, @("    slot->Quarantine = (BOOLEAN)!answered;", "    slot->Quarantine = FALSE;")) },
     @{ Name = "answer-from-wait"; Rule = "a function's answer not read from its slot";
        Edits = @(, @("    answered = (BOOLEAN)(slot->State == UAS_SLOT_FINAL && !slot->Failed);", "    answered = FALSE;")) },
+    @{ Name = "untimed-write-progress-lost"; Rule = "omit progress from untimed completion proof";
+       Edits = @(, @("        /* An untimed request still says whether its data may have moved:$NL           the unit core keeps a write dirty on that evidence. */$NL        if (slot->Progress) {$NL            req->Proof.Flags |= RDCUST_PROGRESS;$NL        }$NL", "        /* An untimed request still says whether its data may have moved:$NL           the unit core keeps a write dirty on that evidence. */$NL")) },
+    @{ Name = "untimed-write-uncertainty-lost"; Rule = "omit uncertainty from untimed completion proof";
+       Edits = @(, @("        /* An untimed request still says whether its data may have moved:$NL           the unit core keeps a write dirty on that evidence. */$NL        if (slot->Progress) {$NL            req->Proof.Flags |= RDCUST_PROGRESS;$NL        }$NL        if (slot->UncertainData) {$NL            req->Proof.Flags |= RDCUST_UNCERTAIN;$NL        }$NL", "        /* An untimed request still says whether its data may have moved:$NL           the unit core keeps a write dirty on that evidence. */$NL        if (slot->Progress) {$NL            req->Proof.Flags |= RDCUST_PROGRESS;$NL        }$NL")) },
+    @{ Name = "busy-ignores-data-uncertainty"; Rule = "BUSY proves no start even when the data transfer is uncertain";
+       Edits = @(, @('if (!slot->Kept && !slot->Progress && !slot->UncertainData &&', 'if (!slot->Kept && !slot->Progress &&')) },
     @{ Name = "data-not-cancelled"; Rule = "the data transfer left out after a SENSE that is not GOOD";
        Edits = @(, @("        if (iu.Status != UAS_SCSI_GOOD) {$NL            uasActCancel(a, &target->Xfer[UAS_XFER_DATA]);$NL        }$NL", "        ;$NL")) },
     @{ Name = "refusal-ignored"; Rule = "a refused submit not taken as its transfer's failed end";
@@ -601,6 +612,10 @@ $EngineMutants = @(
        Edits = @(, @("                uasFailNote(u, slot, slot->Request, RDCUUAS_FAIL_E_FINAL_TIMEOUT,$NL                            0, slot->ScsiStatus, NULL, 0);$NL", "")) },
     @{ Name = "fail-giveup-unnoted"; Rule = "the give-up not noted";
        Edits = @(, @("    uasFailNote(u, first, first->Request, RDCUUAS_FAIL_E_GIVEN_UP, 0,$NL                first->ScsiStatus, NULL, 0);$NL", "")) },
+    @{ Name = "engine-local-proof-lost"; Rule = "an ATA answer made by the engine loses its local proof";
+       Edits = @(, @("    req->SrbStatus = st;${NL}    req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL;", "    req->SrbStatus = st;${NL}    req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK;")) },
+    @{ Name = "fail-local-proof-lost"; Rule = "an engine-local answer loses its proof in the FAIL record";
+       Edits = @(, @("            req->Proof.Flags = RDCUST_NEVER_STARTED | RDCUST_HANDBACK | RDCUST_ENGINE_LOCAL;${NL}            uasFailNoteLocal", "            uasFailNoteLocal")) },
     @{ Name = "fail-local-unnoted"; Rule = "an answer with no device contact not noted";
        Edits = @(@("    const UCHAR *local;$NL    BOOLEAN admitted;$NL    ULONG i;$NL$NL", "    const UCHAR *local;$NL    BOOLEAN admitted;$NL    ULONG i;$NL$NL    (void)uasFailNoteLocal;$NL"),
                  @("            uasFailNoteLocal(u, req, (BOOLEAN)(local == &uasLocalReplay));$NL", "")) },
@@ -625,6 +640,10 @@ $EngineMutants = @(
        Edits = @(, @("& 0x7FFUL) > 512)) {", "& 0x7FFUL) >= 512)) {")) },
     @{ Name = "high-type-wrong"; Rule = "the High Speed check reading the wrong endpoint type";
        Edits = @(, @("        if (info.Speed == RDCUCL_SPEED_HIGH &&$NL            ((u->Ep[id][3] & 3U) == 2U) &&", "        if (info.Speed == RDCUCL_SPEED_HIGH &&$NL            ((u->Ep[id][3] & 3U) == 9U) &&")) },
+    @{ Name = "short-descriptor-pre-execution-sense"; Rule = "accept four-byte descriptor sense as proof of refusal before execution";
+       Edits = @(, @('length >= 8 && (sense[0] & 0x7FU) == 0x72U', 'length >= 4 && (sense[0] & 0x7FU) == 0x72U')) },
+    @{ Name = "fixed-pre-execution-sense-ignores-additional-length"; Rule = "accept fixed sense whose additional length excludes ASC and ASCQ";
+       Edits = @(, @('length >= 14 && (sense[0] & 0x7FU) == 0x70U && sense[7] >= 6U', 'length >= 14 && (sense[0] & 0x7FU) == 0x70U')) },
     @{ Name = "async-ios-retained-at-dispatch-hold"; Rule = "leave an unsent async piece behind the dispatch hold";
        Edits = @(, @('if (uasOpticalMaintenance(u, req) || (req->Flags & RDCUUAS_RF_ASYNC_IOS) != 0)', 'if (uasOpticalMaintenance(u, req))')) },
     @{ Name = "async-ios-retained-at-suspend"; Rule = "leave an unsent async piece behind the power hold";
@@ -703,8 +722,9 @@ function Build-Engine {
     return Build-Test $C $Dir "rdcuastx" @("$Root\tests\host\rdcuastx.c", "$Root\tests\host\rdcuasfk.c",
         "$Root\tests\host\rdcuclfl.c", "$Root\tests\host\rdcuclfh.c", "$Root\tests\host\rdcuclfw.c",
         "$Root\tests\host\rdcuclfb.c", "$Root\tests\host\rdcuasxt.c", "$Root\src\basic\uas\rdcuasdc.c",
-        "$Root\src\basic\uas\rdcuasiu.c", "$Root\src\adapt\rdcuclwm.c", $rp, $om) `
-        @("$XpDir", "$Root\src\basic\uas", $cd, "$Root\src\common", "$Root\src\include", "$Root\tests\host")
+        "$Root\src\basic\uas\rdcuasiu.c", "$Root\src\basic\uas\rdcuasmu.c", "$Root\src\common\rdcuclut.c",
+        "$Root\src\adapt\rdcuclwm.c", $rp, $om) `
+        @("$XpDir", "$Root\src\basic\uas", $cd, "$Root\src\basic\storage", "$Root\src\common", "$Root\src\include", "$Root\tests\host")
 }
 
 # Runs the engine's mutants: each written from rdcuasxp.c, built with

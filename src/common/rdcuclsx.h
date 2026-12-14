@@ -60,4 +60,10 @@ RDCUCL_STATUS RdcuClSyncTransfer(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
                                  PVOID buffer, ULONG length, ULONG flags,
                                  ULONG ms, ULONG *moved);
 
+/* As above. If supplied, submitted records whether any part was accepted,
+   independent of the transfer's completion status. */
+RDCUCL_STATUS RdcuClSyncTransferEx(RDCUCL_SYNC *ctx, RDCUCL_PIPE *pipe,
+                                  PVOID buffer, ULONG length, ULONG flags,
+                                  ULONG ms, ULONG *moved, BOOLEAN *submitted);
+
 #endif /* RDCUCLSX_H */
