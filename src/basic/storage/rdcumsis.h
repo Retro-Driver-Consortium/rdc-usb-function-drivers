@@ -45,6 +45,7 @@
 #include "rdcumsfs.h"
 #include "rdcumsip.h"
 #include "rdcumscw.h"
+#include "rdcuiotr.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -256,6 +257,10 @@ typedef struct _RDCUMS_IS_ENV {
        paused, and return 1; else return 0 and the side kicks (record
        0089, section 17). NULL: the side always kicks. */
     int           (*Inline)(void);
+    /* After live timed ingress is visible and the call pin has dropped,
+       return 1 if this request ran a turn. NULL or refusal uses KickRaw.
+       StackTop is the request entry's ESP in an x86 performance build. */
+    int           (*Direct)(ULONG StackTop);
 #ifdef RDCUMS_PROBE
     /* the probe build alone (design record 0049, section 8, U2): VMM's
        VMM_GetSystemInitState, for the inquiry's line */
@@ -382,7 +387,7 @@ void RdcuMsIsInit(const RDCUMS_IS_ENV *Env, int DiskRetry);
 /* Before accepting requests, lock not held. The NTKERN route supplies a
    one-shot timer. Program is called from DPC or work with the side lock
    held. A delay of zero disarms it. */
-void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs));
+void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs, RDCU_IOT_TIMER_STAMPS *Timer));
 void RdcuMsIsEnableIngressTimer(void (*Program)(int Active));
 
 /* Timer DPC, side lock not held. Never runs the calldown body. */
@@ -396,7 +401,12 @@ void RdcuMsIsTraceWindow(void);
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io);
 
 /* The side's DPC. */
-int RdcuMsIsDpc(void); /* nonzero requests a later turn */
+/* Nonzero requests a later turn. */
+#ifdef RDCU_IP_PREAMBLE
+int RdcuMsIsTimedDpc(ULONG Kind);
+#else
+int RdcuMsIsDpc(void);
+#endif
 
 /* Replenish the nonpaged reserve in work context. Takes the side's lock. */
 void RdcuMsIsWork(void);

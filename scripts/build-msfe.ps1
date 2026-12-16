@@ -27,7 +27,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-msfe.ps1
 #       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Ddk98 <98 DDK>]
 #       [-Wdk <WDK 7.1>] [-WinWdm <rdc-winwdm>]
-#       [-Out <dir>] [-Probe] [-LogE9] [-ReadOnlyProbe] [-PublishMode <0|1|2>]
+#       [-Out <dir>] [-Probe] [-LogE9] [-ReadOnlyProbe] [-PublishMode <0|1|2>] [-NoTickClock]
 #
 # -Probe makes the test-only probe image and port driver file of
 # tests/guests/msprobe (design record 0027, section 5): the x86 sources
@@ -101,6 +101,7 @@ param(
     [switch]$LogE9,
     [switch]$ReadOnlyProbe,
     [switch]$BootReceipt,
+    [switch]$NoTickClock,
     [switch]$NoPublishRaiseIrql,
     [ValidateRange(0, 2)][int]$PublishMode = 2
 )
@@ -140,6 +141,8 @@ if ($Probe) { $ProbeFlags = @("/DRDCUMS_PROBE", "/DRDCUCL_LOG_E9") }
 # -LogE9 (the class rig's storage cases): the copy to port 0xE9 alone.
 if ($LogE9) { $ProbeFlags = @("/DRDCUCL_LOG_E9") }
 if ($ReadOnlyProbe) { $ProbeFlags += @("/DRDCUMS_READ_ONLY_PROBE") }
+# Only the UAS image uses direct IOS requests and inline URB retirement for now.
+$StorageFlags = @("/DRDCU_IV_DIRECT=0", "/DRDCU_AW_INLINE_RETIRE=0")
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Storage = Join-Path $Root "src\basic\storage"
@@ -324,11 +327,12 @@ try {
               "/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include",
               "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
     # Only x86 includes the IOS ingress path.
+    if (-not $NoTickClock) { $cf86 += "/DRDCU_CLOCK_TICKS" }
     $cf86 += "/DRDCU_IV_PUBLISH_MODE=$PublishMode"
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
-        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT", "/DRDCUMS_WD_UAS", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/I$Uas", "/I$Cdrom", "/Fo$o", $s) + $ProbeFlags))
+        [void](Run "$vc\CL.EXE" ($cf86 + $StorageFlags + @("/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT", "/DRDCUMS_WD_UAS", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/I$Uas", "/I$Cdrom", "/Fo$o", $s) + $ProbeFlags))
         $objs += $o
     }
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Storage\$Image.rc"))
@@ -383,10 +387,11 @@ try {
     $cf64 = @("/nologo", "/c", "/W3", "/WX", "/GS-", "/Gy", "/GF", "/Zl", "/D_AMD64_=1", "/DAMD64=1", "/D_WIN64=1",
               "/DNTDDI_VERSION=0x05020000", "/D_WIN32_WINNT=0x0502", "/DWINVER=0x0502", "/DWIN32_LEAN_AND_MEAN=1", "/Oxs", "/DDBG=0",
               "/I$Wdk\inc\ddk", "/I$Wdk\inc\api", "/I$Wdk\inc\crt", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
+    if (-not $NoTickClock) { $cf64 += "/DRDCU_CLOCK_TICKS" }
     $objs = @()
     foreach ($s in $Sources) {
         $o = "$Dir64\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
-        [void](Run "$wb\cl.exe" ($cf64 + @("/Fo$o", $s)))
+        [void](Run "$wb\cl.exe" ($cf64 + $StorageFlags + @("/Fo$o", $s)))
         $objs += $o
     }
     [void](Run "$Wdk\bin\x86\rc.exe" @("/fo$Dir64\$Image.res", "$Storage\$Image.rc"))

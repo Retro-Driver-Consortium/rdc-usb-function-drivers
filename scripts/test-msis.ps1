@@ -33,6 +33,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+. (Join-Path $PSScriptRoot "iv-direct-host.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -56,6 +57,10 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msis.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "preamble-ignores-perf-switch"; File = "rdcumsis.c"; Perf = $true; Old = "preamble.Start = IsTimer != 0 && RdcuIoPerfActive() ? start : 0;"; New = "preamble.Start = IsTimer != 0 ? start : 0;" },
+    @{ Name = "preamble-loses-inline-entry"; File = "rdcumsis.c"; Perf = $true; Old = "preamble->DoneStart = b->TraceDone;"; New = "preamble->DoneStart = preamble->Start;" },
+    @{ Name = "preamble-no-timer-stamp"; File = "rdcumsis.c"; Perf = $true; Old = "IS_DPC_BATCH, &preamble.Timer"; New = "IS_DPC_BATCH, 0" },
+    @{ Name = "preamble-omits-stopped-pop"; File = "rdcumsis.c"; Perf = $true; Old = "preamble.Stopped = RdcuIoTrNow();"; New = "preamble.Stopped = preamble.Start;" },
     @{ Name = "perf-off-programs-ingress-timer"; File = "rdcumsis.c"; Perf = $true; Old = "    if (!RdcuIoPerfActive()) {`r`n        return;`r`n    }`r`n#endif`r`n    IsIngressTimer = Program;"; New = "#endif`r`n    IsIngressTimer = Program;" },
     @{ Name = "perf-turn-not-taken"; File = "rdcumsis.c"; Perf = $true; Old = "            Io->TraceTurnFrom = r->TraceCbStart;`r`n            r->TraceCbStart = 0;"; New = "            Io->TraceTurnFrom = r->TraceCbStart;" },
     @{ Name = "perf-idle-lost-on-refusal"; File = "rdcumsis.c"; Perf = $true; Old = "        if (r->TraceLastDone == 0) {`r`n            r->TraceLastDone = idleFrom;`r`n        }"; New = "" },
@@ -86,9 +91,23 @@ $Mutants = @(
     @{ Name = "async-busy-charges-attempt"; File = "rdcumsis.c"; Old = "b->Req.Timing.Attempt = --io->Attempt;"; New = "b->Req.Timing.Attempt = io->Attempt;" },
     @{ Name = "unbounded-registration"; File = "rdcumsis.c"; Old = "count < Limit && (io = IsPopRawIngress())"; New = "count < Limit + 100 && (io = IsPopRawIngress())" },
     @{ Name = "unbounded-ready-actions"; File = "rdcumsis.c"; Old = "actions < IS_DPC_BATCH && (b = IsAsyncPop())"; New = "(b = IsAsyncPop())" },
+    @{ Name = "watchdog-rearms-each-scan"; File = "rdcumsis.c"; Old = "if (IsTimerDue == 0 || RDCUST_LEFT(due, (unsigned long)IsTimerDue) > 0 ||`r`n                RDCUST_LEFT(now, (unsigned long)IsTimerDue) < -IS_WATCH_LATE_MS) {"; New = "{" },
+    @{ Name = "watchdog-no-selfheal"; File = "rdcumsis.c"; Old = "if (IsTimerDue == 0 || RDCUST_LEFT(due, (unsigned long)IsTimerDue) > 0 ||`r`n                RDCUST_LEFT(now, (unsigned long)IsTimerDue) < -IS_WATCH_LATE_MS) {"; New = "if (IsTimerDue == 0 || RDCUST_LEFT(due, (unsigned long)IsTimerDue) > 0) {" },
+    @{ Name = "watchdog-fire-never-rearms"; File = "rdcumsis.c"; Old = "                IsTimer(delay, Timer);"; New = "                if (!Kick) IsTimer(delay, Timer);" },
+    @{ Name = "watchdog-idle-skips-cancel"; File = "rdcumsis.c"; Old = "                IsTimer(0, Timer);`r`n"; New = "" },
+    @{ Name = "watchdog-fire-keeps-due"; File = "rdcumsis.c"; Old = "        IsTimerDue = 0; /* the one-shot fired */"; New = "" },
+    @{ Name = "watchdog-ignores-earlier-deadline"; File = "rdcumsis.c"; Old = "RDCUST_LEFT(due, (unsigned long)IsTimerDue) > 0"; New = "RDCUST_LEFT(due, (unsigned long)IsTimerDue) < 0" },
     @{ Name = "unbounded-watchdog-answers"; File = "rdcumsis.c"; Old = "    if (Kick && IsRegister(IS_DPC_BATCH, 0) == IS_DPC_BATCH) {"; New = "    Answers += Answers > 1 ? 100 : 0;`r`n    if (Kick && IsRegister(IS_DPC_BATCH, 0) == IS_DPC_BATCH) {" },
     @{ Name = "drop-budget-continuation"; File = "rdcumsis.c"; Old = "    return IsSweep() || more;"; New = "    return IsSweep() && more;" },
-    @{ Name = "lose-ingress-kick-after-scan"; File = "rdcumsis.c"; Old = "        Env->KickRaw();"; New = "        (void)0;" },
+    @{ Name = "lose-ingress-kick-after-scan"; File = "rdcumsis.c"; Old = "            Env->KickRaw();"; New = "            (void)0;" },
+    @{ Name = "direct-ignores-running"; File = "rdcumsdk.h"; Old = "if (gate->Running || gate->Pending || gate->Paused)"; New = "if (gate->Pending || gate->Paused)" },
+    @{ Name = "direct-on-stopped"; File = "rdcumsis.c"; Old = "    if (IsTimer != 0 && !stopped) {"; New = "    if (IsTimer != 0) {" },
+    @{ Name = "direct-before-push"; File = "rdcumsis.c"; Old = "    Env->Push(Io, stopped, IsTimer != 0);"; New = "    if (IsTimer != 0 && !stopped && Env->Direct != 0) { (void)Env->Direct(top); }`r`n    Env->Push(Io, stopped, IsTimer != 0);" },
+    @{ Name = "direct-before-pin-drop"; File = "rdcumsis.c"; Old = "    (void)Env->Dec(&r->Calls);`r`n    if (IsTimer != 0 && !stopped) {"; New = "    if (IsTimer != 0 && !stopped && Env->Direct != 0) { (void)Env->Direct(top); }`r`n    (void)Env->Dec(&r->Calls);`r`n    if (IsTimer != 0 && !stopped) {" },
+    @{ Name = "direct-on-untimed"; File = "rdcumsis.c"; Old = "    if (IsTimer != 0 && !stopped) {"; New = "    if (!stopped) {" },
+    @{ Name = "fake-direct-ignores-lock"; File = "rdcumsit.c"; Old = "if (lockOwned != 0 || previous"; New = "if (previous" },
+    @{ Name = "direct-during-watchdog-answer"; File = "rdcumsis.c"; Old = "if (IsAnswering != 0 || Env->Direct"; New = "if (Env->Direct" },
+    @{ Name = "fake-direct-skips-end"; File = "rdcumsit.c"; Old = "        directNext = RdcuMsDkEnd(wakeGate, FCalldown(RDCU_IP_PRE_DIRECT));"; New = "        (void)FCalldown(RDCU_IP_PRE_DIRECT);`r`n        directNext = RDCUMS_DK_IDLE;" },
     @{ Name = "skip-callback-registration"; File = "rdcumsis.c"; Old = "if (io == 0 && registered < IS_DPC_BATCH) {"; New = "if (io == 0 && registered < 0) {" },
     @{ Name = "kick-timed-answer-in-calldown"; File = "rdcumsis.c"; Old = "if (id != 0 && IsDispatching) {"; New = "if (id != 0 && IsDispatching == -1) {" },
     @{ Name = "retain-scanned-raw-wake"; File = "rdcumsdk.h"; Old = "    gate->RawOwed = 0;`r`n}"; New = "    (void)gate;`r`n}" },
@@ -114,7 +133,7 @@ $Mutants = @(
     @{ Name = "timed-clean-check-fences"; File = "rdcumsis.c"; Old = "(Done->Status & 0x3FU) != RDCUMS_S_ERROR || Done->ScsiStatus != 0x02"; New = "(Done->Status & 0x3FU) != RDCUMS_S_SUCCESS || Done->ScsiStatus != 0x02" },
     @{ Name = "wake-regrant"; File = "rdcumsis.c"; Old = "            next->WakeGeneration = r->WakeReserved = Io->WakeGeneration;"; New = "            next->WakeGeneration = r->WakeReserved = 0;" },
     @{ Name = "timed-pinned-ack-refill"; File = "rdcumsis.c"; Old = "} else if (b->Room == 0 && (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED) {"; New = "} else if (b->Room == 0 && (Done->Status & 0x3FU) == RDCUMS_S_ISOLATED && Io != 0) {" },
-    @{ Name = "watchdog-skips-expiry"; File = "rdcumsis.c"; Old = "        (void)IsWatchScan(0, 1, IS_DPC_BATCH);"; New = "        Env->Kick();" },
+    @{ Name = "watchdog-skips-expiry"; File = "rdcumsis.c"; Old = "        (void)IsWatchScan(0, 1, IS_DPC_BATCH, 0);"; New = "        Env->Kick();" },
     @{ Name = "timed-first-send-ignores-cutoff"; File = "rdcumsis.c"; Old = "        cutoff -= RDCUST_RESERVED_MS + RDCUST_MIN_ACTIVE_MS - 1UL;"; New = "        cutoff -= 0UL;" },
     @{ Name = "timed-replay-credit-unlimited"; File = "rdcumsis.c"; Old = '    if (Io->Replayed) {'; New = '    if (!Io->Replayed && Io->Retries > 3) {' },
     @{ Name = "timed-write-replay-without-proof"; File = "rdcumsis.c"; Old = "(proof & RDCUST_NEVER_STARTED) != 0 ? 3 : 0;"; New = "(proof & RDCUST_PROGRESS) == 0 ? 3 : 0;" },
@@ -341,12 +360,18 @@ function Build-One {
     $exe = Join-Path $Dir "rdcumsit.exe"
     $log = Join-Path $Dir "rdcumsit.build.log"
     if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
-    $srcs = @($Test)
+    $testSource = $Test
+    if ($From -ne "") {
+        $alteredTest = Join-Path $From "rdcumsit.c"
+        if (Test-Path -LiteralPath $alteredTest) { $testSource = $alteredTest }
+    }
+    $srcs = @($testSource)
     foreach ($u in $Units.Keys) {
         if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $u))) { $srcs += (Join-Path $From $u) } else { $srcs += (Join-Path $Units[$u] $u) }
     }
     $incs = @($Storage, $Common, $Inc)
     if ($From -ne "") { $incs = @($From) + $incs }
+    if ($testSource -ne $Test) { $incs += Split-Path -Parent $Test }
     if ($Tool -eq "ow") {
         $Opt += "-dRDCU_IV_PUBLISH_MODE=$PublishMode"
         $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
@@ -396,7 +421,47 @@ function Test-CriticalAer {
     return $true
 }
 
-$bad = -not (Test-CriticalAer ([System.IO.File]::ReadAllText((Join-Path $Storage "rdcumsiv.c"))))
+function Test-DirectIrql {
+    param([string]$Source)
+    $turn = [regex]::Match($Source, '(?s)\r\nstatic int IvTryTurn\(int Raise, int Completion, ULONG Top\)\r\n\{(.*?)\r\n\}')
+    $code = [regex]::Replace($turn.Groups[1].Value, '(?s)/\*.*?\*/', '')
+    $gate = 'flags = IvDisableInterrupts\(\);\s*if \(\(flags & 0x200\) == 0 \|\| IvLockOwned != 0 \|\| !RdcuMsDkInline\(&IvDpcGate\)\) \{\s*IvRestoreInterrupts\(flags\);\s*return 0;\s*\}'
+    $raise = 'previous = DISPATCH_LEVEL;\s*if \(current < DISPATCH_LEVEL\) \{\s*KeRaiseIrql\(DISPATCH_LEVEL, &previous\);\s*\}\s*IvRestoreInterrupts\(flags\);'
+    return ([regex]::Matches($code, 'KeRaiseIrql\(').Count -eq 1 -and $code -cmatch ($gate + '\s*' + $raise) -and
+            $Source -cmatch 'static volatile LONG IvLockOwned;' -and
+            $Source -cmatch 'static void IvLockFn\(void\)\s*\{\s*\(void\)InterlockedIncrement\(\(PLONG\)&IvLockOwned\);\s*KeAcquireSpinLock\(&IvLock, &IvIrql\);\s*\}' -and
+            $Source -cmatch 'static void IvUnlockFn\(void\)\s*\{\s*KeReleaseSpinLock\(&IvLock, IvIrql\);\s*\(void\)InterlockedDecrement\(\(PLONG\)&IvLockOwned\);\s*\}')
+}
+
+$ivSource = [System.IO.File]::ReadAllText((Join-Path $Storage "rdcumsiv.c"))
+$bad = -not (Test-CriticalAer $ivSource)
+if (Test-DirectIrql $ivSource) {
+    Write-Host "IOS Direct: IF and lock guards before the gate, IRQL raised before restoring flags"
+    if (-not $NoMutants) {
+        $raise = "    previous = DISPATCH_LEVEL;`r`n    if (current < DISPATCH_LEVEL) {`r`n        KeRaiseIrql(DISPATCH_LEVEL, &previous);`r`n    }`r`n"
+        $mask = "    flags = IvDisableInterrupts();`r`n    if ((flags & 0x200) == 0 || IvLockOwned != 0 || !RdcuMsDkInline(&IvDpcGate)) {"
+        $restore = "    IvRestoreInterrupts(flags);"
+        $mutations = @(
+            @{ Name = "direct-raises-before-gate"; Text = $ivSource.Replace($raise, "").Replace($mask, $raise + $mask) },
+            @{ Name = "direct-raises-after-restore"; Text = $ivSource.Replace($raise + $restore, $restore + "`r`n" + $raise) },
+            @{ Name = "direct-ignores-lock"; Text = $ivSource.Replace(" || IvLockOwned != 0", "") },
+            @{ Name = "direct-ignores-if"; Text = $ivSource.Replace("(flags & 0x200) == 0 || ", "") },
+            @{ Name = "direct-lock-acquire-uncounted"; Text = $ivSource.Replace("    (void)InterlockedIncrement((PLONG)&IvLockOwned);`r`n", "") },
+            @{ Name = "direct-lock-release-uncounted"; Text = $ivSource.Replace("    (void)InterlockedDecrement((PLONG)&IvLockOwned);`r`n", "") }
+        )
+        foreach ($mutation in $mutations) {
+            if ($mutation.Text -ceq $ivSource -or (Test-DirectIrql $mutation.Text)) {
+                Write-Host "altered copy $($mutation.Name): NOT CAUGHT by the source check"
+                $bad = $true
+            } else {
+                Write-Host "altered copy $($mutation.Name): caught by the source check"
+            }
+        }
+    }
+} else {
+    Write-Host "IOS Direct: GATE AND IRQL CHECK FAILED"
+    $bad = $true
+}
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
@@ -407,15 +472,20 @@ try {
     $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2", "/DRDCUMS_WD_BOOT") })
     $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") }
     foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    if (-not (Test-IvDirectModes $ivSource $Out)) { $bad = $true }
 
-    if (-not (Run-Leg "msvc6-perf" "cl" @("/MD", "/Za", "/Od", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF"))) { $bad = $true }
+    if (-not (Run-Leg "msvc6-perf" "cl" @("/MD", "/Za", "/Od", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
 
     if (-not $NoMutants -and -not $bad) {
         # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
         $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
             param($mu)
-            $srcDir = if ($mu.File -eq "rdcumsdk.h") { $Storage } else { $Units[$mu.File] }
-            $text = [System.IO.File]::ReadAllText((Join-Path $srcDir $mu.File))
+            $source = switch ($mu.File) {
+                "rdcumsit.c" { $Test }
+                "rdcumsdk.h" { Join-Path $Storage $mu.File }
+                default { Join-Path $Units[$mu.File] $mu.File }
+            }
+            $text = [System.IO.File]::ReadAllText($source)
             $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
             if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
             if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
@@ -423,7 +493,7 @@ try {
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
             $opts = @("/MD", "/Za", "/Od")
-            if ($mu.ContainsKey("Perf")) { $opts += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF") }
+            if ($mu.ContainsKey("Perf")) { $opts += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST") }
             else { $opts += "/DRDCUMS_WD_BOOT" }
             $exe = Build-One $dir "cl" $opts $dir
             if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
@@ -447,7 +517,7 @@ try {
         $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
         $env:LIB = $null
         if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCUMS_WD_BOOT"))) { $bad = $true }
-        if (-not (Run-Leg "ow-perf" "ow" @("-ox", "-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF"))) { $bad = $true }
+        if (-not (Run-Leg "ow-perf" "ow" @("-ox", "-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF", "-dRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
     }
 
     $w = $env:RDCU_WDK71

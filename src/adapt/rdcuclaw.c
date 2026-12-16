@@ -340,7 +340,7 @@ static const GUID AwCapStreamsGuid = {
 /* A slot's state, guarded by the function's Lock. */
 #define AW_S_FREE           0
 #define AW_S_BUSY           1               /* its transfer is the layer below's */
-#define AW_S_QUEUED         2               /* its IRP ended; on the function's done list */
+#define AW_S_QUEUED         2               /* its IRP ended; ready for retirement */
 #define AW_S_KEPT           3               /* still owned below at the drain deadline */
 #define AW_S_HELD           4               /* accepted on a held pipe, not sent (record 0031, section 16.5) */
 #define AW_S_RETURNED       5               /* a provisional handback queued or delivered */
@@ -359,7 +359,8 @@ struct AwSlot {
 #ifdef RDCU_IOS_PERF
     RDCU_IOT_ROUTE     *TraceRoute;
     RDCU_IOTICK         TraceSent, TraceIrp;
-    UCHAR               TraceData;
+    UCHAR               TraceData, TraceKind;
+    RDCU_IOTICK        *TraceStatusIrp;
 #endif
     ULONG               DataActual;     /* the data URB's bytes, while the zero-length packet runs */
     UCHAR               State;          /* AW_S_* */
@@ -426,6 +427,7 @@ typedef struct AwIf {
    section 17). */
 #define AW_DPC_LATE         32UL
 
+
 struct RdcuClDev {
     ULONG               Magic;          /* set once bound; a reservation has none */
     RDCUCL_DEV         *Next;           /* every function bound or being bound, under AwList */
@@ -440,6 +442,10 @@ struct RdcuClDev {
     ULONG               DoneCount;      /* slots on the done list */
     BOOLEAN             DpcBusy;
     BOOLEAN             DpcWait;
+#if RDCU_AW_INLINE_RETIRE
+    BOOLEAN             InlineRetire;
+    ULONG               InlineRun;
+#endif
     BOOLEAN             DpcPaused;      /* DpcTimer owns the next run */
     BOOLEAN             InEntry;        /* the function's reset entry runs */
     BOOLEAN             Dead;           /* a request or transfer the stack did not end in time:
@@ -845,6 +851,19 @@ RDCUCL_STATUS RdcuClAwHandoff(RDCUCL_DEV *dev, int hold)
 void RdcuClAwUseStallWaits(RDCUCL_DEV *dev)
 {
     dev->StallWaits = TRUE;
+}
+
+void RdcuClAwUseInlineRetire(RDCUCL_DEV *dev)
+{
+#if RDCU_AW_INLINE_RETIRE
+    KIRQL irql;
+
+    KeAcquireSpinLock(&dev->Lock, &irql);
+    dev->InlineRetire = TRUE;
+    KeReleaseSpinLock(&dev->Lock, irql);
+#else
+    (void)dev;
+#endif
 }
 
 /* A zero timeout polls without starting a timer. Each iteration counts
@@ -2306,11 +2325,47 @@ static void AwHoldSlot(AW_SLOT *s)
     }
 }
 
+#if RDCU_AW_INLINE_RETIRE
+/* One inline completion on the single-processor NTKERN stack. */
+static volatile LONG AwInlineActive;
+static volatile LONG AwDrainsActive;
+
+static void AwInlineFinish(RDCUCL_DEV *dev, AW_SLOT *s);
+
+static int AwInterruptsEnabled(void)
+{
+#ifdef RDCUCL_AW_TEST_HOOKS
+    return RdcuAwTestInterruptsEnabled();
+#elif defined(_M_IX86)
+    ULONG flags;
+
+    __asm {
+        pushfd
+        pop eax
+        mov flags, eax
+    }
+    return (flags & 0x200) != 0;
+#else
+    /* Native IOS never enables inline retirement on amd64. */
+    return 0;
+#endif
+}
+#endif
+
+/* At or below DISPATCH_LEVEL, with no adapter lock held on entry. */
 static NTSTATUS AwSlotDone(PDEVICE_OBJECT unused, PIRP irp, PVOID ctx)
 {
     AW_SLOT *s = (AW_SLOT *)ctx;
     RDCUCL_DEV *dev = s->Pipe->Dev;
     KIRQL irql;
+
+#if RDCU_AW_INLINE_RETIRE
+    int interruptsEnabled;
+#ifdef RDCU_IP_STACK
+    RDCU_IP_STACK_SCOPE stack;
+    ULONG top;
+#endif
+#endif
 
     (void)unused;
     (void)irp;
@@ -2319,6 +2374,9 @@ static NTSTATUS AwSlotDone(PDEVICE_OBJECT unused, PIRP irp, PVOID ctx)
         s->TraceIrp = RdcuIoTrNow();
     }
 #endif
+#if RDCU_AW_INLINE_RETIRE
+    interruptsEnabled = AwInterruptsEnabled();
+#endif
 #if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
     RdcuIoTrUrb();
 #endif
@@ -2326,6 +2384,42 @@ static NTSTATUS AwSlotDone(PDEVICE_OBJECT unused, PIRP irp, PVOID ctx)
          s->Urb->UrbBulkOrInterruptTransfer.TransferBufferLength);
     KeAcquireSpinLock(&dev->Lock, &irql);
     s->Ended = 1;
+#if RDCU_AW_INLINE_RETIRE
+    /* The saved IRQL is the entry level. Owning DpcBusy here keeps
+       reentrant answers on the list and makes rundown wait for us.
+       A pipe abort can answer another pipe while the lower stack still
+       owns its abort serializer. Defer callbacks during a drain on any
+       function of this driver. The count excludes aborts sent by other
+       drivers on the same controller, which rely on the lower stack's
+       completion-ordering assumption and its qualification (0089, 18.3). */
+    if (dev->InlineRetire && irql == DISPATCH_LEVEL &&
+        interruptsEnabled && dev->InlineRun < AW_DPC_LATE &&
+        !dev->DpcBusy && !dev->DpcPaused && !dev->DpcWait && dev->DoneHead == NULL &&
+        !dev->Unbound && !dev->Dead && !dev->Handoff && dev->KeptSlots == 0 &&
+        s->Pipe->Au.State != RDCUCL_AU_P_DRAINING && !s->Pipe->IdleWait &&
+        !dev->InEntry && AwInlineActive == 0 && AwDrainsActive == 0 &&
+        s->State == AW_S_BUSY && !s->InSubmit && s->Cancelling == 0 && !s->NotSent) {
+        /* InterlockedIncrement returns the new count. */
+        if (InterlockedIncrement((LONG *)&AwInlineActive) != 1) {
+            (void)InterlockedDecrement((LONG *)&AwInlineActive);
+            goto queue;
+        }
+        dev->InlineRun++;
+        dev->DpcBusy = TRUE;
+        s->State = AW_S_QUEUED;
+        KeReleaseSpinLock(&dev->Lock, irql);
+#ifdef RDCU_IP_STACK
+        RDCU_IP_READ_ESP(top);
+        RdcuIoPerfStackBegin(&stack, RDCU_IP_STACK_INLINE, top);
+#endif
+        AwInlineFinish(dev, s);
+#ifdef RDCU_IP_STACK
+        RdcuIoPerfStackEnd(&stack);
+#endif
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
+queue:
+#endif
     AwQueue(dev, s);
     KeReleaseSpinLock(&dev->Lock, irql);
     /* the IRP stays the adapter's, reused for the slot's next transfer */
@@ -2346,6 +2440,9 @@ static void AwSend(AW_SLOT *s)
     PIO_STACK_LOCATION next;
     KIRQL irql;
     BOOLEAN cancel;
+#ifdef RDCU_IP_STACK
+    ULONG esp;
+#endif
 
     IoInitializeIrp(s->Irp, IoSizeOfIrp(dev->StackSize), dev->StackSize);
     next = IoGetNextIrpStackLocation(s->Irp);
@@ -2355,19 +2452,15 @@ static void AwSend(AW_SLOT *s)
     IoSetCompletionRoutine(s->Irp, AwSlotDone, s, TRUE, TRUE, TRUE);
     AW_P("send slot=%08lx ep=%02lx len=%lu flags=%lx", s, p->Address,
          s->Urb->UrbBulkOrInterruptTransfer.TransferBufferLength, s->Urb->UrbBulkOrInterruptTransfer.TransferFlags);
+#ifdef RDCU_IP_STACK
+    RDCU_IP_READ_ESP(esp);
+    RdcuIoPerfStackSend(esp);
+#endif
 #ifdef RDCU_IOS_PERF
-    if (s->TraceRoute != NULL) {
-        /* Other legs of this route can retire while this sender runs. */
-        KeAcquireSpinLock(&dev->Lock, &irql);
-        s->TraceSent = s->TraceRoute->Start != 0 ? RdcuIoTrNow() : 0;
+    if (s->TraceKind != RDCU_IP_URB_NONE ||
+        (s->TraceRoute != NULL && s->TraceRoute->Start != 0)) {
         s->TraceIrp = 0;
-        if (s->TraceRoute->First == 0) {
-            s->TraceRoute->First = s->TraceSent;
-        }
-        if (s->TraceData) {
-            s->TraceRoute->Urbs++;
-        }
-        KeReleaseSpinLock(&dev->Lock, irql);
+        s->TraceSent = RdcuIoTrNow();
     }
 #endif
 #if defined(RDCUMS_PROBE)
@@ -2378,6 +2471,21 @@ static void AwSend(AW_SLOT *s)
     }
 #else
     (void)IoCallDriver(dev->Lower, s->Irp);
+#endif
+#ifdef RDCU_IOS_PERF
+    if (s->TraceRoute != NULL) {
+        /* InSubmit still owns the slot even for synchronous completion.
+           Other senders can finish the call down in a different order. */
+        KeAcquireSpinLock(&dev->Lock, &irql);
+        if (s->TraceSent != 0 &&
+            (s->TraceRoute->First == 0 || s->TraceSent < s->TraceRoute->First)) {
+            s->TraceRoute->First = s->TraceSent;
+        }
+        if (s->TraceData) {
+            s->TraceRoute->Urbs++;
+        }
+        KeReleaseSpinLock(&dev->Lock, irql);
+    }
 #endif
     KeAcquireSpinLock(&dev->Lock, &irql);
     cancel = (BOOLEAN)(s->CancelAsked && !s->Ended);
@@ -2436,7 +2544,7 @@ static void AwFillIso(RDCUCL_PIPE *p, AW_SLOT *s, const RDCUCL_XFER *x, ULONG fl
 
 static RDCUCL_STATUS AwSubmit(RDCUCL_XFER *x
 #ifdef RDCU_IOS_PERF
-                              , RDCU_IOT_ROUTE *route, int data
+                              , RDCU_IOT_ROUTE *route, int data, ULONG kind, RDCU_IOTICK *statusIrp
 #endif
                               )
 {
@@ -2477,6 +2585,8 @@ static RDCUCL_STATUS AwSubmit(RDCUCL_XFER *x
     s->TraceRoute = route;
     s->TraceSent = s->TraceIrp = 0;
     s->TraceData = (UCHAR)data;
+    s->TraceKind = (UCHAR)kind;
+    s->TraceStatusIrp = statusIrp;
 #endif
     s->Gen = ++dev->Gen;
     s->Phase = AW_PH_DATA;
@@ -2515,7 +2625,7 @@ static RDCUCL_STATUS AwSubmit(RDCUCL_XFER *x
 RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
 {
 #ifdef RDCU_IOS_PERF
-    return AwSubmit(x, NULL, 0);
+    return AwSubmit(x, NULL, 0, RDCU_IP_URB_NONE, NULL);
 #else
     return AwSubmit(x);
 #endif
@@ -2524,23 +2634,45 @@ RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *x)
 #ifdef RDCU_IOS_PERF
 LONG RdcuIoPerfSubmit(RDCUCL_XFER *x, RDCU_IOT_ROUTE *route, int data)
 {
-    return AwSubmit(x, RdcuIoPerfActive() ? route : NULL, data);
+    return AwSubmit(x, RdcuIoPerfActive() ? route : NULL, data,
+                    RDCU_IP_URB_NONE, NULL);
 }
 
-/* An IRP that ends during an active run did not wait for a DPC to start. */
-static void AwPerfRetire(AW_SLOT *s, RDCU_IOTICK at)
+/* Deferred or work, with no adapter lock held. The engine owns StatusIrp
+   through the completion callback and reads it there before reusing X. */
+LONG RdcuIoPerfUasSubmit(RDCUCL_XFER *x, RDCU_IOT_ROUTE *route, ULONG kind,
+                        RDCU_IOTICK *statusIrp)
+{
+    if (!RdcuIoPerfActive()) {
+        return RdcuClXferSubmit(x);
+    }
+    return AwSubmit(x, route, kind == RDCU_IP_URB_DATA, kind, statusIrp);
+}
+
+/* DISPATCH_LEVEL, no adapter lock held. The legacy queue metric measures
+   the wait for a DPC to start. A slot can finish during that DPC run. */
+static void AwPerfRetire(AW_SLOT *s, RDCU_IOTICK at, int inlineRetire)
 {
     RDCU_IOT_ROUTE *r = s->TraceRoute;
     RDCU_IOTICK irp = s->TraceIrp;
     RDCUCL_DEV *dev = s->Pipe->Dev;
-    int data = s->TraceData && irp >= s->TraceSent;
+    int data = r != NULL && r->Start != 0 && s->TraceData &&
+               irp >= s->TraceSent;
     KIRQL irql;
 
     if (irp == 0) {
         return;
     }
+    if (s->TraceKind != RDCU_IP_URB_NONE) {
+        RDCU_IOTICK retired = RdcuIoTrNow();
+
+        if (s->TraceStatusIrp != NULL) {
+            *s->TraceStatusIrp = irp;
+        }
+        RdcuIoPerfUrb(s->TraceKind, s->TraceSent, irp, retired, inlineRetire);
+    }
     s->TraceIrp = 0;
-    if (r != NULL) {
+    if (r != NULL && r->Start != 0) {
         KeAcquireSpinLock(&dev->Lock, &irql);
         if (data) {
             r->DataTicks += irp - s->TraceSent;
@@ -2592,7 +2724,7 @@ static void AwTraceIsoIn(AW_SLOT *s)
 
 /* A slot's transfer ended: its answer mapped, the zero-length packet sent
    after the data where it is owed, else the transfer completed.
-   Context: deferred (the function's DPC); lock not held. */
+   Context: deferred at DISPATCH_LEVEL; lock not held. */
 static int AwFinish(AW_SLOT *s)
 {
     RDCUCL_PIPE *p = s->Pipe;
@@ -2750,12 +2882,67 @@ static void AwDpcResume(RDCUCL_DEV *dev)
     }
 }
 
+/* The last touch of a run with an empty list. A waiter may release
+   the device as soon as it sees the run end. Enter with the lock held. */
+static void AwDpcEnd(RDCUCL_DEV *dev, KIRQL irql)
+{
+    BOOLEAN freeIt = (BOOLEAN)(dev->Unbound && dev->KeptSlots == 0);
+
+    dev->DpcBusy = FALSE;
+    if (dev->DpcWait) {
+        dev->DpcWait = FALSE;
+        (void)KeSetEvent(&dev->DpcIdle, IO_NO_INCREMENT, FALSE);
+    }
+    KeReleaseSpinLock(&dev->Lock, irql);
+    if (freeIt) {
+        AwDevFree(dev);
+    }
+}
+
+#if RDCU_AW_INLINE_RETIRE
+/* The busy mark belongs to this one slot. Work published by its callback
+   has to take the DPC's bounded path even if it is already on the list. */
+static void AwInlineFinish(RDCUCL_DEV *dev, AW_SLOT *s)
+{
+    KIRQL irql;
+#ifdef RDCU_IOTR
+    RDCU_IOTICK start = RdcuIoTrNow();
+#endif
+#ifdef RDCU_IOS_PERF
+    int measure = RdcuIoPerfActive();
+    ULONG retired;
+
+    if (measure) {
+        AwPerfRetire(s, start, 1);
+    }
+    retired = (ULONG)AwFinish(s);
+#else
+    (void)AwFinish(s);
+#endif
+    (void)InterlockedDecrement((LONG *)&AwInlineActive);
+    KeAcquireSpinLock(&dev->Lock, &irql);
+#ifdef RDCU_IOS_PERF
+    if (measure) {
+        RdcuIoPerfAdapter(retired);
+    }
+#endif
+    if (dev->DoneHead != NULL) {
+        (void)KeInsertQueueDpc(&dev->Dpc, NULL, NULL);
+        KeReleaseSpinLock(&dev->Lock, irql);
+    } else {
+        AwDpcEnd(dev, irql);
+    }
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RdcuIoTrTurn(RDCU_IOT_URB, start, 1, 1, 0, 0);
+#endif
+}
+#endif
+
 static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
 {
     RDCUCL_DEV *dev = (RDCUCL_DEV *)ctx;
     AW_SLOT *s;
     KIRQL irql;
-    BOOLEAN freeIt;
     ULONG budget;
     LARGE_INTEGER due;
 #ifdef RDCU_IOTR
@@ -2769,11 +2956,22 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
 #endif
 #endif
 
+#ifdef RDCU_IP_STACK
+    RDCU_IP_STACK_SCOPE stack;
+    ULONG top;
+
+    RDCU_IP_READ_ESP(top);
+    RdcuIoPerfStackBegin(&stack, RDCU_IP_STACK_DPC, top);
+#endif
     (void)dpc;
     (void)a1;
     (void)a2;
     KeAcquireSpinLock(&dev->Lock, &irql);
     dev->DpcPaused = FALSE;
+#if RDCU_AW_INLINE_RETIRE
+    /* The DPC keeps ownership through any budget pause. */
+    dev->InlineRun = 0;
+#endif
     budget = dev->DoneCount + AW_DPC_LATE;
     KeReleaseSpinLock(&dev->Lock, irql);
     for (;;) {
@@ -2797,6 +2995,9 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
 #if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
             RdcuIoTrTurn(RDCU_IOT_URB, start, items, done, 1, 0);
 #endif
+#ifdef RDCU_IP_STACK
+            RdcuIoPerfStackEnd(&stack);
+#endif
             return;
         }
         if (s == NULL) {
@@ -2806,20 +3007,12 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
                 RdcuIoPerfAdapter(retired);
             }
 #endif
-            /* the last touch of the function: a drain or an unbind may
-               free it once this is seen */
-            dev->DpcBusy = FALSE;
-            freeIt = (BOOLEAN)(dev->Unbound && dev->KeptSlots == 0);
-            if (dev->DpcWait) {
-                dev->DpcWait = FALSE;
-                (void)KeSetEvent(&dev->DpcIdle, IO_NO_INCREMENT, FALSE);
-            }
-            KeReleaseSpinLock(&dev->Lock, irql);
-            if (freeIt) {
-                AwDevFree(dev);
-            }
+            AwDpcEnd(dev, irql);
 #if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
             RdcuIoTrTurn(RDCU_IOT_URB, start, items, done, 0, 0);
+#endif
+#ifdef RDCU_IP_STACK
+            RdcuIoPerfStackEnd(&stack);
 #endif
             return;
         }
@@ -2836,7 +3029,7 @@ static VOID AwDpcRun(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
         KeReleaseSpinLock(&dev->Lock, irql);
 #ifdef RDCU_IOS_PERF
         if (measure) {
-            AwPerfRetire(s, start);
+            AwPerfRetire(s, start, 0);
         }
 #endif
         if (s->State == AW_S_RETURNED) {
@@ -2981,7 +3174,7 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
     AW_SLOT *kept;
     AW_SLOT *s;
     RDCUCL_XFER *x;
-    ULONGLONG start = dev->StallWaits ? 0 : KeQueryInterruptTime();
+    ULONGLONG start;
     ULONGLONG gone;
     ULONG slices = AW_DRAIN_MS / AW_DRAIN_SLICE_MS;
     ULONG left;
@@ -2991,6 +3184,10 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
     BOOLEAN dead;
     UCHAR was;
 
+#if RDCU_AW_INLINE_RETIRE
+    (void)InterlockedIncrement((LONG *)&AwDrainsActive);
+#endif
+    start = dev->StallWaits ? 0 : KeQueryInterruptTime();
     for (;;) {
         BOOLEAN stalls = dev->StallWaits;
 
@@ -3011,6 +3208,9 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
         AwHeldEnd(p);
         if (p->Pending == 0 && p->Holds == 0) {
             was = p->Kept;
+#if RDCU_AW_INLINE_RETIRE
+            (void)InterlockedDecrement((LONG *)&AwDrainsActive);
+#endif
             KeReleaseSpinLock(&dev->Lock, irql);
             return was ? RDCUCL_E_KEPT : RDCUCL_OK;
         }

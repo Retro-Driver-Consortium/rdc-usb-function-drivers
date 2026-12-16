@@ -22,7 +22,17 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-uasfe.ps1
 #       [-Msvc <MSVC 6.0 folder>] [-Ddk <Windows 2000 DDK>] [-Ddk98 <98 DDK>]
-#       [-Wdk <WDK 7.1>] [-Out <dir>] [-LogE9] [-PublishMode <0|1|2>]
+#       [-Wdk <WDK 7.1>] [-Out <dir>] [-LogE9] [-PublishMode <0|1|2>] [-NoTickClock]
+#       [-DirectRequest | -DirectRaise] [-InlineRetire] [-NoPerf]
+#
+# -NoTickClock disables the tick clock.
+# -NoPerf omits x86 IOS counters. With support built in, collection still
+# requires the RdcUsbUasPerf registry value.
+# Direct IOS request handling defaults to mode 0 (off).
+# In the x86 image, -DirectRequest selects mode 1 (already at DISPATCH_LEVEL).
+# -DirectRaise selects mode 2, allowing a raise from below DISPATCH_LEVEL.
+# Both switches are for measurement builds.
+# -InlineRetire compiles in inline URB retirement. Only x86 native IOS can use it.
 #
 # -LogE9 makes the test-only image of the class rig's UAS cases
 # (tests/guests/winwdm, run_clswdm.py wdm --case uas --log-e9), as
@@ -68,11 +78,17 @@ param(
     [string]$CoreDir = "",
     [string]$Out = "",
     [switch]$LogE9,
+    [switch]$NoTickClock,
+    [switch]$NoPerf,
+    [switch]$DirectRequest,
+    [switch]$DirectRaise,
+    [switch]$InlineRetire,
     [switch]$NoPublishRaiseIrql,
     [ValidateRange(0, 2)][int]$PublishMode = 2
 )
 
 $ErrorActionPreference = "Stop"
+if ($DirectRequest -and $DirectRaise) { throw "-DirectRequest and -DirectRaise are mutually exclusive" }
 if ($NoPublishRaiseIrql) {
     if ($PSBoundParameters.ContainsKey("PublishMode") -and $PublishMode -ne 0) {
         throw "-NoPublishRaiseIrql requires publication mode 0"
@@ -190,11 +206,16 @@ try {
               "/I$Ddk\inc\ddk\wdm", "/I$Ddk\inc\ddk", "/I$Ddk\inc", "/I$Msvc\VC98\Include",
               "/I$Uas", "/I$Cdrom", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
     # Only x86 includes the IOS ingress path.
+    if (-not $NoTickClock) { $cf86 += "/DRDCU_CLOCK_TICKS" }
+    if ($DirectRequest) { $cf86 += "/DRDCU_IV_DIRECT=1" }
+    if ($DirectRaise) { $cf86 += "/DRDCU_IV_DIRECT=2" }
+    if ($InlineRetire) { $cf86 += "/DRDCU_AW_INLINE_RETIRE=1" }
     $cf86 += "/DRDCU_IV_PUBLISH_MODE=$PublishMode"
+    if (-not $NoPerf) { $cf86 += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF") }
     $objs = @()
     foreach ($s in $Sources86) {
         $o = "$Dir86\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
-        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_IB_UAS", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/Fo$o", $s) + $LogFlags))
+        [void](Run "$vc\CL.EXE" ($cf86 + @("/DRDCUMS_IB_UAS", "/Fo$o", $s) + $LogFlags))
         $objs += $o
     }
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Uas\$Image.rc"))
@@ -247,6 +268,8 @@ try {
     $cf64 = @("/nologo", "/c", "/W3", "/WX", "/GS-", "/Gy", "/GF", "/Zl", "/D_AMD64_=1", "/DAMD64=1", "/D_WIN64=1",
               "/DNTDDI_VERSION=0x05020000", "/D_WIN32_WINNT=0x0502", "/DWINVER=0x0502", "/DWIN32_LEAN_AND_MEAN=1", "/Oxs", "/DDBG=0",
               "/I$Wdk\inc\ddk", "/I$Wdk\inc\api", "/I$Wdk\inc\crt", "/I$Uas", "/I$Cdrom", "/I$Storage", "/I$Adapt", "/I$Common", "/I$Inc")
+    if (-not $NoTickClock) { $cf64 += "/DRDCU_CLOCK_TICKS" }
+    if ($InlineRetire) { $cf64 += "/DRDCU_AW_INLINE_RETIRE=1" }
     $objs = @()
     foreach ($s in $Sources) {
         $o = "$Dir64\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"

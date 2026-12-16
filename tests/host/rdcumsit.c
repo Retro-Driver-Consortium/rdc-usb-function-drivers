@@ -38,11 +38,38 @@ static RDCU_IOTICK PerfClock;
 static ULONG GapCount[RDCU_IOT_PHASES];
 static RDCU_IOTICK GapLast[RDCU_IOT_PHASES];
 int RdcuIoPerfActive(void) { return PerfEnabled; }
-RDCU_IOTICK RdcuIoTrNow(void) { return PerfClock; }
+#ifdef RDCU_IP_PREAMBLE
+#define RdcuMsIsDpc() RdcuMsIsTimedDpc(RDCU_IP_PRE_DPC)
+static int PreambleClock, PreambleSamples, PreambleClockCalls, PreambleTimerCalls;
+static RDCU_IOT_PREAMBLE LastPreamble;
+static RDCU_IOTICK PreambleDoneStart, PreambleDoneEnd;
+
+void RdcuIoPerfPreamble(const RDCU_IOT_PREAMBLE *Turn)
+{
+    PreambleSamples++;
+    LastPreamble = *Turn;
+}
+#endif
+RDCU_IOTICK RdcuIoTrNow(void)
+{
+#ifdef RDCU_IP_PREAMBLE
+    if (PreambleClock) {
+        PreambleClockCalls++;
+        return PerfClock++;
+    }
+#endif
+    return PerfClock;
+}
 LONG RdcuIoTrDepth(void) { return 0; }
 void RdcuIoTrIop(int change) { (void)change; }
 void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
 {
+#ifdef RDCU_IP_PREAMBLE
+    if (PreambleClock && phase == RDCU_IOT_DONE) {
+        PreambleDoneStart = start;
+        PreambleDoneEnd = end;
+    }
+#endif
     (void)phase; (void)start; (void)end;
 }
 void RdcuIoTrGap(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
@@ -326,7 +353,16 @@ static RDCUMS_IS_IO *doneIo[MAX_DONE];
 static int ndone;
 static void (*doneHook)(RDCUMS_IS_IO *Io);
 
-static void FLock(void) { if (lockHeld) { badLockCalls++; } lockHeld = 1; }
+static int lockOwned;
+
+static void FLock(void)
+{
+    lockOwned++;
+    if (lockHeld) {
+        badLockCalls++;
+    }
+    lockHeld = 1;
+}
 /* sweepAtUnlock: the side's DPC run at each release of its lock, as a DPC
    may run as soon as the lock no longer holds the processor at
    DISPATCH_LEVEL (not inside a DPC already) */
@@ -353,6 +389,7 @@ static void FUnlock(void)
         RdcuMsIsDpc();
         inDpc = 0;
     }
+    lockOwned--;
 }
 static void (*pushHook)(RDCUMS_IS_IO *Io);
 static void (*dispatchHook)(void);
@@ -360,6 +397,7 @@ static void (*publishedHook)(void);
 static unsigned long nowMs;
 static RDCUMS_IS_IO *stoppedIngress[MAX_IO];
 static int nstopped;
+static RDCUMS_IS_IO *directPublished;
 static void FPush(RDCUMS_IS_IO *Io, int Stopped, int Timed)
 {
     if (pushHook != NULL) {
@@ -382,6 +420,7 @@ static void FPush(RDCUMS_IS_IO *Io, int Stopped, int Timed)
 #endif
         }
         ingress[nin++] = Io;
+        directPublished = Io;
 #if RDCU_IV_PUBLISH_MODE != 0
         if (Timed && dispatchHook != NULL) {
             dispatchHook();
@@ -398,6 +437,11 @@ static RDCUMS_IS_IO *FPop(RDCUMS_IS_REC *Rec)
     int i;
 
     if (Rec == NULL) {
+#ifdef RDCU_IP_PREAMBLE
+        if (PreambleClock) {
+            PerfClock += 30;
+        }
+#endif
         if (nstopped == 0) {
             return NULL;
         }
@@ -426,15 +470,28 @@ static void FKick(void)
         (void)RdcuMsDkPublish(wakeGate, 0);
     }
 }
+static int rawKicks;
 static void FKickRaw(void)
 {
     kicks++;
+    rawKicks++;
     if (wakeGate != NULL) {
         (void)RdcuMsDkPublish(wakeGate, 1);
     }
 }
+static void (*afterFinalScan)(void);
+static int rawScansToFinal;
+
 static void FScanRaw(void)
 {
+    if (rawScansToFinal > 0) {
+        rawScansToFinal--;
+    }
+#ifdef RDCU_IP_PREAMBLE
+    if (PreambleClock) {
+        PerfClock += 10;
+    }
+#endif
     if (wakeGate != NULL) {
         RdcuMsDkScanRaw(wakeGate);
     }
@@ -460,10 +517,76 @@ static int FInline(void)
     if (++inlineDepth > inlineMaxDepth) {
         inlineMaxDepth = inlineDepth;
     }
+#ifdef RDCU_IP_PREAMBLE
+    if (PreambleClock) {
+        PerfClock += 40;
+    }
+    more = RdcuMsIsTimedDpc(RDCU_IP_PRE_INLINE);
+#else
     more = RdcuMsIsDpc();
+#endif
     inlineNext = RdcuMsDkEnd(wakeGate, more);
     inlineDepth--;
     return 1;
+}
+#define FAKE_DISPATCH_LEVEL 2
+static int directMode;
+static int directCalls;
+static int directTurns;
+static int directNext;
+static int directIrql;
+static int directRaises;
+static int turnDepth;
+static int turnMaxDepth;
+
+static int FCalldown(ULONG kind)
+{
+    int more;
+
+    if (++turnDepth > turnMaxDepth) {
+        turnMaxDepth = turnDepth;
+    }
+#ifdef RDCU_IP_PREAMBLE
+    more = RdcuMsIsTimedDpc(kind);
+#else
+    (void)kind;
+    more = RdcuMsIsDpc();
+#endif
+    turnDepth--;
+    return more;
+}
+
+static int FDirect(ULONG top)
+{
+    int previous = directIrql;
+    int entered;
+
+    (void)top;
+
+    if (directMode == 0) {
+        return 0;
+    }
+    directCalls++;
+    check(directPublished != NULL, "direct: the IOP is already published");
+    if (directPublished != NULL) {
+        check(directPublished->Rec->Calls == 0, "direct: the last call pin has dropped");
+        directPublished = NULL;
+    }
+    if (lockOwned != 0 || previous > FAKE_DISPATCH_LEVEL ||
+        (directMode == 1 && previous != FAKE_DISPATCH_LEVEL)) {
+        return 0;
+    }
+    entered = RdcuMsDkInline(wakeGate);
+    if (entered) {
+        if (previous < FAKE_DISPATCH_LEVEL) {
+            directRaises++;
+            directIrql = FAKE_DISPATCH_LEVEL;
+        }
+        directTurns++;
+        directNext = RdcuMsDkEnd(wakeGate, FCalldown(RDCU_IP_PRE_DIRECT));
+    }
+    directIrql = previous;
+    return entered;
 }
 static long FInc(long *p) { return ++*p; }
 static long FDec(long *p) { return --*p; }
@@ -750,7 +873,17 @@ static void FTrace(const char *What, unsigned long A, unsigned long B)
 }
 
 static unsigned long rearms;
-static unsigned long FNow(void) { return nowMs; }
+static unsigned long FNow(void)
+{
+    /* Once the dispatch loop has checked raw ingress again, the next
+       locked clock read in these fixtures is the final watchdog scan. */
+    if (afterFinalScan != NULL && rawScansToFinal == 0 && lockHeld) {
+        unlockHold = afterFinalScan;
+        unlocksToHold = 1;
+        afterFinalScan = NULL;
+    }
+    return nowMs;
+}
 static void FRearm(void *Iop)
 {
     int i;
@@ -821,11 +954,11 @@ static long FQueryVolume(unsigned int Drive)
     return 0;
 }
 
-static const RDCUMS_IS_ENV env = {
+static RDCUMS_IS_ENV env = {
     FLock, FUnlock, FPush, FPop, FKick, FInc, FDec, FAlloc, FFree, FPause,
     FChild, FUnchild, FCreateDdb, FFillDcb, FSizeDcb, FInsert,
     FBios, FDone, FLog, FTrace, FNow, FRearm, FQueueWork, FRetryPause,
-    FDrives, FQueryVolume, FKickRaw, FScanRaw, FInline
+    FDrives, FQueryVolume, FKickRaw, FScanRaw, FInline, FDirect
 };
 
 /* The I/O Supervisor loads the port driver file for every present child
@@ -878,10 +1011,16 @@ static void Drop(void)
 
 static void Reset(void)
 {
+    afterFinalScan = NULL;
+    rawScansToFinal = 0;
     RdcuMsIsInit(&env, 1);
     wakeGate = NULL;
     inlineDeferred = 0; inlineTurns = 0; inlineDepth = 0; inlineMaxDepth = 0;
     inlineNext = -1;
+    directMode = directCalls = directTurns = directIrql = directRaises = 0;
+    turnDepth = turnMaxDepth = rawKicks = 0;
+    directNext = -1;
+    directPublished = NULL;
     asyncReq = NULL; asyncBridge = NULL; asyncSubmits = 0; asyncBusy = 0; asyncInline = 0;
     nreq = 0; submits = 0; workerStalled = 0; submitAnswer = RDCUCL_OK;
     nin = 0; nstopped = 0; kicks = 0; childFail = 0; childAsks = 0; unchilds = 0; nkid = 0; ddbs = 0; lastDevNode = 0;
@@ -3551,33 +3690,111 @@ static void TestBootIdle(void)
 
 static unsigned long watchdogDelay;
 static int watchdogPrograms;
-static void (*afterTimerProgram)(void);
 
-static void FWatchdog(unsigned long Delay)
+static void FWatchdog(unsigned long Delay, RDCU_IOT_TIMER_STAMPS *Timer)
 {
+#ifdef RDCU_IP_PREAMBLE
+    if (PreambleClock && Timer != NULL) {
+        PreambleTimerCalls++;
+        if (Delay != 0) {
+            Timer->Start = RdcuIoTrNow();
+            PerfClock += 20;
+            Timer->End = RdcuIoTrNow();
+        }
+    }
+#else
+    (void)Timer;
+#endif
     check(lockHeld, "watchdog timer is programmed under the side lock");
     watchdogDelay = Delay;
     watchdogPrograms++;
-    if (afterTimerProgram != NULL && watchdogPrograms == 2) {
-        unlockHold = afterTimerProgram;
-        unlocksToHold = 1;
-    }
+}
+
+/* The host timer is one-shot. A queued DPC can also arrive after cancel. */
+static void FireWatchdog(void)
+{
+    watchdogDelay = 0;
+    RdcuMsIsWatchdog();
 }
 
 static void EnableFakeWatchdog(void)
 {
     watchdogDelay = 0;
     watchdogPrograms = 0;
-    afterTimerProgram = NULL;
     RdcuMsIsEnableTiming(FWatchdog);
 }
+#ifdef RDCU_IP_PREAMBLE
+static void TestPreamble(void)
+{
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *req;
+
+    Reset();
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    io = Iop(RecOf(0), RDCUMS_IP_READ, 0, 1, data);
+    io->Iop = &iops[0];
+    Request(io);
+    PreambleClock = 1;
+    PerfClock = 1000;
+    PreambleSamples = PreambleTimerCalls = 0;
+    RdcuMsIsDpc();
+    check(PreambleSamples == 1 && PreambleTimerCalls == 1 &&
+          LastPreamble.Kind == RDCU_IP_PRE_DPC && LastPreamble.DoneStart == 0 &&
+          LastPreamble.Timer.Start > LastPreamble.Registered &&
+          LastPreamble.Timer.End - LastPreamble.Timer.Start == 21 &&
+          LastPreamble.Watched > LastPreamble.Timer.End,
+          "preamble: the initial watchdog's timer set is inside the watch span");
+    check(LastPreamble.Start == 1000 && LastPreamble.RegisterStart == 1001 &&
+          LastPreamble.Registered - LastPreamble.RegisterStart == 11 &&
+          LastPreamble.Stopped - LastPreamble.Watched == 31 &&
+          LastPreamble.End - LastPreamble.Stopped == 1,
+          "preamble: one turn covers raw registration and the stopped pop before dispatch");
+    RdcuMsIsDpc();
+    check(PreambleSamples == 2 && PreambleTimerCalls == 1 &&
+          LastPreamble.Timer.Start == 0 && LastPreamble.Timer.End == 0,
+          "preamble: a skipped timer set leaves its stamps zero");
+    FireWatchdog();
+    check(PreambleSamples == 2 && PreambleTimerCalls == 1,
+          "preamble: independent watchdog turns take no sample");
+    req = Take();
+    check(req != NULL, "preamble: the timed request still dispatches");
+    if (req != NULL) {
+        CompleteReq(req, RDCUMS_S_SUCCESS, 0, NULL, req->DataLength);
+    }
+    RdcuMsIsDpc();
+    check(PreambleSamples == 3 && LastPreamble.Timer.Start == 0 &&
+          LastPreamble.Timer.End == 0,
+          "preamble: a turn with watchdog cancellation has no timer-set sample");
+
+    FCalldown(RDCU_IP_PRE_DIRECT);
+    check(PreambleSamples == 4 && LastPreamble.Kind == RDCU_IP_PRE_DIRECT &&
+          LastPreamble.DoneStart == 0,
+          "preamble: direct requests have their own samples");
+
+    PerfEnabled = 0;
+    PerfClock = 2000;
+    check(RdcuIoTrNow() == 2000, "preamble off: the fixture clock still returns a stamp");
+    PreambleClockCalls = 0;
+    RdcuMsIsDpc();
+    check(PreambleSamples == 4 && PreambleClockCalls == 1,
+          "preamble off: a nonzero clock does not enable sampling");
+    PerfEnabled = 1;
+    PreambleClock = 0;
+    PerfClock = 0;
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+#endif
 static RDCUMS_IS_REC *watchRecord;
 
 static void WatchBetweenPieces(void)
 {
     if (watchRecord->Given == NULL) {
         watchAtUnlock = NULL;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
     }
 }
 
@@ -3599,7 +3816,7 @@ static void TestContinuationWatchdog(void)
     Request(io);
     RdcuMsIsDpc();
     q = Take();
-    check(q != NULL && watchdogDelay == 40000UL, "continuation: first piece is watched");
+    check(q != NULL && watchdogDelay == 21001UL, "continuation: first piece keeps the earlier wake");
     if (q != NULL) {
         before = kicks;
         watchAtUnlock = WatchBetweenPieces;
@@ -3623,7 +3840,7 @@ static void TestContinuationWatchdog(void)
         if (q != NULL) {
             nowMs += 40000UL;
             if (watchdogDelay != 0) {
-                RdcuMsIsWatchdog();
+                FireWatchdog();
             }
             check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
                   "continuation: stalled second piece times out without an AEP");
@@ -3688,15 +3905,15 @@ static void StallBeforeTimedPush(RDCUMS_IS_IO *Io)
     (void)Io;
     pushHook = NULL;
     nowMs += 26000UL;
-    RdcuMsIsWatchdog();
-    check(nreq == 0 && ndone == 0 && watchdogPrograms == 1 && watchdogDelay == 0,
+    FireWatchdog();
+    check(nreq == 0 && ndone == 0 && watchdogPrograms == 0 && watchdogDelay == 0,
           "acceptance deadline: a paused publisher has no visible IOP");
 }
 
 static void WatchAtPublication(void)
 {
     publishedHook = NULL;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
 }
 
 static void TestAcceptedDeadline(void)
@@ -3719,12 +3936,16 @@ static void TestAcceptedDeadline(void)
     pushHook = StallBeforeTimedPush;
     publishedHook = WatchAtPublication;
     Request(io);
-    check(watchdogPrograms == 2 && nreq == 0 && ndone == 0 &&
+    check(watchdogPrograms == 1 && nreq == 0 && ndone == 0 &&
           watchdogDelay == 21001UL && io->AcceptedMs == nowMs && io->DeadlineMs == 0,
           "acceptance deadline: full first-send budget after a 26 s prepublication stall");
     RdcuMsIsDpc();
-    check(watchdogDelay == 40000UL,
-          "acceptance deadline: watchdog moves to the terminal cutoff after handoff");
+    check(watchdogPrograms == 1 && watchdogDelay == 21001UL,
+          "acceptance deadline: handoff keeps the earlier watchdog wake");
+    nowMs += watchdogDelay;
+    FireWatchdog();
+    check(watchdogPrograms == 2 && watchdogDelay == 18999UL && ndone == 0,
+          "acceptance deadline: first wake rearms for the terminal cutoff");
     check(nreq == 1, "acceptance deadline: read has reached the stalled worker");
     if (nreq == 0) {
         RdcuMsIsSide.Left(NULL, &disk);
@@ -3732,10 +3953,10 @@ static void TestAcceptedDeadline(void)
     }
     q = Take();
     nowMs = 0xFFFFFFFFUL;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 0, "acceptance deadline: no callback one millisecond before wrap");
     nowMs = 0;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
           "acceptance deadline: stalled read answered at 40 s without an AEP");
     nowMs = 50000UL;
@@ -3773,11 +3994,11 @@ static void TestPublishedIngressDeadline(void)
     dispatchHook = NULL;
     check(watchdogPrograms == 0, "published ingress: only the watchdog programs the timer");
     nowMs += 21000UL;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(nreq == 0 && ndone == 0 && watchdogDelay == 1 && io->AcceptedMs == 1000,
           "published ingress: delayed registration keeps the publication sample");
     nowMs++;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     RdcuMsIsDpc();
     check(nreq == 0 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
           "published ingress: first-send cutoff answers exactly once from publication");
@@ -3830,6 +4051,162 @@ static void TestIngressTimerOff(void)
 }
 #endif
 
+static void TestWatchdogSteadyLoad(void)
+{
+    RDCUMS_IS_REC *stream;
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *held;
+    int i;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    MakeUnit(&disk2, 0, 0, 512, 99999);
+    disk2.Info.Number = 1;
+    Arrive(&disk);
+    Arrive(&disk2);
+    Load();
+    stream = RecOf(1);
+
+    /* Keep a command whose first watchdog wake wraps to zero
+       outstanding across the stream's answer turns. */
+    nowMs = 0UL - 21001UL;
+    Request(Iop(RecOf(0), RDCUMS_IP_READ, 0, 1, data));
+    RdcuMsIsDpc();
+    held = Take();
+    check(held != NULL && watchdogPrograms == 1 && watchdogDelay == 21001UL,
+          "lazy watchdog: first accepted command arms once across both scans");
+    for (i = 0; i < 40; i++) {
+        nowMs++;
+        io = Iop(stream, RDCUMS_IP_READ, (ULONG)i, 1, data + 512);
+        Request(io);
+        RdcuMsIsDpc();
+        CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
+        RdcuMsIsDpc();
+        check(ndone == i + 1 && doneIo[i] == io && doneStatus[i] == RDCUMS_IP_S_SUCCESS,
+              "lazy watchdog: every command in the stream completes once");
+    }
+    check(watchdogPrograms == 1, "lazy watchdog: forty command turns share the first timer");
+
+    CompleteReq(held, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    RdcuMsIsDpc();
+    RdcuMsIsDpc();
+    check(ndone == 41 && watchdogPrograms == 2 && watchdogDelay == 0,
+          "lazy watchdog: going idle cancels once");
+    io = Iop(stream, RDCUMS_IP_READ, 0, 1, data);
+    Request(io);
+    check(watchdogPrograms == 2, "lazy watchdog: raw ingress does not program the timer");
+    RdcuMsIsDpc();
+    check(watchdogPrograms == 3 && watchdogDelay == 21001UL,
+          "lazy watchdog: the next registered command arms again");
+    CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
+    RdcuMsIsDpc();
+    check(ndone == 42 && doneIo[41] == io && doneStatus[41] == RDCUMS_IP_S_SUCCESS &&
+          watchdogPrograms == 4 && watchdogDelay == 0,
+          "lazy watchdog: the new command completes and the timer cancels again");
+    RdcuMsIsSide.Left(NULL, &disk2);
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestWatchdogEarlierDeadline(void)
+{
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *longer;
+    RDCUMS_IS_IO *shorter;
+    RDCUMS_IS_IO *stopped;
+    RDCUMS_REQ *req;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    longer = Iop(rec, RDCUMS_IP_FLUSH, 0, 0, NULL);
+    Request(longer);
+    FireWatchdog();
+    check(watchdogPrograms == 1 && watchdogDelay == 61001UL,
+          "lazy watchdog: unsent flush arms the longer deadline");
+
+    nowMs = 1000;
+    shorter = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
+    Request(shorter);
+    RdcuMsIsDpc();
+    req = Take();
+    check(req != NULL && ndone == 0 && watchdogPrograms == 2 && watchdogDelay == 21001UL,
+          "lazy watchdog: a shorter read deadline replaces the armed flush deadline");
+
+    nowMs = 22001;
+    FireWatchdog();
+    check(ndone == 1 && doneIo[0] == shorter && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+          watchdogPrograms == 3 && watchdogDelay == 57999UL,
+          "lazy watchdog: expiry answers only the read and rearms for the flush");
+
+    RdcuMsIsSide.Left(NULL, &disk);
+    check(ndone == 2 && doneIo[1] == longer && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
+          watchdogPrograms == 4 && watchdogDelay == 0,
+          "lazy watchdog: removal answers the flush and cancels the timer");
+    stopped = Iop(rec, RDCUMS_IP_READ, 1, 1, data);
+    Request(stopped);
+    RdcuMsIsDpc();
+    FireWatchdog();
+    CompleteReq(req, RDCUMS_S_SUCCESS, 0, NULL, 0);
+    RdcuMsIsDpc();
+    check(ndone == 3 && doneIo[2] == stopped && doneStatus[2] == RDCUMS_IP_S_NO_DEVICE &&
+          watchdogPrograms == 4 && watchdogDelay == 0,
+          "lazy watchdog: stopped ingress answers once and stale callbacks leave the timer idle");
+    Drop();
+}
+
+static void TestWatchdogLostExpiry(void)
+{
+    RDCUMS_IS_IO *io;
+    RDCUMS_REQ *req;
+
+    Reset();
+    nio = 0;
+    EnableFakeWatchdog();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+
+    /* The first wake wraps to zero and precedes the in-flight cutoff. */
+    nowMs = 0UL - 21001UL;
+    io = Iop(RecOf(0), RDCUMS_IP_READ, 0, 1, data);
+    Request(io);
+    RdcuMsIsDpc();
+    req = Take();
+    check(req != NULL && watchdogPrograms == 1 && watchdogDelay == 21001UL,
+          "lost watchdog: read arms its first wake at wrap");
+
+    /* The one-shot expired, but its DPC never ran. */
+    nowMs = 999;
+    watchdogDelay = 0;
+    RdcuMsIsDpc();
+    check(watchdogPrograms == 1 && watchdogDelay == 0 && ndone == 0,
+          "lost watchdog: a turn within the grace period leaves the timer alone");
+
+    nowMs = 1001;
+    RdcuMsIsDpc();
+    check(watchdogPrograms == 2 && watchdogDelay == 17998UL && ndone == 0,
+          "lost watchdog: an overdue turn rearms for the cutoff");
+
+    if (watchdogDelay != 0) {
+        nowMs += watchdogDelay;
+        FireWatchdog();
+    }
+    check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_TIME_OUT,
+          "lost watchdog: the rearmed timer answers the read deadline");
+    if (req != NULL) {
+        CompleteReq(req, RDCUMS_S_SUCCESS, 0, NULL, 512);
+    }
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
 static void TestWatchdogEarliest(void)
 {
     RDCUMS_IS_REC *rec;
@@ -3846,22 +4223,22 @@ static void TestWatchdogEarliest(void)
     first = Iop(rec, RDCUMS_IP_READ, 0, 1, data);
     first->Iop = &iops[0];
     Request(first);
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(watchdogDelay == 21001UL, "watchdog: first unsent deadline armed");
     nowMs = 1000;
     later = Iop(rec, RDCUMS_IP_FLUSH, 0, 0, NULL);
     later->Iop = &iops[1];
     Request(later);
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(watchdogDelay == 20001UL, "watchdog: a later IOP cannot postpone the first deadline");
     nowMs = 21001;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 1 && doneIo[0] == first && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
           watchdogDelay != 0, "watchdog: only the earlier IOP expires");
     RdcuMsIsSide.Left(NULL, &disk);
     check(watchdogDelay == 0, "watchdog: removal cancels before the next calldown");
     RdcuMsIsDpc();
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 2 && doneIo[1] == later && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
           watchdogDelay == 0, "watchdog: a stale DPC after removal only rescans live records");
 }
@@ -3888,15 +4265,15 @@ static void TestTimedPortEvent(void)
     if (q != NULL) {
         q->Timing.Cutoff(q->Timing.Context, q->Timing.Id, q->Timing.Attempt - 1UL, 1);
         nowMs = 1;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
         check(ndone == 0 && watchdogDelay == 39999UL,
               "port wait: stale attempt cannot change the live budget");
         q->Timing.Cutoff(q->Timing.Context, q->Timing.Id, q->Timing.Attempt, 10001);
-        RdcuMsIsWatchdog();
+        FireWatchdog();
         check(ndone == 0 && watchdogDelay == 10000UL,
               "port wait: valid attempt supplies a separate 10 s cutoff");
         nowMs = 10001;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
         check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
               rec->FenceGen, "port wait: isolate the outstanding write at the cutoff");
         fence = rec->FenceGen;
@@ -3959,6 +4336,43 @@ static RDCUMS_IS_REC *StartAsyncDisk(void)
     workerStalled = 1;
     return RecOf(0);
 }
+
+#ifdef RDCU_IP_PREAMBLE
+static void TestInlinePreamble(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_DPC_GATE gate;
+
+    memset(&gate, 0, sizeof(gate));
+    wakeGate = &gate;
+    inlineDeferred = 1;
+    PreambleClock = 1;
+    PerfClock = 3000;
+    PreambleSamples = 0;
+    PreambleDoneStart = PreambleDoneEnd = 0;
+    Request(Iop(rec, RDCUMS_IP_READ, 0, 1, data));
+    if (RdcuMsDkBegin(&gate, 0)) {
+        (void)RdcuMsDkEnd(&gate, FCalldown(RDCU_IP_PRE_DPC));
+    }
+    check(asyncReq != NULL, "preamble: the queued turn started an async disk request");
+    if (asyncReq != NULL) {
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK, 512);
+    }
+    check(PreambleSamples == 2 && LastPreamble.Kind == RDCU_IP_PRE_INLINE,
+          "preamble: the async completion runs an inline turn");
+    check(PreambleDoneStart != 0 && LastPreamble.DoneStart == PreambleDoneStart &&
+          LastPreamble.Start - LastPreamble.DoneStart == 41 &&
+          LastPreamble.DoneEnd == PreambleDoneEnd && LastPreamble.DoneEnd > LastPreamble.End,
+          "preamble: inline entry and async pop use the same stamps as DONE");
+
+    PreambleClock = 0;
+    PerfClock = 0;
+    wakeGate = NULL;
+    inlineDeferred = 0;
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+#endif
 
 static RDCUMS_IS_IO *AsyncDiskRequest(RDCUMS_IS_REC *rec, unsigned int op, ULONG count)
 {
@@ -4092,7 +4506,7 @@ static void TestIdleTurn(void)
     asyncBusy = 0;
     nowMs += watchdogDelay;
     PerfClock = 4700;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     RdcuMsIsDpc();
     check(asyncReq != NULL && GapCount[RDCU_IOT_IDLE] == 3 && GapLast[RDCU_IOT_IDLE] == 700,
           "idle gap: the retry samples the whole gap");
@@ -4161,7 +4575,7 @@ static void TestAsyncDisk(void)
     io = AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
     if (asyncReq != NULL) {
         nowMs = io->DeadlineMs + 1;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
         check(ndone == 1 && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
               rec->FenceGen != 0 && rec->InUse == 1,
               "async timeout: watchdog answers with a fence before bounce handback");
@@ -4202,7 +4616,7 @@ static void TestAsyncDisk(void)
           "async admission: wait on the DPC timer while the worker owns the gate");
     asyncBusy = 0;
     nowMs += watchdogDelay;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     RdcuMsIsDpc();
     if (asyncReq == NULL) {
         check(0, "async retry: expected the piece after the worker releases the gate");
@@ -4210,14 +4624,16 @@ static void TestAsyncDisk(void)
     }
     CompleteAsync(RDCUMS_S_ERROR, 0x08, RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
     RdcuMsIsDpc();
-    check(retryPauseMs == 0 && asyncReq == NULL && watchdogDelay == 100 && ndone == 0,
+    nowMs += watchdogDelay;
+    FireWatchdog();
+    check(retryPauseMs == 0 && asyncReq == NULL && watchdogDelay == 99 && ndone == 0,
           "async retry: BUSY schedules a timer without a worker pause");
-    nowMs += 99;
-    RdcuMsIsWatchdog();
+    nowMs += 98;
+    FireWatchdog();
     RdcuMsIsDpc();
     check(asyncReq == NULL && ndone == 0, "async retry: no submission before the delay elapses");
     nowMs++;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     RdcuMsIsDpc();
     check(asyncReq != NULL && asyncReq->Timing.Attempt == 2 &&
           asyncReq->Timing.AdmissionMs == 1900 && nreq == 0,
@@ -4507,7 +4923,7 @@ static void TestDefaultBridgeReserve(void)
               "bridge reserve: stale handback leaves the gathered reserve leased");
         charged = allocBytes;
         nowMs = io->DeadlineMs;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
         retired = ndone == 3 && doneStatus[2] == RDCUMS_IP_S_TIME_OUT &&
                   rec->Blocks == 0 && rec->FreeBlocks == NULL &&
                   old->Io == NULL && old->Refs == 2 && allocBytes == charged &&
@@ -4674,6 +5090,9 @@ static void TestSharedReplayAndRemoval(void)
               "shared reserve: withdrawal returns the lease but keeps the WRITE snapshot");
         memset(data, 0x52, 512);
         nowMs += watchdogDelay;
+        FireWatchdog();
+        nowMs += watchdogDelay;
+        FireWatchdog();
         RdcuMsIsDpc();
         check(asyncReq != NULL && asyncReq->Data == payload && old->Refs == 2 &&
               ((UCHAR *)payload)[0] == 0x41 && ((UCHAR *)payload)[511] == 0x41,
@@ -4815,7 +5234,7 @@ static void TestAsyncRetryAdmission(void)
             check(io->PortWait && io->PortUntil == cutoff,
                   "async retry admission: BUSY preserves the live port cutoff");
             nowMs = cutoff;
-            RdcuMsIsWatchdog();
+            FireWatchdog();
             RdcuMsIsDpc();
             check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
                   rec->InUse == 0 && asyncSubmits == 1,
@@ -4944,6 +5363,13 @@ static void StoppedFollower(RDCUMS_IS_IO *io)
     stoppedDepth--;
 }
 
+static void AfterFinalScan(void (*Publish)(void))
+{
+    /* The preamble checks raw ingress first, the dispatch loop second. */
+    rawScansToFinal = 2;
+    afterFinalScan = Publish;
+}
+
 static void PublishAfterFinalScan(void)
 {
     Request(Iop(batchRecord, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
@@ -5015,8 +5441,7 @@ static void TestDeferredWake(void)
 
     rec = StartAsyncDisk();
     (void)AsyncDiskRequest(rec, RDCUMS_IP_WRITE, 1);
-    watchdogPrograms = 0;
-    afterTimerProgram = PublishDoneAfterFinalScan;
+    AfterFinalScan(PublishDoneAfterFinalScan);
     before = kicks;
     more = RdcuMsIsDpc();
     check(!more && ndone == 0 && kicks == before + 1,
@@ -5029,11 +5454,17 @@ static void TestDeferredWake(void)
 /* Drive the same wake transitions as the native calldown. */
 static int WakeTurn(int timer)
 {
-    int more;
+    int previous = directIrql;
+    int next;
 
-    check(RdcuMsDkBegin(wakeGate, timer), "native calldown: wake owns the turn");
-    more = RdcuMsIsDpc();
-    return RdcuMsDkEnd(wakeGate, more);
+    if (!RdcuMsDkBegin(wakeGate, timer)) {
+        check(0, "native calldown: wake owns the turn");
+        return -1;
+    }
+    directIrql = FAKE_DISPATCH_LEVEL;
+    next = RdcuMsDkEnd(wakeGate, FCalldown(RDCU_IP_PRE_DPC));
+    directIrql = previous;
+    return next;
 }
 
 static RDCUMS_IS_IO *callbackFollower;
@@ -5133,7 +5564,7 @@ static void TestCallbackIngress(void)
     memset(&gate, 0, sizeof(gate));
     wakeGate = &gate;
     (void)RdcuMsDkPublish(&gate, 0);
-    afterTimerProgram = PublishAfterFinalScan;
+    AfterFinalScan(PublishAfterFinalScan);
     next = WakeTurn(0);
     check(next == RDCUMS_DK_RELAY && nin == 1 && ndone == 0 && watchdogDelay == 0 &&
           !RdcuMsDkPublish(&gate, 1),
@@ -5275,8 +5706,7 @@ static void TestInlineCompletion(void)
     /* A DONE after the inline turn's final scan: no nested turn; the
        running turn's end hands it to the relay. */
     io = InlineStart(&gate, 3);
-    watchdogPrograms = 0;
-    afterTimerProgram = InlineDone;
+    AfterFinalScan(InlineDone);
     before = kicks;
     InlineDone();
     check(inlineTurns == 1 && inlineMaxDepth == 1 && inlineNext == RDCUMS_DK_RELAY &&
@@ -5323,6 +5753,223 @@ static void TestInlineCompletion(void)
     Drop();
 }
 
+static RDCUMS_IS_REC *DirectStart(RDCUMS_DPC_GATE *gate)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+
+    memset(gate, 0, sizeof(*gate));
+    wakeGate = gate;
+    directMode = 2;
+    return rec;
+}
+
+static void PublishDirectFollower(RDCUMS_IS_IO *io)
+{
+    int before = directTurns;
+
+    check(directIrql == FAKE_DISPATCH_LEVEL && turnDepth == 1,
+          "direct callback: one owner at dispatch level");
+    if (ndone < 50) {
+        doneHook = PublishDirectFollower;
+        Request(Iop(io->Rec, RDCUMS_IP_WRITE, 0, 1, data));
+        check(directTurns == before && wakeGate->Running && wakeGate->RawOwed,
+              "direct callback: ingress owes a raw wake without starting a turn");
+    }
+}
+
+static void PublishWatchdogFollower(RDCUMS_IS_IO *io)
+{
+    Request(Iop(io->Rec, RDCUMS_IP_WRITE, 1, 1, data));
+}
+
+static void TestDirectIngress(void)
+{
+    RDCUMS_DPC_GATE gate;
+    RDCUMS_IS_REC *rec;
+    RDCUMS_IS_IO *first, *second;
+    int before, rawBefore, i, next;
+
+    rec = DirectStart(&gate);
+    directMode = 1;
+    directIrql = FAKE_DISPATCH_LEVEL;
+    asyncInline = 1;
+    first = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    rawBefore = rawKicks;
+    FLock();
+    Request(first);
+    FUnlock();
+    check(directCalls == 1 && directTurns == 0 && asyncSubmits == 0 &&
+          rawKicks == rawBefore + 1 && gate.Pending,
+          "direct: IOS ingress over the side lock uses KickRaw");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 1 &&
+          ndone == 1 && doneIo[0] == first,
+          "direct: the queued turn takes the IOP once after unlock");
+    InlineEnd();
+
+    rec = DirectStart(&gate);
+    directMode = 0;
+    wakeGate = NULL;
+    first = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    Request(first);
+    wakeGate = &gate;
+    directMode = 1;
+    directIrql = FAKE_DISPATCH_LEVEL;
+    asyncInline = 1;
+    nowMs += 21001UL;
+    rawBefore = rawKicks;
+    doneHook = PublishWatchdogFollower;
+    FireWatchdog();
+    check(ndone == 1 && doneIo[0] == first && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
+          directCalls == 0 && directTurns == 0 && asyncSubmits == 0 &&
+          rawKicks == rawBefore + 1 && gate.Pending && !gate.Running,
+          "direct: the watchdog callback publishes its follower with KickRaw");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && !gate.Pending && asyncSubmits == 1 &&
+          ndone == 2 && doneIo[1] != first && doneStatus[1] == RDCUMS_IP_S_SUCCESS,
+          "direct: one later turn takes and answers the watchdog follower once");
+    InlineEnd();
+
+    for (i = 0; i <= FAKE_DISPATCH_LEVEL + 1; i++) {
+        rec = DirectStart(&gate);
+        directMode = (i == FAKE_DISPATCH_LEVEL) ? 1 : 2;
+        directIrql = i;
+        before = kicks;
+        rawBefore = rawKicks;
+        Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+        if (i <= FAKE_DISPATCH_LEVEL) {
+            check(asyncSubmits == 1 && asyncReq != NULL && kicks == before &&
+                  directTurns == 1 && directNext == RDCUMS_DK_IDLE && !gate.Running,
+                  "direct: SEND reaches the unit before request return without a kick");
+        } else {
+            check(asyncSubmits == 0 && directTurns == 0 && rawKicks == rawBefore + 1 &&
+                  gate.Pending, "direct: above dispatch level uses the raw wake");
+            (void)WakeTurn(0);
+        }
+        check(directRaises == (i < FAKE_DISPATCH_LEVEL) && directIrql == i,
+              "direct: raise only below dispatch level and restore the caller");
+        InlineDone();
+        InlineEnd();
+    }
+
+    for (i = 0; i < 3; i++) {
+        rec = DirectStart(&gate);
+        if (i == 0) {
+            check(RdcuMsDkPublish(&gate, 0), "direct: a publisher owns the turn");
+        } else if (i == 1) {
+            check(RdcuMsDkPublish(&gate, 0) && RdcuMsDkBegin(&gate, 0) &&
+                  RdcuMsDkEnd(&gate, 1) == RDCUMS_DK_TIMER,
+                  "direct: the continuation owns the turn");
+        } else {
+            directMode = 1;
+        }
+        before = kicks;
+        rawBefore = rawKicks;
+        Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+        check(directCalls == 1 && directTurns == 0 && asyncSubmits == 0 &&
+              kicks == before + 1 && rawKicks == rawBefore + 1 &&
+              gate.Paused == (i == 1) && gate.Pending == (i != 1),
+              "direct: reserved, paused or disallowed caller falls back to KickRaw");
+        check(directRaises == 0 && directIrql == 0,
+              "direct: a refused turn leaves the caller's IRQL alone");
+        check(WakeTurn(i == 1) == RDCUMS_DK_IDLE && asyncSubmits == 1,
+              "direct: the wake owner sends the waiting IOP");
+        InlineDone();
+        InlineEnd();
+    }
+
+    rec = DirectStart(&gate);
+    rec->Draining = 1;
+    before = kicks;
+    rawBefore = rawKicks;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+    check(directCalls == 0 && kicks == before + 1 && rawKicks == rawBefore &&
+          ndone == 0 && gate.Pending, "direct: stopped ingress defers its answer with Kick");
+    check(WakeTurn(0) == RDCUMS_DK_RELAY && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_NO_DEVICE,
+          "direct: the stopped answer runs in the queued turn and owes a sweep");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && ndone == 1,
+          "direct: the stopped answer is delivered once");
+    rec->Draining = 0;
+    InlineEnd();
+
+    Reset();
+    MakeUnit(&disk, 0, 0, 512, 99999);
+    Arrive(&disk);
+    Load();
+    rec = RecOf(0);
+    memset(&gate, 0, sizeof(gate));
+    wakeGate = &gate;
+    directMode = 2;
+    before = kicks;
+    rawBefore = rawKicks;
+    Request(Iop(rec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
+    check(directCalls == 0 && kicks == before + 1 && rawKicks == rawBefore &&
+          ndone == 0 && gate.Pending, "direct: untimed ingress keeps Kick");
+    (void)WakeTurn(0);
+    InlineEnd();
+
+    rec = DirectStart(&gate);
+    env.Direct = NULL;
+    before = kicks;
+    rawBefore = rawKicks;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+    check(directCalls == 0 && asyncSubmits == 0 && kicks == before + 1 &&
+          rawKicks == rawBefore + 1 && gate.Pending, "direct: a NULL entry keeps KickRaw");
+    env.Direct = FDirect;
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && asyncSubmits == 1,
+          "direct: a NULL entry leaves the SEND for the queued turn");
+    InlineDone();
+    InlineEnd();
+
+    batchRecord = DirectStart(&gate);
+    AfterFinalScan(PublishAfterFinalScan);
+    PublishAfterFinalScan();
+    check(directTurns == 1 && directNext == RDCUMS_DK_RELAY && gate.Pending &&
+          gate.RawOwed && !gate.Running && ndone == 1 && nin == 1,
+          "direct: ingress after the final scan owes the relay");
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && ndone == 2 && nin == 0,
+          "direct: the relay takes the late ingress once");
+    InlineEnd();
+
+    rec = DirectStart(&gate);
+    asyncInline = 1;
+    doneHook = PublishDirectFollower;
+    Request(Iop(rec, RDCUMS_IP_WRITE, 0, 1, data));
+    check(directTurns == 1 && directNext == RDCUMS_DK_TIMER && gate.Paused &&
+          !gate.Running && !gate.Pending && ndone > 0 && ndone < 50 &&
+          !RdcuMsDkBegin(&gate, 0), "direct: the budget pause belongs to the timer");
+    next = directNext;
+    for (i = 0; i < 50 && next == RDCUMS_DK_TIMER; i++) {
+        next = WakeTurn(1);
+    }
+    check(next == RDCUMS_DK_IDLE && ndone == 50 && asyncSubmits == 50 &&
+          directCalls == 50 && directTurns == 1 && turnMaxDepth == 1 &&
+          directRaises == 1 && directIrql == 0 && nin == 0,
+          "direct: fifty callback-driven pieces finish with one turn on the stack");
+    for (i = 0; i < ndone; i++) {
+        check(doneStatus[i] == RDCUMS_IP_S_SUCCESS, "direct: each piece succeeds");
+    }
+    doneHook = NULL;
+    InlineEnd();
+
+    rec = DirectStart(&gate);
+    first = Iop(rec, RDCUMS_IP_WRITE, 0, 1, data);
+    Request(first);
+    /* Model ingress between DONE publication and its wake reservation. */
+    wakeGate = NULL;
+    InlineDone();
+    wakeGate = &gate;
+    second = Iop(rec, RDCUMS_IP_WRITE, 1, 1, data);
+    before = kicks;
+    Request(second);
+    check(directTurns == 2 && ndone == 1 && doneIo[0] == first &&
+          doneStatus[0] == RDCUMS_IP_S_SUCCESS && asyncSubmits == 2 &&
+          asyncReq != NULL && kicks == before && !gate.Running,
+          "direct: the earlier ready DONE retires before the new SEND");
+    InlineDone();
+    check(WakeTurn(0) == RDCUMS_DK_IDLE && ndone == 2 && doneIo[1] == second &&
+          doneStatus[1] == RDCUMS_IP_S_SUCCESS, "direct: both IOPs answer exactly once");
+    InlineEnd();
+}
+
 static void TestDeferredBatches(void)
 {
     RDCUMS_IS_REC *rec = StartAsyncDisk();
@@ -5366,13 +6013,13 @@ static void TestDeferredBatches(void)
     check(!more && ndone == 0 && watchdogDelay == 10 && submits == 1,
           "worker gate: blocked followers and a future SEND do not spin");
     nowMs = 70000;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 8 && watchdogDelay == 1, "watchdog: answer batch limited to eight and timer rearmed");
     nowMs++;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 16 && watchdogDelay == 1, "watchdog: second bounded answer batch");
     nowMs++;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     (void)RdcuMsIsDpc();
     check(ndone == 20 && submits == 1 && rec->InUse == 0 && rec->FenceGen == 0 && watchdogDelay == 0,
           "worker gate: absolute cutoff answers stalled admissions without a write fence");
@@ -5383,7 +6030,7 @@ static void TestDeferredBatches(void)
     Drop();
 
     batchRecord = StartAsyncDisk();
-    afterTimerProgram = PublishAfterFinalScan;
+    AfterFinalScan(PublishAfterFinalScan);
     before = kicks;
     more = RdcuMsIsDpc();
     check(!more && nin == 1 && ndone == 0 && watchdogDelay == 0 && kicks > before,
@@ -5440,9 +6087,11 @@ static void TestUnsentAsyncResults(void)
                           (UCHAR)(shortage ? 0 : 0x08), RDCUST_NEVER_STARTED | RDCUST_HANDBACK, 0);
             (void)RdcuMsIsDpc();
             if (attempt < 3) {
-                check(ndone == 0 && retryPauseMs == 0 && watchdogDelay == delays[attempt],
+                check(ndone == 0 && retryPauseMs == 0 &&
+                      watchdogDelay > 0 && watchdogDelay <= delays[attempt],
                       "unsent write: a bounded deferred retry preserves the IOP");
                 nowMs += delays[attempt];
+                FireWatchdog();
                 (void)RdcuMsIsDpc();
             }
         }
@@ -5607,11 +6256,11 @@ static void TestTimedFirstSend(void)
     Request(io);
     RdcuMsIsDpc();
     nowMs = 21000;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 0 && watchdogDelay == 1,
           "first send: last instant with one active tick is still admissible");
     nowMs++;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(ndone == 1 && io->IorStatus == RDCUMS_IP_S_TIME_OUT && !rec->FenceGen,
           "first send: wholly unsent write expires without fencing its LUN");
     q = Take();
@@ -5765,7 +6414,7 @@ static void TestTimedFollowers(void)
     }
     RdcuMsIsDpc();
     nowMs = 15000;
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(nreq == 1 && ndone == 0, "timed ordering: followers stay behind a healthy predecessor");
     for (i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
         if (nreq != 1) {
@@ -6148,7 +6797,7 @@ static void HoldRunWatchdog(void)
 {
     if (holdRec->Draining) {
         watchAtUnlock = NULL;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
     }
 }
 
@@ -6214,7 +6863,7 @@ static void TestTimedSurpriseRemoval(void)
         nowMs = 40000UL;
         unlockHold = HoldInPause;
         unlocksToHold = 1;
-        RdcuMsIsWatchdog();
+        FireWatchdog();
         check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
               holdDrained == 0 && holdOther == 0 && holdRec->FenceGen != 0,
               "hold race: a watchdog claim before the mark keeps its deadline result");
@@ -6246,7 +6895,7 @@ static void TestTimedSurpriseRemoval(void)
     follower = Iop(holdRec, RDCUMS_IP_READ, 1, 1, data);
     follower->Iop = &iops[1];
     Request(follower);
-    RdcuMsIsWatchdog();
+    FireWatchdog();
     check(nin == 0 && nreq == 0 && ndone == 0,
           "hold race: follower is registered but has not submitted");
     if (holdRequest != NULL) {
@@ -6256,7 +6905,7 @@ static void TestTimedSurpriseRemoval(void)
               doneStatus[0] == RDCUMS_IP_S_NO_DEVICE && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
               holdDrained == 2 && holdOther == 0 && !holdRec->FenceGen,
               "hold race: drain claims given and registered ingress once each");
-        RdcuMsIsWatchdog();
+        FireWatchdog();
     }
     check(ndone == 2 && holdRec->InUse == 0 && submits == 1 && watchdogDelay == 0,
           "hold race: stale watchdog cannot reclaim drained IOPs");
@@ -6343,6 +6992,7 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestDeferredWake();
     TestCallbackIngress();
     TestInlineCompletion();
+    TestDirectIngress();
     TestDeferredBatches();
     TestUnsentAsyncResults();
     TestTimedPortEvent();
@@ -6350,6 +7000,13 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
 #ifdef RDCU_IOS_PERF
     TestIngressTimerOff();
 #endif
+#ifdef RDCU_IP_PREAMBLE
+    TestPreamble();
+    TestInlinePreamble();
+#endif
+    TestWatchdogSteadyLoad();
+    TestWatchdogEarlierDeadline();
+    TestWatchdogLostExpiry();
     TestWatchdogEarliest();
     TestRecovery();
     TestReserve();

@@ -19,6 +19,7 @@ ntoskrnl.exe!ExFreePool
 ntoskrnl.exe!ExQueueWorkItem
 ntoskrnl.exe!ExfInterlockedInsertTailList
 ntoskrnl.exe!ExfInterlockedRemoveHeadList
+ntoskrnl.exe!InterlockedCompareExchange
 ntoskrnl.exe!InterlockedDecrement
 ntoskrnl.exe!InterlockedExchange
 ntoskrnl.exe!InterlockedIncrement
@@ -49,9 +50,11 @@ ntoskrnl.exe!KeInitializeSpinLock
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeQueryTimeIncrement
 ntoskrnl.exe!KeRemoveQueueDpc
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeTickCount
 ntoskrnl.exe!KeWaitForMultipleObjects
 ntoskrnl.exe!KeWaitForSingleObject
 ntoskrnl.exe!MmMapLockedPages

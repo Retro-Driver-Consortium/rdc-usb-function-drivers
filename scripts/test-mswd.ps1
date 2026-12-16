@@ -36,6 +36,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+. (Join-Path $PSScriptRoot "iv-direct-host.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
 $AltJobs = Get-AlterJobs $AlterJobs
@@ -182,7 +183,32 @@ $Mutants = @(
 # the mark. Then the altered copies of those lines, each of which the
 # reading must refuse.
 $IvFile = Join-Path $Storage "rdcumsiv.c"
+$IsFile = Join-Path $Storage "rdcumsis.c"
+$IvGate = "    flags = IvDisableInterrupts();`r`n    if ((flags & 0x200) == 0 || IvLockOwned != 0 || !RdcuMsDkInline(&IvDpcGate)) {"
+$IvRaise = "    previous = DISPATCH_LEVEL;`r`n    if (current < DISPATCH_LEVEL) {`r`n        KeRaiseIrql(DISPATCH_LEVEL, &previous);`r`n    }"
+$IvRestore = "    IvRestoreInterrupts(flags);"
 $IvMutants = @(
+    @{ Name = "iv-direct-raises-before-gate";
+       Old = $IvGate + "`r`n        IvRestoreInterrupts(flags);`r`n        return 0;`r`n    }";
+       New = $IvRaise + "`r`n" + $IvGate + "`r`n        IvRestoreInterrupts(flags);`r`n        return 0;`r`n    }" },
+    @{ Name = "iv-direct-raises-after-restore"; Old = $IvRaise + "`r`n" + $IvRestore; New = $IvRestore + "`r`n" + $IvRaise },
+    @{ Name = "iv-direct-unmasked-gate"; Old = $IvGate; New = $IvGate.Replace("IvDisableInterrupts()", "0") },
+    @{ Name = "iv-direct-ignores-gate"; Old = "!RdcuMsDkInline(&IvDpcGate)) {"; New = "0) {" },
+    @{ Name = "iv-direct-ignores-lock"; Old = " || IvLockOwned != 0"; New = "" },
+    @{ Name = "iv-direct-ignores-if"; Old = "(flags & 0x200) == 0 || "; New = "" },
+    @{ Name = "iv-lock-counts-after-acquire";
+       Old = "    (void)InterlockedIncrement((PLONG)&IvLockOwned);`r`n    KeAcquireSpinLock(&IvLock, &IvIrql);";
+       New = "    KeAcquireSpinLock(&IvLock, &IvIrql);`r`n    (void)InterlockedIncrement((PLONG)&IvLockOwned);" },
+    @{ Name = "iv-unlock-counts-before-release";
+       Old = "    KeReleaseSpinLock(&IvLock, IvIrql);`r`n    (void)InterlockedDecrement((PLONG)&IvLockOwned);";
+       New = "    (void)InterlockedDecrement((PLONG)&IvLockOwned);`r`n    KeReleaseSpinLock(&IvLock, IvIrql);" },
+    @{ Name = "iv-direct-raise-by-default"; Old = "#define RDCU_IV_DIRECT 0"; New = "#define RDCU_IV_DIRECT 2" },
+    @{ Name = "iv-direct-counted-as-inline"; Old = "RDCU_IP_INLINE : RDCU_IP_DIRECT"; New = "RDCU_IP_INLINE : RDCU_IP_INLINE" },
+    @{ Name = "iv-direct-raises-at-dispatch"; Old = "    if (current < DISPATCH_LEVEL) {"; New = "    if (current <= DISPATCH_LEVEL) {" },
+    @{ Name = "iv-direct-leaves-irql-raised"; Old = "    if (previous < DISPATCH_LEVEL) {`r`n        KeLowerIrql(previous);`r`n    }`r`n    return 1;"; New = "    return 1;" },
+    @{ Name = "iv-direct-all-hosts"; Old = "    if (IvHost != RDCUMS_IB_HOST_NTKERN) {`r`n        return 0;`r`n    }`r`n    current = KeGetCurrentIrql();"; New = "    current = KeGetCurrentIrql();" },
+    @{ Name = "iv-direct-without-gate-exit"; Old = "        next = RdcuMsDkEnd(&IvDpcGate, more);"; New = "        next = RDCUMS_DK_IDLE;" },
+    @{ Name = "iv-now-uses-interrupt-time"; Old = "    return RdcuClClockMs();"; New = "    return (ULONG)(KeQueryInterruptTime() / 10000);" },
     @{ Name = "iv-extension-absence-skips-rollback"; Old = "if (!RdcuMsWdBootDcb(rec, IvBoot))"; New = "if (IvBoot == NULL || !RdcuMsWdBootDcb(rec, IvBoot))" },
     @{ Name = "iv-opened-in-first-phase"; Old = "    /* left initializing: opened by IvBegin, the start's second phase */`r`n    IvHold = hold;"; New = "    hold->Flags &= ~DO_DEVICE_INITIALIZING;`r`n    IvHold = hold;" },
     @{ Name = "iv-begin-not-opening"; Old = "    IvHold->Flags &= ~DO_DEVICE_INITIALIZING;`r`n    return 0;"; New = "    return 0;" },
@@ -225,6 +251,50 @@ function Test-IvPhases {
     $owner = [regex]::Match($Text, "(?s)\r\nstatic RDCUMS_IS_REC \*IvOwner\(ULONG DevNode\)\r\n\{\r\n.*?\r\n\}\r\n")
     if (-not $owner.Success) { return $false }
     return $owner.Value.Contains("dn = IvSameDriver(ask[i], driver, driverLen) ? DevNode : 0;")
+}
+
+function Test-IvClock {
+    param([string]$Text)
+    $body = [regex]::Match($Text, '(?s)\r\nstatic unsigned long IvNow\(void\)\r\n\{(.*?)\r\n\}')
+    $code = [regex]::Replace($body.Groups[1].Value, '(?s)/\*.*?\*/', '')
+    return ($body.Success -and $code -cmatch '^\s*#ifdef RDCU_CLOCK_TICKS\r\n\s*return RdcuClClockMs\(\);\s*#else\r\n\s*return \(ULONG\)\(KeQueryInterruptTime\(\) / 10000\);\s*#endif\s*$')
+}
+
+function Test-IvDirectDefault {
+    param([string]$Text)
+    return ($Text -cmatch '#ifndef RDCU_IV_DIRECT\s+#define RDCU_IV_DIRECT 0\s+#endif')
+}
+
+function Test-IvDirect {
+    param([string]$Text)
+    $turn = [regex]::Match($Text, '(?s)\r\nstatic int IvTryTurn\(int Raise, int Completion, ULONG Top\)\r\n\{(.*?)\r\n\}')
+    $code = [regex]::Replace($turn.Groups[1].Value, '(?s)/\*.*?\*/', '')
+    $entry = '^\s*KIRQL previous;\s*KIRQL current;\s*ULONG flags;\s*#ifdef RDCU_IP_STACK\s*RDCU_IP_STACK_SCOPE stack;\s*if \(Completion\) \{\s*RDCU_IP_READ_ESP\(Top\);\s*\}\s*#else\s*\(void\)Top;\s*#endif\s*'
+    $entry += 'if \(IvHost != RDCUMS_IB_HOST_NTKERN\) \{\s*return 0;\s*\}\s*current = KeGetCurrentIrql\(\);'
+    $entry += '\s*if \(current > DISPATCH_LEVEL \|\| \(!Raise && current != DISPATCH_LEVEL\)\) \{\s*return 0;\s*\}'
+    $entry += '\s*flags = IvDisableInterrupts\(\);\s*if \(\(flags & 0x200\) == 0 \|\| IvLockOwned != 0 \|\| !RdcuMsDkInline\(&IvDpcGate\)\) \{\s*IvRestoreInterrupts\(flags\);\s*return 0;\s*\}'
+    $entry += '\s*previous = DISPATCH_LEVEL;\s*if \(current < DISPATCH_LEVEL\) \{\s*KeRaiseIrql\(DISPATCH_LEVEL, &previous\);\s*\}\s*IvRestoreInterrupts\(flags\);'
+    $body = '\s*#ifdef RDCU_IOS_PERF\s*RdcuIoPerfEvent\(Completion \? RDCU_IP_INLINE : RDCU_IP_DIRECT\);'
+    $body += '\s*#else\s*\(void\)Completion;\s*#endif\s*#ifdef RDCU_IP_STACK\s*RdcuIoPerfStackBegin\(&stack, Completion \? RDCU_IP_STACK_INLINETURN : RDCU_IP_STACK_DIRECT, Top\);\s*#endif\s*IvTurn\(1, 0, Completion \? RDCU_IP_PRE_INLINE : RDCU_IP_PRE_DIRECT\);\s*#ifdef RDCU_IP_STACK\s*RdcuIoPerfStackEnd\(&stack\);\s*#endif'
+    $exit = '\s*if \(previous < DISPATCH_LEVEL\) \{\s*KeLowerIrql\(previous\);\s*\}\s*return 1;\s*$'
+    $owner = [regex]::Match($Text, '(?s)\r\nstatic void IvTurn\(int native, int timer, ULONG kind\)\r\n\{(.*?)\r\n\}')
+    $direct = 'static int IvDirect\(ULONG Top\)\s*\{\s*#if RDCU_IV_DIRECT == 0\s*\(void\)Top;\s*return 0;\s*#else\s*return IvTryTurn\(RDCU_IV_DIRECT == 2, 0, Top\);\s*#endif\s*\}'
+    return ($code -cmatch ($entry + $body + $exit) -and $Text -cmatch $direct -and
+            $Text -cmatch 'static volatile LONG IvLockOwned;' -and
+            $Text -cmatch 'static void IvLockFn\(void\)\s*\{\s*\(void\)InterlockedIncrement\(\(PLONG\)&IvLockOwned\);\s*KeAcquireSpinLock\(&IvLock, &IvIrql\);\s*\}' -and
+            $Text -cmatch 'static void IvUnlockFn\(void\)\s*\{\s*KeReleaseSpinLock\(&IvLock, IvIrql\);\s*\(void\)InterlockedDecrement\(\(PLONG\)&IvLockOwned\);\s*\}' -and
+            $Text.Contains('IvKickRaw, IvScanRaw, IvInline, IvDirect') -and
+            $owner.Value.Contains('next = RdcuMsDkEnd(&IvDpcGate, more);'))
+}
+
+function Test-IvDirectRequest {
+    param([string]$Text)
+    $request = [regex]::Match($Text, '(?s)\r\nvoid RdcuMsIsRequest\(RDCUMS_IS_IO \*Io\)\r\n\{(.*?)\r\n\}')
+    $code = [regex]::Replace($request.Groups[1].Value, '(?s)/\*.*?\*/', '')
+    $tail = 'Env->Push\(Io, stopped, IsTimer != 0\);\s*\(void\)Env->Dec\(&r->Calls\);\s*'
+    $tail += 'if \(IsTimer != 0 && !stopped\) \{\s*if \(IsAnswering != 0 \|\| Env->Direct == 0 \|\| !Env->Direct\(top\)\) \{\s*Env->KickRaw\(\);\s*\}'
+    $tail += '\s*\} else \{\s*Env->Kick\(\);\s*\}\s*$'
+    return ($code -cmatch $tail -and [regex]::Matches($code, 'Env->Direct\(').Count -eq 1)
 }
 
 function Test-IoRoutes {
@@ -356,6 +426,16 @@ try {
 
     $ivText = [System.IO.File]::ReadAllText($IvFile)
     if (Test-IvPhases $ivText) { Write-Host "rdcumsiv.c two phases: read" } else { Write-Host "rdcumsiv.c two phases: NOT FOUND"; $bad = $true }
+    if (Test-IvClock $ivText) { Write-Host "rdcumsiv.c IvNow: shared tick clock and interrupt-time fallback" } else { Write-Host "rdcumsiv.c IvNow: CLOCK CHECK FAILED"; $bad = $true }
+    $isText = [System.IO.File]::ReadAllText($IsFile)
+    if (-not (Test-IvDirectModes $ivText $Out)) { $bad = $true }
+    if (-not (Test-IvDirectDefault $ivText)) { Write-Host "IOS Direct: DEFAULT CHECK FAILED"; $bad = $true }
+    if ((Test-IvDirect $ivText) -and (Test-IvDirectRequest $isText)) {
+        Write-Host "IOS Direct: lock and IF guards before the gate, IRQL raised before restoring flags, live timed ingress only"
+    } else {
+        Write-Host "IOS Direct: SOURCE CHECK FAILED"
+        $bad = $true
+    }
     $ioText = [System.IO.File]::ReadAllText($IoFile)
     if (Test-IoRoutes $ioText) { Write-Host "rdcumsio.c routes: read" } else { Write-Host "rdcumsio.c routes: NOT FOUND"; $bad = $true }
     if (-not $NoMutants) {
@@ -363,10 +443,19 @@ try {
         foreach ($mu in $IvMutants) {
             $at = $ivText.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
             if ($at -lt 0 -or $ivText.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsiv.c once"; $bad = $true; continue }
-            if (Test-IvPhases ($ivText.Substring(0, $at) + $mu.New + $ivText.Substring($at + $mu.Old.Length))) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; $bad = $true }
+            $altered = $ivText.Substring(0, $at) + $mu.New + $ivText.Substring($at + $mu.Old.Length)
+            if ((Test-IvPhases $altered) -and (Test-IvClock $altered) -and (Test-IvDirectDefault $altered) -and (Test-IvDirect $altered)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; $bad = $true }
             else { $ivCaught++ }
         }
         Write-Host "altered copies of rdcumsiv.c: $ivCaught of $($IvMutants.Count) caught"
+        $live = "    if (IsTimer != 0 && !stopped) {"
+        $altered = $isText.Replace($live, "    if (IsTimer != 0) {")
+        if ($altered -ceq $isText -or (Test-IvDirectRequest $altered)) {
+            Write-Host "altered copy direct-on-stopped: NOT CAUGHT by the source check"
+            $bad = $true
+        } else {
+            Write-Host "altered copy direct-on-stopped: caught by the source check"
+        }
         $ioCaught = 0
         foreach ($mu in $IoMutants) {
             $at = $ioText.IndexOf($mu.Old, [System.StringComparison]::Ordinal)

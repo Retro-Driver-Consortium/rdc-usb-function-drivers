@@ -4,8 +4,8 @@
 (`rdcumsc.sys`). Let copies finish, then select the device in the USB Tree
 window and choose Action > Safely Remove, or run
 `RDCUTR32 /eject "id=<instance id>"` with the id from `RDCUTR32 /devices`.
-Wait until the drive letter is gone, then unplug. A fix is planned for the
-next release.
+Wait until the drive letter is gone, then unplug. A fix is planned for a later
+function-driver release.
 
 ## Observations
 

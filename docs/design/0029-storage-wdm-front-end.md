@@ -518,17 +518,38 @@ operations, so the partition name can change between them.
 
 The native link routines are absent from the Windows 98 import floor,
 and the host control device has no routine lookup service. The hosted
-NT scan reads the resident kernel's PE export directory, finding its
-image from the native ZwLoadDriver import. The bounded search accepts
-only a PE32 image that exports that same entry at that same address.
-The search reads at most 256 pages (1 MiB) backwards from the stub and
-stops at a fault or the bottom of the kernel address range. The mapped
-image size becomes available only once a candidate header is found;
-it bounds export reads at that point. The supported host contract
+NT scan reads the resident kernel's PE export directory. The lookup
+always starts from the ntoskrnl import ZwCreateFile, on every route and
+whether or not the registry path shows WDMHOST, so it does not depend on
+detecting the host. It does not start from ZwLoadDriver: on NT 3.1
+to 4.0, WDMHOST rebinds ZwLoadDriver to its own stub
+(`WhLoadKmdfDriver`), which would send the walk into the host's image,
+where the page below the header can be unmapped (STOP 0x50). WDMHOST
+binds no stub for ZwCreateFile, as `resolveImport` stands: the import
+falls through to the kernel's own export (rdc-winwdm v1.4,
+`src/host/hexport.c`, lines 214-221 for the rebinding and the final
+kernel lookup after the override tables). ZwCreateFile is a real
+ntoskrnl export on NT 3.1 to 4.0 and lies 16, 43, 28 and 26 pages
+from the kernel header, counting the header page, on the sampled NT 3.1,
+3.5, 3.51 and 4.0 kernels. A host that
+rebound ZwCreateFile would break the lookup in the same way. This
+repository holds no stub of WDMHOST's bindings, so no test here fails if
+the host starts rebinding the anchor; the matching check belongs to
+rdc-winwdm. The bounded search accepts only a
+PE32 image that exports the selected name at the anchor address. It
+refuses an anchor page below the kernel address range, reads at most
+256 pages (1 MiB) backwards from the anchor, and stops on an exception
+delivered to its handler or before stepping below the bottom of the
+kernel address range. The mapped image size becomes available only once a
+candidate header is found, and it bounds export reads at that point.
+The supported host contract
 provides no loaded-module enumeration. The fixed limit bounds probes
-of unrelated pages and covers both sampled kernels (see
-[NT storage readings](../testing/storage-nt-side.md)). A stub farther
-from the header leaves temporary letters unavailable.
+of unrelated pages and covers all four sampled kernels (see
+[NT storage readings](../testing/storage-nt-side.md)). In the sampled
+kernel files, ZwCreateFile lies within the 256-page bound on every
+kernel (16 pages on NT 3.1, 43 on NT 3.5, 28 on NT 3.51 and 26 on
+NT 4.0, counting the header page). A stub farther from the header leaves
+temporary letters unavailable.
 The three native link routines add no static imports. A failed lookup
 is logged once, and a subsequent disk scan can retry. Removal-only
 scans do not discover exports. The lookup and all DOS name operations

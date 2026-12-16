@@ -48,9 +48,11 @@ ntoskrnl.exe!KeInitializeSpinLock
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeQueryTimeIncrement
 ntoskrnl.exe!KeRemoveQueueDpc
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
+ntoskrnl.exe!KeTickCount
 ntoskrnl.exe!KeWaitForMultipleObjects
 ntoskrnl.exe!KeWaitForSingleObject
 ntoskrnl.exe!MmMapLockedPages

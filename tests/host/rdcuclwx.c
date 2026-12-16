@@ -48,12 +48,23 @@
 #include "rdcuclwh.h"
 #include "rdcusjcf.h"
 #include "rdcuclau.h"
+#ifdef RDCU_CLOCK_TICKS
+static ULONG ReadTickLow(void);
+#define RDCUCL_TICK_LOW() ReadTickLow()
+#include <rdcuclck.h>
+#undef RDCUCL_TICK_LOW
+#endif
 #if defined(RDCU_IOTR_HOST_TEST) || defined(RDCU_IOT_PERF_TEST)
 #include "rdcuiotr.h"
 #endif
 #ifdef RDCU_TEST_UAS
 #include "rdcuasif.h"
 #include "rdcuasiu.h"
+#endif
+
+/* The adapter suite also isolates guards that normally overlap. */
+#ifdef RDCU_TEST_AW_INLINE
+#include <rdcuclaw.c>
 #endif
 
 static int Checks;
@@ -82,8 +93,24 @@ static void Fatal(const char *what)
 
 static ULONGLONG Now;               /* 100 ns */
 static int LocksHeld;
+static KIRQL CurrentIrql;
+
+#if defined(RDCU_TEST_AW_INLINE) && RDCU_AW_INLINE_RETIRE
+static int TestInterruptsEnabled = 1;
+
+int RdcuAwTestInterruptsEnabled(void)
+{
+    return TestInterruptsEnabled;
+}
+#endif
+
+KIRQL KeGetCurrentIrql(void)
+{
+    return CurrentIrql;
+}
 #ifdef RDCU_IOT_PERF_TEST
 static ULONG PerfLockTakes, PerfTickReads, PerfAtomics;
+static ULONG PerfFineOffset, PerfStampStep;
 static int PerfInterruptsOff;
 static RDCU_IOT_ROUTE *WatchedRoute;
 static RDCU_IOT_ROUTE BeforeLock;
@@ -121,12 +148,13 @@ void KeAcquireSpinLock(KSPIN_LOCK *l, KIRQL *irql)
     }
 #endif
     LocksHeld++;
-    *irql = (KIRQL)(LocksHeld == 1 ? 0 : 2);
+    *irql = CurrentIrql;
+    CurrentIrql = DISPATCH_LEVEL;
 }
 
 void KeReleaseSpinLock(KSPIN_LOCK *l, KIRQL irql)
 {
-    (void)irql;
+    CurrentIrql = irql;
     if (!l->Held) {
         Fatal("a spin lock let go that is not held");
     }
@@ -206,11 +234,14 @@ static int PerfSwitch, PerfNoKey, PerfFailCommit;
 static ULONG PerfSwitchOpens, PerfSetCalls, PerfFailedCommits;
 static ULONG PerfGiveUpLogs;
 static unsigned int PerfGiveUpMatch;
-static KIRQL PerfIrql;
 static ULONG PerfSeq, PerfVersion, PerfWrites, PerfRegCalls;
-static char PerfLines[38][111];
+static char PerfLines[71][160];
+static ULONG PerfEsp;
 
-KIRQL KeGetCurrentIrql(void) { return PerfIrql; }
+ULONG RdcuIoPerfTestEsp(void)
+{
+    return PerfEsp;
+}
 
 void RtlInitUnicodeString(PUNICODE_STRING n, PCWSTR s)
 {
@@ -221,7 +252,7 @@ void RtlInitUnicodeString(PUNICODE_STRING n, PCWSTR s)
 
 NTSTATUS ZwOpenKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a)
 {
-    CHECK(PerfIrql == PASSIVE_LEVEL && LocksHeld == 0,
+    CHECK(CurrentIrql == PASSIVE_LEVEL && LocksHeld == 0,
           "perf registry: open in passive context without a lock");
     CHECK(access == KEY_QUERY_VALUE && a->RootDirectory == NULL &&
           wcscmp(a->ObjectName->Buffer,
@@ -254,7 +285,7 @@ NTSTATUS ZwCreateKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a,
     (void)options;
     *disposition = 0;
     PerfRegCalls++;
-    CHECK(PerfIrql == PASSIVE_LEVEL && LocksHeld == 0,
+    CHECK(CurrentIrql == PASSIVE_LEVEL && LocksHeld == 0,
           "perf registry: snapshots open keys at PASSIVE_LEVEL");
     if (a->RootDirectory == NULL) {
         CHECK(access == KEY_CREATE_SUB_KEY && key != NULL &&
@@ -285,7 +316,7 @@ NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type
 
     (void)title;
     PerfSetCalls++;
-    CHECK(PerfIrql == PASSIVE_LEVEL && LocksHeld == 0 && key == (HANDLE)3,
+    CHECK(CurrentIrql == PASSIVE_LEVEL && LocksHeld == 0 && key == (HANDLE)3,
           "perf registry: writes only at passive level and to the chosen subkey");
     if (wcscmp(n, L"Version") == 0) {
         CHECK(type == REG_DWORD && size == sizeof(ULONG) && PerfSeq == 0,
@@ -303,10 +334,10 @@ NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type
         }
     } else {
         idx = (ULONG)(n[4] - L'0') * 10 + (ULONG)(n[5] - L'0');
-        CHECK(wcsncmp(n, L"Line", 4) == 0 && wcslen(n) == 6 && idx >= 1 && idx <= 38 &&
-              PerfSeq == 0 && type == REG_SZ && len != 0 && len <= 111 &&
+        CHECK(wcsncmp(n, L"Line", 4) == 0 && wcslen(n) == 6 && idx >= 1 && idx <= sizeof(PerfLines) / sizeof(PerfLines[0]) &&
+              PerfSeq == 0 && type == REG_SZ && len != 0 && len <= sizeof(PerfLines[0]) &&
               value[len - 1] == 0, "perf registry: numbered, bounded REG_SZ inside a snapshot");
-        if (idx >= 1 && idx <= 38 && len != 0 && len <= 111) {
+        if (idx >= 1 && idx <= sizeof(PerfLines) / sizeof(PerfLines[0]) && len != 0 && len <= sizeof(PerfLines[0])) {
             for (i = 0; i + 1 < len; i++) {
                 ascii = ascii && value[i] >= 32 && value[i] <= 126;
                 PerfLines[idx - 1][i] = (char)value[i];
@@ -318,6 +349,8 @@ NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type
     return STATUS_SUCCESS;
 }
 
+RDCU_IOTICK RdcuIoPerfTestHz(RDCU_IOTICK ticks, RDCU_IOTICK reference,
+                            ULONG referenceHz);
 void RdcuIoPerfTestReport(void);
 int RdcuIoPerfTestHost(int entering);
 #endif
@@ -368,6 +401,10 @@ LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *hz)
         hz->QuadPart = 10000000;
     }
     count.QuadPart = Now;
+#ifdef RDCU_IOT_PERF_TEST
+    count.QuadPart += PerfFineOffset;
+    PerfFineOffset += PerfStampStep;
+#endif
     return count;
 }
 
@@ -381,6 +418,20 @@ LONG InterlockedExchange(LONG *value, LONG next)
     *value = next;
     return before;
 }
+
+#endif
+
+#ifdef RDCU_CLOCK_TICKS
+LONG InterlockedCompareExchange(LONG *value, LONG exchange, LONG comparand)
+{
+    LONG old = *value;
+
+    if (old == comparand) {
+        *value = exchange;
+    }
+    return old;
+}
+#endif
 
 LONG InterlockedIncrement(LONG *value)
 {
@@ -397,8 +448,6 @@ LONG InterlockedDecrement(LONG *value)
 #endif
     return --*value;
 }
-
-#endif
 
 #ifdef RDCU_IOTR_HOST_TEST
 void RdcuTestLogE9(const char *text, ULONG length)
@@ -574,8 +623,41 @@ static ULONG TimedWaits;
 static int ForbidClockReads;
 static void RunDpcs(void);
 
+#ifdef RDCU_CLOCK_TICKS
+/* A fractional millisecond makes the high word visible in the result. */
+#define TEST_TICK_INCREMENT 10001UL
+static ULONG InterruptClockReads, TimeIncrementReads;
+
+#if defined(_M_IX86)
+static volatile KSYSTEM_TIME TickCount;
+volatile ULONG *KeTickCount = &TickCount.LowPart;
+#else
+void KeQueryTickCount(LARGE_INTEGER *Ticks)
+{
+    Ticks->QuadPart = Now / TEST_TICK_INCREMENT;
+}
+#endif
+
+ULONG KeQueryTimeIncrement(void)
+{
+    TimeIncrementReads++;
+    return TEST_TICK_INCREMENT;
+}
+#endif
+
+static void SetNow(ULONGLONG Time)
+{
+    Now = Time;
+#if defined(RDCU_CLOCK_TICKS) && defined(_M_IX86)
+    TickCount.LowPart = (ULONG)(Time / TEST_TICK_INCREMENT);
+#endif
+}
+
 ULONGLONG KeQueryInterruptTime(void)
 {
+#ifdef RDCU_CLOCK_TICKS
+    InterruptClockReads++;
+#endif
 #ifdef RDCU_IOT_PERF_TEST
     PerfTickReads++;
 #endif
@@ -585,7 +667,7 @@ ULONGLONG KeQueryInterruptTime(void)
 
 void KeStallExecutionProcessor(ULONG us)
 {
-    Now += (ULONGLONG)us * 10;
+    SetNow(Now + (ULONGLONG)us * 10);
     if (NoTimedWaits) RunDpcs();
 }
 
@@ -799,16 +881,23 @@ static int ThLive(void)
 static void ThPass(int keep)
 {
     int me = ThCur;
+    KIRQL irql = CurrentIrql;
+    int comp = InCompletion, dpc = InDpc;
     int i;
     int n;
 
     for (i = 1; i <= TH_MAX; i++) {
         n = (me + i) % TH_MAX;
         if (n != me && (Th[n].State == TH_NEW || Th[n].State == TH_LIVE)) {
+            CurrentIrql = PASSIVE_LEVEL;
+            InCompletion = InDpc = 0;
             ThCur = n;
             OsGive(&Th[n]);
             if (keep) {
                 OsTake(&Th[me]);
+                CurrentIrql = irql;
+                InCompletion = comp;
+                InDpc = dpc;
             }
             return;
         }
@@ -1074,8 +1163,21 @@ static void Complete(PIRP irp, NTSTATUS nt)
     loc = &irp->Stack[irp->Cur];
     irp->Cur++;
     if (loc->Routine != NULL) {
+#ifdef RDCU_TEST_AW_INLINE
+        PIO_COMPLETION_ROUTINE routine = loc->Routine;
+        NTSTATUS result;
+#endif
+
         InCompletion++;
+#ifdef RDCU_TEST_AW_INLINE
+        result = routine(NULL, irp, loc->Context);
+        if (routine == AwSlotDone) {
+            CHECK(result == STATUS_MORE_PROCESSING_REQUIRED,
+                  "slot completion: leaves the IRP with the adapter");
+        }
+#else
         (void)loc->Routine(NULL, irp, loc->Context);
+#endif
         InCompletion--;
     }
 }
@@ -1253,7 +1355,7 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
                 Fatal("a wait that never ends: every thread waits with no time");
             }
             if (at > Now) {
-                Now = at;
+                SetNow(at);
             }
             ThIdle = 0;
             if (Now > (ULONGLONG)3600 * 10000000UL) {
@@ -1264,7 +1366,7 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
         if (timeout == NULL) {
             Fatal("a wait that never ends");
         }
-        Now = deadline > Now ? deadline : Now;
+        SetNow(deadline > Now ? deadline : Now);
         if (Now > (ULONGLONG)3600 * 10000000UL) {
             /* an hour of the test's time: a drain or a wait that goes on */
             Fatal("a wait still going after an hour");
@@ -1449,7 +1551,11 @@ static struct {
     int DescFailAt;
     int Descs;
     int Submits;
+#if defined(RDCU_TEST_AW_INLINE) && RDCU_AW_INLINE_RETIRE
+    void (*OnAbort)(void);
+#endif
     void (*OnSubmit)(PURB urb);
+    void (*OnCancel)(void);
     int Urbs;                   /* every URB */
     ULONG Frame;                /* what GET_CURRENT_FRAME_NUMBER answers */
     LONG FrameUsbd;             /* its USBD status, success if 0 */
@@ -1880,7 +1986,7 @@ static NTSTATUS BusResume(PIRP irp, PIO_STACK_LOCATION loc)
             rq[6] = RDCUCL_AW_RESUME_PENDING;
         }
         if (rq[3] == 0 && RBus.ExpireQuery && RBus.Pending == 0) {
-            Now += 300000000UL;
+            SetNow(Now + 300000000UL);
         }
         rq[7] = RBus.Epoch;
         if (rq[3] == 3) {
@@ -2043,7 +2149,7 @@ static NTSTATUS BusDispatch(PDEVICE_OBJECT d, PIRP irp)
                                       ? (PURB)loc->Parameters.Others.Argument1 : NULL;
         Bus.PendCount++;
         Bus.DeafKept++;
-        Now += (ULONGLONG)Bus.DeafMs * 10000UL;
+        SetNow(Now + (ULONGLONG)Bus.DeafMs * 10000UL);
         return STATUS_PENDING;
     }
     if (loc->MajorFunction == IRP_MJ_PNP) {
@@ -2213,7 +2319,12 @@ static NTSTATUS BusDispatch(PDEVICE_OBJECT d, PIRP irp)
         SLog('A');
         Bus.Aborts++;
         Bus.LastAbort = urb->UrbPipeRequest.PipeHandle;
-        Now += (ULONGLONG)Bus.AbortMs * 10000UL;
+#if defined(RDCU_TEST_AW_INLINE) && RDCU_AW_INLINE_RETIRE
+        if (Bus.OnAbort != NULL) {
+            Bus.OnAbort();
+        }
+#endif
+        SetNow(Now + (ULONGLONG)Bus.AbortMs * 10000UL);
         if (Bus.DeafAfterAbort) {
             Bus.DeafAfterAbort = 0;
             Bus.Deaf = 1;
@@ -2299,6 +2410,9 @@ BOOLEAN IoCancelIrp(PIRP irp)
     }
     Bus.Cancels++;
     irp->Cancel = TRUE;
+    if (Bus.OnCancel != NULL) {
+        Bus.OnCancel();
+    }
     i = BusFind(irp);
     if (i >= 0 && irp == SBus.LateIrp && !Bus.Deaf) {
         /* the open kept to its timeout: its cancel comes after the bus
@@ -2409,13 +2523,17 @@ static int Pump(void)
     int i;
 
     if (d != NULL) {
+        KIRQL irql = CurrentIrql;
+
         DpcHead = d->Next;
         if (DpcHead == NULL) {
             DpcTail = NULL;
         }
         d->Queued = 0;
         InDpc++;
+        CurrentIrql = DISPATCH_LEVEL;
         d->Routine(d, d->Context, NULL, NULL);
+        CurrentIrql = irql;
         InDpc--;
         return 1;
     }
@@ -3897,6 +4015,193 @@ static void TestStreamsFind(void)
     CHECK(SBus.V1Unregs == 1, "streams: the capability refused: V1 let go");
 }
 
+#ifdef RDCU_CLOCK_TICKS
+static ULONG TickLow;
+static RDCUCL_TICK_STATE *TickOtherReader;
+static unsigned int TickOtherReads;
+
+static ULONG ReadTickLow(void)
+{
+    ULONG sample = TickLow;
+
+    if (TickOtherReader != NULL) {
+        RDCUCL_TICK_STATE *state = TickOtherReader;
+        ULONG low, high;
+
+        TickOtherReader = NULL;
+        TickLow++;
+        high = RdcuClTickHigh(state, &low);
+        CHECK(low == TickLow && state->Last == low && state->High == high,
+              "tick carry: the second reader publishes its sample");
+        if (--TickOtherReads != 0) {
+            TickLow++;
+            TickOtherReader = state;
+        }
+    }
+    return sample;
+}
+
+static void TestTickHigh(void)
+{
+    static const ULONG increments[] = { 10000, 100000, 156001, 156250, 10001 };
+    unsigned int i, wrap;
+
+    for (i = 0; i < sizeof(increments) / sizeof(increments[0]); i++) {
+        RDCUCL_TICK_STATE state = { 0, 0 };
+        ULONGLONG factor = ((ULONGLONG)increments[i] << 16) / 10000UL;
+        ULONG f = RdcuClTickFactor(increments[i]);
+
+        for (wrap = 1; wrap <= 2; wrap++) {
+            ULONGLONG end = (ULONGLONG)wrap << 32;
+            ULONGLONG tick = end - 16;
+            ULONG previous = (ULONG)((tick * factor) >> 16);
+
+            ULONG low;
+
+            TickLow = 0x80000000UL;
+            CHECK(RdcuClTickHigh(&state, &low) == wrap - 1 && low == TickLow,
+                  "tick carry: advances within the low word");
+            for (; tick <= end + 16; tick++) {
+                ULONG high, ms;
+
+                TickLow = (ULONG)tick;
+                high = RdcuClTickHigh(&state, &low);
+                ms = RdcuClTickMs(low, high, f);
+
+                CHECK(high == (ULONG)(tick >> 32) && low == TickLow && state.Last == low,
+                      "tick carry: extends the low word");
+                CHECK(ms == (ULONG)((tick * factor) >> 16),
+                      "tick carry: wide reference across rollover");
+                CHECK(ms - previous <= (increments[i] + 9999UL) / 10000UL,
+                      "tick carry: monotonic modulo 32 bits");
+                CHECK(RdcuClTickHigh(&state, &low) == high && low == TickLow,
+                      "tick carry: repeated read");
+                previous = ms;
+            }
+            TickLow = 15;
+            CHECK(RdcuClTickHigh(&state, &low) == wrap && low == 16 && state.Last == 16,
+                  "tick carry: ignores a small backward step");
+        }
+    }
+    {
+        RDCUCL_TICK_STATE state = { 0x80000001UL, 0 };
+        ULONG low;
+
+        TickLow = 1;
+        CHECK(RdcuClTickHigh(&state, &low) == 0 && low == 0x80000001UL &&
+              state.Last == low && state.High == 0,
+              "tick carry: a half-wrap gap holds the last sample");
+        TickLow = 0x80000002UL;
+        CHECK(RdcuClTickHigh(&state, &low) == 0 && low == TickLow,
+              "tick carry: a missed wrap holds until the low word passes Last");
+
+        state.Last = 0x80000002UL;
+        TickLow = 1;
+        CHECK(RdcuClTickHigh(&state, &low) == 1 && low == 1 &&
+              state.Last == low && state.High == 1,
+              "tick carry: a gap one tick short of a half wrap carries");
+    }
+    {
+        RDCUCL_TICK_STATE state = { 0xFFFFFFFEUL, 0 };
+        ULONG low;
+
+        TickLow = 0;
+        TickOtherReader = &state;
+        TickOtherReads = 1;
+        CHECK(RdcuClTickHigh(&state, &low) == 1 && low == 1 &&
+              TickOtherReader == NULL && state.Last == 1 && state.High == 1,
+              "tick carry: interleaved readers count the wrap once");
+
+        state.Last = 0xFFFFFFFEUL;
+        state.High = 0;
+        TickLow = 0xFFFFFFFFUL;
+        TickOtherReader = &state;
+        TickOtherReads = 1;
+        CHECK(RdcuClTickHigh(&state, &low) == 1 && low == 0 &&
+              TickOtherReader == NULL && state.Last == 0 && state.High == 1,
+              "tick carry: the losing reader discards its pre-wrap sample");
+    }
+    {
+        RDCUCL_TICK_STATE state = { 0xFFFFFFFCUL, 0 };
+        ULONG low, high;
+
+        /* The other reader publishes FFFFFFFE on the first sample
+           and carries the wrap on the retry. */
+        TickLow = 0xFFFFFFFDUL;
+        TickOtherReader = &state;
+        TickOtherReads = 2;
+        high = RdcuClTickHigh(&state, &low);
+        CHECK(TickOtherReads == 0 && state.Last == 0 && state.High == 1,
+              "tick carry: the other reader publishes on both samples");
+        CHECK(low == state.Last && high == state.High,
+              "tick carry: two lost exchanges return the published pair");
+        TickOtherReader = NULL;
+    }
+}
+
+static void TestTickClock(void)
+{
+    static const ULONG increments[] = { 100000, 156001, 150000, 10000, 550000 };
+    static const ULONGLONG ticks[] = {
+        0, 1, 65535, 65536, 0xFFFFFFFFUL,
+        (ULONGLONG)1 << 32, ((ULONGLONG)0x89ABCDEFUL << 32) | 0xFEDCBA98UL
+    };
+    ULONGLONG saved = Now;
+    ULONG reads = InterruptClockReads;
+    unsigned int i, j;
+
+    for (i = 0; i < sizeof(increments) / sizeof(increments[0]); i++) {
+        ULONGLONG factor = ((ULONGLONG)increments[i] << 16) / 10000UL;
+        ULONG f = RdcuClTickFactor(increments[i]);
+        ULONGLONG tick = 0xFFFFFFFFUL - 127;
+        ULONG previous = (ULONG)((tick * factor) >> 16);
+
+        CHECK(f == (ULONG)factor, "tick factor: 16.16 milliseconds per tick");
+        for (j = 0; j < sizeof(ticks) / sizeof(ticks[0]); j++) {
+            tick = ticks[j];
+            CHECK(RdcuClTickMs((ULONG)tick, (ULONG)(tick >> 32), f) ==
+                  (ULONG)((tick * factor) >> 16), "tick clock: wide reference");
+        }
+        for (tick = 0xFFFFFFFFUL - 126; tick < ((ULONGLONG)1 << 32) + 128; tick++) {
+            ULONG ms = RdcuClTickMs((ULONG)tick, (ULONG)(tick >> 32), f);
+            ULONG step = ms - previous;
+
+            CHECK(ms == (ULONG)((tick * factor) >> 16), "tick clock: reference across rollover");
+            CHECK(step >= increments[i] / 10000UL && step <= (increments[i] + 9999UL) / 10000UL,
+                  "tick clock: monotonic modulo 32 bits");
+            previous = ms;
+        }
+    }
+    CHECK(RdcuClTickMs(0xFFFFFFFFUL, 0, 0x10000UL) == 0xFFFFFFFFUL &&
+          RdcuClTickMs(0, 1, 0x10000UL) == 0, "tick clock: millisecond wrap");
+    FrozenInterruptClock = 1;
+    SetNow(12 * TEST_TICK_INCREMENT);
+    CHECK(RdcuClClockMs() == 12, "host clock: follows the tick count");
+#if defined(_M_IX86)
+    TickCount.High1Time = TickCount.High2Time = 0x12345678L;
+    CHECK(RdcuClClockMs() == 12, "host clock: ignores poisoned high words");
+#endif
+    SetNow(13 * TEST_TICK_INCREMENT - 1);
+    CHECK(RdcuClClockMs() == 12, "host clock: unchanged within a tick");
+    SetNow(13 * TEST_TICK_INCREMENT);
+    CHECK(RdcuClClockMs() == 13, "host clock: advances on the next tick");
+
+    SetNow((ULONGLONG)0xFFFFFFFFUL * TEST_TICK_INCREMENT);
+    CHECK(RdcuClClockMs() == 393214UL, "host clock: last low tick before wrap");
+    SetNow(((ULONGLONG)1 << 32) * TEST_TICK_INCREMENT);
+    CHECK(RdcuClClockMs() == 393216UL, "host clock: continuous across low-word wrap");
+#if defined(_M_IX86)
+    TickCount.High1Time = TickCount.High2Time = -1;
+    CHECK(RdcuClClockMs() == 393216UL, "host clock: ignores poisoned high words after wrap");
+    TickCount.High1Time = TickCount.High2Time = 0;
+#endif
+    CHECK(InterruptClockReads == reads, "host clock: no interrupt-time read");
+    CHECK(TimeIncrementReads == 1, "host clock: caches the time increment");
+    FrozenInterruptClock = 0;
+    SetNow(saved);
+}
+#endif
+
 static ULONG SizedBind(PVOID context, const UCHAR *device, ULONG ceiling)
 {
     CHECK(Bus.Descs == 3 && Bus.SelMaxTransfer == 0xFFFFFFFFUL &&
@@ -3916,6 +4221,9 @@ static void TestSizedStreams(void)
     ULONG i, bytes, got, asked;
     TX x;
     int pending;
+#ifdef RDCU_CLOCK_TICKS
+    ULONG reads;
+#endif
 
     for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
         UBus();
@@ -3946,6 +4254,10 @@ static void TestSizedStreams(void)
         x.X.StreamId = 2;
         CHECK(Submit(&x) == RDCUCL_E_PARAM, "a stream transfer one byte above the size is refused");
         x.X.Length = bytes;
+#ifdef RDCU_CLOCK_TICKS
+        reads = InterruptClockReads;
+        (void)RdcuClClockMs();
+#endif
         CHECK(Submit(&x) == RDCUCL_OK, "a full-size transfer is accepted on the stream");
         pending = UPendOn(SHandle(BusHandle(1, 0x83), 2));
         CHECK(pending >= 0, "the URB uses the stream handle");
@@ -3956,6 +4268,10 @@ static void TestSizedStreams(void)
             RunDpcs();
             CHECK(x.Done == 1 && x.Actual == bytes, "the full-size stream transfer completes");
         }
+#ifdef RDCU_CLOCK_TICKS
+        (void)RdcuClClockMs();
+        CHECK(InterruptClockReads == reads, "stream transfer: no interrupt-time read at submit or completion");
+#endif
         RdcuClAwUnbind(U.Dev);
         U.Dev = NULL;
     }
@@ -4466,6 +4782,568 @@ static void TestDpcBudget(void)
 }
 
 /* ------------------------------------------------------------------ */
+#ifdef RDCU_TEST_AW_INLINE
+static void InlineBusEnd(int index, KIRQL level)
+{
+    KIRQL irql = CurrentIrql;
+
+    CurrentIrql = level;
+    BusEnd(index, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 10);
+    CurrentIrql = irql;
+}
+
+static void InlineSubmit(TX *t, RDCUCL_PIPE *p)
+{
+    TxInit(t, p, 10, 0);
+    if (Submit(t) != RDCUCL_OK) Fatal("inline: submit failed");
+}
+
+#if RDCU_AW_INLINE_RETIRE
+static int InlineCalls, InlineDepth, InlineMaxDepth;
+
+static void InlineChainDone(RDCUCL_XFER *x)
+{
+    InlineDepth++;
+    if (InlineDepth > InlineMaxDepth) InlineMaxDepth = InlineDepth;
+    CHECK(KeGetCurrentIrql() == DISPATCH_LEVEL, "inline chain: retires at dispatch level");
+    InlineCalls += InCompletion != 0;
+    TDone(x);
+    InlineDepth--;
+}
+
+static TX *InlineSecond;
+
+static void InlineBusyDone(RDCUCL_XFER *x)
+{
+    RDCUCL_DEV *dev = x->Pipe->Dev;
+
+    CHECK(dev->DpcBusy && InCompletion == 1 && DpcHead == NULL,
+          "inline busy: retirement holds the DPC's ownership");
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(InlineSecond->Done == 0 && DpcHead == NULL,
+          "inline busy: reentrant answer stays queued for the current owner");
+    TDone(x);
+}
+
+static void InlineOrderDone(RDCUCL_XFER *x)
+{
+    CHECK(InlineSecond->Done == 1, "inline order: older slot delivered first");
+    TDone(x);
+}
+
+static void InlineEndOther(void)
+{
+    InlineBusEnd(0, DISPATCH_LEVEL);
+}
+
+static void InlineEndDuringSubmit(PURB urb)
+{
+    (void)urb;
+    InlineEndOther();
+}
+
+static void InlineCancelOther(RDCUCL_XFER *x)
+{
+    int cancels = Bus.Cancels;
+
+    CHECK(InCompletion == 1 && InSubmitCall && InlineSecond->Done == 0,
+          "inline cross-submit: A ran inside the sender of B");
+    Cancel(InlineSecond);
+    CHECK(Bus.Cancels == cancels, "inline cross-submit: B's sender owns the cancel");
+    ((TX *)x)->Done++;
+}
+
+static void InlineDuringCancel(RDCUCL_XFER *x)
+{
+    CHECK(InCompletion == 1 && InCancelCall && InlineSecond->Done == 0,
+          "inline cross-cancel: A ran inside the cancel of B");
+    ((TX *)x)->Done++;
+}
+
+static void TestInlineCrossSlot(RDCUCL_DEV *dev, RDCUCL_PIPE *out)
+{
+    TX a, b;
+    int cancels = Bus.Cancels;
+
+    InlineSubmit(&a, out);
+    TxInit(&b, out, 10, 0);
+    InlineSecond = &b;
+    a.X.Complete = InlineCancelOther;
+    Bus.OnSubmit = InlineEndDuringSubmit;
+    Bus.CancelSync = 1;
+    CurrentIrql = DISPATCH_LEVEL;
+    CHECK(Submit(&b) == RDCUCL_OK, "inline cross-submit: B submitted");
+    CurrentIrql = PASSIVE_LEVEL;
+    Bus.OnSubmit = NULL;
+    CHECK(a.Done == 1 && b.Done == 0 && Bus.Cancels == cancels + 1 &&
+          Bus.PendCount == 0 && DpcHead == &dev->Dpc,
+          "inline cross-submit: sender cancelled B and queued its answer");
+    RunDpcs();
+    CHECK(a.Done == 1 && b.Done == 1 && b.St == RDCUCL_E_CANCELLED && !dev->DpcBusy,
+          "inline cross-submit: both slots retired once");
+
+    InlineSubmit(&a, out);
+    InlineSubmit(&b, out);
+    a.X.Complete = InlineDuringCancel;
+    Bus.OnCancel = InlineEndOther;
+    CurrentIrql = DISPATCH_LEVEL;
+    Cancel(&b);
+    CurrentIrql = PASSIVE_LEVEL;
+    Bus.OnCancel = NULL;
+    Bus.CancelSync = 0;
+    CHECK(a.Done == 1 && b.Done == 0 && Bus.PendCount == 0 && DpcHead == &dev->Dpc,
+          "inline cross-cancel: B stayed with its canceller until return");
+    RunDpcs();
+    CHECK(a.Done == 1 && b.Done == 1 && b.St == RDCUCL_E_CANCELLED && !dev->DpcBusy,
+          "inline cross-cancel: both slots retired once");
+}
+
+static void InlineSubmitFromDone(RDCUCL_XFER *x)
+{
+    TX *t = (TX *)x;
+
+    InlineDepth++;
+    if (InlineDepth > InlineMaxDepth) InlineMaxDepth = InlineDepth;
+    InlineCalls += InCompletion != 0;
+    TDone(x);
+    x->Complete = TDone;
+    Bus.OnSubmit = InlineEndDuringSubmit;
+    t->ResubmitSt = RdcuClXferSubmit(x);
+    Bus.OnSubmit = NULL;
+    InlineDepth--;
+}
+
+static void InlineCrossBindingAbort(void)
+{
+    TX *answer = InlineSecond;
+    RDCUCL_DEV *dev = answer->X.Pipe->Dev;
+
+    Bus.OnAbort = NULL;
+    InlineBusEnd(1, DISPATCH_LEVEL);
+    CHECK(answer->Done == 0 && dev->DoneCount == 1 && DpcHead == &dev->Dpc,
+          "inline cross-binding drain: answer queued during another binding's abort");
+    InlineBusEnd(0, DISPATCH_LEVEL);
+}
+
+static void TestInlineCrossBinding(RDCUCL_DEV *dev, RDCUCL_PIPE *out)
+{
+    RDCUCL_DEV *other = NULL;
+    RDCUCL_PIPE *in;
+    TX a, b;
+
+    if (RdcuClAwBind(&Lower2, NULL, &other) != RDCUCL_OK || other == NULL) {
+        Fatal("inline cross-binding: second bind failed");
+    }
+    RdcuClAwUseInlineRetire(other);
+    in = Open(other, 0, 0, 0x81, 1, 512);
+    InlineSubmit(&a, out);
+    InlineSubmit(&b, in);
+    a.X.Complete = InlineSubmitFromDone;
+    b.X.Complete = InlineChainDone;
+    InlineCalls = InlineDepth = InlineMaxDepth = 0;
+
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 1 && a.ResubmitSt == RDCUCL_OK && b.Done == 0 &&
+          other->DoneCount == 1 && DpcHead == &other->Dpc,
+          "inline cross-binding: nested answer queued on the second binding");
+    RunDpcs();
+    CHECK(b.Done == 1 && InlineCalls == 1 && InlineMaxDepth == 1,
+          "inline cross-binding: at most one callback inline across both bindings");
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    RunDpcs();
+    CHECK(a.Done == 2 && !dev->DpcBusy && !other->DpcBusy,
+          "inline cross-binding: resubmission and deferred answer each retired once");
+
+    InlineSubmit(&a, out);
+    InlineSubmit(&b, in);
+    InlineSecond = &b;
+    Bus.OnAbort = InlineCrossBindingAbort;
+    CHECK(RdcuClPipeCancel(out) == RDCUCL_OK && Bus.OnAbort == NULL,
+          "inline cross-binding drain: pipe cancel reached the lower stack");
+    RunDpcs();
+    CHECK(a.Done == 1 && b.Done == 1,
+          "inline cross-binding drain: both answers delivered after cancel");
+
+    InlineSubmit(&b, in);
+    InlineSubmit(&a, out);
+    InlineSecond = &a;
+    Bus.OnAbort = InlineCrossBindingAbort;
+    RdcuClAwUnbind(other);
+    RunDpcs();
+    CHECK(Bus.OnAbort == NULL && b.Done == 1 && a.Done == 1,
+          "inline cross-binding drain: both answers delivered after unbind");
+}
+
+static void InlineDuringAbort(void)
+{
+    Bus.OnAbort = NULL;
+    /* Answer the other pipe before the draining pipe can queue a DPC. */
+    InlineBusEnd(1, DISPATCH_LEVEL);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+}
+
+static void InlineResetBegin(PVOID ctx)
+{
+    TX *t = (TX *)ctx;
+
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(t->Done == 0 && t->X.Pipe->Dev->DoneCount == 1,
+          "inline reset entry: answer queued");
+}
+
+static const RDCUCL_AW_RESET_OPS InlineResetOps = { InlineResetBegin, NULL, NULL };
+
+static void TestInlineDrain(RDCUCL_DEV *dev, RDCUCL_PIPE *out)
+{
+    RDCUCL_PIPE *in = Open(dev, 0, 0, 0x81, 1, 512);
+    TX a, b;
+
+    InlineSubmit(&a, out);
+    InlineSubmit(&b, in);
+    a.X.Complete = InlineChainDone;
+    b.X.Complete = InlineChainDone;
+    InlineCalls = InlineDepth = InlineMaxDepth = 0;
+    Bus.OnAbort = InlineDuringAbort;
+    CHECK(RdcuClPipeCancel(out) == RDCUCL_OK && Bus.OnAbort == NULL,
+          "inline drain: the lower stack answered both slots during the abort");
+    RunDpcs();
+    CHECK(a.Done == 1 && b.Done == 1 && InlineCalls == 0,
+          "inline drain: both pipes deferred their callbacks during the abort");
+    CHECK(AwDrainsActive == 0, "inline drain: count back to zero after the drain");
+    CHECK(RdcuClPipeClose(in) == RDCUCL_OK, "inline drain: second pipe closed");
+
+    InlineSubmit(&a, out);
+    out->Au.State = RDCUCL_AU_P_DRAINING;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneCount == 1, "inline draining pipe: answer queued");
+    out->Au.State = RDCUCL_AU_P_OPEN;
+    RunDpcs();
+
+    InlineSubmit(&a, out);
+    out->IdleWait = AW_IDLE_DRAINED;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneCount == 1, "inline idle wait: answer queued");
+    RunDpcs();
+
+    InlineSubmit(&a, out);
+    CHECK(RdcuClAwSetReset(dev, &InlineResetOps, &a) == RDCUCL_OK,
+          "inline reset entry: begin installed");
+    (void)AwEntry(dev, AW_E_BEGIN, RDCUCL_OK);
+    CHECK(RdcuClAwSetReset(dev, NULL, NULL) == RDCUCL_OK,
+          "inline reset entry: begin removed");
+    RunDpcs();
+    CHECK(a.Done == 1, "inline reset entry: DPC delivered the answer");
+}
+
+static void TestInlineGuards(RDCUCL_DEV *dev, RDCUCL_PIPE *out)
+{
+    TX a, b;
+    KIRQL irql;
+
+    InlineSubmit(&a, out);
+    InlineSubmit(&b, out);
+    InlineSecond = &b;
+    a.X.Complete = InlineBusyDone;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 1 && b.Done == 0 && DpcHead == &dev->Dpc,
+          "inline busy: remainder handed to the DPC after one retire");
+    RunDpcs();
+    CHECK(b.Done == 1 && !dev->DpcBusy, "inline busy: remainder retired exactly once");
+
+    InlineSubmit(&a, out);
+    InlineSubmit(&b, out);
+    InlineSecond = &a;
+    b.X.Complete = InlineOrderDone;
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    /* Isolate the list guard from its normal busy owner. */
+    dev->DpcBusy = FALSE;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && b.Done == 0 && dev->DoneCount == 2,
+          "inline order: a nonempty list takes the new slot at its tail");
+    RunDpcs();
+    CHECK(a.Done == 1 && b.Done == 1, "inline order: both callbacks delivered");
+
+    InlineSubmit(&a, out);
+    dev->DpcPaused = TRUE;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneHead != NULL, "inline paused: answer queued");
+    RunDpcs();
+    CHECK(a.Done == 1 && !dev->DpcPaused, "inline paused: DPC delivered the answer");
+
+    InlineSubmit(&a, out);
+    /* Isolate Unbound from the KEPT state that normally accompanies it. */
+    dev->Unbound = TRUE;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneHead != NULL, "inline unbound: answer queued");
+    dev->Unbound = FALSE;
+    RunDpcs();
+
+    /* Force each state after submission to isolate its retirement guard. */
+    InlineSubmit(&a, out);
+    dev->Dead = TRUE;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneHead != NULL, "inline dead: answer queued");
+    dev->Dead = FALSE;
+    RunDpcs();
+
+    InlineSubmit(&a, out);
+    dev->Handoff = TRUE;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneHead != NULL, "inline handoff: answer queued");
+    dev->Handoff = FALSE;
+    RunDpcs();
+
+    InlineSubmit(&a, out);
+    dev->KeptSlots = 1;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneHead != NULL, "inline kept: answer queued");
+    dev->KeptSlots = 0;
+    RunDpcs();
+
+    InlineSubmit(&a, out);
+    dev->DpcWait = TRUE;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && dev->DoneCount == 1, "inline DPC wait: answer queued");
+    RunDpcs();
+
+    InlineSubmit(&a, out);
+    TestInterruptsEnabled = 0;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    TestInterruptsEnabled = 1;
+    CHECK(a.Done == 0 && dev->DoneHead != NULL, "inline IF clear: answer queued");
+    RunDpcs();
+    CHECK(a.Done == 1, "inline IF clear: DPC delivered the answer");
+
+    InlineSubmit(&a, out);
+    Bus.CancelSync = 1;
+    irql = CurrentIrql;
+    CurrentIrql = DISPATCH_LEVEL;
+    Cancel(&a);
+    CurrentIrql = irql;
+    Bus.CancelSync = 0;
+    CHECK(a.Done == 0 && DpcHead == &dev->Dpc, "inline cancel: cancel owns the IRP until return");
+    RunDpcs();
+    CHECK(a.Done == 1 && a.St == RDCUCL_E_CANCELLED && ContextBad == 0,
+          "inline cancel: queued callback after the cancel");
+}
+
+static void TestInlineChain(RDCUCL_DEV *dev, RDCUCL_PIPE *out)
+{
+    TX a;
+    KIRQL irql = CurrentIrql;
+    int turns, before;
+
+    Bus.EndAtOnce = 1;
+    Bus.AtOnceBytes = 10;
+    TxInit(&a, out, 10, 0);
+    CurrentIrql = DISPATCH_LEVEL;
+    CHECK(Submit(&a) == RDCUCL_OK && a.Done == 0 && DpcHead == &dev->Dpc,
+          "inline submit: completion inside IoCallDriver stays deferred");
+    CurrentIrql = irql;
+    RunDpcs();
+    CHECK(a.Done == 1, "inline submit: sender queued the answer");
+
+    Bus.EndAtOnce = 0;
+    InlineSubmit(&a, out);
+    a.X.Complete = InlineChainDone;
+    a.Resubmit = 99;
+    InlineCalls = InlineDepth = InlineMaxDepth = 0;
+    Bus.EndAtOnce = 1;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 1 && InlineCalls == 1 && dev->DoneCount == 1 && DpcHead == &dev->Dpc,
+          "inline chain: one retire and one queued answer before the IRP completion returns");
+    (void)Pump();
+    CHECK(a.Done == 34 && dev->DpcPaused && DpcHead == NULL && FireTimers(0) == 1,
+          "inline chain: DPC retires the waiting slot and 32 late ones before the pause");
+    for (turns = 0; turns < 8 && a.Done < 100; turns++) {
+        before = a.Done;
+        (void)FireTimers(1);
+        (void)Pump();
+        CHECK(a.Done > before && a.Done - before <= 33, "inline chain: bounded timer run");
+    }
+    CHECK(a.Done == 100 && turns == 2 && InlineCalls == 1 && InlineMaxDepth == 1 &&
+          !dev->DpcBusy && DpcHead == NULL && FireTimers(0) == 0,
+          "inline chain: ends without nested retirement or leftover work");
+    Bus.EndAtOnce = 0;
+}
+
+static void TestInlineCredit(RDCUCL_DEV *dev, RDCUCL_PIPE *out)
+{
+    TX a;
+    int turns;
+
+    InlineSubmit(&a, out);
+    a.X.Complete = InlineChainDone;
+    a.Resubmit = 99;
+    InlineCalls = InlineDepth = InlineMaxDepth = 0;
+    /* One bus pass: each completion can post another URB, which the bus
+       only answers after the previous completion routine has returned. */
+    while (Bus.PendCount != 0 && DpcHead == NULL) {
+        InlineBusEnd(0, DISPATCH_LEVEL);
+    }
+    CHECK(InlineCalls == AW_DPC_LATE && a.Done == InlineCalls &&
+          dev->DoneCount == 1 && DpcHead == &dev->Dpc,
+          "inline credit: the next answer after the limit was queued");
+    /* Make the remaining answers available while the DPC owns the run. */
+    Bus.EndAtOnce = 1;
+    (void)Pump();
+    CHECK(a.Done == 2 * AW_DPC_LATE + 1 && dev->DpcPaused &&
+          DpcHead == NULL && FireTimers(0) == 1,
+          "inline credit: the DPC paused after its waiting slot and 32 late slots");
+    for (turns = 0; turns < 4 && dev->DpcPaused; turns++) {
+        (void)FireTimers(1);
+        (void)Pump();
+    }
+    Bus.EndAtOnce = 0;
+    CHECK(a.Done == 100 && !dev->DpcBusy && InlineCalls == AW_DPC_LATE &&
+          InlineMaxDepth == 1 && Bus.PendCount == 0 && FireTimers(0) == 0,
+          "inline credit: timer runs retire the rest of the chain");
+    InlineSubmit(&a, out);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 1 && DpcHead == NULL, "inline credit: renewed after the DPC");
+    RunDpcs();
+}
+#endif
+
+static void TestInlineRetire(void)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *out;
+    TX a;
+    long base = Allocs;
+
+    dev = BindHigh();
+    out = Open(dev, 0, 0, 0x02, 2, 512);
+    InlineSubmit(&a, out);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 0 && DpcHead == &dev->Dpc, "inline disabled by default: queued");
+    RunDpcs();
+    CHECK(a.Done == 1 && !dev->DpcBusy, "inline disabled by default: DPC delivers");
+
+    RdcuClAwUseInlineRetire(dev);
+    InlineSubmit(&a, out);
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    CHECK(a.Done == 0 && DpcHead == &dev->Dpc, "inline passive: queued");
+    RunDpcs();
+    CHECK(a.Done == 1 && !dev->DpcBusy, "inline passive: DPC delivers");
+
+    InlineSubmit(&a, out);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+#if RDCU_AW_INLINE_RETIRE
+    CHECK(a.Done == 1 && DpcHead == NULL && !dev->DpcBusy,
+          "inline dispatch: retired before returning without a DPC");
+    InlineSubmit(&a, out);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(a.Done == 1 && DpcHead == NULL && AwInlineActive == 0,
+          "inline guard: released, next answer retires inline");
+    RunDpcs();
+    TestInlineCrossSlot(dev, out);
+    TestInlineCrossBinding(dev, out);
+    TestInlineDrain(dev, out);
+    TestInlineGuards(dev, out);
+    TestInlineChain(dev, out);
+    TestInlineCredit(dev, out);
+#else
+    CHECK(a.Done == 0 && DpcHead == &dev->Dpc, "inline compiled out: opt-in leaves the path queued");
+    RunDpcs();
+    CHECK(a.Done == 1 && !dev->DpcBusy, "inline compiled out: DPC delivers");
+#endif
+    RdcuClAwUnbind(dev);
+    CHECK(Allocs == base && DpcHead == NULL, "inline: all allocations released");
+}
+
+#if RDCU_AW_INLINE_RETIRE
+typedef struct {
+    TX Transfer;
+    TH *Waiter;
+    int Unbind;
+    int Returned;
+    RDCUCL_STATUS Status;
+} INLINE_WAIT;
+
+static INLINE_WAIT *InlineWait;
+
+static void InlineRundownThread(PVOID ctx)
+{
+    INLINE_WAIT *w = (INLINE_WAIT *)ctx;
+
+    CHECK(KeGetCurrentIrql() == PASSIVE_LEVEL, "inline rundown: waiter in work context");
+    if (w->Unbind) {
+        RdcuClAwUnbind(w->Transfer.X.Pipe->Dev);
+    } else {
+        w->Status = RdcuClPipeCancel(w->Transfer.X.Pipe);
+    }
+    w->Returned = 1;
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void InlineAfterPending(void)
+{
+    INLINE_WAIT *w = InlineWait;
+    RDCUCL_DEV *dev = w->Transfer.X.Pipe->Dev;
+
+    ThPass(1);
+    /* If unbind escaped the gate it may already have freed the device. */
+    if (w->Returned) Fatal("inline rundown: unbind missed the busy gate");
+    CHECK(dev->DpcWait && w->Waiter->WaitN == 1 && w->Waiter->WaitO[0] == &dev->DpcIdle,
+          "inline rundown: unbind waits for the last touch after the pipe drained");
+}
+
+static void InlineRundownDone(RDCUCL_XFER *x)
+{
+    INLINE_WAIT *w = (INLINE_WAIT *)x;
+
+    TDone(x);
+    if (!InCompletion) return;
+    ThPass(1);
+    CHECK(!w->Returned && w->Waiter->WaitN == 1 && w->Waiter->WaitO[0] == &x->Pipe->Idle,
+          "inline rundown: pipe drain waits for the running callback");
+    if (w->Unbind) {
+        InlineWait = w;
+        OnLetGo = InlineAfterPending;
+    }
+}
+
+static void TestInlineRundown(int unbind)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *out;
+    INLINE_WAIT w;
+    HANDLE h;
+    PVOID obj = NULL;
+    long base = Allocs;
+    int real = ThReal;
+
+    dev = BindHigh();
+    out = Open(dev, 0, 0, 0x02, 2, 512);
+    RdcuClAwUseInlineRetire(dev);
+    memset(&w, 0, sizeof(w));
+    w.Unbind = unbind;
+    InlineSubmit(&w.Transfer, out);
+    w.Transfer.X.Complete = InlineRundownDone;
+    ThReal = 1;
+    if (PsCreateSystemThread(&h, 0, NULL, NULL, NULL, InlineRundownThread, &w) != STATUS_SUCCESS ||
+        ObReferenceObjectByHandle(h, 0, NULL, 0, &obj, NULL) != STATUS_SUCCESS) {
+        Fatal("inline rundown: waiter thread could not start");
+    }
+    w.Waiter = (TH *)obj;
+    (void)ZwClose(h);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    CHECK(w.Transfer.Done == 1 && DpcHead == NULL, "inline rundown: completion returned without a DPC");
+    (void)KeWaitForSingleObject(obj, Executive, KernelMode, FALSE, NULL);
+    ObDereferenceObject(obj);
+    if (!unbind) {
+        CHECK(w.Status == RDCUCL_OK && !dev->DpcBusy, "inline rundown: drain returns after the callback");
+        RdcuClAwUnbind(dev);
+    }
+    CHECK(w.Returned && Allocs == base && DpcHead == NULL,
+          "inline rundown: waiter returned and device freed exactly once");
+    ThReal = real;
+}
+#endif
+#endif
+
+/* ------------------------------------------------------------------ */
 /* The WDM host's services                                            */
 /* ------------------------------------------------------------------ */
 
@@ -4932,6 +5810,11 @@ static void TestHostCall(void)
     CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_OK && ThreadsMade == 2 && X.Attaches == 1 &&
           X.Exec != 0, "call: started, Attach on the executor, two threads");
     CHECK(RdcuClWhInst(host) == (RDCUCL_INST *)(PVOID)&XMark, "call: the instance");
+#if defined(RDCU_TEST_AW_INLINE) && RDCU_AW_INLINE_RETIRE
+    CHECK(!RdcuClWhDev(host)->InlineRetire, "inline host: a new binding defaults to queued retirement");
+    RdcuClWhUseInlineRetire(host);
+    CHECK(RdcuClWhDev(host)->InlineRetire, "inline host: opt-in reaches the existing binding");
+#endif
     XLetRun(10);
     CHECK(X.Works >= 1 && X.Beside == 0, "call: Work run after Attach, on the executor");
 
@@ -5012,6 +5895,9 @@ static void TestHostCall(void)
     ObRefFail = 1;
     BusReset(CfgHigh, sizeof(CfgHigh));
     CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_OK && X.Attaches == 2, "call: started again");
+#if defined(RDCU_TEST_AW_INLINE) && RDCU_AW_INLINE_RETIRE
+    CHECK(RdcuClWhDev(host)->InlineRetire, "inline host: the next binding gets the saved opt-in");
+#endif
     memset(&c3, 0, sizeof(c3));
     CHECK(RdcuClWhCall(host, XCallFn, &c3) == RDCUCL_OK && c3.Ran == 1 && c3.Thread == X.Exec, "call: run after a restart");
     RdcuClWhStop(host);
@@ -5864,6 +6750,7 @@ static void TestPerfOff(int setting, const char *label)
     RdcuIoPerfPiece(1, 4096);
     RdcuIoPerfPieceDone(1, 1, &split);
     RdcuIoPerfLeg(1);
+    RdcuIoPerfUrb(RDCU_IP_URB_COMMAND, 1, 2, 3, 0);
     RdcuIoTrSample(RDCU_IOT_ENGINE, 1000);
     RdcuIoTrTurn(RDCU_IOT_WORK, 1, 1, 0, 0, 0);
 #ifdef RDCUCL_LOG_E9
@@ -5881,6 +6768,114 @@ static void TestPerfOff(int setting, const char *label)
     CHECK(PerfSwitchOpens == opens + 1 && PerfRegCalls == creates &&
           PerfSetCalls == sets && PerfWrites == 0,
           "perf: disabled service does one switch lookup and no snapshot registry I/O");
+}
+
+static void PerfStackResubmit(RDCUCL_XFER *x)
+{
+    PerfEsp = 0x1000;
+    TDone(x);
+}
+
+static void TestPerfStack(void)
+{
+    RDCU_IP_STACK_SCOPE direct, turn;
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *pipe;
+    TX a, b;
+    int restored;
+
+    PerfSwitch = 1;
+    RdcuIoTrStart();
+    (void)RdcuIoPerfTestHost(1);
+    dev = BindHigh();
+    pipe = Open(dev, 0, 0, 0x02, 2, 512);
+    /* Retire one queued completion inside a live outer scope. Check the
+       restored link before another send could follow a dangling DPC scope. */
+    InlineSubmit(&a, pipe);
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    RdcuIoPerfStackBegin(&direct, RDCU_IP_STACK_DIRECT, 0x1800);
+    PerfEsp = 0x1500;
+    RunDpcs();
+    RdcuIoPerfStackBegin(&turn, RDCU_IP_STACK_INLINETURN, 0x1400);
+    restored = turn.Outer == &direct;
+    RdcuIoPerfStackEnd(&turn);
+    RdcuIoPerfStackEnd(&direct);
+    PerfEsp = 0;
+    CHECK(restored, "perf stack: DPC return restores the enclosing scope");
+    if (!restored) {
+        RdcuClAwUnbind(dev);
+        (void)RdcuIoPerfTestHost(0);
+        RdcuIoTrStop();
+        return;
+    }
+
+    RdcuClAwUseInlineRetire(dev);
+    InlineSubmit(&a, pipe);
+    a.X.Complete = PerfStackResubmit;
+    a.Resubmit = 1;
+    PerfEsp = 0x1800;
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    /* The compiled-out leg retires A here, so the same send measures DPC. */
+    RunDpcs();
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    RunDpcs();
+
+    InlineSubmit(&a, pipe);
+    a.X.Complete = PerfStackResubmit;
+    a.Resubmit = 1;
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    PerfEsp = 0x1500;
+    RunDpcs();
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    RunDpcs();
+
+    CurrentIrql = DISPATCH_LEVEL;
+    RdcuIoPerfStackBegin(&direct, RDCU_IP_STACK_DIRECT, 0x1400);
+    RdcuIoPerfStackBegin(&turn, RDCU_IP_STACK_INLINETURN, 0x1300);
+    PerfEsp = 0x1100;
+    InlineSubmit(&a, pipe);
+    RdcuIoPerfStackEnd(&turn);
+    PerfEsp = 0x1200;
+    InlineSubmit(&b, pipe);
+    RdcuIoPerfStackEnd(&direct);
+    CurrentIrql = PASSIVE_LEVEL;
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    InlineBusEnd(0, PASSIVE_LEVEL);
+    RunDpcs();
+    PerfEsp = 0;
+
+    RdcuClAwUnbind(dev);
+    (void)RdcuIoPerfTestHost(0);
+    RdcuIoPerfTestReport();
+#if RDCU_AW_INLINE_RETIRE
+    CHECK(strcmp(PerfLines[38], "stack inline=2048 dpc=1280 direct=768 inlineturn=512") == 0 &&
+          strcmp(PerfLines[39], "stack-samples inline=1 dpc=1 direct=2 inlineturn=1") == 0,
+          "perf stack: real sends sample each scope and keep its largest delta");
+#else
+    CHECK(strcmp(PerfLines[38], "stack inline=0 dpc=2048 direct=768 inlineturn=512") == 0 &&
+          strcmp(PerfLines[39], "stack-samples inline=0 dpc=2 direct=2 inlineturn=1") == 0,
+          "perf stack: compiled-out inline collects no inline samples");
+#endif
+    RdcuIoTrStop();
+
+    PerfSwitch = 0;
+    RdcuIoTrStart();
+    CurrentIrql = DISPATCH_LEVEL;
+    RdcuIoPerfStackBegin(&direct, RDCU_IP_STACK_DIRECT, 0x1400);
+    RdcuIoPerfStackSend(0x1000);
+    RdcuIoPerfStackEnd(&direct);
+    CurrentIrql = PASSIVE_LEVEL;
+    RdcuIoTrStop();
+
+    PerfSwitch = 1;
+    RdcuIoTrStart();
+    (void)RdcuIoPerfTestHost(1);
+    (void)RdcuIoPerfTestHost(0);
+    RdcuIoPerfTestReport();
+    CHECK(strcmp(PerfLines[38], "stack inline=0 dpc=0 direct=0 inlineturn=0") == 0 &&
+          strcmp(PerfLines[39], "stack-samples inline=0 dpc=0 direct=0 inlineturn=0") == 0,
+          "perf stack: reset clears maxima and counts");
+    RdcuIoTrStop();
 }
 
 static void TestPerf(void)
@@ -5901,10 +6896,10 @@ static void TestPerf(void)
         "pause n=", "lateness n=", "h n=", "d-return n=", "submit-send n=",
         "send-irp n=", "irp-dpc n=", "dpc-engine n=", "idle n=", "ios-turn n=",
         "data-leg-us lt250=",
-        "data-leg-us lt2000=", "registry open-fail="
+        "data-leg-us lt2000=", "registry open-fail=", "stack inline=", "stack-samples inline="
     };
 
-    Now = 100000;
+    SetNow(100000);
     TestPerfOff(-1, "perf: absent switch leaves locks, clocks and atomics untouched");
     TestPerfOff(0, "perf: zero switch leaves locks, clocks and atomics untouched");
     TestPerfOff(3, "perf: unsupported switch type stays off");
@@ -5919,26 +6914,26 @@ static void TestPerf(void)
     RdcuIoPerfPiece(0, 1024);
     route.Start = RdcuIoTrNow();
     WatchedRoute = &route;
-    Now += 1000;
+    SetNow(Now + 1000);
     TxInit(&a, pipe, 512, 0);
     TxInit(&b, pipe, 512, 0);
     CHECK(RdcuIoPerfSubmit(&a.X, &route, 1) == RDCUCL_OK &&
           RdcuIoPerfSubmit(&b.X, &route, 1) == RDCUCL_OK,
           "perf: two real data URBs are submitted for one READ");
-    Now += 2000;
+    SetNow(Now + 2000);
     BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
-    Now += 2000;
+    SetNow(Now + 2000);
     BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
-    Now += 1000;
+    SetNow(Now + 1000);
     RunDpcs();
     TxInit(&status, pipe, 16, 0);
     CHECK(RdcuIoPerfSubmit(&status.X, &route, 0) == RDCUCL_OK,
           "perf: a protocol URB shares the piece route");
-    Now += 3000;
+    SetNow(Now + 3000);
     BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 16);
-    Now += 1000;
+    SetNow(Now + 1000);
     RunDpcs();
-    Now += 500;
+    SetNow(Now + 500);
     WatchedRoute = NULL;
     CHECK(LockedFirst == 1 && LockedUrbs == 2,
           "perf: route first-send and data URB count change under the device lock");
@@ -5955,6 +6950,7 @@ static void TestPerf(void)
     RdcuIoPerfEvent(RDCU_IP_EXPIRE);
     RdcuIoPerfEvent(RDCU_IP_INLINE);
     RdcuIoPerfEvent(RDCU_IP_INLINE);
+    RdcuIoPerfEvent(RDCU_IP_DIRECT);
     RdcuIoTrContinue(1, 15001);
     /* A gap of 100 ms or more is the workload's idle time, left out. */
     RdcuIoTrGap(RDCU_IOT_IDLE, 1, 7001);
@@ -5964,18 +6960,18 @@ static void TestPerf(void)
     RdcuIoTrGap(RDCU_IOT_TURN, 1, 1000000);
     RdcuIoTrSample(RDCU_IOT_ENGINE, ((RDCU_IOTICK)1 << 32) - 10);
     RdcuIoTrSample(RDCU_IOT_ENGINE, 20);
-    Now = 4999 * (RDCU_IOTICK)10000 + 100000;
+    SetNow(4999 * (RDCU_IOTICK)10000 + 100000);
     RdcuIoPerfPiece(1, 8192);
     RdcuIoPerfPieceDone(1, 0, &split);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 0, "perf cadence: active rewrite waits five seconds");
-    Now += 10000;
-    PerfIrql = 2;
+    SetNow(Now + 10000);
+    CurrentIrql = DISPATCH_LEVEL;
     RdcuIoPerfTestReport();
     CHECK(PerfRegCalls == 0, "perf cadence: a DPC cannot even open the dump key");
-    PerfIrql = PASSIVE_LEVEL;
+    CurrentIrql = PASSIVE_LEVEL;
     RdcuIoPerfTestReport();
-    CHECK(PerfWrites == 1 && PerfSeq == 1 && PerfVersion == 1,
+    CHECK(PerfWrites == 1 && PerfSeq == 1 && PerfVersion == 5,
           "perf cadence: first active write commits a complete snapshot");
     for (i = 0; i < sizeof(families) / sizeof(families[0]); i++) {
         CHECK(strncmp(PerfLines[i], families[i], strlen(families[i])) == 0,
@@ -5985,7 +6981,7 @@ static void TestPerf(void)
           strcmp(PerfLines[2], "write pieces=1 bytes=8192") == 0 &&
           strcmp(PerfLines[3], "ios turns=0 kicks=1 relay=0") == 0 &&
           strcmp(PerfLines[5], "adapter runs=2 slots=3 max-slots=2") == 0 &&
-          strcmp(PerfLines[4], "continue arms=1 expires=1 inline=2") == 0 &&
+          strcmp(PerfLines[4], "continue arms=1 expires=1 inline=2 direct=1") == 0 &&
           strcmp(PerfLines[7], "retry busy10=1 retry10=0 bridge10=0") == 0 &&
           strstr(PerfLines[9], "min=2 max=2 avg1000=2000 pieces=1") != NULL &&
           strstr(PerfLines[18], "sum-us=429496730") != NULL &&
@@ -5995,34 +6991,34 @@ static void TestPerf(void)
           strstr(PerfLines[34], "ios-turn n=1 sum-us=99999 max-us=99999") != NULL &&
           strstr(PerfLines[35], "lt250=1 lt500=1 lt1000=0") != NULL,
           "perf snapshot: enabled events, data, cadence and wrap counters are decimal");
-    Now += 1998 * (RDCU_IOTICK)10000;
+    SetNow(Now + 1998 * (RDCU_IOTICK)10000);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 1, "perf cadence: no idle rewrite before two seconds");
-    Now += 10000;
+    SetNow(Now + 10000);
     PerfNoKey = 1;
     calls = PerfRegCalls;
     RdcuIoPerfTestReport();
     CHECK(PerfRegCalls == calls + 1 && PerfWrites == 1,
           "perf registry: a failed key open writes nothing");
     PerfNoKey = 0;
-    Now += 1000 * (RDCU_IOTICK)10000;
+    SetNow(Now + 1000 * (RDCU_IOTICK)10000);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 1, "perf cadence: idle rewrite is attempted once");
     RdcuIoPerfPiece(0, 512);
     RdcuIoPerfPieceDone(0, 0, &split);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 1, "perf cadence: renewed activity respects the active interval");
-    Now += 2000 * (RDCU_IOTICK)10000;
+    SetNow(Now + 2000 * (RDCU_IOTICK)10000);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 2 && strstr(PerfLines[37], "open-fail=1") != NULL,
           "perf cadence: the next idle snapshot records the key failure");
     CHECK(RdcuIoPerfTestHost(0), "perf cadence: last executor asks to flush");
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 3, "perf cadence: last executor flushes");
-    Now += 3000 * (RDCU_IOTICK)10000;
+    SetNow(Now + 3000 * (RDCU_IOTICK)10000);
     (void)RdcuIoPerfTestHost(1);
     RdcuIoPerfPiece(0, 512);
-    Now += 2000 * (RDCU_IOTICK)10000;
+    SetNow(Now + 2000 * (RDCU_IOTICK)10000);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 3, "perf cadence: re-add starts a fresh active interval");
     RdcuIoPerfPieceDone(0, 0, &split);
@@ -6040,7 +7036,7 @@ static void TestPerf(void)
     RdcuIoPerfPieceDone(1, 1, &split);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 5, "perf cadence: restart clears the stop request");
-    Now += 2000 * (RDCU_IOTICK)10000;
+    SetNow(Now + 2000 * (RDCU_IOTICK)10000);
     RdcuIoPerfTestReport();
     CHECK(PerfWrites == 6 && strcmp(PerfLines[2], "write pieces=2 bytes=8704") == 0,
           "perf cadence: restart can publish again and keeps cumulative totals");
@@ -6081,6 +7077,152 @@ static void TestPerf(void)
 
 }
 
+/* Completion at DISPATCH_LEVEL, without the adapter lock. */
+static void PerfAdvanceRetire(RDCUCL_XFER *x)
+{
+    SetNow(10000055);
+    TDone(x);
+}
+
+/* Fake PASSIVE_LEVEL with no lock held, except bus and DPC entries. */
+static void TestPerfUasStamps(void)
+{
+    RDCUCL_DEV *dev;
+    RDCUCL_PIPE *pipe;
+    TX command, data, status;
+    RDCU_IOT_ROUTE route = {0};
+    RDCU_IOTICK final = 0;
+
+    CHECK(RdcuIoPerfTestHz(250000000, 500000, 10000000) == ((RDCU_IOTICK)500000000UL * 10) &&
+          RdcuIoPerfTestHz(1, 0, 1) == 0 &&
+          RdcuIoPerfTestHz((RDCU_IOTICK)-1, 1, 2) == 0,
+          "perf clock: calibration uses the reference ratio and rejects invalid counts");
+    PerfSwitch = 1;
+    SetNow(10000000);
+    PerfStampStep = 17;
+    RdcuIoTrStart();
+    PerfStampStep = PerfFineOffset = 0;
+    (void)RdcuIoPerfTestHost(1);
+    dev = BindHigh();
+    pipe = Open(dev, 0, 0, 0x81, 2, 1024);
+    route.Start = 10000000;
+    route.PreviousStatus = 9999990;
+    TxInit(&command, pipe, 32, 0);
+    command.X.Complete = PerfAdvanceRetire;
+    TxInit(&data, pipe, 512, 0);
+    TxInit(&status, pipe, 16, 0);
+    SetNow(10000010);
+    CHECK(RdcuIoPerfUasSubmit(&command.X, &route, RDCU_IP_URB_COMMAND, NULL) == RDCUCL_OK,
+          "perf URB: command sent");
+    SetNow(10000020);
+    CHECK(RdcuIoPerfUasSubmit(&data.X, &route, RDCU_IP_URB_DATA, NULL) == RDCUCL_OK,
+          "perf URB: data sent");
+    SetNow(10000030);
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 32);
+    SetNow(10000040);
+    BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 512);
+    SetNow(10000050);
+    RunDpcs();
+    RdcuClAwUseInlineRetire(dev);
+    SetNow(10000060);
+    CHECK(RdcuIoPerfUasSubmit(&status.X, &route, RDCU_IP_URB_STATUS, &final) == RDCUCL_OK,
+          "perf URB: status sent");
+    SetNow(10000070);
+    InlineBusEnd(0, DISPATCH_LEVEL);
+    SetNow(10000080);
+    RunDpcs();
+    CHECK(final == 10000070, "perf URB: status returns IRP entry time");
+    RdcuIoPerfNext(route.PreviousStatus, route.First);
+    RdcuIoPerfNext(route.First - 1000000, route.First);
+    RdcuIoPerfNext(route.First + 1, route.First);
+    RdcuIoPerfUrb(RDCU_IP_URB_COMMAND, 30, 20, 40, 0);
+    RdcuIoPerfUrb(RDCU_IP_URB_DATA, 10, 30, 20, 0);
+    RdcuClAwUnbind(dev);
+    CHECK(RdcuIoPerfTestHost(0), "perf URB: last host flushes the sample");
+    RdcuIoPerfTestReport();
+    CHECK(strcmp(PerfLines[40], "clock unit=performance-counter-ticks hz=10000000 stamp-avg-ticks=17") == 0,
+          "perf clock: snapshot reports the measured average stamp cost");
+    CHECK(strcmp(PerfLines[41], "completion-to-next-submit n=1 sum-ticks=20 max-ticks=20") == 0,
+          "perf gap: use first send and reject idle and reversed spans");
+    CHECK(strcmp(PerfLines[42], "command n=1 inline=0 send-irp-ticks=20 irp-retire-ticks=20") == 0 &&
+          strcmp(PerfLines[43], "command last sent=10000010 irp=10000030 retired=10000050") == 0 &&
+          strcmp(PerfLines[44], "data n=1 inline=0 send-irp-ticks=20 irp-retire-ticks=15") == 0 &&
+          strcmp(PerfLines[45], "data last sent=10000020 irp=10000040 retired=10000055") == 0,
+          "perf URB: command and data keep distinct ordered stamp triples");
+#if RDCU_AW_INLINE_RETIRE
+    CHECK(strcmp(PerfLines[46], "status n=1 inline=1 send-irp-ticks=10 irp-retire-ticks=0") == 0 &&
+          strcmp(PerfLines[47], "status last sent=10000060 irp=10000070 retired=10000070") == 0,
+          "perf URB: inline status reports actual retirement");
+#else
+    CHECK(strcmp(PerfLines[46], "status n=1 inline=0 send-irp-ticks=10 irp-retire-ticks=10") == 0 &&
+          strcmp(PerfLines[47], "status last sent=10000060 irp=10000070 retired=10000080") == 0,
+          "perf URB: deferred status reports actual retirement");
+#endif
+    RdcuIoTrStop();
+}
+
+static void TestPerfPreamble(void)
+{
+    RDCU_IOT_PREAMBLE first = {10, 12, 22, 52, 57, 60, {26, 40}, 3, 64, RDCU_IP_PRE_INLINE};
+    RDCU_IOT_PREAMBLE second = {100, 103, 109, 120, 122, 126, {0, 0}, 0, 0, RDCU_IP_PRE_INLINE};
+    RDCU_IOT_PREAMBLE dpc = {30, 32, 34, 36, 38, 40, {0, 0}, 0, 0, RDCU_IP_PRE_DPC};
+    RDCU_IOT_PREAMBLE direct = {30, 31, 32, 33, 34, 35, {0, 0}, 0, 0, RDCU_IP_PRE_DIRECT};
+    RDCU_IOT_PREAMBLE invalid = {100, 110, 109, 120, 122, 126, {0, 0}, 0, 0, RDCU_IP_PRE_INLINE};
+    RDCU_IOT_SPLIT split = {{0, 0, 0, 0}, 0};
+    ULONG locks, ticks, reads = 0, writes = 0, commands = 0;
+    char expected[160];
+
+    PerfSwitch = 0;
+    RdcuIoTrStart();
+    locks = PerfLockTakes;
+    ticks = PerfTickReads;
+    RdcuIoPerfPreamble(&first);
+    CHECK(locks == PerfLockTakes && ticks == PerfTickReads,
+          "preamble off: the hook takes no timing lock and reads no clock");
+
+    PerfSwitch = 1;
+    RdcuIoTrStart();
+    (void)RdcuIoPerfTestHost(1);
+    RdcuIoPerfPiece(0, 512);
+    RdcuIoPerfPieceDone(0, 1, &split);
+    RdcuIoPerfUrb(RDCU_IP_URB_COMMAND, 10, 20, 30, 0);
+    RdcuIoPerfPreamble(&first);
+    RdcuIoPerfPreamble(&second);
+    RdcuIoPerfPreamble(&dpc);
+    RdcuIoPerfPreamble(&direct);
+    RdcuIoPerfPreamble(&invalid);
+    invalid = direct;
+    invalid.Kind = RDCU_IP_PRE_KINDS;
+    RdcuIoPerfPreamble(&invalid);
+    CHECK(RdcuIoPerfTestHost(0), "preamble: last host flushes the sample");
+    RdcuIoPerfTestReport();
+    CHECK(PerfVersion == 5 &&
+          strcmp(PerfLines[53], "preamble inline total n=2 sum-ticks=76 mean-ticks=38 max-ticks=50") == 0 &&
+          strcmp(PerfLines[60], "preamble dpc total n=1 sum-ticks=10 mean-ticks=10 max-ticks=10") == 0 &&
+          strcmp(PerfLines[66], "preamble direct total n=1 sum-ticks=5 mean-ticks=5 max-ticks=5") == 0,
+          "preamble: each turn kind has its own bucket");
+    CHECK(strcmp(PerfLines[48], "preamble inline register n=2 sum-ticks=16 mean-ticks=8 max-ticks=10") == 0 &&
+          strcmp(PerfLines[49], "preamble inline watch n=2 sum-ticks=41 mean-ticks=20 max-ticks=30") == 0 &&
+          strcmp(PerfLines[51], "preamble inline stopped-pop n=2 sum-ticks=7 mean-ticks=3 max-ticks=5") == 0 &&
+          strcmp(PerfLines[52], "preamble inline rest n=2 sum-ticks=12 mean-ticks=6 max-ticks=7") == 0,
+          "preamble: split ticks add up and invalid turns are dropped");
+    CHECK(strcmp(PerfLines[50], "preamble inline timer-set n=1 sum-ticks=14 mean-ticks=7 max-ticks=14") == 0,
+          "preamble: timer-set mean uses all timed turns");
+    CHECK(strcmp(PerfLines[67], "inline-d entry n=1 sum-ticks=7 mean-ticks=7 max-ticks=7") == 0 &&
+          strcmp(PerfLines[68], "inline-d preamble n=1 sum-ticks=50 mean-ticks=50 max-ticks=50") == 0 &&
+          strcmp(PerfLines[69], "inline-d async-pop n=1 sum-ticks=4 mean-ticks=4 max-ticks=4") == 0 &&
+          strcmp(PerfLines[70], "inline-d total n=1 sum-ticks=61 mean-ticks=61 max-ticks=61") == 0,
+          "preamble: a paired DONE splits into entry, preamble and async pop");
+    (void)sscanf(PerfLines[1], "read pieces=%lu", &reads);
+    (void)sscanf(PerfLines[2], "write pieces=%lu", &writes);
+    (void)sscanf(PerfLines[42], "command n=%lu", &commands);
+    (void)sprintf(expected, "preamble turns=4 commands=%lu pieces=%lu turns-per-command-x1000=%lu",
+                  commands, reads + writes, commands != 0 ? 4000UL / commands : 0);
+    CHECK(commands != 0 && commands != reads + writes && strcmp(PerfLines[54], expected) == 0,
+          "preamble: turns per command use the command URB sample count");
+    RdcuIoTrStop();
+}
+
 static RDCUCL_HOST *PerfBindExecutor(void)
 {
     static RDCUCL_CLASS cls;
@@ -6118,9 +7260,9 @@ static void TestPerfBoundShutdown(void)
           "perf poweroff: stop wakes the bound executor before its timeout");
 
     start = RdcuClClockMs();
-    PerfIrql = 2;
+    CurrentIrql = DISPATCH_LEVEL;
     RdcuIoPerfPieceDone(1, 1, &split);
-    PerfIrql = PASSIVE_LEVEL;
+    CurrentIrql = PASSIVE_LEVEL;
     XLetRun(1);
     CHECK(PerfWrites == writes + 2 && PerfSeq != 0 && RdcuClClockMs() - start < 100 &&
           strstr(PerfLines[10], "max=1") != NULL,
@@ -6282,6 +7424,10 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestHeartbeat();
 #endif
     ThInit();
+#ifdef RDCU_CLOCK_TICKS
+    TestTickHigh();
+    TestTickClock();
+#endif
     TestNoImage();
     TestBind();
     TestSpeed();
@@ -6300,6 +7446,13 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestStreamsBus();
     TestUnbind();
     TestDpcBudget();
+#ifdef RDCU_TEST_AW_INLINE
+    TestInlineRetire();
+#if RDCU_AW_INLINE_RETIRE
+    TestInlineRundown(0);
+    TestInlineRundown(1);
+#endif
+#endif
     TestHandback();
     TestDpcHandbackPause();
     TestStallDrain();
@@ -6322,6 +7475,9 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestPerfStopWriteRetry();
     TestPerfStopWriteLimit();
     TestPerfStopSharedFailureLimit();
+    TestPerfStack();
+    TestPerfUasStamps();
+    TestPerfPreamble();
 #endif
     CHECK(HoldLive == 1 && HoldMade == HoldDeleted + 1, "hold: the session's device stands at the run's end");
     CHECK(Allocs == base + KeptAllocs, "the whole run: no memory left but what a drain kept for the run");

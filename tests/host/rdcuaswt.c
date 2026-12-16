@@ -1088,7 +1088,7 @@ static NTSTATUS LowerDispatch(PDEVICE_OBJECT d, PIRP irp)
 /* The WDM host and the engine of the test                            */
 /* ------------------------------------------------------------------ */
 
-struct RdcuClHost { int Magic; int Started; const RDCUCL_CLASS *Cls; RDCUCL_INST *Inst; };
+struct RdcuClHost { int Magic; int Started; int InlineRetire; const RDCUCL_CLASS *Cls; RDCUCL_INST *Inst; };
 struct RdcuClInst { int Magic; };
 
 /* The engine's settings, by the names and defaults of rdcuasxp.c's table
@@ -1292,6 +1292,12 @@ PVOID RdcuClWhAllocPrefix(ULONG size, ULONG clear)
         memset(p, 0, clear);
     }
     return p;
+}
+
+void RdcuClWhUseInlineRetire(RDCUCL_HOST *host)
+{
+    check(!host->Started && locksHeld == 0, "inline retire selected before host start");
+    host->InlineRetire = 1;
 }
 
 void RdcuClWhEnableHandback(RDCUCL_HOST *host)
@@ -4882,7 +4888,7 @@ static void TestMapper(void)
     invalidations = 0;
     logText[0] = 0;
     check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "mapper START");
-    check(Fdo()->Mapper && Fdo()->PortDev == NULL && Fdo()->MsHost == NULL &&
+    check(Fdo()->Mapper && !Fdo()->Host->InlineRetire && Fdo()->PortDev == NULL && Fdo()->MsHost == NULL &&
           Fdo()->UnitCount == 2 && invalidations == 0 &&
           strstr(logText, "mapper mode, RdcUsbUasMapper 1 (hardware key)") != NULL &&
           strstr(logText, "mapper omits unit 1, type 05") != NULL &&
@@ -5225,14 +5231,32 @@ static void TestMapper(void)
     RegSet(0, "RdcUsbUasMapper", REG_DWORD, 4, 1);
     check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && !Fdo()->Mapper &&
           Fdo()->UnitCount == 0, "a later mapper setting cannot switch an own-IOS parent");
+    check(!Fdo()->Host->InlineRetire, "without a published IOS side the adapter stays queued");
     check(Fdo()->MaxTransfer == 65536, "own-IOS engine stays at 64 KiB");
     check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "own-IOS parent removed");
+#if !defined(_WIN64)
+    RegSet(0, "RdcUsbUasMapper", REG_DWORD, 4, 0);
+    sideOffered = 1;
+    for (sideNtkern = 0; sideNtkern < 2; sideNtkern++) {
+        UasFvBegin(&driver, NULL);
+        check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "IOS-host function added");
+        fdoDev = lastSource;
+        check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && !Fdo()->Mapper,
+              "IOS-host function starts on its own IOS side");
+        check(Fdo()->Host->InlineRetire == (sideNtkern && RDCU_AW_INLINE_RETIRE),
+              "only the native IOS host can opt in when compiled in");
+        check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "IOS-host parent removed");
+    }
+    sideNtkern = sideOffered = sideAsyncEnabled = 0;
+    UasFvBegin(&driver, NULL);
+    RegSet(0, "RdcUsbUasMapper", REG_DWORD, 4, 1);
+#endif
     platVmm = 0;
     check(driverExt.AddDevice(&driver, &busPdo) == STATUS_SUCCESS, "NT function added");
     fdoDev = lastSource;
     logText[0] = 0;
     check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS && !Fdo()->Mapper &&
-          Fdo()->MaxTransfer == 2097152 &&
+          Fdo()->MaxTransfer == 2097152 && !Fdo()->Host->InlineRetire &&
           strstr(logText, "RdcUsbUasMapper ignored on NT") != NULL, "NT ignores the mapper value and keeps its engine limit");
     check(Pnp(fdoDev, IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS, "NT parent removed");
     regCount = 0;

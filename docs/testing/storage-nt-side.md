@@ -581,17 +581,20 @@ decoy header with a different anchor was skipped. A real base on page
 With the baseline executable, `scripts/check-msnl-kernels.py` checked
 the following externally held `ntoskrnl.exe` samples. It verifies each
 file's SHA-256, maps the file by section RVA, and compares the resolver's
-addresses with independently read export RVAs. Each sample passed six
-checks on the build host, including the walk to the base and rejection
-of a changed anchor and DOS signature.
+addresses with independently read export RVAs, starting from the
+production anchor ZwCreateFile. Each sample passed nine checks on the
+build host, including the walk to the base with no fault, rejection of a
+changed anchor, another name at the anchor and a changed DOS signature.
 
-| Kernel | SHA-256 | Mapped bytes | ZwLoadDriver RVA |
-|---|---|---:|---:|
-| NT 3.51 | `16a0f9e28f3e8fba93ff5383cb477667a0dc11b5726ca36805c5545836f20fe1` | 768896 | `0x1b500` |
-| NT 4.0 | `50732823246e25e6165cc309aeb6291b062e3c7f2c5cffeb6ee7c21d3b5869af` | 868288 | `0x194c4` |
+| Kernel | SHA-256 | Mapped bytes | ZwCreateFile RVA | Pages to header, counting it |
+|---|---|---:|---:|---:|
+| NT 3.1 | `3a73765d37b3254ae711a9043cdcd03ba1d22a3ca6b12737775224dbc99a305f` | 794624 | `0xf3e8` | 16 |
+| NT 3.5 | `53fbab64fc65db823540bb6987ffeac0b869b09744739c94eb5cdd1ecf3eea58` | 778240 | `0x2a748` | 43 |
+| NT 3.51 | `16a0f9e28f3e8fba93ff5383cb477667a0dc11b5726ca36805c5545836f20fe1` | 768896 | `0x1b268` | 28 |
+| NT 4.0 | `50732823246e25e6165cc309aeb6291b062e3c7f2c5cffeb6ee7c21d3b5869af` | 868288 | `0x1920c` | 26 |
 
 To repeat the kernel check, run `scripts/check-msnl-kernels.py` with
-the baseline `rdcumslt.exe`, the two kernels in table order and
+the baseline `rdcumslt.exe`, the four kernels in table order and
 `--work` pointing to an existing scratch directory. It maps the
 samples with the Python standard library alone.
 

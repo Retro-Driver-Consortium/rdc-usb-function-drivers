@@ -34,8 +34,14 @@ $Altered = @(
     @{ Name = "directory-span-ignored"; Old = "bytes > size - rva"; New = "bytes < PE_EXPORT_MIN" },
     @{ Name = "ordinal-unchecked"; Old = "if (ordinal >= funcs)"; New = "if (ordinal >= funcs + 1)" },
     @{ Name = "forwarder-accepted"; Old = "entry - Rva < Bytes"; New = "entry - Rva == Bytes" },
-    @{ Name = "wrong-anchor-accepted"; Old = 'NtExport(Base, size, rva, bytes, "ZwLoadDriver") != Anchor'; New = 'NtExport(Base, size, rva, bytes, "ZwLoadDriver") == NULL' },
-    @{ Name = "floor-ignored"; Old = "page >= Floor"; New = "page >= Floor - PAGE_SIZE" },
+    @{ Name = "wrong-anchor-accepted"; Old = 'NtExport(Base, size, rva, bytes, AnchorName) != Anchor'; New = 'NtExport(Base, size, rva, bytes, AnchorName) == NULL' },
+    @{ Name = "anchor-name-ignored"; Old = 'NtExport(Base, size, rva, bytes, AnchorName)'; New = '((void)AnchorName, NtExport(Base, size, rva, bytes, "ZwLoadDriver"))' },
+    @{ Name = "load-driver-anchor"; Old = '(PUCHAR)ZwCreateFile, "ZwCreateFile"'; New = '(PUCHAR)ZwLoadDriver, "ZwLoadDriver"' },
+    @{ Name = "load-driver-address-only"; Old = '(PUCHAR)ZwCreateFile, "ZwCreateFile"'; New = '(PUCHAR)ZwLoadDriver, "ZwCreateFile"' },
+    @{ Name = "other-anchor-name"; Old = '(PUCHAR)ZwCreateFile, "ZwCreateFile"'; New = '(PUCHAR)ZwCreateFile, "ZwClose"' },
+    @{ Name = "anchor-below-floor"; Old = "if (page < Floor)"; New = "if ((ULONG_PTR)Anchor < Floor)" },
+    @{ Name = "floor-ignored"; Old = "if (page - Floor < PAGE_SIZE)"; New = "if (page - Floor > PAGE_SIZE)" },
+    @{ Name = "floor-off-by-one"; Old = "if (page - Floor < PAGE_SIZE)"; New = "if (page - Floor <= PAGE_SIZE)" },
     @{ Name = "walk-too-short"; Old = "i < 256"; New = "i < 255" },
     @{ Name = "walk-too-far"; Old = "i < 256"; New = "i < 257" }
 )
@@ -50,7 +56,7 @@ function Run([string]$Name, [string]$From, [int]$Expected) {
         if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe }
         $compilerArgs = @("/nologo", "/W4", "/WX", "/MD", "/Od", "/I$Fake",
             "/I$From", "/I$Source", "/I$Msvc\VC98\INCLUDE", "/Fe$exe",
-            $Test, "/link", "/LIBPATH:$Msvc\VC98\LIB")
+            $Test, "/link", "/LARGEADDRESSAWARE", "/LIBPATH:$Msvc\VC98\LIB", "kernel32.lib")
         $ErrorActionPreference = "Continue"
         try {
             Invoke-HostTestCl $exe @compilerArgs *> $log

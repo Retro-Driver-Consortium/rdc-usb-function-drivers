@@ -207,6 +207,7 @@ typedef struct TestDosLink {
 static TEST_DOS_LINK ownedLinks[26], foreignLinks[26];
 static int letterPins, partitionOpens, dosDeletes, dosTargetOpens;
 static int dosReplacedOnDelete, dosReferenceFails, dosRoutinesMissing;
+static unsigned dosLookups;
 static NTSTATUS dosTargetStatus[26];
 static NTSTATUS dosLookupStatus[26];
 static PFILE_OBJECT lastPartitionFile;
@@ -749,6 +750,7 @@ static NTSTATUS MakeDosLinkTemporary(HANDLE Handle)
 BOOLEAN RdcuMsNtLinkRoutines(NT_LINK_ROUTINES *Routines)
 {
     CheckScanContext();
+    dosLookups++;
     if (dosRoutinesMissing) return FALSE;
     Routines->Create = CreateDosLink;
     Routines->Open = OpenDosLink;
@@ -3460,6 +3462,7 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
     memset(dosTargetStatus, 0, sizeof(dosTargetStatus));
     letterPins = dosDeletes = dosTargetOpens = 0;
     dosReplacedOnDelete = dosReferenceFails = dosRoutinesMissing = 0;
+    dosLookups = 0;
     lastPartitionFile = NULL;
     dosCreated = dosCreateFails = dosDeleteFails = 0;
     duringDosDelete = NULL;
@@ -3533,6 +3536,13 @@ static void TestRescan(void)
     RdcuMsNtTurn();
     check(keyReads == reads + 1 && scanRoutine == NULL && diskSends == 0 && diskOpens == 0,
           "a boot-start hosted port leaves discovery to the boot class scan");
+    Detach(&hostA);
+
+    BeginScanPortAt(3, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\rdcumsc");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(scanRoutine == NULL && dosLookups == 0,
+          "direct loading leaves late-scan link discovery off");
     Detach(&hostA);
 
     keyFails = 1;
@@ -4272,9 +4282,10 @@ static void TestPopulatedScan(void)
     dosOccupied[2] = 1;
     Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
     RunScan();
+    check(dosLookups == 1, "the late scan runs the link resolver");
     check(!geometryReads && !partReads && layoutReads == 1 && dosCreated == 1 && dosOwned[3] &&
           !dosOwned[2] && Has("DOS letter D: assigned to Harddisk1 Partition1"),
-          "the first scan assigns D: to the real FAT16 partition without a refresh");
+          "the first hosted scan assigns D: to the real FAT16 partition without a refresh");
     Detach(&hostA);
     RunScan();
     check(!dosOwned[3] && dosOccupied[2], "pulling the stick releases D: only");

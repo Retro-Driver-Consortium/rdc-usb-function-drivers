@@ -72,6 +72,67 @@ static ULONG Now(void);
 
 static int StreamedRun;             /* the scenario's device is at SuperSpeed */
 
+#ifdef RDCU_IOS_PERF
+static int PerfEnabled;
+static ULONG PerfKinds[RDCU_IP_URB_KINDS];
+static RDCU_IOTICK PerfStatusStamp, PerfPrevious, PerfFirst;
+
+/* Fake timing calls run in the caller's context, with no timing lock. */
+int RdcuIoPerfActive(void)
+{
+    return PerfEnabled;
+}
+
+RDCU_IOTICK RdcuIoTrNow(void)
+{
+    return 0;
+}
+
+void RdcuIoTrSpan(ULONG phase, RDCU_IOTICK start, RDCU_IOTICK end)
+{
+    (void)phase;
+    (void)start;
+    (void)end;
+}
+
+void RdcuIoTrSample(ULONG phase, RDCU_IOTICK ticks)
+{
+    (void)phase;
+    (void)ticks;
+}
+
+void RdcuIoPerfAccumulate(RDCU_IOT_SPLIT *split, const RDCU_IOT_ROUTE *route,
+                          RDCU_IOTICK end)
+{
+    (void)split;
+    (void)route;
+    (void)end;
+}
+
+/* Fake gap sink. Called with the instance lock held, no timing lock needed. */
+void RdcuIoPerfNext(RDCU_IOTICK previous, RDCU_IOTICK sent)
+{
+    PerfPrevious = previous;
+    PerfFirst = sent;
+}
+
+/* Emulates the adapter's distinct status stamps. Deferred or work, without
+   the instance lock. The adapter suite checks when the real stamp is taken. */
+LONG RdcuIoPerfUasSubmit(RDCUCL_XFER *x, RDCU_IOT_ROUTE *route, ULONG kind,
+                        RDCU_IOTICK *statusIrp)
+{
+    PerfKinds[kind]++;
+    if (route != NULL && route->First == 0) {
+        route->First = PerfStatusStamp + 1;
+    }
+    if (statusIrp != NULL) {
+        CHECK(kind == RDCU_IP_URB_STATUS);
+        *statusIrp = ++PerfStatusStamp;
+    }
+    return RdcuClXferSubmit(x);
+}
+#endif
+
 typedef struct TReq {
     RDCUUAS_REQ R;
     int Done;
@@ -631,6 +692,41 @@ static void TestAttachRefused(void)
 /* ------------------------------------------------------------------ */
 /* Commands                                                           */
 /* ------------------------------------------------------------------ */
+
+#ifdef RDCU_IOS_PERF
+/* Host work; the fixture supplies the locks through the normal engine calls. */
+static void TestPerfStatusLink(BOOLEAN streamed)
+{
+    RDCU_IOTICK final;
+    int i;
+
+    Start(streamed);
+    CHECK(Attach(streamed) == RDCUCL_OK);
+    PerfEnabled = 1;
+    PerfStatusStamp = 100;
+    memset(PerfKinds, 0, sizeof(PerfKinds));
+    for (i = 0; i < 2; i++) {
+        ReqInit(i, 0, 0x28, 2);
+        Req[i].R.PerfTrack = i == 0;
+        Req[i].R.PerfRoute.Start = 1;
+        CHECK(Submit(i) == RDCUCL_OK);
+        Settle();
+        CHECK(Req[i].Done == 1 && Req[i].R.SrbStatus == RDCUUAS_SRB_SUCCESS);
+    }
+    final = streamed ? 101 : 102;
+    CHECK(Req[0].R.PerfRoute.FinalStatus == final);
+    CHECK(Req[0].R.PerfRoute.PreviousStatus == 0);
+    CHECK(Req[1].R.PerfRoute.PreviousStatus == final);
+    CHECK(PerfPrevious == final && PerfFirst == Req[1].R.PerfRoute.First &&
+          PerfFirst > final);
+    CHECK(Req[1].R.PerfRoute.FinalStatus == (streamed ? 102 : 104));
+    CHECK(PerfKinds[RDCU_IP_URB_COMMAND] == 2);
+    CHECK(PerfKinds[RDCU_IP_URB_DATA] == 2);
+    CHECK(PerfKinds[RDCU_IP_URB_STATUS] == (streamed ? 2UL : 4UL));
+    PerfEnabled = 0;
+    Done(__LINE__);
+}
+#endif
 
 static void TestCommands(void)
 {
@@ -6404,6 +6500,10 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestHighOver512();
     TestAttachRefused();
     TestCommands();
+#ifdef RDCU_IOS_PERF
+    TestPerfStatusLink(FALSE);
+    TestPerfStatusLink(TRUE);
+#endif
     TestQueue();
     TestCheckCondition();
     TestUntimedWriteProof();

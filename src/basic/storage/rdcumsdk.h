@@ -58,9 +58,8 @@ static __inline int RdcuMsDkBegin(RDCUMS_DPC_GATE *gate, int timer)
     return 1;
 }
 
-/* An engine completion's own turn (record 0089, section 17): only an
-   idle gate, so a running, reserved or paused turn keeps its owner and
-   the caller publishes as before. */
+/* A completion or ingress can take only an idle gate. A running,
+   reserved or paused turn keeps its owner and the caller publishes. */
 static __inline int RdcuMsDkInline(RDCUMS_DPC_GATE *gate)
 {
     if (gate->Running || gate->Pending || gate->Paused) {

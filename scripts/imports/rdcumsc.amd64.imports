@@ -24,6 +24,7 @@ ntoskrnl.exe!KeInitializeEvent
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeReleaseSpinLock
+ntoskrnl.exe!KeQueryTimeIncrement
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
 ntoskrnl.exe!KeWaitForMultipleObjects

@@ -206,6 +206,39 @@ $Mutants = @(
 # The kernel part's and the WDM host's altered copies (record 0031,
 # section 12): a name, the file, the fragment and its replacement.
 $KMutants = @(
+    @{ Name = "tick-factor-off"; File = "rdcuclck.h"; Tick = $true; Old = "(Increment / 10000UL) << 16"; New = "((Increment / 10000UL) << 16) + 1UL" },
+    @{ Name = "tick-high-lost"; File = "rdcuclck.h"; Tick = $true; Old = "(High * Factor) << 16"; New = "(High & 0UL) << 16" },
+    @{ Name = "tick-wrap-threshold-inverted"; File = "rdcuclck.h"; Tick = $true;
+       Old = "last - sample <= 0x80000000UL"; New = "last - sample > 0x80000000UL";
+       Expected = "tick carry: extends the low word" },
+    @{ Name = "tick-wrap-plain-store"; File = "rdcuclck.h"; Tick = $true;
+       Old = ('        if ((ULONG)InterlockedCompareExchange((LONG *)&State->Last,' + "`r`n" +
+              '                                              (LONG)sample, (LONG)last) == last) {')
+       New = '        if ((State->Last = sample) != last) {'
+       Expected = "tick carry: interleaved readers count the wrap once" },
+    @{ Name = "tick-fallback-uses-sample"; File = "rdcuclck.h"; Tick = $true;
+       Old = '*Low = State->Last;'; New = '*Low = sample;';
+       # The loop always samples. Initialize the local in the copy to
+       # satisfy the compiler's definite-initialization check.
+       Setup = @{ Old = 'ULONG last, high, sample;'; New = 'ULONG last, high, sample = 0;' };
+       Expected = "tick carry: two lost exchanges return the published pair" },
+    @{ Name = "tick-retry-skipped"; File = "rdcuclck.h"; Tick = $true;
+       Old = "attempt < 2"; New = "attempt < 1";
+       Expected = "tick carry: the other reader publishes on both samples" },
+    @{ Name = "clock-x86-carry-lost"; File = "rdcuclwh.c"; Tick = $true;
+       Old = "return RdcuClTickMs(low, high, f);"; New = "(void)high; return RdcuClTickMs(low, 0, f);";
+       Expected = "host clock: continuous across low-word wrap" },
+    @{ Name = "clock-x86-carry-twice"; File = "rdcuclwh.c"; Tick = $true;
+       Old = "RdcuClTickMs(low, high, f)"; New = "RdcuClTickMs(low, high + high, f)";
+       Expected = "host clock: continuous across low-word wrap" },
+    @{ Name = "clock-x86-reads-high"; File = "rdcuclwh.c"; Tick = $true;
+       Old = "RdcuClTickMs(low, high, f)"; New = "RdcuClTickMs(low, high + (ULONG)((volatile KSYSTEM_TIME *)*(volatile ULONG **)&KeTickCount)->High1Time, f)";
+       Expected = "host clock: ignores poisoned high words" },
+    @{ Name = "clock-x86-unmasked"; File = "rdcuclwh.c"; Source = $true;
+       Old = "        cli`r`n        mov flags, eax"; New = "        mov flags, eax" },
+    @{ Name = "clock-x86-restores-with-sti"; File = "rdcuclwh.c"; Source = $true;
+       Old = "        push flags`r`n        popfd"; New = "        sti" },
+    @{ Name = "clock-ignores-ticks"; File = "rdcuclwh.c"; Tick = $true; Old = "#include <rdcuclck.h>"; New = "#undef RDCU_CLOCK_TICKS" },
     @{ Name = "control-completion-loses-submission"; File = "rdcuclaw.c"; Old = '*submitted = TRUE;'; New = '*submitted = FALSE;' },
     @{ Name = "perf-counts-protocol-urbs"; File = "rdcuclaw.c"; Perf = $true; Old = "if (s->TraceData) {`r`n            s->TraceRoute->Urbs++;"; New = "if (s->TraceData || s->TraceSent != 0) {`r`n            s->TraceRoute->Urbs++;" },
     @{ Name = "perf-start-misses-cadence"; File = "rdcuipwd.h"; Perf = $true; Old = "WhPerfCadence.LastWrite = RdcuClClockMs();"; New = "WhPerfCadence.LastWrite = RdcuClClockMs() - 5000UL;" },
@@ -216,8 +249,115 @@ $KMutants = @(
     @{ Name = "perf-shutdown-finishes-before-drain"; File = "rdcuipwd.h"; Perf = $true; Old = "final = WhPerfStopping && WhPerfHosts == 0 && WhPerfCadence.Outstanding == 0;"; New = "final = WhPerfStopping;" },
     @{ Name = "perf-poweroff-no-settle"; File = "rdcuipwd.h"; Perf = $true; Old = "final || settle, WhPerfFlushing"; New = "final, WhPerfFlushing" },
     @{ Name = "perf-failed-final-finishes"; File = "rdcuipwd.h"; Perf = $true; Old = "if (final && ok) {"; New = "if (final) {" },
-    @{ Name = "perf-route-send-unlocked"; File = "rdcuclaw.c"; Perf = $true; Old = "KeAcquireSpinLock(&dev->Lock, &irql);`r`n        s->TraceSent"; New = "irql = 0;`r`n        s->TraceSent"; Drop = "        KeReleaseSpinLock(&dev->Lock, irql);`r`n    }`r`n#endif`r`n#if defined(RDCUMS_PROBE)" },
+    @{ Name = "perf-route-send-unlocked"; File = "rdcuclaw.c"; Perf = $true; Old = "KeAcquireSpinLock(&dev->Lock, &irql);`r`n        if (s->TraceSent"; New = "irql = 0;`r`n        if (s->TraceSent"; Drop = "        KeReleaseSpinLock(&dev->Lock, irql);`r`n    }`r`n#endif`r`n    KeAcquireSpinLock(&dev->Lock, &irql);" },
+    @{ Name = "perf-clock-calibration-ignores-reference"; File = "rdcuclwh.c"; Perf = $true;
+       Old = "return ticks * referenceHz / reference;"; New = "return ticks * referenceHz / 1000UL;";
+       Expected = "perf clock: calibration uses the reference ratio and rejects invalid counts" },
+    @{ Name = "perf-urb-uses-dpc-entry-for-retire"; File = "rdcuclaw.c"; Perf = $true;
+       Old = "RDCU_IOTICK retired = RdcuIoTrNow();"; New = "RDCU_IOTICK retired = at;";
+       Expected = "perf URB: command and data keep distinct ordered stamp triples" },
+    @{ Name = "perf-urb-retire-before-irp"; File = "rdcuiprf.h"; Perf = $true;
+       Old = "if (sent == 0 || irp < sent || retired < irp) {"; New = "if (sent == 0 || irp < sent) {";
+       Expected = "perf URB: command and data keep distinct ordered stamp triples" },
+    @{ Name = "perf-urb-prints-wrong-absolute-stamp"; File = "rdcuiprf.h"; Perf = $true;
+       Old = 'IpNumber(w, " irp=", u->Irp);'; New = 'IpNumber(w, " irp=", u->Sent);';
+       Expected = "perf URB: command and data keep distinct ordered stamp triples" },
+    @{ Name = "perf-preamble-swaps-turn-kinds"; File = "rdcuiprf.h"; Perf = $true;
+       Old = "RDCU_IOT_ACC *a = c->Preamble[turn->Kind];";
+       New = "RDCU_IOT_ACC *a = c->Preamble[turn->Kind == RDCU_IP_PRE_INLINE ? RDCU_IP_PRE_DPC : (turn->Kind == RDCU_IP_PRE_DPC ? RDCU_IP_PRE_INLINE : turn->Kind)];";
+       Expected = "preamble: each turn kind has its own bucket" },
+    @{ Name = "perf-preamble-drops-rest"; File = "rdcuiprf.h"; Perf = $true;
+       Old = "(turn->End - turn->Stopped));"; New = "0);";
+       Expected = "preamble: split ticks add up and invalid turns are dropped" },
+    @{ Name = "perf-preamble-timer-mean-per-arm"; File = "rdcuiprf.h"; Perf = $true;
+       Old = "turns != 0 ? a->Sum / turns : 0"; New = "turns != 0 && a->Count != 0 ? a->Sum / a->Count : 0";
+       Expected = "preamble: timer-set mean uses all timed turns" },
+    @{ Name = "perf-preamble-ratio-per-piece"; File = "rdcuiprf.h"; Perf = $true;
+       Old = "commands != 0 ? turns * 1000UL / commands : 0";
+       New = "c->Dir[0].Pieces != 0 ? turns * 1000UL / c->Dir[0].Pieces : 0";
+       Expected = "preamble: turns per command use the command URB sample count" },
+    @{ Name = "perf-next-includes-idle"; File = "rdcuipwd.h"; Perf = $true;
+       Old = "sent - previous < (RDCU_IOTICK)WhIoHz * RDCU_IOT_GAP_MS / 1000UL)";
+       New = "sent - previous <= (RDCU_IOTICK)WhIoHz * RDCU_IOT_GAP_MS / 1000UL)";
+       Expected = "perf gap: use first send and reject idle and reversed spans" },
     @{ Name = "perf-route-retire-unlocked"; File = "rdcuclaw.c"; Perf = $true; Old = "KeAcquireSpinLock(&dev->Lock, &irql);`r`n        if (data) {"; New = "(void)dev; (void)irql;`r`n        if (data) {"; Drop = "        KeReleaseSpinLock(&dev->Lock, irql);`r`n    }`r`n    if (data) {" },
+    @{ Name = "inline-no-if"; File = "rdcuclaw.c"; Old = 'interruptsEnabled && dev->InlineRun'; New = '(interruptsEnabled || !interruptsEnabled) && dev->InlineRun' },
+    @{ Name = "inline-no-credit"; File = "rdcuclaw.c"; Old = 'dev->InlineRun < AW_DPC_LATE &&'; New = '' },
+    @{ Name = "inline-ignores-cancelling"; File = "rdcuclaw.c"; Old = '&& s->Cancelling == 0 && !s->NotSent'; New = '&& !s->NotSent' },
+    @{ Name = "inline-ignores-unbound"; File = "rdcuclaw.c"; Old = '!dev->Unbound && !dev->Dead && !dev->Handoff && dev->KeptSlots == 0 &&'; New = '!dev->Dead && !dev->Handoff && dev->KeptSlots == 0 &&' },
+    @{ Name = "inline-ignores-dead"; File = "rdcuclaw.c"; Old = '!dev->Unbound && !dev->Dead && !dev->Handoff && dev->KeptSlots == 0 &&'; New = '!dev->Unbound &&  !dev->Handoff && dev->KeptSlots == 0 &&' },
+    @{ Name = "inline-ignores-handoff"; File = "rdcuclaw.c"; Old = '!dev->Unbound && !dev->Dead && !dev->Handoff && dev->KeptSlots == 0 &&'; New = '!dev->Unbound && !dev->Dead &&  dev->KeptSlots == 0 &&' },
+    @{ Name = "inline-ignores-kept"; File = "rdcuclaw.c"; Old = '!dev->Unbound && !dev->Dead && !dev->Handoff && dev->KeptSlots == 0 &&'; New = '!dev->Unbound && !dev->Dead && !dev->Handoff &&' },
+    @{ Name = "inline-ignores-draining-pipe"; File = "rdcuclaw.c";
+       Old = 's->Pipe->Au.State != RDCUCL_AU_P_DRAINING && '; New = '';
+       Expected = "inline draining pipe: answer queued" },
+    @{ Name = "inline-ignores-idle-wait"; File = "rdcuclaw.c";
+       Old = ' && !s->Pipe->IdleWait'; New = '';
+       Expected = "inline idle wait: answer queued" },
+    @{ Name = "inline-ignores-driver-drain"; File = "rdcuclaw.c";
+       Old = ' && AwDrainsActive == 0'; New = '';
+       Expected = "inline cross-binding drain: answer queued during another binding's abort" },
+    @{ Name = "inline-guard-not-released"; File = "rdcuclaw.c";
+       Old = ('    (void)InterlockedDecrement((LONG *)&AwInlineActive);' + "`r`n" +
+              '    KeAcquireSpinLock(&dev->Lock, &irql);')
+       New = '    KeAcquireSpinLock(&dev->Lock, &irql);'
+       Expected = "inline guard: released, next answer retires inline" },
+    @{ Name = "drain-count-leaks"; File = "rdcuclaw.c";
+       Old = '            (void)InterlockedDecrement((LONG *)&AwDrainsActive);'; New = '';
+       Expected = "inline drain: count back to zero after the drain" },
+    @{ Name = "inline-ignores-dpc-wait"; File = "rdcuclaw.c";
+       Old = '!dev->DpcPaused && !dev->DpcWait &&'; New = '!dev->DpcPaused &&';
+       Expected = "inline DPC wait: answer queued" },
+    @{ Name = "inline-ignores-reset-entry"; File = "rdcuclaw.c";
+       Old = '!dev->InEntry && AwInlineActive'; New = 'AwInlineActive';
+       Expected = "inline reset entry: answer queued" },
+    @{ Name = "inline-ignores-global-owner"; File = "rdcuclaw.c";
+       Old = ('AwInlineActive == 0 && AwDrainsActive == 0 &&' + "`r`n" +
+              '        s->State == AW_S_BUSY && !s->InSubmit && s->Cancelling == 0 && !s->NotSent) {' + "`r`n" +
+              '        /* InterlockedIncrement returns the new count. */' + "`r`n" +
+              '        if (InterlockedIncrement((LONG *)&AwInlineActive) != 1) {')
+       New = ('AwInlineActive >= 0 && AwDrainsActive == 0 &&' + "`r`n" +
+              '        s->State == AW_S_BUSY && !s->InSubmit && s->Cancelling == 0 && !s->NotSent) {' + "`r`n" +
+              '        if (InterlockedIncrement((LONG *)&AwInlineActive) < 1) {')
+       Expected = "inline cross-binding: nested answer queued on the second binding" },
+    @{ Name = "inline-returns-success"; File = "rdcuclaw.c";
+       Old = ('        return STATUS_MORE_PROCESSING_REQUIRED;' + "`r`n" + '    }' + "`r`n" + 'queue:')
+       New = ('        return STATUS_SUCCESS;' + "`r`n" + '    }' + "`r`n" + 'queue:')
+       Expected = "slot completion: leaves the IRP with the adapter" },
+    @{ Name = "queued-slot-returns-success"; File = "rdcuclaw.c";
+       Old = ("    /* the IRP stays the adapter's, reused for the slot's next transfer */" + "`r`n" +
+              '    return STATUS_MORE_PROCESSING_REQUIRED;')
+       New = '    return STATUS_SUCCESS;'
+       Expected = "slot completion: leaves the IRP with the adapter" },
+    @{ Name = "inline-no-busy-owner"; File = "rdcuclaw.c"; Old = ('        dev->DpcBusy = TRUE;' + "`r`n" + '        s->State = AW_S_QUEUED;'); New = '        s->State = AW_S_QUEUED;' },
+    @{ Name = "inline-no-irql-check"; File = "rdcuclaw.c"; Old = 'dev->InlineRetire && irql == DISPATCH_LEVEL &&'; New = 'dev->InlineRetire &&' },
+    @{ Name = "inline-ignores-sender"; File = "rdcuclaw.c"; Old = 's->State == AW_S_BUSY && !s->InSubmit && s->Cancelling == 0 && !s->NotSent'; New = 's->State == AW_S_BUSY && s->Cancelling == 0 && !s->NotSent' },
+    @{ Name = "inline-ignores-done-list"; File = "rdcuclaw.c"; Old = '!dev->DpcPaused && !dev->DpcWait && dev->DoneHead == NULL &&'; New = '!dev->DpcPaused && !dev->DpcWait &&' },
+    @{ Name = "inline-unbounded"; File = "rdcuclaw.c";
+       Old = ('    if (dev->DoneHead != NULL) {' + "`r`n" + '        (void)KeInsertQueueDpc(&dev->Dpc, NULL, NULL);' + "`r`n" + '        KeReleaseSpinLock(&dev->Lock, irql);' + "`r`n" + '    } else {' + "`r`n" + '        AwDpcEnd(dev, irql);' + "`r`n" + '    }')
+       New = ('    while ((s = dev->DoneHead) != NULL) {' + "`r`n" +
+              '        dev->DoneHead = s->Next;' + "`r`n" +
+              '        if (dev->DoneHead == NULL) dev->DoneTail = NULL;' + "`r`n" +
+              '        dev->DoneCount--;' + "`r`n" +
+              '        KeReleaseSpinLock(&dev->Lock, irql);' + "`r`n" +
+              '        (void)AwFinish(s);' + "`r`n" +
+              '        KeAcquireSpinLock(&dev->Lock, &irql);' + "`r`n" + '    }' + "`r`n" +
+              '    AwDpcEnd(dev, irql);') },
+    @{ Name = "inline-no-dpc-handoff"; File = "rdcuclaw.c";
+       Old = ('    if (dev->DoneHead != NULL) {' + "`r`n" + '        (void)KeInsertQueueDpc(&dev->Dpc, NULL, NULL);')
+       New = '    if (dev->DoneHead != NULL) {' },
+    @{ Name = "inline-skips-tail"; File = "rdcuclaw.c";
+       Old = ('    } else {' + "`r`n" + '        AwDpcEnd(dev, irql);' + "`r`n" + '    }')
+       New = ('    } else {' + "`r`n" + '        dev->DpcBusy = FALSE;' + "`r`n" + '        KeReleaseSpinLock(&dev->Lock, irql);' + "`r`n" + '    }') },
+    @{ Name = "inline-ignores-opt-in"; File = "rdcuclaw.c"; Old = 'dev->InlineRetire && irql == DISPATCH_LEVEL &&'; New = 'irql == DISPATCH_LEVEL &&' },
+    @{ Name = "dpc-no-inline-credit-reset"; File = "rdcuclaw.c";
+       Old = '    dev->InlineRun = 0;' + "`r`n" + '#endif' + "`r`n" + '    budget = dev->DoneCount + AW_DPC_LATE;'
+       New = '#endif' + "`r`n" + '    budget = dev->DoneCount + AW_DPC_LATE;'
+       Expected = "inline credit: renewed after the DPC" },
+    @{ Name = "dpc-no-stack-end"; File = "rdcuclaw.c"; Perf = $true;
+       Old = "            RdcuIoTrTurn(RDCU_IOT_URB, start, items, done, 0, 0);`r`n#endif`r`n#ifdef RDCU_IP_STACK`r`n            RdcuIoPerfStackEnd(&stack);`r`n#endif"
+       New = "            RdcuIoTrTurn(RDCU_IOT_URB, start, items, done, 0, 0);`r`n#endif`r`n#ifdef RDCU_IP_STACK`r`n#endif"
+       Expected = "perf stack: DPC return restores the enclosing scope" },
     @{ Name = "dpc-run-unbounded"; File = "rdcuclaw.c"; Old = "        if (s != NULL && budget == 0 && !dev->DpcWait) {"; New = "        if (s != NULL && budget == 0xFFFFFFFFUL && !dev->DpcWait) {" },
     @{ Name = "dpc-budget-drops-answered"; File = "rdcuclaw.c"; Old = "    budget = dev->DoneCount + AW_DPC_LATE;"; New = "    budget = AW_DPC_LATE;" },
     @{ Name = "dpc-pause-without-timer"; File = "rdcuclaw.c"; Old = "            (void)KeSetTimer(&dev->DpcTimer, due, &dev->Dpc);"; New = "            (void)due;" },
@@ -504,6 +644,7 @@ function Build-K {
     if ($Bulk) { $srcs = @($BTest) }
     if ($Midi) { $srcs = @($WTest) }
     foreach ($u in $KUnits) {
+        if (-not $Bulk -and -not $Midi -and $u -eq "rdcuclaw.c") { continue }
         if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $u))) { $srcs += (Join-Path $From $u) } else { $srcs += (Join-Path $Adapt $u) }
     }
     if ($Bulk) {
@@ -520,7 +661,17 @@ function Build-K {
     }
     # the test's kernel before any kit's
     $incs = @($KFake, $Adapt, $Inc, (Join-Path $Root "src\common"))
+    if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From "rdcuclck.h"))) { $incs = @($From) + $incs }
     if (-not $Bulk -and -not $Midi) {
+        # Include the adapter in the fixture so it can isolate overlapping
+        # guards. The altered copy still takes precedence in that include.
+        if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From "rdcuclaw.c"))) {
+            $incs = @($From) + $incs
+        }
+        $Opt += $(if ($Tool -eq "ow") { "-dRDCU_TEST_AW_INLINE" } else { "/DRDCU_TEST_AW_INLINE" })
+        if (-not ($Opt -match "RDCU_AW_INLINE_RETIRE=")) {
+            $Opt += $(if ($Tool -eq "ow") { "-dRDCU_AW_INLINE_RETIRE=1" } else { "/DRDCU_AW_INLINE_RETIRE=1" })
+        }
         $srcs += $UasUnits + @(Join-Path $CdromDir "rdcuomc.c")
         $incs += @($UasDir, $CdromDir)
         $Opt += $(if ($Tool -eq "ow") { "-dRDCU_TEST_UAS" } else { "/DRDCU_TEST_UAS" })
@@ -623,7 +774,90 @@ function Run-WLeg {
     return ($r.Code -eq 0 -and $last -match "^rdcumdwt: \d+ checks, 0 failures$")
 }
 
+function Test-TickClockMask {
+    param([string]$Text)
+    $body = [regex]::Match($Text, '(?s)\r\nULONG RdcuClClockMs\(void\)\r\n\{(.*?)\r\n\}')
+    $code = [regex]::Replace($body.Groups[1].Value, '(?s)/\*.*?\*/', '')
+    $save = '\s*#ifndef URBWDM_WDM_H\s+_asm \{\s*pushfd\s+pop eax\s+cli\s+mov flags, eax\s*\}\s*#endif'
+    $sample = '\s*high = RdcuClTickHigh\(&tickState, &low\);'
+    $lowOnly = '(?m)^#define RDCUCL_TICK_LOW\(\) \(\*\*\(volatile ULONG \*\*\)&KeTickCount\)\r?$'
+    $restore = '\s*#ifndef URBWDM_WDM_H\s+_asm \{\s*push flags\s+popfd\s*\}\s*#endif'
+    return ($body.Success -and $Text -cmatch $lowOnly -and $code -cmatch ('#if defined\(_M_IX86\)' + $save + $sample + $restore + '\s*return RdcuClTickMs\(low, high, f\);\s*#else'))
+}
+
+function Test-InlineRetireDefault {
+    param([string]$Text)
+    return ($Text -cmatch '(?m)^#ifndef RDCU_AW_INLINE_RETIRE\s+#define RDCU_AW_INLINE_RETIRE 0\s+#endif\r?$')
+}
+
+function Test-UasBuildOptIn {
+    param([string]$Text)
+    $tokens = $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errors)
+    if ($errors.Count -ne 0) { return $false }
+
+    $switches = @{
+        "RDCU_AW_INLINE_RETIRE=1" = 'InlineRetire'
+        "RDCU_IV_DIRECT=1" = 'DirectRequest'
+        "RDCU_IV_DIRECT=2" = 'DirectRaise'
+    }
+    $flags = $ast.FindAll({
+        param($node)
+        ($node -is [System.Management.Automation.Language.StringConstantExpressionAst] -or
+         $node -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) -and
+            $node.Value -match 'RDCU_(AW_INLINE_RETIRE|IV_DIRECT)='
+    }, $true)
+    $seen = @{}
+    foreach ($flag in $flags) {
+        if ($flag.Value -cnotmatch '^/D(RDCU_AW_INLINE_RETIRE=1|RDCU_IV_DIRECT=[12])$') { return $false }
+        $define = $Matches[1]
+        $assignment = $flag.Parent.Parent
+        if ($assignment -isnot [System.Management.Automation.Language.AssignmentStatementAst] -or
+            $assignment.Operator -ne 'PlusEquals') { return $false }
+        $block = $assignment.Parent
+        $branch = $block.Parent
+        if ($branch -isnot [System.Management.Automation.Language.IfStatementAst] -or
+            $branch.Clauses[0].Item2 -ne $block -or
+            $branch.Clauses[0].Item1.Extent.Text -cne ('$' + $switches[$define])) { return $false }
+        $seen[$define] = $true
+    }
+    return ($seen.Count -eq $switches.Count)
+}
+
 $bad = $false
+$whText = [System.IO.File]::ReadAllText((Join-Path $Adapt "rdcuclwh.c"))
+if (Test-TickClockMask $whText) {
+    Write-Host "x86 tick clock: interrupts masked during the sample and carry, flags restored"
+} else {
+    Write-Host "x86 tick clock: SOURCE CHECK FAILED"
+    $bad = $true
+}
+$awHeader = [System.IO.File]::ReadAllText((Join-Path $Adapt "rdcuclaw.h"))
+$uasBuild = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "build-uasfe.ps1"))
+if (-not (Test-InlineRetireDefault $awHeader) -or -not (Test-UasBuildOptIn $uasBuild)) {
+    Write-Host "UAS build defaults: SOURCE CHECK FAILED"
+    $bad = $true
+}
+if (-not $NoMutants -and -not $bad) {
+    $altered = $awHeader.Replace("#define RDCU_AW_INLINE_RETIRE 0", "#define RDCU_AW_INLINE_RETIRE 1")
+    if ($altered -ceq $awHeader -or (Test-InlineRetireDefault $altered)) {
+        Write-Host "altered copy inline-retire-default-on: NOT CAUGHT"
+        $bad = $true
+    } else {
+        Write-Host "altered copy inline-retire-default-on: caught"
+    }
+    foreach ($define in @("RDCU_AW_INLINE_RETIRE=1", "RDCU_IV_DIRECT=1", "RDCU_IV_DIRECT=2")) {
+        $at = $uasBuild.IndexOf("/D$define", [System.StringComparison]::Ordinal)
+        $after = $uasBuild.IndexOf("`n", $at) + 1
+        $altered = $uasBuild.Insert($after, ('    $cf86 += "/D' + $define + '"' + "`r`n"))
+        if (Test-UasBuildOptIn $altered) {
+            Write-Host ("altered copy unconditional {0}: NOT CAUGHT" -f $define)
+            $bad = $true
+        } else {
+            Write-Host ("altered copy unconditional {0}: caught" -f $define)
+        }
+    }
+}
 # PortCls is outside the fake kernel. Check the WDM calls into the tested
 # wait and glue-stop paths as well as running the host fixtures below.
 $MidiWdm = Get-Content -Raw -LiteralPath (Join-Path $MidiDir "rdcumdwd.cpp")
@@ -648,9 +882,12 @@ try {
     foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
     $klegs = @(@{ Name = "k-msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "k-msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
     foreach ($l in $klegs) { if (-not (Run-KLeg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    if (-not (Run-KLeg "k-msvc6-inline-off" "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=0"))) { $bad = $true }
     if (-not (Run-KLeg "k-msvc6-iso-trace" "cl" @("/MD", "/Za", "/Od") -IsoTrace)) { $bad = $true }
     if (-not (Run-KLeg "k-msvc6-heartbeat" "cl" @("/MD", "/Za", "/Od") -Heartbeat)) { $bad = $true }
+    if (-not (Run-KLeg "k-msvc6-ticks" "cl" @("/MD", "/Za", "/Od", "/DRDCU_CLOCK_TICKS"))) { $bad = $true }
     if (-not (Run-KLeg "k-msvc6-perf" "cl" @("/MD", "/Za", "/Od") -Perf)) { $bad = $true }
+    if (-not (Run-KLeg "k-msvc6-perf-inline-off" "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=0") -Perf)) { $bad = $true }
     if (-not (Run-KLeg "k-msvc6-perf-loge9" "cl" @("/MD", "/Za", "/Od") -Perf -Heartbeat)) { $bad = $true }
     $blegs = @(@{ Name = "b-msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "b-msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
     foreach ($l in $blegs) { if (-not (Run-BLeg $l.Name "cl" $l.Opt)) { $bad = $true } }
@@ -695,7 +932,8 @@ try {
         # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
         $verdicts = Invoke-AlteredCopies -Items $KMutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar-k") -Body {
             param($mu)
-            $text = [System.IO.File]::ReadAllText((Join-Path $Adapt $mu.File))
+            $sourceDir = if ($mu.File -eq "rdcuiprf.h") { Join-Path $Root "src/common" } else { $Adapt }
+            $text = [System.IO.File]::ReadAllText((Join-Path $sourceDir $mu.File))
             $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
             if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
             if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
@@ -708,13 +946,43 @@ try {
                 if ($end -lt 0) { Write-Host "altered copy $($mu.Name): unlock not found"; return "not applied" }
                 $altered = $altered.Remove($end, $drop.IndexOf("`n") + 1)
             }
+            if ($mu.ContainsKey("Setup")) {
+                $setup = $mu.Setup
+                $at = $altered.IndexOf($setup.Old, [System.StringComparison]::Ordinal)
+                if ($at -lt 0 -or $altered.IndexOf($setup.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) {
+                    Write-Host "altered copy $($mu.Name): expected one setup fragment in $($mu.File)"
+                    return "not applied"
+                }
+                $altered = $altered.Substring(0, $at) + $setup.New + $altered.Substring($at + $setup.Old.Length)
+            }
             [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $altered, (New-Object System.Text.ASCIIEncoding))
-            if ($mu.File -eq "rdcuipwd.h") {
+            if ($mu.ContainsKey("Source")) {
+                if (Test-TickClockMask $altered) {
+                    Write-Host "altered copy $($mu.Name): NOT CAUGHT by the source check"
+                    return "not caught"
+                }
+                Write-Host "altered copy $($mu.Name): caught by the source check"
+                return "caught"
+            }
+            if ($mu.File -eq "rdcuipwd.h" -or $mu.File -eq "rdcuiprf.h") {
                 Copy-Item -LiteralPath (Join-Path $Adapt "rdcuclwh.c") -Destination $dir
             }
-            $exe = Build-K $dir "cl" @("/MD", "/Za", "/Od") $dir -Heartbeat:($mu.ContainsKey("Heartbeat")) -Perf:($mu.ContainsKey("Perf"))
+            if ($mu.File -eq "rdcuiprf.h") {
+                Copy-Item -LiteralPath (Join-Path $Adapt "rdcuipwd.h") -Destination $dir
+            }
+            $opts = @("/MD", "/Za", "/Od")
+            if ($mu.ContainsKey("Tick")) { $opts += "/DRDCU_CLOCK_TICKS" }
+            $exe = Build-K $dir "cl" $opts $dir -Heartbeat:($mu.ContainsKey("Heartbeat")) -Perf:($mu.ContainsKey("Perf"))
             if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
             $r = Run-One $exe
+            if ($mu.ContainsKey("Expected")) {
+                $failed = $r.Text | Where-Object { $_ -clike "FAIL line *: $($mu.Expected)" } | Select-Object -First 1
+                if ($r.Code -eq 0 -or -not $failed) {
+                    Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE EXPECTED CHECK"
+                    return "not caught"
+                }
+                Write-Host "altered copy $($mu.Name): caught ($failed)"
+            }
             # caught by a failed check, a fatal stop or a fault: any exit but 0
             if ($mu.ContainsKey("Show") -and $r.Code -ne 0) {
                 Write-Host "altered copy $($mu.Name): exit $($r.Code)"
@@ -807,6 +1075,7 @@ try {
         $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
         if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
         if (-not (Run-KLeg "k-wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+        if (-not (Run-KLeg "k-wdk71-amd64-ticks" "cl" @("/MT", "/O2", "/DRDCU_CLOCK_TICKS"))) { $bad = $true }
         if (-not (Run-BLeg "b-wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
         if (-not (Run-WLeg "w-wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
     }

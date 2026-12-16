@@ -161,6 +161,12 @@ $EngineRunLimit = 60
 # When an edit removes a helper's only call, sizeof keeps a reference
 # without running the helper or changing the planted fault.
 $EngineMutants = @(
+    @{ Name = "perf-loses-final-status-irp";
+       Edits = @(, @("req->PerfRoute.FinalStatus = x->PerfStatusIrp;",
+                    "req->PerfRoute.FinalStatus = 0;")) },
+    @{ Name = "perf-loses-previous-status";
+       Edits = @(, @("req->PerfRoute.PreviousStatus = u->PerfLastStatus[lun];",
+                    "req->PerfRoute.PreviousStatus = 0;")) },
     @{ Name = "command-submit-refusal-loses-proof"; Rule = "lose the command-pipe submission refusal before completion";
        Edits = @(, @("x->Slot->CommandRefused = TRUE;", "x->Slot->CommandRefused = FALSE;")) },
     @{ Name = "refused-command-preposted-data-uncertain"; Rule = "treat a zero-byte data cancel as uncertain after the command IU was refused";
@@ -673,11 +679,13 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
+            if ($Name -eq "rdcuastx") { $i += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF") }
             $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
             if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
+            if ($Name -eq "rdcuastx") { $i += @("-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF") }
             $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
             if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
@@ -928,12 +936,11 @@ foreach ($c in $Compiler) {
         $env:LIB = $oldLib
     }
 }
-if (-not $NoMutants) {
-    # Mapper policy is in the front end. Use its WDM fixture and the same
-    # fragment checks as the standalone front-end suite.
-    $ps = (Get-Process -Id $PID).Path
-    & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-uasfe.ps1") -MapperOnly -AlterJobs $AltJobs -Out (Join-Path $Out "mapper")
-    if ($LASTEXITCODE -ne 0) { $bad = $true }
-}
+# The front-end fixture explicitly builds inline retirement both ways.
+$ps = (Get-Process -Id $PID).Path
+$front = @("-MapperOnly", "-AlterJobs", $AltJobs, "-Out", (Join-Path $Out "mapper"))
+if ($NoMutants) { $front += "-NoMutants" }
+& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-uasfe.ps1") @front
+if ($LASTEXITCODE -ne 0) { $bad = $true }
 if ($bad) { exit 1 }
 exit 0

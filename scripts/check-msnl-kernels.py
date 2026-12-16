@@ -1,9 +1,11 @@
 """Read the sampled NT kernels through the host test's loaded-image walk.
 
 Build the test with test-msnl.ps1. Pass its baseline executable and the
-two externally held ntoskrnl.exe files (NT 3.51, then NT 4.0). Each file
+four externally held ntoskrnl.exe files (NT 3.1, 3.5, 3.51, then 4.0). Each file
 is checked against its SHA-256 and mapped by its section table, and its
 export RVAs are read here, apart from the resolver, for the test to match.
+The anchor is ZwCreateFile, the production resolver's; the test reports its
+distance from the kernel header in pages.
 Uses the Python standard library alone.
 """
 
@@ -19,10 +21,12 @@ import tempfile
 
 
 SAMPLES = (
+    ("NT 3.1", "3a73765d37b3254ae711a9043cdcd03ba1d22a3ca6b12737775224dbc99a305f"),
+    ("NT 3.5", "53fbab64fc65db823540bb6987ffeac0b869b09744739c94eb5cdd1ecf3eea58"),
     ("NT 3.51", "16a0f9e28f3e8fba93ff5383cb477667a0dc11b5726ca36805c5545836f20fe1"),
     ("NT 4.0", "50732823246e25e6165cc309aeb6291b062e3c7f2c5cffeb6ee7c21d3b5869af"),
 )
-NAMES = (b"ZwLoadDriver", b"ZwCreateSymbolicLinkObject",
+NAMES = (b"ZwCreateFile", b"ZwCreateSymbolicLinkObject",
          b"ZwOpenSymbolicLinkObject", b"ZwMakeTemporaryObject")
 
 
@@ -86,11 +90,13 @@ def check(exe, paths, work):
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("test_exe", type=Path)
+    args.add_argument("nt31", type=Path)
+    args.add_argument("nt35", type=Path)
     args.add_argument("nt351", type=Path)
     args.add_argument("nt40", type=Path)
     args.add_argument("--work", required=True, type=Path)
     options = args.parse_args()
-    check(options.test_exe.resolve(), (options.nt351, options.nt40), options.work)
+    check(options.test_exe.resolve(), (options.nt31, options.nt35, options.nt351, options.nt40), options.work)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,11 @@
 #include <ntddk.h>
 #include "rdcumsnl.h"
 
-NTSYSAPI NTSTATUS NTAPI ZwLoadDriver(IN PUNICODE_STRING DriverServiceName);
+NTSYSAPI NTSTATUS NTAPI ZwCreateFile(OUT PHANDLE FileHandle, IN ACCESS_MASK DesiredAccess,
+                                    IN POBJECT_ATTRIBUTES ObjectAttributes, OUT PIO_STATUS_BLOCK IoStatusBlock,
+                                    IN PLARGE_INTEGER AllocationSize, IN ULONG FileAttributes,
+                                    IN ULONG ShareAccess, IN ULONG CreateDisposition, IN ULONG CreateOptions,
+                                    IN PVOID EaBuffer, IN ULONG EaLength);
 
 /* Microsoft PE format, DOS stub, COFF file header and PE32 data directories. */
 #define PE_OFFSET          0x3CUL
@@ -58,7 +62,8 @@ static PUCHAR NtExport(PUCHAR Base, ULONG Size, ULONG Rva, ULONG Bytes, const ch
     return NULL;
 }
 
-static BOOLEAN NtLinkExports(PUCHAR Base, PUCHAR Anchor, NT_LINK_ROUTINES *Routines)
+static BOOLEAN NtLinkExports(PUCHAR Base, PUCHAR Anchor, const char *AnchorName,
+                             NT_LINK_ROUTINES *Routines)
 {
     PUCHAR pe, coff, optional, create, open, temporary;
     ULONG offset, size, rva, bytes;
@@ -85,7 +90,7 @@ static BOOLEAN NtLinkExports(PUCHAR Base, PUCHAR Anchor, NT_LINK_ROUTINES *Routi
     if (size < offset + PE_OPTIONAL + PE_EXPORT_RVA + 8 ||
         size <= (ULONG_PTR)Anchor - (ULONG_PTR)Base || size > 16UL * 1024 * 1024 ||
         rva == 0 || rva >= size || bytes < PE_EXPORT_MIN || bytes > size - rva ||
-        NtExport(Base, size, rva, bytes, "ZwLoadDriver") != Anchor) {
+        NtExport(Base, size, rva, bytes, AnchorName) != Anchor) {
         return FALSE;
     }
     create = NtExport(Base, size, rva, bytes, "ZwCreateSymbolicLinkObject");
@@ -100,18 +105,27 @@ static BOOLEAN NtLinkExports(PUCHAR Base, PUCHAR Anchor, NT_LINK_ROUTINES *Routi
     return TRUE;
 }
 
-static BOOLEAN NtFindLinkRoutines(PUCHAR Anchor, ULONG_PTR Floor, NT_LINK_ROUTINES *Routines)
+static BOOLEAN NtFindLinkRoutines(PUCHAR Anchor, const char *AnchorName, ULONG_PTR Floor,
+                                  NT_LINK_ROUTINES *Routines)
 {
     ULONG_PTR page = (ULONG_PTR)Anchor & ~(ULONG_PTR)(PAGE_SIZE - 1);
     ULONG i;
 
+    if (page < Floor) {
+        return FALSE;
+    }
+
     /* SizeOfImage is unknown until a candidate header is found. Bound
        the walk independently and stop if a page cannot be read. */
     __try {
-        for (i = 0; i < 256 && page >= Floor; i++, page -= PAGE_SIZE) {
-            if (NtLinkExports((PUCHAR)page, Anchor, Routines)) {
+        for (i = 0; i < 256; i++) {
+            if (NtLinkExports((PUCHAR)page, Anchor, AnchorName, Routines)) {
                 return TRUE;
             }
+            if (page - Floor < PAGE_SIZE) {
+                break;
+            }
+            page -= PAGE_SIZE;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return FALSE;
@@ -121,5 +135,8 @@ static BOOLEAN NtFindLinkRoutines(PUCHAR Anchor, ULONG_PTR Floor, NT_LINK_ROUTIN
 
 BOOLEAN RdcuMsNtLinkRoutines(NT_LINK_ROUTINES *Routines)
 {
-    return NtFindLinkRoutines((PUCHAR)ZwLoadDriver, 0x80000000UL, Routines);
+    /* WDMHOST rebinds ZwLoadDriver to its own stub on NT before 5.0 and
+       does not rebind ZwCreateFile, whose import points into the kernel
+       image. The same anchor serves hosted and native NT. */
+    return NtFindLinkRoutines((PUCHAR)ZwCreateFile, "ZwCreateFile", 0x80000000UL, Routines);
 }

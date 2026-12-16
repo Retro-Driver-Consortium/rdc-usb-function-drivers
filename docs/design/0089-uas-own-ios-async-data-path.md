@@ -347,6 +347,10 @@ cancel. Completing inside arbitrary IRP completions does not establish
 the same ordering. Consuming answers in an HCD pass would need an
 explicit handoff from the HCD after it drops its completion ownership.
 
+Proposed amendment, section 18.3: only in a build with -InlineRetire (off by
+default, native own-IOS units on Windows 98 and ME) one answered slot may be
+retired in the completion routine under stated conditions.
+
 Exercise one kick for ingress, asynchronous depth-one pieces, inline
 DONE and SEND, publication at the final scan, stale direct dispatch
 during a batch pause, and stopped-unit callback reentry. Verify that
@@ -567,7 +571,7 @@ What changes:
   publishes still enters through its own publication.
 - The adapter's deferred completion boundary of section 12 stays: the
   turn runs in the adapter's DPC after it has retired the slot, never in
-  an IRP completion routine. The one payload copy (sections 13 and 15)
+  an IRP completion routine. (Proposed amendment, section 18.3: only in a build with -InlineRetire, off by default.) The one payload copy (sections 13 and 15)
   is unchanged. WINWDM keeps its relay; work-context completions (a
   drain) keep the queued calldown.
 - The snapshot line `continue arms= expires=` gains `inline=`, the
@@ -664,3 +668,91 @@ flush, and this change does not reduce it. No hardware figure of any
 phase exists yet. The 98 SE load leg ends in the system's post-load stall
 at the step limit on the parent and on the candidate alike, so it is a
 limit of the rig and the system, not of this change.
+
+## 18. Per-piece host overhead on Windows 98 SE: clock, ingress turn, completion retire
+
+Status: 18.1 (the tick clock) is the shipped default of the UAS and storage images. 18.2 and 18.3 are PROPOSED, built only as the measurement variants of 18.4: both are off in the default build, because each reverses a recorded position (section 8 and sections 12 and 17), and the maintainers decide after a real-machine reading. After the reading of 18.5 (B and C gave no gain over A), 18.2 and 18.3 stay measurement-only and A stays the default. For the opt-in of 18.3 this section supersedes the deferred-boundary paragraph of section 12 and the "never in an IRP completion routine" bullet and item 6 of section 17.
+
+Roadmap task 5.9. Evidence: counters of the own-IOS path on a real laptop (Windows 98 SE, UAS drive at 5 Gbps, one command in flight, 63 KiB commands): 461 us per piece with the counters off, about 140 MB/s in a 1000 MB sequential run, against about 207 MB/s for xHCI98 on the same port and drive with the same command size and depth. The gap is about 150 us per piece of host path, not queueing or size. Three costs are taken out; none changes what is sent to the device. Larger IOPs or several commands in flight are not part of this section.
+
+### 18.1 A millisecond tick clock for the per-piece path (RDCU_CLOCK_TICKS)
+
+IvNow, the engine's RdcuClClockMs and the timer arithmetic of the WDM host read KeQueryInterruptTime several times per command; on Windows 98 that clock can be backed by the 8254 timer chip (a port read of the order of 20 us each; not measured here). With RDCU_CLOCK_TICKS (set by the UAS and storage image builds, `-NoTickClock` turns it off) both read the tick count times KeQueryTimeIncrement, as a 16.16 factor with no 64-bit division (`src/adapt/rdcuclck.h`). IvNow calls RdcuClClockMs so the acceptance stamp and the engine's deadlines stay one clock. Other drivers that link the WDM host keep the interrupt-time clock.
+
+- Resolution: the clock moves in steps of KeQueryTimeIncrement, which is read at run time; the value on Windows 98 SE is not recorded here (10 ms in the WINWDM host, possibly 55 ms natively). Every deadline the per-piece path checks is in seconds (the IOS deadline, the active cap, the admission credit, the qualification window) and tolerates an error of one step either way. Short intervals (the 10 ms asynchronous busy test, the storage worker's rest and turn windows of 10 and 30 ms, the 1 ms watchdog and engine nudges) can become eligible up to one step late or early; they pace fairness and retries, not correctness. A timer woken before the clock has moved re-arms for the positive remainder and cannot spin.
+- On x86 the clock reads only the low word of KeTickCount through the import slot because the kernel's high words can be unreliable on Windows 98. A software high word carries the count across each low-word wrap. A decrease greater than half the low-word range counts as a wrap. Smaller decreases and a decrease of exactly half the range keep the previous sample. Read the clock with fewer than 2^31 ticks between samples, about 248 days at 10 ms or 388 days at 15.625 ms. After a missed wrap the clock holds at the last sample until the low word passes it again. This can take up to half a wrap, about 248 days at 10 ms. Deadlines do not expire and short pacing windows do not become eligible during the hold. Timers re-arm without spinning. Saving and restoring the interrupt flags around the sample and update protects a single processor and preserves a caller's clear IF. On multiprocessor x86 NT the mask is local. A compare-exchange on the observed low word gives the carry to one reader. On contention the reader retries once with a fresh sample. After a second lost exchange the helper returns the published pair. The helper returns the low word it chose along with the high word. The low-word exchange and high-word increment are separate, so a reader at the wrap instant can still return a clock value off by 2^32 ticks, about 31 days in the 32-bit millisecond clock at 15.625 ms. The amd64 images read the full count.
+- Both KeTickCount and KeQueryTimeIncrement are exported by Windows 98 first edition, Second Edition and ME.
+
+### 18.2 The calldown turn from the request routine (RDCU_IV_DIRECT)
+
+Today RdcuMsIsRequest pushes the IOP and publishes a wake, and the calldown turn runs when the queued DPC is dispatched (the `in` phase of record 0095, tens of microseconds on Windows 98). New: the request routine first asks the side's Direct entry. For a live timed IOP only (not the stopped path, not an untimed side) and only native IOS, Direct runs the same turn as an Inline completion, through the same gate.
+
+Refusals (the wake is then published exactly as before): the side lock is owned or about to be (IvLockOwned counts from before KeAcquireSpinLock to after KeReleaseSpinLock; IOS ingress can arrive on top of a holder in a work thread, the watchdog or an answer, and the turn takes the lock); the caller's interrupt flag is clear (native IOS can publish with it clear; a whole turn must not run masked); the gate is running, reserved or paused; the IRQL is above DISPATCH_LEVEL; an answer is being delivered outside a turn (IsAnswering: the watchdog or timeout answers, whose callback could publish the next IOP while the answered IOP is still held); in mode 1, the IRQL is below DISPATCH_LEVEL. The checks and the gate take are one interrupts-masked interval; in mode 2 the IRQL is raised inside it, right after the take (raising does not dispatch DPCs), so the IOS caller cannot be switched out owning the turn.
+
+Modes: 0 off (the default of every image); 1 only a caller already at DISPATCH_LEVEL (`-DirectRequest`, measurement variant C); 2 also a caller below DISPATCH_LEVEL, raised for the turn and lowered after (`-DirectRaise`, variant D, test only). The default stays 0 because, in mode 1, the only callers Direct can accept are contexts that are not ours, which is exactly where the turn's other locks (the engine's, the unit host's, the adapter's device lock, the bus driver's) are not guarded by an ordering of ours; it becomes a candidate default only after a real-machine reading shows a non-zero `direct=` count and the accepting contexts have been identified. The raise inside the interrupts-masked interval of mode 2 is unproven on Windows 98. Mode 2 is the raise-then-lower that section 8 rejected for publication (lowering can drain pending DPCs on the IOS caller's stack, and IOS can enter with the IRQL recorded as PASSIVE in an event or interrupt chain); it is a test build until a Windows 98 SE reading shows a gain and no fault, and the maintainers decide. Mode 1 helps only where IOS already calls at DISPATCH_LEVEL; the snapshot's `direct=` counter says how often that is. The Inline entry of section 17 shares the same take and now also refuses with interrupts off or the side lock owned; both conditions were not tested there before. The storage (Bulk-Only) image builds with 0.
+
+Why it stays bounded: one owner (the gate). A request made inside any turn, including an IOS callback that publishes the next IOP, finds the gate running and only owes a wake; no turn nests, so the stack holds at most one turn plus, in mode 2, one DPC drain after the lowering. The turn is the calldown's, with its budgets of eight and its pause timer. No worker, no new timer or lock. The acceptance stamp is written by IvPush before the attempt and not touched. Not measured: stack use on the Windows 98 ring-0 stack. The chain on the stack is the IOS request, the turn, the engine submit, the adapter send and one IoCallDriver into the bus driver; one IOS callback chain of an earlier completion does run inside the turn (the callback is delivered from it, and its own request is refused by the gate); the frames below the request are the IOS caller's, from a context that is not known. So no figure follows from the code. The performance build records the bytes our chain uses (18.3, last paragraph); the headroom itself cannot be read on Windows 98, which exports no stack-limit call. Neither mode is made a default without that reading.
+
+### 18.3 Retiring the answered slot in the completion routine (RDCU_AW_INLINE_RETIRE)
+
+The proposed build opt-in `-InlineRetire` defaults off and is for
+single-processor NTKERN own-IOS UAS units. The adapter keeps the deferred
+boundary of sections 12 and 17 in default builds. With the opt-in,
+AwSlotDone can deliver the core completion and the section 17 turn and
+IOS callback in the lower stack's completion context. The entry must be
+at DISPATCH_LEVEL with interrupts enabled, an idle adapter, and no
+teardown or hold. Queue answers while a pipe is marked draining, while
+a drain on any function of this driver can be inside the lower stack's abort, or
+while a reset entry runs. The slot must be busy and out of its own submit or
+cancel. A different slot's submit or cancel can be on the stack.
+
+The lower stack must deliver the answer from a native kernel DPC or
+synchronously from the caller's submit or cancel, with its locks and
+completion-list ownership released before IoCompleteRequest. This is an
+assumption about every lower stack of Windows 98 SE and ME, not a
+reading: nothing here proves it for any of them. This
+permits a submit from the completion and keeps the callback off an
+interrupted lock holder's stack. An ISR or VMM event over an emulated
+DISPATCH_LEVEL does not provide this ordering. The xHCI98
+uasXferDone-to-uasPump path is a precedent for submitting in a bus
+completion. Qualification of the completion paths on the intended
+stacks remains a condition of shipping this option. The drain count excludes
+aborts sent by other drivers on the same controller, which rely on this
+completion-ordering assumption and its qualification.
+
+DpcBusy gives each function one inline owner, including for rundown.
+A driver-wide interlocked count also guards the completion callback,
+so answers on any binding during that callback go on the done list.
+The host test delivers answers at dispatch level during a drain on
+another binding on the same lower stack and during reset entry. It
+checks that the drain count and inline guard are released and that
+both completion paths keep ownership of the IRP. The IOS side's gate allows one
+calldown turn at a time. After 32 inline retires since the adapter's last DPC run, a further
+answer goes to the adapter DPC. The DPC renews the inline credit, keeps
+ownership while paused and still allows 32 late slots per run before
+its 1 ms pause. The DPC also takes any answers queued during an inline
+callback.
+
+The stack probes are compiled into every x86 image of the UAS driver and run only while the counters are on (RdcUsbUasPerf); AwDpcRun and AwSend changed in the default build for them. They measure bytes from the top of each chain to the
+adapter send just before IoCallDriver. The snapshot reports the maximum
+and sample count for inline retirement, the adapter DPC, a Direct
+request and an Inline IOS turn. The measurement covers the driver's
+part of the chain and cannot determine the remaining kernel stack.
+Windows 98 SE and ME stack figures and throughput readings are pending,
+as is the maintainers' shipping decision.
+
+### 18.4 How to measure
+
+A real machine only; a host or an emulator reading says nothing about the 8254. Same machine, port, drive and benchmark as the earlier readings (sequential 1000 MB, three passes, counters off). Build variants of the UAS image: A the default build (tick clock alone); B A plus the inline retire (`-InlineRetire`); C B plus the direct request, mode 1 (`-InlineRetire -DirectRequest`); D B plus the direct request, mode 2 (`-InlineRetire -DirectRaise`, test only). Take MB/s from counters-off runs. Counters-on runs give per-piece phases: the `inline=` and `direct=` counts, hops per piece (expected to fall from about 1.84 + 1 towards 0 + 0), the `d`, `in`, `p` and `ios-turn` phases of record 0095, and, on B to D, the stack maxima of our chains (the stack line of the snapshot). Variants C and D are run only on a test machine whose disk contents can be lost: a hang or corruption in C or D is a reading, not a regression of A or B. Success is the sequential rate moving from about 140 towards 175 to 200 MB/s with no freeze, error box or Disk Write Error and the counters-off and counters-on runs finishing normally.
+
+Host tests: [uas-98se-host-path.md](../testing/uas-98se-host-path.md).
+
+### 18.5 Reading of variants A, B and C
+
+A real-machine reading of variants A, B and C of 18.4 (one machine, one port, one drive, sequential 1000 MB, three passes, counters off; a single reading) gave 130 to 140 MB/s for each of the three. B (inline retire) and C (inline retire with the direct request) therefore gain nothing measurable over A, the tick clock alone, which stays the default. B, C and D stay opt-in measurement builds, off in every shipped image, and are not proposed for shipping. On the same machine and drive xHCI98 gives about 207 MB/s; it replaces both the UAS driver and the bus driver, so that figure does not locate the gap. The gap is not in the two costs B and C remove; the bus driver's URB path is the next candidate (rdc-usb-windows record 0263), measured by the bus driver's stage counters (rdc-usb-windows record 0264) and the class-side stamps of record 0095.
+
+### 18.6 The watchdog timer is armed once, not on every turn
+
+A real-machine reading with the counters on (one machine, one port, one drive) put the turn preamble at two turns per command and found nearly all of it in the watchdog scan, and within it the timer set: the scan reprogrammed the one-shot timer on every call, twice per calldown turn. The engine now keeps the due time of the timer it last armed (side lock). A scan sets the timer only when none is armed or when the nearest deadline falls before the armed due time; a scan that finds the armed timer early enough leaves it. When the timer fires, its DPC clears the due time and the scan arms the timer again for the nearest outstanding deadline, so while commands are outstanding the timer is set about once per timeout period instead of twice per command; a timer that fires for a command already answered only rescans. A scan that finds nothing outstanding cancels an armed timer and clears the due time. Deadlines are still the per-IOP deadlines of 0079, and a timeout is answered at its deadline, subject to timer and clock-step latency, as before; the answer limits of eight, the port cutoff and fence, the stopped-ingress path, removal and the rule that the timer starts only after acceptance are unchanged. The preamble counters stay; a scan that leaves the timer alone records no timer span, so the timer-set phase of the preamble reads near zero. The host test checks one timer set across many commands, an earlier deadline, re-arming after expiry, the idle cancel, a wrapped due time, and the timeout, removal and stopped answers under the lazy timer, with mutants for each.
+
+xHCI98's UAS driver keeps one relative timer per function that its own DPC re-arms under its lock, with a remaining-seconds value (TimeLeft) per slot counted down on each 1 s tick, and no arm per command or per turn; stop cancels the timer and the DPC consults a stop flag, so a queued DPC cannot re-arm it. The IOS watchdog follows the same shape with two differences: the interval is the nearest outstanding deadline, not a fixed tick, so the resolution of this record is kept and an idle engine takes no wake; and a scan, not only the DPC, may arm the timer, but only when none is armed or it would fire after the new deadline. Nothing is armed from the turn preamble once a timer covers the deadline. A scan also re-arms a timer whose due time is overdue by more than a second, so a lost expiry heals at the next turn. The full saving appears with overlapping commands; with at most one command outstanding the scan goes idle after each completion and each command still costs one timer set and one cancel.

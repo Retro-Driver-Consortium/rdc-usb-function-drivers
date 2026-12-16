@@ -10,9 +10,34 @@
 #include <string.h>
 #include <excpt.h>
 
+/* Count faults even when the resolver handles them. */
+static unsigned ProbeFaults;
+#undef EXCEPTION_EXECUTE_HANDLER
+#define EXCEPTION_EXECUTE_HANDLER (++ProbeFaults, 1)
+
 /* On x86 the loaded export addresses also represent function pointers. */
 #pragma warning(disable: 4054 4055)
+/* Model the bound imports with pointers to addresses in the test image.
+   The production resolver names only ZwCreateFile; ZwLoadDriver is bound
+   here so that a resolver anchored on it compiles and is caught. */
+#include <ntddk.h>
+#define ZwCreateFile (*ZwCreateFileImport)
+#define ZwLoadDriver (*ZwLoadDriverImport)
+NTSYSAPI NTSTATUS NTAPI ZwLoadDriver(IN PUNICODE_STRING DriverServiceName);
 #include "rdcumsnl.c"
+#undef ZwLoadDriver
+#undef ZwCreateFile
+
+/* Only the Win32 memory APIs needed for the guard pages. The Windows
+   headers and the fake kernel header define overlapping types. */
+__declspec(dllimport) PVOID __stdcall VirtualAlloc(PVOID Address, size_t Size, ULONG Type, ULONG Protect);
+__declspec(dllimport) int __stdcall VirtualFree(PVOID Address, size_t Size, ULONG Type);
+#define MEM_COMMIT 0x1000
+#define MEM_RESERVE 0x2000
+#define MEM_RELEASE 0x8000
+#define MEM_TOP_DOWN 0x100000
+#define PAGE_NOACCESS 0x01
+#define PAGE_READWRITE 0x04
 
 #define HEADER 0x80
 #define OPTIONAL (HEADER + 24)
@@ -28,12 +53,6 @@ static const char *const Names[] = {
     "ZwOpenSymbolicLinkObject", "ZwMakeTemporaryObject"
 };
 static unsigned Checks, Failures;
-
-NTSTATUS NTAPI ZwLoadDriver(PUNICODE_STRING Name)
-{
-    (void)Name;
-    return STATUS_NOT_SUPPORTED;
-}
 
 static void Check(int Good, const char *Name)
 {
@@ -90,15 +109,15 @@ static void Reject(PUCHAR Base, PUCHAR Anchor, const char *Name)
 
     memset(&got, 0x5a, sizeof(got));
     memcpy(&before, &got, sizeof(got));
-    Check(!NtLinkExports(Base, Anchor, &got) &&
+    Check(!NtLinkExports(Base, Anchor, Names[0], &got) &&
           memcmp(&got, &before, sizeof(got)) == 0, Name);
 }
 
-static void Match(PUCHAR Base, const ULONG *Rvas)
+static void Match(PUCHAR Base, const ULONG *Rvas, const char *AnchorName)
 {
     NT_LINK_ROUTINES got = {0};
 
-    Check(NtFindLinkRoutines(Base + Rvas[0], (ULONG_PTR)Base, &got), "find the loaded image");
+    Check(NtFindLinkRoutines(Base + Rvas[0], AnchorName, (ULONG_PTR)Base, &got), "find the loaded image");
     Check((PUCHAR)got.Create == Base + Rvas[1], "create export");
     Check((PUCHAR)got.Open == Base + Rvas[2], "open export");
     Check((PUCHAR)got.MakeTemporary == Base + Rvas[3], "make-temporary export");
@@ -145,9 +164,9 @@ static void Synthetic(PUCHAR Base)
     Image(Base, IMAGE_BYTES, anchor);
     Image(Base + PAGE_SIZE, IMAGE_BYTES - PAGE_SIZE, anchor - PAGE_SIZE + 1);
     Image(Base + 4 * PAGE_SIZE, IMAGE_BYTES - 4 * PAGE_SIZE, 64);
-    Match(Base, rvas);
+    Match(Base, rvas, Names[0]);
     Reject(Base, Base + anchor + 1, "wrong anchor");
-    Check(!NtFindLinkRoutines(Base + anchor, (ULONG_PTR)(Base + PAGE_SIZE), &got),
+    Check(!NtFindLinkRoutines(Base + anchor, Names[0], (ULONG_PTR)(Base + PAGE_SIZE), &got),
           "stop at the address floor before the real base");
 
     for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
@@ -171,12 +190,93 @@ static void Synthetic(PUCHAR Base)
     Reject(Base, Base + anchor, "export directory crosses the end by one byte");
 
     Image(Base, IMAGE_BYTES, last);
-    Check(NtFindLinkRoutines(Base + last, (ULONG_PTR)Base, &got),
+    Check(NtFindLinkRoutines(Base + last, Names[0], (ULONG_PTR)Base, &got),
           "accept the base on the last of 256 pages");
     last += PAGE_SIZE;
     Image(Base, IMAGE_BYTES, last);
-    Check(!NtFindLinkRoutines(Base + last, (ULONG_PTR)Base, &got),
+    Check(!NtFindLinkRoutines(Base + last, Names[0], (ULONG_PTR)Base, &got),
           "reject a base beyond 256 pages");
+}
+
+static void FloorGuard(void)
+{
+    const char *anchorName = "ZwCreateFile";
+    const ULONG rvas[] = {0x600, 0x610, 0x620, 0x630};
+    NT_LINK_ROUTINES got = {0};
+    PUCHAR pages, base, anchor;
+    ULONG_PTR floor;
+
+    pages = VirtualAlloc(NULL, 2 * PAGE_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+    Check(pages != NULL, "reserve a guard page and an image page");
+    if (pages == NULL) {
+        return;
+    }
+    base = VirtualAlloc(pages + PAGE_SIZE, PAGE_SIZE, MEM_COMMIT, PAGE_READWRITE);
+    Check(base != NULL, "commit the image page above the guard");
+    if (base != NULL) {
+        floor = (ULONG_PTR)base;
+        anchor = base + rvas[0];
+        Image(base, PAGE_SIZE, rvas[0]);
+        /* The image exports ZwCreateFile at the import address and has
+           no ZwLoadDriver export, like an image unrelated to that import. */
+        strcpy((char *)base + TEXT, anchorName);
+        Match(base, rvas, anchorName);
+
+        ProbeFaults = 0;
+        Check(!NtFindLinkRoutines(anchor, Names[0], floor, &got) && ProbeFaults == 0,
+              "a mismatched export on the floor never reads the guard below it");
+        Check(!NtFindLinkRoutines(anchor, Names[0], floor - 1, &got) && ProbeFaults == 0,
+              "a floor within the guard page still prevents reading it");
+        Check(!NtFindLinkRoutines(anchor, anchorName, floor + 1, &got) && ProbeFaults == 0,
+              "reject a matching image whose anchor page lies below the floor");
+        Check(!NtFindLinkRoutines(pages + rvas[0], anchorName, floor, &got) && ProbeFaults == 0,
+              "an unreadable anchor page below the floor is never read");
+    }
+    Check(VirtualFree(pages, 0, MEM_RELEASE), "release the guarded image");
+}
+
+static int ImportSelection(void)
+{
+    enum { createFile = 0x600, loadDriver = 0x700 };
+    NT_LINK_ROUTINES got = {0};
+    PUCHAR pages, base, createAnchor, loadAnchor;
+
+    /* The production address floor is 2 GiB. Reserve a guard below the
+       image so a rejected anchor cannot make the walk read other images. */
+    pages = VirtualAlloc(NULL, 2 * PAGE_SIZE, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS);
+    if (pages == NULL) {
+        fprintf(stderr, "could not reserve the import test image\n");
+        return 0;
+    }
+    base = VirtualAlloc(pages + PAGE_SIZE, PAGE_SIZE, MEM_COMMIT, PAGE_READWRITE);
+    if ((ULONG_PTR)base < 0x80000000UL) {
+        fprintf(stderr, "could not commit the import test image above the kernel address floor\n");
+        VirtualFree(pages, 0, MEM_RELEASE);
+        return 0;
+    }
+
+    createAnchor = base + createFile;
+    loadAnchor = base + loadDriver;
+    memcpy(&ZwCreateFileImport, &createAnchor, sizeof(createAnchor));
+    memcpy(&ZwLoadDriverImport, &loadAnchor, sizeof(loadAnchor));
+
+    /* The same call serves a native scan and a scan hosted under WDMHOST:
+       it starts from ZwCreateFile whatever the host. */
+    Image(base, PAGE_SIZE, createFile);
+    strcpy((char *)base + TEXT, "ZwCreateFile");
+    ProbeFaults = 0;
+    Check(RdcuMsNtLinkRoutines(&got) && (PUCHAR)got.Create == createAnchor + 16 &&
+          (PUCHAR)got.Open == createAnchor + 32 && (PUCHAR)got.MakeTemporary == createAnchor + 48 &&
+          ProbeFaults == 0,
+          "the lookup resolves link routines from ZwCreateFile without a fault");
+
+    /* A stub bound to ZwLoadDriver, as WDMHOST does, is not followed. */
+    Image(base, PAGE_SIZE, loadDriver);
+    Check(!RdcuMsNtLinkRoutines(&got), "the lookup rejects an image reached only from ZwLoadDriver");
+    Image(base, PAGE_SIZE, createFile);
+    Check(!RdcuMsNtLinkRoutines(&got), "the lookup rejects an image that exports another name at ZwCreateFile");
+    Check(VirtualFree(pages, 0, MEM_RELEASE), "release the import test image");
+    return 1;
 }
 
 static int Sample(PUCHAR Base, char **Args)
@@ -203,10 +303,22 @@ static int Sample(PUCHAR Base, char **Args)
             return 0;
         }
     }
-    Match(Base, rvas);
-    Reject(Base, Base + rvas[0] + 1, "wrong native anchor");
-    Base[0] = 0;
-    Reject(Base, Base + rvas[0], "missing native DOS signature");
+    /* The production anchor, ZwCreateFile, on the real kernel. */
+    ProbeFaults = 0;
+    Match(Base, rvas, "ZwCreateFile");
+    Check(ProbeFaults == 0, "the walk from ZwCreateFile to the kernel header faults on no page");
+    printf("ZwCreateFile RVA %#lx: %lu pages from the header, %lu counting the header page\n",
+           (unsigned long)rvas[0], (unsigned long)(rvas[0] / PAGE_SIZE),
+           (unsigned long)(rvas[0] / PAGE_SIZE + 1));
+    Check(rvas[0] / PAGE_SIZE + 1 <= 256, "ZwCreateFile lies within the 256-page bound");
+    {
+        NT_LINK_ROUTINES got = {0};
+
+        Check(!NtLinkExports(Base, Base + rvas[0] + 1, "ZwCreateFile", &got), "wrong native anchor");
+        Check(!NtLinkExports(Base, Base + rvas[0], "ZwLoadDriver", &got), "another name at the anchor");
+        Base[0] = 0;
+        Check(!NtLinkExports(Base, Base + rvas[0], "ZwCreateFile", &got), "missing native DOS signature");
+    }
     return 1;
 }
 
@@ -221,6 +333,11 @@ int main(int argc, char **argv)
     base = (PUCHAR)(((ULONG_PTR)storage + PAGE_SIZE - 1) & ~(ULONG_PTR)(PAGE_SIZE - 1));
     if (argc == 1) {
         Synthetic(base);
+        FloorGuard();
+        if (!ImportSelection()) {
+            free(storage);
+            return 2;
+        }
     } else if (argc != 6 || !Sample(base, argv + 1)) {
         free(storage);
         fprintf(stderr, "usage: rdcumslt [mapped-image anchor create open temporary]\n");

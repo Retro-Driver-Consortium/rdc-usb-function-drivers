@@ -17,6 +17,59 @@ static ULONG WhPerfSeq, WhPerfHosts, WhPerfStopFailures;
 static BOOLEAN WhPerfFlushing;
 static BOOLEAN WhPerfSettle;    /* a piece ended after the stop request */
 static LONG WhPerfPending[RDCU_IP_EVENTS];
+#ifdef RDCU_IP_STACK
+static RDCU_IP_STACK_SCOPE *WhPerfStack;
+
+/* These scopes run at DISPATCH_LEVEL on the single-processor VMM. A
+   nested Inline IOS turn can share a send with its enclosing adapter run. */
+void RdcuIoPerfStackBegin(RDCU_IP_STACK_SCOPE *scope, ULONG kind, ULONG top)
+{
+    scope->Top = 0;
+    if (!WhPerfActive || top == 0) {
+        return;
+    }
+#ifndef RDCU_IOT_PERF_TEST
+    if (!RdcuPlatIsVmm()) {
+        return;
+    }
+#endif
+    scope->Outer = WhPerfStack;
+    scope->Kind = kind;
+    scope->Top = top;
+    WhPerfStack = scope;
+}
+
+void RdcuIoPerfStackEnd(RDCU_IP_STACK_SCOPE *scope)
+{
+    if (scope->Top != 0) {
+        WhPerfStack = scope->Outer;
+    }
+}
+
+void RdcuIoPerfStackSend(ULONG esp)
+{
+    RDCU_IP_STACK_SCOPE *scope;
+    KIRQL irql;
+
+    if (WhPerfStack == NULL || esp == 0 || KeGetCurrentIrql() != DISPATCH_LEVEL) {
+        return;
+    }
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    for (scope = WhPerfStack; scope != NULL; scope = scope->Outer) {
+        if (esp <= scope->Top) {
+            ULONG bytes = scope->Top - esp;
+            ULONG kind = scope->Kind;
+
+            WhPerf.StackSamples[kind]++;
+            if (bytes > WhPerf.StackMax[kind]) {
+                WhPerf.StackMax[kind] = bytes;
+            }
+            WhPerfCadence.Changed = 1;
+        }
+    }
+    KeReleaseSpinLock(&WhIoLock, irql);
+}
+#endif
 
 /* Called with WhIoLock held. The note sends no wake. The executor's
    usual idle wait of at most 100 ms brings it here without one. */
@@ -106,6 +159,67 @@ void RdcuIoPerfPieceDone(int write, ULONG urbs, const RDCU_IOT_SPLIT *split)
         KeReleaseSpinLock(&WhIoLock, irql);
     }
 }
+
+/* At or below DISPATCH_LEVEL, takes the leaf timing lock. */
+void RdcuIoPerfUrb(ULONG kind, RDCU_IOTICK sent, RDCU_IOTICK irp,
+                   RDCU_IOTICK retired, int inlineRetire)
+{
+#ifdef IP_UAS_STAMPS
+    KIRQL irql;
+
+    if (!WhPerfActive) {
+        return;
+    }
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    IpUrb(&WhPerf.Urb[kind], sent, irp, retired, inlineRetire);
+    WhPerfCadence.Changed = 1;
+    KeReleaseSpinLock(&WhIoLock, irql);
+#else
+    (void)kind;
+    (void)sent;
+    (void)irp;
+    (void)retired;
+    (void)inlineRetire;
+#endif
+}
+
+/* At or below DISPATCH_LEVEL, takes the leaf timing lock for a valid gap. */
+void RdcuIoPerfNext(RDCU_IOTICK previous, RDCU_IOTICK sent)
+{
+#ifdef IP_UAS_STAMPS
+    KIRQL irql;
+
+    if (WhPerfActive && previous != 0 && sent >= previous &&
+        sent - previous < (RDCU_IOTICK)WhIoHz * RDCU_IOT_GAP_MS / 1000UL) {
+        KeAcquireSpinLock(&WhIoLock, &irql);
+        IoTrAdd(&WhPerf.Next, sent - previous);
+        WhPerfCadence.Changed = 1;
+        KeReleaseSpinLock(&WhIoLock, irql);
+    }
+#else
+    (void)previous;
+    (void)sent;
+#endif
+}
+
+#ifdef IP_UAS_STAMPS
+/* Called after the calldown dispatch loop, with neither side nor device lock held. */
+void RdcuIoPerfPreamble(const RDCU_IOT_PREAMBLE *turn)
+{
+    KIRQL irql;
+
+    if (!WhPerfActive || turn->Kind >= RDCU_IP_PRE_KINDS || turn->Start == 0 ||
+        turn->RegisterStart < turn->Start ||
+        turn->Registered < turn->RegisterStart || turn->Watched < turn->Registered ||
+        turn->Stopped < turn->Watched || turn->End < turn->Stopped) {
+        return;
+    }
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    IpPreamble(&WhPerf, turn);
+    WhPerfCadence.Changed = 1;
+    KeReleaseSpinLock(&WhIoLock, irql);
+}
+#endif
 
 void RdcuIoPerfLeg(RDCU_IOTICK ticks)
 {
@@ -222,7 +336,8 @@ static void WhPerfReport(void)
     IP_COUNTS snapshot;
     HANDLE key;
     KIRQL irql;
-    ULONG seq, hz, i, j, zero = 0, version = IP_VERSION;
+    ULONG seq, i, j, zero = 0, version = IP_VERSION;
+    RDCU_IOTICK hz;
     char line[IP_LINE];
     WCHAR value[IP_LINE];
     WCHAR name[] = L"Line00";

@@ -17,8 +17,17 @@
 #error RDCU_IOS_PERF requires RDCU_IOS_INSTRUMENT
 #endif
 
-#if defined(RDCU_IOTR) || defined(RDCU_IOTR_TEST)
 typedef unsigned __int64 RDCU_IOTICK;
+
+typedef struct {
+    RDCU_IOTICK Start, End;
+} RDCU_IOT_TIMER_STAMPS;
+
+#if defined(RDCU_IOS_PERF) && (defined(RDCUMS_IB_UAS) || defined(RDCU_IOT_PREAMBLE_TEST))
+#define RDCU_IP_PREAMBLE 1
+#endif
+
+#if defined(RDCU_IOTR) || defined(RDCU_IOTR_TEST)
 
 enum {
     RDCU_IOT_INGRESS, RDCU_IOT_PREP, RDCU_IOT_ENGINE, RDCU_IOT_DONE,
@@ -66,17 +75,48 @@ enum { RDCU_IOT_IOS, RDCU_IOT_URB, RDCU_IOT_WORK, RDCU_IOT_DEFER,
 void RdcuIoTrTurn(ULONG Kind, RDCU_IOTICK Start, ULONG Items, ULONG Done, ULONG Budget, int DepthOne);
 void RdcuIoTrUrb(void);
 
+#if defined(RDCU_IOS_PERF) && (defined(RDCU_IOT_PERF_TEST) || defined(_M_IX86))
+#define RDCU_IP_STACK 1
+#ifdef RDCU_IOT_PERF_TEST
+ULONG RdcuIoPerfTestEsp(void);
+#define RDCU_IP_READ_ESP(top) ((top) = RdcuIoPerfTestEsp())
+#else
+#define RDCU_IP_READ_ESP(top) __asm { __asm mov top, esp }
+#endif
+
+typedef struct RdcuIoStack {
+    struct RdcuIoStack *Outer;
+    ULONG Kind, Top;
+} RDCU_IP_STACK_SCOPE;
+
+void RdcuIoPerfStackBegin(RDCU_IP_STACK_SCOPE *Scope, ULONG Kind, ULONG Top);
+void RdcuIoPerfStackEnd(RDCU_IP_STACK_SCOPE *Scope);
+void RdcuIoPerfStackSend(ULONG Esp);
+#endif
+
+/* Sources of a calldown turn, independent of the work found in it. */
+enum { RDCU_IP_PRE_INLINE, RDCU_IP_PRE_DPC, RDCU_IP_PRE_DIRECT, RDCU_IP_PRE_KINDS };
+
 #if defined(RDCU_IOS_PERF) || defined(RDCU_IOTR_TEST)
+enum { RDCU_IP_STACK_INLINE, RDCU_IP_STACK_DPC, RDCU_IP_STACK_DIRECT,
+       RDCU_IP_STACK_INLINETURN, RDCU_IP_STACK_KINDS };
+
 enum {
     RDCU_IP_IOS, RDCU_IP_KICK, RDCU_IP_RELAY, RDCU_IP_RELAY_RUN,
     RDCU_IP_ARM, RDCU_IP_EXPIRE, RDCU_IP_ADAPTER, RDCU_IP_SLOTS,
     RDCU_IP_SLOT_MAX, RDCU_IP_WORK, RDCU_IP_DEFER, RDCU_IP_REFILL,
     RDCU_IP_BUSY, RDCU_IP_RETRY, RDCU_IP_BRIDGE, RDCU_IP_OPEN_FAIL,
-    RDCU_IP_WRITE_FAIL, RDCU_IP_INLINE, RDCU_IP_EVENTS
+    RDCU_IP_WRITE_FAIL, RDCU_IP_INLINE, RDCU_IP_DIRECT, RDCU_IP_EVENTS
+};
+
+enum {
+    RDCU_IP_URB_NONE, RDCU_IP_URB_COMMAND, RDCU_IP_URB_DATA,
+    RDCU_IP_URB_STATUS, RDCU_IP_URB_KINDS
 };
 
 typedef struct {
     RDCU_IOTICK Start, First, LastDpc, DataTicks, QueueTicks;
+    RDCU_IOTICK PreviousStatus, FinalStatus;
     ULONG Urbs, DataSamples, QueueSamples;
 } RDCU_IOT_ROUTE;
 
@@ -99,6 +139,25 @@ LONG RdcuIoPerfControl(struct RdcuClDev *Dev, const UCHAR *Setup, PVOID Buffer,
                        ULONG Length, ULONG Timeout, ULONG *Bytes, RDCU_IOT_ROUTE *Route,
                        BOOLEAN *Submitted);
 LONG RdcuIoPerfSubmit(struct RdcuClXfer *X, RDCU_IOT_ROUTE *Route, int Data);
+LONG RdcuIoPerfUasSubmit(struct RdcuClXfer *X, RDCU_IOT_ROUTE *Route,
+                        ULONG Kind, RDCU_IOTICK *StatusIrp);
+void RdcuIoPerfUrb(ULONG Kind, RDCU_IOTICK Sent, RDCU_IOTICK Irp,
+                   RDCU_IOTICK Retired, int Inline);
+void RdcuIoPerfNext(RDCU_IOTICK Previous, RDCU_IOTICK Sent);
+
+enum {
+    RDCU_IP_PRE_REGISTER, RDCU_IP_PRE_WATCH, RDCU_IP_PRE_TIMER,
+    RDCU_IP_PRE_STOPPED, RDCU_IP_PRE_REST, RDCU_IP_PRE_TOTAL, RDCU_IP_PRE_PHASES
+};
+
+typedef struct {
+    RDCU_IOTICK Start, RegisterStart, Registered, Watched, Stopped, End;
+    RDCU_IOT_TIMER_STAMPS Timer;
+    RDCU_IOTICK DoneStart, DoneEnd;
+    ULONG Kind;
+} RDCU_IOT_PREAMBLE;
+
+void RdcuIoPerfPreamble(const RDCU_IOT_PREAMBLE *Turn);
 #endif
 #endif
 
@@ -116,7 +175,7 @@ static void IoTrAdd(RDCU_IOT_ACC *a, RDCU_IOTICK ticks)
 
 #if !defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9) || defined(RDCU_IOTR_TEST)
 /* Split at whole seconds so the conversion cannot overflow on long waits. */
-static ULONG IoTrUs(RDCU_IOTICK ticks, ULONG hz)
+static ULONG IoTrUs(RDCU_IOTICK ticks, RDCU_IOTICK hz)
 {
     RDCU_IOTICK sec = ticks / hz;
     RDCU_IOTICK us;
@@ -128,7 +187,7 @@ static ULONG IoTrUs(RDCU_IOTICK ticks, ULONG hz)
     return us > 0xFFFFFFFFUL ? 0xFFFFFFFFUL : (ULONG)us;
 }
 
-static ULONG IoTrAverage(const RDCU_IOT_ACC *a, ULONG hz)
+static ULONG IoTrAverage(const RDCU_IOT_ACC *a, RDCU_IOTICK hz)
 {
     return a->Count != 0 ? IoTrUs(a->Sum / a->Count, hz) : 0;
 }

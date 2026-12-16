@@ -1079,6 +1079,12 @@ static NTSTATUS FdBind(UAS_FDO *fdo)
     if (s != RDCUCL_OK) {
         return FdStatusOf(s);
     }
+#if RDCU_AW_INLINE_RETIRE && !defined(_WIN64)
+    /* DriverEntry has already published the loader-selected IOS side. */
+    if (!fdo->Mapper && UasFvNative()) {
+        RdcuClWhUseInlineRetire(host);
+    }
+#endif
     if (RdcuPlatIsNt()) {
         RdcuClWhEnableHandback(host);
     }

@@ -53,6 +53,14 @@ void RdcuClAwImage(struct _DRIVER_OBJECT *driver);
    stalls bound synchronous requests and drains on VMM during removal. */
 void RdcuClAwUseStallWaits(RDCUCL_DEV *dev);
 
+#ifndef RDCU_AW_INLINE_RETIRE
+#define RDCU_AW_INLINE_RETIRE 0
+#endif
+
+/* Opt in to inline retirement on single-processor NTKERN only.
+   Context: work, before transfers run. */
+void RdcuClAwUseInlineRetire(RDCUCL_DEV *dev);
+
 /* Poll one kernel event, or either of two if other is supplied, with
    a bound of ms of processor stalls. Returns the kernel wait status.
    Context: PASSIVE_LEVEL, with no lock held. */

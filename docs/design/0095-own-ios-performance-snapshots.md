@@ -43,7 +43,7 @@ its callback takes no turn. Each stamp is taken once. Gaps of 100 ms or
 more are the workload's idle time and are left out. The callback stamp
 is handed over without the side lock, because the request routine does
 not take it; a callback in that window can cost one `ios-turn` sample.
-The snapshot has 38 lines with these two.
+The snapshot had 38 lines with these two. It now has 40 and Version 2: the added `stack` and `stack-samples` lines hold, for each chain (inline retire, adapter DPC, direct request, inline IOS turn), the largest number of bytes from the chain's top to the adapter's send and the sample count; both are zero unless a VMM host sampled (record 0089, section 18.3).
 
 Use the WDM executor's passive log service to copy changed counters
 under the timing lock and to write and log the snapshot after releasing
@@ -143,3 +143,74 @@ Readings of the phases with the inline turn of record 0089 section 17 are
 in the testing record uas-98me-speed-stage2: hops per piece, `d`, `x`,
 `send-irp` and `irp-dpc` on the parent and the candidate, on ME and 98 SE.
 They are emulator readings; no hardware times exist yet.
+
+## UAS measurement build
+
+The requested UAS comparison keeps the existing IOS phases and adds
+command, data and status URB measurements. Record the call-down stamp,
+the completion-routine entry stamp and the stamp just before retiring
+the slot. Keep totals in ticks and the latest complete triple of each
+kind. The adapter captures the status IRP stamp and the engine selects
+it only after decoding a final status IU. The first URB attributable
+to the next command on the same LUN closes the gap. A shared streamless
+status read can answer any tag and carries no command ownership.
+
+Use the processor timestamp counter on x86 UAS, as on the bus side.
+Check for the instruction before using it on older processors. Use the
+performance counter at startup to calibrate the frequency and report
+the average cost of a batch of timestamp reads. The startup work runs
+only when the existing registry switch enables collection. The normal
+driver clock and the storage image's counter clock keep their roles.
+
+The host checks cover the timing endpoints, classification, disabled
+collection, gap limits and publication. A machine reading is needed
+for the calibration cost and the comparison with bus-side stamps.
+
+## Own-IOS calldown preamble
+
+The section 4 review of the HCD ranking proposes measuring the work
+before the first async pop. The DONE phase starts at async completion
+and ends before IsComplete. The ingress phase starts at acceptance
+and ends just before IsTake. A calldown preamble can contribute to
+either phase. The payload copy is measured separately.
+
+In the UAS image, use the existing timing switch and clock to take one
+preamble sample for each timed own-IOS calldown turn, including turns
+with no disk piece. Split the time into initial registration (including
+the side lock, raw scan and generation wake), initial watchdog scan,
+the stopped-request pop and answer loop, and the remaining time through
+the side lock and dispatch flag before the first async pop. Stamp the
+actual KeSetTimer call within the initial scan. Its time is included in
+the scan, and cancellation and later scans have no timer-set sample.
+Record the split after dispatch so its timing lock stays out of the
+measured preamble. Collection disabled takes no extra clock reading.
+
+Tag each sample at the turn's caller as inline completion, queued DPC
+(including relay and timer continuation), or direct request. Each kind
+has six accumulators. The phase lines give tick sums, means per timed
+turn of that kind and maxima. Timer-set gives the count of actual
+re-arms and the mean over all timed turns of its kind.
+
+For an inline completion turn whose first dispatch action pops a DONE
+that was stamped at or before calldown entry, use that DONE's TraceDone
+and the existing DONE end stamp to pair the spans. Report inline entry
+(TraceDone to calldown entry), preamble, async pop (preamble end to the
+DONE end stamp), and the paired DONE total. Subtract the paired preamble
+total from the paired DONE total to get entry plus async pop, or subtract
+entry as well to isolate the pop. Other DONEs still contribute to the
+existing d phase. Keeping the paired counts explicit avoids subtracting
+means from different populations.
+
+The UAS snapshot is Version 5. Line01 through Line48 retain their
+formats. Line49 through Line54 give the inline completion preamble, and
+Line55 gives the total timed turns, command URB samples, combined read
+plus write pieces, and the image-wide turns per command URB sample.
+Line56 through Line61 give the DPC preamble. Line62 through Line67 give
+the direct request preamble. Line68 through Line71 give the four paired
+inline DONE spans, in the order above.
+
+Host checks cover the turn boundaries and kind, disabled collection
+with a nonzero fixture clock, timer qualification, paired DONE
+arithmetic and publication, including altered copies. Build the default
+counter-capable UAS image and check its imports.
+The size of each contribution on Windows 98 SE needs a machine reading.

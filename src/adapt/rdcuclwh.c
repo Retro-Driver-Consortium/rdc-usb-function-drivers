@@ -22,8 +22,8 @@
  *   - its cancel event, set at the moment the detach begins, which ends
  *     every wait of the instance;
  *   - its events, KEVENTs inside RDCUCL_EVENT's storage; memory from
- *     nonpaged pool, transfer memory contiguous below 4 GB; the clock from
- *     the interrupt time; the log a bounded queue that the executors give
+ *     nonpaged pool, transfer memory contiguous below 4 GB; a millisecond
+ *     clock; the log a bounded queue that the executors give
  *     to DbgPrint.
  * A thread's end is waited for on an event the thread sets as its last
  * act, then, on NT with WDM 1.10 or later (2000 and later; NT 3.1 to
@@ -43,6 +43,12 @@
 
 #include <wdm.h>
 #include "rdcuclwh.h"
+#ifdef RDCU_CLOCK_TICKS
+#if defined(_M_IX86)
+#define RDCUCL_TICK_LOW() (**(volatile ULONG **)&KeTickCount)
+#endif
+#include <rdcuclck.h>
+#endif
 #include "rdcuclwm.h"
 #include "rdcuplat.h"
 #if defined(RDCU_IOS_INSTRUMENT) || defined(RDCU_IOS_PERF)
@@ -135,6 +141,7 @@ struct RdcuClHost {
     BOOLEAN                 WorkTimed;
     BOOLEAN                 TimerPending;
     volatile BOOLEAN        StallWaits;      /* VMM can lose its timer during removal */
+    BOOLEAN                 InlineRetire;
     BOOLEAN                 JoinThread;     /* NT with WDM 1.10: also wait on the thread */
     UCHAR                   Reserved[2];
     ULONG                   WorkDue;
@@ -229,7 +236,62 @@ void RdcuClUnlock(RDCUCL_HOST *host, RDCUCL_TOKEN token)
    clock's setting; its milliseconds wrap at 32 bits as rdcuclsv.h asks. */
 ULONG RdcuClClockMs(void)
 {
+#ifdef RDCU_CLOCK_TICKS
+    static ULONG factor;
+    ULONG f = factor;
+#if defined(_M_IX86)
+    static volatile RDCUCL_TICK_STATE tickState;
+    ULONG low, high;
+#ifndef URBWDM_WDM_H
+    ULONG flags;
+#endif
+#else
+    LARGE_INTEGER ticks;
+    ULONGLONG count;
+#endif
+
+    /* Concurrent first callers can publish the same time increment. */
+    if (f == 0) {
+        f = RdcuClTickFactor(KeQueryTimeIncrement());
+        factor = f;
+    }
+#if defined(_M_IX86)
+    /* Read only the low ULONG through KeTickCount's import slot.
+       Read fewer than 2^31 ticks apart (about 248 days at 10 ms or
+       388 days at 15.625 ms). After a missed wrap the clock holds at the
+       last sample until the low word passes it again, up to half a wrap.
+       Deadlines and short pacing windows stay pending during the hold
+       and timers re-arm without spinning.
+       Masking interrupts protects the sample and carry on one processor
+       and preserves a caller's clear IF. On multiprocessor x86 NT the
+       mask is local. Each carry has one exchange winner, but a reader
+       at the wrap instant can see the new low word before the high word
+       advances. A clock value can then be off by 2^32 ticks, about 31
+       days in 32-bit milliseconds at 15.625 ms. */
+#ifndef URBWDM_WDM_H
+    _asm {
+        pushfd
+        pop eax
+        cli
+        mov flags, eax
+    }
+#endif
+    high = RdcuClTickHigh(&tickState, &low);
+#ifndef URBWDM_WDM_H
+    _asm {
+        push flags
+        popfd
+    }
+#endif
+    return RdcuClTickMs(low, high, f);
+#else
+    KeQueryTickCount(&ticks);
+    count = (ULONGLONG)ticks.QuadPart;
+    return RdcuClTickMs((ULONG)count, (ULONG)(count >> 32), f);
+#endif
+#else
     return (ULONG)(KeQueryInterruptTime() / 10000);
+#endif
 }
 
 void RdcuClStall(ULONG us)
@@ -329,7 +391,10 @@ void RdcuClWakeWork(RDCUCL_HOST *host)
     (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);
 }
 
-/* HostLock held: the timer set for the run asked, once runs may be made. */
+/* HostLock held. RdcuClTimerAt keeps the earliest run. With the tick clock,
+   elapsed-time checks can be early or late by one KeQueryTimeIncrement step.
+   An early wake rechecks TimerDue and re-arms for the positive remainder,
+   so equal clock samples neither lose a run nor spin waiting for a tick. */
 static void WhArm(RDCUCL_HOST *host)
 {
     LONG left;
@@ -446,7 +511,7 @@ static void WhStopLine(const char *what)
 #endif
 
 #if defined(RDCU_IOTR)
-static ULONG WhIoHz;
+static RDCU_IOTICK WhIoHz;
 /* Leaf lock. IOS may hold its side lock when it records a sample. */
 static KSPIN_LOCK WhIoLock;
 static LONG WhIoDepth;
@@ -514,10 +579,129 @@ static void WhIoPrintTurns(const WH_IO_TURN *w, int kind)
 }
 #endif
 
+#if defined(RDCUMS_IB_UAS) && defined(RDCU_IOS_PERF) && defined(_M_IX86) && !defined(RDCU_IOT_PERF_TEST)
+#define WH_IO_TSC
+
+/* PASSIVE_LEVEL at image start, no lock held. Check for CPUID before
+   asking for TSC, since a 486 can load the same binary. */
+static int WhIoHasTsc(void)
+{
+    ULONG features;
+
+    __asm {
+        push ebx
+        pushfd
+        pop ecx
+        mov eax, ecx
+        xor eax, 200000h
+        push eax
+        popfd
+        pushfd
+        pop eax
+        push ecx
+        popfd
+        xor eax, ecx
+        test eax, 200000h
+        jz no_tsc
+        xor eax, eax
+        _emit 0x0f
+        _emit 0xa2
+        test eax, eax
+        jz no_tsc
+        mov eax, 1
+        xor ecx, ecx
+        _emit 0x0f
+        _emit 0xa2
+        and edx, 10h
+        mov features, edx
+        jmp checked
+    no_tsc:
+        mov features, 0
+    checked:
+        pop ebx
+    }
+    return features != 0;
+}
+
+/* Any IRQL after the feature check, no lock required. The bus uses the
+   same un-serialized instruction for its fine-clock stamps. */
+static RDCU_IOTICK WhIoReadTsc(void)
+{
+    ULONG lo, hi;
+
+    __asm {
+        _emit 0x0f
+        _emit 0x31
+        mov lo, eax
+        mov hi, edx
+    }
+    return ((RDCU_IOTICK)hi << 32) | lo;
+}
+#endif
+
+/* Any IRQL allowed by the selected clock, no lock required. */
 RDCU_IOTICK RdcuIoTrNow(void)
 {
-    return WhIoHz != 0 ? (RDCU_IOTICK)KeQueryPerformanceCounter(NULL).QuadPart : 0;
+    if (WhIoHz == 0) {
+        return 0;
+    }
+#ifdef WH_IO_TSC
+    return WhIoReadTsc();
+#else
+    return (RDCU_IOTICK)KeQueryPerformanceCounter(NULL).QuadPart;
+#endif
 }
+
+#if defined(WH_IO_TSC) || defined(RDCU_IOT_PERF_TEST)
+/* Pure calibration arithmetic. No lock required. */
+static RDCU_IOTICK WhIoCalibratedHz(RDCU_IOTICK ticks, RDCU_IOTICK reference,
+                                   ULONG referenceHz)
+{
+    if (reference == 0 || referenceHz == 0 ||
+        ticks > (RDCU_IOTICK)-1 / referenceHz) {
+        return 0;
+    }
+    return ticks * referenceHz / reference;
+}
+#endif
+
+#ifdef WH_IO_TSC
+/* PASSIVE_LEVEL, no lock held, before IOS starts accepting requests. */
+static RDCU_IOTICK WhIoCalibrate(void)
+{
+    LARGE_INTEGER frequency, before, after, delay;
+    RDCU_IOTICK start, end;
+
+    if (!WhIoHasTsc()) {
+        return 0;
+    }
+    before = KeQueryPerformanceCounter(&frequency);
+    if (frequency.QuadPart <= 0 || frequency.QuadPart > 0xFFFFFFFFUL) {
+        return 0;
+    }
+    start = WhIoReadTsc();
+    delay.QuadPart = -500000;
+    if (!NT_SUCCESS(KeDelayExecutionThread(KernelMode, FALSE, &delay))) {
+        return 0;
+    }
+    end = WhIoReadTsc();
+    after = KeQueryPerformanceCounter(NULL);
+    if (end <= start || after.QuadPart <= before.QuadPart) {
+        return 0;
+    }
+    return WhIoCalibratedHz(end - start, after.QuadPart - before.QuadPart,
+                            (ULONG)frequency.QuadPart);
+}
+#endif
+
+#ifdef RDCU_IOT_PERF_TEST
+/* Pure calibration check entry for the fake kernel. Takes no lock. */
+RDCU_IOTICK RdcuIoPerfTestHz(RDCU_IOTICK ticks, RDCU_IOTICK reference,
+                            ULONG referenceHz)
+{
+    return WhIoCalibratedHz(ticks, reference, referenceHz);
+}
+#endif
 
 #ifdef RDCUCL_LOG_E9
 ULONG RdcuIoTrElapsedUs(RDCU_IOTICK start)
@@ -706,8 +890,8 @@ static void WhIoReport(void)
 {
     RDCU_IOT_ACC phase[RDCU_IOT_PHASES];
     RDCU_IOTICK now = RdcuIoTrNow();
-    RDCU_IOTICK max;
-    ULONG hz, turns, depthTurns, depthBudget, us[RDCU_IOT_PHASES], i;
+    RDCU_IOTICK max, hz;
+    ULONG turns, depthTurns, depthBudget, us[RDCU_IOT_PHASES], i;
     KIRQL irql;
     char line[96];
 #ifdef RDCUCL_LOG_E9
@@ -753,8 +937,9 @@ static void WhIoReport(void)
             "iotr phase us in=%lu p=%lu x=%lu d=%lu s=%lu cb=%lu",
             us[0], us[1], us[2], us[3], us[4], us[5]));
         WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
-            "iotr ios n=%lu maxus=%lu hz=%lu d1=%lu b1=%lu",
-            turns, IoTrUs(max, hz), hz, depthTurns, depthBudget));
+            "iotr ios n=%lu maxus=%lu hz=0x%08lx%08lx d1=%lu b1=%lu",
+            turns, IoTrUs(max, hz), (ULONG)(hz >> 32), (ULONG)hz,
+            depthTurns, depthBudget));
         WhIoPhaseLine(line, RdcuClUtFormat(line, sizeof(line),
             "iotr wait us g=%lu r=%lu f=%lu p=%lu l=%lu",
             us[6], us[7], us[8], us[9], us[10]));
@@ -807,8 +992,8 @@ static void WhIoArm(RDCU_IOTICK now)
 
 static VOID WhIoHeartbeat(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
 {
-    RDCU_IOTICK now, max;
-    ULONG us, hz, done, turns;
+    RDCU_IOTICK now, max, hz;
+    ULONG us, done, turns;
     WH_IO_TURN *ios = &WhIoWindow[RDCU_IOT_IOS], *urb = &WhIoWindow[RDCU_IOT_URB];
     char line[96];
     KIRQL irql;
@@ -846,13 +1031,18 @@ static VOID WhIoHeartbeat(PKDPC dpc, PVOID ctx, PVOID a1, PVOID a2)
    frequency avoids a calibration wait or assuming an invariant TSC. */
 void RdcuIoTrStart(void)
 {
+#ifndef WH_IO_TSC
     LARGE_INTEGER hz;
+#endif
 #ifdef WH_IO_LEGACY_LOG
-    LARGE_INTEGER now;
+    RDCU_IOTICK now;
 #endif
 #ifdef RDCU_IOS_PERF
     static const ULONG limitUs[] = { 250, 500, 1000, 2000, 5000 };
     ULONG i;
+#ifdef IP_UAS_STAMPS
+    RDCU_IOTICK first, last;
+#endif
 #endif
 
 #if defined(RDCU_IOS_PERF) || defined(RDCUCL_LOG_E9)
@@ -869,24 +1059,44 @@ void RdcuIoTrStart(void)
     WhPerfStopFailures = 0;
     WhPerfHosts = 0;
     RdcuMemFill(&WhPerfCadence, 0, sizeof(WhPerfCadence));
+    RdcuMemFill(WhPerf.StackMax, 0, sizeof(WhPerf.StackMax));
+    RdcuMemFill(WhPerf.StackSamples, 0, sizeof(WhPerf.StackSamples));
     KeInitializeEvent(&WhPerfIdle, NotificationEvent, TRUE);
     KeInitializeEvent(&WhPerfWake, SynchronizationEvent, FALSE);
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !WhPerfReadSwitch()) {
         return;
     }
 #endif
+#ifdef WH_IO_TSC
+    WhIoHz = WhIoCalibrate();
+    if (WhIoHz == 0) {
+        return;
+    }
+    WhPerf.Tsc = 1;
+#else
 #ifdef WH_IO_LEGACY_LOG
-    now = KeQueryPerformanceCounter(&hz);
+    now = (RDCU_IOTICK)KeQueryPerformanceCounter(&hz).QuadPart;
 #else
     (void)KeQueryPerformanceCounter(&hz);
 #endif
     if (hz.QuadPart <= 0 || hz.QuadPart > 0xFFFFFFFFUL) {
         return;
     }
-#ifdef WH_IO_LEGACY_LOG
-    WhIoReportAt = (RDCU_IOTICK)now.QuadPart;
-#endif
     WhIoHz = (ULONG)hz.QuadPart;
+#endif
+#ifdef IP_UAS_STAMPS
+    last = first = RdcuIoTrNow();
+    for (i = 0; i < 128; i++) {
+        last = RdcuIoTrNow();
+    }
+    WhPerf.StampCost = last >= first ? (last - first) / 128 : 0;
+#endif
+#ifdef WH_IO_LEGACY_LOG
+#ifdef WH_IO_TSC
+    now = RdcuIoTrNow();
+#endif
+    WhIoReportAt = now;
+#endif
 #ifdef RDCU_IOS_PERF
     for (i = 0; i < 5; i++) {
         WhPerfLimits[i] = ((RDCU_IOTICK)WhIoHz * limitUs[i] + 999999UL) / 1000000UL;
@@ -898,7 +1108,7 @@ void RdcuIoTrStart(void)
     KeInitializeTimerEx(&WhIoTimer, NotificationTimer);
     KeInitializeDpc(&WhIoDpc, WhIoHeartbeat, NULL);
     WhIoStopped = FALSE;
-    WhIoArm((RDCU_IOTICK)now.QuadPart);
+    WhIoArm(now);
 #endif
 }
 
@@ -1510,6 +1720,12 @@ void RdcuClWhUseStallWaits(RDCUCL_HOST *host)
     host->StallWaits = TRUE;
 }
 
+void RdcuClWhUseInlineRetire(RDCUCL_HOST *host)
+{
+    host->InlineRetire = TRUE;
+    if (host->Dev != NULL) RdcuClAwUseInlineRetire(host->Dev);
+}
+
 void RdcuClWhEnableHandback(RDCUCL_HOST *host)
 {
     host->LateHandback = TRUE;
@@ -1568,6 +1784,7 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
             return s;
         }
         if (host->StallWaits) RdcuClAwUseStallWaits(host->Dev);
+        if (host->InlineRetire) RdcuClAwUseInlineRetire(host->Dev);
         if (host->LateHandback) {
             KeAcquireSpinLock(&host->HostLock, &irql);
             ++host->Refs;

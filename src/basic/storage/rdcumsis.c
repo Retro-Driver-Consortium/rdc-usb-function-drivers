@@ -56,16 +56,21 @@ static RDCUMS_IS_REC *IsIngressNext;    /* DPC's next unit, under the lock */
 #define IS_ASYNC_DONE  3
 #define IS_ASYNC_BUSY_MS 10UL
 #define IS_DPC_BATCH     8
+/* Allow a late DPC this long before treating the timer expiry as lost. */
+#define IS_WATCH_LATE_MS 1000L
 
 static int IsAsyncDisk;
-static int IsDispatching; /* side lock: the calldown owns dispatch and sweep */
+static volatile int IsDispatching; /* set under the side lock */
+static long volatile IsAnswering; /* callbacks outside a calldown turn */
 static RDCUMS_IS_BLK *IsAsyncHead;
 static RDCUMS_IS_BLK *IsAsyncTail;
 static int IsDiskRetry;                /* fixed before the first arrival */
 static int IsWorkQueued;               /* under the side's lock */
 static ULONG IsLargeBytes;            /* includes pinned and kept blocks, side lock */
 static long IsKeptBlocks;               /* blocks kept for the session */
-static void (*IsTimer)(unsigned long DelayMs); /* selected before arrival */
+/* Selected before arrival. Timer stamps are optional and belong to the turn. */
+static void (*IsTimer)(unsigned long DelayMs, RDCU_IOT_TIMER_STAMPS *Timer);
+static RDCU_IOTICK IsTimerDue;          /* side lock held, zero when disarmed */
 static void (*IsIngressTimer)(int Active);
 static RDCUMS_IS_IO *IsIngressHead;     /* registered timed IOPs, side lock */
 static RDCUMS_IS_IO *IsIngressTail;
@@ -219,8 +224,10 @@ void RdcuMsIsInit(const RDCUMS_IS_ENV *E, int DiskRetry)
     IsDiskRetry = DiskRetry;
     IsAsyncDisk = 0;
     IsDispatching = 0;
+    IsAnswering = 0;
     IsAsyncHead = IsAsyncTail = 0;
     IsTimer = 0;
+    IsTimerDue = 0;
     IsIngressTimer = 0;
     IsIngressHead = IsIngressTail = 0;
     IsTimingId = 0;
@@ -231,7 +238,7 @@ void RdcuMsIsInit(const RDCUMS_IS_ENV *E, int DiskRetry)
 }
 
 /* Before arrival, lock not held. The legacy route has no timer. */
-void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs))
+void RdcuMsIsEnableTiming(void (*Program)(unsigned long DelayMs, RDCU_IOT_TIMER_STAMPS *Timer))
 {
     IsTimer = Program;
 }
@@ -923,6 +930,7 @@ static void IsFinish(RDCUMS_IS_IO *Io)
     unsigned long gen = Io->ToldGen;
     unsigned long id = Io->TimingId;
     unsigned long wake = 0;
+    int outsideTurn;
 #if !defined(RDCUCL_LOG_E9)
     int abnormal = 0;
 #endif
@@ -987,7 +995,16 @@ static void IsFinish(RDCUMS_IS_IO *Io)
                      (Io->HasSrb ? Io->Answer.SrbStatus : 0UL));
         }
     }
+    /* A turn already excludes Direct via its gate. A watchdog or other
+       answer outside the turn must exclude it across the callback. */
+    outsideTurn = !IsDispatching;
+    if (outsideTurn) {
+        (void)Env->Inc((long *)&IsAnswering);
+    }
     Env->Done(Io);
+    if (outsideTurn) {
+        (void)Env->Dec((long *)&IsAnswering);
+    }
     if (seq != 0 || id != 0) {
         Env->Lock();
         /* only a later CHANGED moves the snapshot */
@@ -1030,13 +1047,17 @@ static void IsAnswer(RDCUMS_IS_IO *Io, unsigned int Status)
 /* The request routine                                                */
 /* ------------------------------------------------------------------ */
 
-/* IOS ingress context. Push samples acceptance and publishes the IOP
-   without taking the side lock or programming the timer. */
+/* IOS ingress context. Push samples acceptance and publishes the IOP.
+   A direct calldown turn can take the side lock and program the timer. */
 void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
 {
     RDCUMS_IS_REC *r = Io->Rec;
     int stopped;
+    ULONG top = 0;
 
+#ifdef RDCU_IP_STACK
+    RDCU_IP_READ_ESP(top);
+#endif
     /* both counts before the closed flag is read (section 2.4) */
     Env->Inc(&r->Calls);
     Env->Inc(&r->Outstanding);
@@ -1081,7 +1102,9 @@ void RdcuMsIsRequest(RDCUMS_IS_IO *Io)
        IOP owns its outstanding pin, and r is no longer accessed here. */
     (void)Env->Dec(&r->Calls);
     if (IsTimer != 0 && !stopped) {
-        Env->KickRaw();
+        if (IsAnswering != 0 || Env->Direct == 0 || !Env->Direct(top)) {
+            Env->KickRaw();
+        }
     } else {
         Env->Kick();
     }
@@ -2149,7 +2172,7 @@ static long IsAsyncLeft(const RDCUMS_IS_BLK *b, unsigned long Now)
 
 /* DPC or IOS timeout event, no lock held. Timer expiry and AEP use the
    same claims. A final calldown scan only programs the timer. */
-static int IsWatchScan(void *Iop, int Kick, int Answers)
+static int IsWatchScan(void *Iop, int Kick, int Answers, RDCU_IOT_TIMER_STAMPS *Timer)
 {
     RDCUMS_IS_IO *finished = 0;
     RDCUMS_IS_IO *io;
@@ -2163,6 +2186,9 @@ static int IsWatchScan(void *Iop, int Kick, int Answers)
 #endif
 
     Env->Lock();
+    if (Kick) {
+        IsTimerDue = 0; /* the one-shot fired */
+    }
     if (Kick && IsRegister(IS_DPC_BATCH, 0) == IS_DPC_BATCH) {
         ready = 1;
     }
@@ -2190,7 +2216,22 @@ static int IsWatchScan(void *Iop, int Kick, int Answers)
                 delay = (unsigned long)left;
             }
         }
-        IsTimer(delay);
+        if (delay == 0) {
+            if (IsTimerDue != 0) {
+                IsTimer(0, Timer);
+                IsTimerDue = 0;
+            }
+        } else {
+            unsigned long due = now + delay;
+
+            /* An earlier wake can rescan. Store a wrapped zero
+               in the high word to keep zero itself for disarmed. */
+            if (IsTimerDue == 0 || RDCUST_LEFT(due, (unsigned long)IsTimerDue) > 0 ||
+                RDCUST_LEFT(now, (unsigned long)IsTimerDue) < -IS_WATCH_LATE_MS) {
+                IsTimer(delay, Timer);
+                IsTimerDue = due != 0 ? due : ((RDCU_IOTICK)1 << 32);
+            }
+        }
         if (Kick) {
             for (io = IsIngressHead; io != 0; io = io->Next) {
                 if (io->Rec->HoldingIo == 0 || IsTimedAck(io) || io->Rec->FenceGen || IsStopped(io->Rec)) {
@@ -2221,11 +2262,12 @@ static int IsWatchScan(void *Iop, int Kick, int Answers)
     return match;
 }
 
-/* Timer DPC, no lock held. A stale DPC can only rescan the current lists. */
+/* Timer DPC, no lock held. The scan clears the armed due time under
+   its lock before inspecting the current lists, even for a stale DPC. */
 void RdcuMsIsWatchdog(void)
 {
     if (IsTimer != 0) {
-        (void)IsWatchScan(0, 1, IS_DPC_BATCH);
+        (void)IsWatchScan(0, 1, IS_DPC_BATCH, 0);
     }
 }
 
@@ -2282,7 +2324,11 @@ static RDCUMS_IS_BLK *IsAsyncPop(void)
 
 /* Calldown DPC, side lock held on entry. The submission count pins
    the unit while the core may complete locally or call the engine. */
-static void IsAsyncRun(RDCUMS_IS_BLK *b)
+static void IsAsyncRun(RDCUMS_IS_BLK *b
+#ifdef RDCU_IP_PREAMBLE
+                       , RDCU_IOT_PREAMBLE *preamble
+#endif
+                       )
 {
     RDCUMS_IS_REC *r = b->Record;
     RDCUMS_IS_IO *io = b->Io;
@@ -2298,7 +2344,15 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
     if (b->AsyncAction == IS_ASYNC_DONE) {
 #ifdef RDCU_IOTR
         if (b->TraceDone != 0) {
-            RdcuIoTrSpan(RDCU_IOT_DONE, b->TraceDone, RdcuIoTrNow());
+            RDCU_IOTICK end = RdcuIoTrNow();
+
+#ifdef RDCU_IP_PREAMBLE
+            if (preamble != 0 && b->TraceDone <= preamble->Start && preamble->End <= end) {
+                preamble->DoneStart = b->TraceDone;
+                preamble->DoneEnd = end;
+            }
+#endif
+            RdcuIoTrSpan(RDCU_IOT_DONE, b->TraceDone, end);
             if (io != 0) {
                 io->TracePreviousDone = b->Req.TraceEngineDone;
             }
@@ -2416,7 +2470,11 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b)
 
 /* Calldown DPC, no lock held. The watchdog can register new work but
    this DPC alone takes an IOP from registration to submission. */
+#ifdef RDCU_IP_PREAMBLE
+int RdcuMsIsTimedDpc(ULONG Kind)
+#else
 int RdcuMsIsDpc(void)
+#endif
 {
     RDCUMS_IS_IO *io;
     RDCUMS_IS_REC *r;
@@ -2439,11 +2497,35 @@ int RdcuMsIsDpc(void)
 #endif
 #endif
 
+#ifdef RDCU_IP_PREAMBLE
+    RDCU_IOT_PREAMBLE preamble;
+
+    preamble.Start = IsTimer != 0 && RdcuIoPerfActive() ? start : 0;
+    preamble.End = 0;
+    preamble.DoneStart = preamble.DoneEnd = 0;
+    preamble.Kind = Kind;
+#endif
+
     if (IsTimer != 0) {
+#ifdef RDCU_IP_PREAMBLE
+        if (preamble.Start != 0) {
+            preamble.RegisterStart = RdcuIoTrNow();
+        }
+#endif
         Env->Lock();
         registered = IsRegister(IS_DPC_BATCH, 1);
         Env->Unlock();
-        (void)IsWatchScan(0, 0, IS_DPC_BATCH);
+#ifdef RDCU_IP_PREAMBLE
+        if (preamble.Start != 0) {
+            preamble.Registered = RdcuIoTrNow();
+            preamble.Timer.Start = preamble.Timer.End = 0;
+            (void)IsWatchScan(0, 0, IS_DPC_BATCH, &preamble.Timer);
+            preamble.Watched = RdcuIoTrNow();
+        } else
+#endif
+        {
+            (void)IsWatchScan(0, 0, IS_DPC_BATCH, 0);
+        }
     }
     for (count = 0; count < IS_DPC_BATCH && (io = Env->Pop(0)) != 0; count++) {
         IsAnswer(io, RDCUMS_IP_S_NO_DEVICE);
@@ -2452,17 +2534,34 @@ int RdcuMsIsDpc(void)
 #if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
     stopped = count;
 #endif
+#ifdef RDCU_IP_PREAMBLE
+    if (preamble.Start != 0) {
+        preamble.Stopped = RdcuIoTrNow();
+    }
+#endif
     for (;;) {
         Env->Lock();
         IsDispatching = 1;
+#ifdef RDCU_IP_PREAMBLE
+        if (preamble.Start != 0 && actions == 0 && dispatched == 0) {
+            preamble.End = RdcuIoTrNow();
+        }
+#endif
         if (actions < IS_DPC_BATCH && (b = IsAsyncPop()) != 0) {
 #if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
             if (measure) {
                 retired += b->AsyncAction == IS_ASYNC_DONE;
             }
 #endif
-            actions++;
+#ifdef RDCU_IP_PREAMBLE
+            /* Only the first action can follow the preamble without other
+               dispatch work in the paired DONE span. */
+            IsAsyncRun(b, preamble.Start != 0 && Kind == RDCU_IP_PRE_INLINE &&
+                          actions == 0 && dispatched == 0 ? &preamble : 0);
+#else
             IsAsyncRun(b);
+#endif
+            actions++;
             continue;
         }
         if (dispatched == IS_DPC_BATCH) {
@@ -2511,8 +2610,13 @@ int RdcuMsIsDpc(void)
     more |= registered == IS_DPC_BATCH || dispatched == IS_DPC_BATCH ||
             actions == IS_DPC_BATCH;
     if (IsTimer != 0) {
-        (void)IsWatchScan(0, 0, 0);
+        (void)IsWatchScan(0, 0, 0, 0);
     }
+#ifdef RDCU_IP_PREAMBLE
+    if (preamble.Start != 0) {
+        RdcuIoPerfPreamble(&preamble);
+    }
+#endif
 #ifdef RDCU_IOTR
     sweep = IsSweep();
     after = RdcuIoTrDepth();
@@ -3507,7 +3611,7 @@ static unsigned int IsTimeout(RDCUMS_IS_AEP *A)
         return RDCUMS_IS_AEP_FAILURE;
     }
     if (IsTimer != 0) {
-        return IsWatchScan(A->Iop, 0, 1) ? RDCUMS_IS_AEP_SUCCESS : RDCUMS_IS_AEP_FAILURE;
+        return IsWatchScan(A->Iop, 0, 1, 0) ? RDCUMS_IS_AEP_SUCCESS : RDCUMS_IS_AEP_FAILURE;
     }
     Env->Lock();
     for (r = IsRecs; r != 0 && Io == 0; r = r->Next) {
@@ -3968,7 +4072,7 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
     }
     answered = IsDrain(r, 0);
     if (IsTimer != 0) {
-        (void)IsWatchScan(0, 0, 0);
+        (void)IsWatchScan(0, 0, 0, 0);
     }
     if (answered != 0) {
         Env->Log("rdcumsis: unit %lu left: %lu IOPs in the unit core answered as no device\n", number, answered);

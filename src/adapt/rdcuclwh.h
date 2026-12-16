@@ -93,6 +93,10 @@ void RdcuClWhEnableHandback(RDCUCL_HOST *host);
    drains, and the legacy join grace period. Serialize with Start and Stop. */
 void RdcuClWhUseStallWaits(RDCUCL_HOST *host);
 
+/* Enable the adapter's single-slot inline retire for this host.
+   Serialize with Start and Stop. Context: work, before transfers run. */
+void RdcuClWhUseInlineRetire(RDCUCL_HOST *host);
+
 /* As RdcuClWhStart, with a size callback passed to RdcuClAwBindSized. */
 RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
                                  const ULONG *mask, ULONG interface_number,

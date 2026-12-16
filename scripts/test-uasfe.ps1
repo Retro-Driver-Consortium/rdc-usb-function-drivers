@@ -434,6 +434,10 @@ $MapperMutants = @(
 )
 if ($MapperOnly) { $Mutants = $MapperMutants }
 else { $Mutants += $MapperMutants }
+$Mutants += @{ Name = "inline-opts-in-winwdm"; File = "rdcuasfd.c";
+               Old = "if (!fdo->Mapper && UasFvNative()) {`r`n        RdcuClWhUseInlineRetire(host);";
+               New = "if (!fdo->Mapper && UasFvOn()) {`r`n        RdcuClWhUseInlineRetire(host);" }
+
 
 function Invoke-Quiet {
     # Runs a script block with errors of native programs not stopping the run.
@@ -549,7 +553,10 @@ try {
     $env:INCLUDE = "$m\VC98\INCLUDE"
     $env:LIB = "$m\VC98\LIB"
     $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
-    foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    foreach ($l in $legs) {
+        if (-not (Run-Leg $l.Name "cl" ($l.Opt + "/DRDCU_AW_INLINE_RETIRE=1"))) { $bad = $true }
+    }
+    if (-not (Run-Leg "msvc6-inline-off" "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=0"))) { $bad = $true }
 
     if (-not $NoMutants -and -not $bad) {
         # Each copy's verdict: "caught", else what went wrong ("timed out"
@@ -569,7 +576,7 @@ try {
             $built = $true
             foreach ($t in $Tests) {
                 if (-not $t.Units.Contains($mu.File)) { continue }
-                $exe = Build-One $t $dir "cl" @("/MD", "/Za", "/Od") $dir
+                $exe = Build-One $t $dir "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=1") $dir
                 if ($exe -eq "") { $built = $false; continue }
                 $r = Run-One $exe $MutantSeconds
                 if ($r.TimedOut) { $hung = $true; continue }
@@ -599,7 +606,7 @@ try {
         $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
         $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
         $env:LIB = $null
-        if (-not (Run-Leg "ow" "ow" @("-ox"))) { $bad = $true }
+        if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCU_AW_INLINE_RETIRE=1"))) { $bad = $true }
     }
 
     $w = $env:RDCU_WDK71
@@ -609,7 +616,7 @@ try {
         $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
         $env:INCLUDE = "$w\inc\crt;$w\inc\api"
         $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
-        if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+        if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2", "/DRDCU_AW_INLINE_RETIRE=1"))) { $bad = $true }
     }
 } finally {
     foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }

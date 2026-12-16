@@ -43,6 +43,7 @@
 #include "rdcumsil.h"
 #include "rdcumsdk.h"
 #include "rdcuclut.h"
+#include "rdcuclsv.h"
 
 #if !defined(_M_IX86)
 #error rdcumsiv.c is built for x86 alone
@@ -158,6 +159,7 @@ typedef char IvLinkIsListEntry[(sizeof(((RDCUMS_IS_IO *)0)->Link) == sizeof(LIST
 /* ------------------------------------------------------------------ */
 
 static KSPIN_LOCK IvLock;
+static volatile LONG IvLockOwned;
 static KIRQL IvIrql;
 static KSPIN_LOCK IvIngressLock;
 static KDPC IvDpc;
@@ -785,7 +787,7 @@ static RDCU_IOTICK IvPauseAt;
 
 /* DISPATCH_LEVEL, the turn owned: the native gate entered, or any turn
    of the WINWDM route. The gate's end decides the next wake. */
-static void IvTurn(int native, int timer)
+static void IvTurn(int native, int timer, ULONG kind)
 {
     LARGE_INTEGER due;
     int more, next;
@@ -803,7 +805,12 @@ static void IvTurn(int native, int timer)
     }
 #endif
     IV_CTX("dpc");
+#ifdef RDCU_IP_PREAMBLE
+    more = RdcuMsIsTimedDpc(kind);
+#else
+    (void)kind;
     more = RdcuMsIsDpc();
+#endif
     if (native) {
         ULONG flags = IvDisableInterrupts();
 
@@ -855,34 +862,95 @@ static VOID IvDpcRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
             return;
         }
     }
-    IvTurn(native, timer);
+    IvTurn(native, timer, RDCU_IP_PRE_DPC);
 }
 
-/* The side's Inline (record 0089, section 17): an async DONE from the
-   engine's completion, no lock held. Only native IOS and only in a DPC:
-   a work-context completion (a drain) keeps the queued calldown. The
-   gate is taken as a DPC entry takes it, so publishers during the turn
-   owe their wake to its end, and its budgets, timer pause and relay are
-   the queued calldown's. */
+/* Default 0 until a real-machine reading shows a non-zero direct= count
+   and identifies the contexts that make accepted requests. In mode 1,
+   only callers outside our code can be accepted, so our lock ordering
+   cannot guard the turn's other locks. Mode 2's raise with interrupts
+   masked is unproven on Windows 98. */
+#ifndef RDCU_IV_DIRECT
+#define RDCU_IV_DIRECT 0
+#endif
+#if RDCU_IV_DIRECT < 0 || RDCU_IV_DIRECT > 2
+#error Invalid RDCU_IV_DIRECT
+#endif
+
+/* The owner uses the calldown's budgets and exit handshake so a
+   publisher inside the turn can only owe another wake. */
+static int IvTryTurn(int Raise, int Completion, ULONG Top)
+{
+    KIRQL previous;
+    KIRQL current;
+    ULONG flags;
+
+#ifdef RDCU_IP_STACK
+    RDCU_IP_STACK_SCOPE stack;
+
+    if (Completion) {
+        RDCU_IP_READ_ESP(Top);
+    }
+#else
+    (void)Top;
+#endif
+    if (IvHost != RDCUMS_IB_HOST_NTKERN) {
+        return 0;
+    }
+    current = KeGetCurrentIrql();
+    if (current > DISPATCH_LEVEL || (!Raise && current != DISPATCH_LEVEL)) {
+        return 0;
+    }
+    /* Native IOS can publish with IF clear. A whole turn needs interrupts. */
+    flags = IvDisableInterrupts();
+    if ((flags & 0x200) == 0 || IvLockOwned != 0 || !RdcuMsDkInline(&IvDpcGate)) {
+        IvRestoreInterrupts(flags);
+        return 0;
+    }
+
+    /* Raising does not dispatch DPCs. Keep interrupts masked until the
+       owner runs at DISPATCH_LEVEL so it cannot be descheduled here. */
+    previous = DISPATCH_LEVEL;
+    if (current < DISPATCH_LEVEL) {
+        KeRaiseIrql(DISPATCH_LEVEL, &previous);
+    }
+    IvRestoreInterrupts(flags);
+#ifdef RDCU_IOS_PERF
+    RdcuIoPerfEvent(Completion ? RDCU_IP_INLINE : RDCU_IP_DIRECT);
+#else
+    (void)Completion;
+#endif
+#ifdef RDCU_IP_STACK
+    RdcuIoPerfStackBegin(&stack, Completion ? RDCU_IP_STACK_INLINETURN : RDCU_IP_STACK_DIRECT, Top);
+#endif
+    IvTurn(1, 0, Completion ? RDCU_IP_PRE_INLINE : RDCU_IP_PRE_DIRECT);
+#ifdef RDCU_IP_STACK
+    RdcuIoPerfStackEnd(&stack);
+#endif
+    if (previous < DISPATCH_LEVEL) {
+        KeLowerIrql(previous);
+    }
+    return 1;
+}
+
+/* A work-context completion (a drain) keeps the queued calldown.
+   IvTryTurn also refuses the inline turn with interrupts off or
+   the side lock owned. */
 static int IvInline(void)
 {
-    ULONG flags;
-    int entered;
+    return IvTryTurn(0, 1, 0);
+}
 
-    if (IvHost != RDCUMS_IB_HOST_NTKERN || KeGetCurrentIrql() != DISPATCH_LEVEL) {
-        return 0;
-    }
-    flags = IvDisableInterrupts();
-    entered = RdcuMsDkInline(&IvDpcGate);
-    IvRestoreInterrupts(flags);
-    if (!entered) {
-        return 0;
-    }
-#ifdef RDCU_IOS_PERF
-    RdcuIoPerfEvent(RDCU_IP_INLINE);
+/* Publication protects the acceptance stamp and insertion separately.
+   Lowering IRQL can dispatch other DPCs after the IOP is visible. */
+static int IvDirect(ULONG Top)
+{
+#if RDCU_IV_DIRECT == 0
+    (void)Top;
+    return 0;
+#else
+    return IvTryTurn(RDCU_IV_DIRECT == 2, 0, Top);
 #endif
-    IvTurn(1, 0);
-    return 1;
 }
 
 /* The relay runs after the exiting calldown returns. If the calldown
@@ -920,15 +988,28 @@ static VOID IvWatchdogRoutine(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
 
 /* DPC or work, side lock held. KeCancelTimer may leave the DPC queued,
    so the callback always consults current ownership and time. */
-static void IvWatchdogProgram(unsigned long Ms)
+static void IvWatchdogProgram(unsigned long Ms, RDCU_IOT_TIMER_STAMPS *Timer)
 {
     LARGE_INTEGER due;
 
+#ifndef RDCU_IP_PREAMBLE
+    (void)Timer;
+#endif
     if (Ms == 0) {
         (void)KeCancelTimer(&IvWatchdogTimer);
     } else {
         due.QuadPart = -(LONGLONG)Ms * 10000;
+#ifdef RDCU_IP_PREAMBLE
+        if (Timer != 0) {
+            Timer->Start = RdcuIoTrNow();
+        }
+#endif
         (void)KeSetTimer(&IvWatchdogTimer, due, &IvWatchdogDpc);
+#ifdef RDCU_IP_PREAMBLE
+        if (Timer != 0) {
+            Timer->End = RdcuIoTrNow();
+        }
+#endif
     }
 }
 
@@ -936,13 +1017,32 @@ static void IvWatchdogProgram(unsigned long Ms)
 /* The environment                                                    */
 /* ------------------------------------------------------------------ */
 
-static void IvLockFn(void) { KeAcquireSpinLock(&IvLock, &IvIrql); }
-static void IvUnlockFn(void) { KeReleaseSpinLock(&IvLock, IvIrql); }
+/* Count the acquire and release windows as well as the held lock. */
+static void IvLockFn(void)
+{
+    (void)InterlockedIncrement((PLONG)&IvLockOwned);
+    KeAcquireSpinLock(&IvLock, &IvIrql);
+}
+
+static void IvUnlockFn(void)
+{
+    KeReleaseSpinLock(&IvLock, IvIrql);
+    (void)InterlockedDecrement((PLONG)&IvLockOwned);
+}
 
 /* IOS ingress, DPC or work, with or without the side lock. */
 static unsigned long IvNow(void)
 {
+    /* IsReq passes the acceptance stamp and deadline to the engine.
+       IsTimedLeft, the watchdog and MuLeft need the same clock as IvPush.
+       IsFinish age, IsAsyncComplete queue stamps and engine AgedMs/FinalMs
+       tolerate equal samples and quantize by one tick. The watchdog
+       re-arms for the remaining time when it wakes before the cutoff. */
+#ifdef RDCU_CLOCK_TICKS
+    return RdcuClClockMs();
+#else
     return (ULONG)(KeQueryInterruptTime() / 10000);
+#endif
 }
 
 #ifndef RDCU_IV_PUBLISH_MODE
@@ -1869,7 +1969,7 @@ static const RDCUMS_IS_ENV IvEnv = {
     IvLockFn, IvUnlockFn, IvPush, IvPop, IvKick, IvInc, IvDec, IvAlloc, IvFree, IvPause,
     IvChildFn, IvUnchildFn, IvCreateDdb, IvFillDcb, IvSizeDcb, IvInsert,
     IvBiosDisk, IvDone, IvLog, IvTrace, IvNow, IvRearm, IvQueueWork, IvRetryPause,
-    IvDrives, IvQueryVolume, IvKickRaw, IvScanRaw, IvInline
+    IvDrives, IvQueryVolume, IvKickRaw, IvScanRaw, IvInline, IvDirect
 #ifdef RDCUMS_PROBE
     , IvInitState
 #endif

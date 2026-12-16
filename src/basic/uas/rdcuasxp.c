@@ -236,6 +236,9 @@ typedef struct UasXfer {
     BOOLEAN             Kept;           /* a keep was reported for this transfer */
     BOOLEAN             AwaitingHandback;
     LONG                CancelRefs;     /* RdcuClXferCancel calls not yet returned */
+#ifdef RDCU_IOS_PERF
+    RDCU_IOTICK         PerfStatusIrp;
+#endif
 } UAS_XFER;
 
 /* One command or task management function in flight, indexed by its tag
@@ -456,6 +459,9 @@ struct RdcuClInst {
     ULONG               FinalResets[UAS_FINAL_DIRS];
     ULONG               PipeStreams;        /* the streams the pipes were opened for (uasOpenPipes) */
     ULONG               LunCount;
+#ifdef RDCU_IOS_PERF
+    RDCU_IOTICK         PerfLastStatus[RDCUUAS_MAX_LUNS];
+#endif
     ULONG               Lun[RDCUUAS_MAX_LUNS];
     UCHAR               Inquiry[RDCUUAS_MAX_LUNS][RDCUUAS_INQUIRY_LENGTH];
     BOOLEAN             LunOpen[RDCUUAS_MAX_LUNS];      /* a unit's admission (UasEngineOpenLun) */
@@ -1066,7 +1072,11 @@ static void uasActRun(RDCUCL_INST *u, UAS_ACT *a)
 
     for (i = 0; i < a->SubmitCount; i++) {
 #ifdef RDCU_IOS_PERF
+        static const UCHAR perfKinds[] = {
+            RDCU_IP_URB_COMMAND, RDCU_IP_URB_STATUS, RDCU_IP_URB_DATA
+        };
         RDCU_IOT_ROUTE *trace = NULL;
+        int measure = RdcuIoPerfActive();
 #endif
 
         x = a->Submit[i];
@@ -1078,15 +1088,21 @@ static void uasActRun(RDCUCL_INST *u, UAS_ACT *a)
             x->Slot->Request != NULL &&
             (x->Slot->Request->Flags & RDCUUAS_RF_TIMED) != 0);
 #ifdef RDCU_IOS_PERF
-        if (x->Slot != NULL && x->Slot->Request != NULL && !x->Slot->Tmf &&
-            x->Slot->Request->PerfTrack) {
+        if (measure && x->Slot != NULL && x->Slot->Request != NULL && !x->Slot->Tmf) {
             trace = &x->Slot->Request->PerfRoute;
         }
 #endif
         RdcuClUnlock(u->Host, tok);
 #ifdef RDCU_IOS_PERF
-        if (trace != NULL) {
-            st = skip ? RDCUCL_E_REFUSED : RdcuIoPerfSubmit(&x->X, trace, x->Kind == UAS_XFER_DATA);
+        if (measure) {
+            RDCU_IOTICK *statusIrp = NULL;
+
+            if (x->Kind == UAS_XFER_STATUS) {
+                x->PerfStatusIrp = 0;
+                statusIrp = &x->PerfStatusIrp;
+            }
+            st = skip ? RDCUCL_E_REFUSED :
+                RdcuIoPerfUasSubmit(&x->X, trace, perfKinds[x->Kind], statusIrp);
         } else
 #endif
         st = skip ? RDCUCL_E_REFUSED : RdcuClXferSubmit(&x->X);
@@ -1819,6 +1835,14 @@ static void uasFinish(RDCUCL_INST *u, UAS_SLOT *slot)
     }
     recover = FALSE;
     i = uasLunIndex(u, slot->Lun);
+#ifdef RDCU_IOS_PERF
+    if (RdcuIoPerfActive()) {
+        if (i < u->LunCount) {
+            u->PerfLastStatus[i] = req->PerfRoute.FinalStatus;
+        }
+        RdcuIoPerfNext(req->PerfRoute.PreviousStatus, req->PerfRoute.First);
+    }
+#endif
     if (i < u->LunCount && !u->OpticalSingle && u->Active == 0 &&
         u->WriterTag == 0 && slot->FinalStatus && st == RDCUUAS_SRB_SUCCESS &&
         req->CdbLength == 6 && req->Cdb[0] == 0 && req->Length == 0) {
@@ -2484,6 +2508,20 @@ static void uasPump(RDCUCL_INST *u)
             if ((req->Flags & RDCUUAS_RF_PROBE) != 0) {
                 slot->ActiveUntil = req->Timing.DeadlineMs;
             }
+#ifdef RDCU_IOS_PERF
+            if (RdcuIoPerfActive()) {
+                if (!req->PerfTrack) {
+                    UasZero(&req->PerfRoute, sizeof(req->PerfRoute));
+                }
+                req->PerfRoute.First = 0;
+                req->PerfRoute.FinalStatus = 0;
+                req->PerfRoute.PreviousStatus = 0;
+                if (lun < u->LunCount) {
+                    req->PerfRoute.PreviousStatus = u->PerfLastStatus[lun];
+                    u->PerfLastStatus[lun] = 0;
+                }
+            }
+#endif
             u->Active++;
             u->Counters[RDCUUAS_CTR_COMMANDS]++;
             uasTeleCount(u, slot);
@@ -2584,6 +2622,11 @@ static void uasStatusIu(RDCUCL_INST *u, UAS_XFER *x, UAS_ACT *a)
             uasPreExecutionSense(buffer + UAS_IU_SENSE_HEADER, iu.SenseLength));
         target->SenseLength = 0;
         req = target->Request;
+#ifdef RDCU_IOS_PERF
+        if (RdcuIoPerfActive()) {
+            req->PerfRoute.FinalStatus = x->PerfStatusIrp;
+        }
+#endif
         /* Read from the IU before any cancel or recovery can replace the
            request's outcome (uasStatusIu, 1110-1116). */
         i = uasLunIndex(u, target->Lun);

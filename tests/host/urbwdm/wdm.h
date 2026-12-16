@@ -134,11 +134,9 @@ typedef struct {
 #define REG_SZ 1
 #define REG_BINARY 3
 #define REG_DWORD 4
-#define PASSIVE_LEVEL 0
 #define InitializeObjectAttributes(a, n, f, r, s) \
     ((void)(f), (void)(s), (a)->ObjectName = (n), (a)->RootDirectory = (r))
 void RtlInitUnicodeString(PUNICODE_STRING n, PCWSTR s);
-KIRQL KeGetCurrentIrql(void);
 NTSTATUS ZwOpenKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a);
 NTSTATUS ZwQueryValueKey(HANDLE key, PUNICODE_STRING name, int kind, PVOID data,
                         ULONG room, ULONG *bytes);
@@ -147,6 +145,10 @@ NTSTATUS ZwCreateKey(HANDLE *key, ACCESS_MASK access, OBJECT_ATTRIBUTES *a,
 NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type,
                        PVOID data, ULONG size);
 #endif
+#define PASSIVE_LEVEL 0
+#define DISPATCH_LEVEL 2
+KIRQL KeGetCurrentIrql(void);
+
 #define FILE_DEVICE_UNKNOWN 0x00000022UL
 #define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
 
@@ -200,11 +202,28 @@ BOOLEAN KeCancelTimer(PKTIMER t);
 BOOLEAN KeRemoveQueueDpc(PKDPC d);
 LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *hz);
 LONG InterlockedExchange(LONG *value, LONG next);
-LONG InterlockedIncrement(LONG *value);
-LONG InterlockedDecrement(LONG *value);
 void RdcuTestLogE9(const char *text, ULONG length);
 #endif
+#ifdef RDCU_CLOCK_TICKS
+LONG InterlockedCompareExchange(LONG *value, LONG exchange, LONG comparand);
+#endif
+LONG InterlockedIncrement(LONG *value);
+LONG InterlockedDecrement(LONG *value);
 ULONGLONG KeQueryInterruptTime(void);
+#ifdef RDCU_CLOCK_TICKS
+#if defined(_M_IX86)
+typedef struct {
+    ULONG LowPart;
+    LONG High1Time;
+    LONG High2Time;
+} KSYSTEM_TIME;
+/* Model the import slot for the data symbol. */
+extern volatile ULONG *KeTickCount;
+#else
+void KeQueryTickCount(LARGE_INTEGER *Ticks);
+#endif
+ULONG KeQueryTimeIncrement(void);
+#endif
 void KeStallExecutionProcessor(ULONG us);
 PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag);
 void ExFreePool(PVOID p);
@@ -219,6 +238,7 @@ void IoDeleteDevice(PDEVICE_OBJECT device);
    holding device deleted, so that one run reads its making more than once
    (src/adapt/rdcuclaw.c, RdcuClAwTestUnhold). */
 #define RDCUCL_AW_TEST_HOOKS 1
+int RdcuAwTestInterruptsEnabled(void);
 void RdcuClAwTestUnhold(void);
 NTSTATUS PsCreateSystemThread(HANDLE *h, ULONG access, PVOID attr, HANDLE process, PVOID client,
                               PKSTART_ROUTINE routine, PVOID ctx);
