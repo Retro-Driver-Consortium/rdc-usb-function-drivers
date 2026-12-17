@@ -10,8 +10,6 @@ static int BrStart(PVOID context, int dir)
     RDCU_AUBR_DIR *d = &((RDCU_AUBR *)context)->Dir[dir];
 
     d->Wanted = TRUE;
-    if (d->Held && aeng_ms() - d->FailedAt < RDCU_AUBR_RETRY_MS)
-        return -1;
     return 0;
 }
 
@@ -53,7 +51,12 @@ static void BrFill(PVOID context, UCHAR *bytes, ULONG n)
     RdcuAuClGains(d->Bridge->Audio, gain);
     while (count != 0) {
         chunk = count < RDCU_AUBR_FRAMES ? count : RDCU_AUBR_FRAMES;
-        RdcuAuGlFill(&d->Bridge->Glue, frames, chunk);
+        /* A start can fail after priming some transfers. Keep the ring at
+           the same position until the class stream has started. */
+        if (d->Running)
+            RdcuAuGlFill(&d->Bridge->Glue, frames, chunk);
+        else
+            aeng_set(frames, 0, chunk * 2 * sizeof(*frames));
         at = bytes;
         for (i = 0; i < chunk; i++) {
             for (c = 0; c < w->Channels; c++, at += w->WireSubslot) {
@@ -126,11 +129,11 @@ static void BrEnded(PVOID context, RDCUCL_STATUS why)
 
     (void)why;
     d->StopOwed = TRUE;
-    /* held back as a failed start is, so that the engine does not start a
-       stream that keeps ending at every pass (record 0105, question 1450) */
+    /* Keep the engine running here and on a refused start so idle_stop
+       can send BrStop. With the position fixed during the hold, out_service
+       sees no advance in hwtotal and cannot keep adding late adaptations. */
     d->Held = TRUE;
     d->FailedAt = aeng_ms();
-    RdcuAuGlFailed(&d->Bridge->Glue, (int)d->Start.Capture);
 }
 
 /* Called with the class table serialized. A lower rank chooses the rate
@@ -345,11 +348,8 @@ ULONG RdcuAuBrWork(RDCU_AUBR *br)
         }
         if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {
             d->Running = TRUE;
-            if (d->Held)
-                RdcuAuGlResumed(&br->Glue, (int)i);
             d->Held = FALSE;
         } else {
-            RdcuAuGlFailed(&br->Glue, (int)i);
             d->Held = TRUE;
             d->FailedAt = aeng_ms();
             if (RDCU_AUBR_RETRY_MS < wait)
@@ -368,7 +368,6 @@ void RdcuAuBrDetach(RDCU_AUBR *br)
     for (i = 0; i < 2; i++) {
         if (br->Dir[i].Running)
             (void)RdcuAuClStop(br->Audio, br->Dir[i].Stream);
-        RdcuAuGlFailed(&br->Glue, (int)i);
     }
     RdcuAuGlDetach(&br->Glue);
     br->Audio = NULL;

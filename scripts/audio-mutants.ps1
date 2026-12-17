@@ -175,7 +175,6 @@ $AudioMutants = @(
     @("eng-host-ds-magic", "rdcuauen.c", "rdcuaute", "|| !data || r->magic != (host.magic ? host.magic : WINRING_MAGIC)", "|| !data || r->magic != WINRING_MAGIC"),
     @("eng-midi-busy", "rdcuauen.c", "rdcuaute", "answer == 1 ? WINE_BUSY : WINE_BADFN", "WINE_BADFN"),
     @("glue-midi-answer", "rdcuaugl.c", "rdcuautg", " : 2;", " : 0;"),
-    @("glue-fail-stops", "rdcuaugl.c", "rdcuautg", "    h->running = 0;", "    GlStop(&g->Dev, dir); h->running = 0;"),
     @("eng-limit", "rdcuauen.c", "rdcuaute", "    if (v > 28672) {", "    if (v > 30000) {"),
     @("eng-taps", "rdcuauen.c", "rdcuaute", "out[p * 2] = hard16(l >> 15);", "out[p * 2] = hard16(l >> 14);"),
     @("eng-gain", "rdcuauen.c", "rdcuaute", "(s32)(((u64)s->vl * (wl + 1)) >> 16)", "(s32)(((u64)s->vl * wl) >> 16)"),

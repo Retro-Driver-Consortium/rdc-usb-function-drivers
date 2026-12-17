@@ -8,6 +8,8 @@
 #include "rdcuauen.h"
 #include "rdcumden.h"
 
+#define RDCU_AUMB_POLL_MS 10UL
+
 #define RDCU_AUMB_PORTS 8
 #define RDCU_AUMB_QUEUE 1024
 
@@ -33,8 +35,9 @@ RDCUCL_STATUS RdcuAuMbAttach(RDCU_AUMB *mb, RDCUCL_INST *midi,
                             const char *name, USHORT vid, USHORT pid,
                             int *first, int *count);
 /* Call again while bytes are queued or a revive is owed. The notification
-   only sets a flag. Returns 0 when a pass is owed now, otherwise milliseconds
-   until the next revive try, or 0xFFFFFFFF when no pass is owed. */
+   only sets a flag. Returns the shortest wait across the ports: 0 after a
+   notification or drain progress, RDCU_AUMB_POLL_MS for back pressure,
+   milliseconds until a revive try, or 0xFFFFFFFF when no pass is owed. */
 ULONG RdcuAuMbWork(RDCU_AUMB *mb);
 void RdcuAuMbDetach(RDCU_AUMB *mb);
 

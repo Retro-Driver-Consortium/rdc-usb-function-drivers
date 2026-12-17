@@ -327,6 +327,12 @@ static void TestTransfer(void)
     CHECK(Mb.Port[0].Queued == RDCU_AUMB_QUEUE);
     Message(3, 17);
     CHECK(Send(3) == WINE_BUSY);
+    (void)Work();  /* consume any notification left by filling the ring */
+    for (i = 0; i < 3; i++)
+        CHECK(Work() == RDCU_AUMB_POLL_MS && Mb.Port[0].Queued == RDCU_AUMB_QUEUE);
+    Take(out);
+    CHECK(Mb.Port[0].DrainOwed);
+    CHECK(Work() == 0 && Mb.Port[0].Queued < RDCU_AUMB_QUEUE);
     for (i = 0; i < 64 && (out->Head != NULL || Mb.Port[0].Queued != 0); i++) {
         Take(out);
         Work();

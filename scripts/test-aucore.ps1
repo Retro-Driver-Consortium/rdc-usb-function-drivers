@@ -73,6 +73,10 @@ $Mutants = @(
        Edits = @(, @("            if (elapsed < RDCU_AUBR_RETRY_MS) {", "            if (elapsed == RDCU_AUBR_RETRY_MS) {")) },
     @{ Name = "bridge-no-auto-restart"; Rule = "a held stream is never restarted by work"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {", "        if (d->Held) continue;${NL}        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {")) },
+    @{ Name = "bridge-ended-clears-running"; Rule = "an ended stream bypasses the engine's idle stop"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("    d->FailedAt = aeng_ms();${NL}}", "    d->FailedAt = aeng_ms();${NL}    if (d->Start.Capture) d->Bridge->Glue.Dev.in.running = 0;${NL}    else d->Bridge->Glue.Dev.out.running = 0;${NL}}")) },
+    @{ Name = "bridge-midi-busy-loop"; Rule = "a full core ring asks for immediate work"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("            wait = RDCU_AUMB_POLL_MS;", "            wait = 0;")) },
     @{ Name = "bridge-midi-latch-write-gone"; Rule = "a write marks the device gone"; File = "rdcuaumb.c"; Test = "rdcuautm";
        Edits = @(, @("        p->ReviveOwed = TRUE;", "        p->Gone = TRUE;")) },
     @{ Name = "bridge-midi-no-revive-hold"; Rule = "a port is revived before the retry deadline"; File = "rdcuaumb.c"; Test = "rdcuautm";

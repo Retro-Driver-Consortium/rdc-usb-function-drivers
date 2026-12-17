@@ -28,16 +28,15 @@ A new module, `src/class/audio/rdcuaubr.c` and `.h`, gives one function of the a
 
 - **`RdcuAuBrAttach`** (work context, may wait; called outside the engine's calls and serialized with them). It reads the function with `RdcuAuClGetInfo`. For each direction, it takes the terminal (`RdcuAuFeTerminal`), its rates (`RdcuAuClRates`) and its formats (`RdcuAuFeLearn`). It picks one format and one rate: 48,000, else 44,100, else the highest at or below 48,000, else the lowest. It prefers two channels, then one, then more, and a 16-bit container, then 24, then 32. It prepares the mixer (`RdcuAuClMixerPrepare`) and attaches the glue with the function's side below. The `RDCU_AUBR` holds its `RDCU_AUGL` and is owned by the caller until `aeng_shutdown`, as the glue asks. A function that comes back is attached again with the same `RDCU_AUBR` and keeps its number.
 - **The function's side** (`RDCU_AUGL_FUNC`). The engine calls it from inside its own calls, so none of it waits.
-  - `Start(dir)` marks the direction wanted and answers 0, unless that direction failed less than `RDCU_AUBR_RETRY_MS` (1,000 ms) ago. During the hold it answers -1 and keeps the direction wanted.
+  - `Start(dir)` marks the direction wanted and answers 0. Work observes any remaining retry hold. This lets the engine stop the direction after its idle time even when the program opened it during the hold.
   - `Stop(dir)` clears the wanted flag and marks a stop owed.
   - `SetVolume` and `SelectInput` keep the newest value, owed. `MX_MASTER` goes to the device only where the playback side has a volume control (`HwVolume`); otherwise the engine mixes it, as now. `MX_INGAIN` goes to the capture volume. Each value becomes the class table's 1/256 dB from `aeng_att_cdb`, held to the control's range.
   - A source goes to the selector's input whose terminal type is the one asked: `AS_MIC` 0x0201, `AS_LINE` 0x0603, `AS_CD` 0x0703, every other type `AS_AUX`.
 - **`RdcuAuBrWork`** (work context, may wait; outside the engine's calls and serialized with them). It carries out what is owed, the stops first. A stop is `RdcuAuClStop`. A start is `RdcuAuClStart`:
   - The start carries the format picked, the host's `TargetMs`, `GrowMs`, `LimitMs` and `Admit` from `RDCU_AUBR_CFG`, and `RingBytes` (the glue's ring counted in wire frames).
   - Its `Fill` and `Data` convert between the glue's 16-bit stereo and the wire through `RdcuAuGlFill` and `RdcuAuGlData`, in pieces of 256 frames held in the bridge. One channel is the mean of the pair, and a third channel and above are silence. A wider container carries the sample in its top bytes. A Type I format that is converted (PCM8, A-law, mu-law, IEEE float) goes through `RdcuUacConvOut` and `RdcuUacConvIn`.
-  - A start that fails clears the direction's `running` in the engine through `RdcuAuGlFailed`. It gives back what the start took and starts a 1,000 ms hold.
-  - A stream that ends by itself (`Ended`) clears `running` and starts the same hold. The next pass stops the class stream.
-  - At the end of the hold, work starts a direction that is still wanted. On success `RdcuAuGlResumed` resets the glue position and the engine's ring accounting and sets `running` so the existing streams can move frames again. A refusal starts another 1,000 ms hold.
+  - A start that fails gives back what it took and starts a 1,000 ms hold. An ended stream (`Ended`) starts the same hold and the next pass stops the class stream. Both leave the engine's `running` flag set so its idle stop can clear `Wanted`. While held the ring position stays fixed, so the engine sees no playback progress and cannot accumulate lateness.
+  - At the end of the hold, work starts a direction that is still wanted. Initial playback submissions carry silence without advancing the glue position. A successful start continues at the existing ring position with its accounting intact. A refusal starts another 1,000 ms hold.
 
   It answers the milliseconds until a retry is owed, `0xFFFFFFFF` when none is.
 - **`RdcuAuBrDetach`** (work context, may wait): the streams stopped, then `RdcuAuGlDetach`. The bridge is detached before the audio class instance and before attaching the same bridge again.
@@ -65,8 +64,9 @@ The synthesizer's path is unchanged. The edit is pinned in the engine's range ma
 - **The output.** Each pair has a queue of `RDCU_AUMB_QUEUE` (1,024) bytes.
   - The `midi` operation takes a message whole into the queue and answers 0, or answers 1 when it does not fit now, or 2 when it is longer than the queue.
   - It then drains the queue into `RdcuMdWrite` at once (which never waits). Whatever `RdcuMdWrite` does not take stays at the head of the queue, so no byte is sent twice or dropped.
-  - `RdcuAuMbWork` drains every queue again. The output port's notification may run in deferred context, so it only sets a flag. The host calls work again while bytes are queued or a revive is owed. Work answers 0 for a pass owed now, the milliseconds until the next revive try, or `0xFFFFFFFF` when no pass is owed.
+  - `RdcuAuMbWork` drains every queue again. The output port's notification may run in deferred context, so it only sets a flag. The host calls work again while bytes are queued or a revive is owed. Work answers 0 after a room notification or drain progress, 10 ms (`RDCU_AUMB_POLL_MS`) when bytes remain queued without progress, the time until a revive is due for a failed port, or `0xFFFFFFFF` when no pass is owed. With multiple ports it answers the shortest wait.
   - When a write answers `RDCUCL_E_GONE`, the pipe may have given up after a run of errors. The bridge keeps the queued bytes and accepts further messages that fit, answering busy when the queue is full. Work tries `RDCUMD_RUN` after 1,000 ms and paces further attempts at the same interval. `RDCUCL_OK` clears the revive request and work drains the queue. Only a RUN that answers `RDCUCL_E_GONE` marks the port gone. Then the bridge drops the queue and further messages answer 2.
+  - On revive, a message whose head the core took before the pipe died goes out as a fragment after RUN because the bridge cannot recall bytes taken into the core's ring.
 - **The input.** The `midiin` operation's open (1) and close (2) mark the input port's `RDCUMD_RUN` or `RDCUMD_STOP` owed, with its binding. `RdcuAuMbWork` carries them out, since `RdcuMdBind` and `RdcuMdSetState` may wait. Its read (0) is `RdcuMdRead`, which never waits, while the port runs. It answers -1 when the port is not open.
 - **`RdcuAuMbDetach`** (work context, may wait). The queues are dropped, which is a removal with bytes queued. Every port is set to `RDCUMD_STOP` and unbound, then each device goes to `aeng_remove`. The bridge is detached before the MIDI class instance and before attaching the same bridge again.
 
@@ -79,7 +79,6 @@ These change:
 - The MIDI operation answers.
 - `RDCUAU_CL_START` and `RDCUAU_ES_CFG` gain four members at their ends. `RDCUAU_CL_START` passes them to the engine.
 - The stream engine plans a host's target, growth and limit, and calls `Admit`.
-- The glue gains `RdcuAuGlFailed` and `RdcuAuGlResumed`.
 - Two new modules, `rdcuaubr` and `rdcuaumb`.
 
 These stay:
@@ -102,19 +101,20 @@ All are host tests on the build host, with altered copies where a suite has them
   - A ring bound under the target.
   - Growth of `GrowMs` once a run of failures, not once a transfer, up to the bound.
   - `Admit` seeing the plan, and a refusal: nothing submitted, no select, memory freed.
-- **`tests/host/rdcuautg.c`:** `RdcuAuGlFailed`, and `MidiOut`'s answers.
+- **`tests/host/rdcuautg.c`:** `MidiOut`'s answers.
 - **A new `tests/host/rdcuautb.c`** for the bridge, over the class table on the fake lower edge with an Audio 1.0 and an Audio 2.0 function:
   - The format and rate picked.
   - Starts and stops parked while the engine's calls go on, and carried out by the work entry.
-  - A start that fails stopping its direction, with attempts held 1,000 ms apart until the wanted direction starts.
+  - A refused start leaves the engine running, with attempts held 1,000 ms apart until the wanted direction starts.
   - An ended stream stopping and then restarting after 1,000 ms with no new start request, with frames flowing again. An altered copy drops the automatic restart.
+  - An ended stream closed with `AC_CLOSE` stops retrying after the engine idles, with no further starts over several seconds of fake time. An altered copy clears the engine's running flag on `Ended`.
   - Fill and Data converting mono, stereo, 24 and 32 bits and a converted 1.0 format.
   - The volume and the source.
   - Detach and attach again keeping the number.
 - **A new `tests/host/rdcuautm.c`** for the MIDI bridge, over the MIDI core on the fake lower edge:
   - The engine's device limit.
   - A device that comes back keeping its numbers.
-  - A full queue answering busy.
+  - A full queue answering busy. With the core ring full, repeated work passes answer 10 ms. After room is notified, work drains the queue and answers 0. An altered copy asks for immediate work whenever bytes are queued.
   - A part taken by `RdcuMdWrite` and the rest sent once, with no byte twice.
   - A long system exclusive message taken whole, and one longer than the queue refused.
   - Ten consecutive failures giving up a pipe, busy while the queue is full, and ordered output resuming after a paced RUN. An actual removal answers 2 after RUN answers gone. Altered copies latch gone on a write or try RUN early.

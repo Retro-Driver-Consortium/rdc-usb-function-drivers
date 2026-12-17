@@ -277,15 +277,6 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
     CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV && !G.Dev.out.running);
     aeng_poll();
     CK(aeng_ctl(id, AC_CLOSE, 0) == WINE_OK);
-    {
-        int stops = F.Stopped[0], stopsIn = F.Stopped[1];
-
-        G.Dev.out.running = G.Dev.in.running = 1;
-        RdcuAuGlFailed(&G, 0);
-        CK(!G.Dev.out.running && G.Dev.in.running && F.Stopped[0] == stops);
-        RdcuAuGlFailed(&G, 1);
-        CK(!G.Dev.in.running && F.Stopped[1] == stopsIn);
-    }
     aeng_shutdown();
 
     /* -- real-time and DirectSound streams kept while the playback side went ---- */

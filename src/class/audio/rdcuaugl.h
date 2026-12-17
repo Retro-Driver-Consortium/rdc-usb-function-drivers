@@ -86,11 +86,6 @@ int RdcuAuGlAttach(RDCU_AUGL *g, const RDCU_AUGL_INFO *info, const RDCU_AUGL_FUN
    still holds g after this; it is given up only by aeng_shutdown. */
 void RdcuAuGlDetach(RDCU_AUGL *g);
 
-/* A start failed asynchronously. Serialized with the other glue calls. */
-void RdcuAuGlFailed(RDCU_AUGL *g, int dir);
-/* A failed direction restarted. Serialized with the other glue calls. */
-void RdcuAuGlResumed(RDCU_AUGL *g, int dir);
-
 /* Playback: n frames of 16-bit stereo for the bus, the engine's from its
    ring at the position, which moves on; silence while the direction is
    not running. */

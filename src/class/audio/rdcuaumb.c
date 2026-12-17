@@ -15,13 +15,13 @@ static void MbNotify(PVOID context)
 
 /* Serialized with the sound engine. RdcuMdWrite can take only a prefix;
    keep the remainder contiguous so a later write sees it in order. */
-static void MbDrain(RDCU_AUMB_PORT *p)
+static ULONG MbDrain(RDCU_AUMB_PORT *p)
 {
     RDCUCL_STATUS st;
     ULONG used, i;
 
     if (p->Gone || p->ReviveOwed)
-        return;
+        return 0;
     st = RdcuMdWrite(p->Midi, p->Index, p->Queue, p->Queued, &used);
     if (st == RDCUCL_E_GONE) {
         /* A dead pipe and a removed device give the same write status.
@@ -33,6 +33,7 @@ static void MbDrain(RDCU_AUMB_PORT *p)
         for (i = 0; i < p->Queued; i++)
             p->Queue[i] = p->Queue[i + used];
     }
+    return st == RDCUCL_OK ? used : 0;
 }
 
 /* Sound engine operations: serialized, never wait. */
@@ -43,14 +44,14 @@ static int MbMidi(struct adev *a, const u8 *msg, int len)
 
     if (p->Gone || len < 0 || len > RDCU_AUMB_QUEUE)
         return 2;
-    MbDrain(p);
+    (void)MbDrain(p);
     n = (ULONG)len;
     if (n > RDCU_AUMB_QUEUE - p->Queued)
         return 1;
     for (i = 0; i < n; i++)
         p->Queue[p->Queued + i] = msg[i];
     p->Queued += n;
-    MbDrain(p);
+    (void)MbDrain(p);
     return 0;
 }
 
@@ -186,14 +187,16 @@ RDCUCL_STATUS RdcuAuMbAttach(RDCU_AUMB *mb, RDCUCL_INST *midi,
 
 ULONG RdcuAuMbWork(RDCU_AUMB *mb)
 {
-    ULONG i, elapsed, wait = 0xFFFFFFFFUL;
+    ULONG i, elapsed, used, wait = 0xFFFFFFFFUL;
     RDCUCL_STATUS st;
 
     for (i = 0; i < RDCU_AUMB_PORTS; i++) {
         RDCU_AUMB_PORT *p = &mb->Port[i];
+        BOOLEAN notified;
 
         if (!p->Attached)
             continue;
+        notified = p->DrainOwed;
         p->DrainOwed = FALSE;
         if (p->InWanted && !p->InRunning) {
             p->InRunning = (BOOLEAN)(MbRun(p, TRUE) == RDCUCL_OK);
@@ -218,14 +221,16 @@ ULONG RdcuAuMbWork(RDCU_AUMB *mb)
                 p->FailedAt = aeng_ms();
             }
         }
-        MbDrain(p);
+        used = MbDrain(p);
         if (p->ReviveOwed) {
             elapsed = aeng_ms() - p->FailedAt;
             elapsed = elapsed < MB_RETRY_MS ? MB_RETRY_MS - elapsed : 0;
             if (elapsed < wait)
                 wait = elapsed;
-        } else if (p->Queued != 0 || p->DrainOwed) {
+        } else if (notified || p->DrainOwed || used != 0) {
             wait = 0;
+        } else if (p->Queued != 0 && RDCU_AUMB_POLL_MS < wait) {
+            wait = RDCU_AUMB_POLL_MS;
         }
     }
     return wait;
