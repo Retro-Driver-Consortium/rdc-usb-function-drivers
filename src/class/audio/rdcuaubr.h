@@ -30,6 +30,7 @@ typedef struct RDCU_AUBR_DIR {
 typedef struct RDCU_AUBR {
     RDCU_AUGL Glue;
     RDCUCL_INST *Audio;
+    BOOLEAN Gone;
     RDCU_AUBR_CFG Cfg;
     RDCUAU_CL_MIXER Mixer;
     RDCU_AUBR_DIR Dir[2];

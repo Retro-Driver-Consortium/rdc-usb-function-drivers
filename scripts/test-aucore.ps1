@@ -72,7 +72,9 @@ $Mutants = @(
     @{ Name = "bridge-no-retry-hold"; Rule = "a failed stream can be restarted immediately"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("            if (elapsed < RDCU_AUBR_RETRY_MS) {", "            if (elapsed == RDCU_AUBR_RETRY_MS) {")) },
     @{ Name = "bridge-no-auto-restart"; Rule = "a held stream is never restarted by work"; File = "rdcuaubr.c"; Test = "rdcuautb";
-       Edits = @(, @("        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {", "        if (d->Held) continue;${NL}        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {")) },
+       Edits = @(, @("        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);", "        if (d->Held) continue;${NL}        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);")) },
+    @{ Name = "bridge-retry-gone"; Rule = "a gone device is retried after a failed start"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("        if (st == RDCUCL_E_GONE) {", "        if (st == RDCUCL_E_CANCELLED) {")) },
     @{ Name = "bridge-ended-clears-running"; Rule = "an ended stream bypasses the engine's idle stop"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("    d->FailedAt = aeng_ms();${NL}}", "    d->FailedAt = aeng_ms();${NL}    if (d->Start.Capture) d->Bridge->Glue.Dev.in.running = 0;${NL}    else d->Bridge->Glue.Dev.out.running = 0;${NL}}")) },
     @{ Name = "bridge-midi-busy-loop"; Rule = "a full core ring asks for immediate work"; File = "rdcuaumb.c"; Test = "rdcuautm";

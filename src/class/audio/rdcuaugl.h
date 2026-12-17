@@ -17,8 +17,8 @@
  * exists the side is a fake in the host tests (tests/host/rdcuautg.c).
  *
  * Contexts in the words of the contract (src/include/rdcuclsv.h):
- * RdcuAuGlAttach and RdcuAuGlDetach are called where the engine's calls
- * are (the host's work context, one at a time with aeng_poll); the engine
+ * RdcuAuGlAttach, RdcuAuGlGone and RdcuAuGlDetach are called where the
+ * engine's calls are (the host's work context, one at a time with aeng_poll); the engine
  * calls RDCU_AUGL_FUNC's functions from its own calls, so they never wait.
  * RdcuAuGlFill and RdcuAuGlData are called under the same serialization
  * as the engine's calls (rdcuauen.h) and one at a time: they read the
@@ -85,6 +85,10 @@ int RdcuAuGlAttach(RDCU_AUGL *g, const RDCU_AUGL_INFO *info, const RDCU_AUGL_FUN
    function's Stop is called for a direction that was running. The engine
    still holds g after this; it is given up only by aeng_shutdown. */
 void RdcuAuGlDetach(RDCU_AUGL *g);
+
+/* Mark removal before detach and clear the audio capabilities so AC_START
+   on an open stream reports WINE_NODEV until the function attaches again. */
+void RdcuAuGlGone(RDCU_AUGL *g);
 
 /* Playback: n frames of 16-bit stereo for the bus, the engine's from its
    ring at the position, which moves on; silence while the direction is

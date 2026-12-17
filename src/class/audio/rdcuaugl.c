@@ -110,6 +110,12 @@ void RdcuAuGlDetach(RDCU_AUGL *g)
     aeng_remove(&g->Dev);
 }
 
+void RdcuAuGlGone(RDCU_AUGL *g)
+{
+    aeng_remove(&g->Dev);
+    g->Dev.caps &= ~(WINAC_OUT | WINAC_IN);
+}
+
 void RdcuAuGlFill(RDCU_AUGL *g, s16 *frames, u32 n)
 {
     const u8 *ring = g->Ring[0];

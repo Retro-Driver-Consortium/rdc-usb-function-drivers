@@ -127,7 +127,10 @@ static void BrEnded(PVOID context, RDCUCL_STATUS why)
 {
     RDCU_AUBR_DIR *d = (RDCU_AUBR_DIR *)context;
 
-    (void)why;
+    if (why == RDCUCL_E_GONE) {
+        d->Bridge->Gone = TRUE;
+        return;
+    }
     d->StopOwed = TRUE;
     /* Keep the engine running here and on a refused start so idle_stop
        can send BrStop. With the position fixed during the hold, out_service
@@ -234,6 +237,7 @@ RDCUCL_STATUS RdcuAuBrAttach(RDCU_AUBR *br, RDCUCL_INST *audio,
     aeng_set(&br->Mixer, 0, sizeof(br->Mixer));
     br->VolumeOwed[0] = br->VolumeOwed[1] = FALSE;
     br->Source = 0;
+    br->Gone = FALSE;
     br->Audio = audio;
     br->Cfg = *cfg;
     RdcuAuClGetInfo(audio, &info);
@@ -297,20 +301,26 @@ static void BrVolume(RDCU_AUBR *br, ULONG dir, LONG channel, u32 linear)
 ULONG RdcuAuBrWork(RDCU_AUBR *br)
 {
     ULONG i, wait = 0xFFFFFFFFUL, elapsed;
+    RDCUCL_STATUS st;
     LONG value;
     u32 left, right;
 
     if (br->Audio == NULL)
         return wait;
+stops:
+    if (br->Gone && !br->Glue.Dev.gone)
+        RdcuAuGlGone(&br->Glue);
     for (i = 0; i < 2; i++) {
         RDCU_AUBR_DIR *d = &br->Dir[i];
 
-        if (d->StopOwed && d->Running) {
+        if ((d->StopOwed || br->Gone) && d->Running) {
             (void)RdcuAuClStop(br->Audio, d->Stream);
             d->Running = FALSE;
         }
         d->StopOwed = FALSE;
     }
+    if (br->Gone)
+        return 0xFFFFFFFFUL;
     if (br->Source != 0) {
         for (i = 0; i < br->Mixer.Sources; i++)
             if (BrSource(br->Mixer.Type[i]) == br->Source) {
@@ -346,7 +356,12 @@ ULONG RdcuAuBrWork(RDCU_AUBR *br)
                 continue;
             }
         }
-        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {
+        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);
+        if (st == RDCUCL_E_GONE) {
+            br->Gone = TRUE;
+            goto stops;
+        }
+        if (st == RDCUCL_OK) {
             d->Running = TRUE;
             d->Held = FALSE;
         } else {

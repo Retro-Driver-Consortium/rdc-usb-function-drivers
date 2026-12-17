@@ -122,6 +122,16 @@ static RDCUCL_STATUS BridgeAttach(int *number)
     return st;
 }
 
+static ULONG BridgeOnlyWork(void)
+{
+    ULONG wait;
+
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    wait = RdcuAuBrWork(&Br);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    return wait;
+}
+
 static ULONG BridgeWork(void)
 {
     ULONG wait, nb = 0;
@@ -138,6 +148,18 @@ static void BridgeDetach(void)
     ClFhEnter(&Host, CLFH_ENT_WORK);
     RdcuAuBrDetach(&Br);
     ClFhLeave(&Host, CLFH_ENT_WORK);
+}
+
+static RDCUCL_STATUS ClassAttach(void)
+{
+    RDCUCL_STATUS st;
+
+    Inst = NULL;
+    ClFhHostInit(&Host, RdcuAuClass.Settings, RdcuAuClass.SettingCount);
+    ClFhEnter(&Host, CLFH_ENT_ATTACH);
+    st = RdcuAuClass.Attach(&Host, FakeLeDev(), 0, &Inst);
+    ClFhLeave(&Host, CLFH_ENT_ATTACH);
+    return st;
 }
 
 static int Setup(int version, int mixer, ULONG channels, ULONG subslot, ULONG tag)
@@ -214,7 +236,6 @@ static int Setup(int version, int mixer, ULONG channels, ULONG subslot, ULONG ta
         Put(Config + 2, n, 2);
     }
     ClFhReset();
-    ClFhHostInit(&Host, RdcuAuClass.Settings, RdcuAuClass.SettingCount);
     FakeLeReset();
     ClFbBind();
     FakeLe.Config = Config;
@@ -230,10 +251,7 @@ static int Setup(int version, int mixer, ULONG channels, ULONG subslot, ULONG ta
     Rates[0] = 44100; Rates[1] = 48000; Rates[2] = 96000;
     AdmitCalls = RateSets = 0;
     Refuse = 0;
-    Inst = NULL;
-    ClFhEnter(&Host, CLFH_ENT_ATTACH);
-    st = RdcuAuClass.Attach(&Host, FakeLeDev(), 0, &Inst);
-    ClFhLeave(&Host, CLFH_ENT_ATTACH);
+    st = ClassAttach();
     CHECK(st == RDCUCL_OK);
     if (st != RDCUCL_OK)
         return 0;
@@ -242,13 +260,20 @@ static int Setup(int version, int mixer, ULONG channels, ULONG subslot, ULONG ta
     return st == RDCUCL_OK;
 }
 
-static void Finish(void)
+static void ClassDetach(void)
 {
-    BridgeDetach();
     ClFhDetachBegin(&Host);
     ClFhEnter(&Host, CLFH_ENT_DETACH);
     RdcuAuClass.Detach(Inst);
     ClFhLeave(&Host, CLFH_ENT_DETACH);
+    Inst = NULL;
+}
+
+static void Finish(void)
+{
+    BridgeDetach();
+    if (Inst != NULL)
+        ClassDetach();
     aeng_shutdown();
     CHECK(ClFhMemLive == 0 && ClFhViolations() == 0 && FakeLe.Violations == 0);
     if (FakeLe.Violations != 0)
@@ -277,7 +302,7 @@ static RDCUCL_PIPE *Pipe(UCHAR endpoint)
     return NULL;
 }
 
-static void EndPlayback(RDCUCL_PIPE *out)
+static void EndPlayback(RDCUCL_PIPE *out, RDCUCL_STATUS why)
 {
     RDCUCL_PIPE *fb;
     ULONG i;
@@ -285,11 +310,11 @@ static void EndPlayback(RDCUCL_PIPE *out)
     /* Return the entire cancelled schedule before class work so the
        fake's small individual-cancel target set does not limit it. */
     while (out->Head != NULL)
-        CHECK(FakeLeCompleteIso(out, RDCUCL_E_CANCELLED, NULL, NULL));
+        CHECK(FakeLeCompleteIso(out, why, NULL, NULL));
     fb = Pipe(0x81);
     while (fb != NULL && fb->Head != NULL)
-        CHECK(FakeLeCompleteIso(fb, RDCUCL_E_CANCELLED, NULL, NULL));
-    for (i = 0; i < 3 && !Br.Dir[0].StopOwed; i++) {
+        CHECK(FakeLeCompleteIso(fb, why, NULL, NULL));
+    for (i = 0; i < 3 && !Br.Dir[0].StopOwed && !Br.Gone; i++) {
         (void)BridgeWork();
         ClFhSetContext(CLFH_CTX_WORK);
         (void)FakeLeCancelWork();
@@ -331,7 +356,7 @@ static void Lifecycle(int version)
         Br.Dir[0].Start.Fill(&Br.Dir[0], wire, sizeof(wire));
         aeng_poll();
         CHECK(Br.Glue.Pos[0] != 0 && Br.Glue.Dev.out.hwtotal != 0);
-        EndPlayback(out);
+        EndPlayback(out, RDCUCL_E_CANCELLED);
         CHECK(Br.Glue.Dev.out.running && Br.Dir[0].StopOwed);
         CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS);
         CHECK(!Br.Dir[0].Running && Pipe(1) == NULL);
@@ -363,6 +388,76 @@ static void Lifecycle(int version)
     Finish();
 }
 
+static void GoneDevice(int ended)
+{
+    RDCUCL_PIPE *out, *in;
+    ULONG stream[2] = { 0, 0 }, locks, i, caps;
+    RDCUCL_STATUS st;
+    int number = -1;
+
+    if (!Setup(2, 0, 2, 2, UAC_TAG_PCM))
+        return;
+    caps = Br.Glue.Dev.caps;
+    CHECK((caps & (WINAC_OUT | WINAC_IN)) == (WINAC_OUT | WINAC_IN));
+    for (i = 0; i < 2; i++) {
+        CHECK(aeng_open(0, i, i + 1, 48000, 16, 2, 0, &stream[i]) == WINE_OK);
+        CHECK(aeng_ctl(stream[i], AC_START, 0) == WINE_OK);
+    }
+    if (ended) {
+        (void)BridgeWork();
+        out = Pipe(1);
+        in = Pipe(0x82);
+        CHECK(out != NULL && in != NULL && Br.Dir[0].Running && Br.Dir[1].Running);
+        if (out == NULL || in == NULL) {
+            Finish();
+            return;
+        }
+        FakeLe.Dev.Gone = TRUE;
+        while (in->Head != NULL)
+            CHECK(FakeLeCompleteIso(in, RDCUCL_E_GONE, NULL, NULL));
+        EndPlayback(out, RDCUCL_E_GONE);
+        CHECK(Br.Gone && !Br.Glue.Dev.gone);
+        CHECK(!(Rings[0].Header.flags & RF_GONE) && !(Rings[1].Header.flags & RF_GONE));
+    } else {
+        FakeLe.Dev.Gone = TRUE;
+    }
+    CHECK(BridgeOnlyWork() == 0xFFFFFFFFUL);
+    CHECK(Br.Gone && Br.Glue.Dev.gone && !(Br.Glue.Dev.caps & (WINAC_OUT | WINAC_IN)));
+    CHECK(!Br.Glue.Dev.out.running && !Br.Glue.Dev.in.running);
+    CHECK(!Br.Dir[0].Running && !Br.Dir[1].Running);
+    for (i = 0; i < 2; i++) {
+        CHECK(aeng_ctl(stream[i], AC_START, 0) == WINE_NODEV);
+        CHECK(Rings[i].Header.flags & RF_GONE);
+    }
+    /* Even a start rejected by the class's gone gate takes the host lock. */
+    locks = Host.Locks;
+    for (i = 0; i < 4; i++) {
+        Advance(1000);
+        aeng_poll();
+        CHECK(BridgeOnlyWork() == 0xFFFFFFFFUL);
+    }
+    CHECK(Host.Locks == locks);
+
+    if (!ended) {
+        BridgeDetach();
+        CHECK(Br.Glue.Dev.gone && !Br.Glue.Dev.out.running && !Br.Glue.Dev.in.running);
+        ClassDetach();
+        FakeLe.Dev.Gone = FALSE;
+        st = ClassAttach();
+        CHECK(st == RDCUCL_OK);
+        if (st == RDCUCL_OK) {
+            st = BridgeAttach(&number);
+            CHECK(st == RDCUCL_OK && number == 0);
+            CHECK(!Br.Gone && !Br.Glue.Dev.gone && Br.Glue.Dev.caps == caps);
+            for (i = 0; i < 2; i++)
+                CHECK(aeng_ctl(stream[i], AC_START, 0) == WINE_OK);
+            (void)BridgeWork();
+            CHECK(Br.Dir[0].Running && Br.Dir[1].Running);
+        }
+    }
+    Finish();
+}
+
 static void ClosedDuringHold(void)
 {
     RDCUCL_PIPE *out;
@@ -376,7 +471,7 @@ static void ClosedDuringHold(void)
     out = Pipe(1);
     CHECK(out != NULL && AdmitCalls == 1);
     if (out != NULL) {
-        EndPlayback(out);
+        EndPlayback(out, RDCUCL_E_CANCELLED);
         Refuse = 1;
         CHECK(aeng_ctl(stream, AC_CLOSE, 0) == WINE_OK);
         for (i = 0; i < 10; i++) {
@@ -386,6 +481,7 @@ static void ClosedDuringHold(void)
         }
         CHECK(!Br.Glue.Dev.out.running && !Br.Dir[0].Wanted);
         starts = AdmitCalls;
+        CHECK(starts == 3);  /* initial start and the retries at about +1 s and +2 s */
         for (i = 0; i < 16; i++) {
             aeng_poll();
             (void)BridgeWork();
@@ -473,6 +569,8 @@ RDCU_TEST_MAIN_VOID(rdcuautbBody)
     Lifecycle(1);
     Lifecycle(2);
     ClosedDuringHold();
+    GoneDevice(0);
+    GoneDevice(1);
     Conversion(2, 2, UAC_TAG_PCM);
     Conversion(1, 3, UAC_TAG_PCM);
     Conversion(4, 4, UAC_TAG_PCM);

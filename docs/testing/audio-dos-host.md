@@ -14,14 +14,20 @@ the class-driver contract's fake host and lower edge. No guest reading.
   failures. The admission callback sees the allocation and its refusal
   leaves no selection or submission.
 - The audio bridge chooses a format and rate and parks starts and stops.
-  A refused start retries after 1,000 ms while the direction is wanted.
-  An ended stream stops, restarts after the same hold and moves frames
-  again without a new start request or a ring reset. Closing an ended stream
-  with `AC_CLOSE` lets the engine clear the retry request after its idle time.
-  The fake observed no more starts over the next four seconds.
-  The USB Audio 1.0 and 2.0
-  models exercise mono, stereo, wider PCM, converted PCM8, volume and
-  input selection. Reattaching uses the engine's previous device number.
+  When a present device refuses a start, the bridge retries silently every
+  1,000 ms while the direction is wanted. An ended stream on a present device stops,
+  restarts after the same hold and moves frames again without a new start
+  request or a ring reset. After `AC_CLOSE` the test observed two retries
+  (about +1 s and +2 s) before the engine's idle stop, then no more starts
+  over the next four seconds.
+- A start on a removed device and a stream ending with `RDCUCL_E_GONE`
+  both stop the two directions and set `RF_GONE` on the open rings.
+  `AC_START` answers `WINE_NODEV` for both, and four seconds of bridge work
+  make no more class starts. Detach and reattach of the same bridge restores
+  both directions and the previous device number. The test caught an
+  altered copy that retried a start after `RDCUCL_E_GONE`.
+- The USB Audio 1.0 and 2.0 models exercise mono, stereo, wider PCM,
+  converted PCM8, volume and input selection.
 - The MIDI bridge pairs ports, keeps device numbers after reattach and
   respects the engine's device limit. The output vectors exercise a partial
   write followed by FIFO drain, 1,024-byte SysEx messages, a temporary
@@ -45,7 +51,7 @@ and launch checks as the class-table test in `test-aucore.ps1`.
 | Script | Tests and checks (each compiler) | Altered copies caught |
 |---|---|---|
 | `scripts/test-aues.ps1` | `rdcuautp` 1,791, MSVC 6.0 and Open Watcom 2 | 65 of 65 each |
-| `scripts/test-aucore.ps1` | `rdcuautt` 705, `rdcuautb` 215, `rdcuautm` 2,287, MSVC 6.0 and Open Watcom 2 | 60 of 60 each |
+| `scripts/test-aucore.ps1` | `rdcuautt` 705, `rdcuautb` 339, `rdcuautm` 2,287, MSVC 6.0 and Open Watcom 2 | 61 of 61 each |
 | `scripts/test-audio.ps1` | 21 programs, including `rdcuaute` (242 checks) and `rdcuautg` (78 checks), on MSVC 6.0 `/Od` and `/O2` and Open Watcom 2. Code generation: 81 listings, 0 constant compares, 1 in the control. The response control matched 72 of 72 with `/Od` and reproduced the expected fault in 72 of 72 with `/O2`. | 191 of 191 |
 | `scripts/test-aufe.ps1` | `rdcuautf` 167 | 26 of 26 each |
 | `scripts/test-aufw.ps1` | `rdcuaups` 21 publication checks. `rdcuaufw` 929 for each of MSVC 6.0 C and `/O2`, Open Watcom 2 and WDK 7.1 amd64. | 17 of 17 |
