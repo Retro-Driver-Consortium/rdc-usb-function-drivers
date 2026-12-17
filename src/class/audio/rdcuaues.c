@@ -255,6 +255,9 @@ static void EsFeedbackBack(RDCUAU_ES *es, RDCUAU_ES_SLOT *s, BOOLEAN stop)
     ULONG i;
     int r;
 
+    /* Removal remains visible to the bridge after a quiet drain. */
+    if (st == RDCUCL_E_GONE)
+        es->Gone = TRUE;
     if (es->Feedforward) {
         es->Stats.FbXfers++;
         if (!stop && st != RDCUCL_E_CANCELLED && st != RDCUCL_E_KEPT && st != RDCUCL_E_GONE) {
@@ -377,6 +380,8 @@ static void EsDataBack(RDCUAU_ES *es, RDCUAU_ES_SLOT *s, BOOLEAN stop)
     unsigned int kind = UAC_DATA_OTHER, behind = 0;
     BOOLEAN refused, lostwhole, lost;
 
+    if (st == RDCUCL_E_GONE)
+        es->Gone = TRUE;
     es->Stats.DataXfers++;
     /* the bus frames a transfer took, as the layer below placed it: a
        transfer's span against the stream's own (finding F9) */

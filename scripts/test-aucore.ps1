@@ -79,6 +79,9 @@ $Mutants = @(
        Edits = @(, @("    d->FailedAt = aeng_ms();${NL}}", "    d->FailedAt = aeng_ms();${NL}    if (d->Start.Capture) d->Bridge->Glue.Dev.in.running = 0;${NL}    else d->Bridge->Glue.Dev.out.running = 0;${NL}}")) },
     @{ Name = "bridge-no-mixer-gone-stop"; Rule = "removal during a mixer write waits for another work pass"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("    if (br->Gone || RdcuAuClGone(br->Audio))${NL}        goto stops;${NL}", "")) },
+    @{ Name = "stream-stop-ignores-gone"; Rule = "a stopping stream misses device removal"; File = "rdcuaues.c"; Test = "rdcuautb";
+       Edits = @(@("    if (st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    if (es->Feedforward)", "    if (!stop && st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    if (es->Feedforward)"),
+                 @("    if (st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    es->Stats.DataXfers++;", "    if (!stop && st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    es->Stats.DataXfers++;")) },
     @{ Name = "bridge-midi-publish-before-run"; Rule = "a failed reattach exposes the new MIDI instance"; File = "rdcuaumb.c"; Test = "rdcuautm";
        Edits = @(@("        p->Output = output;${NL}        if", "        p->Output = output;${NL}        a->gone = 0;${NL}        p->Ops.midi = output ? MbMidi : NULL;${NL}        p->Ops.midiin = input ? MbMidiIn : NULL;${NL}        a->ops = &p->Ops;${NL}        a->priv = p;${NL}        if"),
                    @("                p->Midi = NULL;${NL}                RdcuAuMbDetach", "                RdcuAuMbDetach")) },

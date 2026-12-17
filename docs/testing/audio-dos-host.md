@@ -41,6 +41,14 @@ the class-driver contract's fake host and lower edge. No guest reading.
   table latched removal and the same bridge work call reported it to the
   engine. With a pending start, the fake counted the same class lock calls
   as without a start, and no transfer was submitted.
+- Playback's in-flight transfers completed with `RDCUCL_E_GONE` during
+  the fake lower edge's stop drain. Capture was waiting to start in
+  the same bridge work pass. The bridge marked the device gone, set
+  `RF_GONE` on both rings and made `AC_START` answer `WINE_NODEV`.
+  The class lock count matched a pass with no pending start, and no
+  capture pipe opened or transfer was submitted. Playback's recorded
+  failure reason stayed `RDCUCL_OK`. The altered copy that ignores
+  GONE during a stop was caught.
 - The USB Audio 1.0 and 2.0 models exercise mono, stereo, wider PCM,
   converted PCM8, volume and input selection.
 - The MIDI bridge pairs ports, keeps device numbers after reattach and
@@ -72,7 +80,7 @@ and launch checks as the class-table test in `test-aucore.ps1`.
 | Script | Tests and checks (each compiler) | Altered copies caught |
 |---|---|---|
 | `scripts/test-aues.ps1` | `rdcuautp` 1,826, MSVC 6.0 and Open Watcom 2 | 66 of 66 each |
-| `scripts/test-aucore.ps1` | `rdcuautt` 705, `rdcuautb` 459, `rdcuautm` 2,347, MSVC 6.0 and Open Watcom 2 | 65 of 65 each |
+| `scripts/test-aucore.ps1` | `rdcuautt` 705, `rdcuautb` 524, `rdcuautm` 2,347, MSVC 6.0 and Open Watcom 2 | 66 of 66 each |
 | `scripts/test-audio.ps1` | 21 programs, including `rdcuaute` (242 checks) and `rdcuautg` (78 checks), on MSVC 6.0 `/Od` and `/O2` and Open Watcom 2. Code generation: 81 listings, 0 constant compares, 1 in the control. The response control matched 72 of 72 with `/Od` and reproduced the expected fault in 72 of 72 with `/O2`. | 191 of 191 |
 | `scripts/test-aufe.ps1` | `rdcuautf` 167 | 26 of 26 each |
 | `scripts/test-aufw.ps1` | `rdcuaups` 21 publication checks. `rdcuaufw` 929 for each of MSVC 6.0 C and `/O2`, Open Watcom 2 and WDK 7.1 amd64. | 17 of 17 |

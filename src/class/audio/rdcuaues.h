@@ -197,6 +197,7 @@ typedef struct RdcuAuEs {
     UAC_RECOVERY        Rec;
     RDCUAU_ES_STATS     Stats;
     RDCUAU_ES_SLOT      Slot[RDCUAU_ES_FB_SLOTS + RDCUAU_ES_DATA_MAX];
+    BOOLEAN             Gone;           /* a retired transfer reported device removal */
 } RDCUAU_ES;
 
 /* Starts a stream: the alternate selected under the pacing of question 360

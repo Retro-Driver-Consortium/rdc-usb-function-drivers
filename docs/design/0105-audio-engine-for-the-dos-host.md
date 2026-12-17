@@ -40,6 +40,8 @@ A new module, `src/class/audio/rdcuaubr.c` and `.h`, gives one function of the a
   - At the end of the hold, work starts a direction that is still wanted. Initial playback submissions carry silence without advancing the glue position. A successful start continues at the existing ring position with its accounting intact. A refusal starts another 1,000 ms hold.
   - `RDCUCL_E_GONE` from `RdcuAuClStart`, `RdcuAuClStop` or `Ended` marks the whole function gone. After stops and mixer work, and before starting, the bridge reads the class table's removal latch with `RdcuAuClGone` (same context as `RdcuAuClGains`). A failed mixer control may have latched removal while answering `RDCUCL_E_IO`. `Ended` marks it during class work, and `RdcuAuBrWork` reports it through `RdcuAuGlGone` outside the class table's calls. The engine stops both directions, sets `RF_GONE` on the streams' rings and answers `WINE_NODEV` for `AC_START` until reattach. The bridge stops any running class streams and issues no more starts until reattach.
 
+  - The stream engine latches `RDCUCL_E_GONE` when retiring a data or feedback transfer, including during a stop drain. `RdcuAuClGone` reads the latch from every allocated stream engine as well as the class table's own latch. The bridge can therefore publish removal before a pending start in the same pass. The latch leaves the stream failure reason, stop status and WDM behaviour unchanged.
+
   It answers the milliseconds until a retry is owed, `0xFFFFFFFF` when none is.
 - **`RdcuAuBrDetach`** (work context, may wait): the streams stopped, then `RdcuAuGlDetach`. The bridge is detached before the audio class instance and before attaching the same bridge again.
 
@@ -115,6 +117,7 @@ All are host tests on the build host, with altered copies where a suite has them
   - Fill and Data converting mono, stereo, 24 and 32 bits and a converted 1.0 format.
   - The volume and the source. A source write that delivers `Ended(RDCUCL_E_GONE)` after the stop pass must set `RF_GONE`, make `AC_START` answer `WINE_NODEV` and stop the class stream before bridge work returns. An altered copy drops the return to the stop pass.
   - A source SET returning `RDCUCL_E_GONE` through the lower edge marks the engine device gone and prevents a pending start in the same bridge work call.
+  - Playback transfers retire with `RDCUCL_E_GONE` during a stop drain while capture is waiting to start. The bridge reports removal in the same work pass, sets `RF_GONE` and makes `AC_START` answer `WINE_NODEV`. The class lock count matches a pass with no pending start. An altered copy ignores GONE during the drain.
   - Detach and attach again keeping the number.
 - **A new `tests/host/rdcuautm.c`** for the MIDI bridge, over the MIDI core on the fake lower edge:
   - The engine's device limit.

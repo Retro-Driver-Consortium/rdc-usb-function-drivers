@@ -703,6 +703,59 @@ static ULONG GoneInSourceControl(int wanted)
     return locks;
 }
 
+static void RemoveDuringDrain(RDCUCL_HOST *host, PVOID context)
+{
+    RDCUCL_PIPE *out = (RDCUCL_PIPE *)context;
+
+    host->WaitHook = NULL;
+    CHECK(out->Draining && out->Head != NULL && !FakeLe.Dev.Gone);
+    FakeLe.Dev.Gone = TRUE;
+    while (out->Head != NULL)
+        CHECK(FakeLeCompleteIso(out, RDCUCL_E_GONE, NULL, NULL));
+}
+
+static ULONG GoneDuringStop(int wanted)
+{
+    RDCUCL_PIPE *out;
+    RDCUAU_ES_STATS stats;
+    ULONG render = 0, capture = 0, locks, generation;
+
+    if (!Setup(1, 1, 2, 2, UAC_TAG_PCM))
+        return 0;
+    CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &render) == WINE_OK);
+    CHECK(aeng_ctl(render, AC_START, 0) == WINE_OK);
+    CHECK(BridgeOnlyWork() == 0xFFFFFFFFUL);
+    out = Pipe(1);
+    CHECK(out != NULL && Br.Dir[0].Running && !RdcuAuClGone(Inst));
+    if (out == NULL) {
+        Finish();
+        return 0;
+    }
+    CHECK(aeng_open(0, 1, 2, 48000, 16, 2, 0, &capture) == WINE_OK);
+    CHECK(aeng_ctl(capture, AC_START, 0) == WINE_OK);
+    CHECK(Br.Dir[1].Wanted && !Br.Dir[1].Running && FakeLe.Dev.Alt[2] == 0);
+    Br.Dir[1].Wanted = (BOOLEAN)wanted;
+    Br.Glue.Ops.stop(&Br.Glue.Dev, 0);
+    CHECK(Br.Dir[0].StopOwed && !Br.Dir[0].Wanted && out->Head != NULL);
+
+    Host.WaitHook = RemoveDuringDrain;
+    Host.WaitHookContext = out;
+    FakeLe.OpWait = 1;
+    generation = FakeLe.Generation;
+    locks = Host.Locks;
+    CHECK(BridgeOnlyWork() == 0xFFFFFFFFUL);
+    locks = Host.Locks - locks;
+    CHECK(Host.WaitHook == NULL && FakeLe.Dev.Gone && RdcuAuClGone(Inst));
+    CHECK(Br.Gone && Br.Glue.Dev.gone && !Br.Dir[0].Running && !Br.Dir[1].Running);
+    CHECK(Pipe(1) == NULL && Pipe(0x82) == NULL && FakeLe.Generation == generation);
+    CHECK(RdcuAuClGetStats(Inst, Br.Dir[0].Stream, &stats) == RDCUCL_OK &&
+          stats.Why == RDCUCL_OK && stats.DataXfers != 0);
+    CHECK((Rings[0].Header.flags & RF_GONE) && (Rings[1].Header.flags & RF_GONE));
+    CHECK(aeng_ctl(capture, AC_START, 0) == WINE_NODEV);
+    Finish();
+    return locks;
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuautbBody)
 {
@@ -723,6 +776,11 @@ RDCU_TEST_MAIN_VOID(rdcuautbBody)
     {
         ULONG locks = GoneInSourceControl(0);
         CHECK(GoneInSourceControl(1) == locks);
+    }
+    /* Even a start rejected by the lower edge would take class locks. */
+    {
+        ULONG locks = GoneDuringStop(0);
+        CHECK(GoneDuringStop(1) == locks);
     }
     printf("rdcuautb: %d checks, %d failures\n", Checks, Failures);
     return Failures != 0;

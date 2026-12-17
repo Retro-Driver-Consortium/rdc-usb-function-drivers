@@ -756,7 +756,14 @@ BOOLEAN RdcuAuClHwVolume(RDCUCL_INST *inst)
 
 BOOLEAN RdcuAuClGone(RDCUCL_INST *inst)
 {
-    return inst->Gone;
+    ULONG i;
+
+    if (inst->Gone)
+        return TRUE;
+    for (i = 0; i < inst->Slots; i++)
+        if (inst->Slot[i].Es != NULL && inst->Slot[i].Es->Gone)
+            return TRUE;
+    return FALSE;
 }
 
 void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain)
