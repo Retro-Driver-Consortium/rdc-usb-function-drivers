@@ -1,0 +1,135 @@
+# 0105 - The sound engine, the stream engine and USB MIDI for rdc-usb-dos's host
+
+**State.** Proposed. Roadmap task 7.10 (its DOS glue, release 2 work) and task 7.12's MIDI through the sound engine. Asked by rdc-usb-dos's record 0035, section 13 (its steps A1, A2, A2b and A3; its questions 1029 and 1031). Questions 1444 to 1450 (section 7).
+
+## What was read
+
+`src/class/audio/rdcuauet.h` (`WINRING_MAGIC`, `struct aehost`), `rdcuauen.h` (the device operations, the contexts), `rdcuauen.c` (`ringp`, `aeng_ds_open`, `aeng_dev_midi`, `hw_start`, `out_service`), `rdcuaugl.h` and `rdcuaugl.c` (the glue of question 218), `rdcuaues.h` and `rdcuaues.c` (`EsPlan`, `EsRingLimit`, the growing queue in the retire path), `rdcuaupl.h` and `rdcuaupl.c` (`RdcuUacPlanQueue`, `RdcuUacPlanQueueMs`), `rdcuaucl.h` (`RDCUAU_CL_START`, the settings), `rdcuaufe.h` (`RdcuAuFeLearn`), `src/class/midi/rdcumden.h` and `rdcumdco.h` (the ports, `RdcuMdWrite`, `RdcuMdRead`, `RdcuMdBind`, `RdcuMdSetState`); rdc-usb-dos's record 0035, sections 3, 4 and 13. Nothing was run for this record.
+
+## 1. The ring's magic (A1; rdc-usb-dos question 1029)
+
+`struct aehost` gains a last member, `u32 magic`: the magic a ring given to the engine carries, 0 meaning `WINRING_MAGIC`. The engine compares it where it compared the constant (`ringp` and `aeng_ds_open`). Every host that zeroes or fills the table as before keeps the engine's behaviour; rdc-usb-dos gives `RDRG`, its record 0001's name. The edit is pinned in the engine's range map (`scripts/arrival-audio/engine-ranges.json`).
+
+## 2. The stream engine's queue set by the host (A2)
+
+`RdcUsbAudioQueueMs` stays as it is: 32 ms by default, held to 16 to 128 ms, read by the WDM front end. A host that needs more asks for it with the start itself, not by a setting: `RDCUAU_CL_START` and `RDCUAU_ES_CFG` gain three members, each 0 for today's behaviour.
+
+- **`TargetMs`**, the time to queue. 0: `QueueMs` as now. Otherwise the target in milliseconds, held to no 128 ms bound. The engine keeps the packets of one transfer from `RdcuUacPlanQueue` and doubles them, each doubling doubling the span, while the target needs more than half of `RDCUAU_ES_DATA_MAX` transfers and a transfer stays within `RDCUAU_ES_PACKETS_MAX` packets and the layer below's largest transfer. The queue is then the target over the span, rounded up. The other half of the slots is room to grow. At full speed and an interval of one frame, 150 ms gives 16 packets a transfer (16 ms) and 10 transfers. At high speed and an interval of one microframe the packets stay at 32 (4 ms) and 150 ms is held to 32 transfers, 128 ms, the slots' bound; WINUSB's own 1,024 packets give 127 ms there (rdc-usb-dos record 0035, section 4).
+- **`GrowMs`**, the growth after a late restart. 0: the growth as now (`RdcUsbAudioQueueGrow`, one transfer). Otherwise, the queue grows by `GrowMs` over the span, rounded up and at least one transfer, at each late restart, whatever `Grow` says. A late restart is the first data transfer, since the start or since the last transfer that ran clean, that is lost whole or comes back with a packet failed: the same events as the growth now, counted once a run of failures, as WINUSB's `usb_iso_late` counts once for each time the schedule ran dry.
+- **`LimitMs`**, the most the host's pipe holds. 0: no bound but the slots and the ring. Otherwise neither the target nor the growth passes `LimitMs` over the span, rounded down, at least two transfers. rdc-usb-dos reads it from `RdcuPipeIsoInfo` at the open (its record 0035, section 4.1).
+
+The ring bound (`RingBytes`, question 1047) and `RDCUAU_ES_DATA_MAX` bound everything as before. A target or a limit the queue cannot reach is not refused: the queue is what the bounds allow, and the plan below says so.
+
+**The plan before the first request.** `RDCUAU_CL_START` and `RDCUAU_ES_CFG` gain `Admit`, which may be NULL, and its context is the start's `Context`. When not NULL, `RdcuAuEsStart` calls it once it has planned the queue and allocated the buffers, before the alternate is selected and before anything is sent. It passes `RDCUAU_ES_PLAN`: the packets of one transfer, the span, the transfers queued, the most they may grow to, the bytes of one transfer, the bytes allocated, the endpoint's `bInterval` and its capacity a packet, and the high-speed flag. A status other than `RDCUCL_OK` refuses the start: the buffers are freed, nothing has been sent, the class table releases what it took for the start as for any failure of the engine, and the status is answered. Context: work, outside the lock; it may not wait. rdc-usb-dos makes its admission (its record 0035, section 4, and step S2d) here.
+
+## 3. The bridge between the glue and the class table (A2b)
+
+A new module, `src/class/audio/rdcuaubr.c` and `.h`, gives one function of the audio class table (`RdcuAuClass`) to the sound engine through the glue. It holds no operating system's header and calls no operating system; it is built only by rdc-usb-dos's image, and the WDM front end does not include it.
+
+- **`RdcuAuBrAttach`** (work context, may wait; called outside the engine's calls and serialized with them). It reads the function with `RdcuAuClGetInfo`. For each direction, it takes the terminal (`RdcuAuFeTerminal`), its rates (`RdcuAuClRates`) and its formats (`RdcuAuFeLearn`). It picks one format and one rate: 48,000, else 44,100, else the highest at or below 48,000, else the lowest. It prefers two channels, then one, then more, and a 16-bit container, then 24, then 32. It prepares the mixer (`RdcuAuClMixerPrepare`) and attaches the glue with the function's side below. The `RDCU_AUBR` holds its `RDCU_AUGL` and is owned by the caller until `aeng_shutdown`, as the glue asks. A function that comes back is attached again with the same `RDCU_AUBR` and keeps its number.
+- **The function's side** (`RDCU_AUGL_FUNC`). The engine calls it from inside its own calls, so none of it waits.
+  - `Start(dir)` marks a start owed and answers 0, unless that direction failed less than `RDCU_AUBR_RETRY_MS` (1,000 ms) ago. Then it answers -1, so the engine does not keep asking a device that refuses.
+  - `Stop(dir)` marks a stop owed.
+  - `SetVolume` and `SelectInput` keep the newest value, owed. `MX_MASTER` goes to the device only where the playback side has a volume control (`HwVolume`); otherwise the engine mixes it, as now. `MX_INGAIN` goes to the capture volume. Each value becomes the class table's 1/256 dB from `aeng_att_cdb`, held to the control's range.
+  - A source goes to the selector's input whose terminal type is the one asked: `AS_MIC` 0x0201, `AS_LINE` 0x0603, `AS_CD` 0x0703, every other type `AS_AUX`.
+- **`RdcuAuBrWork`** (work context, may wait; outside the engine's calls and serialized with them). It carries out what is owed, the stops first. A stop is `RdcuAuClStop`. A start is `RdcuAuClStart`:
+  - The start carries the format picked, the host's `TargetMs`, `GrowMs`, `LimitMs` and `Admit` from `RDCU_AUBR_CFG`, and `RingBytes` (the glue's ring counted in wire frames).
+  - Its `Fill` and `Data` convert between the glue's 16-bit stereo and the wire through `RdcuAuGlFill` and `RdcuAuGlData`, in pieces of 256 frames held in the bridge. One channel is the mean of the pair, and a third channel and above are silence. A wider container carries the sample in its top bytes. A Type I format that is converted (PCM8, A-law, mu-law, IEEE float) goes through `RdcuUacConvOut` and `RdcuUacConvIn`.
+  - A start that fails clears the direction's `running` in the engine through the glue (`RdcuAuGlFailed`, new: the direction stopped without its `Stop`). It notes when, for the retry above, and gives back what the start took.
+  - A stream that ends by itself (`Ended`) is stopped by the next pass the same way.
+
+  It answers the milliseconds until a retry is owed, `0xFFFFFFFF` when none is.
+- **`RdcuAuBrDetach`** (work context, may wait): the streams stopped, then `RdcuAuGlDetach`.
+
+`Fill` and `Data` run inside the class table's `Work` and `RdcuAuClStart` (the stream engine's work context). They read the glue's rings, which `aeng_poll` writes. So the host makes the class table's calls, the bridge's and the engine's one at a time, as rdc-usb-dos's question 1030 (a) has it on its worker. The glue's header already says so.
+
+## 4. USB MIDI through the engine (A3; rdc-usb-dos question 1031)
+
+**The engine's MIDI operation answers.** `struct adevops`' `midi` and `RDCU_AUGL_FUNC`'s `MidiOut` return an `int`:
+
+| Return | Meaning | `aeng_dev_midi` answers |
+|---|---|---|
+| 0 | the message was taken whole | `WINE_OK` |
+| 1 | the message does not fit now | `WINE_BUSY` |
+| 2 | the message can never fit | `WINE_BADFN` |
+
+The synthesizer's path is unchanged. The edit is pinned in the engine's range map. The glue's `GlMidi` passes the answer through, and a NULL `MidiOut` answers 2.
+
+**A second module, `src/class/audio/rdcuaumb.c` and `.h`**, gives the ports of one MIDI core instance (`RdcuMdClass`, `rdcumden.h`) to the engine. It holds no operating system's header and calls no operating system.
+
+- **`RdcuAuMbAttach`** (work context, may wait). It makes one engine device for each of the MIDI core's port pairs, filter n pairing output port n with input port n (`RdcuMdMapPorts`; question 1448). Each device has no audio direction. Its caps are `WINAC_MIDI` where the pair has an output and `WINAC_MIDIIN` where it has an input. Its name comes from `RdcuMdGetName`, ASCII, each code unit above 7Eh written `?`, at most 47 characters.
+  - At most `RDCU_AUMB_PORTS` (8) pairs are made. A pair the engine has no room for is left out and logged.
+  - Each output port is bound to the bridge's notification and set to `RDCUMD_RUN` at the attach.
+  - The `RDCU_AUMB` is the caller's until `aeng_shutdown`. A function that comes back is attached again with it, so its devices keep their numbers.
+- **The output.** Each pair has a queue of `RDCU_AUMB_QUEUE` (1,024) bytes.
+  - The `midi` operation takes a message whole into the queue and answers 0, or answers 1 when it does not fit now, or 2 when it is longer than the queue.
+  - It then drains the queue into `RdcuMdWrite` at once (which never waits). Whatever `RdcuMdWrite` does not take stays at the head of the queue, so no byte is sent twice or dropped.
+  - `RdcuAuMbWork` drains every queue again, and the output port's notification (room to write) marks a drain owed. The notification may run in deferred context, so it only sets a flag.
+  - A port whose pipe has ended (`RDCUCL_E_GONE`) has its queue dropped, and further messages answer 2.
+- **The input.** The `midiin` operation's open (1) and close (2) mark the input port's `RDCUMD_RUN` or `RDCUMD_STOP` owed, with its binding. `RdcuAuMbWork` carries them out, since `RdcuMdBind` and `RdcuMdSetState` may wait. Its read (0) is `RdcuMdRead`, which never waits, while the port runs. It answers -1 when the port is not open.
+- **`RdcuAuMbDetach`** (work context, may wait). The queues are dropped, which is a removal with bytes queued. Every port is set to `RDCUMD_STOP` and unbound, then each device goes to `aeng_remove`. A detach asked while work is owed carries the work out first only as far as stopping.
+
+## 5. What changes, what stays
+
+These change:
+
+- `struct aehost` gains one member at its end.
+- The engine compares the magic from it.
+- The MIDI operation answers.
+- `RDCUAU_CL_START` and `RDCUAU_ES_CFG` gain four members at their ends. `RDCUAU_CL_START` passes them to the engine.
+- The stream engine plans a host's target, growth and limit, and calls `Admit`.
+- The glue gains `RdcuAuGlFailed`.
+- Two new modules, `rdcuaubr` and `rdcuaumb`.
+
+These stay:
+
+- The WDM front end's behaviour. It zeroes its start (`RDCUAU_CL_START`) and gives no `Admit`, so `TargetMs`, `GrowMs` and `LimitMs` are 0. The queue it gets is today's, byte for byte, and its suites stay as they are.
+- The settings and their INF lines.
+- The contract (`src/include`).
+- The synthesizer.
+- The engine's mixing.
+
+## 6. Tests
+
+All are host tests on the build host, with altered copies where a suite has them.
+
+- **`tests/host/rdcuaute.c`:** a ring with the host's magic taken and one with WINUSB's refused when the host gives its own; 0 keeping WINUSB's; `aeng_ds_open` the same; the MIDI operation's three answers through `aeng_dev_midi`.
+- **`tests/host/rdcuautp.c`** (the stream engine on the fake lower edge):
+  - With the three members 0, the plan is today's at each speed and interval.
+  - 150 ms at full speed: 16 packets and 10 transfers. At high speed, interval 1: 32 transfers.
+  - A limit holding the target and the growth.
+  - A ring bound under the target.
+  - Growth of `GrowMs` once a run of failures, not once a transfer, up to the bound.
+  - `Admit` seeing the plan, and a refusal: nothing submitted, no select, memory freed.
+- **`tests/host/rdcuautg.c`:** `RdcuAuGlFailed`, and `MidiOut`'s answers.
+- **A new `tests/host/rdcuautb.c`** for the bridge, over the class table on the fake lower edge with an Audio 1.0 and an Audio 2.0 function:
+  - The format and rate picked.
+  - Starts and stops parked while the engine's calls go on, and carried out by the work entry.
+  - A start that fails stopping its direction, with the retry held back.
+  - A stream that ends.
+  - Fill and Data converting mono, stereo, 24 and 32 bits and a converted 1.0 format.
+  - The volume and the source.
+  - Detach and attach again keeping the number.
+- **A new `tests/host/rdcuautm.c`** for the MIDI bridge, over the MIDI core on the fake lower edge:
+  - The engine's device limit.
+  - A device that comes back keeping its numbers.
+  - A full queue answering busy.
+  - A part taken by `RdcuMdWrite` and the rest sent once, with no byte twice.
+  - A long system exclusive message taken whole, and one longer than the queue refused.
+  - Input opened, read and closed through the work entry.
+  - A teardown parked, and a removal with bytes queued.
+- **The audio suites of the WDM front end:** `scripts/test-aucore.ps1`, `test-aufe.ps1`, `test-aufw.ps1`, `test-aues.ps1` and `test-audio.ps1` passing unchanged, and the audio arrival check.
+
+Guest readings: none here. They come with rdc-usb-dos's steps S2a to S2e, in its batches.
+
+## 7. Questions
+
+Each is decided under the maintainers' standing instruction (maintainers: "If agent raises a question or you need to make a decision, you may take the recommended option and consult [an independent review] with it."; the words in brackets stand for the reviewing tool the instruction names, which this repository does not name): the recommended option taken, not a pick of the maintainers, an independent review to check it.
+
+- **1444. Where the host's queue figures come from** (section 2). (a) Members of the start, 0 meaning today's behaviour. (b) New settings of the class table, `RdcUsbAudio...`, with their INF lines and documents. (c) A wider range for `RdcUsbAudioQueueMs`. **Recommended: (a).** The figures are facts of a host's service, not a user's choice. (b) and (c) would add registry values that the WDM front end would read and must document for no Windows use.
+- **1445. How a target above the slots is reached** (section 2). (a) Longer transfers, the packets doubled up to 32 a transfer, half the slots kept for growth. (b) More slots than `RDCUAU_ES_DATA_MAX`. (c) The target held to 128 ms. **Recommended: (a).** It needs no bigger engine and no more memory than the time queued. (b) enlarges every instance, Windows' included. (c) does not meet rdc-usb-dos's question 833.
+- **1446. What a late restart is** (section 2). (a) The first transfer lost whole or with a packet failed after one that ran clean. (b) Every such transfer. (c) Each resync. **Recommended: (a).** It counts each time the schedule ran dry once, as `usb_iso_late` does. (b) grows by the number of transfers in flight at one gap. (c) misses a gap that the layer below recovers by itself.
+- **1447. The plan before the first request** (section 2). (a) `Admit` called with the plan before the select, refusal unwinding. (b) A separate planning call the host makes before the start. (c) None: the host reads the stats after the start. **Recommended: (a).** Only the class table knows the alternate it picks, so a separate call would repeat its choice. (c) sends to the device before the host may refuse.
+- **1448. How MIDI ports are paired into engine devices** (section 4). (a) The MIDI core's filter pairing, output port n with input port n, as the WDM front end shows them. (b) Pairing by cable number, as WINUSB 1.4-pre's `midi_plan_cables` does for its one endpoint each way. (c) One device a port, unpaired. **Recommended: (a).** It equals (b) for a device with one endpoint each way and its cables numbered from 0 in both directions, which covers the devices read so far (the UM-ONE mk2, the rig's shapes). It keeps one rule across hosts and needs no change of the MIDI core. (c) doubles the devices against the engine's eight. Where a device's input cables differ from its output cables, the pairs differ from WINUSB's. That difference is recorded here, and rdc-usb-dos's question 1031 is answered with it.
+- **1449. A message longer than the queue** (section 4). (a) Refused as `WINE_BADFN`. (b) Taken in pieces. (c) The queue made as large as the longest message a host may send. **Recommended: (a).** A message is taken whole or not at all, as rdc-usb-dos's step S2e asks. 1,024 bytes holds the system exclusive dumps of common devices. A host that needs longer sends them in parts.
+- **1450. A start that fails** (section 3). (a) The direction stopped in the engine without its `Stop`, the start not retried for 1,000 ms. (b) Retried at the engine's next ask. (c) The function detached. **Recommended: (a).** (b) sends a refused start to the device at every pass, and (c) loses its number and settings for a passing refusal.
