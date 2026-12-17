@@ -26,6 +26,10 @@ the class-driver contract's fake host and lower edge. No guest reading.
   make no more class starts. Detach and reattach of the same bridge restores
   both directions and the previous device number. The test caught an
   altered copy that retried a start after `RDCUCL_E_GONE`.
+- The fake Audio 1.0 source write delivered `Ended(RDCUCL_E_GONE)`
+  during bridge work. That call stopped the class stream, set `RF_GONE`
+  on the open ring and made `AC_START` answer `WINE_NODEV`. Dropping
+  the return to the stop pass caused four failures on each compiler.
 - The USB Audio 1.0 and 2.0 models exercise mono, stereo, wider PCM,
   converted PCM8, volume and input selection.
 - The MIDI bridge pairs ports, keeps device numbers after reattach and
@@ -51,7 +55,7 @@ and launch checks as the class-table test in `test-aucore.ps1`.
 | Script | Tests and checks (each compiler) | Altered copies caught |
 |---|---|---|
 | `scripts/test-aues.ps1` | `rdcuautp` 1,791, MSVC 6.0 and Open Watcom 2 | 65 of 65 each |
-| `scripts/test-aucore.ps1` | `rdcuautt` 705, `rdcuautb` 339, `rdcuautm` 2,287, MSVC 6.0 and Open Watcom 2 | 61 of 61 each |
+| `scripts/test-aucore.ps1` | `rdcuautt` 705, `rdcuautb` 354, `rdcuautm` 2,287, MSVC 6.0 and Open Watcom 2 | 62 of 62 each |
 | `scripts/test-audio.ps1` | 21 programs, including `rdcuaute` (242 checks) and `rdcuautg` (78 checks), on MSVC 6.0 `/Od` and `/O2` and Open Watcom 2. Code generation: 81 listings, 0 constant compares, 1 in the control. The response control matched 72 of 72 with `/Od` and reproduced the expected fault in 72 of 72 with `/O2`. | 191 of 191 |
 | `scripts/test-aufe.ps1` | `rdcuautf` 167 | 26 of 26 each |
 | `scripts/test-aufw.ps1` | `rdcuaups` 21 publication checks. `rdcuaufw` 929 for each of MSVC 6.0 C and `/O2`, Open Watcom 2 and WDK 7.1 amd64. | 17 of 17 |

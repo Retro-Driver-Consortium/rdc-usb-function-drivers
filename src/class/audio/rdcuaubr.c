@@ -371,6 +371,8 @@ stops:
                 wait = RDCU_AUBR_RETRY_MS;
         }
     }
+    /* A mixer wait can report removal after the stop pass. */
+    if (br->Gone && !br->Glue.Dev.gone) goto stops;
     return wait;
 }
 

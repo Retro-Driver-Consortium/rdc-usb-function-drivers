@@ -112,7 +112,7 @@ All are host tests on the build host, with altered copies where a suite has them
   - An ended stream closed with `AC_CLOSE` stops retrying after the engine idles, with no further starts over several seconds of fake time. An altered copy clears the engine's running flag on `Ended`.
   - A start on a removed device and a stream ending with `RDCUCL_E_GONE` both set `RF_GONE` on open rings and make `AC_START` answer `WINE_NODEV`. Neither direction starts again across several seconds of work. An altered copy retries after GONE. Detach and reattach of the same bridge restores its capabilities and device number.
   - Fill and Data converting mono, stereo, 24 and 32 bits and a converted 1.0 format.
-  - The volume and the source.
+  - The volume and the source. A source write that delivers `Ended(RDCUCL_E_GONE)` after the stop pass must set `RF_GONE`, make `AC_START` answer `WINE_NODEV` and stop the class stream before bridge work returns. An altered copy drops the return to the stop pass.
   - Detach and attach again keeping the number.
 - **A new `tests/host/rdcuautm.c`** for the MIDI bridge, over the MIDI core on the fake lower edge:
   - The engine's device limit.

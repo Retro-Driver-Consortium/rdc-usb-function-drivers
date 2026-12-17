@@ -563,6 +563,42 @@ static void Mixer(void)
     Finish();
 }
 
+static RDCUCL_STATUS AnswerSourceGone(const UCHAR *q, PVOID buffer, ULONG want, ULONG *got)
+{
+    RDCUCL_STATUS st = Answer(q, buffer, want, got);
+    RDCU_AUBR_DIR *out = &Br.Dir[0];
+
+    /* Model an Ended callback delivered synchronously during the source SET. */
+    if (!(q[0] & 0x80) && q[5] == 32) {
+        FakeLe.Dev.Gone = TRUE;
+        out->Start.Ended(out->Start.Context, RDCUCL_E_GONE);
+    }
+    return st;
+}
+
+static void GoneDuringMixer(void)
+{
+    u32 value;
+    ULONG stream = 0;
+
+    if (!Setup(1, 1, 2, 2, UAC_TAG_PCM))
+        return;
+    CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK);
+    (void)BridgeOnlyWork();
+    CHECK(Br.Dir[0].Running && Pipe(1) != NULL);
+    CHECK(aeng_mix(0, MX_SRC, 1, AS_LINE, &value) == WINE_OK);
+    CHECK(Source == 1 && Br.Source == AS_LINE && !Br.Gone && !Br.Glue.Dev.gone);
+    FakeLe.ControlAnswer = AnswerSourceGone;
+    (void)BridgeOnlyWork();
+    CHECK(Source == 2 && Br.Gone);
+    CHECK(Br.Glue.Dev.gone);
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_NODEV);
+    CHECK(Rings[0].Header.flags & RF_GONE);
+    CHECK(!Br.Dir[0].Running && Pipe(1) == NULL);
+    Finish();
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuautbBody)
 {
@@ -577,6 +613,7 @@ RDCU_TEST_MAIN_VOID(rdcuautbBody)
     Conversion(1, 1, UAC_TAG_PCM8);
     Preference();
     Mixer();
+    GoneDuringMixer();
     printf("rdcuautb: %d checks, %d failures\n", Checks, Failures);
     return Failures != 0;
 }
