@@ -50,7 +50,7 @@ typedef struct RDCU_AUGL_FUNC {
        function has a master volume of its own (Info.HwVolume). May be NULL. */
     void (*SetVolume)(void *ctx, int ctl, u32 lr);
     void (*SelectInput)(void *ctx, int src);       /* AS_*; may be NULL */
-    void (*MidiOut)(void *ctx, const u8 *msg, int len);    /* may be NULL */
+    int (*MidiOut)(void *ctx, const u8 *msg, int len);     /* 0 taken, 1 busy, 2 too large; may be NULL */
 } RDCU_AUGL_FUNC;
 
 /* The function as the core read it. */
@@ -85,6 +85,9 @@ int RdcuAuGlAttach(RDCU_AUGL *g, const RDCU_AUGL_INFO *info, const RDCU_AUGL_FUN
    function's Stop is called for a direction that was running. The engine
    still holds g after this; it is given up only by aeng_shutdown. */
 void RdcuAuGlDetach(RDCU_AUGL *g);
+
+/* A start failed asynchronously. Serialized with the other glue calls. */
+void RdcuAuGlFailed(RDCU_AUGL *g, int dir);
 
 /* Playback: n frames of 16-bit stereo for the bus, the engine's from its
    ring at the position, which moves on; silence while the direction is

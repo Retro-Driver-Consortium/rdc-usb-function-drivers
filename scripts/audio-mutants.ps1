@@ -171,6 +171,11 @@ $AudioMutants = @(
     @("u3-framing", "rdcuaud3.c", "rdcuauv3", "        if (n < 2 || n > end - off ||", "        if (n < 2 ||"),
     @("u3-opened-by-2", "rdcuaudv.c", "rdcuauv3", "    case 2:", "    case 3: case 2:"),
     # rdcuauen: the engine as it arrived from WINUSB 1.4-pre (tasks 7.3 and 7.1)
+    @("eng-host-ring-magic", "rdcuauen.c", "rdcuaute", "    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return NULL;", "    if (!r || r->magic != WINRING_MAGIC || !r->size) return NULL;"),
+    @("eng-host-ds-magic", "rdcuauen.c", "rdcuaute", "|| !data || r->magic != (host.magic ? host.magic : WINRING_MAGIC)", "|| !data || r->magic != WINRING_MAGIC"),
+    @("eng-midi-busy", "rdcuauen.c", "rdcuaute", "answer == 1 ? WINE_BUSY : WINE_BADFN", "WINE_BADFN"),
+    @("glue-midi-answer", "rdcuaugl.c", "rdcuautg", " : 2;", " : 0;"),
+    @("glue-fail-stops", "rdcuaugl.c", "rdcuautg", "    h->running = 0;", "    GlStop(&g->Dev, dir); h->running = 0;"),
     @("eng-limit", "rdcuauen.c", "rdcuaute", "    if (v > 28672) {", "    if (v > 30000) {"),
     @("eng-taps", "rdcuauen.c", "rdcuaute", "out[p * 2] = hard16(l >> 15);", "out[p * 2] = hard16(l >> 14);"),
     @("eng-gain", "rdcuauen.c", "rdcuaute", "(s32)(((u64)s->vl * (wl + 1)) >> 16)", "(s32)(((u64)s->vl * wl) >> 16)"),

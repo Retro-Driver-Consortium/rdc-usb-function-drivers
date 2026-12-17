@@ -345,6 +345,25 @@ static void EsFeedbackBack(RDCUAU_ES *es, RDCUAU_ES_SLOT *s, BOOLEAN stop)
     }
 }
 
+/* Count only the transfers the slots could hold, without overflowing a
+   millisecond value supplied by the host. Context: work, deferred. */
+static ULONG EsTimeCount(ULONG ms, ULONG span, BOOLEAN roundUp)
+{
+    ULONG n, whole = 0, part = 0;
+
+    for (n = 0; n < RDCUAU_ES_DATA_MAX; n++) {
+        whole += span / 1000UL;
+        part += span % 1000UL;
+        whole += part / 1000UL;
+        part %= 1000UL;
+        if (whole > ms || (whole == ms && part != 0))
+            return n + roundUp;
+        if (whole == ms && part == 0)
+            return n + 1;
+    }
+    return RDCUAU_ES_DATA_MAX;
+}
+
 /* One data transfer back (uacusb.c's Completed, data half).
    Context: work; lock not held. */
 static void EsDataBack(RDCUAU_ES *es, RDCUAU_ES_SLOT *s, BOOLEAN stop)
@@ -440,13 +459,27 @@ static void EsDataBack(RDCUAU_ES *es, RDCUAU_ES_SLOT *s, BOOLEAN stop)
         es->LostRun++;
     else if (good)
         es->LostRun = 0;
-    /* WINUSB 1.4-pre's growing queue (record 0043, section 5): a schedule
-       that ran dry keeps one more transfer queued from now on */
-    if (es->Cfg.Grow && !stop && (lost || (good && failed != 0)) && es->Queue < es->QueueMax) {
-        es->Slot[RDCUAU_ES_FB_SLOTS + es->Queue].Used = 1;
-        es->Queue++;
-        es->Stats.Grown++;
-        es->Stats.Queue = es->Queue;
+    if (good && failed == 0)
+        es->GrowRun = FALSE;
+    /* a stop's own losses are not a schedule that ran dry */
+    if (!stop && (lost || (good && failed != 0))) {
+        ULONG add = 0;
+
+        if (es->Cfg.GrowMs != 0) {
+            /* The completions from one dry schedule owe only one growth. */
+            if (!es->GrowRun)
+                add = EsTimeCount(es->Cfg.GrowMs, es->Stats.SpanUs, TRUE);
+            es->GrowRun = TRUE;
+        } else if (es->Cfg.Grow) {
+            add = 1;
+        }
+        while (add != 0 && es->Queue < es->QueueMax) {
+            es->Slot[RDCUAU_ES_FB_SLOTS + es->Queue].Used = 1;
+            es->Queue++;
+            es->Stats.Grown++;
+            es->Stats.Queue = es->Queue;
+            add--;
+        }
     }
     es->DoneSeq++;
     s->Phase = RDCUAU_ES_P_IDLE;
@@ -799,15 +832,11 @@ static ULONG EsRingLimit(const RDCUAU_ES_CFG *cfg, ULONG packets, ULONG span, UL
    transfer, its span, the endpoint's capacity, the transfers queued and
    the most the queue may grow to. RDCUCL_E_PARAM for a configuration the
    engine cannot run, a ring bound under three transfers among them. */
-typedef struct EsPlanned {
-    ULONG           Packets, Span, Capacity, Queue, QueueMax;
-} ES_PLANNED;
-
-static RDCUCL_STATUS EsPlan(const RDCUAU_ES_CFG *cfg, ES_PLANNED *pl)
+static RDCUCL_STATUS EsPlan(const RDCUAU_ES_CFG *cfg, RDCUAU_ES_PLAN *pl)
 {
     unsigned int packets = 0;
     unsigned long span = 0;
-    ULONG max_transfer, n, ring, capacity;
+    ULONG max_transfer, n, ring, capacity, limit;
     BOOLEAN ff, mi, mo;
 
     if (cfg == NULL || cfg->Host == NULL || cfg->Dev == NULL || cfg->DataEp == NULL ||
@@ -826,8 +855,9 @@ static RDCUCL_STATUS EsPlan(const RDCUAU_ES_CFG *cfg, ES_PLANNED *pl)
         return RDCUCL_E_PARAM;
     /* one transfer within what the layer below takes: fewer packets, the
        span with them (record 0043, section 4) */
-    if (RdcuClDevQuery(cfg->Dev, RDCUCL_Q_MAX_TRANSFER, &max_transfer) == RDCUCL_OK &&
-        (ULONG)packets * capacity > max_transfer) {
+    if (RdcuClDevQuery(cfg->Dev, RDCUCL_Q_MAX_TRANSFER, &max_transfer) != RDCUCL_OK)
+        max_transfer = 0xFFFFFFFFUL;
+    if ((ULONG)packets * capacity > max_transfer) {
         while (packets > 1 && (ULONG)packets * capacity > max_transfer) {
             packets /= 2;
             span /= 2;
@@ -840,36 +870,58 @@ static RDCUCL_STATUS EsPlan(const RDCUAU_ES_CFG *cfg, ES_PLANNED *pl)
         if (n > RDCUAU_ES_DATA_MAX)
             n = RDCUAU_ES_DATA_MAX;
     }
+    if (cfg->TargetMs != 0) {
+        n = EsTimeCount(cfg->TargetMs, span, TRUE);
+        while (n > RDCUAU_ES_DATA_MAX / 2 && packets * 2U <= RDCUAU_ES_PACKETS_MAX &&
+               (ULONG)packets * 2UL * capacity <= max_transfer) {
+            packets *= 2U;
+            span *= 2UL;
+            n = EsTimeCount(cfg->TargetMs, span, TRUE);
+        }
+        if (n < 2)
+            n = 2;
+    }
     /* the host's ring bounds the queue and its growth, counted with the
        packets and span run; one that holds fewer than three transfers
        would be wrapped by the planner's floor of two (question 1047) */
     ring = EsRingLimit(cfg, (ULONG)packets, (ULONG)span, capacity);
     if (ring < 2)
         return RDCUCL_E_PARAM;
+    if (cfg->LimitMs != 0) {
+        limit = EsTimeCount(cfg->LimitMs, span, FALSE);
+        if (limit < 2)
+            limit = 2;
+        if (ring > limit)
+            ring = limit;
+    }
     if (n > ring)
         n = ring;
     pl->Packets = packets;
-    pl->Span = span;
+    pl->SpanUs = span;
     pl->Capacity = capacity;
     pl->Queue = n;
-    pl->QueueMax = cfg->Grow ? ring : n;
+    pl->QueueMax = cfg->GrowMs || cfg->Grow ? ring : n;
+    pl->Interval = cfg->DataEp[6];
+    pl->HighSpeed = cfg->HighSpeed;
+    pl->TransferBytes = (ULONG)packets * capacity;
     return RDCUCL_OK;
 }
 
 RDCUCL_STATUS RdcuAuEsCheck(const RDCUAU_ES_CFG *cfg)
 {
-    ES_PLANNED pl;
+    RDCUAU_ES_PLAN pl;
 
     return EsPlan(cfg, &pl);
 }
 
-RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
-                            UAC_PACE *pace, UAC_PACE_ALT *alt)
+RDCUCL_STATUS RdcuAuEsStartPrepared(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
+                                   UAC_PACE *pace, UAC_PACE_ALT *alt,
+                                   RDCUCL_STATUS (*prepare)(PVOID), PVOID context)
 {
     RDCUCL_PIPE_CAPS caps;
     RDCUAU_ES_SLOT *s;
     RDCUCL_STATUS st;
-    ES_PLANNED pl;
+    RDCUAU_ES_PLAN pl;
     ULONG packets, span;
     ULONG i, slot_bytes, fb_bytes, total;
     ULONG frame = 0;
@@ -905,7 +957,7 @@ RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
         (void)RdcuUacConvCadence(&es->Cadence, cfg->Rate, (int)cfg->HighSpeed,
                                  (unsigned int)es->Interval, es->FfValue);
     packets = pl.Packets;
-    span = pl.Span;
+    span = pl.SpanUs;
     es->Queue = pl.Queue;
     es->QueueMax = pl.QueueMax;
     es->LostLimit = RdcuUacPlanLostLimit(span);
@@ -926,7 +978,7 @@ RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
                                (unsigned int)es->Capacity))
         return RDCUCL_E_PARAM;
     RdcuUacDetectInit(&es->Detect, (int)cfg->Detect);
-    slot_bytes = (ULONG)packets * es->Capacity;
+    slot_bytes = pl.TransferBytes;
     fb_bytes = RDCUAU_ES_FB_PACKETS * es->FbStride;
     total = es->QueueMax * slot_bytes + (cfg->FbEp != NULL ? RDCUAU_ES_FB_SLOTS * fb_bytes : 0);
     es->Memory = (UCHAR *)RdcuClMemAlloc(total);
@@ -944,6 +996,17 @@ RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
         s->Buf = at;
         at += s->BufBytes;
         s->Used = (UCHAR)(s->Feedback || i - RDCUAU_ES_FB_SLOTS < es->Queue);
+    }
+    if (cfg->Admit != NULL) {
+        pl.MemoryBytes = total;
+        st = cfg->Admit(cfg->Context, &pl);
+        if (st != RDCUCL_OK)
+            goto fail;
+    }
+    if (prepare != NULL) {
+        st = prepare(context);
+        if (st != RDCUCL_OK)
+            goto fail;
     }
     /* question 360: the alternate selected under the pacing */
     st = EsSelect(es);
@@ -998,6 +1061,12 @@ fail:
         RdcuUacPaceAltStop(es->Alt, RdcuClClockMs());
     es->State = RDCUAU_ES_S_IDLE;
     return st;
+}
+
+RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
+                            UAC_PACE *pace, UAC_PACE_ALT *alt)
+{
+    return RdcuAuEsStartPrepared(es, cfg, pace, alt, NULL, NULL);
 }
 
 RDCUCL_STATUS RdcuAuEsStop(RDCUAU_ES *es)

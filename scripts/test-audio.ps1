@@ -409,11 +409,11 @@ if ($Part -contains "codegen" -and @($Compiler | Where-Object { $_ -like "msvc6*
         $read = 0; $hits = 0
         foreach ($opt in @("/O1", "/O2", "/Ox")) {
             # The stream engine is read by test-aues.ps1; its class table uses
-            # this repository's contract headers. The front end's glue needs
+            # this repository's contract headers, as do the DOS bridges. The WDM glue needs
             # wdm.h and is built by test-aufw.ps1.
             foreach ($f in @(Get-ChildItem -LiteralPath $S -Filter "*.c" | Where-Object { $_.Name -ne "rdcuaues.c" -and $_.Name -ne "rdcuauwg.c" })) {
                 $fInc = @("/I$S")
-                if ($f.Name -eq "rdcuaucl.c" -or $f.Name -eq "rdcuaufn.c") {
+                if ($f.Name -in @("rdcuaucl.c", "rdcuaufn.c", "rdcuaubr.c", "rdcuaumb.c")) {
                     $fInc = @("/I$S", "/I$Root\src\include", "/I$Root\src\class\midi")
                 }
                 $asm = Join-Path $dir ($f.BaseName + $opt.Substring(1) + ".asm")

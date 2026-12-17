@@ -44,6 +44,12 @@
 #define RDCUAU_ES_FB_PACKETS    8                   /* packets of one feedback transfer, as uacusb.c */
 #define RDCUAU_ES_PACKETS_MAX   32                  /* packets of one data transfer (RdcuUacPlanQueue) */
 
+/* The allocated plan, in the pipe's wire format. */
+typedef struct RdcuAuEsPlan {
+    ULONG Packets, SpanUs, Queue, QueueMax, TransferBytes, MemoryBytes;
+    ULONG Interval, Capacity, HighSpeed;
+} RDCUAU_ES_PLAN;
+
 /* What a start is given. The endpoints point into the configuration the
    lower edge answered (RDCUCL_DEV_INFO.Config): the data endpoint of
    Alternate, and its explicit feedback endpoint, an Audio 1.0 adaptive source's
@@ -87,6 +93,9 @@ typedef struct RdcuAuEsCfg {
        that holds fewer than three refuses the start (record 0043,
        section 12.5; question 1047). */
     ULONG           RingBytes;
+    ULONG           TargetMs, GrowMs, LimitMs;
+    /* Work context, outside the lock, after allocation. Never waits. */
+    RDCUCL_STATUS (*Admit)(PVOID context, const RDCUAU_ES_PLAN *plan);
 } RDCUAU_ES_CFG;
 
 /* Counted since the start. */
@@ -171,6 +180,7 @@ typedef struct RdcuAuEs {
     ULONG               DoneSeq;
     ULONG               Stamp;          /* completions, in the order they came back */
     ULONG               FbStamp;        /* the newest feedback retired */
+    BOOLEAN             GrowRun;       /* a late restart was counted in this failure run */
     ULONG               LostRun;
     ULONG               LostLimit;
     ULONG               FbRefusedRun;
@@ -207,6 +217,12 @@ typedef struct RdcuAuEs {
    Context: work; lock not held. May wait. */
 RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
                             UAC_PACE *pace, UAC_PACE_ALT *alt);
+
+/* Class table entry for the Audio 1.0 endpoint setup after admission.
+   Prepare runs in work context, outside the lock, and may wait. */
+RDCUCL_STATUS RdcuAuEsStartPrepared(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
+                                   UAC_PACE *pace, UAC_PACE_ALT *alt,
+                                   RDCUCL_STATUS (*prepare)(PVOID), PVOID context);
 
 /* Whether RdcuAuEsStart could plan cfg's queue: RDCUCL_E_PARAM where it
    would answer so before sending anything (a configuration it cannot run,

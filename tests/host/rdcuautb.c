@@ -1,0 +1,413 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+ * Record 0105's DOS audio bridge on the audio class and fake lower edge.
+ */
+#include <stdio.h>
+#include <string.h>
+#include "rdcuclfb.h"
+#include "rdcuaubr.h"
+#include "rdcuautj.h"
+
+static RDCUCL_HOST Host;
+static RDCUCL_INST *Inst;
+static RDCU_AUBR Br;
+static int Checks, Failures, Version;
+static ULONG Clock, Rate, Rates[3], AdmitCalls, RateSets;
+static int Volume[2], Source, Refuse;
+static UCHAR Config[512];
+static struct {
+    struct winring Header;
+    UCHAR Data[4096];
+} Rings[2];
+
+#define CHECK(c) do { Checks++; if (!(c)) { Failures++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+static u32 Now(void) { return Clock; }
+static struct winring *Ring(u32 at) { return at > 0 && at <= 2 ? &Rings[at - 1].Header : NULL; }
+static const struct aehost AHost = { Now, Ring, NULL, 70, 70, 25, 25, 1, 0 };
+
+static void Put(UCHAR *p, ULONG value, ULONG count)
+{
+    while (count-- != 0) {
+        *p++ = (UCHAR)value;
+        value >>= 8;
+    }
+}
+
+/* Audio 1.0 endpoint frequency and mixer controls, and Audio 2.0 clock
+   source 30 (the class-table fixtures name the descriptors). */
+static RDCUCL_STATUS Answer(const UCHAR *q, PVOID buffer, ULONG want, ULONG *got)
+{
+    UCHAR *b = (UCHAR *)buffer;
+    ULONG i, n;
+    int in = (q[0] & 0x80) != 0;
+    int value;
+    UCHAR range[38];
+
+    *got = want;
+    if (Version == 1 && q[5] == 32) {
+        if (in)
+            b[0] = (UCHAR)Source;
+        else
+            Source = b[0];
+        return RDCUCL_OK;
+    }
+    if (Version == 1 && (q[5] == 16 || q[5] == 31)) {
+        i = q[5] == 31;
+        if (in) {
+            value = q[3] == 1 ? 0 : Volume[i];
+            if (q[1] == 0x82)
+                value = -60 * 256;
+            if (q[1] == 0x83)
+                value = 0;
+            if (q[1] == 0x84)
+                value = 128;
+            Put(b, (ULONG)(LONG)value, want);
+        } else if (q[3] == 2) {
+            Volume[i] = (SHORT)(b[0] | b[1] << 8);
+        }
+        return RDCUCL_OK;
+    }
+    if (Version == 1 && (q[0] & 0x7F) == 0x22 && want == 3) {
+        if (in)
+            Put(b, Rate, 3);
+        else {
+            CHECK(FakeLe.Dev.Alt[1] == 1);
+            Rate = b[0] | (ULONG)b[1] << 8 | (ULONG)b[2] << 16;
+            RateSets++;
+        }
+        return RDCUCL_OK;
+    }
+    if (Version == 2 && q[5] == 30) {
+        if (in && q[3] == 2) {
+            b[0] = 1;
+        } else if (in && q[1] == 2) {
+            Put(range, 3, 2);
+            for (i = 0; i < 3; i++) {
+                Put(range + 2 + 12 * i, Rates[i], 4);
+                Put(range + 6 + 12 * i, Rates[i], 4);
+                Put(range + 10 + 12 * i, 0, 4);
+            }
+            n = want < sizeof(range) ? want : sizeof(range);
+            memcpy(b, range, n);
+            *got = n;
+        } else if (in) {
+            Put(b, Rate, 4);
+        } else {
+            Rate = b[0] | (ULONG)b[1] << 8 | (ULONG)b[2] << 16 | (ULONG)b[3] << 24;
+            RateSets++;
+        }
+        return RDCUCL_OK;
+    }
+    *got = 0;
+    return RDCUCL_E_STALL;
+}
+
+static RDCUCL_STATUS Admit(PVOID context, ULONG dir, const RDCUAU_ES_PLAN *plan)
+{
+    CHECK(context == &Br && dir < 2 && plan->Queue <= plan->QueueMax);
+    CHECK(FakeLe.Dev.Alt[dir + 1] == 0);
+    AdmitCalls++;
+    return Refuse ? RDCUCL_E_NOBW : RDCUCL_OK;
+}
+
+static RDCUCL_STATUS BridgeAttach(int *number)
+{
+    RDCUCL_STATUS st;
+    const RDCU_AUBR_CFG cfg = { 150, 20, 180, Admit, &Br };
+
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    st = RdcuAuBrAttach(&Br, Inst, &cfg, "DOS audio", 1, 2, number);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    return st;
+}
+
+static ULONG BridgeWork(void)
+{
+    ULONG wait, nb = 0;
+
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    wait = RdcuAuBrWork(&Br);
+    (void)RdcuAuClass.Work(Inst, &nb);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    return wait;
+}
+
+static void BridgeDetach(void)
+{
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    RdcuAuBrDetach(&Br);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+}
+
+static int Setup(int version, int mixer, ULONG channels, ULONG subslot, ULONG tag)
+{
+    ULONG off, n, i;
+    const UCHAR *cfg;
+    RDCUCL_STATUS st;
+    int number = -1;
+
+    aeng_shutdown();
+    aeng_init(&AHost);
+    memset(Rings, 0, sizeof(Rings));
+    for (i = 0; i < 2; i++) {
+        Rings[i].Header.magic = WINRING_MAGIC;
+        Rings[i].Header.size = sizeof(Rings[i].Data);
+    }
+    Version = version;
+    if (version == 2) {
+        cfg = Uac2;
+        n = sizeof(Uac2);
+    } else if (mixer == 1) {
+        n = MixerConfig(1, 2);
+        cfg = MixConfig;
+    } else if (channels != 2 || subslot != 2) {
+        cfg = MixUac1;
+        n = sizeof(MixUac1);
+    } else {
+        cfg = Uac1;
+        n = sizeof(Uac1);
+    }
+    memcpy(Config, cfg, n);
+    if (version == 1) {
+        for (off = 9; off < n; off += Config[off]) {
+            UCHAR *p = Config + off;
+
+            if (p[1] == 0x24 && p[0] == 7 && p[2] == 1)
+                p[5] = (UCHAR)tag;
+            if (p[1] == 0x24 && p[0] == 11 && p[2] == 2) {
+                p[4] = (UCHAR)channels;
+                p[5] = (UCHAR)subslot;
+                p[6] = (UCHAR)(8 * subslot);
+            }
+            if (p[1] == 5) {
+                p[4] = 0xF0;
+                p[5] = 3;
+            }
+        }
+    }
+    if (mixer < 0) {
+        static const ULONG choices[4][3] = {
+            { 48000, 48000, 48000 },
+            { 47000, 44100, 96000 },
+            { 32000, 47000, 96000 },
+            { 96000, 88200, 176400 }
+        };
+        ULONG stride = n - 57;
+
+        /* The same terminal can offer competing channel counts, sample
+           containers and rates on its other alternate settings. */
+        memcpy(Config + n, Config + 57, stride);
+        memcpy(Config + n + stride, Config + 57, stride);
+        for (i = 0; i < 3; i++) {
+            UCHAR *alt = Config + 57 + i * stride;
+            alt[3] = (UCHAR)(i + 1);
+            Put(alt + 24, choices[-mixer - 1][i], 3);
+            if (i == 1)
+                alt[20] = 1;
+            if (i == 2) {
+                alt[21] = 3;
+                alt[22] = 24;
+            }
+        }
+        n += 2 * stride;
+        Put(Config + 2, n, 2);
+    }
+    ClFhReset();
+    ClFhHostInit(&Host, RdcuAuClass.Settings, RdcuAuClass.SettingCount);
+    FakeLeReset();
+    ClFbBind();
+    FakeLe.Config = Config;
+    FakeLe.ConfigLength = n;
+    FakeLe.Dev.Speed = version == 1 ? RDCUCL_SPEED_FULL : RDCUCL_SPEED_HIGH;
+    FakeLe.IfMask = Config[4] == 2 ? 3 : 7;
+    FakeLe.ControlAnswer = Answer;
+    Clock = 0xFFFFFF00UL;
+    ClFhSetClock(Clock);
+    Source = 1;
+    Volume[0] = Volume[1] = 0;
+    Rate = 44100;
+    Rates[0] = 44100; Rates[1] = 48000; Rates[2] = 96000;
+    AdmitCalls = RateSets = 0;
+    Refuse = 0;
+    Inst = NULL;
+    ClFhEnter(&Host, CLFH_ENT_ATTACH);
+    st = RdcuAuClass.Attach(&Host, FakeLeDev(), 0, &Inst);
+    ClFhLeave(&Host, CLFH_ENT_ATTACH);
+    CHECK(st == RDCUCL_OK);
+    if (st != RDCUCL_OK)
+        return 0;
+    st = BridgeAttach(&number);
+    CHECK(st == RDCUCL_OK && number == 0);
+    return st == RDCUCL_OK;
+}
+
+static void Finish(void)
+{
+    BridgeDetach();
+    ClFhDetachBegin(&Host);
+    ClFhEnter(&Host, CLFH_ENT_DETACH);
+    RdcuAuClass.Detach(Inst);
+    ClFhLeave(&Host, CLFH_ENT_DETACH);
+    aeng_shutdown();
+    CHECK(ClFhMemLive == 0 && ClFhViolations() == 0 && FakeLe.Violations == 0);
+    if (FakeLe.Violations != 0)
+        printf("   lower edge: %s\n", FakeLe.LastViolation);
+    if (ClFhViolations() != 0) {
+        int svc = 0, why = 0;
+
+        (void)ClFhViolationAt(0, &svc, &why);
+        printf("   host: %s, %s\n", ClFhServiceName(svc), ClFhWhyName(why));
+    }
+}
+
+static void Advance(ULONG ms)
+{
+    Clock += ms;
+    ClFhSetClock(Clock);
+    FakeLeAdvance(ms);
+}
+
+static RDCUCL_PIPE *Pipe(UCHAR endpoint)
+{
+    ULONG i;
+    for (i = 0; i < FAKE_PIPES; i++)
+        if (FakeLe.Pipes[i].InUse && FakeLe.Pipes[i].Address == endpoint)
+            return &FakeLe.Pipes[i];
+    return NULL;
+}
+
+static void Lifecycle(int version)
+{
+    RDCUCL_PIPE *out, *fb;
+    ULONG stream = 0, i;
+    int number = -1;
+
+    if (!Setup(version, 0, 2, 2, UAC_TAG_PCM))
+        return;
+    CHECK(Br.Dir[0].Start.Rate == 48000 && Br.Dir[0].Start.Channels == 2 &&
+          Br.Dir[0].Start.Subslot == 2 && !Br.Glue.Dev.hwvol);
+    Refuse = 1;
+    CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+    CHECK(Br.Glue.Dev.out.running && Pipe(1) == NULL && AdmitCalls == 0);
+    CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS && !Br.Glue.Dev.out.running && AdmitCalls == 1);
+    CHECK(FakeLe.Dev.Alt[1] == 0 && FakeLe.Generation == 0);
+    CHECK(RateSets == 0);
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK && !Br.Glue.Dev.out.running);
+    Advance(999);
+    CHECK(BridgeWork() == 1 && AdmitCalls == 1);
+    Advance(1);
+    Refuse = 0;
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK && Br.Glue.Dev.out.running);
+    CHECK(BridgeWork() == 0xFFFFFFFFUL && AdmitCalls == 2 && Rate == 48000);
+    out = Pipe(1);
+    CHECK(out != NULL && out->Queued == (version == 1 ? 10UL : 32UL));
+    if (out != NULL) {
+        /* Return the entire cancelled schedule before class work so the
+           fake's small individual-cancel target set does not limit it. */
+        while (out->Head != NULL)
+            CHECK(FakeLeCompleteIso(out, RDCUCL_E_CANCELLED, NULL, NULL));
+        fb = Pipe(0x81);
+        while (fb != NULL && fb->Head != NULL)
+            CHECK(FakeLeCompleteIso(fb, RDCUCL_E_CANCELLED, NULL, NULL));
+        for (i = 0; i < 3 && !Br.Dir[0].StopOwed; i++) {
+            (void)BridgeWork();
+            ClFhSetContext(CLFH_CTX_WORK);
+            (void)FakeLeCancelWork();
+            ClFhSetContext(CLFH_CTX_NONE);
+        }
+        CHECK(!Br.Glue.Dev.out.running && Br.Dir[0].StopOwed);
+        (void)BridgeWork();
+        CHECK(!Br.Dir[0].Running && Pipe(1) == NULL);
+    }
+    BridgeDetach();
+    CHECK(Br.Glue.Dev.gone);
+    CHECK(BridgeAttach(&number) == RDCUCL_OK && number == 0 && !Br.Glue.Dev.gone);
+    Finish();
+}
+
+static void Conversion(ULONG channels, ULONG subslot, ULONG tag)
+{
+    UCHAR wire[257 * 4 * 4];
+    UCHAR expect[16];
+    RDCU_AUBR_DIR *out = &Br.Dir[0], *in = &Br.Dir[1];
+    ULONG i, c, val, frame = channels * subslot, stream;
+    int version = channels == 2 && subslot == 2 ? 2 : 1;
+
+    if (!Setup(version, 0, channels, subslot, tag))
+        return;
+    CHECK(out->Start.Channels == channels && out->Wire.WireSubslot == subslot && out->Wire.Tag == tag);
+    CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+    CHECK(aeng_open(0, 1, 2, 48000, 16, 2, 0, &stream) == WINE_OK);
+    (void)BridgeWork();
+    CHECK(out->Running && in->Running);
+    for (i = 0; i < 257; i++) {
+        Put(Br.Glue.Ring[0] + i * 4, 0xE0004000UL, 4);
+    }
+    Br.Glue.Pos[0] = Br.Glue.Pos[1] = 0;
+    out->Start.Fill(out, wire, frame * 257);
+    for (c = 0; c < channels; c++) {
+        val = channels == 1 ? 0x1000UL : c == 0 ? 0x4000UL : c == 1 ? 0xE000UL : 0;
+        if (tag == UAC_TAG_PCM)
+            Put(expect + c * subslot, val << (8 * (subslot - 2)), subslot);
+        else
+            expect[c] = (UCHAR)(128 + (SHORT)val / 256);
+    }
+    CHECK(!memcmp(wire, expect, frame) && !memcmp(wire + 256 * frame, expect, frame));
+    in->Start.Data(in, wire, frame * 257);
+    val = channels == 1 ? 0x10001000UL : 0xE0004000UL;
+    Put(expect, val, 4);
+    CHECK(!memcmp(Br.Glue.Ring[1], expect, 4) && !memcmp(Br.Glue.Ring[1] + 256 * 4, expect, 4));
+    CHECK(Br.Glue.Pos[0] == 257 * 4 && Br.Glue.Pos[1] == 257 * 4);
+    Br.Glue.Ops.stop(&Br.Glue.Dev, 1);
+    CHECK(in->StopOwed && Pipe(0x82) != NULL);
+    (void)BridgeWork();
+    CHECK(!in->Running && Pipe(0x82) == NULL);
+    Finish();
+}
+
+static void Preference(void)
+{
+    static const ULONG preferred[] = { 48000, 44100, 47000, 88200 };
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        if (!Setup(1, -i - 1, 2, 2, UAC_TAG_PCM))
+            return;
+        CHECK(Br.Dir[0].Start.Rate == preferred[i] &&
+              Br.Dir[0].Start.Channels == (i == 0 ? 2UL : 1UL) &&
+              Br.Dir[0].Start.Subslot == 2);
+        Finish();
+    }
+}
+
+static void Mixer(void)
+{
+    u32 value;
+
+    if (!Setup(1, 1, 2, 2, UAC_TAG_PCM))
+        return;
+    CHECK(Br.Glue.Dev.hwvol && Br.Glue.Dev.insrcs == (AS_MIC | AS_LINE));
+    CHECK(aeng_mix(0, MX_MASTER, 1, 0x7FFF7FFFUL, &value) == WINE_OK);
+    CHECK(aeng_mix(0, MX_INGAIN, 1, 0, &value) == WINE_OK);
+    CHECK(aeng_mix(0, MX_SRC, 1, AS_LINE, &value) == WINE_OK);
+    CHECK(Source == 1 && Volume[0] == 0 && Volume[1] == 0);
+    (void)BridgeWork();
+    CHECK(Source == 2 && Volume[0] == -6 * 256 && Volume[1] == -60 * 256);
+    Finish();
+}
+
+#include "rdcunopt.h"
+RDCU_TEST_MAIN_VOID(rdcuautbBody)
+{
+    Lifecycle(1);
+    Lifecycle(2);
+    Conversion(2, 2, UAC_TAG_PCM);
+    Conversion(1, 3, UAC_TAG_PCM);
+    Conversion(4, 4, UAC_TAG_PCM);
+    Conversion(1, 1, UAC_TAG_PCM8);
+    Preference();
+    Mixer();
+    printf("rdcuautb: %d checks, %d failures\n", Checks, Failures);
+    return Failures != 0;
+}

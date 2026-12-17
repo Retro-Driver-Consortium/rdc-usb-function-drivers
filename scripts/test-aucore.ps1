@@ -14,10 +14,10 @@
 # The test: tests\host\rdcuautt.c, the class table with the stream engine
 # under it on the fake lower edge (tests\host\rdcuclfl.c, its class requests
 # answered by the test's device model) bound to the fake host
-# (tests\host\rdcuclfh.c by rdcuclfb.c, with its stacks rdcuclfw.c). Then the
-# mutants: copies of rdcuaucl.c, and one of rdcuaues.c for the call the
-# table added to the engine, each with one rule broken, each built and run
-# with rdcuautt.c, and caught when a test fails. The base types are in src/include/rdcutypes.h. Exit 0
+# (tests\host\rdcuclfh.c by rdcuclfb.c, with its stacks rdcuclfw.c). The
+# DOS host's audio and MIDI bridges (record 0105) use the same fake lower
+# edge. Each altered copy runs its corresponding test with one rule
+# broken and is caught when a check fails. Exit 0
 # when the test built without a warning and passed, and every mutant was
 # caught; 1 otherwise.
 #
@@ -54,15 +54,29 @@ $Core = @("$Audio\rdcuaucl.c", "$Audio\rdcuaues.c", "$Audio\rdcuaupl.c", "$Audio
           "$Audio\rdcuaufb.c", "$Audio\rdcuaupc.c", "$Audio\rdcuaucv.c", "$Audio\rdcuauck.c",
           "$Audio\rdcuaudv.c", "$Audio\rdcuaudd.c", "$Audio\rdcuaud1.c", "$Audio\rdcuaum1.c",
           "$Audio\rdcuaufm.c", "$Audio\rdcuaud3.c", "$Audio\rdcuaulv.c", "$Audio\rdcuaucp.c", "$Audio\rdcuauca.c", "$Audio\rdcuauvo.c", "$Audio\rdcuauct.c")
+$Midi = "$Root\src\class\midi"
+$Fake = @("$H\rdcuclfl.c", "$H\rdcuclfb.c", "$H\rdcuclfh.c", "$H\rdcuclfw.c")
+$Sound = @("$Audio\rdcuauen.c", "$Audio\rdcuausy.c")
+$MidiCore = @("$Midi\rdcumden.c", "$Midi\rdcumdpk.c", "$Midi\rdcumdds.c", "$Midi\rdcumdum.c")
 $Tests = [ordered]@{
-    "rdcuautt" = @("$H\rdcuautt.c", "$H\rdcuclfl.c", "$H\rdcuclfb.c", "$H\rdcuclfh.c", "$H\rdcuclfw.c") + $Core
+    "rdcuautt" = @("$H\rdcuautt.c") + $Fake + $Core
+    "rdcuautb" = @("$H\rdcuautb.c", "$Audio\rdcuaubr.c", "$Audio\rdcuaugl.c", "$Audio\rdcuaufe.c") + $Fake + $Core + $Sound
+    "rdcuautm" = @("$H\rdcuautm.c", "$Audio\rdcuaumb.c") + $Fake + $MidiCore + $Sound
 }
-$Inc = @("$Audio", "$Root\src\include", "$H")
+$Inc = @("$Audio", "$Midi", "$Root\src\include", "$H")
 
 $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, the file it alters (rdcuaucl.c
 # unless File says rdcuaues.c), and its edits (fragment, replacement).
 $Mutants = @(
+    @{ Name = "bridge-no-retry-hold"; Rule = "a failed stream can be restarted immediately"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("    if (d->Held && aeng_ms() - d->FailedAt < RDCU_AUBR_RETRY_MS)", "    if (d->Held && aeng_ms() == d->FailedAt + RDCU_AUBR_RETRY_MS)")) },
+    @{ Name = "bridge-midi-prefix"; Rule = "bytes already accepted stay at the head"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("p->Queue[i] = p->Queue[i + used];", "p->Queue[i] = p->Queue[i + 0];")) },
+    @{ Name = "bridge-midi-open"; Rule = "MIDI input reads before the deferred open"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @(" || !p->InRunning || max < 0", " || max < 0")) },
+    @{ Name = "bridge-midi-ump-directions"; Rule = "UMP input-only blocks are given outputs"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("info.Ump ? (info.OutputMask & (1UL << i)) != 0 : i < info.Outputs", "i < info.Outputs")) },
     @{ Name = "v1-version-not-passed"; Rule = "Audio 1.0 version not passed to engine";
        Edits = @(, @("    cfg.Version = inst->Info.Version;", "    cfg.Version = 0;")) },
     @{ Name = "v1-d7-not-passed"; Rule = "MPO control not passed to engine";
@@ -107,15 +121,8 @@ $Mutants = @(
     @{ Name = "ring-checked-late"; Rule = "a ring under three transfers found only after the clock and the alternate";
        Edits = @(, @("    st = RdcuAuEsCheck(&cfg);$NL    if (st != RDCUCL_OK)$NL        return st;", "    st = RDCUCL_OK;")) },
     @{ Name = "clock-not-set"; Rule = "a 2.0 start sets no clock";
-       Edits = @(, @(("    if (inst->Info.Version != 1 && !inst->Desc->Listed) {",
-                 "        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,",
-                 "                             &slot->Path);",
-                 "        if (rc != UAC_OK)",
-                 "            return AuClockStatus(inst, rc);",
-                 "        slot->Claimed = TRUE;",
-                 "        slot->Rate = start->Rate;",
-                 "    }",
-                 "" -join $NL), "")) },
+       Edits = @(, @("        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,$NL                             &slot->Path);",
+                     "        (void)alt; rc = UAC_OK;")) },
     @{ Name = "clock-not-released"; Rule = "a stop keeps the clock's claim";
        Edits = @(, @("    if (slot->Claimed) {$NL        RdcuUacClockRelease(&inst->Clocks, &slot->Path, (unsigned int)slot->Rate);$NL        slot->Claimed = FALSE;$NL    }$NL    AuHold(inst, slot);$NL    return st;", "    AuHold(inst, slot);$NL    return st;")) },
     @{ Name = "release-never"; Rule = "the alternate never put back to 0";
@@ -155,11 +162,9 @@ $Mutants = @(
     @{ Name = "reset-not-told"; Rule = "a stream a reset ended not told";
        Edits = @(, @("            AuTell(slot, told, RDCUCL_E_CANCELLED);$NL        }$NL        RdcuUacPaceAltInit", "        }$NL        RdcuUacPaceAltInit")) },
     @{ Name = "uac1-no-preselect"; Rule = "a 1.0 endpoint's rate set before its alternate";
-       Edits = @(@("    ULONG n;$NL    int rc;$NL$NL", "    ULONG n;$NL    int rc;$NL$NL    (void)AuPreSelect;$NL"),
-                 @("        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);$NL", "        st = RDCUCL_OK;$NL")) },
+       Edits = @(, @("        st = AuPreSelect(inst, setup->Slot, alt->Interface, alt->Alternate);", "        (void)AuPreSelect; st = RDCUCL_OK;")) },
     @{ Name = "uac1-no-rate"; Rule = "a 1.0 endpoint's rate never set";
-       Edits = @(@("    unsigned int index = 0, actual = 0;$NL", "    unsigned int index = 0;$NL"),
-                 @("            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);$NL", "            rc = UAC_OK;$NL")) },
+       Edits = @(, @("        rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)setup->Start->Rate, &actual);", "        (void)&actual; rc = UAC_OK;")) },
     @{ Name = "request-recipient"; Rule = "an endpoint's request sent to the interface";
        Edits = @(, @("0x20 | (inst->CtlEndpoint ? 0x02 : 0x01));", "0x20 | 0x01);")) },
     @{ Name = "request-index"; Rule = "an entity's request with the interface and entity swapped";
@@ -253,6 +258,8 @@ function Build-Test {
 $bad = $false
 $Sources = @{
     "rdcuaucl.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaucl.c"))
+    "rdcuaubr.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaubr.c"))
+    "rdcuaumb.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaumb.c"))
     "rdcuaues.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaues.c"))
 }
 foreach ($c in $Compiler) {
@@ -312,8 +319,10 @@ foreach ($c in $Compiler) {
             New-Item -ItemType Directory -Force -Path $mdir | Out-Null
             $mfile = Join-Path $mdir $file
             [System.IO.File]::WriteAllText($mfile, $text, (New-Object System.Text.ASCIIEncoding))
-            $msrc = @($Tests["rdcuautt"] | ForEach-Object { if ($_ -eq "$Audio\$file") { $mfile } else { $_ } })
-            $mexe = Build-Test $c $mdir "rdcuautt" $msrc
+            $test = "rdcuautt"
+            if ($mu.ContainsKey("Test")) { $test = $mu.Test }
+            $msrc = @($Tests[$test] | ForEach-Object { if ($_ -eq "$Audio\$file") { $mfile } else { $_ } })
+            $mexe = Build-Test $c $mdir $test $msrc
             if ($mexe -eq "") {
                 Write-Host ("{0} mutant {1}: BUILD FAILED" -f $c, $mu.Name)
                 return "build failed"
@@ -323,7 +332,7 @@ foreach ($c in $Compiler) {
             $ErrorActionPreference = "Continue"
             try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
-            $summary = ($mout | Where-Object { $_ -match "^(rdcuautt:|FAIL)" } | Select-Object -Last 1)
+            $summary = ($mout | Where-Object { $_ -match "^(${test}:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
                 Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
                 return "not caught"

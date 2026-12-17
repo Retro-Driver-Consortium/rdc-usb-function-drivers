@@ -749,6 +749,11 @@ RDCUCL_STATUS RdcuAuClMixer(RDCUCL_INST *inst, ULONG capture, ULONG control,
     return st;
 }
 
+BOOLEAN RdcuAuClHwVolume(RDCUCL_INST *inst)
+{
+    return (BOOLEAN)(inst->Mixer != NULL && inst->Mixer->Render.Map.VolumeMode != UAC_VOL_NONE);
+}
+
 void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain)
 {
     ULONG n;
@@ -1159,17 +1164,100 @@ RDCUCL_STATUS RdcuAuClRates(RDCUCL_INST *inst, ULONG terminal, ULONG *rates,
     return st;
 }
 
+typedef struct AuStartSetup {
+    RDCUCL_INST *Inst;
+    AU_SLOT *Slot;
+    const UAC_ALT *Alt;
+    const RDCUAU_CL_START *Start;
+} AU_START_SETUP;
+
+/* The clock belongs to the slot until stop or start failure.
+   Context: work, outside the lock. May wait. */
+static RDCUCL_STATUS AuStartClock(const AU_START_SETUP *setup)
+{
+    RDCUCL_INST *inst = setup->Inst;
+    AU_SLOT *slot = setup->Slot;
+    const UAC_ALT *alt = setup->Alt;
+    const RDCUAU_CL_START *start = setup->Start;
+    int rc;
+
+    /* the clock first (uacusb.c's SetClock before SelectAlt): USB Audio
+       2.0's path claimed, set and read back; a function whose alternates
+       list their own rates asks none */
+    inst->CtlEndpoint = FALSE;
+    inst->LastCtl = RDCUCL_OK;
+    /* 3.0's power domains first (usbaudio.c's before a stream): every one
+       put to D0; a device that does not answer, or that left, fails the
+       start, a refused domain the default D0 keeps harmless. */
+    if (inst->Info.Version == 3) {
+        (void)RdcuUac3Power(inst->Uac3, AuRequest, inst);
+        if (inst->Gone)
+            return RDCUCL_E_GONE;
+        if (inst->LastCtl == RDCUCL_E_TIMEOUT || inst->LastCtl == RDCUCL_E_CANCELLED)
+            return inst->LastCtl;
+    }
+    if (inst->Info.Version != 1 && !inst->Desc->Listed) {
+        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,
+                             &slot->Path);
+        if (rc != UAC_OK)
+            return AuClockStatus(inst, rc);
+        slot->Claimed = TRUE;
+        slot->Rate = start->Rate;
+    }
+    return RDCUCL_OK;
+}
+
+/* Audio 1.0 requires its endpoint's frequency after selecting the alternate.
+   For an admitted start, both operations must follow the admission callback.
+   Context: work, outside the lock. May wait. */
+static RDCUCL_STATUS AuStartPrepare(PVOID context)
+{
+    const AU_START_SETUP *setup = (const AU_START_SETUP *)context;
+    RDCUCL_INST *inst = setup->Inst;
+    const UAC_ALT *alt = setup->Alt;
+    RDCUCL_STATUS st;
+    unsigned int actual;
+    int rc;
+
+    if (inst->Info.Version == 1) {
+        st = AuPreSelect(inst, setup->Slot, alt->Interface, alt->Alternate);
+        if (st != RDCUCL_OK)
+            return st;
+        inst->CtlEndpoint = TRUE;
+        rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)setup->Start->Rate, &actual);
+        inst->CtlEndpoint = FALSE;
+        st = AuClockStatus(inst, rc);
+        if (st != RDCUCL_OK)
+            return st;
+    }
+    setup->Slot->Start = *setup->Start;
+    if (inst->Mixer != NULL) {
+        inst->Mixer->Pending = 1;
+        AuMixerApply(inst);
+    }
+    return RDCUCL_OK;
+}
+
+/* Once the host has admitted the plan, issue the class requests in the
+   same order as an ordinary start. Context: work, may wait. */
+static RDCUCL_STATUS AuStartAdmitted(PVOID context)
+{
+    RDCUCL_STATUS st = AuStartClock((const AU_START_SETUP *)context);
+
+    return st == RDCUCL_OK ? AuStartPrepare(context) : st;
+}
+
 static RDCUCL_STATUS AuStart(RDCUCL_INST *inst, const RDCUAU_CL_START *start,
                             ULONG *stream)
 {
     RDCUAU_ES_CFG cfg;
+    AU_START_SETUP setup;
     const UAC_ALT *alt;
     AU_SLOT *slot;
     RDCUCL_TOKEN tok;
     RDCUCL_STATUS st;
-    unsigned int index = 0, actual = 0;
+    unsigned int index = 0;
     ULONG n;
-    int rc;
 
     if (inst->Gone)
         return RDCUCL_E_GONE;
@@ -1227,6 +1315,10 @@ static RDCUCL_STATUS AuStart(RDCUCL_INST *inst, const RDCUAU_CL_START *start,
     cfg.Ended = start->Ended;
     cfg.Context = start->Context;
     cfg.RingBytes = start->RingBytes;
+    cfg.TargetMs = start->TargetMs;
+    cfg.GrowMs = start->GrowMs;
+    cfg.LimitMs = start->LimitMs;
+    cfg.Admit = start->Admit;
     /* what the engine would refuse before sending anything, the host's
        ring among it, refused here before the clock or the alternate is
        asked (record 0043, section 12.5) */
@@ -1239,47 +1331,21 @@ static RDCUCL_STATUS AuStart(RDCUCL_INST *inst, const RDCUAU_CL_START *start,
             return RDCUCL_E_NOMEM;
         AuZero(slot->Es, sizeof(RDCUAU_ES));
     }
-    /* the clock first (uacusb.c's SetClock before SelectAlt): USB Audio
-       2.0's path claimed, set and read back; a function whose alternates
-       list their own rates asks none */
-    inst->CtlEndpoint = FALSE;
-    inst->LastCtl = RDCUCL_OK;
-    /* 3.0's power domains first (usbaudio.c's before a stream): every one
-       put to D0; a device that does not answer, or that left, fails the
-       start, a refused domain the default D0 keeps harmless. */
-    if (inst->Info.Version == 3) {
-        (void)RdcuUac3Power(inst->Uac3, AuRequest, inst);
-        if (inst->Gone)
-            return RDCUCL_E_GONE;
-        if (inst->LastCtl == RDCUCL_E_TIMEOUT || inst->LastCtl == RDCUCL_E_CANCELLED)
-            return inst->LastCtl;
-    }
-    if (inst->Info.Version != 1 && !inst->Desc->Listed) {
-        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,
-                             &slot->Path);
-        if (rc != UAC_OK)
-            return AuClockStatus(inst, rc);
-        slot->Claimed = TRUE;
-        slot->Rate = start->Rate;
-    }
-    if (inst->Info.Version == 1) {
-        /* 1.0: the alternate, then the endpoint's rate, then the stream */
-        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);
-        if (st == RDCUCL_OK) {
-            inst->CtlEndpoint = TRUE;
-            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);
-            inst->CtlEndpoint = FALSE;
-            st = AuClockStatus(inst, rc);
-        }
+    setup.Inst = inst;
+    setup.Slot = slot;
+    setup.Alt = alt;
+    setup.Start = start;
+    if (cfg.Admit != NULL) {
+        st = RdcuAuEsStartPrepared(slot->Es, &cfg, &inst->Pace, &slot->Alt,
+                                   AuStartAdmitted, &setup);
+    } else {
+        st = AuStartClock(&setup);
         if (st != RDCUCL_OK)
-            goto fail;
+            return st;
+        st = AuStartPrepare(&setup);
+        if (st == RDCUCL_OK)
+            st = RdcuAuEsStart(slot->Es, &cfg, &inst->Pace, &slot->Alt);
     }
-    slot->Start = *start;
-    if (inst->Mixer != NULL) {
-        inst->Mixer->Pending = 1;
-        AuMixerApply(inst);
-    }
-    st = RdcuAuEsStart(slot->Es, &cfg, &inst->Pace, &slot->Alt);
     if (st != RDCUCL_OK)
         goto fail;
     tok = RdcuClLock(inst->Host);

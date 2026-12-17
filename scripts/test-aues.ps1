@@ -61,6 +61,12 @@ $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, and its edits (fragment,
 # replacement) of rdcuaues.c.
 $Mutants = @(
+    @{ Name = "host-repeat-growth"; Rule = "each failed transfer in one gap grows the queue";
+       Edits = @(, @("            if (!es->GrowRun)", "            if (es->Cfg.GrowMs != 0)")) },
+    @{ Name = "host-admit-ignored"; Rule = "a host admission failure is ignored";
+       Edits = @(, @("        st = cfg->Admit(cfg->Context, &pl);", "        (void)cfg->Admit(cfg->Context, &pl); st = RDCUCL_OK;")) },
+    @{ Name = "host-no-doubling"; Rule = "the original packets per transfer cap the host target";
+       Edits = @(, @("n > RDCUAU_ES_DATA_MAX / 2 && packets", "n > RDCUAU_ES_DATA_MAX && packets")) },
     @{ Name = "v1-ff-gone-cancel"; Rule = "a gone source or unasked synch cancel is retried";
        Edits = @(, @("            EsFail(es, st);$NL        } else if (!stop && (st == RDCUCL_E_CANCELLED || st == RDCUCL_E_GONE)) {$NL", "")) },
     @{ Name = "v1-ff-version"; Rule = "UAC2 enables feed-forward";
@@ -145,9 +151,9 @@ $Mutants = @(
     @{ Name = "loss-ignored"; Rule = "a feedback loss under the default policy plays on";
        Edits = @(, @("        if (loss == UAC_LOSS_STOP) {$NL            EsFail(es, RDCUCL_E_TIMEOUT);$NL            stop = TRUE;$NL        }$NL", "")) },
     @{ Name = "grow-no-room"; Rule = "no transfer allocated or stated for the growth";
-       Edits = @(, @("    pl->QueueMax = cfg->Grow ? ring : n;", "    pl->QueueMax = n;")) },
+       Edits = @(, @("    pl->QueueMax = cfg->GrowMs || cfg->Grow ? ring : n;", "    pl->QueueMax = n;")) },
     @{ Name = "ring-grow-past"; Rule = "the growth goes past the host's ring";
-       Edits = @(, @("    pl->QueueMax = cfg->Grow ? ring : n;", "    pl->QueueMax = cfg->Grow ? RDCUAU_ES_DATA_MAX : n;")) },
+       Edits = @(, @("    pl->QueueMax = cfg->GrowMs || cfg->Grow ? ring : n;", "    pl->QueueMax = cfg->Grow ? RDCUAU_ES_DATA_MAX : n;")) },
     @{ Name = "ring-not-lowered"; Rule = "the planned queue not lowered to the host's ring";
        Edits = @(, @("    if (n > ring)$NL        n = ring;$NL", "")) },
     @{ Name = "ring-small-taken"; Rule = "a ring under three transfers started";

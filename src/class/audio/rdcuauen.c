@@ -156,7 +156,7 @@ static void enc1(u8 *p, s16 v, u32 bits, u32 flt)
 static struct winring *ringp(struct astream *s)
 {
     struct winring *r = s->direct ? s->direct : host.ring ? host.ring(s->ring) : NULL;
-    if (!r || r->magic != WINRING_MAGIC || !r->size) return NULL;
+    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return NULL;
     return r;
 }
 
@@ -901,7 +901,7 @@ int aeng_ds_open(int dev, struct winring *r, u8 *data, u32 rate, u32 bits, u32 c
     struct adev *a = adev_get(dev);
     struct astream *s;
     int i;
-    if (!a || a->gone || !(a->caps & WINAC_OUT) || !r || !data || r->magic != WINRING_MAGIC || !r->size) return -1;
+    if (!a || a->gone || !(a->caps & WINAC_OUT) || !r || !data || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return -1;
     for (i = 0; i < MAXSTREAM; i++)
         if (!streams[i].used) break;
     if (i == MAXSTREAM) return -1;
@@ -1230,8 +1230,8 @@ int aeng_dev_midi(int d, const u8 *p, int len)
         a = adev_get(d);
         if (!a || a->gone) return WINE_NODEV;
         if (a->midiout && a->ops->midi) {
-            a->ops->midi(a, p, len);
-            return WINE_OK;
+            int answer = a->ops->midi(a, p, len);
+            return answer == 0 ? WINE_OK : answer == 1 ? WINE_BUSY : WINE_BADFN;
         }
         if (!(a->caps & WINAC_SYNTH)) return WINE_NODEV;
         if (synth_dev != d) {

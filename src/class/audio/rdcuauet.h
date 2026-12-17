@@ -105,6 +105,7 @@ struct aehost {
     u32 cush;                       /* cushion of a real-time stream's start, ms (25, 120) */
     u32 cushlow;                    /* the same at the RTC rate (25, 15) */
     u8 nosynth;                     /* no synthesizer (WINUSB 1.4-pre's /NOSYNTH) */
+    u32 magic;                      /* 0 keeps WINRING_MAGIC */
 };
 
 #endif
