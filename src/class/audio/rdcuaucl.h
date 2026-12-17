@@ -96,7 +96,7 @@ typedef struct RdcuAuClStart {
        12.5): a ring under three transfers answers RDCUCL_E_PARAM. */
     ULONG           RingBytes;
     ULONG           TargetMs, GrowMs, LimitMs;
-    /* Work context, outside the lock, after allocation. Never waits. */
+    /* Work context, outside the lock, after opening pipes and before submit. Never waits. */
     RDCUCL_STATUS (*Admit)(PVOID context, const RDCUAU_ES_PLAN *plan);
 } RDCUAU_CL_START;
 
@@ -182,5 +182,7 @@ RDCUCL_STATUS RdcuAuClMixer(RDCUCL_INST *inst, ULONG capture, ULONG control,
 void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain);
 /* Whether playback has hardware volume. Same context as RdcuAuClGains. */
 BOOLEAN RdcuAuClHwVolume(RDCUCL_INST *inst);
+/* Whether removal has been latched. Same context as RdcuAuClGains. */
+BOOLEAN RdcuAuClGone(RDCUCL_INST *inst);
 
 #endif /* RDCUAUCL_H */

@@ -60,7 +60,21 @@ $Inc = @("$Audio", "$Root\src\include", "$H")
 $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, and its edits (fragment,
 # replacement) of rdcuaues.c.
+$AdmitBlock = @(
+    "    if (cfg->Admit != NULL) {",
+    "        pl.MemoryBytes = total;",
+    "        pl.DataPipe = es->DataPipe;",
+    "        pl.FbPipe = es->FbPipe;",
+    "        st = cfg->Admit(cfg->Context, &pl);",
+    "        if (st != RDCUCL_OK)",
+    "            goto fail;",
+    "    }",
+    ""
+) -join "`r`n"
 $Mutants = @(
+    @{ Name = "host-admit-before-open"; Rule = "the host sees no open pipes at admission";
+       Edits = @(@($AdmitBlock, ""),
+                 @("    /* question 360: the alternate selected under the pacing */", "${AdmitBlock}    /* question 360: the alternate selected under the pacing */")) },
     @{ Name = "host-repeat-growth"; Rule = "each failed transfer in one gap grows the queue";
        Edits = @(, @("            if (!es->GrowRun)", "            if (es->Cfg.GrowMs != 0)")) },
     @{ Name = "host-admit-ignored"; Rule = "a host admission failure is ignored";

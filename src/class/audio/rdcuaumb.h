@@ -9,6 +9,7 @@
 #include "rdcumden.h"
 
 #define RDCU_AUMB_POLL_MS 10UL
+#define RDCU_AUMB_REVIVES 10
 
 #define RDCU_AUMB_PORTS 8
 #define RDCU_AUMB_QUEUE 1024
@@ -17,7 +18,7 @@ typedef struct RDCU_AUMB_PORT {
     struct adev Dev;
     struct adevops Ops;
     RDCUCL_INST *Midi;
-    ULONG Index, Queued, FailedAt;
+    ULONG Index, Queued, FailedAt, Revives;
     BOOLEAN Input, Output, Attached, Gone, ReviveOwed, InWanted, InRunning;
     volatile BOOLEAN DrainOwed;
     UCHAR Queue[RDCU_AUMB_QUEUE];

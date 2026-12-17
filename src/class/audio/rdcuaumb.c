@@ -6,6 +6,8 @@
 
 #define MB_RETRY_MS 1000UL
 
+static struct adevops MbDetachedOps;
+
 /* Deferred or work. The core can notify inside a drain, including when
    it gives up on the pipe. The public work entry owns the queued bytes. */
 static void MbNotify(PVOID context)
@@ -60,6 +62,8 @@ static int MbMidiIn(struct adev *a, u8 *buf, int max, int cmd)
     RDCU_AUMB_PORT *p = (RDCU_AUMB_PORT *)a->priv;
     ULONG used;
 
+    if (a->gone)
+        return -1;
     if (cmd == 1 || cmd == 2) {
         p->InWanted = (BOOLEAN)(cmd == 1);
         return 0;
@@ -141,15 +145,26 @@ RDCUCL_STATUS RdcuAuMbAttach(RDCU_AUMB *mb, RDCUCL_INST *midi,
             (void)RdcuClLogLine("USB MIDI port pair omitted: sound engine device limit");
             continue;
         }
-        aeng_set(p, 0, sizeof(*p));
+        /* The engine retains Dev after detach. Keep its gone flag and
+           saved settings until registration brings it back. */
+        if (adev_get(slot) == NULL)
+            aeng_set(a, 0, sizeof(*a));
+        aeng_set((UCHAR *)p + sizeof(*a), 0, sizeof(*p) - sizeof(*a));
         p->Midi = midi;
         p->Index = i;
         p->Input = input;
         p->Output = output;
-        p->Ops.midi = p->Output ? MbMidi : NULL;
-        p->Ops.midiin = p->Input ? MbMidiIn : NULL;
-        a->ops = &p->Ops;
-        a->priv = p;
+        if (p->Output) {
+            st = MbRun(p, FALSE);
+            if (st != RDCUCL_OK) {
+                p->Midi = NULL;
+                RdcuAuMbDetach(mb);
+                *first = -1;
+                *count = 0;
+                return st;
+            }
+        }
+        a->ops = &MbDetachedOps;
         a->type = AT_USB;
         a->vid = vid;
         a->pid = pid;
@@ -158,22 +173,18 @@ RDCUCL_STATUS RdcuAuMbAttach(RDCU_AUMB *mb, RDCUCL_INST *midi,
         a->midiout = p->Output;
         a->caps = (u8)((p->Output ? WINAC_MIDI : 0) | (p->Input ? WINAC_MIDIIN : 0));
         MbName(a, midi, i, name);
-        if (p->Output) {
-            st = MbRun(p, FALSE);
-            if (st != RDCUCL_OK) {
-                RdcuAuMbDetach(mb);
-                *first = -1;
-                *count = 0;
-                return st;
-            }
-        }
         n = adev_register(a);
         if (n < 0) {
             if (p->Output)
                 MbStop(p, FALSE);
+            p->Midi = NULL;
             (void)RdcuClLogLine("USB MIDI port pair omitted: sound engine device limit");
             continue;
         }
+        p->Ops.midi = p->Output ? MbMidi : NULL;
+        p->Ops.midiin = p->Input ? MbMidiIn : NULL;
+        a->priv = p;
+        a->ops = &p->Ops;
         a->index = n;
         p->Attached = TRUE;
         if (*first < 0)
@@ -192,7 +203,7 @@ ULONG RdcuAuMbWork(RDCU_AUMB *mb)
 
     for (i = 0; i < RDCU_AUMB_PORTS; i++) {
         RDCU_AUMB_PORT *p = &mb->Port[i];
-        BOOLEAN notified;
+        BOOLEAN notified, removed;
 
         if (!p->Attached)
             continue;
@@ -210,9 +221,14 @@ ULONG RdcuAuMbWork(RDCU_AUMB *mb)
             continue;
         if (p->ReviveOwed && aeng_ms() - p->FailedAt >= MB_RETRY_MS) {
             st = MbRun(p, FALSE);
+            removed = (BOOLEAN)(st == RDCUCL_E_GONE);
+            /* RUN can succeed without reviving a kept or closed pipe. */
+            if (st == RDCUCL_OK)
+                st = RdcuMdWrite(p->Midi, p->Index, p->Queue, 0, &used);
             if (st == RDCUCL_OK) {
                 p->ReviveOwed = FALSE;
-            } else if (st == RDCUCL_E_GONE) {
+                p->Revives = 0;
+            } else if (removed || ++p->Revives >= RDCU_AUMB_REVIVES) {
                 p->Gone = TRUE;
                 p->ReviveOwed = FALSE;
                 p->Queued = 0;
@@ -251,6 +267,9 @@ void RdcuAuMbDetach(RDCU_AUMB *mb)
         if (p->Output)
             MbStop(p, FALSE);
         aeng_remove(&p->Dev);
+        p->Dev.ops = &MbDetachedOps;
+        p->Dev.priv = NULL;
+        p->Midi = NULL;
         p->Attached = FALSE;
     }
 }

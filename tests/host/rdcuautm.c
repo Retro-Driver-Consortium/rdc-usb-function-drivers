@@ -100,15 +100,10 @@ static void UmpReply(RDCUCL_HOST *host, PVOID context)
     }
 }
 
-static int Setup(int ump)
+static int SetupClass(int ump)
 {
     RDCUCL_STATUS st;
 
-    aeng_shutdown();
-    aeng_init(&AHost);
-    memset(&Mb, 0, sizeof(Mb));
-    Tx = Rx = 0;
-    ClFhReset();
     ClFhHostInit(&Host, RdcuMdClass.Settings, RdcuMdClass.SettingCount);
     FakeLeReset();
     Clock = 0;
@@ -137,6 +132,16 @@ static int Setup(int ump)
     return st == RDCUCL_OK;
 }
 
+static int Setup(int ump)
+{
+    aeng_shutdown();
+    aeng_init(&AHost);
+    memset(&Mb, 0, sizeof(Mb));
+    Tx = Rx = 0;
+    ClFhReset();
+    return SetupClass(ump);
+}
+
 static RDCUCL_STATUS Attach(int *first, int *count)
 {
     RDCUCL_STATUS st;
@@ -154,16 +159,21 @@ static void Detach(void)
     ClFhLeave(&Host, CLFH_ENT_WORK);
 }
 
-static void Finish(void)
+static void DetachClass(void)
 {
-    Detach();
     ClFhDetachBegin(&Host);
     ClFhEnter(&Host, CLFH_ENT_DETACH);
     RdcuMdClass.Detach(Inst);
     ClFhLeave(&Host, CLFH_ENT_DETACH);
+}
+
+static void FinishWithKept(int kept)
+{
+    Detach();
+    DetachClass();
     aeng_shutdown();
-    CHECK(ClFhMemLive == 0 && ClFhViolations() == 0 && FakeLe.Violations == 0);
-    if (ClFhMemLive != 0 || FakeLe.Violations != 0)
+    CHECK(ClFhMemLive == kept && ClFhViolations() == 0 && FakeLe.Violations == 0);
+    if (ClFhMemLive != kept || FakeLe.Violations != 0)
         printf("   live allocations %d, lower edge violations %lu: %s\n",
                ClFhMemLive, FakeLe.Violations, FakeLe.LastViolation);
     if (ClFhViolations() != 0) {
@@ -172,6 +182,11 @@ static void Finish(void)
         (void)ClFhViolationAt(0, &svc, &why);
         printf("   host: %s, %s\n", ClFhServiceName(svc), ClFhWhyName(why));
     }
+}
+
+static void Finish(void)
+{
+    FinishWithKept(0);
 }
 
 static ULONG Work(void)
@@ -394,6 +409,88 @@ static void TestRevive(void)
     Finish();
 }
 
+static void TestKeptRevive(void)
+{
+    RDCUCL_PIPE *out;
+    RDCU_AUMB_PORT *p = &Mb.Port[0];
+    ULONG i, wakes, wait;
+    int first, count;
+
+    if (!Setup(0))
+        return;
+    CHECK(Attach(&first, &count) == RDCUCL_OK);
+    out = Pipe(0x02);
+    Message(1, 0);
+    CHECK(out != NULL && Send(1) == WINE_OK && FakeLeKeep(out));
+    if (out == NULL || out->Head == NULL) {
+        Finish();
+        return;
+    }
+    Advance(RDCUMD_OUT_MS);
+    (void)Work(); /* The overdue transfer is reported kept during cancel. */
+    CHECK(Work() == 1000 && p->ReviveOwed);
+    CHECK(Send(1) == WINE_OK && p->Queued == 1);
+    wakes = Host.Wakes;
+    /* The first three output cables share this pipe. Each RUN wakes work. */
+    for (i = 0; i < RDCU_AUMB_REVIVES; i++) {
+        Advance(999);
+        CHECK(Work() == 1 && Host.Wakes == wakes + 3 * i);
+        Advance(1);
+        wait = Work();
+        CHECK(Host.Wakes == wakes + 3 * (i + 1));
+        if (i + 1 < RDCU_AUMB_REVIVES)
+            CHECK(wait == 1000 && Work() == 1000 && p->Queued == 1 && !p->Gone);
+    }
+    CHECK(wait == 0xFFFFFFFFUL && p->Gone && !p->ReviveOwed && p->Queued == 0);
+    CHECK(Send(1) == WINE_BADFN);
+    Advance(3000);
+    CHECK(Work() == 0xFFFFFFFFUL && Host.Wakes == wakes + 3 * RDCU_AUMB_REVIVES);
+    FinishWithKept(1); /* The fake host owns the kept allocation until reset. */
+}
+
+static void TestFailedReattach(void)
+{
+    RDCUCL_PIPE *in;
+    struct adev *a;
+    int (*midiin)(struct adev *, u8 *, int, int);
+    int first, count, i;
+    ULONG calls;
+
+    if (!Setup(0))
+        return;
+    CHECK(Attach(&first, &count) == RDCUCL_OK && first == 0 && count == 4);
+    a = &Mb.Port[0].Dev;
+    midiin = a->ops->midiin;
+    Detach();
+    DetachClass();
+    if (!SetupClass(0))
+        return;
+
+    /* Let the class latch removal on its input pipe before attach tries RUN. */
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    CHECK(RdcuMdSetState(Inst, TRUE, 0, RDCUMD_RUN) == RDCUCL_OK);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    (void)Work();
+    in = Pipe(0x82);
+    CHECK(in != NULL && FakeLeComplete(in, RDCUCL_E_GONE, 0));
+    CHECK(Attach(&first, &count) == RDCUCL_E_GONE && first == -1 && count == 0);
+
+    calls = Host.Locks;
+    ClFhEnter(&Host, CLFH_ENT_WORK);
+    for (i = 0; i < 4; i++) {
+        struct adev *dev = adev_get(i);
+        CHECK(dev == &Mb.Port[i].Dev && dev->gone && dev->priv == NULL);
+        CHECK(aeng_dev_midi(i, Msg, 3) == WINE_NODEV);
+        CHECK(dev->ops->midiin == NULL);
+    }
+    CHECK(midiin(a, NULL, 0, 1) == -1 && midiin(a, NULL, 0, 0) == -1);
+    ClFhLeave(&Host, CLFH_ENT_WORK);
+    /* The fake counts class calls through the instance's lock. */
+    CHECK(Host.Locks == calls);
+    CHECK(Work() == 0xFFFFFFFFUL);
+    Finish();
+}
+
 static void TestDetach(void)
 {
     const struct adev *a;
@@ -452,6 +549,8 @@ RDCU_TEST_MAIN_VOID(rdcuautmBody)
     TestLimit();
     TestTransfer();
     TestRevive();
+    TestKeptRevive();
+    TestFailedReattach();
     TestDetach();
     TestUmp();
     printf("rdcuautm: %d checks, %d failures\n", Checks, Failures);

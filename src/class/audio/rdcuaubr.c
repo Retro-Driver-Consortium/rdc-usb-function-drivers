@@ -308,19 +308,26 @@ ULONG RdcuAuBrWork(RDCU_AUBR *br)
     if (br->Audio == NULL)
         return wait;
 stops:
+    if (RdcuAuClGone(br->Audio))
+        br->Gone = TRUE;
     if (br->Gone && !br->Glue.Dev.gone)
         RdcuAuGlGone(&br->Glue);
     for (i = 0; i < 2; i++) {
         RDCU_AUBR_DIR *d = &br->Dir[i];
 
         if ((d->StopOwed || br->Gone) && d->Running) {
-            (void)RdcuAuClStop(br->Audio, d->Stream);
+            st = RdcuAuClStop(br->Audio, d->Stream);
+            if (st == RDCUCL_E_GONE || RdcuAuClGone(br->Audio))
+                br->Gone = TRUE;
             d->Running = FALSE;
         }
         d->StopOwed = FALSE;
     }
-    if (br->Gone)
+    if (br->Gone) {
+        if (!br->Glue.Dev.gone)
+            goto stops;
         return 0xFFFFFFFFUL;
+    }
     if (br->Source != 0) {
         for (i = 0; i < br->Mixer.Sources; i++)
             if (BrSource(br->Mixer.Type[i]) == br->Source) {
@@ -343,6 +350,8 @@ stops:
             BrVolume(br, i, -1, left > right ? left : right);
         }
     }
+    if (br->Gone || RdcuAuClGone(br->Audio))
+        goto stops;
     for (i = 0; i < 2; i++) {
         RDCU_AUBR_DIR *d = &br->Dir[i];
 
@@ -357,22 +366,21 @@ stops:
             }
         }
         st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);
-        if (st == RDCUCL_E_GONE) {
-            br->Gone = TRUE;
-            goto stops;
-        }
         if (st == RDCUCL_OK) {
             d->Running = TRUE;
             d->Held = FALSE;
-        } else {
+        }
+        if (st == RDCUCL_E_GONE || br->Gone || RdcuAuClGone(br->Audio)) {
+            br->Gone = TRUE;
+            goto stops;
+        }
+        if (st != RDCUCL_OK) {
             d->Held = TRUE;
             d->FailedAt = aeng_ms();
             if (RDCU_AUBR_RETRY_MS < wait)
                 wait = RDCU_AUBR_RETRY_MS;
         }
     }
-    /* A mixer wait can report removal after the stop pass. */
-    if (br->Gone && !br->Glue.Dev.gone) goto stops;
     return wait;
 }
 

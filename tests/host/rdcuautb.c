@@ -106,7 +106,7 @@ static RDCUCL_STATUS Answer(const UCHAR *q, PVOID buffer, ULONG want, ULONG *got
 static RDCUCL_STATUS Admit(PVOID context, ULONG dir, const RDCUAU_ES_PLAN *plan)
 {
     CHECK(context == &Br && dir < 2 && plan->Queue <= plan->QueueMax);
-    /* No select before Admit accepts is covered by TestHostPlan in rdcuautp.c. */
+    CHECK(plan->DataPipe != NULL && Rate == Br.Dir[dir].Start.Rate);
     AdmitCalls++;
     return Refuse ? RDCUCL_E_NOBW : RDCUCL_OK;
 }
@@ -338,12 +338,17 @@ static void Lifecycle(int version)
     CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK);
     CHECK(Br.Glue.Dev.out.running && Pipe(1) == NULL && AdmitCalls == 0);
     CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS && Br.Glue.Dev.out.running && AdmitCalls == 1);
-    CHECK(FakeLe.Dev.Alt[1] == 0 && FakeLe.Generation == 0);
-    CHECK(RateSets == 0);
+    CHECK(FakeLe.Dev.Alt[1] == 1 && FakeLe.Generation == 0 && Pipe(1) == NULL);
+    CHECK(RateSets == 1);
+    /* A second rate on the same Audio 2.0 clock needs the first claim back. */
+    if (version == 2)
+        Br.Dir[0].Start.Rate = 44100;
     Advance(999);
     CHECK(BridgeWork() == 1 && AdmitCalls == 1);
     Advance(1);
     CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS && AdmitCalls == 2 && Br.Glue.Dev.out.running);
+    CHECK(version == 1 || Rate == 44100);
+    Br.Dir[0].Start.Rate = 48000;
     Refuse = 0;
     Advance(999);
     CHECK(BridgeWork() == 1 && AdmitCalls == 2);
@@ -385,6 +390,70 @@ static void Lifecycle(int version)
     BridgeDetach();
     CHECK(Br.Glue.Dev.gone);
     CHECK(BridgeAttach(&number) == RDCUCL_OK && number == 0 && !Br.Glue.Dev.gone);
+    Finish();
+}
+
+static void WrittenDuringHold(void)
+{
+    RDCUCL_PIPE *out;
+    RDCUCL_XFER *x;
+    ULONG stream = 0, i, j, sent = 0, pos, fill;
+    UCHAR expected[64 * 4], played[sizeof(expected)];
+    int gap = 0;
+    const UCHAR silent[4] = { 0, 0, 0, 0 };
+
+    if (!Setup(1, 0, 2, 2, UAC_TAG_PCM))
+        return;
+    CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK);
+    CHECK(BridgeWork() == 0xFFFFFFFFUL);
+    out = Pipe(1);
+    if (out == NULL) {
+        Finish();
+        return;
+    }
+    CHECK(FakeLeCompleteIso(out, RDCUCL_OK, NULL, NULL));
+    (void)BridgeWork();
+    aeng_poll();
+    EndPlayback(out, RDCUCL_E_CANCELLED);
+    CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS);
+    pos = Br.Glue.Pos[0];
+    fill = Br.Glue.Dev.out.fill;
+    CHECK(pos != 0 && fill > pos && Rings[0].Header.rd == 0);
+    for (i = 0; i < sizeof(expected); i += 4)
+        Put(expected + i, 0x24681357UL + (i << 16) + i, 4);
+    memcpy(Rings[0].Data, expected, sizeof(expected));
+    Rings[0].Header.wr = sizeof(expected);
+    Advance(500);
+    aeng_poll();
+    CHECK(Br.Glue.Pos[0] == pos && Br.Glue.Dev.out.fill > fill);
+    CHECK(Rings[0].Header.rd != 0 && Rings[0].Header.pos == 0);
+    CHECK(fill + sizeof(expected) <= RDCU_AUGL_RING &&
+          Rings[0].Header.rd <= sizeof(expected) &&
+          !memcmp(Br.Glue.Ring[0] + fill, expected, Rings[0].Header.rd));
+
+    Advance(500);
+    CHECK(BridgeWork() == 0xFFFFFFFFUL && Br.Glue.Pos[0] == pos);
+    out = Pipe(1);
+    for (i = 0; out != NULL && out->Head != NULL && i < 24; i++) {
+        x = out->Head;
+        for (j = 0; j < x->Length; j += 4) {
+            const UCHAR *frame = (const UCHAR *)x->Buffer + j;
+            if (!memcmp(frame, silent, sizeof(silent))) {
+                if (sent != 0 && sent < sizeof(expected))
+                    gap = 1;
+                continue;
+            }
+            if (sent < sizeof(played))
+                memcpy(played + sent, frame, 4);
+            sent += 4;
+        }
+        CHECK(FakeLeCompleteIso(out, RDCUCL_OK, NULL, NULL));
+        (void)BridgeWork();
+        aeng_poll();
+    }
+    CHECK(!gap && sent == sizeof(expected) && !memcmp(played, expected, sizeof(expected)));
+    CHECK(Rings[0].Header.rd == sizeof(expected) && Rings[0].Header.pos == sizeof(expected));
     Finish();
 }
 
@@ -599,12 +668,48 @@ static void GoneDuringMixer(void)
     Finish();
 }
 
+static ULONG SourceRemovals, SourceRemovalLocks;
+
+static RDCUCL_STATUS AnswerSourceRemoved(const UCHAR *q, PVOID buffer, ULONG want, ULONG *got)
+{
+    if (!(q[0] & 0x80) && q[5] == 32) {
+        SourceRemovals++;
+        SourceRemovalLocks = Host.Locks;
+        *got = 0;
+        return RDCUCL_E_GONE;
+    }
+    return Answer(q, buffer, want, got);
+}
+
+static ULONG GoneInSourceControl(int wanted)
+{
+    u32 value;
+    ULONG stream = 0, locks;
+
+    if (!Setup(1, 1, 2, 2, UAC_TAG_PCM))
+        return 0;
+    CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK);
+    Br.Dir[0].Wanted = (BOOLEAN)wanted;
+    CHECK(aeng_mix(0, MX_SRC, 1, AS_LINE, &value) == WINE_OK);
+    SourceRemovals = 0;
+    FakeLe.ControlAnswer = AnswerSourceRemoved;
+    CHECK(BridgeOnlyWork() == 0xFFFFFFFFUL);
+    CHECK(SourceRemovals == 1 && Br.Gone && Br.Glue.Dev.gone);
+    locks = Host.Locks - SourceRemovalLocks;
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_NODEV && (Rings[0].Header.flags & RF_GONE));
+    CHECK(AdmitCalls == 0 && RateSets == 0 && FakeLe.Generation == 0 && Pipe(1) == NULL);
+    Finish();
+    return locks;
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuautbBody)
 {
     Lifecycle(1);
     Lifecycle(2);
     ClosedDuringHold();
+    WrittenDuringHold();
     GoneDevice(0);
     GoneDevice(1);
     Conversion(2, 2, UAC_TAG_PCM);
@@ -614,6 +719,11 @@ RDCU_TEST_MAIN_VOID(rdcuautbBody)
     Preference();
     Mixer();
     GoneDuringMixer();
+    /* A pending start must not enter the class table after the failed SET. */
+    {
+        ULONG locks = GoneInSourceControl(0);
+        CHECK(GoneInSourceControl(1) == locks);
+    }
     printf("rdcuautb: %d checks, %d failures\n", Checks, Failures);
     return Failures != 0;
 }

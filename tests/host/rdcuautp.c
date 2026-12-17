@@ -797,8 +797,13 @@ static RDCUAU_ES_PLAN HostPlan;
 static RDCUCL_STATUS AdmitPlan(PVOID context, const RDCUAU_ES_PLAN *plan)
 {
     CHECK(context == &HostPlan && ClFhMemLive == 1, "admit: correct context, buffer allocated");
-    CHECK(PipesOpen() == 0 && FakeLe.Dev.Alt[2] == 0 && FakeLe.Generation == 0,
-          "admit: no selection, pipes or submissions");
+    CHECK(plan->DataPipe != NULL && plan->DataPipe == Es.DataPipe &&
+          plan->FbPipe == Es.FbPipe &&
+          PipesOpen() == (Es.Cfg.FbEp != NULL ? 2UL : 1UL) &&
+          (plan->FbPipe != NULL) == (Es.Cfg.FbEp != NULL),
+          "admit: open data and optional feedback handles");
+    CHECK(FakeLe.Dev.Alt[Es.Cfg.Interface] == 1 && FakeLe.Generation == 0,
+          "admit: alternate selected and nothing submitted");
     HostPlan = *plan;
     return RDCUCL_E_NOBW;
 }
@@ -807,18 +812,20 @@ static void TestHostPlan(void)
 {
     RDCUAU_ES_CFG c;
     RDCUCL_PIPE *p;
-    UCHAR ep[7];
-    ULONG hs, iv, span, queue;
+    UCHAR config[sizeof(Config)];
+    ULONG hs, iv, span, queue, wait;
     static const ULONG HighPackets[] = { 32, 16, 8, 8 };
 
     for (hs = 0; hs < 2; hs++) {
         for (iv = 1; iv <= 4; iv++) {
             Setup();
             Cfg(&c, 1);
-            memcpy(ep, c.DataEp, sizeof(ep));
-            ep[6] = (UCHAR)iv;
-            c.DataEp = ep;
+            memcpy(config, Config, sizeof(config));
+            config[EP_IN + 6] = (UCHAR)iv;
+            FakeLe.Config = config;
+            c.DataEp = config + EP_IN;
             c.HighSpeed = hs;
+            FakeLe.Dev.Speed = hs ? RDCUCL_SPEED_HIGH : RDCUCL_SPEED_FULL;
             c.Admit = AdmitPlan;
             c.Context = &HostPlan;
             CHECK(Check1047(&c) == RDCUCL_OK && Start(&c) == RDCUCL_E_NOBW,
@@ -834,11 +841,31 @@ static void TestHostPlan(void)
                   HostPlan.MemoryBytes == queue * HostPlan.TransferBytes &&
                   HostPlan.Interval == iv && HostPlan.HighSpeed == hs && HostPlan.Capacity == 200,
                   "admit: plan describes the endpoint and all allocated bytes");
-            CHECK(ClFhMemLive == 0 && FakeLe.Dev.Alt[2] == 0 && FakeLe.Generation == 0,
-                  "refusal frees the allocation and submits nothing");
+            CHECK(ClFhMemLive == 0 && PipesOpen() == 0 && FakeLe.Generation == 0,
+                  "refusal frees the allocation, closes the pipe and submits nothing");
+            CHECK(Release(&wait) == RDCUCL_OK && wait == 2000 && FakeLe.Dev.Alt[2] == 1,
+                  "refusal paces the alternate release");
+            Advance(wait);
+            CHECK(Release(&wait) == RDCUCL_OK && wait == 0 && FakeLe.Dev.Alt[2] == 0,
+                  "refusal gives the alternate back");
             Finish(__LINE__);
         }
     }
+
+    Setup();
+    Cfg(&c, 0);
+    c.Admit = AdmitPlan;
+    c.Context = &HostPlan;
+    CHECK(Start(&c) == RDCUCL_E_NOBW && HostPlan.FbPipe != NULL,
+          "refusal with feedback sees both handles");
+    CHECK(ClFhMemLive == 0 && PipesOpen() == 0 && FakeLe.Generation == 0,
+          "refusal with feedback closes both pipes and frees memory without submitting");
+    CHECK(Release(&wait) == RDCUCL_OK && wait == 2000 && FakeLe.Dev.Alt[1] == 1,
+          "refusal with feedback starts the paced release");
+    Advance(wait);
+    CHECK(Release(&wait) == RDCUCL_OK && wait == 0 && FakeLe.Dev.Alt[1] == 0,
+          "refusal with feedback gives the alternate back");
+    Finish(__LINE__);
 
     Setup();
     Cfg(&c, 1);

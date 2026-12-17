@@ -48,6 +48,7 @@
 typedef struct RdcuAuEsPlan {
     ULONG Packets, SpanUs, Queue, QueueMax, TransferBytes, MemoryBytes;
     ULONG Interval, Capacity, HighSpeed;
+    RDCUCL_PIPE *DataPipe, *FbPipe;
 } RDCUAU_ES_PLAN;
 
 /* What a start is given. The endpoints point into the configuration the
@@ -94,7 +95,7 @@ typedef struct RdcuAuEsCfg {
        section 12.5; question 1047). */
     ULONG           RingBytes;
     ULONG           TargetMs, GrowMs, LimitMs;
-    /* Work context, outside the lock, after allocation. Never waits. */
+    /* Work context, outside the lock, after opening pipes and before submit. Never waits. */
     RDCUCL_STATUS (*Admit)(PVOID context, const RDCUAU_ES_PLAN *plan);
 } RDCUAU_ES_CFG;
 
@@ -217,12 +218,6 @@ typedef struct RdcuAuEs {
    Context: work; lock not held. May wait. */
 RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
                             UAC_PACE *pace, UAC_PACE_ALT *alt);
-
-/* Class table entry for the Audio 1.0 endpoint setup after admission.
-   Prepare runs in work context, outside the lock, and may wait. */
-RDCUCL_STATUS RdcuAuEsStartPrepared(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
-                                   UAC_PACE *pace, UAC_PACE_ALT *alt,
-                                   RDCUCL_STATUS (*prepare)(PVOID), PVOID context);
 
 /* Whether RdcuAuEsStart could plan cfg's queue: RDCUCL_E_PARAM where it
    would answer so before sending anything (a configuration it cannot run,

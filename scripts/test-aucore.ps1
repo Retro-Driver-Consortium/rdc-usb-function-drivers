@@ -74,11 +74,18 @@ $Mutants = @(
     @{ Name = "bridge-no-auto-restart"; Rule = "a held stream is never restarted by work"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);", "        if (d->Held) continue;${NL}        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);")) },
     @{ Name = "bridge-retry-gone"; Rule = "a gone device is retried after a failed start"; File = "rdcuaubr.c"; Test = "rdcuautb";
-       Edits = @(, @("        if (st == RDCUCL_E_GONE) {", "        if (st == RDCUCL_E_CANCELLED) {")) },
+       Edits = @(, @("        if (st == RDCUCL_E_GONE || br->Gone || RdcuAuClGone(br->Audio)) {", "        if (st == RDCUCL_E_CANCELLED) {")) },
     @{ Name = "bridge-ended-clears-running"; Rule = "an ended stream bypasses the engine's idle stop"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("    d->FailedAt = aeng_ms();${NL}}", "    d->FailedAt = aeng_ms();${NL}    if (d->Start.Capture) d->Bridge->Glue.Dev.in.running = 0;${NL}    else d->Bridge->Glue.Dev.out.running = 0;${NL}}")) },
     @{ Name = "bridge-no-mixer-gone-stop"; Rule = "removal during a mixer write waits for another work pass"; File = "rdcuaubr.c"; Test = "rdcuautb";
-       Edits = @(, @("    if (br->Gone && !br->Glue.Dev.gone) goto stops;${NL}", "")) },
+       Edits = @(, @("    if (br->Gone || RdcuAuClGone(br->Audio))${NL}        goto stops;${NL}", "")) },
+    @{ Name = "bridge-midi-publish-before-run"; Rule = "a failed reattach exposes the new MIDI instance"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(@("        p->Output = output;${NL}        if", "        p->Output = output;${NL}        a->gone = 0;${NL}        p->Ops.midi = output ? MbMidi : NULL;${NL}        p->Ops.midiin = input ? MbMidiIn : NULL;${NL}        a->ops = &p->Ops;${NL}        a->priv = p;${NL}        if"),
+                   @("                p->Midi = NULL;${NL}                RdcuAuMbDetach", "                RdcuAuMbDetach")) },
+    @{ Name = "bridge-midi-unprobed-revive"; Rule = "RUN clears the retry without checking the pipe"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("            if (st == RDCUCL_OK)${NL}                st = RdcuMdWrite(p->Midi, p->Index, p->Queue, 0, &used);${NL}", "")) },
+    @{ Name = "admission-keeps-clock"; Rule = "a refused admission keeps the clock claim"; Test = "rdcuautb";
+       Edits = @(, @("fail:${NL}    if (st == RDCUCL_E_GONE)${NL}        inst->Gone = TRUE;${NL}    if (slot->Claimed)", "fail:${NL}    if (st == RDCUCL_E_GONE)${NL}        inst->Gone = TRUE;${NL}    if (slot->Claimed && cfg.Admit == NULL)")) },
     @{ Name = "bridge-midi-busy-loop"; Rule = "a full core ring asks for immediate work"; File = "rdcuaumb.c"; Test = "rdcuautm";
        Edits = @(, @("            wait = RDCU_AUMB_POLL_MS;", "            wait = 0;")) },
     @{ Name = "bridge-midi-latch-write-gone"; Rule = "a write marks the device gone"; File = "rdcuaumb.c"; Test = "rdcuautm";
@@ -176,9 +183,9 @@ $Mutants = @(
     @{ Name = "reset-not-told"; Rule = "a stream a reset ended not told";
        Edits = @(, @("            AuTell(slot, told, RDCUCL_E_CANCELLED);$NL        }$NL        RdcuUacPaceAltInit", "        }$NL        RdcuUacPaceAltInit")) },
     @{ Name = "uac1-no-preselect"; Rule = "a 1.0 endpoint's rate set before its alternate";
-       Edits = @(, @("        st = AuPreSelect(inst, setup->Slot, alt->Interface, alt->Alternate);", "        (void)AuPreSelect; st = RDCUCL_OK;")) },
+       Edits = @(, @("        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);", "        (void)AuPreSelect; st = RDCUCL_OK;")) },
     @{ Name = "uac1-no-rate"; Rule = "a 1.0 endpoint's rate never set";
-       Edits = @(, @("        rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)setup->Start->Rate, &actual);", "        (void)&actual; rc = UAC_OK;")) },
+       Edits = @(, @("            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);", "            (void)&actual; rc = UAC_OK;")) },
     @{ Name = "request-recipient"; Rule = "an endpoint's request sent to the interface";
        Edits = @(, @("0x20 | (inst->CtlEndpoint ? 0x02 : 0x01));", "0x20 | 0x01);")) },
     @{ Name = "request-index"; Rule = "an entity's request with the interface and entity swapped";

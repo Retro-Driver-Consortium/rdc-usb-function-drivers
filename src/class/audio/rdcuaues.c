@@ -914,9 +914,8 @@ RDCUCL_STATUS RdcuAuEsCheck(const RDCUAU_ES_CFG *cfg)
     return EsPlan(cfg, &pl);
 }
 
-RDCUCL_STATUS RdcuAuEsStartPrepared(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
-                                   UAC_PACE *pace, UAC_PACE_ALT *alt,
-                                   RDCUCL_STATUS (*prepare)(PVOID), PVOID context)
+RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
+                            UAC_PACE *pace, UAC_PACE_ALT *alt)
 {
     RDCUCL_PIPE_CAPS caps;
     RDCUAU_ES_SLOT *s;
@@ -997,17 +996,6 @@ RDCUCL_STATUS RdcuAuEsStartPrepared(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
         at += s->BufBytes;
         s->Used = (UCHAR)(s->Feedback || i - RDCUAU_ES_FB_SLOTS < es->Queue);
     }
-    if (cfg->Admit != NULL) {
-        pl.MemoryBytes = total;
-        st = cfg->Admit(cfg->Context, &pl);
-        if (st != RDCUCL_OK)
-            goto fail;
-    }
-    if (prepare != NULL) {
-        st = prepare(context);
-        if (st != RDCUCL_OK)
-            goto fail;
-    }
     /* question 360: the alternate selected under the pacing */
     st = EsSelect(es);
     if (st != RDCUCL_OK)
@@ -1030,6 +1018,14 @@ RDCUCL_STATUS RdcuAuEsStartPrepared(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
         if (!es->Feedforward)
             RdcuUacLossInit(&es->Loss, (unsigned int)cfg->LossPolicy, (int)cfg->HighSpeed,
                         (unsigned int)es->FbInterval, EsTick(es));
+    }
+    if (cfg->Admit != NULL) {
+        pl.MemoryBytes = total;
+        pl.DataPipe = es->DataPipe;
+        pl.FbPipe = es->FbPipe;
+        st = cfg->Admit(cfg->Context, &pl);
+        if (st != RDCUCL_OK)
+            goto fail;
     }
     /* the frame at the start, for the record only: a layer below with no
        route runs ASAP alone (draft 0.3) */
@@ -1061,12 +1057,6 @@ fail:
         RdcuUacPaceAltStop(es->Alt, RdcuClClockMs());
     es->State = RDCUAU_ES_S_IDLE;
     return st;
-}
-
-RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
-                            UAC_PACE *pace, UAC_PACE_ALT *alt)
-{
-    return RdcuAuEsStartPrepared(es, cfg, pace, alt, NULL, NULL);
 }
 
 RDCUCL_STATUS RdcuAuEsStop(RDCUAU_ES *es)
