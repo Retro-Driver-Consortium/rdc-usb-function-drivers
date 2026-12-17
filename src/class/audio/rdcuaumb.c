@@ -4,6 +4,8 @@
  */
 #include "rdcuaumb.h"
 
+#define MB_RETRY_MS 1000UL
+
 /* Deferred or work. The core can notify inside a drain, including when
    it gives up on the pipe. The public work entry owns the queued bytes. */
 static void MbNotify(PVOID context)
@@ -18,12 +20,14 @@ static void MbDrain(RDCU_AUMB_PORT *p)
     RDCUCL_STATUS st;
     ULONG used, i;
 
-    if (p->Gone)
+    if (p->Gone || p->ReviveOwed)
         return;
     st = RdcuMdWrite(p->Midi, p->Index, p->Queue, p->Queued, &used);
     if (st == RDCUCL_E_GONE) {
-        p->Gone = TRUE;
-        p->Queued = 0;
+        /* A dead pipe and a removed device give the same write status.
+           Only RUN can distinguish them. */
+        p->ReviveOwed = TRUE;
+        p->FailedAt = aeng_ms();
     } else if (st == RDCUCL_OK && used != 0) {
         p->Queued -= used;
         for (i = 0; i < p->Queued; i++)
@@ -37,11 +41,9 @@ static int MbMidi(struct adev *a, const u8 *msg, int len)
     RDCU_AUMB_PORT *p = (RDCU_AUMB_PORT *)a->priv;
     ULONG i, n;
 
-    if (len < 0 || len > RDCU_AUMB_QUEUE)
+    if (p->Gone || len < 0 || len > RDCU_AUMB_QUEUE)
         return 2;
     MbDrain(p);
-    if (p->Gone)
-        return 2;
     n = (ULONG)len;
     if (n > RDCU_AUMB_QUEUE - p->Queued)
         return 1;
@@ -49,7 +51,7 @@ static int MbMidi(struct adev *a, const u8 *msg, int len)
         p->Queue[p->Queued + i] = msg[i];
     p->Queued += n;
     MbDrain(p);
-    return p->Gone ? 2 : 0;
+    return 0;
 }
 
 static int MbMidiIn(struct adev *a, u8 *buf, int max, int cmd)
@@ -184,7 +186,8 @@ RDCUCL_STATUS RdcuAuMbAttach(RDCU_AUMB *mb, RDCUCL_INST *midi,
 
 ULONG RdcuAuMbWork(RDCU_AUMB *mb)
 {
-    ULONG i, wait = 0xFFFFFFFFUL;
+    ULONG i, elapsed, wait = 0xFFFFFFFFUL;
+    RDCUCL_STATUS st;
 
     for (i = 0; i < RDCU_AUMB_PORTS; i++) {
         RDCU_AUMB_PORT *p = &mb->Port[i];
@@ -200,10 +203,30 @@ ULONG RdcuAuMbWork(RDCU_AUMB *mb)
             MbStop(p, TRUE);
             p->InRunning = FALSE;
         }
-        if (p->Output)
-            MbDrain(p);
-        if (p->DrainOwed)
+        if (!p->Output || p->Gone)
+            continue;
+        if (p->ReviveOwed && aeng_ms() - p->FailedAt >= MB_RETRY_MS) {
+            st = MbRun(p, FALSE);
+            if (st == RDCUCL_OK) {
+                p->ReviveOwed = FALSE;
+            } else if (st == RDCUCL_E_GONE) {
+                p->Gone = TRUE;
+                p->ReviveOwed = FALSE;
+                p->Queued = 0;
+                continue;
+            } else {
+                p->FailedAt = aeng_ms();
+            }
+        }
+        MbDrain(p);
+        if (p->ReviveOwed) {
+            elapsed = aeng_ms() - p->FailedAt;
+            elapsed = elapsed < MB_RETRY_MS ? MB_RETRY_MS - elapsed : 0;
+            if (elapsed < wait)
+                wait = elapsed;
+        } else if (p->Queued != 0 || p->DrainOwed) {
             wait = 0;
+        }
     }
     return wait;
 }

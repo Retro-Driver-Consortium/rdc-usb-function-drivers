@@ -24,7 +24,7 @@ typedef struct RDCU_AUBR_DIR {
     RDCUAU_CL_START Start;
     RDCUAU_FE_WIRE Wire;
     ULONG Stream, FailedAt;
-    BOOLEAN StartOwed, StopOwed, Running, Held;
+    BOOLEAN Wanted, StopOwed, Running, Held;
 } RDCU_AUBR_DIR;
 
 typedef struct RDCU_AUBR {
@@ -40,7 +40,9 @@ typedef struct RDCU_AUBR {
 } RDCU_AUBR;
 
 /* Work context, may wait. Serialize with the class table and sound engine.
-   Caller owns br at the same address through aeng_shutdown. */
+   Caller owns br at the same address through aeng_shutdown. Detach the
+   bridge before detaching the audio class instance. Detach before attaching
+   the same bridge again. */
 RDCUCL_STATUS RdcuAuBrAttach(RDCU_AUBR *br, RDCUCL_INST *audio,
                             const RDCU_AUBR_CFG *cfg, const char *name,
                             USHORT vid, USHORT pid, int *number);

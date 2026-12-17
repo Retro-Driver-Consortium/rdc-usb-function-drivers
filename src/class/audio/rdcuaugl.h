@@ -88,6 +88,8 @@ void RdcuAuGlDetach(RDCU_AUGL *g);
 
 /* A start failed asynchronously. Serialized with the other glue calls. */
 void RdcuAuGlFailed(RDCU_AUGL *g, int dir);
+/* A failed direction restarted. Serialized with the other glue calls. */
+void RdcuAuGlResumed(RDCU_AUGL *g, int dir);
 
 /* Playback: n frames of 16-bit stereo for the bus, the engine's from its
    ring at the position, which moves on; silence while the direction is

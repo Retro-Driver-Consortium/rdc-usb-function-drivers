@@ -15,8 +15,8 @@ typedef struct RDCU_AUMB_PORT {
     struct adev Dev;
     struct adevops Ops;
     RDCUCL_INST *Midi;
-    ULONG Index, Queued;
-    BOOLEAN Input, Output, Attached, Gone, InWanted, InRunning;
+    ULONG Index, Queued, FailedAt;
+    BOOLEAN Input, Output, Attached, Gone, ReviveOwed, InWanted, InRunning;
     volatile BOOLEAN DrainOwed;
     UCHAR Queue[RDCU_AUMB_QUEUE];
 } RDCU_AUMB_PORT;
@@ -26,10 +26,15 @@ typedef struct RDCU_AUMB {
 } RDCU_AUMB;
 
 /* Work context, may wait. Serialize with the MIDI class table and sound
-   engine. Storage belongs to the caller until aeng_shutdown returns. */
+   engine. Storage belongs to the caller until aeng_shutdown returns.
+   Detach the bridge before detaching the MIDI class instance. Detach before
+   attaching the same bridge again. */
 RDCUCL_STATUS RdcuAuMbAttach(RDCU_AUMB *mb, RDCUCL_INST *midi,
                             const char *name, USHORT vid, USHORT pid,
                             int *first, int *count);
+/* Call again while bytes are queued or a revive is owed. The notification
+   only sets a flag. Returns 0 when a pass is owed now, otherwise milliseconds
+   until the next revive try, or 0xFFFFFFFF when no pass is owed. */
 ULONG RdcuAuMbWork(RDCU_AUMB *mb);
 void RdcuAuMbDetach(RDCU_AUMB *mb);
 

@@ -9,10 +9,9 @@ static int BrStart(PVOID context, int dir)
 {
     RDCU_AUBR_DIR *d = &((RDCU_AUBR *)context)->Dir[dir];
 
+    d->Wanted = TRUE;
     if (d->Held && aeng_ms() - d->FailedAt < RDCU_AUBR_RETRY_MS)
         return -1;
-    d->Held = FALSE;
-    d->StartOwed = TRUE;
     return 0;
 }
 
@@ -20,7 +19,7 @@ static void BrStop(PVOID context, int dir)
 {
     RDCU_AUBR_DIR *d = &((RDCU_AUBR *)context)->Dir[dir];
 
-    d->StartOwed = FALSE;
+    d->Wanted = FALSE;
     d->StopOwed = TRUE;
 }
 
@@ -334,22 +333,27 @@ ULONG RdcuAuBrWork(RDCU_AUBR *br)
     for (i = 0; i < 2; i++) {
         RDCU_AUBR_DIR *d = &br->Dir[i];
 
-        if (d->StartOwed) {
-            d->StartOwed = FALSE;
-            if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {
-                d->Running = TRUE;
-            } else {
-                RdcuAuGlFailed(&br->Glue, (int)i);
-                d->Held = TRUE;
-                d->FailedAt = aeng_ms();
-            }
-        }
+        if (!d->Wanted || d->Running)
+            continue;
         if (d->Held) {
             elapsed = aeng_ms() - d->FailedAt;
-            if (elapsed >= RDCU_AUBR_RETRY_MS)
-                d->Held = FALSE;
-            else if (RDCU_AUBR_RETRY_MS - elapsed < wait)
-                wait = RDCU_AUBR_RETRY_MS - elapsed;
+            if (elapsed < RDCU_AUBR_RETRY_MS) {
+                if (RDCU_AUBR_RETRY_MS - elapsed < wait)
+                    wait = RDCU_AUBR_RETRY_MS - elapsed;
+                continue;
+            }
+        }
+        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {
+            d->Running = TRUE;
+            if (d->Held)
+                RdcuAuGlResumed(&br->Glue, (int)i);
+            d->Held = FALSE;
+        } else {
+            RdcuAuGlFailed(&br->Glue, (int)i);
+            d->Held = TRUE;
+            d->FailedAt = aeng_ms();
+            if (RDCU_AUBR_RETRY_MS < wait)
+                wait = RDCU_AUBR_RETRY_MS;
         }
     }
     return wait;

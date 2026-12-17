@@ -106,7 +106,6 @@ static RDCUCL_STATUS Answer(const UCHAR *q, PVOID buffer, ULONG want, ULONG *got
 static RDCUCL_STATUS Admit(PVOID context, ULONG dir, const RDCUAU_ES_PLAN *plan)
 {
     CHECK(context == &Br && dir < 2 && plan->Queue <= plan->QueueMax);
-    CHECK(FakeLe.Dev.Alt[dir + 1] == 0);
     AdmitCalls++;
     return Refuse ? RDCUCL_E_NOBW : RDCUCL_OK;
 }
@@ -282,6 +281,7 @@ static void Lifecycle(int version)
     RDCUCL_PIPE *out, *fb;
     ULONG stream = 0, i;
     int number = -1;
+    UCHAR wire[4];
 
     if (!Setup(version, 0, 2, 2, UAC_TAG_PCM))
         return;
@@ -289,20 +289,27 @@ static void Lifecycle(int version)
           Br.Dir[0].Start.Subslot == 2 && !Br.Glue.Dev.hwvol);
     Refuse = 1;
     CHECK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK);
     CHECK(Br.Glue.Dev.out.running && Pipe(1) == NULL && AdmitCalls == 0);
     CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS && !Br.Glue.Dev.out.running && AdmitCalls == 1);
     CHECK(FakeLe.Dev.Alt[1] == 0 && FakeLe.Generation == 0);
     CHECK(RateSets == 0);
-    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK && !Br.Glue.Dev.out.running);
     Advance(999);
     CHECK(BridgeWork() == 1 && AdmitCalls == 1);
     Advance(1);
+    CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS && AdmitCalls == 2 && !Br.Glue.Dev.out.running);
     Refuse = 0;
-    CHECK(aeng_ctl(stream, AC_START, 0) == WINE_OK && Br.Glue.Dev.out.running);
-    CHECK(BridgeWork() == 0xFFFFFFFFUL && AdmitCalls == 2 && Rate == 48000);
+    Advance(999);
+    CHECK(BridgeWork() == 1 && AdmitCalls == 2);
+    Advance(1);
+    CHECK(BridgeWork() == 0xFFFFFFFFUL && AdmitCalls == 3 && Rate == 48000);
+    CHECK(Br.Glue.Dev.out.running);
     out = Pipe(1);
     CHECK(out != NULL && out->Queued == (version == 1 ? 10UL : 32UL));
     if (out != NULL) {
+        Br.Dir[0].Start.Fill(&Br.Dir[0], wire, sizeof(wire));
+        aeng_poll();
+        CHECK(Br.Glue.Pos[0] != 0 && Br.Glue.Dev.out.hwtotal != 0);
         /* Return the entire cancelled schedule before class work so the
            fake's small individual-cancel target set does not limit it. */
         while (out->Head != NULL)
@@ -317,8 +324,21 @@ static void Lifecycle(int version)
             ClFhSetContext(CLFH_CTX_NONE);
         }
         CHECK(!Br.Glue.Dev.out.running && Br.Dir[0].StopOwed);
-        (void)BridgeWork();
+        CHECK(BridgeWork() == RDCU_AUBR_RETRY_MS);
         CHECK(!Br.Dir[0].Running && Pipe(1) == NULL);
+        Advance(999);
+        CHECK(BridgeWork() == 1 && AdmitCalls == 3 && Pipe(1) == NULL);
+        Advance(1);
+        CHECK(BridgeWork() == 0xFFFFFFFFUL && AdmitCalls == 4 && Pipe(1) != NULL);
+        CHECK(Br.Glue.Dev.out.running && Br.Glue.Pos[0] == 0 &&
+              Br.Glue.Dev.out.lastpos == 0 && Br.Glue.Dev.out.hwtotal == 0);
+        for (i = 0; i < sizeof(Rings[0].Data); i += 4)
+            Put(Rings[0].Data + i, 0x40004000UL, 4);
+        Rings[0].Header.wr = sizeof(Rings[0].Data);
+        aeng_poll();
+        CHECK(Rings[0].Header.rd != 0);
+        Br.Dir[0].Start.Fill(&Br.Dir[0], wire, sizeof(wire));
+        CHECK((wire[0] != 0 || wire[1] != 0) && Br.Glue.Pos[0] == sizeof(wire));
     }
     BridgeDetach();
     CHECK(Br.Glue.Dev.gone);

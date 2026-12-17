@@ -43,10 +43,11 @@ static RDCUCL_INST *Inst;
 static RDCU_AUMB Mb;
 static struct adev Other[MAXADEV];
 static struct adevops EmptyOps;
-static const struct aehost AHost = { NULL, NULL, NULL, 0, 0, 0, 0, 1, 0 };
 static int Checks, Failures;
 static UCHAR Msg[RDCU_AUMB_QUEUE + 1], Expected[10000], Received[10000];
-static ULONG Tx, Rx;
+static ULONG Tx, Rx, Clock;
+static u32 Now(void) { return Clock; }
+static const struct aehost AHost = { Now, NULL, NULL, 0, 0, 0, 0, 1, 0 };
 #define CHECK(c) do { Checks++; if (!(c)) { Failures++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
 static RDCUCL_PIPE *Pipe(UCHAR endpoint)
@@ -110,6 +111,7 @@ static int Setup(int ump)
     ClFhReset();
     ClFhHostInit(&Host, RdcuMdClass.Settings, RdcuMdClass.SettingCount);
     FakeLeReset();
+    Clock = 0;
     ClFbBind();
     FakeLe.Config = MidiPairs;
     FakeLe.ConfigLength = sizeof(MidiPairs);
@@ -172,14 +174,22 @@ static void Finish(void)
     }
 }
 
-static void Work(void)
+static ULONG Work(void)
 {
-    ULONG nb = 0;
+    ULONG wait, nb = 0;
 
     ClFhEnter(&Host, CLFH_ENT_WORK);
-    (void)RdcuAuMbWork(&Mb);
+    wait = RdcuAuMbWork(&Mb);
     (void)RdcuMdClass.Work(Inst, &nb);
     ClFhLeave(&Host, CLFH_ENT_WORK);
+    return wait;
+}
+
+static void Advance(ULONG ms)
+{
+    Clock += ms;
+    ClFhSetClock(Clock);
+    FakeLeAdvance(ms);
 }
 
 static int Input(UCHAR *buf, int size, int cmd)
@@ -322,16 +332,59 @@ static void TestTransfer(void)
         Work();
     }
     CHECK(Mb.Port[0].Queued == 0 && Rx == Tx && !memcmp(Received, Expected, Tx));
+    Finish();
+}
 
-    for (i = 0; i < 8; i++) {
-        Message(RDCU_AUMB_QUEUE, i);
-        if (Send(RDCU_AUMB_QUEUE) == WINE_BUSY)
-            break;
+static void TestRevive(void)
+{
+    RDCUCL_PIPE *out;
+    RDCU_AUMB_PORT *p = &Mb.Port[0];
+    ULONG i, resets;
+    int first, count;
+
+    if (!Setup(0))
+        return;
+    CHECK(Attach(&first, &count) == RDCUCL_OK && first == 0 && count == 4);
+    out = Pipe(0x02);
+    CHECK(out != NULL);
+    if (out == NULL) {
+        Finish();
+        return;
     }
-    CHECK(Mb.Port[0].Queued > 0 && out->Head != NULL);
-    CHECK(FakeLeComplete(out, RDCUCL_E_GONE, 0));
+    for (i = 0; i < 10; i++) {
+        Message(1, 0);
+        CHECK(Send(1) == WINE_OK && p->Queued == 0);
+        CHECK(FakeLeComplete(out, RDCUCL_E_IO, 0));
+        if (i < 9) {
+            Advance(RDCUMD_RETRY_MS);
+            Work();
+        }
+    }
+    CHECK(Work() == 1000 && p->ReviveOwed && !p->Gone);
+    resets = FakeLe.PipeResets;
+    Tx = Rx = 0;
+    Message(RDCU_AUMB_QUEUE, 13);
+    CHECK(Send(RDCU_AUMB_QUEUE) == WINE_OK && p->Queued == RDCU_AUMB_QUEUE);
+    Message(1, 0);
+    CHECK(Send(1) == WINE_BUSY);
+    Advance(999);
+    CHECK(Work() == 1 && out->Head == NULL && FakeLe.PipeResets == resets);
+    Advance(1);
     Work();
-    CHECK(Mb.Port[0].Queued == 0 && Send(16) == WINE_BADFN);
+    CHECK(!p->ReviveOwed && !p->Gone && out->Head != NULL && FakeLe.PipeResets == resets + 1);
+    for (i = 0; i < 64 && (out->Head != NULL || p->Queued != 0); i++) {
+        Take(out);
+        Work();
+    }
+    CHECK(p->Queued == 0 && Rx == Tx && !memcmp(Received, Expected, Tx));
+
+    CHECK(Send(1) == WINE_OK && out->Head != NULL);
+    CHECK(FakeLeComplete(out, RDCUCL_E_GONE, 0));
+    CHECK(Work() == 1000 && p->ReviveOwed && !p->Gone);
+    CHECK(Send(1) == WINE_OK && p->Queued == 1);
+    Advance(1000);
+    Work();
+    CHECK(p->Gone && !p->ReviveOwed && p->Queued == 0 && Send(1) == WINE_BADFN);
     Finish();
 }
 
@@ -392,6 +445,7 @@ RDCU_TEST_MAIN_VOID(rdcuautmBody)
 {
     TestLimit();
     TestTransfer();
+    TestRevive();
     TestDetach();
     TestUmp();
     printf("rdcuautm: %d checks, %d failures\n", Checks, Failures);

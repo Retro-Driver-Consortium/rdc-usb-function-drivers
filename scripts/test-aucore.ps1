@@ -70,7 +70,13 @@ $NL = "`r`n"
 # unless File says rdcuaues.c), and its edits (fragment, replacement).
 $Mutants = @(
     @{ Name = "bridge-no-retry-hold"; Rule = "a failed stream can be restarted immediately"; File = "rdcuaubr.c"; Test = "rdcuautb";
-       Edits = @(, @("    if (d->Held && aeng_ms() - d->FailedAt < RDCU_AUBR_RETRY_MS)", "    if (d->Held && aeng_ms() == d->FailedAt + RDCU_AUBR_RETRY_MS)")) },
+       Edits = @(, @("            if (elapsed < RDCU_AUBR_RETRY_MS) {", "            if (elapsed == RDCU_AUBR_RETRY_MS) {")) },
+    @{ Name = "bridge-no-auto-restart"; Rule = "a held stream is never restarted by work"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {", "        if (d->Held) continue;${NL}        if (RdcuAuClStart(br->Audio, &d->Start, &d->Stream) == RDCUCL_OK) {")) },
+    @{ Name = "bridge-midi-latch-write-gone"; Rule = "a write marks the device gone"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("        p->ReviveOwed = TRUE;", "        p->Gone = TRUE;")) },
+    @{ Name = "bridge-midi-no-revive-hold"; Rule = "a port is revived before the retry deadline"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("        if (p->ReviveOwed && aeng_ms() - p->FailedAt >= MB_RETRY_MS) {", "        if (p->ReviveOwed) {")) },
     @{ Name = "bridge-midi-prefix"; Rule = "bytes already accepted stay at the head"; File = "rdcuaumb.c"; Test = "rdcuautm";
        Edits = @(, @("p->Queue[i] = p->Queue[i + used];", "p->Queue[i] = p->Queue[i + 0];")) },
     @{ Name = "bridge-midi-open"; Rule = "MIDI input reads before the deferred open"; File = "rdcuaumb.c"; Test = "rdcuautm";

@@ -117,6 +117,19 @@ void RdcuAuGlFailed(RDCU_AUGL *g, int dir)
     h->running = 0;
 }
 
+void RdcuAuGlResumed(RDCU_AUGL *g, int dir)
+{
+    struct ahw *h = dir ? &g->Dev.in : &g->Dev.out;
+
+    /* As in hw_start, discard the old ring and start position accounting
+       from zero. The USB start already queued silence, so the engine can
+       fill the ring from the first frame without reserving a silent lead. */
+    aeng_set(h->buf, 0, h->size);
+    g->Pos[dir] = 0;
+    h->fill = h->hwtotal = h->lastpos = h->zeroed = 0;
+    h->running = 1;
+}
+
 void RdcuAuGlFill(RDCU_AUGL *g, s16 *frames, u32 n)
 {
     const u8 *ring = g->Ring[0];
