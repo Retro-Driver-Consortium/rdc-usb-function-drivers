@@ -57,7 +57,7 @@ need to make a decision, you may take the recommended option and consult
 reviewing tool the instruction names, which this repository does not
 name): the recommended option is taken, pending that review, and is not
 a pick of the maintainers. The four decisions are roadmap questions
-1444 to 1447. Where the code does not
+1458 to 1461. Where the code does not
 satisfy what the DOS host needs, section 7 says so and names the
 smallest change as its own task.
 
@@ -638,7 +638,7 @@ the reset entries. Not recommended: the host has no second stack but a
 parked one, and the contract already serves waits on the parked stack.
 
 Decided under the maintainers' standing instruction, review pending
-(roadmap question 1444): (a).
+(roadmap question 1458): (a).
 
 ## 4. Decision 2: waits and progress
 
@@ -1042,7 +1042,7 @@ that has not run. The first link has no such context in the contract;
 not recommended.
 
 Decided under the maintainers' standing instruction, review pending
-(roadmap question 1445): (a).
+(roadmap question 1459): (a).
 
 ## 5. Decision 3: completion and handback
 
@@ -1287,7 +1287,7 @@ and a second completion after detach, which they do not; each would be
 its own task with host tests. Not for the first link.
 
 Decided under the maintainers' standing instruction, review pending
-(roadmap question 1446): (a).
+(roadmap question 1460): (a).
 
 ## 6. Decision 4: statuses and counts
 
@@ -1558,7 +1558,7 @@ own task and change structures rdc-usb-windows's NT side also builds;
 not recommended for the first link.
 
 Decided under the maintainers' standing instruction, review pending
-(roadmap question 1447): (a).
+(roadmap question 1461): (a).
 
 ## 7. Where the code does not satisfy the DOS host
 
