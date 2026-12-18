@@ -358,7 +358,11 @@ ULONG UasParseConfig(const UCHAR *cfg, ULONG length, PUAS_CONFIG_INFO info)
     return UAS_CFG_OK;
 }
 
-/* Record 0111. Each step reads at most one complete descriptor. */
+/* Record 0111. Each step reads at most one complete descriptor. Each
+ * endpoint takes its Pipe Usage before the next endpoint or the alternate's
+ * end, so the four distinct usages make exactly four endpoints; its
+ * companion, if any, follows it directly, MaxStreams 0 to 16 (USB 3.2,
+ * 9.6.7; above 16 is reserved). */
 ULONG UasAlternateBegin(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length,
                         ULONG offset, ULONG generation)
 {
@@ -416,6 +420,9 @@ ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)
         return alt->Status = UAS_CFG_MALFORMED;
     }
     if (remaining == 0 || p[1] == UAS_DESC_INTERFACE) {
+        if (scan->Pending != NULL) {
+            return alt->Status = UAS_CFG_BAD_PIPES;
+        }
         if (scan->Endpoints != alt->Info.EndpointCount) {
             return alt->Status = UAS_CFG_BAD_PIPES;
         }
@@ -432,6 +439,9 @@ ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)
         if (p[0] < 7) {
             return alt->Status = UAS_CFG_MALFORMED;
         }
+        if (scan->Pending != NULL) {
+            return alt->Status = UAS_CFG_BAD_PIPES;
+        }
         bit = 1UL << ((p[2] & 0x0F) + ((p[2] & 0x80) ? 16 : 0));
         if (++scan->Endpoints > alt->Info.EndpointCount ||
             (p[2] & 0x70) != 0 || (p[2] & 0x0F) == 0 ||
@@ -445,13 +455,17 @@ ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)
         scan->Companion = FALSE;
         break;
     case UAS_DESC_SS_COMPANION:
-        if (p[0] < 6 || scan->Pending == NULL || scan->Companion) {
+        if (p[0] < 6 || scan->Pending == NULL || scan->Companion ||
+            p != scan->Pending + scan->Pending[0]) {
+            return alt->Status = UAS_CFG_MALFORMED;
+        }
+        exp = p[3] & 0x1F;
+        if (exp > 16) {
             return alt->Status = UAS_CFG_MALFORMED;
         }
         alt->Info.SuperSpeed = TRUE;
         scan->Companion = TRUE;
-        exp = p[3] & 0x1F;
-        scan->Streams = (exp == 0) ? 0 : (exp > 16 ? 0x10000UL : 1UL << exp);
+        scan->Streams = (exp == 0) ? 0 : 1UL << exp;
         break;
     case UAS_DESC_PIPE_USAGE:
         if (p[0] < 4) {

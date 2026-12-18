@@ -9,16 +9,24 @@ alternate and reads its stream declaration.
 
 The engine suite checks truncated and overrun descriptors, the
 configuration length, a non-bulk endpoint, a duplicate endpoint address,
-a wrong direction, an extra endpoint and a repeated pipe usage. At a
-simulated host checkpoint the descriptor storage is invalidated.
-Continuation returns stale before touching it. Attach rejects a departed
+a wrong direction, an extra endpoint and a repeated pipe usage. A fifth
+endpoint without a pipe usage, after the four pairs or before them, is
+refused. A SuperSpeed companion after an unrelated descriptor is refused,
+as are MaxStreams values 17 and 31; 16 is accepted as 65,536 streams. At a
+simulated host checkpoint the descriptor storage is invalidated, once for
+departure and once for a replacement with a different live generation.
+Continuation returns stale before touching it, keeps the scan offset and
+stays stale on later calls. Attach rejects a departed
 generation, a replaced generation and changes to the configuration
-pointer or length before selecting an interface.
+pointer or length before selecting an interface. The stream refusal,
+REPORT LUNS timeout and unopenable pipe scenarios also run through the new
+entry: each leaves the result cleared, no pipe open, the interface at
+alternate 0 and no memory held.
 
 The build-host run of scripts/test-uas.ps1 exited 0. The engine ran
-6,460 checks with zero failures and zero build warnings on each of
-MSVC 6.0 and Open Watcom. Each compiler caught all 201 altered engine
-copies, including the five for this change. The UAS arrival check and
+6,511 checks with zero failures and zero build warnings on each of
+MSVC 6.0 and Open Watcom. Each compiler caught all 206 altered engine
+copies, including the ten for this change. The UAS arrival check and
 its self-test exited 0.
 
 The WDM image build passed for x86 and amd64, including the import

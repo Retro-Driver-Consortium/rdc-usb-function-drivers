@@ -20,9 +20,14 @@ The interface and endpoint layouts follow USB 2.0 sections 9.6.5 and 9.6.6,
 and the SuperSpeed companion follows USB 3.2 section 9.6.7. The UAS class
 triple, Pipe Usage descriptor and role directions follow the configuration
 walk recorded in 0006 and 0012. The validator requires each of the four
-roles once, on a distinct bulk endpoint of the proper direction. It
-rejects short or overrun descriptors, mismatched endpoint counts, and
-duplicate endpoint addresses or pipe usages. At the next interface or
+roles once, on a distinct bulk endpoint of the proper direction. Each
+endpoint must receive its Pipe Usage descriptor before the next endpoint
+or the alternate's end, so the alternate has exactly four endpoints and
+none without a role. A companion must directly follow its endpoint, and
+a MaxStreams value above 16 is reserved for bulk endpoints and rejects
+the alternate, as the lower edge's stream count does. It rejects short
+or overrun descriptors, mismatched endpoint counts, and duplicate
+endpoint addresses or pipe usages. At the next interface or
 configuration end it publishes the parsed fields and the four original
 descriptor references. The host keeps successful results only, preserves
 their contents and passes the chosen result to attach.
@@ -39,7 +44,10 @@ table continues to use its existing parser and endpoint lookup. The class
 contract tables and version do not change.
 
 Host tests cover a near-64 KiB configuration, malformed boundaries and
-endpoint descriptors, wrong directions, duplicate usages, departure at a
-host checkpoint and stale attach admission, alongside the legacy tests.
+endpoint descriptors, wrong directions, duplicate usages, an endpoint
+without a usage, a misplaced companion, reserved MaxStreams values,
+departure and replacement at a host checkpoint, stale attach admission
+and the attach failure paths through the new entry, alongside the legacy
+tests.
 The DOS pin and a full presentation-turn reading with the 386/PIT are
 follow-on work in the DOS repository.

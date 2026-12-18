@@ -167,6 +167,16 @@ $EngineMutants = @(
        Edits = @(, @("            alt->Endpoint[id - 1] != NULL ||$NL", "")) },
     @{ Name = "alternate-departed"; File = "rdcuasiu.c"; Rule = "a descriptor read after the generation was invalidated";
        Edits = @(, @("    if (generation == 0 || generation != alt->Generation)", "    (void)generation;$NL    if (0)")) },
+    @{ Name = "alternate-replaced"; File = "rdcuasiu.c"; Rule = "a descriptor read after a replacement generation";
+       Edits = @(, @("    if (generation == 0 || generation != alt->Generation)", "    if (generation == 0)")) },
+    @{ Name = "alternate-endpoint-without-usage"; File = "rdcuasiu.c"; Rule = "an endpoint left without a pipe usage when the next endpoint comes";
+       Edits = @(, @("        if (scan->Pending != NULL) {$NL            return alt->Status = UAS_CFG_BAD_PIPES;$NL        }$NL        bit = ", "        bit = ")) },
+    @{ Name = "alternate-last-without-usage"; File = "rdcuasiu.c"; Rule = "an endpoint left without a pipe usage at the alternate's end";
+       Edits = @(, @("UAS_DESC_INTERFACE) {$NL        if (scan->Pending != NULL) {", "UAS_DESC_INTERFACE) {$NL        if (0) {")) },
+    @{ Name = "alternate-companion-placement"; File = "rdcuasiu.c"; Rule = "a companion accepted when it does not follow its endpoint directly";
+       Edits = @(, @(" ||$NL            p != scan->Pending + scan->Pending[0])", ")")) },
+    @{ Name = "alternate-reserved-streams"; File = "rdcuasiu.c"; Rule = "a reserved MaxStreams value accepted";
+       Edits = @(, @("        if (exp > 16) {", "        if (0) {")) },
     @{ Name = "attach-generation"; Rule = "the selected alternate accepted after its generation changed";
        Edits = @(, @("alternate->Status != UAS_CFG_OK ||$NL        generation != alternate->Generation", "alternate->Status != UAS_CFG_OK")) },
     @{ Name = "attach-configuration-length"; Rule = "the selected alternate accepted after the configuration length changed";
