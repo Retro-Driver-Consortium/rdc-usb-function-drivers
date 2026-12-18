@@ -12,9 +12,9 @@ validator checks the configuration header and walks that alternate one
 descriptor per call. The host can advance the validator as part of its
 existing batched walk. It checks liveness before each batch and supplies
 the current generation at each continuation. It holds the descriptor
-storage live for each call made with that generation. Zero means departure. A stale
-continuation is rejected before it reads descriptor memory. The validator
-calls no host service and takes no class lock.
+storage live for each call made with that generation. Zero means
+departure. A stale continuation is rejected before it reads descriptor
+memory. The validator calls no host service and takes no class lock.
 
 The interface and endpoint layouts follow USB 2.0 sections 9.6.5 and 9.6.6,
 and the SuperSpeed companion follows USB 3.2 section 9.6.7. The UAS class
@@ -29,10 +29,9 @@ that alternate. A MaxStreams value above 16 is reserved for bulk endpoints
 and rejects the alternate. The lower edge reports zero streams for those
 values. The validator rejects short or overrun descriptors, mismatched
 endpoint counts, and duplicate endpoint addresses or pipe usages. At the
-next interface or
-configuration end it publishes the parsed fields and the four original
-descriptor references. The host keeps successful results only, preserves
-their contents and passes the chosen result to attach.
+next interface or configuration end it publishes the parsed fields and the
+four original descriptor references. The host keeps successful results
+only, preserves their contents and passes the chosen result to attach.
 
 The new UAS entry compares the supplied live generation with the result
 and checks configuration pointer and length against the lower edge before

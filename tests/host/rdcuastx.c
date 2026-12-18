@@ -466,6 +466,79 @@ static ULONG TestScan(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length, ULONG 
     return status;
 }
 
+static void TestAlternateBegin(void)
+{
+    UCHAR config[128];
+    UAS_ALT_SCAN scan;
+    ULONG length;
+
+    Start(FALSE);
+    length = FakeLe.ConfigLength;
+    /* A departed generation need not have accessible descriptor storage. */
+    CHECK(UasAlternateBegin(&scan, NULL, length, 32, 0) == UAS_CFG_STALE);
+    CHECK(UasAlternateBegin(&scan, FakeLe.Config, length, 9, 1) == UAS_CFG_NO_INTERFACE);
+
+    memcpy(config, FakeLe.Config, length);
+    config[33] = 0xFF;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MALFORMED);
+    config[33] = FakeLe.Config[33];
+    config[0] = 8;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MALFORMED);
+}
+
+static void TestAlternateStep(void)
+{
+    UCHAR config[128];
+    UAS_ALT_SCAN scan;
+    ULONG length;
+    UCHAR reservedBit;
+
+    Start(FALSE);
+    length = FakeLe.ConfigLength;
+    memcpy(config, FakeLe.Config, length);
+    /* An unrelated descriptor isolates the length guard from type checks.
+       Step once so a failure to advance ends in an assertion. */
+    config[41] = 0;
+    config[42] = 0xFF;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED && scan.Offset == 41);
+
+    config[41] = 1;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED && scan.Offset == 41);
+
+    memcpy(config, FakeLe.Config, length);
+    config[43] = 0;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    for (reservedBit = 0x10; reservedBit <= 0x40; reservedBit <<= 1) {
+        config[43] = FakeLe.Config[43] | reservedBit;
+        CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    }
+    config[43] = FakeLe.Config[43];
+    config[46] = 0;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    config[46] = FakeLe.Config[46];
+
+    config[50] = 0;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    config[50] = 5;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+
+    memcpy(config + 41, FakeLe.Config + 48, 4);
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_BAD_PIPES);
+
+    Start(TRUE);
+    length = FakeLe.ConfigLength;
+    memcpy(config, FakeLe.Config, length);
+    /* Put a second companion where the first endpoint's Pipe Usage was. */
+    memcpy(config + 66, FakeLe.Config + 60, 6);
+    CHECK(UasAlternateBegin(&scan, config, length, 44, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED);
+}
+
 static void TestValidatedAttach(void)
 {
     static UCHAR config[65535];
@@ -6724,6 +6797,8 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestOpticalRecoveryPolicy();
     TestOpticalClock();
     TestAttach();
+    TestAlternateBegin();
+    TestAlternateStep();
     TestValidatedAttach();
     TestCommandSize();
     TestStoreJet(TRUE);

@@ -161,6 +161,14 @@ $EngineRunLimit = 60
 # When an edit removes a helper's only call, sizeof keeps a reference
 # without running the helper or changing the planted fault.
 $EngineMutants = @(
+    @{ Name = "alternate-begin-zero-generation"; File = "rdcuasiu.c"; Rule = "a scan begun with a departed generation";
+       Assertion = "UasAlternateBegin(&scan, NULL, length, 32, 0) == UAS_CFG_STALE";
+       Failures = 1;
+       Edits = @(, @("    if (generation == 0) {$NL        return alt->Status = UAS_CFG_STALE;", "    if (0) {$NL        return alt->Status = UAS_CFG_STALE;")) },
+    @{ Name = "alternate-short-descriptor"; File = "rdcuasiu.c"; Rule = "a descriptor under two bytes allowed to advance the scan";
+       Assertion = "UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED && scan.Offset == 41";
+       Failures = 2;
+       Edits = @(, @("remaining < 2 || p[0] < 2 || p[0] > remaining", "remaining < 2 || p[0] > remaining")) },
     @{ Name = "alternate-direction"; File = "rdcuasiu.c"; Rule = "an endpoint accepted in the wrong direction";
        Edits = @(, @("alt->Endpoint[id - 1] != NULL ||$NL            ((ep[2] & 0x80) != 0) != (id == UAS_PIPE_STATUS || id == UAS_PIPE_DATA_IN)", "alt->Endpoint[id - 1] != NULL")) },
     @{ Name = "alternate-duplicate"; File = "rdcuasiu.c"; Rule = "a second endpoint accepted for an already assigned pipe usage";
@@ -835,6 +843,16 @@ function Run-EngineMutants {
         if ($mrc -eq 0) {
             Write-Host ("{0} engine mutant {1} ({2}): NOT CAUGHT" -f $C, $mu.Name, $mu.Rule)
             return "not caught"
+        }
+        if ($mu.ContainsKey("Assertion")) {
+            $failed = @($mout | Where-Object { $_ -match '^FAIL line [0-9]+: ' })
+            $expected = @($failed | Where-Object { $_ -match (': ' + [regex]::Escape($mu.Assertion) + '$') })
+            if ($mrc -ne 1 -or $failed.Count -ne $mu.Failures -or $expected.Count -ne $mu.Failures) {
+                Write-Host ("{0} engine mutant {1}: expected {2} failures of {3}, exit 1; got exit {4}" -f $C, $mu.Name, $mu.Failures, $mu.Assertion, $mrc)
+                $failed | ForEach-Object { Write-Host "   $_" }
+                return "wrong failure"
+            }
+            $expected | ForEach-Object { Write-Host "   $_" }
         }
         Write-Host ("{0} engine mutant {1}: caught, exit {2}, {3}" -f $C, $mu.Name, $mrc, $summary)
         if ($stuck) { return "caught, not stopped" }

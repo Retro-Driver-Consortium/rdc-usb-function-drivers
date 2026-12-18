@@ -45,3 +45,22 @@ checks against both Windows 98 floors for x86 and the amd64 import list.
 The x86 I/O Supervisor port driver passed its LE and export checks.
 
 DOS integration and the PIT timing reading are owed by the DOS host.
+
+The Begin vectors cover generation zero with no accessible configuration,
+a Bulk-Only interface, a non-interface descriptor and a short configuration
+header. The Step vectors cover lengths zero and one, endpoint number zero,
+each reserved endpoint address bit, zero maximum packet size, usage IDs
+zero and five, usage before an endpoint, and a second companion. Removing
+the Begin generation check fails the stale assertion. Removing the Step
+length guard fails both short-descriptor assertions on the first step.
+The engine suite ran 6,547 checks with zero failures and zero build
+warnings on MSVC 6.0, Open Watcom and WDK 7.1 amd64. Both altered
+copies exited 1 on all three toolchains.
+
+## Windows repin smoke
+
+No Windows readings are owed for this change itself. The new entries have
+no Windows callers and the existing attach wrapper preserves its behaviour.
+At the next rdc-usb-windows repin of this repository, run one UAS attach
+and file copy on Windows 98 SE through `rdcuasio.pdr` and one on Windows 7
+x64 at SuperSpeed.
