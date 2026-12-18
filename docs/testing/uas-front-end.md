@@ -615,8 +615,8 @@ only in the `usb-host` capture.
 
 The physical StoreJet's EHCI readings are complete on Windows XP SP3,
 Windows 2000, and Windows 7 x86. The forced Bulk-Only xHCI readings
-passed on the same three systems. Release 2 task 4.8 tracks the
-streamed SuperSpeed UAS readings. [The release 1 StoreJet readings](storejet-release-1.md)
+passed on the same three systems. Release 2 task 4.8, the
+streamed SuperSpeed UAS readings, was dropped for release 2 by the maintainers. [The release 1 StoreJet readings](storejet-release-1.md)
 
 ## The WDM bus resume requests (record 0033, section 4)
 
@@ -802,7 +802,7 @@ The front-end suites passed with 11,294 fixture checks on each x86
 compiler configuration and 10,832 on amd64. The altered-copy run
 caught all 269 copies, including the 44 mapper copies, with no
 timeouts. The x86 and amd64 driver builds had zero warnings and
-passed their import checks. Windows guest readings are tracked by [task 4.10-R](../roadmap-release-2.md#phase-4---uas).
+passed their import checks. Windows guest readings were task 4.10-R, dropped for release 2 by the maintainers.
 
 ### The 256 KiB mapper ceiling
 
@@ -820,7 +820,7 @@ MDL state, both page offsets and the requested length. Each unit's MDL,
 above-advertisement and refusal diagnostics stopped at 16. Simulated
 NULL mapping and command-record allocation failure returned BUSY and
 released the admission. Guest mapping behavior under exhaustion and
-mapper BUSY reissue remain open under task 4.10-R.
+mapper BUSY reissue were task 4.10-R, dropped for release 2 by the maintainers.
 
 The front-end suite passed with 12,216 WDM fixture checks on each x86
 compiler configuration and 11,754 on amd64. It caught all 290 altered

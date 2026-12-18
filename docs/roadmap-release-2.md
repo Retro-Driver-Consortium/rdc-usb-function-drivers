@@ -131,7 +131,7 @@ These parts keep their parent tasks in the [release 1 roadmap](roadmap.md). The 
 
 ## Phase 11 - The other kinds of the free pack (release 2 additions)
 
-- [ ] 11.4 Move the USB game pad drivers to rdc-winhid (the maintainers: "Move all to winhid"): `src/manufacturer/gamepad/rdcupad` and the HID class's game pad parts, for Windows 98 and ME and Windows 2000 and later, with the Windows 95 and NT 4.0 game pad work of rdc-winhid, which starts after its touch work. This repository stops shipping the game pad drivers once rdc-winhid ships them; keyboards, mice and touch pads stay here. Depends on the first rdc-winhid release (its game pad task) and a README scope change there.
+- [ ] 11.4 Move the USB game pad drivers to rdc-winhid (the maintainers: "Move all to winhid"): `src/manufacturer/gamepad/rdcupad` and the HID class's game pad parts, for Windows 98 and ME and Windows 2000 and later, with the Windows 95 and NT 4.0 game pad work of rdc-winhid, which starts after its touch work. The maintainers also decided that USB touch pads move to rdc-winhid ("Game pads + USB touch pads"): the precision touchpad code and its gestures, `src/basic/hid/rdcuhdtp.c` with the touchpad parts of `rdcuhdrp.c` (the parser's touchpad layout) and `rdcuhdco.c` (attach, feature reports, reports, release, reset and tick of the touchpad kind). This repository stops shipping the game pad drivers and the USB touch pad code once rdc-winhid ships them; USB keyboards and mice stay here. Depends on rdc-winhid task 8.3 (game pads) and task 8.5 (USB touch pads), on the first rdc-winhid release that carries them, and on a README scope change there.
 
 ## Phase 12 - Windows 3.x in 386 enhanced mode
 
