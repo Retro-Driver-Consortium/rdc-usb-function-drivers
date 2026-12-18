@@ -4,7 +4,7 @@
 # scripts/check-lists.ps1 fails on a task past the last, on a phase or a last
 # task gone from the roadmap files, and on a gap.
 0 19
-1 4
+1 7
 2 4
 3 7
 4 12
