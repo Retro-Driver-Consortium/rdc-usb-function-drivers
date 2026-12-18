@@ -3,7 +3,7 @@
 Status: proposed under the blanket agreement, review pending. Tasks 1.5
 (this record), 1.6 (the HID reset wait) and 1.7 (the contract clauses for
 an adapter that copies and for ownership at the entry of Complete);
-sections 5.1, 5.3 and 7.
+sections 5.1, 5.3 and 7. The maintainers agreed to tasks 1.6 and 1.7.
 
 rdc-usb-dos Phase 7 runs the storage, CD and HID class code of this
 repository inside its Windows 3.x enhanced-mode VxD, a host with no
