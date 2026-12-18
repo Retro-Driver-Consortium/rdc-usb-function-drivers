@@ -35,6 +35,10 @@ Suspend and Resume (`basic/storage/rdcumsco.c:4142-4146`,
 `basic/hid/rdcuhdco.c:2209-2213`); the first link calls neither, so
 neither is covered.
 
+**Outside the link.** The enhanced-mode first link calls neither Suspend
+nor Resume; rdc-usb-dos's resident APM stop and restart are outside it
+(rdc-usb-dos record 0010, section 21.5, `60cb08f4`).
+
 **Not this record's.** rdc-usb-dos owns its `src/adapt` adapter, the
 binding and presentation, `AbsentDone`, the drain and kept handling,
 the storage and HID glues, `src/common/rdcucdl.c`, the V86 hold and
@@ -66,7 +70,7 @@ four questions:
 | `include/rdcuclle.h` | Statuses -17, -18 and -19 (141-143); the late handback paragraph (280-285); the ownership sentence names RDCUCL_E_KEPT_PENDING (299-301). | Decision 3. |
 | `common/rdcuclsx.c`, `.h` | `RdcuClSyncTransferEx` and a `submitted` flag; performance-trace lines under `RDCU_IOS_PERF` only. | Same waits and statuses; `RdcuClSyncTransfer` keeps its behaviour. |
 | `basic/storage/rdcumssl.c`, `rdcumssc.h` | NT 3.x and 4.0 placeholder state (`PhSeen`, `PhAttention`, `PhDeferred`); `SCSI_SLOT_INFO.Pad` is `PlaceholderSeen`, same size; a poll clause that needs `PhParts` non-zero, a unit that is a disk and no ready medium (`SlPoll`, 208-210; it does not test the slot's `Ph`), and placeholder flags updated in `ExecuteOnSlot`, `SlotToUnit` and `SlReadyMedium` (250-254, 741-750, 511-525). The attention for a medium a file system may still hold mounted is raised by `SlReadyMedium` after the unit core's call returns (511-526, 1183, 853); at the old pin `RdcuMsUnitArrived` raised it. | Two separate conditions. `PhParts` is written only by `UsbScsiPlaceholder` (`rdcumssl.c:530-546`); `PhSeen`, `PhAttention`, `Ph` and `PhDeferred` change in `ExecuteOnSlot` (742-750, under `Frozen`), `SlReadyMedium` and `SlRestorePlaceholder` (503-525). The attention for a possibly mounted medium is raised only after `UsbScsiFreeze` (907-925; 521-524), with or without a placeholder. DOS's list names neither call; the carry conclusion holds while the DOS glue calls neither. |
-| `basic/storage/rdcumsco.c`, `rdcumsun.h` | Timed and scoped requests, qualification, asynchronous disk pieces, the host-supplied transport engine, write-dirty tracking (record 0103). | The slot layer sets none of the timed, stamped or asynchronous request flags (`rdcumssl.c:224-256`). Changed functions with an effect on the slot path: `CompleteFromDevice` (timed statuses only), `SlotReadWrite` (dirty tracking; the 64 KB retry now needs the command dispatched), `UnitQuiet`, `RdcuMsFlush` (an ejected unit with a write after the eject is flushed; DATA PROTECT 27h/00h-02h on a clean unit is success), `RdcuMsRemove` (the same ejected-dirty rule), `BotCommand` and `CbiCommand` (native submission evidence: the slot layer receives none as a field, but the storage core uses it for the 64 KB retry and for the dirty accounting that decides later flush and removal, `rdcumsco.c:1452-1464`, 1994-2018, 2032-2039, 3086-3094; the order of `BotResetRecovery`'s steps is unchanged), `UnitRun`. Ordinary `SlotPassThrough` (the path of every non-split command, a CD's included) also marks a write-class command dirty before dispatch and restores the flag conditionally (`rdcumsco.c:1791-1807`, 1849-1867), so a pass-through can change the later result of `UsbScsiSync` and `UsbScsiRemove`; the retry gate tests the core's own dispatch evidence, which for CBI is the conservative assumption that a control request was submitted before the lower call is made (431-438, 1020-1031, 1452-1459), and for Bulk-Only the accepted command block (698-700). `UsbScsiSync` reaches the changed flush; `UsbScsiRemove` returns before the unit core on a prepared slot (`rdcumssl.c:1056-1060`), so the already-ejected change of `RdcuMsRemove` (3212-3214) is not reached through that entry. The sync helper has an optional performance path through `RdcuIoPerfSubmit` under `RDCU_IOS_PERF` (`rdcuclsx.c:72-77`), not built for DOS. The split limit takes `XferCeiling` when it is not 0 (`SlotReadWrite`, 1907); only `RdcuMsUnitLimitXfer` sets it (`rdcumsco.c:2787-2796`) and DOS does not name it. |
+| `basic/storage/rdcumsco.c`, `rdcumsun.h` | Timed and scoped requests, qualification, asynchronous disk pieces, the host-supplied transport engine, write-dirty tracking (record 0103). | The slot layer sets none of the timed, stamped or asynchronous request flags (`rdcumssl.c:224-256`). Changed functions with an effect on the slot path: `CompleteFromDevice` (timed statuses only), `SlotReadWrite` (dirty tracking; the 64 KB retry now needs the command dispatched), `UnitQuiet`, `RdcuMsFlush` (an ejected unit with a write after the eject is flushed; DATA PROTECT 27h/00h-02h on a clean unit is success), `RdcuMsRemove` (the same ejected-dirty rule), `BotCommand` and `CbiCommand` (native submission evidence: the slot layer receives none as a field, but the storage core uses it for the 64 KB retry and for the dirty accounting that decides later flush and removal, `rdcumsco.c:1452-1464`, 1994-2018, 2032-2039, 3086-3094; the order of `BotResetRecovery`'s steps is unchanged), `UnitRun`. `SlotPassThrough`, which a request reaches only for the commands `UnitExecute` sends as one command (READ CAPACITY, MODE SENSE(10) of a non-disk, the removal and flush CDBs, any other op code, and a READ or WRITE whose block count or length does not divide; READ and WRITE variants otherwise take `SlotReadWrite`, so the cooked CD READ(10) is subject to the `SlotReadWrite` exceptions and raw READ CD to this one: `rdcumsco.c:2248-2324`, 1934-1937), also marks a write-class command dirty before dispatch and restores the flag conditionally (`rdcumsco.c:1791-1807`, 1849-1867), so a pass-through can change the later result of `UsbScsiSync` and `UsbScsiRemove`; the retry gate tests the core's own dispatch evidence, which for CBI is the conservative assumption that a control request was submitted before the lower call is made (431-438, 1020-1031, 1452-1459), and for Bulk-Only the accepted command block (698-700). `UsbScsiSync` reaches the changed flush; `UsbScsiRemove` returns before the unit core on a prepared slot (`rdcumssl.c:1056-1060`), so the already-ejected change of `RdcuMsRemove` (3212-3214) is not reached through that entry; the visible change in `UsbScsiRemove` is that `RdcuMsFlush` now counts a DATA PROTECT answer on a clean unit as success (3132-3137), where the flush failed and the removal stopped before unlock and eject at the old pin. The sync helper has an optional performance path through `RdcuIoPerfSubmit` under `RDCU_IOS_PERF` (`rdcuclsx.c:72-77`), not built for DOS. The split limit takes `XferCeiling` when it is not 0 (`SlotReadWrite`, 1907); only `RdcuMsUnitLimitXfer` sets it (`rdcumsco.c:2787-2796`) and DOS does not name it; if set, `UsbScsiGetSlot.MaxXfer` shows the ceiling (2778; `rdcumssl.c:952`). |
 | `basic/hid` | `rdcuhdco.c`, `rdcuhdin.h`, `rdcuhdtp.c`: comment lines only. | None. |
 | `basic/cdrom` | `rdcucdco.c`, `rdcucdif.h`: comment lines only; `rdcucdmc.c`, `.h` unchanged; `rdcuomc.c`, `.h` added (not named). | None. |
 
@@ -124,6 +128,11 @@ Which answers carry to `1c21f9df`:
   once the host has begun to detach it; a run asked inside Attach is
   made only after Attach has returned RDCUCL_OK (`rdcuclen.h:30-47`;
   `rdcuclsv.h:187-195`).
+- The instance's lock is not reentrant and no core holds two instances'
+  locks at once (`rdcuclsv.h:34-39`). `RdcuClXferSubmit` never waits and
+  is called in work or deferred context with the lock released
+  (`rdcuclle.h:428-437`); the pipe operations that wait are those of
+  section 4.5.
 - With the instance's lock held a core calls only `RdcuClUnlock`,
   `RdcuClClockMs`, `RdcuClStall`, `RdcuClEventSet`, `RdcuClEventReset`,
   `RdcuClWakeWork`, `RdcuClTimerAt` and `RdcuClLogLine`, and no lower
@@ -147,7 +156,9 @@ Which answers carry to `1c21f9df`:
   gated, in the order bound, the first failure ending the restores;
   the gate is lifted and each function's ResetEnd runs with the result,
   after a failure too, so a ResetBegin entered is always followed by its
-  ResetEnd (`rdcuclen.h:72-83`). Read-only operations (`RdcuClVersion`,
+  ResetEnd (`rdcuclen.h:72-83`); on RDCUCL_OK a function's transfers are
+  admitted again, on a failure it closes what it has, so the lifted gate
+  is not permission to resume data I/O after a failed reset (`rdcuclle.h:529-537`). Read-only operations (`RdcuClVersion`,
   `RdcuClDevInfo`, `RdcuClDevQuery`, `RdcuClStreamsQuery`) pass at every
   step; in the restores `RdcuClIfSelect`, `RdcuClPipeOpen`,
   `RdcuClDevControl` and `RdcuClStreamsOpen` pass too (`rdcuclle.h:529-545`).
@@ -284,20 +295,23 @@ HID (`RdcuHidClass`):
   too, 1719-1720), then the touchpad state is freed and the instance and
   its buffer are freed unless a transfer was kept, in which case those
   two are retained.
-- Work (`HidClWork`, 1859-1942), work: `RdcuClPipeReset` after a stall
-  (1896), the LED output report as a control transfer of 1000 ms
-  (1912-1913, 1313-1326, 1212-1215), `RdcuClXferSubmit` (through
-  `HidArm2`, 1140-1185). It returns RDCUCL_WORK_PASS_DONE with
-  `*not_before` set 10 ms on after a refused submit and 100 ms on
-  after more than 20 errors in a row, set only when `NeedService` is
-  set and no retry is pending (1880-1887, 1927-1940). The contract
-  lets the host call Work "at or after `*not_before`, or sooner on a
-  wake" (`rdcuclen.h:149-155`), so Work rechecks the time
-  (1927-1931) and the host need not call it at the exact time; the
-  retry time starts from the clock sampled when the Work entry began
-  (1865), so after a `RdcuClPipeReset` or an LED control request it may
-  already be due. The host must call Work again, or the pipe is not
-  armed again from Work.
+- Work (`HidClWork`, 1859-1942), work: it returns RDCUCL_WORK_IDLE at
+  once for an instance that is Gone, Paused or Kept (1873-1876); it takes
+  `RdcuClPipeReset` after a stall (1896) and returns on RDCUCL_E_KEPT
+  (1904); it sends the LED output report as a control transfer of 1000 ms
+  when the lock state differs (1912-1913, 1313-1326, 1212-1215) and
+  returns if a reset began meanwhile (1917-1925); then it tries
+  `RdcuClXferSubmit` through `HidArm2` (1140-1185, 1934). Two retry
+  times are set: 100 ms on after more than 20 errors, only while it
+  processes `NeedService` with no retry pending (1880-1887); and 10 ms
+  on after a refused submit, whatever `NeedService` says (1934-1940).
+  Both are tested against the clock sampled when the Work entry began
+  (1865, 1927-1931), so after a `RdcuClPipeReset` or an LED request they
+  may already be due. The contract lets the host call Work "at or after
+  `*not_before`, or sooner on a wake" (`rdcuclen.h:149-155`), so the host
+  need not call it at the exact time; the host must call it, or the pipe
+  is not armed again from Work, though a successful completion also
+  arms it directly (1083-1109).
 - Deferred (`HidClDeferred`, 1965-1988): `RdcuHidRepeatAllowed`, the
   key repeat through `RdcuHidKeys`, the touchpad and touch screen ticks,
   `RdcuClTimerAt` (216, from `HidAskTimer`, 187-217, which is also
@@ -409,7 +423,9 @@ The slot layer is one image-wide table (`Slots[]`, `SlBuf`,
 | `RdcuMsSlAttachEnd` | Work, after Attach has returned, also after an Attach that announced units and then failed: counts each arrived unit's partitions (device reads), logs, and calls `OsScsiMediaChange` for each only if `UsbScsiFreeze` was called; then the departures. | 1173-1199, 1225-1229 |
 | `RdcuMsSlDetachEnd` | Work, after Detach has returned: logs and calls `OsScsiMediaChange` for each slot let go; no device command. | 1202-1213, 1231-1234 |
 | `UsbScsiQueue` | Any context (`rdcumssc.h:157-161`): puts the request on the queue under `RdcuMsSlLock` and calls `RdcuMsSlWake`. A caller on another thread uses it (an `Internal` 4 request for a snapshot is such a request, interpreted by `UsbScsiExecute` on the executor, not a second thread-safe entry), rather than calling `UsbScsiExecute`. Not on DOS's list. | `rdcumssl.c:816-830, 775-795, 864-881`; `rdcumssc.h:157-164` |
-| `RdcuMsSlService` | Work: runs the queued requests one at a time through `UsbScsiExecute`, calling each request's Complete if it has one; when the queue is empty at the check after the loop, the media work of every slot in order (a request queued after that check waits for the next call). It has no yield point or quota: it runs every request queued, those queued while it runs included, and then every slot; its length is the sum of the commands it runs (section 4.2). | 864-886; 835-862 |
+| `RdcuMsSlService` | Work: runs the queued requests one at a time through `UsbScsiExecute`, calling each request's Complete if it has one; when the queue is empty at the check after the loop, the media work of every slot in order (the check is a read of `QueueHead` after the dequeue loop has left its
+lock, and a request inserted between the empty dequeue and that check
+suppresses the media pass, 864-886). It has no yield point or quota: it runs every request queued, those queued while it runs included, and then every slot; its length is the sum of the commands it runs (section 4.2). | 864-886; 835-862 |
 | `UsbScsiExecute` | "Worker context" (`rdcumssc.h:118`). Runs the request to its end before returning and returns TRUE on every path of this commit (697-759, 761-814); it never calls `r->Complete`: only `RdcuMsSlService` does. The FALSE ("completes later") of the header is not produced. | `rdcumssl.c:761-814` |
 | `UsbScsiSync`, `UsbScsiRemove` | Worker context, "nothing else running on the device". | 992-1004; 1043-1068 |
 | `UsbScsiSlotPresent`, `UsbScsiGetSlot` | Work, lock not held: both call `RdcuMsUnitInfo`, which takes the instance lock and is not for deferred context (`rdcumsun.h:27-28`, `rdcumsco.c:2747-2785`). `UsbScsiGetSlot` does not check `Slot` (927-929): 0 to `SCSI_MAX_SLOTS` - 1 only. `UsbScsiSlotPresent` answers 0 out of range (972-974). From another thread only the snapshot request (`Internal` 4) is allowed (`rdcumssc.h:119-120`). | 927-958; 968-980 |
@@ -444,10 +460,12 @@ host:
   `UsbScsiPollMs`, lowered to 1000 ms, when it is 0 or above 1000, for a
   slot reported fixed or prepared for removal when `UsbScsiFixedMode` is
   not 0 and, when `PhParts` is set, for a disk unit without a ready
-  medium (`rdcumssl.c:195-218`); it is read where `SlPoll` is called, before each request that reaches
-  the unit and each media pass of a slot with a unit, not for requests the
-  slot layer answers locally or for an empty slot (225-230, 697-758,
-  839-848); `UsbScsiFixedMode` is read there and by `SlotScan`; with `UsbScsiFixedMode` 0 and no
+  medium (`rdcumssl.c:195-218`); it is read where `SlPoll` is called: before a request that reaches the
+  unit, each media pass of a slot with a unit, in `RdcuMsUnitArrived` and
+  at the end of `SlotScan`, which `RdcuMsSlAttachEnd` calls (225-230,
+  450-487, 839-848, 1124-1128, 1183-1184); not for requests the slot layer
+  answers locally or for an empty slot (697-758); `UsbScsiFixedMode` is
+  read there and by `SlotScan`; with `UsbScsiFixedMode` 0 and no
   placeholder, as DOS has them, it is `UsbScsiPollMs`, and 0 means no
   polling. The due time is a minimum gap, not a maximum: the only
   caller that reaches it with the slot layer is `RdcuMsSlService`
@@ -462,9 +480,12 @@ host:
 `RDCU_CD_PACKET` is called inside `RdcuCdCmd` (`rdcucdco.c:47-75`), up
 to twice per command: the command, and when it answers 1 (check
 condition, no sense given) a REQUEST SENSE of 18 bytes with a stated
-timeout of 2000 ms (59). The packet function is given `ms` as a hint:
-the header says a transport may take longer and the core "keeps no time
-limit of its own around the call" (`rdcucdif.h:15-25`). The slot path
+timeout of 2000 ms (59). The packet function is given `ms`: the header
+lets a transport take longer where ending the command at `ms` would leave
+the device in the middle of it, requires the late result to be logged and
+counted, requires every stage to be finitely bounded so that the function
+always returns, and says the core "keeps no time limit of its own around
+the call" (`rdcucdif.h:15-25`). The slot path
 does not enforce `ms`: `UsbScsiExecute` takes no deadline; its bounds
 are the unit core's stage bounds (section 4). `RdcuCdReady` also reads
 the host's clock, `RDCU_CD.clock`, and then changes the drive's state
@@ -524,6 +545,18 @@ Decided under the maintainers' standing instruction, review pending:
 ## 4. Decision 2: waits and progress
 
 ### 4.1 The services the cores use
+
+The storage wait is `RdcuClEventWait` on a notification event, which
+stays set until `RdcuClEventReset` (`rdcuclsx.c:19`, 71): work context,
+lock not held, answering cancelled before signalled before timed out,
+so a timeout or a detach can win although the callback has already run
+(`rdcuclsv.h:116-173`); the helper reads `Done` after it. A wait that
+returns at once because the detach has begun leaves the helper's loop
+with the stall alone to run. The stalls below are requested durations
+of one call, not wall-clock maxima. Which waits need completion
+delivery (the event wait), which need only elapsed time (the sleeps),
+and where a reset must make progress without resuming the parked caller
+(4.6 items 2 and 3) are given in 4.6.
 
 - `RdcuClEventWait`: only in the transfer helper
   (`common/rdcuclsx.c:84` and `100`); the storage core reaches it
@@ -620,7 +653,7 @@ service. None of the sums below is an upper bound to admit a call by.
   1093-1098); a failed reset interrupt falls through to the sleeps that
   remain of the 5000 ms, counted from before the interrupt attempt
   (818-854); `MscRequestSense` can answer from the CBI sense kept and send
-  no command (1531-1535); flush and removal can return without a command
+  no command (1525-1528); flush and removal can return without a command
   (3086-3094, 3212-3214; `rdcumssl.c:1056-1060`).
 - Attach adds, per unit: INQUIRY up to three times, each with a REQUEST
   SENSE after a check condition (3276-3284), the readiness loop, the
@@ -688,9 +721,12 @@ for READ CAPACITY only after a ready TEST UNIT READY (`rdcucdco.c:121-123`).
 `RdcuCdReadSectors` and `RdcuCdRead12` send nothing for a count of 0 or
 one whose length reaches bit 31 (129-135, `rdcucdmc.c:164-170`). The
 header requires every stage of the packet function finitely bounded so
-that it always returns (`rdcucdif.h:20-23`); on the slot path that holds
-as far as the storage drains and secondary waits return, which is the
-proof of section 4.6 item 2. The conversion helpers `RdcuCdLbaToMsf`,
+that it always returns (`rdcucdif.h:20-23`); on the slot path that holds for an admitted
+request, one whose blocks are at most 64 KB, which the named cooked
+and raw CD reads are (2048 and 2352 byte sectors, built by the CD core,
+`rdcucdco.c:129-153`) but nothing at the packet boundary enforces
+(`rdcucdl.c:79-105`), and as far as the storage drains and secondary
+waits return, which is the proof of section 4.6 item 2. The conversion helpers `RdcuCdLbaToMsf`,
 `RdcuCdMsfToLba` and `RdcuCdMsf` (205-214, 327-330) are pure and
 instant.
 
@@ -836,8 +872,10 @@ inside `RdcuClXferCancel`; it may submit again, cancel and wake Work
 - Storage: `SxComplete` sets the event and `Done` in one hold of the
   lock; the waiter reads `Done` under the lock and does not leave a
   part before it has (`rdcuclsx.c:22-52`). A second completion of a
-  part would set `Done` of the next part, which uses the same
-  transfer and event; the helper has no defence against it.
+  part, delivered late enough, would signal the wrong part, which uses
+  the same transfer and event; `SxComplete` sets the event before `Done`
+  in one hold of the lock the waiter takes, and the helper has no defence
+  against a duplicate.
 - HID: `HidDone` runs once per submit and may submit the same
   transfer again from inside its own call (`rdcuhdco.c:1108`, `1161-1172`):
   it clears the whole `RDCUCL_XFER` (including `Lower[]`) and submits.
@@ -871,6 +909,24 @@ a failed status does not mean the transfers are still pending.
 | Pipe close, cancel and reset (`MscClosePipes`, `HidCloseIn`, `HidClWork`, the failure paths of `MsClResetEnd` and `HidClResetEnd`, a failed Attach) | Drains that act: refuse new submits until they return; every transfer of the pipe completes before they return. A close refused by a reset's gate (RDCUCL_E_BUSY) did nothing, a cancel the gate refuses acts only through the reset's own drain, and a pipe a reset has cancelled keeps refusing submits until it is closed (`rdcuclle.h:253-255`, 418-425, 518-528). | Their own status: RDCUCL_OK, RDCUCL_E_KEPT, RDCUCL_E_BUSY from a reset's gate, RDCUCL_E_PARAM for a stale handle, or the failure of a clear-halt after the drain. Both cores mark the instance dead on RDCUCL_E_KEPT. Storage reads the answer of a clear-halt in places (a BOT status read after a stall is tried again only if the clear succeeded, 618-637; a CBI clear that fails sets `Recover`, 802-806) and discards it in others (447-455). | None. | The pipe is invalid after a close that acted. |
 | Detach (`MsClDetach`, `HidClDetach`) | The pipes' closes run every completion before Detach returns (`rdcuclen.h:177-183`); nothing is waited for beyond that. Storage then answers each queued `RdcuMsSubmit` request `RDCUMS_S_NO_DEVICE`, count 0, through its own Complete (`rdcumsco.c:3495-3501`); that is not a transfer completion. | | | |
 
+Stage checks that decide whether a completion advances the transport:
+Bulk-Only requires the command block to move exactly 31 bytes
+(`rdcumsco.c:698-700`) and the status block at least 13 bytes with the
+signature and the tag (639-653); CBI requires at least 2 bytes of
+interrupt status and reads its contents, as UFI's ASC and ASCQ or as the
+CBI status bits, and with no interrupt requires at least 8 bytes of
+sense or uses the cached sense (945-990, 1056-1099); an untimed CBI reset
+wait accepts RDCUCL_OK from the interrupt pipe without checking its count
+or contents (826-838). A CBI command block that stalls is a failed
+command and fetches sense, not a transport failure with recovery
+(1024-1031). The status of the enclosing request is that of the
+transport command only for a single-command request; for a split READ or
+WRITE the result of the failing command is combined with the whole
+commands before it (2015-2039), a keep takes precedence over a gone
+instance in the command's result (1481-1485), and a status block already
+valid when a detach cancels the wait stands, so the command can end GOOD
+and the next command of the request end 0x0A.
+
 Control transfers (`RdcuClDevControl`, a status and a byte count in
 `*bytes`): storage checks GET MAX LUN for RDCUCL_OK and exactly one
 byte with a value under 16 (`rdcumsco.c:3589-3593`), hashes the
@@ -896,8 +952,10 @@ RDCUCL_E_CANCELLED (158-161); `MscSeen` then marks the instance Gone.
 The cancel of a timeout or detach is a drain and can answer
 RDCUCL_E_KEPT; the helper discards that return and learns of the keep
 from the transfer's completion (97, 147-149). Racing a reset: the
-command in hand sees `MscResetting` at its next test and sends nothing
-more (`rdcumsco.c:318-325`); HID `HidDone` returns early when Paused
+command in hand sees `MscResetting` at its next test (`rdcumsco.c:318-325`)
+and sends nothing more from there; the tests are not at every point, and
+between them the command, its recovery or the next command of a split
+request may continue (section 7, I2); HID `HidDone` returns early when Paused
 (`rdcuhdco.c:1074-1082`) and the transfer is submitted again by
 ResetEnd (1767).
 
@@ -966,6 +1024,17 @@ holds them; or
 class code does not support and would need class-layer changes, tasks of
 their own.
 
+The same holds of the synchronous control path: CBI passes a command
+block on the stack, the identity string and GET MAX LUN reads fill local
+buffers, HID passes local LED and feature report storage and frees a
+temporary feature buffer when the call returns (`rdcumsco.c:864-894`,
+993-1024, 3390-3399, 3585-3593; `rdcuhdco.c:1222-1231`, 1241-1263,
+1272-1350). `RdcuClDevControl` promises that the transfer has ended at
+its timeout (`rdcuclle.h:383-394`) and gives no descriptor or later
+ownership notice; the adapter proves control-path quiescence before it
+returns, or uses independent adapter-owned storage and a defined
+terminal status.
+
 RDCUCL_E_KEPT_PENDING, RDCUCL_E_HANDBACK and RDCUCL_E_HANDBACK_GONE
 (`rdcuclle.h:141-143`) are the late handback, which takes both the host
 and the adapter to opt in: the first completion reports
@@ -979,7 +1048,7 @@ them (`basic/uas/rdcuasxp.c:2769-2790`; `adapt/rdcuclaw.c:2938`, and
 `3311`, which gives RDCUCL_E_KEPT_PENDING only when the binding supplied
 `KeepRelease`). The storage core, the HID core and the transfer helper
 do not: `SxPart` has no first-completion branch for RDCUCL_E_KEPT_PENDING
-(`rdcuclsx.c:107-111`, `147-149` compare against RDCUCL_E_KEPT alone),
+(`RdcuClSyncTransferEx` compares against RDCUCL_E_KEPT alone, `rdcuclsx.c:145-153`; `SxPart` only turns a cancelled completion after a timed-out wait into RDCUCL_E_TIMEOUT, 106-110),
 and although a drain would still return RDCUCL_E_KEPT, a completion
 read as an ordinary failure would let the core reuse the buffer while
 the controller may still reach it. A host whose adapter keeps late
@@ -1052,6 +1121,20 @@ direction and a length with a NULL data address.
 | A transfer kept in this request's command (the unit core's own result) | 0x04 | 00h | 0, or for a READ or WRITE the whole commands before the failed one | none | `rdcumssl.c:242-246`; `rdcumsco.c:1483-1485`, 2034-2039 |
 | Request refused by the unit core: a unit that does not stand, or a data direction with a non-zero length and no data address (a page list alone is not an address); a sense area under 18 bytes does not occur here | 0x06 | 00h | 0 | none | `rdcumsco.c:2363-2367` |
 
+The 3Ah, 04h/02h and 28h answers in the rows above are three different
+things: sense the core or the slot layer makes itself (the empty slot, the
+prepared unit, the reset in progress and the watch's 28h; these do not
+change the unit's `MediaReady` or generation), sense a device reports
+(a NOT READY 3Ah that `CompleteFromDevice` takes into `MediaReady` and
+the generation, 1714-1724), and sense the pinned CD link makes for a slot
+that is not present (`rdcucdl.c:67-86`). INQUIRY and REQUEST SENSE have
+paths of their own and do not follow the prepared-unit row; the reset
+test comes before the slot's local answers. A count is the bytes the
+transport reports after its own adjustment (a valid Bulk-Only residue
+lowers it); the count of a local INQUIRY or REQUEST SENSE is the clipped
+length, set even when `Data` is NULL, so it counts delivered bytes only
+for a non-NULL address (`rdcumssl.c:136-146`, 710-736).
+
 Local answers of the slot layer: INQUIRY, standard data, from the unit's
 answer at its arrival or a built-in one, as many bytes (at most 36) as
 the allocation length asks and the request's `DataLength` holds,
@@ -1100,10 +1183,12 @@ dirty flag stays.
 | Call | Returns | Code |
 |---|---|---|
 | `UsbScsiSync(Slot)` | `USB_OK` (0): the device took the flush, answered NO SENSE or RECOVERED ERROR, does not know the command, has no medium, refused it as write protected on a clean unit, or the unit was made ready for removal and nothing was written since (that case sends no command, 3089-3091); `USB_ERR_NODEV` (-5): no unit in the slot, the device gone or a transfer kept; `USB_ERR_IO` (-2): any other failure, including sense that is deferred or too short to read; `USB_ERR_PARAM` (-7): `Slot` out of range. No count. | `rdcumssl.c:984-1004`; `rdcumsco.c:3075-3156` |
-| `UsbScsiRemove(Slot)` | As `UsbScsiSync`, and `USB_OK` also, at once, when the slot is already prepared (1056-1059), whatever was written after; only a newly successful removal calls `OsScsiMediaChange(Slot)`. `USB_ERR_IO` also when a CD drive refuses PREVENT ALLOW or START STOP UNIT with ILLEGAL REQUEST; the exception is any peripheral type but 05h: its ILLEGAL REQUEST there, once the sense was fetched, and NOT READY 3Ah for any type, are taken as success (3235-3238). Flush treats a device as not knowing the command only for current ILLEGAL REQUEST 20h/00h, or 24h/00h with all other CDB bytes zero, and forgives DATA PROTECT only for current 27h/00h to 02h on a clean unit (`SyncNotKnown`, 774-792; 3111-3138); deferred or truncated sense does not qualify. | 1043-1068; `rdcumsco.c:3199-3250` |
+| `UsbScsiRemove(Slot)` | As `UsbScsiSync`, and `USB_OK` also, at once, when the slot is already prepared (1056-1059), whatever was written after; only a newly successful removal calls `OsScsiMediaChange(Slot)`. `USB_ERR_IO` also when a CD drive refuses PREVENT ALLOW or START STOP UNIT with ILLEGAL REQUEST; the exception is any peripheral type but 05h: its ILLEGAL REQUEST there, once the sense was fetched, and NOT READY 3Ah for any type, are taken as success (3235-3238). Flush accepts current sense with a readable key but no ASC or ASCQ for NO
+SENSE and RECOVERED ERROR; missing fields disqualify only the exact
+ASC and ASCQ cases below. Flush treats a device as not knowing the command only for current ILLEGAL REQUEST 20h/00h, or 24h/00h with all other CDB bytes zero, and forgives DATA PROTECT only for current 27h/00h to 02h on a clean unit (`SyncNotKnown`, 774-792; 3111-3138); deferred or truncated sense does not qualify. | 1043-1068; `rdcumsco.c:3199-3250` |
 | `UsbScsiSlotPresent(Slot)` | 1: a unit stands in the slot and was not made ready for removal; 0: out of range, no unit, or prepared. It does not say that the unit is gone or kept. | 968-980 |
 | `UsbScsiGetSlot(Slot, Info)` | No status. Fills `SCSI_SLOT_INFO` for the slot index it is given, which must be 0 to 7 (section 3.5): `Present` (as `UsbScsiSlotPresent`), `PlaceholderSeen`, `DeviceType`, `Inquiry`, `DevIndex` (0xFF for a slot with no unit), and for an occupied slot with a unit, even when `Present` is 0 because it was prepared, `Lun`, `Protocol`, `MediaReady`, `WriteProtect`, `LastLba`, both halves of the last block's address, `BlockSize`, `MaxXfer`, `Identity`, `Fixed`, `Parts` and `MediaGen`. Three signals are separate: the unit's generation (`MediaGen` in `RDCUMS_UNIT_INFO`, moved at each sign of a new medium and at a reset's end for a removable unit, `rdcumsco.c:1603-1610`, 4027-4034); the slot's `MediaGen`, moved at arrival and by `RdcuMsMediumChanged` only (`rdcumssl.c:1124, 1157-1166`), which `UsbScsiRemove` does not move; and the `OsScsiMediaChange` notice. | 927-958 |
-| `RdcuMsSlLock()` | Returns the token that `RdcuMsSlUnlock(Token)` consumes; no status (`rdcumssl.c:821-829`, 867-875). `RdcuMsSlDevice(Host)` returns the device index for `DevIndex` and the log (941-943); `RdcuMsSlConfig` returns the configured value; none has a count. | |
+| `RdcuMsSlLock()` | Returns the token that `RdcuMsSlUnlock(Token)` consumes; no status (`rdcumssl.c:821-829`, 867-875); `RdcuMsSlWake()` returns nothing and is called after the unlock (829; `rdcumssc.h:157-165`). `RdcuMsSlDevice(Host)` returns the device index for `DevIndex` and the log (941-943); `RdcuMsSlConfig` returns the configured value; none has a count. | |
 | `UsbScsiInit()`, `UsbScsiSlotCount`, `UsbScsiPollMs`, `RdcuMsSlAttachBegin`, `RdcuMsSlAttachEnd`, `RdcuMsSlDetachEnd`, `RdcuMsSlService` | No status and no count; the count and the interval are configuration values; `UsbScsiSlotCount` is 1..8 after `UsbScsiInit`. Their effects are the commands, logs and `OsScsiMediaChange` calls of section 3.5. | 888-905, 864-886, 1220-1234 |
 | `OsScsiMediaChange(Slot)` | No value; see section 3.5 for when. | |
 
@@ -1152,11 +1237,11 @@ count. After a 1 the sense is in `cd->key`, `asc`,
 | Function | Returns | `got` after |
 |---|---|---|
 | `RdcuCdInit` | none; it forces `RdcuCdReady` and ignores its answer; `changed` is set from the `hotplug` argument whatever the readiness | what the readiness commands left: TEST UNIT READY's 0, or READ CAPACITY's count, which a failed or short READ CAPACITY leaves as it came; a host does not infer readiness from it or use 8 as a length |
-| `RdcuCdReady(cd, force)` | 0 ready; -2 no medium, a failed readiness poll of a drive that was not ready, or an unreadable capacity, so -2 does not by itself establish that the medium is absent. A ready answer of the last 1000 ms, or a not-ready answer of the last 500 ms with `checked` set, is given again without a command unless `force`. It also answers 0 for a drive that had a medium and failed a poll without saying "medium not present", for the first two consecutive failed polls (109). | TEST UNIT READY's 0, READ CAPACITY's count (checked against 8 only after a GOOD answer), or unchanged for a cached answer |
+| `RdcuCdReady(cd, force)` | 0 ready; -2 no medium (NOT READY 3Ah at once, also for a drive that had one), the third consecutive failed poll of a drive that had one, a failed poll of a drive that had none, or an unreadable capacity, so -2 does not by itself establish that the medium is absent; `RdcuCdReadBlocks` can also return -1 after three NOT READY read results when its initial readiness check passed. A ready answer of the last 1000 ms, or a not-ready answer of the last 500 ms with `checked` set, is given again without a command unless `force`. It also answers 0 for a drive that had a medium and failed a poll without saying "medium not present", for the first two consecutive failed polls (109). | TEST UNIT READY's 0, READ CAPACITY's count (checked against 8 only after a GOOD answer), or unchanged for a cached answer |
 | `RdcuCdReadBlocks(cd, lba, cnt, buf)` | 0 all `cnt` x 2048 bytes; -2 not ready, or a unit attention took the medium away; -1 any other failure, after up to three tries (159-168); `cnt` 0 or above 0xFFFF sends no read and is -1 after the readiness check | the last read's, which may be partial, or the readiness command's if no read was sent, or the previous count if no command was; a read is 0 only if `got` equals `cnt` x 2048 |
 | `RdcuCdReadSectors(cd, lba, n, buf, raw)` | 0, 1 or -1; GOOD with `got` different from n x 2048 (cooked, `n` up to 0xFFFF) or n x 2352 (raw, `n` up to 0x7FFFFFFF / 2352) is -1; it does not check the medium and never returns -2 | the command's; unchanged if `n` is refused (`rdcucdco.c:129-135`; `rdcucdmc.c:164-170`) |
 | `RdcuCdRead12(cd, lba, n, buf)` | as `RdcuCdReadSectors`, `n` up to 0x7FFFFFFF / 2048 (`rdcucdmc.c:164-177`) | the command's |
-| `RdcuCdReadToc(cd, format, msf, number, buf, len)` | the byte count of the answer within its own length and `len`, 4 or more, or -1 (`len` under 4 or above 0xFFFF, a failed command, a short header): `rdcucdmc.c:51-58, 186-200`; it fills the caller's `buf` | the command's |
+| `RdcuCdReadToc(cd, format, msf, number, buf, len)` | the lesser of the answer's advertised length plus two, `got` and `len`, with `got` and the advertised length each at least 4, or -1 (`len` under 4 or above 0xFFFF, a failed command, a short header): `rdcucdmc.c:51-58, 186-200`; it clears and fills the caller's `buf`; a transport failure wins | the command's |
 | `RdcuCdSubQ(cd, format)` | the audio status byte of the header (`small[1]`) or -1 when fewer than 16 (format 1), 24 (2, 3) or 4 (others) bytes arrived or the header's length is short (`rdcucdco.c:261-277`) | the command's |
 | `RdcuCdStartStop(cd, how)` | 0, 1 or -1. It sets no state of the drive structure itself: after an eject `media` stays 1 until a later `RdcuCdReady` finds otherwise (a poll is only asked after 1000 ms) or the command's own unit attention clears it (67-73) | the command's |
 | `RdcuCdLockDoor(cd, lock)` | 0, or -1 for any failure (a check condition included); `locked` is set only on 0 | the command's |
@@ -1206,7 +1291,9 @@ recovery, with no reason argument (`rdcuclsx.c:84-109`;
 against refusal against cancellation behind 0x04 or 0x0A, is not
 represented at this commit, and `SCSI_SLOT_INFO` and
 `UsbScsiSlotPresent` carry no gone or kept state: a kept unit still shows
-as present.
+as present, until the slot is let go or prepared; presence is kept
+independently of kept or gone state and cannot be used as a flag for
+either (`rdcumssl.c:937-956`, 968-980, 1133-1151).
 
 (a) **Recommended.** No change of the slot interface. DOS translates the
 collapsed statuses of sections 6.1 to 6.4 as they are, and uses its own
@@ -1251,9 +1338,10 @@ result of its `RdcuClPipeReset` and exits or revalidates the restored
 instance before it sends or arms anything, and nothing is armed again
 before the old call has settled; and the adapter makes a lower edge call
 parked on a pipe end, after a nested `RdcuClPipeClose` of that pipe, with
-no effect on the new pipe (the stale handle answers RDCUCL_E_PARAM, no
-clear-halt or completion reaches the restored endpoint, no completion
-runs twice), and a close that finds a kept transfer reports
+no effect on the new pipe (the stale handle answers RDCUCL_E_PARAM, a
+clear-halt already under way is fenced or settled before the endpoint is
+restored, no clear-halt or completion reaches the restored endpoint, no
+completion runs twice), and a close that finds a kept transfer reports
 RDCUCL_E_KEPT even if the parked call saw it first.
 
 Until (1) or (2) holds, integration of the HID core is closed for any
@@ -1276,8 +1364,10 @@ class reset request (`BotResetRecovery`, 560-578; the unscoped helpers
 459-487), nor between its two clear-halts (575-578); not in the CBI
 recovery between its cancels, the ADSC reset request and the status wait
 (875-907, 826-838); and not before a status read repeated after a
-successful clear-halt (623-634), which can submit on the new IN handle. A
-resumed recovery can send a cancel to a restored pipe and a class reset
+successful clear-halt (623-634), which can submit on the new IN handle.
+`MscMove` tests the guard between the parts of a data stage (512-526), and
+CBI recovery tests it after the status wait but not between its
+individual clear-halts (887-907). A resumed recovery can send a cancel to a restored pipe and a class reset
 request or a clear-halt to the device or the restored endpoint. The
 first link needs rdc-usb-dos to exclude a device reset while a storage
 command or its recovery is parked, or to show that those continuations
@@ -1304,7 +1394,8 @@ the contract has no clause for an adapter that copies** (section 5.3):
 instance's own. The first link needs either (i) the contract clause of
 **task 1.7** with the adapter's retention of its own independent
 storage (5.3 (i)), or (ii) class changes with the gating and retention of
-5.3 (ii); one of them, once its obligations are met, is sufficient.
+5.3 (ii); one of them, once its obligations are met, and the
+control-path quiescence of 5.3, is sufficient.
 Integration stays closed until one is.
 
 **I5. The storage, HID and helper code does not handle
@@ -1338,7 +1429,12 @@ the one guarded pump of rdc-usb-dos record 0010, section 20.3, does.
 effective interval of section 3.5 (`rdcumssl.c:195-218`,
 `rdcumsco.c:3011-3015`); a due interval is a minimum gap, not a maximum.
 
-**I8. The CD core reads fixed-format sense** (section 6.3): `RdcuCdCmd`
+**I8. The CD core reads fixed-format sense** (section 6.3). The packet
+header already requires 18 bytes of fixed format with result 2
+(`rdcucdif.h:25-31`), so descriptor-format sense copied through by the
+pinned link breaks that interface rather than adding a requirement of the
+CD core; the fallback of result 1, which the link never returns, needs
+fixed format too. `RdcuCdCmd`
 indexes bytes 2, 12 and 13 (`rdcucdco.c:59-73`), although
 `RdcuCdSenseParse` in the same set (`rdcucdmc.c:89-120`) reads both
 formats and `RdcuCdCmd` does not call it; the storage core's sense
@@ -1377,8 +1473,11 @@ Of this record, for function-drivers:
    (section 7).
 2. An independent review of it finds nothing it asks to change; the
    record is then agreed under the blanket decision (`AGENTS.md`, "How
-   work is done"), which is a design agreement and not a condition on
-   the code of tasks 1.6 and 1.7.
+   work is done"). Completing this documentation task (1.5) does not
+   require the follow-up implementations to be complete; tasks 1.6 and
+   1.7 still need their own applicable agreed designs before behaviour or
+   `src/include` changes are written, and 1.7 the update of the
+   repositories that build the cores (`AGENTS.md`, "How work is done").
 
 Before the first link enables integration (the work of the tasks and of
 rdc-usb-dos):
