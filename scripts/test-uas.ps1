@@ -157,10 +157,44 @@ $Mutants = @(
 # ClFhCallLimit, exit 3), and the run is stopped after these seconds and
 # counted caught; a run that cannot be stopped fails this script by name.
 $EngineRunLimit = 60
-# Each engine mutant: rdcuasxp.c with one rule broken, caught by rdcuastx.
+# Each engine mutant replaces one source in rdcuastx.
 # When an edit removes a helper's only call, sizeof keeps a reference
 # without running the helper or changing the planted fault.
 $EngineMutants = @(
+    @{ Name = "alternate-begin-zero-generation"; File = "rdcuasiu.c"; Rule = "a scan begun with a departed generation";
+       Assertion = "UasAlternateBegin(&scan, NULL, length, 32, 0) == UAS_CFG_STALE";
+       Failures = 1;
+       Edits = @(, @("    if (generation == 0) {$NL        return alt->Status = UAS_CFG_STALE;", "    if (0) {$NL        return alt->Status = UAS_CFG_STALE;")) },
+    @{ Name = "alternate-short-descriptor"; File = "rdcuasiu.c"; Rule = "a descriptor under two bytes allowed to advance the scan";
+       Assertion = "UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED && scan.Offset == 41";
+       Failures = 2;
+       Edits = @(, @("remaining < 2 || p[0] < 2 || p[0] > remaining", "remaining < 2 || p[0] > remaining")) },
+    @{ Name = "alternate-direction"; File = "rdcuasiu.c"; Rule = "an endpoint accepted in the wrong direction";
+       Edits = @(, @("alt->Endpoint[id - 1] != NULL ||$NL            ((ep[2] & 0x80) != 0) != (id == UAS_PIPE_STATUS || id == UAS_PIPE_DATA_IN)", "alt->Endpoint[id - 1] != NULL")) },
+    @{ Name = "alternate-duplicate"; File = "rdcuasiu.c"; Rule = "a second endpoint accepted for an already assigned pipe usage";
+       Edits = @(, @("            alt->Endpoint[id - 1] != NULL ||$NL", "")) },
+    @{ Name = "alternate-departed"; File = "rdcuasiu.c"; Rule = "a descriptor read after the generation was invalidated";
+       Edits = @(, @("    if (generation == 0 || generation != alt->Generation)", "    (void)generation;$NL    if (0)")) },
+    @{ Name = "alternate-replaced"; File = "rdcuasiu.c"; Rule = "a descriptor read after a replacement generation";
+       Edits = @(, @("    if (generation == 0 || generation != alt->Generation)", "    if (generation == 0)")) },
+    @{ Name = "alternate-endpoint-without-usage"; File = "rdcuasiu.c"; Rule = "an endpoint left without a pipe usage when the next endpoint comes";
+       Edits = @(, @("        if (scan->Pending != NULL) {$NL            return alt->Status = UAS_CFG_BAD_PIPES;$NL        }$NL        bit = ", "        bit = ")) },
+    @{ Name = "alternate-last-without-usage"; File = "rdcuasiu.c"; Rule = "an endpoint left without a pipe usage at the alternate's end";
+       Edits = @(, @("UAS_DESC_INTERFACE) {$NL        if (scan->Pending != NULL) {", "UAS_DESC_INTERFACE) {$NL        if (0) {")) },
+    @{ Name = "alternate-companion-placement"; File = "rdcuasiu.c"; Rule = "a companion accepted when it does not follow its endpoint directly";
+       Edits = @(, @(" ||$NL            p != scan->Pending + scan->Pending[0])", ")")) },
+    @{ Name = "alternate-reserved-streams"; File = "rdcuasiu.c"; Rule = "a reserved MaxStreams value accepted";
+       Edits = @(, @("        if (exp > 16) {", "        if (0) {")) },
+    @{ Name = "alternate-partial-companions"; File = "rdcuasiu.c"; Rule = "companions present for only some endpoints accepted";
+       Edits = @(, @("        if (scan->Companions != 0 && scan->Companions != scan->Endpoints) {", "        if (0) {")) },
+    @{ Name = "attach-companion-free-super"; Rule = "a companion-free alternate admitted at SuperSpeed";
+       Edits = @(, @("    if (alternate != NULL && info.Speed >= RDCUCL_SPEED_SUPER &&$NL        !alternate->Info.SuperSpeed) {", "    if (0) {")) },
+    @{ Name = "attach-first-pipe-refused"; Rule = "the command pipe rejected before partial-open cleanup is exercised";
+       Edits = @(, @("            caps.MaxLength = UAS_IU_COMMAND_LENGTH;", "            caps.MaxLength = UAS_IU_COMMAND_LENGTH + (u->CommandBytes == 32 ? 1 : 0);")) },
+    @{ Name = "attach-generation"; Rule = "the selected alternate accepted after its generation changed";
+       Edits = @(, @("alternate->Status != UAS_CFG_OK ||$NL        generation != alternate->Generation", "alternate->Status != UAS_CFG_OK")) },
+    @{ Name = "attach-configuration-length"; Rule = "the selected alternate accepted after the configuration length changed";
+       Edits = @(, @("alternate->Config != info.Config ||$NL                              alternate->ConfigLength != info.ConfigLength", "alternate->Config != info.Config")) },
     @{ Name = "perf-loses-final-status-irp";
        Edits = @(, @("req->PerfRoute.FinalStatus = x->PerfStatusIrp;",
                     "req->PerfRoute.FinalStatus = 0;")) },
@@ -723,6 +757,8 @@ function Build-Engine {
     param([string]$C, [string]$Dir, [string]$XpDir, [string]$Copy = "")
     $cd = "$Root\src\basic\cdrom"
     $rp = "$Root\src\basic\uas\rdcuasrp.c"
+    $iu = "$Root\src\basic\uas\rdcuasiu.c"
+    if ($Copy -eq "rdcuasiu.c") { $iu = Join-Path $Dir $Copy }
     $om = "$cd\rdcuomc.c"
     if ($Copy -eq "rdcuasrp.c") { $rp = Join-Path $Dir $Copy }
     if ($Copy -eq "rdcuomc.c") { $om = Join-Path $Dir $Copy }
@@ -730,13 +766,13 @@ function Build-Engine {
     return Build-Test $C $Dir "rdcuastx" @("$Root\tests\host\rdcuastx.c", "$Root\tests\host\rdcuasfk.c",
         "$Root\tests\host\rdcuclfl.c", "$Root\tests\host\rdcuclfh.c", "$Root\tests\host\rdcuclfw.c",
         "$Root\tests\host\rdcuclfb.c", "$Root\tests\host\rdcuasxt.c", "$Root\src\basic\uas\rdcuasdc.c",
-        "$Root\src\basic\uas\rdcuasiu.c", "$Root\src\basic\uas\rdcuasmu.c", "$Root\src\common\rdcuclut.c",
+        $iu, "$Root\src\basic\uas\rdcuasmu.c", "$Root\src\common\rdcuclut.c",
         "$Root\src\adapt\rdcuclwm.c", $rp, $om) `
         @("$XpDir", "$Root\src\basic\uas", $cd, "$Root\src\basic\storage", "$Root\src\common", "$Root\src\include", "$Root\tests\host")
 }
 
-# Runs the engine's mutants: each written from rdcuasxp.c, built with
-# rdcuastx in its own folder, and run; each must fail.
+# Build and run rdcuastx in a separate folder for each altered source.
+# Each run must fail.
 function Run-EngineMutants {
     param([string]$C, [string]$Dir)
     # Each copy's verdict: "caught" ("caught, not stopped" for one whose run
@@ -750,6 +786,7 @@ function Run-EngineMutants {
         $t = switch ($file) {
             "rdcuomc.c" { [System.IO.File]::ReadAllText("$Root\src\basic\cdrom\$file") }
             "rdcuasrp.c" { [System.IO.File]::ReadAllText("$xp\$file") }
+            "rdcuasiu.c" { [System.IO.File]::ReadAllText("$xp\$file") }
             default { $engineSource }
         }
         $applies = $true
@@ -806,6 +843,16 @@ function Run-EngineMutants {
         if ($mrc -eq 0) {
             Write-Host ("{0} engine mutant {1} ({2}): NOT CAUGHT" -f $C, $mu.Name, $mu.Rule)
             return "not caught"
+        }
+        if ($mu.ContainsKey("Assertion")) {
+            $failed = @($mout | Where-Object { $_ -match '^FAIL line [0-9]+: ' })
+            $expected = @($failed | Where-Object { $_ -match (': ' + [regex]::Escape($mu.Assertion) + '$') })
+            if ($mrc -ne 1 -or $failed.Count -ne $mu.Failures -or $expected.Count -ne $mu.Failures) {
+                Write-Host ("{0} engine mutant {1}: expected {2} failures of {3}, exit 1; got exit {4}" -f $C, $mu.Name, $mu.Failures, $mu.Assertion, $mrc)
+                $failed | ForEach-Object { Write-Host "   $_" }
+                return "wrong failure"
+            }
+            $expected | ForEach-Object { Write-Host "   $_" }
         }
         Write-Host ("{0} engine mutant {1}: caught, exit {2}, {3}" -f $C, $mu.Name, $mrc, $summary)
         if ($stuck) { return "caught, not stopped" }

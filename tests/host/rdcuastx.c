@@ -61,6 +61,7 @@ static void Check(int ok, const char *what, int line)
 
 static RDCUCL_HOST Host;
 static RDCUCL_INST *Inst;
+static RDCUCL_INST *AttachLeft;     /* what a failed attach left in its result */
 static int InSubmit;
 static int DoneInSubmit;
 static int ExpectKept;              /* the scenario keeps a transfer: the instance's memory stays */
@@ -283,16 +284,20 @@ static void TEnd(PVOID c, RDCUCL_STATUS result)
     ResetBracket = 0;
 }
 
-static RDCUCL_STATUS Attach(BOOLEAN superSpeed)
+static RDCUCL_STATUS AttachSelection(const UAS_ALTERNATE *alternate, ULONG generation)
 {
     RDCUCL_STATUS st;
 
-    (void)superSpeed;
     ClFhSetContext(CLFH_CTX_NONE);
     ClFhEnter(&Host, CLFH_ENT_ATTACH);
-    st = RdcuUasClass.Attach(&Host, FakeLeDev(), 0, &Inst);
+    if (alternate != NULL) {
+        Inst = (RDCUCL_INST *)&Host;    /* the entry must clear it on failure */
+    }
+    st = (alternate == NULL) ? RdcuUasClass.Attach(&Host, FakeLeDev(), 0, &Inst) :
+         RdcuUasAttachAlternate(&Host, FakeLeDev(), alternate, generation, &Inst);
     ClFhLeave(&Host, CLFH_ENT_ATTACH);
     if (st != RDCUCL_OK) {
+        AttachLeft = Inst;
         ClFhAttachFailed(&Host);
         Inst = NULL;
     } else {
@@ -303,6 +308,12 @@ static RDCUCL_STATUS Attach(BOOLEAN superSpeed)
     FkSetInstance(Inst);
     WakesRun = Host.Wakes;
     return st;
+}
+
+static RDCUCL_STATUS Attach(BOOLEAN superSpeed)
+{
+    (void)superSpeed;
+    return AttachSelection(NULL, 0);
 }
 
 static void Start(BOOLEAN superSpeed)
@@ -443,6 +454,297 @@ static ULONG Now(void)
 /* ------------------------------------------------------------------ */
 /* Attach and detach                                                  */
 /* ------------------------------------------------------------------ */
+
+static ULONG TestScan(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length, ULONG offset)
+{
+    ULONG status;
+
+    status = UasAlternateBegin(scan, cfg, length, offset, 1);
+    while (status == UAS_CFG_MORE) {
+        status = UasAlternateStep(scan, 1);
+    }
+    return status;
+}
+
+static void TestAlternateBegin(void)
+{
+    UCHAR config[128];
+    UAS_ALT_SCAN scan;
+    ULONG length;
+
+    Start(FALSE);
+    length = FakeLe.ConfigLength;
+    /* A departed generation need not have accessible descriptor storage. */
+    CHECK(UasAlternateBegin(&scan, NULL, length, 32, 0) == UAS_CFG_STALE);
+    CHECK(UasAlternateBegin(&scan, FakeLe.Config, length, 9, 1) == UAS_CFG_NO_INTERFACE);
+
+    memcpy(config, FakeLe.Config, length);
+    config[33] = 0xFF;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MALFORMED);
+    config[33] = FakeLe.Config[33];
+    config[0] = 8;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MALFORMED);
+}
+
+static void TestAlternateStep(void)
+{
+    UCHAR config[128];
+    UAS_ALT_SCAN scan;
+    ULONG length;
+    UCHAR reservedBit;
+
+    Start(FALSE);
+    length = FakeLe.ConfigLength;
+    memcpy(config, FakeLe.Config, length);
+    /* An unrelated descriptor isolates the length guard from type checks.
+       Step once so a failure to advance ends in an assertion. */
+    config[41] = 0;
+    config[42] = 0xFF;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED && scan.Offset == 41);
+
+    config[41] = 1;
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED && scan.Offset == 41);
+
+    memcpy(config, FakeLe.Config, length);
+    config[43] = 0;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    for (reservedBit = 0x10; reservedBit <= 0x40; reservedBit <<= 1) {
+        config[43] = FakeLe.Config[43] | reservedBit;
+        CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    }
+    config[43] = FakeLe.Config[43];
+    config[46] = 0;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    config[46] = FakeLe.Config[46];
+
+    config[50] = 0;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+    config[50] = 5;
+    CHECK(TestScan(&scan, config, length, 32) == UAS_CFG_BAD_PIPES);
+
+    memcpy(config + 41, FakeLe.Config + 48, 4);
+    CHECK(UasAlternateBegin(&scan, config, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_BAD_PIPES);
+
+    Start(TRUE);
+    length = FakeLe.ConfigLength;
+    memcpy(config, FakeLe.Config, length);
+    /* Put a second companion where the first endpoint's Pipe Usage was. */
+    memcpy(config + 66, FakeLe.Config + 60, 6);
+    CHECK(UasAlternateBegin(&scan, config, length, 44, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MALFORMED);
+}
+
+static void TestValidatedAttach(void)
+{
+    static UCHAR config[65535];
+    static const UCHAR duplicate[] = {7, 5, 0x05, 2, 0, 2, 0, 4, 0x24, 1, 0};
+    static const UCHAR extra[] = {7, 5, 0x85, 2, 0, 2, 0};
+    static const UCHAR unrelated[] = {2, 0xFF};
+    static const ULONG offsets[] = {43, 44, 65, 41};
+    static const UCHAR values[] = {0x81, 3, 0x82, 6};
+    UCHAR small[128];
+    UAS_ALT_SCAN scan;
+    UAS_ALTERNATE selected;
+    ULONG offset;
+    ULONG at;
+    ULONG firstPipe;
+    ULONG length;
+    ULONG i;
+
+    /* With another usable UAS alternate first, attach must still use the
+       chosen alternate's original descriptors at the far end. */
+    Start(FALSE);
+    memcpy(config, FakeLe.Config, FakeLe.ConfigLength);
+    offset = FakeLe.ConfigLength;
+    memcpy(config + offset, FakeLe.Config + 32, 9);
+    config[offset + 3] = 2;
+    firstPipe = sizeof(config) - 44;
+    for (at = offset + 9; at < firstPipe; at += config[at]) {
+        config[at] = (UCHAR)((firstPipe - at > 254) ? 254 : firstPipe - at);
+        config[at + 1] = 0xFF;
+    }
+    memcpy(config + firstPipe, FakeLe.Config + 41, 44);
+    config[2] = config[3] = 0xFF;
+    CHECK(TestScan(&scan, config, sizeof(config), offset) == UAS_CFG_OK);
+    selected = scan.Alternate;
+    CHECK(selected.Endpoint[0] == config + firstPipe);
+    CHECK(selected.Endpoint[3] == config + firstPipe + 33);
+
+    FakeLe.Config = config;
+    FakeLe.ConfigLength = sizeof(config);
+    CHECK(AttachSelection(&selected, 1) == RDCUCL_OK);
+    CHECK(Inst != NULL && PipesOpen() == 4 && FakeLe.Dev.Alt[0] == 2);
+    Done(__LINE__);
+
+    Start(FALSE);
+    FakeLe.ConfigLength = sizeof(config);
+    CHECK(AttachSelection(&selected, 1) == RDCUCL_E_PARAM);
+    CHECK(Inst == NULL && !FakeLe.Dev.Selected[0]);
+
+    Start(FALSE);
+    FakeLe.Config = config;
+    FakeLe.ConfigLength = sizeof(config) - 1;
+    CHECK(AttachSelection(&selected, 1) == RDCUCL_E_PARAM);
+    CHECK(Inst == NULL && !FakeLe.Dev.Selected[0]);
+
+    Start(FALSE);
+    FakeLe.Config = config;
+    FakeLe.ConfigLength = sizeof(config);
+    CHECK(AttachSelection(&selected, 2) == RDCUCL_E_PARAM);
+    CHECK(Inst == NULL && !FakeLe.Dev.Selected[0]);
+
+    Start(FALSE);
+    FakeLe.Config = config;
+    FakeLe.ConfigLength = sizeof(config);
+    FakeLe.Dev.Gone = TRUE;
+    CHECK(AttachSelection(&selected, 0) == RDCUCL_E_GONE);
+    CHECK(Inst == NULL && !FakeLe.Dev.Selected[0]);
+
+    config[sizeof(config) - 4] = 5;
+    CHECK(TestScan(&scan, config, sizeof(config), offset) == UAS_CFG_MALFORMED);
+    config[sizeof(config) - 4] = 4;
+    CHECK(TestScan(&scan, config, sizeof(config) - 1, offset) == UAS_CFG_MALFORMED);
+
+    Start(FALSE);
+    length = FakeLe.ConfigLength;
+    for (i = 0; i < sizeof(values); i++) {
+        memcpy(small, FakeLe.Config, length);
+        small[offsets[i]] = values[i];
+        CHECK(TestScan(&scan, small, length, 32) ==
+              (i == 3 ? (ULONG)UAS_CFG_MALFORMED : (ULONG)UAS_CFG_BAD_PIPES));
+    }
+    memcpy(small, FakeLe.Config, length);
+    memcpy(small + length, duplicate, sizeof(duplicate));
+    length += sizeof(duplicate);
+    small[2] = (UCHAR)length;
+    small[36] = 5;
+    CHECK(TestScan(&scan, small, length, 32) == UAS_CFG_BAD_PIPES);
+    small[36] = 4;
+    CHECK(TestScan(&scan, small, length, 32) == UAS_CFG_BAD_PIPES);
+
+    CHECK(UasAlternateBegin(&scan, config, sizeof(config), offset, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MORE);
+    at = scan.Offset;
+    /* The host checkpoint invalidates the descriptor storage. */
+    scan.Alternate.Config = NULL;
+    CHECK(UasAlternateStep(&scan, 0) == UAS_CFG_STALE && scan.Offset == at);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_STALE);
+
+    /* A replacement configuration with a live, different generation is
+       seen at the checkpoint: the scan's own storage is cleared to zeros,
+       so a read of it would return malformed, not stale. */
+    Start(FALSE);
+    length = FakeLe.ConfigLength;
+    memcpy(small, FakeLe.Config, length);
+    CHECK(UasAlternateBegin(&scan, small, length, 32, 1) == UAS_CFG_MORE);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_MORE);
+    at = scan.Offset;
+    memset(small, 0, sizeof(small));
+    CHECK(UasAlternateStep(&scan, 2) == UAS_CFG_STALE && scan.Offset == at);
+    CHECK(UasAlternateStep(&scan, 2) == UAS_CFG_STALE && scan.Offset == at);
+    CHECK(UasAlternateStep(&scan, 1) == UAS_CFG_STALE && scan.Offset == at);
+    CHECK(scan.Alternate.Status == UAS_CFG_STALE);
+
+    /* UAS 1.0, 5.3.3: each endpoint's Pipe Usage descriptor follows it
+       (after its companion). A fifth endpoint with no usage after the four
+       pairs, and one before them, both with bNumEndpoints 5, are refused. */
+    length = FakeLe.ConfigLength;
+    memcpy(small, FakeLe.Config, length);
+    memcpy(small + length, extra, sizeof(extra));
+    small[2] = (UCHAR)(length + sizeof(extra));
+    small[36] = 5;
+    CHECK(TestScan(&scan, small, length + sizeof(extra), 32) == UAS_CFG_BAD_PIPES);
+    memcpy(small, FakeLe.Config, 41);
+    memcpy(small + 41, extra, sizeof(extra));
+    memcpy(small + 41 + sizeof(extra), FakeLe.Config + 41, length - 41);
+    small[2] = (UCHAR)(length + sizeof(extra));
+    small[36] = 5;
+    CHECK(TestScan(&scan, small, length + sizeof(extra), 32) == UAS_CFG_BAD_PIPES);
+
+    Start(TRUE);
+    CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 44) == UAS_CFG_OK);
+    CHECK(scan.Alternate.Info.MaxStreams[1] == 32);
+    CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_OK);
+    CHECK(Inst != NULL && PipesOpen() == 4 && FakeLe.Dev.Alt[0] == 1);
+    Done(__LINE__);
+
+    /* USB 3.2, 9.6.7: the companion follows its endpoint immediately. One
+       placed after an unrelated descriptor is refused. */
+    Start(TRUE);
+    length = FakeLe.ConfigLength;
+    CHECK(FakeLe.Config[70] == 7 && FakeLe.Config[72] == 0x82 &&
+          FakeLe.Config[77] == 6 && FakeLe.Config[78] == 0x30 && FakeLe.Config[80] == 5);
+    memcpy(small, FakeLe.Config, 77);
+    memcpy(small + 77, unrelated, sizeof(unrelated));
+    memcpy(small + 77 + sizeof(unrelated), FakeLe.Config + 77, length - 77);
+    small[2] = (UCHAR)(length + sizeof(unrelated));
+    CHECK(TestScan(&scan, small, length + sizeof(unrelated), 44) == UAS_CFG_MALFORMED);
+
+    /* Omit only the status endpoint's companion. */
+    memcpy(small, FakeLe.Config, 77);
+    memcpy(small + 77, FakeLe.Config + 83, length - 83);
+    small[2] = (UCHAR)(length - 6);
+    CHECK(TestScan(&scan, small, length - 6, 44) == UAS_CFG_MALFORMED);
+
+    /* MaxStreams 16 is the largest bulk value; 17 and above are reserved
+       and refused, as the lower edge's stream count refuses them. */
+    memcpy(small, FakeLe.Config, length);
+    small[80] = 16;
+    CHECK(TestScan(&scan, small, length, 44) == UAS_CFG_OK);
+    CHECK(scan.Alternate.Info.MaxStreams[1] == 0x10000UL);
+    small[80] = 17;
+    CHECK(TestScan(&scan, small, length, 44) == UAS_CFG_MALFORMED);
+    small[80] = 0x1F;
+    CHECK(TestScan(&scan, small, length, 44) == UAS_CFG_MALFORMED);
+    Done(__LINE__);
+
+    /* The descriptor scan has no link speed; validated attach does. */
+    Start(FALSE);
+    FakeLe.Dev.Speed = RDCUCL_SPEED_SUPER;
+    CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 32) == UAS_CFG_OK);
+    CHECK(!scan.Alternate.Info.SuperSpeed);
+    CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_E_NOT_SUPPLIED);
+    CHECK(AttachLeft == NULL && !FakeLe.Dev.Selected[0]);
+    CHECK(FakeLe.PipeOpenCount == 0);
+    Done(__LINE__);
+
+    /* The legacy failure scenarios through the validated entry: nothing
+       left, the result cleared and the interface back at alternate 0. */
+    Start(TRUE);
+    FakeLe.StreamsLimit = 1;
+    CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 44) == UAS_CFG_OK);
+    AttachLeft = NULL;
+    CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_E_NOT_SUPPLIED);
+    CHECK(AttachLeft == NULL && PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
+    CHECK(Fk.Commands == 0);
+    Done(__LINE__);
+
+    Start(FALSE);
+    CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 32) == UAS_CFG_OK);
+    Fk.ReportFails = 0;
+    Fk.Off = TRUE;
+    at = Now();
+    AttachLeft = NULL;
+    CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_E_TIMEOUT);
+    CHECK(Now() - at >= 10000UL);
+    Fk.Off = FALSE;
+    CHECK(AttachLeft == NULL && PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
+    Done(__LINE__);
+
+    Start(FALSE);
+    FakeLe.MaxTransfer = 32;        /* fits the command pipe, not the status pipe */
+    CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 32) == UAS_CFG_OK);
+    AttachLeft = NULL;
+    CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_E_PARAM);
+    CHECK(AttachLeft == NULL && PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
+    CHECK(FakeLe.PipeOpenCount == 1 && FakeLe.PipeCloseCount == 1);
+    Done(__LINE__);
+}
 
 static void TestAttach(void)
 {
@@ -681,11 +983,12 @@ static void TestAttachRefused(void)
     CHECK(PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
     Done(__LINE__);
 
-    /* A pipe that cannot be opened. */
+    /* The command pipe opens before the status pipe fails. */
     Start(FALSE);
-    FakeLe.MaxTransfer = 16;        /* below the status pipe's 288 bytes */
+    FakeLe.MaxTransfer = 32;        /* fits the command pipe, not the status pipe */
     CHECK(Attach(FALSE) == RDCUCL_E_PARAM);
     CHECK(PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
+    CHECK(FakeLe.PipeOpenCount == 1 && FakeLe.PipeCloseCount == 1);
     Done(__LINE__);
 }
 
@@ -6494,6 +6797,9 @@ RDCU_TEST_MAIN_VOID(rdcuastxBody)
     TestOpticalRecoveryPolicy();
     TestOpticalClock();
     TestAttach();
+    TestAlternateBegin();
+    TestAlternateStep();
+    TestValidatedAttach();
     TestCommandSize();
     TestStoreJet(TRUE);
     TestStoreJet(FALSE);
