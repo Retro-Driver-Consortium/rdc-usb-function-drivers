@@ -133,15 +133,30 @@ The PortCls file is C++, as question 24 allows; the glue, like the engine, is C.
 
 **On the executor.** `RdcuMdSetState` is to run "not beside another work entry of the instance" (`rdcumden.h`): its drain of an OUT pipe and `Work`'s cancel of a transfer past its time both end the same transfer (`DrainOut` and `MdWork`'s `ACT_CANCEL`, each through `CancelOut`). The glue runs it through `RdcuClWhCall` (record 0031, section 13), and the engine's `Suspend` and `Resume` through `RdcuClWhSuspend` and `RdcuClWhResume`, from the adapter's `PowerChangeState`: `Suspend` when the device leaves D0, `Resume` when it is back, each once for a change. Reads, writes, names and notifications are the engine's "work, deferred" functions and are called on the caller's thread, as `usbmidi.cpp` called its transport's.
 
+When the turn owner's Suspend or Resume call answers RDCUCL_E_BUSY
+(record 0031, section 18), the glue posts the power entry. It records
+the requested power state when the post succeeds. Later turns run
+behind the post. The device may leave D0 before the posted Suspend
+runs because the turn owner cannot wait. A post that runs out of memory is logged and leaves
+the glue's power state as it was. The gate lock is released for host
+calls.
+
 **The gate** (question 778). Every call that reaches the engine enters the glue's gate; the stop (a surprise removal, a stop, a removal, or a start that fails after it began) closes the gate, waits for every call inside it to leave, takes every port's notification away (the engine's rule before `Detach`), then stops the host (`RdcuClWhStop`, `RdcuClWhDelete`). So no call reaches an instance once its detach has begun, and a state change that is draining an OUT transfer when the stop comes is let finish. A notification taken away at the closed gate (a filter released while the stop runs) returns only once the stop has taken every one away and none runs, as a taking away on the open gate returns once none of it runs.
 
 **At the closed gate, and once the device has left** (question 779), the glue answers as `umusb.c` answered once stopped, so that a client can drain and close its streams before PortCls sees the removal (`usbmidi.cpp`'s comment at the surprise removal, kept): a write takes every byte and drops it; a read gives none; leaving RUN is taken; RUN is refused `STATUS_DEVICE_NOT_READY`; a notification is refused and taking one away is taken (once the stop has taken them all). A write to a port whose pipe has ended answers the same (the engine's `RDCUCL_E_GONE`, which section 3.3 leaves to the front end: "a front end may discard").
 
-**KS states.** STOP to `RDCUMD_STOP`, ACQUIRE and PAUSE to `RDCUMD_PAUSE`, RUN to `RDCUMD_RUN` (section 6); the numbers of `ks.h` are checked at the C++ file's compile.
+**KS states.** STOP to `RDCUMD_STOP`, ACQUIRE and PAUSE to `RDCUMD_PAUSE`, RUN to `RDCUMD_RUN` (section 6); the numbers of `ks.h` are checked at the C++ file's compile. When the host refuses STOP, ACQUIRE or PAUSE on the turn owner's
+thread, the glue posts the state change and answers success if it was
+queued. It copies the direction, port and state with the target core
+instance, which lives until the host detaches. A failed allocation
+is logged and answers STATUS_INSUFFICIENT_RESOURCES. A busy RUN or a
+busy answer from the engine answers STATUS_DEVICE_BUSY. The shared
+MIDI gates drain before the outer host stops, and the host discards
+any queued posts before detaching its children.
 
 ### 7.4 Tests
 
-`tests/host/rdcumdwt.c`, by `scripts/test-urbad.ps1` (legs `w-msvc6-c`, `w-msvc6-o2`, `w-ow`, `w-wdk71-amd64`): the glue, the engine, the WDM host and the URB adapter together, over the small kernel and fake bus of `tests/host/rdcuclwx.c` (which it includes, as `rdcumsbw.c` does), the host's threads made as record 0031, section 13 has them, with a USB MIDI 1.0 device of the test's own (two cables each way on bulk endpoints 0x01 and 0x81, after an audio control interface). Read: the start, the engine attached on the executor, the filters, ports and names, the IN transfers kept; a note sent and one received, the notifications; every abort of the engine's pipes made on the executor, never on the caller's thread, through a STOP and an ACQUIRE while the device keeps an OUT transfer (the transfer given its 2 s, then cancelled), a transfer past its time cancelled by `Work`, a suspend and a resume; ACQUIRE keeping what is queued and STOP dropping it; the device gone; the stop while a state change is inside the gate (the stop waits for it), a notification taken away by another thread meanwhile (it returns only once the stop has taken every one away), and every call at the closed gate; a device with no MIDI interface refused; no memory, thread, lock or DPC left. Thirteen altered copies of `rdcumdwg.c` are each caught by these cases. The PortCls file is read by its build alone (section 7.6). The readings: `docs/testing/midi-front-end.md`.
+`tests/host/rdcumdwt.c`, by `scripts/test-urbad.ps1` (legs `w-msvc6-c`, `w-msvc6-o2`, `w-ow`, `w-wdk71-amd64`): the glue, the engine, the WDM host and the URB adapter together, over the small kernel and fake bus of `tests/host/rdcuclwx.c` (which it includes, as `rdcumsbw.c` does), the host's threads made as record 0031, section 13 has them, with a USB MIDI 1.0 device of the test's own (two cables each way on bulk endpoints 0x01 and 0x81, after an audio control interface). Read: the start, the engine attached on the executor, the filters, ports and names, the IN transfers kept; a note sent and one received, the notifications; every abort of the engine's pipes made on the executor, never on the caller's thread, through a STOP and an ACQUIRE while the device keeps an OUT transfer (the transfer given its 2 s, then cancelled), a transfer past its time cancelled by `Work`, a suspend and a resume; ACQUIRE keeping what is queued and STOP dropping it; the device gone; the stop while a state change is inside the gate (the stop waits for it), a notification taken away by another thread meanwhile (it returns only once the stop has taken every one away), and every call at the closed gate; a device with no MIDI interface refused; no memory, thread, lock or DPC left. The turn-owner cases reenter power and state calls to read busy Resume, STOP and PAUSE, with altered copies to check the posted changes and busy replies. The PortCls file is read by its build alone (section 7.6). The readings: `docs/testing/midi-front-end.md`.
 
 ### 7.5 The installation file (question 781)
 

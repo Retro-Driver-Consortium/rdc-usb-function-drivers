@@ -63,6 +63,12 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "early-noholds-wait"; File = "rdcusrwd.c"; Old = 'RdcuClAwWaitSignal(&d->NoHolds);';
+       New = '(void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);';
+       Expected = "early serial removal wait: wait for the last hold before deleting the device" },
+    @{ Name = "early-start-wait"; File = "rdcusrwd.c";
+       Old = 'RdcuClAwWaitSignal(&done);'; New = '(void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);';
+       Expected = "early start wait: the serial driver waits for the lower completion" },
     @{ Name = "total-wraps"; File = "rdcusrnp.c"; Old = "    if (m != 0 && n > RDCUSR_NT_TOTAL_MAX / m) {`r`n        return RDCUSR_NT_TOTAL_MAX;`r`n    }`r`n"; New = "" },
     @{ Name = "first-byte-any-constant"; File = "rdcusrnp.c"; Old = "c != 0 && c != RDCUSR_NT_MAXULONG) {"; New = "c != 0) {" },
     @{ Name = "interval-from-start"; File = "rdcusrnp.c"; Old = "NP_SINCE(now, last) >= plan->Interval"; New = "NP_SINCE(now, start + 0 * last) >= plan->Interval" },
@@ -234,7 +240,13 @@ try {
                 if ($exe -eq "") { $built = $false; continue }
                 $r = Run-One $exe
                 $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
-                if ($r.Code -lt 0 -or ($r.Code -ne 0 -and $said.Count -gt 0)) { $hit = $true }
+                if ($mu.ContainsKey("Expected")) {
+                    $failed = $said | Where-Object { $_ -clike "*: $($mu.Expected)" } | Select-Object -First 1
+                    if ($r.Code -ne 0 -and $failed) {
+                        Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"
+                        $hit = $true
+                    }
+                } elseif ($r.Code -lt 0 -or ($r.Code -ne 0 -and $said.Count -gt 0)) { $hit = $true }
             }
             if (-not $built) { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
             if (-not $hit) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }

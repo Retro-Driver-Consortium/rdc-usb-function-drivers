@@ -44,6 +44,7 @@ ntoskrnl.exe!IofCompleteRequest
 ntoskrnl.exe!KeCancelTimer
 ntoskrnl.exe!KeClearEvent
 ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeGetCurrentThread
 ntoskrnl.exe!KeInitializeDpc
 ntoskrnl.exe!KeInitializeEvent
 ntoskrnl.exe!KeInitializeSpinLock

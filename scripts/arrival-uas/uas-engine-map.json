@@ -1478,7 +1478,8 @@
    "line": 43,
    "class": "W",
    "place": "replaced",
-   "by": "RdcuClEventWait"
+   "by": "RdcuClAwWaitSignal via UasFeWaitSignal, and RdcuClEventWait",
+   "note": "The engine uses the contract event wait. The untimed wait loop from uas_entry.c lives in src/adapt/rdcuclaw.c and stalls the processor for 1 ms before each retry (record 0031, section 18)."
   },
   {
    "file": "uas_entry.c",

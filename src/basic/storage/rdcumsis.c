@@ -2170,9 +2170,11 @@ static long IsAsyncLeft(const RDCUMS_IS_BLK *b, unsigned long Now)
     return RDCUST_LEFT(Now, b->AsyncDue);
 }
 
-/* DPC or IOS timeout event, no lock held. Timer expiry and AEP use the
-   same claims. A final calldown scan only programs the timer. */
-static int IsWatchScan(void *Iop, int Kick, int Answers, RDCU_IOT_TIMER_STAMPS *Timer)
+/* DPC or IOS timeout event, no lock held on entry. The side lock covers
+   the scan and timer programming. A calldown preamble skips wakes for
+   actions due now, and the final scan only updates the timer. */
+static int IsWatchScan(void *Iop, int Kick, int Answers, int Preamble,
+                       RDCU_IOT_TIMER_STAMPS *Timer)
 {
     RDCUMS_IS_IO *finished = 0;
     RDCUMS_IS_IO *io;
@@ -2209,6 +2211,9 @@ static int IsWatchScan(void *Iop, int Kick, int Answers, RDCU_IOT_TIMER_STAMPS *
             long left = IsAsyncLeft(b, now);
 
             if (left <= 0) {
+                if (Preamble) {
+                    continue;
+                }
                 ready |= Kick;
                 left = 1;
             }
@@ -2217,8 +2222,9 @@ static int IsWatchScan(void *Iop, int Kick, int Answers, RDCU_IOT_TIMER_STAMPS *
             }
         }
         if (delay == 0) {
-            if (IsTimerDue != 0) {
-                IsTimer(0, Timer);
+            /* The one-shot may still cover the next command. Forget a
+               missed expiry before its due time can look future again. */
+            if (IsTimerDue != 0 && RDCUST_LEFT(now, (unsigned long)IsTimerDue) <= 0) {
                 IsTimerDue = 0;
             }
         } else {
@@ -2267,7 +2273,7 @@ static int IsWatchScan(void *Iop, int Kick, int Answers, RDCU_IOT_TIMER_STAMPS *
 void RdcuMsIsWatchdog(void)
 {
     if (IsTimer != 0) {
-        (void)IsWatchScan(0, 1, IS_DPC_BATCH, 0);
+        (void)IsWatchScan(0, 1, IS_DPC_BATCH, 0, 0);
     }
 }
 
@@ -2468,8 +2474,9 @@ static void IsAsyncRun(RDCUMS_IS_BLK *b
     Env->Unlock();
 }
 
-/* Calldown DPC, no lock held. The watchdog can register new work but
-   this DPC alone takes an IOP from registration to submission. */
+/* Calldown DPC, no lock held on entry. The watchdog can register new work
+   but this turn alone takes an IOP from registration to submission. Its
+   final watchdog scan covers actions queued after dispatch. */
 #ifdef RDCU_IP_PREAMBLE
 int RdcuMsIsTimedDpc(ULONG Kind)
 #else
@@ -2519,12 +2526,12 @@ int RdcuMsIsDpc(void)
         if (preamble.Start != 0) {
             preamble.Registered = RdcuIoTrNow();
             preamble.Timer.Start = preamble.Timer.End = 0;
-            (void)IsWatchScan(0, 0, IS_DPC_BATCH, &preamble.Timer);
+            (void)IsWatchScan(0, 0, IS_DPC_BATCH, 1, &preamble.Timer);
             preamble.Watched = RdcuIoTrNow();
         } else
 #endif
         {
-            (void)IsWatchScan(0, 0, IS_DPC_BATCH, 0);
+            (void)IsWatchScan(0, 0, IS_DPC_BATCH, 1, 0);
         }
     }
     for (count = 0; count < IS_DPC_BATCH && (io = Env->Pop(0)) != 0; count++) {
@@ -2610,7 +2617,7 @@ int RdcuMsIsDpc(void)
     more |= registered == IS_DPC_BATCH || dispatched == IS_DPC_BATCH ||
             actions == IS_DPC_BATCH;
     if (IsTimer != 0) {
-        (void)IsWatchScan(0, 0, 0, 0);
+        (void)IsWatchScan(0, 0, 0, 0, 0);
     }
 #ifdef RDCU_IP_PREAMBLE
     if (preamble.Start != 0) {
@@ -3611,7 +3618,7 @@ static unsigned int IsTimeout(RDCUMS_IS_AEP *A)
         return RDCUMS_IS_AEP_FAILURE;
     }
     if (IsTimer != 0) {
-        return IsWatchScan(A->Iop, 0, 1, 0) ? RDCUMS_IS_AEP_SUCCESS : RDCUMS_IS_AEP_FAILURE;
+        return IsWatchScan(A->Iop, 0, 1, 0, 0) ? RDCUMS_IS_AEP_SUCCESS : RDCUMS_IS_AEP_FAILURE;
     }
     Env->Lock();
     for (r = IsRecs; r != 0 && Io == 0; r = r->Next) {
@@ -4072,7 +4079,7 @@ static void IsLeft(PVOID Fe, RDCUMS_UNIT *Unit)
     }
     answered = IsDrain(r, 0);
     if (IsTimer != 0) {
-        (void)IsWatchScan(0, 0, 0, 0);
+        (void)IsWatchScan(0, 0, 0, 0, 0);
     }
     if (answered != 0) {
         Env->Log("rdcumsis: unit %lu left: %lu IOPs in the unit core answered as no device\n", number, answered);

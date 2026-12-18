@@ -114,6 +114,8 @@ host suite: the CDC-ECM test miniport
 check: the settings are documented
 check: the settings check, its self-test
 check: the settings check, its synthetic trees and altered copies
+check: keyboard input stays out of logs
+check: the keyboard logging check, its self-test
 check: the Windows ME PTP camera INF
 check: the MIDI and audio INFs
 check: the UAS INF

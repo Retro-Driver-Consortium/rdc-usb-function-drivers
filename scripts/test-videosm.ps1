@@ -78,6 +78,12 @@ $NL = "`r`n"
 # replacement) of rdcuvdsm.c, each fragment found in it exactly once; a
 # fragment that begins with a line break ($NL) fixes the line's indent.
 $Mutants = @(
+    @{ Name = "early-job-wait"; Rule = "a job wait that returns early is accepted";
+       Expected = "early video job wait: retry before using the job slot";
+       Edits = @(, @('RdcuClAwWaitSignal(&d->JobReady);', '(void)KeWaitForSingleObject(&d->JobReady, Executive, KernelMode, FALSE, NULL);')) },
+    @{ Name = "early-exit-wait"; Rule = "an exit wait that returns early is accepted";
+       Expected = "early video exit wait: retry before accepting the exit fence";
+       Edits = @(, @('RdcuClAwWaitSignal(&d->Exited);', '(void)KeWaitForSingleObject(&d->Exited, Executive, KernelMode, FALSE, NULL);')) },
     @{ Name = "failed-start-join-once"; Rule = "a failed start answered after one join that did not take the thread's end";
        Edits = @(, @(("            while (!d->JoinOk) {",
                  "                LARGE_INTEGER t;",
@@ -147,7 +153,7 @@ $Mutants = @(
     @{ Name = "stop-busy-taken"; Rule = "a stop the core refuses as busy completed as if the camera had stopped (question 922)";
        Edits = @(, @("        if (r != RDCUCL_E_BUSY) return r;", "        if (1) return (r == RDCUCL_E_BUSY) ? RDCUCL_OK : r;")) },
     @{ Name = "boot-pause-restored"; Rule = "a timed pause in place of the start's item having left this image (question 894)";
-       Edits = @(, @("    KeWaitForSingleObject(&d->Boot.Done, Executive, KernelMode, FALSE, NULL);$NL", "    KeWaitForSingleObject(&d->Boot.Done, Executive, KernelMode, FALSE, NULL);$NL    {$NL        LARGE_INTEGER p;$NL        p.QuadPart = -100000;$NL        (void)KeDelayExecutionThread(KernelMode, FALSE, &p);$NL    }$NL")) },
+       Edits = @(, @("    RdcuClAwWaitSignal(&d->Boot.Done);$NL", "    RdcuClAwWaitSignal(&d->Boot.Done);$NL    {$NL        LARGE_INTEGER p;$NL        p.QuadPart = -100000;$NL        (void)KeDelayExecutionThread(KernelMode, FALSE, &p);$NL    }$NL")) },
     @{ Name = "write-after-end-step"; Rule = "the device's storage written by the end's Low step after it asks the LowToHigh step";
        Edits = @(, @("    StreamClassCallAtNewPriority(NULL, d, LowToHigh, VsEnd, d);", "    StreamClassCallAtNewPriority(NULL, d, LowToHigh, VsEnd, d); d->Joined = FALSE;")) },
     @{ Name = "range-kind-wrong"; Rule = "a control's range given as plain ranges, not stepped";
@@ -457,6 +463,13 @@ foreach ($c in $Compiler) {
             if ($mrc -eq 0) {
                 Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
                 return "not caught"
+            }
+            if ($mu.ContainsKey("Expected")) {
+                $summary = $mout | Where-Object { $_ -clike "FAIL*: $($mu.Expected)" } | Select-Object -First 1
+                if (-not $summary) {
+                    Write-Host ("{0} mutant {1}: NOT CAUGHT BY THE EXPECTED CHECK" -f $c, $mu.Name)
+                    return "not caught"
+                }
             }
             Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
             return "caught"

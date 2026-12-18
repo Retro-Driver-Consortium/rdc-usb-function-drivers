@@ -868,7 +868,7 @@ static int WdBootClose(void *Context)
     IoGetNextIrpStackLocation(irp)->Parameters.Others.Argument1 = &urb;
     status = IoCallDriver(b->Device->Lower, irp);
     if (status == STATUS_PENDING) {
-        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&done);
         status = reply.Status;
     }
     b->MayHaveSelected = FALSE;
@@ -904,7 +904,7 @@ static ULONG WdBootBind(WD_DEV *d)
     }
     s = IoCallDriver(d->Lower, irp);
     if (s == STATUS_PENDING) {
-        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&done);
         s = reply.Status;
     }
     if (WdPdoAbsent(s, reply.Information)) {
@@ -994,8 +994,8 @@ static void WdBootDetach(WD_DEV *d)
     WdBoot.Detaching = TRUE;
     WdBoot.Open = FALSE;
     KeReleaseSpinLock(&WdListLock, irql);
-    (void)KeWaitForSingleObject(&WdBoot.WorkerIdle, Executive, KernelMode, FALSE, NULL);
-    (void)KeWaitForSingleObject(&WdBoot.Idle, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&WdBoot.WorkerIdle);
+    RdcuClAwWaitSignal(&WdBoot.Idle);
     KeAcquireSpinLock(&WdListLock, &irql);
     WdBoot.Route.State = RDCUMS_BR_FAULTED;
     WdBoot.ShuttingDown = FALSE;
@@ -1220,7 +1220,7 @@ static void WdUnbind(WD_DEV *d)
     }
     KeReleaseSpinLock(&WdListLock, irql);
     if (boot) {
-        (void)KeWaitForSingleObject(&WdBoot.Idle, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&WdBoot.Idle);
     }
 #endif
     if (host == NULL) {
@@ -1286,7 +1286,7 @@ static NTSTATUS WdDownWait(WD_DEV *d, PIRP Irp)
     IoSetCompletionRoutine(Irp, WdStarted, &done, TRUE, TRUE, TRUE);
     s = IoCallDriver(d->Lower, Irp);
     if (s == STATUS_PENDING) {
-        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&done);
         s = Irp->IoStatus.Status;
     }
     return s;
@@ -1321,7 +1321,7 @@ static NTSTATUS WdRemove(WD_DEV *d, PDEVICE_OBJECT Fdo, PIRP Irp)
     WdRelease(d);
     WdRelease(d);
     WD_P("fdo-remove down fdo=%08lx status=%08lx", Fdo, s);
-    (void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&d->NoHolds);
     WD_P("fdo-remove no holds fdo=%08lx", Fdo, 0);
     KeAcquireSpinLock(&WdListLock, &irql);
     for (at = &WdList; *at != NULL && *at != d; at = &(*at)->Next) {
@@ -1612,7 +1612,7 @@ static void WdPowerEnd(WD_DEV *d)
     d->PowerEnding = TRUE;
     KeReleaseSpinLock(&d->PowerLock, irql);
     (void)KeSetEvent(&d->PowerEvent, IO_NO_INCREMENT, FALSE);
-    (void)KeWaitForSingleObject(&d->PowerEnded, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&d->PowerEnded);
     if (d->PowerJoin) {
         if (d->PowerObject != NULL)
             (void)KeWaitForSingleObject(d->PowerObject, Executive, KernelMode, FALSE, NULL);

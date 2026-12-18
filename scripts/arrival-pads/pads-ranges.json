@@ -1361,6 +1361,20 @@
       "source": "xpad98/usbio.c",
       "kind": "replace",
       "lines": [
+        421,
+        421
+      ],
+      "sha1": "53a5bbdf59bec37dbcf99e9bd80fb186dc064301",
+      "text": [
+        "            XPT(\"in-len\", x->Urb.Int.TransferBufferLength, 0, 0);"
+      ],
+      "reason": "Keep only the interrupt-IN transfer length (record 0110)."
+    },
+    {
+      "dest": "src/manufacturer/gamepad/rdcupad/rdcupdub.c",
+      "source": "xpad98/usbio.c",
+      "kind": "replace",
+      "lines": [
         457,
         461
       ],

@@ -493,6 +493,17 @@ static const UCHAR DescPtp[] = {
     0xC0
 };
 
+/* An absolute pointer on report 1, with a two-byte logical maximum of 32767. */
+static const UCHAR DescAbs32767[] = {
+    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xA1, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, 0x81, 0x02,
+    0x75, 0x05, 0x95, 0x01, 0x81, 0x03,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+    0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0x05, 0x0C, 0x0A, 0x38, 0x02, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0xC0, 0xC0
+};
+
 /* ---- the tests ---- */
 
 static void TestKinds(void)
@@ -741,6 +752,45 @@ static void TestTransfers(void)
     EQ(Allocs, Frees, "transfers: every allocation given back");
 }
 
+static void TestAbsRange(void)
+{
+    static const struct {
+        USHORT RawX, RawY;
+        LONG X, Y;
+    } cases[] = {
+        { 32767, 32767, 65535, 65535 },
+        { 16384, 16384, 32768, 32768 },
+        {     0,     0,     0,     0 },
+        { 32767,     0, 65535,     0 },
+        {     0, 32767,     0, 65535 },
+        { 32768, 32768, 65535, 65535 }
+    };
+    UCHAR r[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };
+    RDCUHID_RP *rp;
+    unsigned int i;
+
+    rp = Open(DescAbs32767, sizeof(DescAbs32767), RDCUHID_K_ALL);
+    CHECK(rp != NULL, "absolute pointer of report 1: opened");
+    if (rp != NULL) {
+        EQ(NTook, 1, "absolute pointer of report 1: one kind taken");
+        EQ(Took[0].Kind, RDCUHID_POINTER, "absolute pointer of report 1: taken as a pointer");
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+            RdcuClUtPut16(r + 2, cases[i].RawX);
+            RdcuClUtPut16(r + 4, cases[i].RawY);
+            Clear();
+            RdcuHidRpInput(rp, r, sizeof(r));
+            EQ(NMou, 1, "absolute pointer of report 1: one event");
+            if (NMou == 1) {
+                CHECK(Mou[0].Absolute, "absolute pointer of report 1: absolute event");
+                EQ(Mou[0].X, cases[i].X, "absolute pointer of report 1: scaled X");
+                EQ(Mou[0].Y, cases[i].Y, "absolute pointer of report 1: scaled Y");
+            }
+        }
+        RdcuHidRpClose(rp);
+    }
+    EQ(Allocs, Frees, "absolute pointer of report 1: every allocation given back");
+}
+
 static void TestLeds(void)
 {
     RDCUHID_RP *rp;
@@ -969,6 +1019,7 @@ RDCU_TEST_MAIN_VOID(rdcuhdthBody)
     TestShared();
     TestNotTaken();
     TestTransfers();
+    TestAbsRange();
     TestLeds();
     TestDevMode();
     TestPtpModes();

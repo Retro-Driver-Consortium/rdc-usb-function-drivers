@@ -77,20 +77,13 @@ NTSTATUS UasFeComplete(PIRP irp, NTSTATUS status, ULONG_PTR information)
 }
 
 /*
- * Adapted from xHCI98 3.6.0.0, src/uas/uas_entry.c:35-53, UasWaitEvent
- * (GPL-2.0-or-later, original author Yeo Kheng Meng).
  * Windows 98 can return before the event is signalled. The signaller
- * may still own the object that the caller is about to release.
+ * may still own the object that the caller is about to release. The
+ * loop and where it came from are at RdcuClAwWaitSignal (rdcuclaw.c).
  */
 void UasFeWaitSignal(PKEVENT event)
 {
-    LARGE_INTEGER due;
-
-    while (KeWaitForSingleObject(event, Executive, KernelMode, FALSE,
-                                 NULL) != STATUS_SUCCESS) {
-        due.QuadPart = -10000;
-        (void)KeDelayExecutionThread(KernelMode, FALSE, &due);
-    }
+    RdcuClAwWaitSignal(event);
 }
 
 static BOOLEAN FdHold(UAS_FDO *fdo)
@@ -364,7 +357,7 @@ static void FdTeleSend(UAS_FDO *fdo)
             return;
         }
         /* completed between the wait and the lock: its event is set next */
-        (void)KeWaitForSingleObject(&t->Done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&t->Done);
     }
     UasBrDone(&fdo->Br, FdTeleAnswer(t->Status));
 }
@@ -631,7 +624,7 @@ static void FdThreadEnd(UAS_FDO *fdo)
     fdo->Ending = TRUE;
     KeReleaseSpinLock(&fdo->Lock, irql);
     (void)KeSetEvent(&fdo->Wake, IO_NO_INCREMENT, FALSE);
-    (void)KeWaitForSingleObject(&fdo->Ended, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&fdo->Ended);
     if (!fdo->JoinThread) {
         pause.QuadPart = -100000;   /* 10 ms, relative, in 100 ns */
         (void)KeDelayExecutionThread(KernelMode, FALSE, &pause);

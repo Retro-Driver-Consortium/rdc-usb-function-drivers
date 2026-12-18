@@ -171,6 +171,9 @@ LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
     return was;
 }
 
+static int EarlyWait;
+static int SignalWaits;
+
 NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable, PVOID timeout)
 {
     PKEVENT e = (PKEVENT)o;
@@ -181,6 +184,10 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
     (void)alertable;
     (void)timeout;
     MUST(LocksHeld == 0, "no wait with a spin lock held");
+    if (EarlyWait && timeout == NULL) {
+        EarlyWait = 0;
+        return STATUS_UNSUCCESSFUL;
+    }
     if (!e->Signalled) {
         Waits++;
         Note("wait");
@@ -196,7 +203,15 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
         }
     }
     MUST(e->Signalled, "a wait that nothing else ends");
+    SignalWaits++;
     return STATUS_SUCCESS;
+}
+
+/* The adapter is replaced by the front-end suite. */
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+    }
 }
 
 PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag)
@@ -713,7 +728,10 @@ static void TestStart(void)
 
     /* the start: down first, pending, then the host */
     Order[0] = 0;
+    EarlyWait = 1;
+    SignalWaits = 0;
     s = Start();
+    CHECK(!EarlyWait && SignalWaits == 1, "an early start wait retries before HID uses the IRP");
     EQ(s, STATUS_SUCCESS, "the start");
     CHECK(strcmp(Order, "below-start create start ") == 0, "the start passed down first, the host made and started after");
     CHECK(StartLower == &Lower, "the host started on the device below the class's");

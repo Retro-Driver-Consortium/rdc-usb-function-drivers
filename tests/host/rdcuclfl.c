@@ -868,8 +868,10 @@ RDCUCL_STATUS RdcuClPipeClose(RDCUCL_PIPE *pipe)
 {
     if (!FakeLeAllowed("RdcuClPipeClose", FAKE_CTX_WORK))
         return RDCUCL_E_PARAM;
-    if (!FakeLePipeValid(pipe))
+    if (!FakeLePipeValid(pipe)) {
+        FakeLe.InvalidPipeCloses++;
         return RDCUCL_E_PARAM;
+    }
     if (FakeLeGated(TRUE, FALSE))
         return RDCUCL_E_BUSY;
     pipe->Draining = TRUE;
@@ -1156,6 +1158,8 @@ RDCUCL_STATUS RdcuClPipeReset(RDCUCL_PIPE *pipe)
         return RDCUCL_E_BUSY;
     pipe->Draining = TRUE;
     FakeLeOpWait(FALSE);
+    if (!FakeLePipeValid(pipe))
+        return RDCUCL_E_PARAM;
     /* Kept: nothing is sent, the pipe stays as it was. */
     if (FakeLeDrain(pipe, TRUE))
         return RDCUCL_E_KEPT;

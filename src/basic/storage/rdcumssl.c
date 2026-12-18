@@ -239,8 +239,9 @@ static BOOLEAN SlotToUnit(SCSI_REQ *r, SCSI_SLOT *s)
     q.Sense = r->Sense;
     q.SenseRoom = (UCHAR)sizeof(r->Sense);
     RdcuMsExecute(ui.Inst, &q);
-    /* a request whose buffer a kept transfer may hold is an error to the
-       hosts of the seam, whose adapter copies (roadmap question 507) */
+    /* The NT virtual SCSI port receives an ordinary error on a keep.
+       The URB still refers to the request's data buffer, which the port
+       can release on completion (issue 0006). */
     r->SrbStatus = (UCHAR)((q.Status == RDCUMS_S_NO_DEVICE) ? SRBST_SELECTION_TIMEOUT :
                            (q.Status == RDCUMS_S_KEPT) ? SRBST_ERROR : q.Status);
     r->ScsiStatus = q.ScsiStatus;

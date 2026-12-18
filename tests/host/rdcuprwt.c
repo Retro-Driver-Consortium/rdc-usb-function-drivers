@@ -34,6 +34,7 @@
 #include <string.h>
 #include <wdm.h>
 #include "rdcuclwh.h"
+#include "rdcuclaw.h"
 #include "rdcuclut.h"
 #include "rdcupren.h"
 #include "rdcuprwd.h"
@@ -113,6 +114,9 @@ static int Count(const char *s, const char *needle)
 /* ------------------------------------------------------------------ */
 
 static PIRP heldIrp;        /* a request the driver below answers later */
+static PKEVENT assignLock, noHolds, earlyTarget;
+static int captureNoHolds, targetReturned;
+static int earlyEventWait;  /* one untimed wait returns before completion */
 static int laterAnswers;    /* requests the driver below completed inside a wait */
 static long allocated;      /* pool blocks and devices not freed */
 static int heldAt[RACE_SLOTS];      /* spin locks each thread holds, the cancel lock too */
@@ -252,6 +256,13 @@ void KeInitializeEvent(PKEVENT e, int type, BOOLEAN state)
 {
     e->Type = type;
     e->Signalled = state;
+    if (type == SynchronizationEvent && state) {
+        assignLock = e;
+    }
+    if (captureNoHolds && type == NotificationEvent) {
+        noHolds = e;
+        captureNoHolds = 0;
+    }
 }
 
 LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
@@ -354,6 +365,20 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
             }
             RacePause();
         }
+    }
+    if (e == earlyTarget && timeout == NULL) {
+        if (!targetReturned) {
+            e->Signalled = 0;
+            targetReturned = 1;
+            return STATUS_UNSUCCESSFUL;
+        }
+        /* The owner gives up the port gate or the last hold on the retry. */
+        e->Signalled = 1;
+        earlyTarget = NULL;
+    }
+    if (earlyEventWait && timeout == NULL && !e->Signalled && heldIrp != NULL) {
+        earlyEventWait = 0;
+        return STATUS_UNSUCCESSFUL;
     }
     if (!e->Signalled && heldIrp != NULL) {
         /* the driver below answers while the driver waits, as from
@@ -892,6 +917,12 @@ NTSTATUS ZwClose(HANDLE h)
 /* The driver below                                                   */
 /* ------------------------------------------------------------------ */
 
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+    }
+}
+
 static NTSTATUS belowStatus;
 static int belowPending;        /* answer STATUS_PENDING and complete later */
 static int belowCalls;
@@ -1347,7 +1378,7 @@ void RdcuClWhDelete(RDCUCL_HOST *h)
 }
 
 static int whCalls;                 /* functions run on the executor */
-static RDCUCL_STATUS whCallAnswer;  /* RDCUCL_E_CANCELLED: the detach began before the call was taken */
+static RDCUCL_STATUS whCallAnswer;  /* An injected executor refusal. */
 
 /* The executor, as rdcuclwh.h has it: the function run between two work
    entries, from a caller at PASSIVE_LEVEL with no lock held, once the
@@ -1365,8 +1396,11 @@ RDCUCL_STATUS RdcuClWhCall(RDCUCL_HOST *h, RDCUCL_WH_FN fn, PVOID context)
     if (RaceOn) {
         RaceUnlock(1);
     }
-    if (!h->Started || whCallAnswer != RDCUCL_OK) {
+    if (!h->Started) {
         return RDCUCL_E_CANCELLED;
+    }
+    if (whCallAnswer != RDCUCL_OK) {
+        return whCallAnswer;
     }
     fn(h->Inst, context);
     return RDCUCL_OK;
@@ -2315,7 +2349,7 @@ static void TestPowerOrder(void)
 static void TestExecutor(void)
 {
     static UCHAR out[4];
-    int w0;
+    int w0, busy;
 
     /* the callbacks' bind and the three waiting controls are made on the
        instance's executor (record 0040, section 3.1) */
@@ -2335,17 +2369,18 @@ static void TestExecutor(void)
     (void)driver.MajorFunction[IRP_MJ_DEVICE_CONTROL](fdo, &irp);
     check(whCalls == w0 + 2 && softResets == 1, "SOFT_RESET made on the executor");
 
-    /* a call the executor refuses (the detach begun): not ready, the engine
-       not called */
-    whCallAnswer = RDCUCL_E_CANCELLED;
-    InitIrp(&irp, IRP_MJ_DEVICE_CONTROL);
-    irp.Stack[irp.Cur].Parameters.DeviceIoControl.IoControlCode = IOCTL_USBPRINT_GET_1284_ID;
-    irp.Stack[irp.Cur].Parameters.DeviceIoControl.OutputBufferLength = 4;
-    irp.AssociatedIrp.SystemBuffer = out;
-    (void)driver.MajorFunction[IRP_MJ_DEVICE_CONTROL](fdo, &irp);
-    check(irp.Completed == 1 && irp.IoStatus.Status == STATUS_DEVICE_NOT_READY &&
-          irp.IoStatus.Information == 0 && devIds == 0,
-          "a control the executor refuses answers not ready, the engine not called");
+    for (busy = 0; busy <= 1; busy++) {
+        whCallAnswer = busy ? RDCUCL_E_BUSY : RDCUCL_E_CANCELLED;
+        InitIrp(&irp, IRP_MJ_DEVICE_CONTROL);
+        irp.Stack[irp.Cur].Parameters.DeviceIoControl.IoControlCode = IOCTL_USBPRINT_GET_1284_ID;
+        irp.Stack[irp.Cur].Parameters.DeviceIoControl.OutputBufferLength = 4;
+        irp.AssociatedIrp.SystemBuffer = out;
+        (void)driver.MajorFunction[IRP_MJ_DEVICE_CONTROL](fdo, &irp);
+        check(irp.Completed == 1 && irp.IoStatus.Status == (busy ? STATUS_DEVICE_BUSY : STATUS_DEVICE_NOT_READY) &&
+              irp.IoStatus.Information == 0 && devIds == 0,
+              busy ? "a control on the turn owner answers busy, the engine not called" :
+                     "a control the executor refuses answers not ready, the engine not called");
+    }
     whCallAnswer = RDCUCL_OK;
     Removed();
 
@@ -2839,6 +2874,8 @@ static void TestGatewayData(void)
     irp.Stack[irp.Cur].Parameters.DeviceIoControl.OutputBufferLength = 7;
     check(driver.MajorFunction[IRP_MJ_DEVICE_CONTROL](fdo, &irp) == STATUS_INVALID_PARAMETER,
           "buffered write requires capacity for the reported bytes");
+    /* a completed request has no current stack location to write to */
+    InitIrp(&irp, IRP_MJ_DEVICE_CONTROL);
     irp.Stack[irp.Cur].Parameters.DeviceIoControl.OutputBufferLength = RDCUPR_DATA_MAX + 1;
     irp.Stack[irp.Cur].Parameters.DeviceIoControl.IoControlCode = codes[1];
     check(driver.MajorFunction[IRP_MJ_DEVICE_CONTROL](fdo, &irp) == STATUS_INVALID_PARAMETER,
@@ -2965,6 +3002,48 @@ static void TestCreateClose(void)
     fdo = NULL;
 }
 
+static void TestEarlyStartWait(void)
+{
+    NTSTATUS s;
+
+    Reset();
+    check(Add() == STATUS_SUCCESS, "early start wait: a device added");
+    belowPending = 1;
+    earlyEventWait = 1;
+    s = Pnp(IRP_MN_START_DEVICE);
+    check(s == STATUS_SUCCESS && !earlyEventWait && laterAnswers == 1 && heldIrp == NULL,
+          "early start wait: the printer waits for the lower completion");
+    /* The altered copy can leave a completion pointing at a dead stack event. */
+    heldIrp = NULL;
+    belowPending = 0;
+    earlyEventWait = 0;
+    Removed();
+}
+
+static void TestEarlyRundownWaits(void)
+{
+    NTSTATUS status;
+
+    Reset();
+    captureNoHolds = 1;
+    check(Add() == STATUS_SUCCESS && noHolds != NULL && assignLock != NULL,
+          "early printer waits: the device and both events are set up");
+    targetReturned = 0;
+    earlyTarget = assignLock;
+    status = Pnp(IRP_MN_START_DEVICE);
+    check(status == STATUS_SUCCESS && targetReturned && earlyTarget == NULL && writtenPort == 1,
+          "early printer assignment wait: acquire the gate before assigning a port");
+
+    targetReturned = 0;
+    earlyTarget = noHolds;
+    status = Pnp(IRP_MN_REMOVE_DEVICE);
+    check(status == STATUS_SUCCESS && targetReturned && earlyTarget == NULL && fdo->Deleted,
+          "early printer removal wait: wait for the last hold before removing the device");
+    earlyTarget = noHolds = NULL;
+    FreeDevice(fdo);
+    fdo = NULL;
+}
+
 static void TestStopAndRemove(void)
 {
     Started();
@@ -3023,6 +3102,8 @@ RDCU_TEST_MAIN_VOID(rdcuprwtBody)
     TestAddDevice();
     TestStart();
     TestStartFailures();
+    TestEarlyStartWait();
+    TestEarlyRundownWaits();
     TestWrite();
     TestWriteRefused();
     TestWriteZeroEnds();

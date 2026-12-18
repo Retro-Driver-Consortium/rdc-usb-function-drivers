@@ -197,8 +197,10 @@ function Invoke-HeaderCompile {
         Write-Host ("headers {0}: the planted compile emitted a warning (see {1})" -f $Name, $log)
         return $false
     }
-    $clashError = if ($ow) { 'Error! E\d+:' } else { 'error C\d+:' }
-    if (@($text | Where-Object { $_ -match "\brdcuclle\.h\(\d+\)\s*:\s*$clashError.*\bULONG\b" }).Count -eq 0) {
+    $clashError = if ($ow) { "Error! E1034:\s*Symbol\s*'ULONG'\s*already defined" } else { "error C2371:\s*'ULONG' : redefinition" }
+    # PowerShell wraps a native error line at the console's width, so a long
+    # tree path can put the name on the next line of the log.
+    if (($text -join "") -notmatch "\brdcuclle\.h\(\d+\)\s*:\s*$clashError") {
         Write-Host ("headers {0}: it failed, but not at the planted clash (see {1})" -f $Name, $log)
         return $false
     }
@@ -514,7 +516,7 @@ $Mutants = @(
     @{ Name = "op-cancel-unmarked"; File = "rdcuclfl.c"; Rule = "a pipe cancel parked with its pipe not marked";
        Edits = @(, @("    pipe->Draining = TRUE;$NL    FakeLeOpWait(FALSE);$NL    kept", "    FakeLeOpWait(FALSE);$NL    kept")) },
     @{ Name = "op-reset-unmarked"; File = "rdcuclfl.c"; Rule = "a pipe reset parked with its pipe not marked";
-       Edits = @(, @("    pipe->Draining = TRUE;$NL    FakeLeOpWait(FALSE);$NL    /* Kept", "    FakeLeOpWait(FALSE);$NL    /* Kept")) },
+       Edits = @(, @("    pipe->Draining = TRUE;$NL    FakeLeOpWait(FALSE);$NL    if (!FakeLePipeValid(pipe))", "    FakeLeOpWait(FALSE);$NL    if (!FakeLePipeValid(pipe))")) },
     @{ Name = "op-cycle"; File = "rdcuclfl.c"; Rule = "a cycle never waiting";
        Edits = @(, @("        FakeLeOpWait(FALSE);$NL        for (i = 0;", "        for (i = 0;")) },
     @{ Name = "op-devreset"; File = "rdcuclfl.c"; Rule = "a port reset never waiting";

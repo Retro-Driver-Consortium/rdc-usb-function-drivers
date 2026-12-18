@@ -35,6 +35,7 @@
 #endif
 extern "C" {
 #include "rdcuauwg.h"
+#include "rdcuclaw.h"
 #include "rdcumdco.h"
 #include "rdcuplat.h"
 }
@@ -65,10 +66,11 @@ static PKSDATARANGE bridgeRanges[] = { &analog };
 /* ---- passive destruction ----
  * As the MIDI front end's, but always queued: a stream's final release may
  * come from inside a PortCls notification this file asks on the WDM host's
- * executor, where the stream's stop (RdcuClWhCall) would wait for itself
- * (uacstream.h: "never run Close/Stop/join inline on its caller"). A
- * reference on the FDO keeps the device object, and hence this image,
- * until the routine has dropped it; x86 must also load on 98 SE, which has
+ * executor or relief thread. The stream's stop is refused as busy and
+ * posted. Destruction must be queued because RdcuAuWgPublish waits for
+ * the callback in which destruction would run. A reference on the FDO
+ * keeps the device object, and hence this image, until the routine has
+ * dropped it; x86 must also load on 98 SE, which has
  * no IoAllocateWorkItem, so its routine is a naked stub that runs the
  * destruction and jumps to ObfDereferenceObject with the worker's own
  * return address on the stack, so no instruction of this image runs after
@@ -149,7 +151,7 @@ public:
         return RdcuAuWgStart(&wg, lower, values, (BOOLEAN)(RdcuPlatIsVmm() != 0));
     }
     VOID Shutdown() {
-        KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&lock);
         if (!dead) { dead = TRUE; RdcuAuWgStop(&wg); }
         KeReleaseMutex(&lock, FALSE);
     }
@@ -172,7 +174,7 @@ public:
 #ifndef _WIN64
         if (RdcuPlatIsVmm()) RdcuMdWdFilesPower(fdo, (BOOLEAN)(state.DeviceState != PowerDeviceD0));
 #endif
-        KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&lock);
         if (!dead) RdcuAuWgPower(&wg, (BOOLEAN)(state.DeviceState == PowerDeviceD0));
         KeReleaseMutex(&lock, FALSE);
     }

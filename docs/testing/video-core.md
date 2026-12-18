@@ -80,3 +80,81 @@ With these the test is 526 checks and 59 altered copies, on the fake lower edge 
 | Open Watcom 2 | 526 | 0 | 0 | 59 of 59 |
 
 Single readings. The format part's own test, `scripts/test-videofe.ps1` (`tests/host/rdcuvdtf.c` with `src/class/video/rdcuvdfm.c`): 38 checks, 0 failures, 0 build warnings and 8 of 8 altered copies caught with each of MSVC 6.0 and Open Watcom 2.
+
+## Failed video transfers
+
+Issue 0008 was found by reading the code. There was no field report.
+The tests ran on the fake lower edge. There was no guest or camera
+reading.
+
+`tests/host/rdcuvdtc.c` ran against a copy of the unfixed core first.
+Both compilers reported 1,334 checks and 18 failures with zero build
+warnings. The failures included damaged MJPEG frames with no error flag
+and a continuation taken for a new frame. No existing test assertion
+changed.
+
+The added cases cover I/O and stall errors, a failed first, middle or
+last transfer of a split payload, and a failure that consumes only some
+of the requested USB packets. The continuation bytes look like a frame
+header. The cases check recovery at a short transfer, at a short packet
+in a full transfer, and at the discard bound. They also check a loss
+across a frame ID toggle on bulk and isochronous streams, a single lost
+isochronous packet, a deferred end bit, a short-transfer error and a
+stop followed by a start.
+
+The stop-time reset tests ran with the earlier bulk fix still in place
+and before halt clearing was added. Each compiler reported 1,482
+checks, two failures and zero build warnings. The stop made no pipe
+reset and the fake's configured reset refusal went unused.
+
+The tests now check one reset before closing a failed bulk pipe, a
+successful restart that delivers a clean frame, and no reset for a
+clean bulk stream, a short-transfer error alone or an isochronous gap.
+They also check that a refused pipe reset leaves the close and stop
+answer intact, and that a stop refused by a device reset's gate can be
+retried after the gate opens. The altered copy that leaves the mark set
+tries to reset again at that second stop and fails the test.
+
+A short completion of 512 bytes out of 1,024 and a zero-byte completion
+both end the discard. Both cases fail in a copy that ignores short
+completions made of whole packets. With no short packets, another case
+has the failing request consume one packet, leaving later requests offset
+from the payload starts. It checks resumed frame delivery at the bound
+without asserting the error flag. That case fails in a copy with an
+unbounded discard.
+
+The stop also clears the halt when a stall completes during its wait
+for a submit. Before the fix, that case failed one of 1,506 checks on
+each compiler, with zero build warnings. A peer device reset during
+the pipe reset's wait invalidates the pipe. The stop selects alternate
+0 by number, makes no close call on the dead handle, answers done and
+allows the next start to stream. Each new case catches its altered copy.
+
+| Host script | Checks per compiler | Failures | Altered copies caught per compiler |
+|---|---:|---:|---:|
+| `test-video.ps1` | 1,506 | 0 | 130 of 130 |
+| `test-videofe.ps1` | 96 | 0 | 28 of 28 |
+| `test-videofl.ps1` | 2,224,125 | 0 | 25 of 25 |
+| `test-videopc.ps1` | 154 | 0 | 42 of 42 |
+| `test-videosm.ps1` | 583 | 0 | 59 of 59 |
+
+Each suite ran with MSVC 6.0 and Open Watcom 2, with zero build
+warnings. The core and Stream Class suites were rerun after the
+stop-time reset change. The NT 4.0 DDK x86 and WDK 7.1 amd64
+compile-only legs passed for both `rdcuvdco.c` and `rdcuvdfm.c`.
+The Stream Class front end compiled against the Windows 2000 DDK
+with no warnings. Its 58 externals passed the check against the image,
+both Windows 98 export lists and the Windows 98 DDK's `STREAM.LIB`.
+The request policy's stand-alone build checks also caught both altered
+copies with each compiler.
+
+`test-viewer.ps1` ran with MSVC 6.0. Its JPEG and snapshot test
+passed 58 checks, all four render and save checks passed, and the
+copy with insertion disabled failed five checks as expected.
+
+`video_arrival.py check` found zero differences in four candidate
+files (1,748 lines and 12 held ranges). The map check covered 14
+ranges and 140 edits with zero failures. All three destinations
+matched. The arrival self-test passed 28 shared cases and the video
+checks. `check-lists.ps1` passed the provenance and roadmap checks
+and reported 74 ticked tasks.

@@ -13,12 +13,12 @@
  * the bus below has completed it, RdcuClWhCreate with the core's class
  * table and the settings it read, then RdcuClWhStart on
  * the device object below its own; at its stop or removal RdcuClWhStop,
- * then RdcuClWhDelete. Each instance has two system threads (question
- * 616): its executor, which runs Attach, Work, the reset entries through
- * the adapter, the front end's calls (RdcuClWhCall, RdcuClWhSuspend,
- * RdcuClWhResume; question 775) and Detach, one at a time (rdcuclen.h);
- * and its deferred thread, which waits on the instance's timer and runs
- * Deferred.
+ * then RdcuClWhDelete. Each instance has an executor and a deferred
+ * thread (question 616). The executor runs Attach, Detach and ordinarily
+ * the turns (Work and front end calls and posts, with resets inside
+ * Work). On Windows 98 and ME, a relief thread can run turns while the executor
+ * is borrowed in its idle wait (record 0031, section 18). The deferred
+ * thread waits on the instance's timer and runs Deferred.
  *
  * Includes rdcuclaw.h and rdcuclen.h; no kit header.
  *
@@ -73,9 +73,9 @@ RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values,
    and pauses. The image hold covers the thread's final instructions.
    Context: work (PASSIVE_LEVEL) in the system process, where
    PsCreateSystemThread is to be called on Windows 98, ME and 2000: the
-   front end's start path, on the thread that delivers its start request
-   (inferred for the PnP manager's requests, not read on a running
-   system); never a user's request. May wait.
+   front end's Plug and Play start path, on the thread that delivers
+   its start request, with no lock held. Waits for the executor.
+   Never call from a thread borrowed from the host.
    With lower NULL (design record 0047, section 6) no function is bound:
    an instance over something its front end gives it in place of a device
    (the storage unit core over the UAS engine), Attach given no device
@@ -89,8 +89,9 @@ RDCUCL_STATUS RdcuClWhStart(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
 /* Before Start. The class handles the late-handback transfer statuses. */
 void RdcuClWhEnableHandback(RDCUCL_HOST *host);
 
-/* Opt in to bounded stalls for the core's waits, URB requests and
-   drains, and the legacy join grace period. Serialize with Start and Stop. */
+/* Opt in to stalls for the core's waits, URB requests and drains and
+   the legacy join grace period.
+   Serialize with Start and Stop. */
 void RdcuClWhUseStallWaits(RDCUCL_HOST *host);
 
 /* Enable the adapter's single-slot inline retire for this host.
@@ -104,15 +105,15 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
 
 /* Detaches the instance: the detach begun at one moment (rdcuclen.h:
    every wait of the instance answers RDCUCL_WAIT_CANCELLED, no Deferred is
-   entered, a run asked is dropped; a Deferred admitted before it has
-   returned), the deferred thread's end waited for,
-   then Detach on the executor, the function unbound and the executor's end
-   waited for, each thread's own end waited for on the thread. Nothing is
-   done for a host not started.
+   admitted, a run asked is dropped). Any Deferred already admitted
+   returns before Detach is entered. The executor waits for the relief
+   and deferred threads, runs Detach and unbinds the function. Nothing
+   is done for a host not started.
    Context: work (PASSIVE_LEVEL) in the system process, as RdcuClWhStart
    (a thread's handle, kept where its object could not be referenced, is a
    handle of that process on Windows 98, ME and 2000): the front end's
-   stop or removal path; not the instance's own threads. May wait. */
+   Plug and Play stop or removal path, with no lock held. Waits for the
+   executor. Never call from a thread borrowed from the host. */
 void RdcuClWhStop(RDCUCL_HOST *host);
 
 /* Frees a host that is not started (stopped, or never started).
@@ -125,30 +126,39 @@ void RdcuClWhDelete(RDCUCL_HOST *host);
 RDCUCL_INST *RdcuClWhInst(const RDCUCL_HOST *host);
 RDCUCL_DEV *RdcuClWhDev(const RDCUCL_HOST *host);
 
-/* A front end's function run on the executor (RdcuClWhCall), given the
-   core's instance and the context the front end passed. It is a work
+/* A front end's function run in a turn (RdcuClWhCall or RdcuClWhPost),
+   given the core's instance and the context the front end passed. It is a work
    entry of the instance as rdcuclen.h has them: work context, outside
    every lock, no other work entry of the instance running beside it;
    it may wait, and its waits answer RDCUCL_WAIT_CANCELLED once the
    detach has begun. */
 typedef void (*RDCUCL_WH_FN)(RDCUCL_INST *inst, PVOID context);
 
-/* Runs fn on the instance's executor, between two of its work entries,
-   and returns when it has returned (design record 0031, section 13;
+/* Runs fn in a turn on the executor or relief and waits for it to
+   return (design record 0031, sections 13 and 18;
    roadmap question 775): for an upward function of a core that is to run
    "not beside another work entry of the instance", which a front end's
    own thread cannot promise. Calls are run one at a time in the order
-   they were made, each before the executor's next Work.
+   they were queued, including posts, each before the next Work.
    RDCUCL_OK: fn ran. RDCUCL_E_CANCELLED: fn was not run, because the
    host is not running, its Attach has not answered RDCUCL_OK, or the
-   detach had begun before the executor took the call (a call waiting
-   then is answered so before Detach is entered). RDCUCL_E_PARAM: no
-   host or no fn.
-   Context: work (PASSIVE_LEVEL), never on the instance's own threads (on
-   the executor, as from inside a core's notification that its Work runs,
-   the call would wait for itself), nor with RdcuClWhStop running on the
-   same thread. May wait. */
+   detach had begun before the runner took the call (a call waiting
+   then is answered so before Detach is entered). RDCUCL_E_BUSY: the
+   calling thread already owns the turn. RDCUCL_E_PARAM: no host or no fn.
+   Context: work (PASSIVE_LEVEL), with no lock held and outside
+   RdcuClWhStop. An NTKERN reentry on an idle executor can queue for
+   relief. May wait. */
 RDCUCL_STATUS RdcuClWhCall(RDCUCL_HOST *host, RDCUCL_WH_FN fn, PVOID context);
+
+/* Queue a call that needs no answer (record 0031, rule T3), even on
+   the turn owner. A single pool record holds a copy of size bytes from
+   args (NULL context for size zero). The caller keeps anything the copy
+   refers to alive through the call or until Stop returns. The same queue
+   and admission as RdcuClWhCall apply. Stop drops pending posts.
+   RDCUCL_OK: queued. RDCUCL_E_CANCELLED: admission closed.
+   RDCUCL_E_NOMEM: allocation failed. RDCUCL_E_PARAM: invalid arguments.
+   Context: work (PASSIVE_LEVEL), no lock held. Never waits. */
+RDCUCL_STATUS RdcuClWhPost(RDCUCL_HOST *host, RDCUCL_WH_FN fn, const void *args, ULONG size);
 
 /* The class table's Suspend and Resume (rdcuclen.h), run as RdcuClWhCall
    runs a function, so that neither is entered beside another work entry
@@ -160,6 +170,14 @@ RDCUCL_STATUS RdcuClWhCall(RDCUCL_HOST *host, RDCUCL_WH_FN fn, PVOID context);
    a NULL entry. Context: as RdcuClWhCall. */
 RDCUCL_STATUS RdcuClWhSuspend(RDCUCL_HOST *host, ULONG *answer);
 RDCUCL_STATUS RdcuClWhResume(RDCUCL_HOST *host, ULONG hint);
+
+/* Power entries posted after a busy synchronous call, ignoring the
+   core's answer. NULL entries return RDCUCL_OK as above. The device may
+   leave D0 before the posted Suspend runs because the turn owner cannot
+   wait.
+   Context: as RdcuClWhPost. */
+RDCUCL_STATUS RdcuClWhPostSuspend(RDCUCL_HOST *host);
+RDCUCL_STATUS RdcuClWhPostResume(RDCUCL_HOST *host, ULONG hint);
 
 /* The front end owns this state, zeroed on start. Its power worker
    serializes Declare and Wake and holds the host bound. Withdraw runs

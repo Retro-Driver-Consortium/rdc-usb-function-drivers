@@ -64,6 +64,7 @@
 #include "strmini.h"
 #include "ksmedia.h"
 #include "rdcuclwh.h"
+#include "rdcuclaw.h"
 #include "rdcuvdco.h"
 #include "rdcuvdfl.h"
 #include "rdcuvdfm.h"
@@ -245,7 +246,9 @@ static int ItemsSignalled;      /* signals given by items (the start's and the j
 static int JoinWaitFail;        /* a number of the join's handle waits that fail */
 static int StallItem;           /* the start's item held after its signal */
 static int StallEnd;            /* the private thread held after its Exited event */
-static KEVENT ItemGate, EndGate;
+static KEVENT ItemGate, EndGate, ExitSignalGate;
+static int EarlyJobWait, EarlyExitWait;
+static int RetryStalls;
 
 typedef struct {
     KEVENT Ev;                  /* first: a wait on the object is a wait on it */
@@ -317,6 +320,10 @@ LONG VDSM_STDCALL KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
     int t = TxCurrent();
     (void)inc;
     (void)wait;
+    if (EarlyExitWait && t != 0 && t == PrivTx && e->Type == NotificationEvent) {
+        /* The private thread reaches Exited before the join sees its early return. */
+        GateWait(&ExitSignalGate);
+    }
     e->Signalled = 1;
     if (t != 0 && Co[t].Kind == KIND_ITEM) {
         ItemsSignalled++;
@@ -345,6 +352,17 @@ NTSTATUS KeWaitForSingleObject(PVOID o, KWAIT_REASON reason, KPROCESSOR_MODE mod
     if (InClass || CurIrql() > 1) WaitsInClass++;
     MUST(!InClass && CurIrql() <= 1, "no wait inside the serialization or above APC_LEVEL");
     MUST(LocksHeld == 0, "no wait with a spin lock held");
+    if (timeout == NULL && EarlyJobWait && t == PrivTx && t != 0 &&
+        e->Type == SynchronizationEvent && !e->Signalled) {
+        EarlyJobWait = 0;
+        return STATUS_UNSUCCESSFUL;
+    }
+    if (timeout == NULL && EarlyExitWait && t != 0 && Co[t].Kind == KIND_ITEM &&
+        !e->Signalled) {
+        EarlyExitWait = 0;
+        ExitSignalGate.Signalled = 1;
+        return STATUS_UNSUCCESSFUL;
+    }
     if (IsThreadObject(o)) {
         ThreadObjWaits++;
         MUST(IsNt && Wdm110, "thread objects are only waited on on NT with WDM 1.10");
@@ -387,6 +405,14 @@ NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode, BOOLEAN alertable, PLARGE_
     while ((LONG)(Now - Co[t].Deadline) < 0) TxYield();
     Co[t].HasDeadline = 0;
     return STATUS_SUCCESS;
+}
+
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+        Now++;
+        RetryStalls++;
+    }
 }
 
 ULONGLONG KeQueryInterruptTime(void)
@@ -2218,12 +2244,22 @@ static void EndStall(int wdm110, int refFail)
 static void VmmEnd(int wdm110, int failStart)
 {
     TSRB *r;
+    int early = !wdm110 && !failStart;
+    int before = RetryStalls;
+
     ResetCounts();
     IsNt = 0;
     Wdm110 = wdm110;
     LowIrql = 1;
     if (!failStart) {
+        EarlyJobWait = early;
         r = Start();
+        if (early) {
+            Advance(1);
+            CHECK(!EarlyJobWait && RetryStalls == before + 1,
+                  "early video job wait: retry before using the job slot");
+            EarlyJobWait = 0;
+        }
         EQ(r->St, STATUS_SUCCESS, "9x started");
         EQ(HandlesOpen, 0, "9x closes the creation handle before the join");
     }
@@ -2234,9 +2270,18 @@ static void VmmEnd(int wdm110, int failStart)
         NewDevice();
         r = Initialize();
     } else {
+        EarlyExitWait = early;
+        ExitSignalGate.Signalled = 0;
+        before = RetryStalls;
         r = Simple(SRB_UNINITIALIZE_DEVICE);
     }
     Advance(60);
+    if (early) {
+        CHECK(!EarlyExitWait && RetryStalls == before + 1,
+              "early video exit wait: retry before accepting the exit fence");
+        EarlyExitWait = 0;
+        ExitSignalGate.Signalled = 1;
+    }
     EQ(r->Completed, 1, "9x joins while the thread is in the kernel terminator");
     EQ(r->St, failStart ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS, "9x join status");
     EQ(r->ThreadEndedAtDone, 0, "9x join does not need the kernel terminator to return");

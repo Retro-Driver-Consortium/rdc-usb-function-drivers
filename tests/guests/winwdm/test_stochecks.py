@@ -204,7 +204,25 @@ def nt(system, case):
     if case == "msc-boot":
         log = ["host: rdcuxhci.sys from the boot provider (664733 bytes)",
                "host: rdcumsc.sys from the boot provider (80032 bytes)"] + log
-    if case == "msc-stick" and system in ("nt351", "nt40"):
+    if case == "msc-stick" and system == "nt351":
+        log += [r"rdcumsnp: Harddisk0 Partition0 skipped, owner \Driver\Atdisk",
+                "rdcumsnp: no SCSI class disk to rescan",
+                "rdcumsnp: disk class Scsidisk load status c000010e",
+                "rdcumsnp: disk class image already loaded without a SCSI class disk",
+                "rdcumsnp: disk class alias key create status 00000000",
+                "rdcumsnp: disk class alias Type status 00000000",
+                "rdcumsnp: disk class alias Start status 00000000",
+                "rdcumsnp: disk class alias ErrorControl status 00000000",
+                "rdcumsnp: disk class alias ImagePath status 00000000",
+                "rdcumsnp: disk class alias link create status 00000000",
+                "rdcumsnp: disk class alias Scsidisk result 00000000",
+                "rdcumsnp: disk class alias retained for this boot",
+                "rdcumsnp: Harddisk1 Partition0 appeared after disk class load",
+                "rdcumsnp: SCSI class disk found after disk class load",
+                "rdcumsnp: disk rescan issued for SCSI port 1, status c000000e",
+                "rdcumsnp: DOS letter E: assigned to Harddisk1 Partition1"]
+        com[1] = "ST DRIVE E ok"
+    if case == "msc-stick" and system == "nt40":
         log.append("rdcumsnp: disk rescan issued for SCSI port 1, status 00000000")
     if case == "msc-replug":
         log += ["slot 0: device removed", "msc 0 lun 0: slot 0, type 0, 'QEMU     QEMU HARDDISK   '",
@@ -367,6 +385,11 @@ def run(sc, say):
                     continue        # a fact (the largest command), not a check
                 if name.endswith("msc2") and "usb_set_config" in l:
                     continue        # G1-G9 are read on the msc case alone
+                if name == "nt nt351 msc-stick" and l.startswith((
+                        "rdcumsnp: Harddisk0 Partition0 skipped", "rdcumsnp: no SCSI class disk",
+                        "rdcumsnp: disk class ", "rdcumsnp: SCSI class disk found",
+                        "rdcumsnp: DOS letter ")):
+                    continue        # context for the class load, not discovery evidence
                 t2 = dict(t, **{key: "\n".join(lines[:i] + lines[i + 1:]) + "\n"})
                 after = verdicts(fn(t2))
                 changed = [k for k, v in base.items() if v == "pass" and after.get(k) != "pass"]
@@ -696,15 +719,25 @@ def run(sc, say):
            "NT 3.51's checks not named N3")
     for system, job in (("nt351", "N3"), ("nt40", "N1")):
         t = nt(system, "msc-stick")
-        scan = "rdcumsnp: disk rescan issued for SCSI port 1, status 00000000\n"
-        for bad in ("", scan.replace("port 1", "port 2"), scan + scan.replace("00000000", "c0000010")):
+        status = "c000000e" if system == "nt351" else "00000000"
+        scan = "rdcumsnp: disk rescan issued for SCSI port 1, status %s\n" % status
+        expect(not failed(sc.nt_msc_checks(system, "msc-stick", t)), system + " complete msc-stick reading failed")
+        for bad in ("", scan.replace("port 1", "port 2"), scan + scan.replace(status, "c0000010")):
             t2 = dict(t, debugcon=t["debugcon"].replace(scan, bad))
             expect((job, "late-disk-rescan") in failed(sc.nt_msc_checks(system, "msc-stick", t2)),
                    system + " a missing, misdirected or failed rescan passed")
+        malformed = scan + scan.replace(status, "invalid")
+        t2 = dict(t, debugcon=t["debugcon"].replace(scan, malformed))
+        try:
+            checks = sc.nt_msc_checks(system, "msc-stick", t2)
+        except AttributeError:
+            expect(False, system + " raised AttributeError on a malformed rescan")
+        else:
+            expect((job, "late-disk-rescan") in failed(checks), system + " a malformed rescan passed")
         for count in (3, 8, 9):
             t2 = dict(t, debugcon=t["debugcon"] + scan * (count - 1))
             expect(((job, "late-disk-rescan") in failed(sc.nt_msc_checks(system, "msc-stick", t2))) == (count > 8),
-                   system + " wrong verdict for %d successful rescans" % count)
+                   system + " wrong verdict for %d rescans" % count)
         t2 = dict(t, debugcon=scan + t["debugcon"].replace(scan, ""))
         expect((job, "late-disk-rescan") in failed(sc.nt_msc_checks(system, "msc-stick", t2)),
                system + " a rescan before slot arrival passed")
@@ -712,6 +745,32 @@ def run(sc, say):
         t2 = dict(t, debugcon=t["debugcon"] + scan)
         expect((job, "boot-disk-scan") in failed(sc.nt_msc_checks(system, "msc-boot", t2)),
                system + " an explicit Disk rescan passed the boot route")
+    t = nt("nt40", "msc-stick")
+    t2 = dict(t, debugcon=t["debugcon"].replace("status 00000000", "status c000000e"))
+    expect(("N1", "late-disk-rescan") in failed(sc.nt_msc_checks("nt40", "msc-stick", t2)),
+           "NT 4.0 accepted a no-device rescan")
+    t = nt("nt351", "msc-stick")
+    log = t["debugcon"]
+    appeared = "rdcumsnp: Harddisk1 Partition0 appeared after disk class load\n"
+    scan = "rdcumsnp: disk rescan issued for SCSI port 1, status c000000e\n"
+    success = scan.replace("c000000e", "00000001")
+    rescanned = appeared.replace("disk class load", "disk rescan")
+    retained = appeared.replace("disk class load", "retained disk class lookup")
+    success_log = log.replace(scan, success)
+    for why, reading in (
+            ("missing discovery", success_log.replace(appeared, "")),
+            ("discovery before the slot", appeared + success_log.replace(appeared, "")),
+            ("successful rescan before the slot", success + log.replace(scan, "")),
+            ("discovery after removal", success_log.replace(appeared, "slot 0: device removed\n" + appeared)),
+            ("no-device rescan before discovery", log.replace(scan, "").replace(appeared, scan + appeared)),
+            ("disk rescan discovery without a successful rescan", log.replace(appeared, rescanned))):
+        expect(("N3", "late-disk-rescan") in failed(sc.nt_msc_checks("nt351", "msc-stick", dict(t, debugcon=reading))),
+               "NT 3.51 accepted " + why)
+    for why, reading in (
+            ("retained disk class lookup", log.replace(appeared, retained)),
+            ("successful rescan followed by a no-device rescan", log.replace(appeared, success + rescanned))):
+        expect(not failed(sc.nt_msc_checks("nt351", "msc-stick", dict(t, debugcon=reading))),
+               "NT 3.51 rejected " + why)
     case = "msc-ide-only"
     for system, service, job in (("nt40", "Disk", "N1"), ("nt351", "Scsidisk", "N3")):
         t = nt(system, case)
@@ -1094,11 +1153,29 @@ ALTERED = [
      't.get("ended") is True and not fault'),
     ("R1 blue screen ignored", 't.get("ended") is True and not t.get("host", {}).get("silent") and not fault',
      't.get("ended") is True and not t.get("host", {}).get("silent")'),
-    ("the late port accepts no scan", "1 <= len(scans) <= 8 and all(", "len(scans) <= 8 and all("),
+    ("the late port accepts no scan", 'yes(job, "late-disk-rescan", 1 <= len(scans) <= 8 and all(',
+     'yes(job, "late-disk-rescan", len(scans) <= 8 and all('),
+    ("NT 3.51 accepts zero rescans", "bool(appeared) and 1 <= len(scans) <= 8",
+     "bool(appeared) and len(scans) <= 8"),
+    ("NT 3.51 accepts more than eight rescans", "bool(appeared) and 1 <= len(scans) <= 8",
+     "bool(appeared) and 1 <= len(scans)"),
+    ("NT 3.51 accepts a rescan for another port", "int(scan.group(1)) in port and first_slot < i and",
+     "first_slot < i and"),
+    ("NT 3.51 accepts a rescan before the slot", "in port and first_slot < i and", "in port and"),
+    ("NT 3.51 accepts a discovery after removal", "range(first_slot + 1, first_removal)",
+     "range(first_slot + 1, len(img))"),
+    ("NT 3.51 crashes on a malformed rescan", "scan is not None and int(scan.group(1)) in port and first_slot < i",
+     "int(scan.group(1)) in port and first_slot < i"),
+    ("NT 3.51 accepts no-device before disk discovery", "0xc000000e and appeared[0][0] < i", "0xc000000e"),
+    ("NT 3.51 accepts any rescan error", "int(scan.group(2), 16) == 0xc000000e",
+     "int(scan.group(2), 16) >= 0x80000000"),
     ("the IDE-only port limits notice-driven passes", 'len(scans) <= 8,', 'True,'),
-    ("the late port limits notice-driven passes", "1 <= len(scans) <= 8 and all(", "bool(scans) and all("),
+    ("the late port limits notice-driven passes", 'yes(job, "late-disk-rescan", 1 <= len(scans) <= 8 and all(',
+     'yes(job, "late-disk-rescan", bool(scans) and all('),
     ("the IDE-only case excludes Partition0", r"Partition\d+", r"Partition[1-9]\d*"),
-    ("the late port accepts a different port", "scan is not None and int(scan.group(1)) in port and", "scan is not None and"),
+    ("the late port accepts a different port",
+     "scan is not None and int(scan.group(1)) in port and\n            int(scan.group(2), 16) < 0x80000000",
+     "scan is not None and\n            int(scan.group(2), 16) < 0x80000000"),
     ("the late port accepts a failed scan", "int(scan.group(2), 16) < 0x80000000 and", "True and"),
     ("the late port accepts an early scan", "any(slot < i for slot in slots)", "bool(slots)"),
     ("IDE-only accepts an unsupported system", 'system in ("nt351", "nt40") and "rdcumsnp: host Start 3"', '"rdcumsnp: host Start 3"'),

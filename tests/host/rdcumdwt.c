@@ -437,6 +437,117 @@ static void TestPower(void)
     CHECK(ThAllGone() && Allocs == base && Md.AbortsOffExec == 0, "stopped: nothing left");
 }
 
+static void ReenterMidiPower(RDCUCL_INST *inst, PVOID context)
+{
+    (void)inst;
+    RdcuMdWgPower(&W, *(BOOLEAN *)context);
+}
+
+static void ReenterMidiState(RDCUCL_INST *inst, PVOID context)
+{
+    MSTATE *a = (MSTATE *)context;
+
+    (void)inst;
+    a->Result = RdcuMdWgState(&W, a->Capture, a->Port, a->Ks);
+}
+
+static NTSTATUS MReenterState(BOOLEAN capture, ULONG port, ULONG ks)
+{
+    MSTATE a;
+
+    a.Capture = capture;
+    a.Port = port;
+    a.Ks = ks;
+    a.Result = STATUS_UNSUCCESSFUL;
+    CHECK(RdcuClWhCall(W.Host, ReenterMidiState, &a) == RDCUCL_OK,
+          "MIDI state reentered on the turn owner");
+    return a.Result;
+}
+
+static void ReenterMidiCycle(RDCUCL_INST *inst, PVOID context)
+{
+    (void)inst;
+    (void)context;
+    AllocFailAt = AllocSeen + 1;
+    RdcuMdWgPower(&W, FALSE);
+    CHECK(!W.Suspended, "MIDI power: failed Suspend post preserves state");
+    AllocFailAt = 0;
+    RdcuMdWgPower(&W, FALSE);
+    CHECK(W.Suspended, "MIDI power: busy Suspend was posted");
+    AllocFailAt = AllocSeen + 1;
+    RdcuMdWgPower(&W, TRUE);
+    CHECK(W.Suspended, "MIDI power: failed Resume post preserves state");
+    AllocFailAt = 0;
+    RdcuMdWgPower(&W, TRUE);
+}
+
+static void TestPostedResume(void)
+{
+    long base = Allocs;
+    BOOLEAN on = TRUE;
+    MSTATE run;
+    int aborts;
+
+    MStart(FALSE);
+    MBindAll();
+    RdcuMdWgPower(&W, FALSE);
+    CHECK(RdcuClWhCall(W.Host, ReenterMidiPower, &on) == RDCUCL_OK,
+          "MIDI power: D0 reentered on the turn owner");
+    run.Capture = TRUE;
+    run.Port = 0;
+    run.Ks = RDCUMD_WG_KS_RUN;
+    XCallerJoin(MStaterStart(&run));
+    XLetRun(5);
+    CHECK(run.Result == STATUS_SUCCESS && !W.Suspended && MKept(0x81) == RDCUMD_SLOTS,
+          "MIDI power: posted Resume precedes RUN on another thread");
+    aborts = Md.Aborts;
+    (void)RdcuClWhCall(W.Host, ReenterMidiCycle, NULL);
+    XCallerJoin(MStaterStart(&run));
+    XLetRun(5);
+    CHECK(Md.Aborts > aborts && !W.Suspended && MKept(0x81) == RDCUMD_SLOTS,
+          "MIDI power: posted Suspend runs before posted Resume");
+    RdcuMdWgStop(&W);
+    CHECK(ThAllGone() && Allocs == base && Md.AbortsOffExec == 0,
+          "MIDI power: nothing left");
+}
+
+static void TestPostedState(ULONG ks)
+{
+    MSTATE run;
+    ULONG used = 0, before;
+    long base = Allocs;
+    int aborts;
+
+    MStart(FALSE);
+    MBindAll();
+    (void)RdcuMdWgState(&W, FALSE, 0, RDCUMD_WG_KS_RUN);
+    Md.HoldOut = 1;
+    (void)RdcuMdWgWrite(&W, 0, NoteOn, 3, &used);
+    XLetRun(5);
+    CHECK(MKept(0x01) == 1, "MIDI state: one old OUT transfer in flight");
+    before = Md.OutLen;
+    aborts = Md.Aborts;
+    AllocFailAt = AllocSeen + 1;
+    CHECK(MReenterState(FALSE, 0, ks) == STATUS_INSUFFICIENT_RESOURCES &&
+          MKept(0x01) == 1, "MIDI state: no memory leaves the old transfer in flight");
+    AllocFailAt = 0;
+    CHECK(MReenterState(FALSE, 0, RDCUMD_WG_KS_RUN) == STATUS_DEVICE_BUSY,
+          "MIDI state: reentrant RUN reports busy");
+    CHECK(MReenterState(FALSE, 0, ks) == STATUS_SUCCESS,
+          "MIDI state: busy non-RUN state is accepted for posting");
+    run.Capture = FALSE;
+    run.Port = 0;
+    run.Ks = RDCUMD_WG_KS_RUN;
+    XCallerJoin(MStaterStart(&run));
+    CHECK(run.Result == STATUS_SUCCESS && Md.Aborts > aborts && Md.AbortsOffExec == 0 &&
+          MKept(0x01) == 0, "MIDI state: posted drain runs before the next RUN");
+    Md.HoldOut = 0;
+    XLetRun(5);
+    CHECK(Md.OutLen == before, "MIDI state: RUN sends none of the old transfer");
+    RdcuMdWgStop(&W);
+    CHECK(ThAllGone() && Allocs == base, "MIDI state: nothing left");
+}
+
 static void TestGone(void)
 {
     ULONG used = 0;
@@ -705,9 +816,11 @@ static void TestStopGate(void)
     /* a taking away that first runs once the stop has closed the gate */
     UnbindResult = 0x7777;
     u = MThreadStart(MUnbinder, NULL);
+    EarlyEventWait = 1;
     RdcuMdWgStop(&W);
-    CHECK(a.Result == STATUS_SUCCESS && a.EndMs - t0 >= RDCUMD_OUT_MS,
-          "the stop waited for it: the STOP gave the transfer its time");
+    CHECK(!EarlyEventWait && a.Result == STATUS_SUCCESS && a.EndMs - t0 >= RDCUMD_OUT_MS,
+          "early MIDI gate wait: shutdown waits for the user to leave");
+    EarlyEventWait = 0;
     (void)KeWaitForSingleObject(t, 0, 0, FALSE, NULL);
     ObDereferenceObject(t);
     (void)KeWaitForSingleObject(u, 0, 0, FALSE, NULL);
@@ -726,6 +839,36 @@ static void TestStopGate(void)
     RdcuMdWgPower(&W, FALSE);
     RdcuMdWgName(&W, 0, name);
     CHECK(name[0] == 0 && !W.Suspended, "closed: no name, no suspend");
+}
+
+static void MStopper(PVOID ctx)
+{
+    (void)ctx;
+    RdcuMdWgStop(&W);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void TestEarlyUnbindWait(void)
+{
+    PVOID t;
+    NTSTATUS s;
+    KIRQL irql;
+
+    MStart(FALSE);
+    MBindAll();
+    /* The stop closed admission and still owes the unbind. Let its
+       thread finish the stop while the caller is waiting. */
+    KeAcquireSpinLock(&W.Lock, &irql);
+    W.Open = FALSE;
+    KeReleaseSpinLock(&W.Lock, irql);
+    t = MThreadStart(MStopper, NULL);
+    EarlyEventWait = 1;
+    s = RdcuMdWgBind(&W, TRUE, 0, NULL, NULL);
+    CHECK(!EarlyEventWait && s == STATUS_SUCCESS && Signalled(&W.Unbound, 0),
+          "early MIDI gate wait: unbind waits for notifications to be removed");
+    EarlyEventWait = 0;
+    (void)KeWaitForSingleObject(t, 0, 0, FALSE, NULL);
+    ObDereferenceObject(t);
 }
 
 static void TestVmmClosing(void)
@@ -786,10 +929,10 @@ static void TestVmmStop(void)
     MStart(TRUE);
     XLetRun(5);
     CHECK(MKept(0x81) == RDCUMD_SLOTS, "VMM: IN transfers pending at stop");
-    waits = TimedWaits;
+    waits = TimerObjectWaits;
     start = Now;
     CHECK(RdcuClSleep(W.Host, 30) == RDCUCL_WAIT_ELAPSED &&
-          Now - start == 30 * 10000UL && TimedWaits == waits + 1,
+          Now - start == 30 * 10000UL && TimerObjectWaits == waits + 1,
           "VMM: a normal bounded sleep uses the kernel timer");
     delays = Delays;
     Bus.IgnoreAborts = 2;
@@ -965,6 +1108,10 @@ RDCU_TEST_MAIN_VOID(rdcumdwtBody)
     TestNotes();
     TestStates();
     TestPower();
+    TestPostedResume();
+    TestPostedState(RDCUMD_WG_KS_STOP);
+    TestPostedState(RDCUMD_WG_KS_PAUSE);
+    TestPostedState(RDCUMD_WG_KS_ACQUIRE);
     TestGone();
     TestFileOpens();
     TestSharedFileOpens();
@@ -972,6 +1119,7 @@ RDCU_TEST_MAIN_VOID(rdcumdwtBody)
     TestRemoveHold();
     TestLateCloseAfterPowerDown();
     TestStopGate();
+    TestEarlyUnbindWait();
     TestVmmClosing();
     TestVmmClosingYields();
     TestVmmStop();

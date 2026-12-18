@@ -165,6 +165,7 @@ struct RdcuClInst {
     int         Fill, Ready, Read;
     ULONG       FillLen;
     UCHAR       Fid, FidValid, FillErr, FillOver, FillStill;
+    UCHAR       Gap;
     ULONG       ReadyLen, ReadySeq, ReadyFlags, ReadyTime, Seq;
     ULONG       ReadSeq;
     ULONG       FourCC;
@@ -174,6 +175,8 @@ struct RdcuClInst {
     UCHAR       Retry;
     UCHAR       DeferEof, PendingEof;
     ULONG       BulkPayload, PayloadLeft;
+    ULONG       BulkSkip;
+    UCHAR       BulkFailed;
 };
 
 /* ------------------------------------------------------------------ */
@@ -707,6 +710,14 @@ static void AddData(UVC_DEV *u, const UCHAR *p, ULONG n)
    more of its data without a header, a short transfer ends it */
 static void BulkData(UVC_DEV *u, const UCHAR *p, ULONG len, ULONG size)
 {
+    if (u->BulkSkip) {
+        ULONG packet = GET16(u->BulkEp + 4) & 0x7FF;
+        /* A short packet ends a payload (USB 2.0, 5.8.3). Bound the
+           discard for cameras that never send one. */
+        if (len < size || (packet && len % packet != 0) || len >= u->BulkSkip) u->BulkSkip = 0;
+        else u->BulkSkip -= len;
+        return;
+    }
     if (u->PayloadLeft) {
         AddData(u, p, len > u->PayloadLeft ? u->PayloadLeft : len);
         u->PayloadLeft = (len < size || len >= u->PayloadLeft) ? 0 : u->PayloadLeft - len;
@@ -733,7 +744,11 @@ static void Payload(UVC_DEV *u, const UCHAR *p, ULONG len)
     fl = p[1];
     if (hl < 2 || hl > len) return;
     u->Payloads++;
-    if (u->FidValid && (fl & 1) != u->Fid) FrameDone(u);       /* a new frame began */
+    if (u->FidValid && (fl & 1) != u->Fid) {
+        FrameDone(u);
+        if (u->Gap) u->FillErr = 1;               /* the new frame may have lost its start */
+    }
+    u->Gap = 0;
     u->Fid = (UCHAR)(fl & 1);
     u->FidValid = 1;
     if (fl & 0x40) u->FillErr = 1;
@@ -781,13 +796,26 @@ static void Assemble(UVC_XFER *x)
             for (i = 0; i < x->NPkt; i++) {
                 if (x->Pkt[i].Status == USB_OK && x->Pkt[i].Actual) {
                     Payload(u, x->Buf + x->Pkt[i].Offset, x->Pkt[i].Actual);
-                } else if (x->Pkt[i].Status != USB_OK) u->FillErr = 1;
+                } else if (x->Pkt[i].Status != USB_OK) {
+                    u->FillErr = 1;
+                    u->Gap = 1;
+                }
             }
         } else if (X->Status == USB_OK) {
             BulkData(u, x->Buf, X->Actual, x->Size);
+        } else {
+            u->FillErr = 1;
+            u->Gap = 1;
+            u->PayloadLeft = 0;
+            u->PendingEof = 0;
+            u->BulkSkip = X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc;
         }
     }
     tok = RdcuClLock(u->Host);
+    /* The stop can still use the halt mark while it waits for submissions. */
+    if (X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&
+        X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE)
+        u->BulkFailed = 1;
     x->Busy = 0;
     if (u->Pending) u->Pending--;
     again = (BOOLEAN)(u->Running && !u->Stopping && !u->Gone && !u->Kept && !u->PipeLost);
@@ -945,7 +973,7 @@ static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
     RDCUCL_TOKEN tok;
     RDCUCL_STATUS r;
     RDCUCL_PIPE *p;
-    BOOLEAN lost;
+    BOOLEAN lost, reset;
     ULONG busy;
     tok = RdcuClLock(u->Host);
     u->Stopping = TRUE;
@@ -963,6 +991,8 @@ static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
         p = u->Pipe;
         lost = u->PipeLost;
         busy = u->ResetsDrained != u->ResetGen;
+        reset = (BOOLEAN)(!lost && p != NULL && u->BulkFailed);
+        if (reset) u->BulkFailed = 0;
         RdcuClUnlock(u->Host, tok);
         if (lost) {
             /* a reset closed, or may have closed, the pipe: once every reset begun has drained,
@@ -981,6 +1011,14 @@ static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
             break;
         }
         if (p == NULL) break;
+        if (reset) {
+            /* A bulk-only interface has no other alternate to clear a halt. */
+            RdcuClPipeReset(p);
+            tok = RdcuClLock(u->Host);
+            lost = u->PipeLost;                    /* a device reset may have run during the wait */
+            RdcuClUnlock(u->Host, tok);
+            if (lost) continue;
+        }
         r = RdcuClPipeClose(p);
         if (r == RDCUCL_E_BUSY) {
             if (!Wait) return;
@@ -1196,6 +1234,7 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
     u->Fill = 0; u->Ready = 1; u->Read = 2;
     u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0; u->FillStill = 0;
     u->BulkPayload = payload; u->PayloadLeft = 0; u->PendingEof = 0; u->DeferEof = 0;
+    u->BulkSkip = 0; u->BulkFailed = 0; u->Gap = 0;
     u->ReadyLen = 0;
     /* the largest transfer the layer below takes, where it says (in place of the controller's) */
     if (RdcuClDevQuery(u->Dev, RDCUCL_Q_MAX_TRANSFER, &maxXfer) != RDCUCL_OK) maxXfer = 0;

@@ -4,9 +4,9 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1 (0.1.8.0), 2026-12-15
+Release 1 (0.1.9.0), 2026-12-18
 
-Every INF carries the shared version `0.1.8.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.8.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF carries the shared version `0.1.9.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.9.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -34,6 +34,17 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.1.9.0
+
+- **USB disks under load (Windows 98 SE and ME).** On Windows 98 SE, a Bulk-Only disk served by `rdcumsc.sys` could stop under load, at a cache flush, with "Error Reading Disk". The cause found is fixed: Windows can run file-system code on the driver's worker thread while that thread is idle, and when that code waited for a read from the same disk, nothing was left to serve the read until the I/O Supervisor gave it up after 20 seconds. A second worker thread now serves the disk in that time. See "Mass storage" under "Known limitations" for what is left. `rdcuas.sys` and the other drivers that use the same WDM host on Windows 98 SE and ME have the second worker too (record 0031, section 18; rdc-usb-windows issue 0103).
+- **Waits that Windows 98 ends early (Windows 98 SE and ME).** Windows 98 can return from a wait with no time limit before the thing waited for has happened. These drivers now wait again before they use an answer or free its memory (record 0031, section 18). The game pad driver and the USB Audio 1.0 test driver still have such waits of their own (see "Known limitations").
+- **Audio and MIDI calls on the driver's own thread.** When Windows stops an audio stream, stops or pauses a MIDI stream, or changes the power state on a thread of the driver that is already at work, the change can now be queued to run after the current operation. Before, the call could wait for itself. A stream start or an audio mixer request made there is answered as busy (record 0031, section 18).
+- **Fewer timer calls for each disk command (Windows 98 SE and ME).** On the I/O Supervisor side, `rdcuas.sys` and `rdcumsc.sys` now leave their watchdog timer armed when the disk goes idle, and do not set it for work they are about to do anyway. This is expected to raise throughput; no figure is stated for it (record 0104, section 2).
+- **UAS start log.** When a drive starts, `rdcuas.sys` writes to the debugger's log how its request for the USB host driver's transfer size ended and, where it applies, how its query for the streams extension ended (record 0104, section 3). This applies on every system the driver serves.
+- **Webcam pictures after a failed transfer (Windows 98 SE, ME, 2000 and XP before SP2).** When a bulk transfer from the camera fails, `rdcuvdu.sys` now drops the damaged picture instead of passing it on as good, and discards data up to the end of the interrupted block or a limit. On bulk and isochronous cameras, a picture whose start may have been lost is dropped too. When the camera is stopped after a failed bulk transfer that may have halted its endpoint, the driver asks the USB stack to clear the halt. See "Webcams" under "Known limitations" ([issue 0008](../issues/0008-failed-bulk-video-transfer.md)).
+- **Drive letters on Windows NT 3.1 to 4.0 (release 2 work, with rdc-winwdm).** On Windows NT 3.1, a USB disk that was unplugged and plugged in again could lose its drive letter; `rdcumsc.sys` now reads the disk's geometry before its partitions, and the letter comes back. On Windows NT 3.1 to 4.0, when a USB disk is attached while Windows starts and the part of the registry that names the Windows version is not loaded yet, the driver now tries again while the disk is present, then loads Windows' disk driver if it is needed and looks for partitions to give drive letters (records 0029 and 0091).
+- **Keyboard input is not logged.** The HID code in `hidclass.sys` and `rdcuhdu.sys`, which rdc-usb-windows carries for Windows 95 and Windows NT 3.1 to 4.0, had trace lines that gave the codes of the keys pressed. No setting turned them on. The lines now hold the event, its time and, for a report, its length (record 0110).
 
 ### Release 0.1.8.0
 
@@ -114,12 +125,15 @@ These are the limits of the drivers as they stand in this release. What has not 
 - A failed SYNCHRONIZE CACHE is reported, with these exceptions: ILLEGAL REQUEST 20h/00h and 24h/00h, and NOT READY with 3Ah (no medium), are taken as "nothing to flush"; an explicit NO SENSE or RECOVERED ERROR answer is taken as completed; and a write-protected answer (DATA PROTECT 27h/00h to 02h) is taken as nothing to flush only when no write that may have changed the drive has been issued since its last flush. A flush that answers with sense that has no readable key is reported as failed.
 - A refused write to a write-protected card or stick, or a refused write-class command with no data stage, can leave the drive marked as holding unflushed data on Bulk-Only and CBI drives and, on Windows 98 SE and ME, on UAS drives. The commands with no data stage are FORMAT UNIT without a parameter list, WRITE SAME with NDOB, UNMAP or ANCHOR set, ERASE, SANITIZE other than OVERWRITE, and WRITE LONG with WR_UNCOR set; REASSIGN BLOCKS and WRITE LONG without WR_UNCOR count as having no data only when they are sent without a buffer. The drive stays marked when the driver cannot show that nothing was written: the reader took the write's data before refusing it, reported only a partial residue or a residue the driver already distrusts, or answered with deferred, truncated or incomplete sense; a CBI reader that stalls its data stage after accepting the command is marked even if it truthfully reports no bytes; and a refusal that follows an earlier write that is still marked does not clear it. A write that was never sent leaves nothing marked, and neither does a write that transferred nothing and was refused with complete current DATA PROTECT sense. On Bulk-Only that needs a valid failed status giving the whole length as residue, from a drive not yet seen to give bogus residues; on UAS it needs a refusal before the drive asked for the data; on CBI it needs a refused command block with no data movement. The mark stays while the drive keeps refusing its cache flush, so Safely Remove through the USB Tree or `RDCUTR32 /eject` fails and unplugging the drive is then the way out. A SYNCHRONIZE CACHE that succeeds clears the mark, and Safely Remove then works. [Issue 0005](../issues/0005-write-protected-card-safe-removal.md)
 - On Windows 98 Second Edition, unplugging a USB disk served by `rdcumsc.sys` while Windows is still writing to it, as during a large copy, can end in Disk Write Error and then a fatal exception 0E in the I/O Supervisor, a fault in VMM or a black screen with an hourglass; the system does not recover and data on the disk can be lost. Let copies finish, then stop the disk with the USB Tree (Action > Safely Remove, or `RDCUTR32 /eject "id=<instance id>"` with the id from `RDCUTR32 /devices`) and unplug once its drive letter is gone. A fix is planned for a later function-driver release. On Windows ME, where Windows' own storage driver serves USB sticks, a pull during a copy can hang the system whatever the driver (rdc-usb-windows issue 0076). [Issue 0004](../issues/0004-98se-storage-pull-during-write.md)
+- On Windows 98 SE and ME, a read that Windows makes from the same disk can still wait for the I/O Supervisor's 20-second time-out when Windows makes it on a driver thread that is in the middle of another request, on the thread that does the driver's deferred work, or while it holds both worker threads (record 0031, section 18).
+- On Windows NT 3.1 to 4.0 with rdc-winwdm, when the USB stack never hands back a cancelled transfer, `rdcumsc.sys` ends the request with an error and its memory can be used again. If the USB stack then uses the transfer after all, it can read or damage that memory. The buffer the driver reads partitions with has the same risk. [Issue 0006](../issues/0006-nt-virtual-scsi-kept-buffer.md)
 
 ### UAS
 
 - At SuperSpeed a device that grants fewer than two streams, or whose acknowledgments disagree, is refused.
 - On Windows 98 Second Edition and Windows ME, `rdcuasio.inf` installs CD and DVD units without a driver. If the system gives `rdcuas.sys` no way to reach the I/O Supervisor, it lists the units in its log and the disks are unavailable. See [USB Attached SCSI drives](uas.md).
 - UAS disk throughput on Windows 98 Second Edition and Windows ME is below that of xHCI98's UAS driver on the same systems. It is a known limit of this release (maintainers: "Ship with 5.9 as a known limit"); the inline turn of release 0.1.5.0 narrows the gap and the watchdog change of release 0.1.8.0 is expected to narrow it (the reading is owed), and the work continues as rdc-usb-windows's task 5.9 (record 0089, section 17).
+- The watchdog change of release 0.1.9.0 is expected to narrow this gap further (record 0104, section 2).
 - Known issue 0001: under long UAS write load on Windows 98 Second Edition and Windows ME with the 16 KiB piece setting (`RdcUsbUasMaxPieceKB=16`), a Windows 9x fatal exception has been seen on the emulator, on Windows ME with the release code and on Windows 98 SE only with experimental builds. The cause is not known and it is not fixed; runs at the default piece size were clean (`docs/issues/0001-9x-piece16-ring3-fault.md`).
 - Known issue 0002: on Windows ME under the same 16 KiB piece load, a read-back mismatch has followed a reported Disk Write Error in the same pass, at the bytes of a write the guest never made. It is not fixed; runs at the default piece size were clean (`docs/issues/0002-me-piece16-readback-mismatch.md`).
 
@@ -131,6 +145,7 @@ These are the limits of the drivers as they stand in this release. What has not 
 - Elite paddles, the Share button and the profile button are not read.
 - On Windows 98 Second Edition under Windows' own UHCI driver a 360-protocol pad may show as "USB Composite Device" until the INF is chosen for it.
 - The 64-bit image carries a test signature. 64-bit Vista needs the bundled certificate and Test Mode.
+- On Windows 98 SE and ME, the driver can take a wait that Windows ends early as the end of a USB request, and free memory that is still in use. [Issue 0007](../issues/0007-9x-untimed-wait-status.md)
 
 ### Serial ports
 
@@ -151,11 +166,13 @@ These are the limits of the drivers as they stand in this release. What has not 
 
 - On Windows XP and later Windows' own `usbaudio.sys` serves MIDIStreaming interfaces; only the by-hand model is listed there.
 - MIDI 2.0 is not scheduled.
-- On Windows 98 Second Edition, unplugging a MIDI device while MIDI input is open makes the system hang. Unplugging with output only is clean. Close MIDI programs before unplugging. This is fixed on Windows ME. A native input path for Windows 9x is planned for the next release.
+- On Windows 98 Second Edition, unplugging a MIDI device while MIDI input is open makes the system hang. Unplugging with output only is clean. Close MIDI programs before unplugging. This is fixed on Windows ME. A native input path for Windows 9x is planned for a later release.
 
 ### Webcams
 
 - **Draft.** On Windows 2000 SP4's own USB stack, a camera whose first interface is VideoControl binds as one device and provides video. Its built-in microphone has no separate driver. The RDC USB host drivers expose the video and microphone separately so both work. [USB Video Class cameras](webcam.md)
+- After a failed bulk transfer, a camera can give no more pictures until it is stopped and started again. If the first failure arrives when the driver is already closing the camera's endpoint, a second stop and start can be needed. A damaged picture can still be shown when a bulk camera does not end its blocks of data with a short packet. [Issue 0008](../issues/0008-failed-bulk-video-transfer.md)
+- On Windows 98 SE, unplugging a camera while the viewer previews can leave the viewer open and Windows unable to finish shutting down; close the viewer before you unplug the camera, and if Windows hangs, switch the computer off. [Issue 0009](../issues/0009-98se-camera-unplug-during-preview.md)
 
 ### The USB Audio 1.0 test driver
 
@@ -163,6 +180,7 @@ These are the limits of the drivers as they stand in this release. What has not 
 - The first play after the install, before a restart, finds no sound device; after the restart every play works.
 - Each stream begins with a hole of silence, 10 to 18 ms long and 14 ms in most streams; the sound goes on after it with its phase moved by the hole's length.
 - The last 0 to 11 ms of a tone can be missing from a capture.
+- The driver can take a wait that Windows ends early as the end of a USB request or of a thread, or as a lock it holds, and use or free memory that is still in use. [Issue 0007](../issues/0007-9x-untimed-wait-status.md)
 
 ### INF-only packages
 

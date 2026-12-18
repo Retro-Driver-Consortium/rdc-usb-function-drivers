@@ -237,6 +237,14 @@ $Mutants = @(
 # The front end's mutants: edits of rdcuprwd.c, each built into rdcuprwt
 # (record 0040, section 10.2).
 $FeMutants = @(
+    @{ Name = "early-assign-wait"; Expected = "early printer assignment wait: acquire the gate before assigning a port";
+       Edits = @(, @('RdcuClAwWaitSignal(&WdAssignLock);', '(void)KeWaitForSingleObject(&WdAssignLock, Executive, KernelMode, FALSE, NULL);')) },
+    @{ Name = "early-noholds-wait"; Expected = "early printer removal wait: wait for the last hold before removing the device";
+       Edits = @(, @('RdcuClAwWaitSignal(&d->NoHolds);', '(void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);')) },
+    @{ Name = 'early-start-wait';
+       Rule = 'a pending start must complete below before starting the printer';
+       Expected = 'early start wait: the printer waits for the lower completion';
+       Edits = @(, @('RdcuClAwWaitSignal(&done);', '(void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);')) },
     @{ Name = 'interface-not-match'; Rule = 'the interface not left to the match';
        Edits = @(, @('    s = RdcuClWhStart(host, d->Lower, NULL, RDCUCL_WH_IF_MATCH);', '    s = RdcuClWhStart(host, d->Lower, NULL, 0);')) },
     @{ Name = 'callback-context-wrong'; Rule = 'the callbacks bound with the wrong context';
@@ -326,7 +334,10 @@ $FeMutants = @(
        Edits = @(, @("    if (NT_SUCCESS(Irp->IoStatus.Status)) {`r`n        KeAcquireSpinLock(&d->Lock, &irql);`r`n        if (sl->Parameters.Power.Type == DevicePowerState) {", "    if (TRUE) {`r`n        KeAcquireSpinLock(&d->Lock, &irql);`r`n        if (sl->Parameters.Power.Type == DevicePowerState) {")) },
     @{ Name = 'removal-before-drain'; Rule = 'the removal passed down before every request of the device has ended';
        Edits = @(@("    WdStopDevice(d);`r`n    WdRelease(d);", "    WdStopDevice(d);`r`n    Irp->IoStatus.Status = STATUS_SUCCESS;`r`n    IoSkipCurrentIrpStackLocation(Irp);`r`n    s = IoCallDriver(d->Lower, Irp);`r`n    WdRelease(d);"),
-                 @("    (void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);`r`n    Irp->IoStatus.Status = STATUS_SUCCESS;`r`n    IoSkipCurrentIrpStackLocation(Irp);`r`n    s = IoCallDriver(d->Lower, Irp);", '    (void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);')) },
+                 @("    RdcuClAwWaitSignal(&d->NoHolds);`r`n    Irp->IoStatus.Status = STATUS_SUCCESS;`r`n    IoSkipCurrentIrpStackLocation(Irp);`r`n    s = IoCallDriver(d->Lower, Irp);", '    RdcuClAwWaitSignal(&d->NoHolds);')) },
+    @{ Name = 'control-busy-answers-not-ready'; Rule = 'executor busy is returned to the control caller';
+       Expected = 'a control on the turn owner answers busy, the engine not called';
+       Edits = @(, @("            st = STATUS_DEVICE_BUSY;`r`n            c.Info = 0;", "            st = STATUS_DEVICE_NOT_READY;`r`n            c.Info = 0;")) },
     @{ Name = 'control-off-executor'; Rule = 'a waiting control made beside the instance''s executor';
        Edits = @(, @('            s = RdcuClWhCall(host, WdCtlFn, &c);', "            WdCtlFn(RdcuClWhInst(host), &c);`r`n            s = RDCUCL_OK;")) },
     @{ Name = 'bind-off-executor'; Rule = 'the callbacks bound beside the instance''s executor';
@@ -509,6 +520,14 @@ foreach ($c in $Compiler) {
                 if ($mrc -eq 0) {
                     Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
                     return "not caught"
+                }
+                if ($mu.ContainsKey("Expected")) {
+                    $failed = $mout | Where-Object { $_ -like "FAIL*$($mu.Expected)" } | Select-Object -First 1
+                    if (-not $failed) {
+                        Write-Host ("{0} mutant {1}: expected failure missing, {2}" -f $c, $mu.Name, $summary)
+                        return "wrong failure"
+                    }
+                    $summary = $failed
                 }
                 Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
                 return "caught"

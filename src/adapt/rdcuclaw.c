@@ -681,7 +681,7 @@ static RDCUCL_STATUS AwHold(void)
     if (AwImage == NULL) {
         return RDCUCL_E_PARAM;
     }
-    (void)KeWaitForSingleObject(&AwHoldGate, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&AwHoldGate);
     if (AwHoldDev == NULL) {
         while (AwHoldName[len] != 0) {
             len++;
@@ -709,7 +709,7 @@ void RdcuClAwTestUnhold(void)
 {
     PDEVICE_OBJECT d;
 
-    (void)KeWaitForSingleObject(&AwHoldGate, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&AwHoldGate);
     d = AwHoldDev;
     AwHoldDev = NULL;
     if (d != NULL) {
@@ -866,6 +866,19 @@ void RdcuClAwUseInlineRetire(RDCUCL_DEV *dev)
 #endif
 }
 
+/* The 1 ms between two tries of a wait that returned early: a processor
+   stall, since VMM can lose the timer behind a delay during a removal
+   and the delay would then never end. The wait made next gives up the
+   processor when it blocks. Context: any, no lock held. */
+static void AwWaitRetry(void)
+{
+    ULONG i;
+
+    for (i = 0; i < 100; i++) {
+        KeStallExecutionProcessor(10);
+    }
+}
+
 /* A zero timeout polls without starting a timer. Each iteration counts
    its own stall even when interrupt time is no longer advancing. */
 long RdcuClAwStallWait(void *event, void *other, ULONG ms)
@@ -882,13 +895,66 @@ long RdcuClAwStallWait(void *event, void *other, ULONG ms)
         status = other != NULL ?
             KeWaitForMultipleObjects(2, events, WaitAny, Executive, KernelMode, FALSE, &poll, NULL) :
             KeWaitForSingleObject(event, Executive, KernelMode, FALSE, &poll);
-        if (status != STATUS_TIMEOUT || ms == 0) return status;
+        if ((ULONG)(status - STATUS_WAIT_0) < (other != NULL ? 2UL : 1UL)) return status;
+        if (ms == 0) return STATUS_TIMEOUT;
         KeStallExecutionProcessor(50);
         if (--stalls == 0) {
             --ms;
             stalls = 20;
         }
     }
+}
+
+/* Adapted from xHCI98 3.6.0.0, src/uas/uas_entry.c:35-53, UasWaitEvent.
+   Context: at or below APC_LEVEL, no lock held. */
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+        AwWaitRetry();
+    }
+}
+
+/* A finite wait is on a timer object, as the deferred thread's is, not a
+   kernel wait's Timeout. The wait's form is not what ended the hang of
+   rdc-usb-windows issue 0103: both forms and a delay hung until another
+   thread could run the turn (record 0031, section 18).
+   Context: PASSIVE_LEVEL, no lock held. */
+static NTSTATUS AwWaitDue(ULONG n, PVOID *objs, LARGE_INTEGER due)
+{
+    KTIMER timer;
+    PVOID wait[3];
+    ULONG i;
+    NTSTATUS r;
+
+    if (due.QuadPart == 0) {
+        r = KeWaitForMultipleObjects(n, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
+        return (ULONG)(r - STATUS_WAIT_0) < n ? r : STATUS_TIMEOUT;
+    }
+    for (i = 0; i < n; i++) {
+        wait[i] = objs[i];
+    }
+    KeInitializeTimerEx(&timer, NotificationTimer);
+    wait[n] = &timer;
+    (void)KeSetTimer(&timer, due, NULL);
+    for (;;) {
+        r = KeWaitForMultipleObjects(n + 1, wait, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+        if ((ULONG)(r - STATUS_WAIT_0) <= n) {
+            break;
+        }
+        /* Returned early, no object named. The timer keeps the bound. */
+        AwWaitRetry();
+    }
+    (void)KeCancelTimer(&timer);
+    return r == STATUS_WAIT_0 + (NTSTATUS)n ? STATUS_TIMEOUT : r;
+}
+
+/* Context: PASSIVE_LEVEL, no lock held. */
+long RdcuClAwWaitMs(ULONG n, PVOID *objs, ULONG ms)
+{
+    LARGE_INTEGER due;
+
+    due.QuadPart = -(LONGLONG)UInt32x32To64(ms, 10000UL);
+    return AwWaitDue(n, objs, due);
 }
 
 /* Sends a request's IRP and waits for it, at most timeout_ms (0: the
@@ -904,6 +970,7 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
                         BOOLEAN *submitted)
 {
     LARGE_INTEGER due;
+    PVOID done = &r->Done;
     KIRQL irql;
     BOOLEAN ended, stalls;
     ULONGLONG sent;
@@ -945,16 +1012,15 @@ static BOOLEAN AwReqRun(RDCUCL_DEV *dev, AW_REQ *r, ULONG timeout_ms, BOOLEAN *t
     took = stalls ? 0 : KeQueryInterruptTime() - sent;
     due.QuadPart = took >= bound ? 0 : -(LONGLONG)(bound - took);
     if (stalls ? RdcuClAwStallWait(&r->Done, NULL, timeout_ms) == STATUS_TIMEOUT :
-        KeWaitForSingleObject(&r->Done, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
+        AwWaitDue(1, &done, due) == STATUS_TIMEOUT) {
         if (timed_out != NULL) {
             *timed_out = TRUE;
         }
         /* the IRP is the adapter's until its completion has run, so
            cancelling it here cannot reach another request */
         (void)IoCancelIrp(r->Irp);
-        due.QuadPart = Int32x32To64((LONG)AW_CANCEL_MS, -10000L);
         if (dev->StallWaits ? RdcuClAwStallWait(&r->Done, NULL, AW_CANCEL_MS) == STATUS_TIMEOUT :
-            KeWaitForSingleObject(&r->Done, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
+            RdcuClAwWaitMs(1, &done, AW_CANCEL_MS) == STATUS_TIMEOUT) {
             /* the completion, once it takes the lock after this, frees
                the block; one that ran before it has let the lock go */
             KeAcquireSpinLock(&r->Lock, &irql);
@@ -1484,6 +1550,7 @@ static void AwStreamsAsk(RDCUCL_DEV *dev)
     AW_CAP_BLOCK cap;
     UCHAR count[2];
     RDCUCL_AU_SEXT ext;
+    RDCUCL_STATUS st;
     AW_REQ *q;
     PIO_STACK_LOCATION next;
     NTSTATUS nt = STATUS_NOT_SUPPORTED;
@@ -1540,9 +1607,15 @@ static void AwStreamsAsk(RDCUCL_DEV *dev)
     }
     /* the extension answered: this project's bus (16.3, 16.4); refused,
        group B alone, which gets no streams here */
-    if (AwSext(dev, RDCUCL_AU_SEXT_OP_QUERY, NULL, 0, &ext) == RDCUCL_OK) {
+    st = AwSext(dev, RDCUCL_AU_SEXT_OP_QUERY, NULL, 0, &ext);
+    if (st == RDCUCL_OK) {
         dev->HcFlags = ext.HcFlags;
         dev->Streams = TRUE;
+        (void)RdcuClLogLine("rdcuclaw: streams extension query answered");
+    } else if (st == RDCUCL_E_NOMEM || st == RDCUCL_E_GONE) {
+        (void)RdcuClLogLine("rdcuclaw: streams extension query not sent");
+    } else {
+        (void)RdcuClLogLine("rdcuclaw: streams extension query refused");
     }
 }
 
@@ -3169,7 +3242,7 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
 {
     RDCUCL_DEV *dev = p->Dev;
     URB urb;
-    LARGE_INTEGER due;
+    PVOID idle = &p->Idle;
     KIRQL irql;
     AW_SLOT *kept;
     AW_SLOT *s;
@@ -3275,14 +3348,13 @@ static RDCUCL_STATUS AwDrain(RDCUCL_PIPE *p)
             if (late) {
                 /* Only in-progress send, cancel or completion work can
                    still own slots. Its handback wakes this pass. */
-                (void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, NULL);
+                RdcuClAwWaitSignal(&p->Idle);
             } else {
                 --slices;
                 (void)RdcuClAwStallWait(&p->Idle, NULL, AW_DRAIN_SLICE_MS);
             }
         } else {
-            due.QuadPart = Int32x32To64(AW_DRAIN_SLICE_MS, -10000L);
-            (void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, &due);
+            (void)RdcuClAwWaitMs(1, &idle, AW_DRAIN_SLICE_MS);
         }
     }
 }
@@ -4016,7 +4088,7 @@ void RdcuClAwUnbind(RDCUCL_DEV *dev)
     }
     KeReleaseSpinLock(&dev->Lock, irql);
     if (wait) {
-        (void)KeWaitForSingleObject(&dev->DpcIdle, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&dev->DpcIdle);
     }
     /* Unlist every handle. A kept pipe and the function's lock must
        survive any lower completions that are still outstanding. */

@@ -39,6 +39,7 @@
 #include "rdcuclwx.c"
 #undef main
 
+#include "rdcuaufn.h"
 #include "rdcuauwg.h"
 #define RDCUMD_SHARED_AUDIO
 #include "rdcumdht.h"
@@ -262,6 +263,54 @@ static void TestStart(void)
     CHECK(ThAllGone() && Allocs == base, "start refused: nothing left");
 }
 
+static void ReenterHaltNoMemory(RDCUCL_INST *inst, PVOID context)
+{
+    ULONG stream = W.Dir[0].Stream;
+
+    (void)inst;
+    (void)context;
+    AllocFailAt = AllocSeen + 1;
+    RdcuAuWgHalt(&W, FALSE);
+    AllocFailAt = 0;
+    CHECK(W.Dir[0].Running && W.Dir[0].Stream == stream && W.Dir[0].Ended,
+          "reentrant halt: no memory marks the old stream ended");
+}
+
+static void ReenterPlay(RDCUCL_INST *inst, PVOID context)
+{
+    ULONG stream = W.Dir[0].Stream;
+    RDCUAU_FE_WIRE wire = W.Dir[0].Wire;
+    RDCUAU_FE_PCM *pcm = (RDCUAU_FE_PCM *)context;
+    RDCUAU_FE_PCM second = *pcm;
+    RDCUAU_FE_DIR *formats = &W.Dir[0].Formats;
+
+    (void)inst;
+    W.Dir[0].Ended = TRUE;
+    CHECK(RdcuAuWgRun(&W, FALSE, pcm) == STATUS_DEVICE_BUSY &&
+          W.Dir[0].Running && W.Dir[0].Stream == stream && W.Dir[0].Ended,
+          "reentrant restart: a refused stop preserves the ended stream");
+    W.Dir[0].Ended = FALSE;
+    CHECK(AEnd(0x01, 0, 0), "reentrant halt: completion asks for a refill");
+    RdcuAuWgHalt(&W, FALSE);
+    CHECK(!W.Dir[0].Running, "reentrant halt: a posted stop marks the stream stopped");
+    /* Offer a second format with a different ring frame for the same wire. */
+    formats->Format[1] = formats->Format[0];
+    formats->Format[1].Subslot = 4;
+    formats->RateCount[1] = 1;
+    formats->Rate[1][0] = pcm->Rate;
+    formats->Count = 2;
+    second.Container = 32;
+    second.BlockAlign = 8;
+    second.BytesPerSecond = second.Rate * second.BlockAlign;
+    W.Dir[0].Ended = TRUE;
+    W.Dir[0].Why = RDCUCL_E_CANCELLED;
+    CHECK(RdcuAuWgRun(&W, FALSE, &second) == STATUS_DEVICE_BUSY,
+          "reentrant halt: RUN answers busy before the posted stop");
+    CHECK(memcmp(&W.Dir[0].Wire, &wire, sizeof(wire)) == 0 &&
+          W.Dir[0].Ended && W.Dir[0].Why == RDCUCL_E_CANCELLED,
+          "reentrant halt: busy RUN leaves the old callback state");
+}
+
 static void TestPlay(void)
 {
     RDCUAU_FE_PCM p;
@@ -302,6 +351,45 @@ static void TestPlay(void)
     CHECK(RdcuAuWgRun(&W, FALSE, &p) == STATUS_SUCCESS, "RUN after a pause");
     XLetRun(5);
     CHECK(AKept(0x01) == 8 && Ring[0].Ring.Filled == fill + 8 * A_PACKETS * A_PACKET, "RUN after a pause: filled on from the cursor");
+    fill = Ring[0].Ring.Filled;
+    aborts = Bus.Aborts;
+    CHECK(RdcuClWhCall(W.Host, ReenterPlay, &p) == RDCUCL_OK,
+          "reentrant stream changes exercised on the turn owner");
+    XLetRun(5);
+    CHECK(AKept(0x01) == 0 && Bus.Aborts > aborts && Ring[0].Ring.Filled == fill,
+          "reentrant halt: posted stop prevents another refill after the turn");
+    {
+        RDCUAU_FE_PCM second = p;
+        RDCUAU_FE_WIRE wire = W.Dir[0].Wire;
+        RDCUAU_FE_DIR *formats = &W.Dir[0].Formats;
+
+        second.Container = 32;
+        second.BlockAlign = 8;
+        second.BytesPerSecond = second.Rate * second.BlockAlign;
+        /* The glue offers the second format, but the device has no such wire format. */
+        formats->Format[1].WireSubslot = 4;
+        formats->Format[1].WireBits = 32;
+        CHECK(RdcuAuWgRun(&W, FALSE, &second) == STATUS_NOT_SUPPORTED &&
+              memcmp(&W.Dir[0].Wire, &wire, sizeof(wire)) == 0 &&
+              W.Dir[0].Ended && W.Dir[0].Why == RDCUCL_E_CANCELLED,
+              "RUN refused by the core: old callback state restored");
+        formats->Format[1].WireSubslot = formats->Format[0].WireSubslot;
+        formats->Format[1].WireBits = formats->Format[0].WireBits;
+        CHECK(RdcuAuWgRun(&W, FALSE, &second) == STATUS_SUCCESS && W.Dir[0].Running &&
+              !W.Dir[0].Ended && W.Dir[0].Why == RDCUCL_OK && W.Dir[0].Wire.RingFrame == second.BlockAlign,
+              "RUN after a posted halt: starts the next stream with its new format");
+        formats->Count = 1;
+    }
+    XLetRun(5);
+    CHECK(AKept(0x01) == 8, "RUN after a posted halt: the new transfers are in flight");
+    aborts = Bus.Aborts;
+    CHECK(RdcuClWhCall(W.Host, ReenterHaltNoMemory, NULL) == RDCUCL_OK,
+          "reentrant halt: allocation failure exercised on the turn owner");
+    CHECK(RdcuAuWgRun(&W, FALSE, &p) == STATUS_SUCCESS && Bus.Aborts > aborts &&
+          W.Dir[0].Running && !W.Dir[0].Ended && W.Dir[0].Wire.RingFrame == p.BlockAlign,
+          "RUN after a failed halt post: stops the old stream and starts the other format");
+    XLetRun(5);
+    CHECK(AKept(0x01) == 8, "RUN after a failed halt post: the new transfers are in flight");
     RdcuAuWgHalt(&W, FALSE);
     p.Rate = 44100;
     p.BytesPerSecond = 176400;
@@ -490,6 +578,13 @@ static void TestTakeAway(void)
     CHECK(ThAllGone() && Allocs == base, "stopped: nothing left");
 }
 
+static void AUnblocker(PVOID ctx)
+{
+    (void)ctx;
+    KeSetEvent(&Unblock, 0, FALSE);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 /* Capture's ring taken away while its Data is inside the notification:
    the taking away waits; later capture transfers touch no ring. */
 static void TestCaptureTakeAway(void)
@@ -510,14 +605,15 @@ static void TestCaptureTakeAway(void)
     (void)AEnd(0x82, A_PACKET, 0x44);
     XLetRun(5);
     CHECK(Blocked == 1, "capture: a notification waiting inside Data");
-    TakenMs = 0;
-    t = AThread(ATaker, (PVOID)1);
-    XLetRun(20);
-    CHECK(TakenMs == 0 && W.Dir[1].Ring == NULL && W.Dir[1].Calls == 1, "capture: the taking away waits for Data inside");
-    KeSetEvent(&Unblock, 0, FALSE);
+    t = AThread(AUnblocker, NULL);
+    EarlyEventWait = 1;
+    RdcuAuWgPublish(&W, TRUE, NULL);
+    CHECK(!EarlyEventWait && Blocked == 2 && W.Dir[1].Calls == 0,
+          "early audio gate wait: ring release waits for the callback");
+    EarlyEventWait = 0;
+    XLetRun(1);
     (void)KeWaitForSingleObject(t, 0, 0, FALSE, NULL);
     ObDereferenceObject(t);
-    CHECK(Blocked == 2 && TakenMs != 0 && W.Dir[1].Calls == 0, "capture: the taking away returned once Data left");
     was = Ring[1].Ring;
     (void)AEnd(0x82, A_PACKET, 0x55);
     XLetRun(5);
@@ -526,6 +622,33 @@ static void TestCaptureTakeAway(void)
     RdcuAuWgHalt(&W, TRUE);
     RdcuAuWgStop(&W);
     CHECK(ThAllGone() && Allocs == base, "stopped: nothing left");
+}
+
+static void ALeaveGate(PVOID ctx)
+{
+    RDCUAU_WG *w = (RDCUAU_WG *)ctx;
+
+    w->Users--;
+    (void)KeSetEvent(&w->Idle, IO_NO_INCREMENT, FALSE);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void TestEarlyIdleWait(void)
+{
+    PVOID thread;
+    ULONG stalled;
+
+    AStart(NULL);
+    W.Users = 1;
+    thread = AThread(ALeaveGate, &W);
+    stalled = StalledUs;
+    EarlyEventWait = 1;
+    RdcuAuWgStop(&W);
+    CHECK(!EarlyEventWait && StalledUs - stalled == 1000 && W.Users == 0 && W.Host == NULL,
+          "early audio idle wait: the gate drains before shutdown");
+    EarlyEventWait = 0;
+    (void)KeWaitForSingleObject(thread, Executive, KernelMode, FALSE, NULL);
+    ObDereferenceObject(thread);
 }
 
 /* A thread of the test's: the shutdown. */
@@ -625,6 +748,56 @@ static void TestPower(void)
     CHECK(ThAllGone() && Allocs == base, "stopped: nothing left");
 }
 
+static void ReenterAudioPower(RDCUCL_INST *inst, PVOID context)
+{
+    (void)inst;
+    RdcuAuWgPower(&W, *(BOOLEAN *)context);
+}
+
+static void ReenterAudioCycle(RDCUCL_INST *inst, PVOID context)
+{
+    (void)inst;
+    (void)context;
+    AllocFailAt = AllocSeen + 1;
+    RdcuAuWgPower(&W, FALSE);
+    CHECK(!W.Suspended, "audio power: failed Suspend post preserves state");
+    AllocFailAt = 0;
+    RdcuAuWgPower(&W, FALSE);
+    CHECK(W.Suspended, "audio power: busy Suspend was posted");
+    AllocFailAt = AllocSeen + 1;
+    RdcuAuWgPower(&W, TRUE);
+    CHECK(W.Suspended, "audio power: failed Resume post preserves state");
+    AllocFailAt = 0;
+    RdcuAuWgPower(&W, TRUE);
+}
+
+static void TestPostedResume(void)
+{
+    RDCUAU_FE_PCM p;
+    long base = Allocs;
+    BOOLEAN on = TRUE;
+    int aborts;
+
+    AStart(NULL);
+    APcm(&p);
+    APublish(FALSE, 24064);
+    RdcuAuWgPower(&W, FALSE);
+    CHECK(RdcuClWhCall(W.Host, ReenterAudioPower, &on) == RDCUCL_OK,
+          "audio power: D0 reentered on the turn owner");
+    CHECK(RdcuAuWgRun(&W, FALSE, &p) == STATUS_SUCCESS && !W.Suspended && W.Dir[0].Running,
+          "audio power: posted Resume precedes RUN");
+    XLetRun(5);
+    aborts = Bus.Aborts;
+    (void)RdcuClWhCall(W.Host, ReenterAudioCycle, NULL);
+    XLetRun(5);
+    CHECK(Bus.Aborts > aborts && !W.Suspended && AKept(0x01) == 0,
+          "audio power: posted Suspend runs before posted Resume");
+    CHECK(RdcuAuWgRun(&W, FALSE, &p) == STATUS_SUCCESS,
+          "audio power: RUN after the posted power cycle");
+    RdcuAuWgStop(&W);
+    CHECK(ThAllGone() && Allocs == base, "audio power: nothing left");
+}
+
 /* The stop with a stream running; then every call at the closed gate, the
    stream closed after it. */
 static void TestClosed(void)
@@ -647,6 +820,16 @@ static void TestClosed(void)
     CHECK(W.Dir[0].Ring == NULL && ThAllGone() && Allocs == base, "closed: the ring taken away, nothing left");
 }
 
+static void ReenterMixer(RDCUCL_INST *inst, PVOID context)
+{
+    LONG value = 0;
+
+    (void)inst;
+    (void)context;
+    CHECK(RdcuAuWgMixer(&W, 0, RDCUAU_CL_VOLUME, 0, 0, &value, NULL) == STATUS_DEVICE_BUSY,
+          "mixer glue: a reentrant call answers busy");
+}
+
 static void TestMixerGlue(void)
 {
     LONG value;
@@ -665,6 +848,8 @@ static void TestMixerGlue(void)
           value == -12L * 65536, "mixer glue: SET retained");
     CHECK(RdcuAuWgMixer(&W, 0, RDCUAU_CL_VOLUME, 99, 0, &value, NULL) == STATUS_INVALID_PARAMETER,
           "mixer glue: bad channel refused");
+    CHECK(RdcuClWhCall(W.Host, ReenterMixer, NULL) == RDCUCL_OK,
+          "mixer glue: reentrant call exercised on the turn owner");
     RdcuAuWgStop(&W);
     CHECK(RdcuAuWgMixer(&W, 0, RDCUAU_CL_VOLUME, 0, 0, &value, NULL) == STATUS_DEVICE_NOT_READY,
           "mixer glue: closed gate refused");
@@ -684,6 +869,19 @@ static const UCHAR FnMidi[] = {
     9, 5, 0x01, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 1, 2,
     9, 5, 0x81, 2, 64, 0, 0, 0, 0, 6, 0x25, 1, 2, 7, 8
 };
+typedef struct SharedRun {
+    RDCUMD_WG *Midi;
+    NTSTATUS Result;
+} SHARED_RUN;
+
+static VOID SharedMidiRun(PVOID context)
+{
+    SHARED_RUN *run = (SHARED_RUN *)context;
+
+    run->Result = RdcuMdWgState(run->Midi, TRUE, 0, RDCUMD_WG_KS_RUN);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
 static void TestFunction(int audio, int power, int vmm)
 {
     UCHAR cfg[512], note[3] = {0x90,60,100};
@@ -759,18 +957,30 @@ static void TestFunction(int audio, int power, int vmm)
               "VMM: WaveCyclic and MIDI capture running before removal");
     }
     if (power) {
-        RdcuAuWgPower(&W,FALSE);
-        CHECK(W.Suspended, "function suspended once through the outer table");
-        RdcuAuWgPower(&W,TRUE);
+        BOOLEAN on = TRUE;
+        SHARED_RUN run;
+        USBD_PIPE_HANDLE midiIn = BusHandle(0, audio ? 0x82 : 0x81);
+
+        XLetRun(5);
+        CHECK(BusOn(midiIn) >= 0, "function: shared MIDI IN transfers before D3");
+        RdcuAuWgPower(&W, FALSE);
+        CHECK(W.Suspended && BusOn(midiIn) < 0, "function: outer Suspend also ends MIDI transfers");
+        (void)RdcuClWhCall(W.Host, ReenterAudioPower, &on);
+        run.Midi = m;
+        run.Result = STATUS_UNSUCCESSFUL;
+        XCallerJoin(AThread(SharedMidiRun, &run));
+        XLetRun(5);
+        CHECK(run.Result == STATUS_SUCCESS && !W.Suspended && BusOn(midiIn) >= 0,
+              "function: posted outer Resume precedes shared MIDI RUN");
     }
     if (vmm) {
         RDCUCL_EVENT event;
-        ULONG waits = TimedWaits;
+        ULONG waits = TimerObjectWaits;
         ULONGLONG start = Now;
 
         RdcuClEventInit(W.Host, &event, RDCUCL_EVENT_NOTIFICATION);
         CHECK(RdcuClEventWait(W.Host, &event, 30) == RDCUCL_WAIT_TIMED_OUT &&
-              Now - start == 30 * 10000UL && TimedWaits == waits + 1,
+              Now - start == 30 * 10000UL && TimerObjectWaits == waits + 1,
               "VMM audio: normal operation uses the kernel timer in normal operation");
     }
     CHECK(m->Open && m->Host == W.Host, "shared MIDI gate is live immediately before audio stop");
@@ -823,10 +1033,12 @@ RDCU_TEST_MAIN_VOID(rdcuaufwBody)
     TestCapture();
     TestTakeAway();
     TestCaptureTakeAway();
+    TestEarlyIdleWait();
     TestRemoveHold();
     TestStopRace();
     TestSmall();
     TestPower();
+    TestPostedResume();
     TestClosed();
     TestFunction(0,0,0);
     TestFunction(1,0,0);

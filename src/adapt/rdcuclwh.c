@@ -13,7 +13,11 @@
  *     Works the front end's calls (RdcuClWhCall: a core's upward function
  *     that is not to run beside a work entry, Suspend, Resume; question
  *     775), then Detach, and the reset entries inside RdcuClDevReset of a
- *     Work it runs;
+ *     Work it runs. Each Work or front end call takes the turn under
+ *     HostLock so only one thread runs a turn at a time;
+ *   - its relief thread, on Windows 98 and ME alone, which runs turns
+ *     while the executor is borrowed in its idle wait (record 0031,
+ *     section 18);
  *   - its deferred thread, a system thread that waits on the instance's
  *     timer, a synchronization timer that RdcuClTimerAt sets, and runs
  *     Deferred; a thread rather than the timer's DPC, so that the detach
@@ -25,15 +29,17 @@
  *     nonpaged pool, transfer memory contiguous below 4 GB; a millisecond
  *     clock; the log a bounded queue that the executors give
  *     to DbgPrint.
- * A thread's end is waited for on an event the thread sets as its last
- * act, then, on NT with WDM 1.10 or later (2000 and later; NT 3.1 to
- * 4.0 under rdc-winwdm's host), on the thread itself (its object,
+ * The executor waits for the relief, if made, and the deferred thread
+ * before Detach. Stop waits for the executor. Each join first waits for
+ * the thread's end event, then, on NT with WDM 1.10 or later (2000 and
+ * later; NT 3.1 to 4.0 under rdc-winwdm's host), on the thread itself
+ * (its object,
  * referenced when it is made; where the reference fails, its handle, kept
  * open until then), so that no code of the driver runs once a stop or a
  * failed start has returned. A thread-object wait can fault
  * on Windows 98 SE and ME, even if WKW120 raises the WDM level.
- * On VMM a pause of 10 ms follows the event instead (record 0031, section
- * 14; question 930, as record 0044's question 894 for the webcam's thread).
+ * Elsewhere a pause of 10 ms follows the event (record 0031, section 14;
+ * question 930, as record 0044's question 894 for the webcam's thread).
  * HostLock guards the host's own state; with the instance's lock held a
  * core may call RdcuClWakeWork and RdcuClTimerAt, so HostLock is taken
  * inside the instance's lock and never the other way round.
@@ -59,9 +65,6 @@
 #ifdef RDCU_IOS_PERF
 #include "rdcuiprf.h"
 #endif
-#ifndef RDCU_IOTR
-#define RDCUMEM_NO_COPY
-#endif
 #define RDCUMEM_FILL
 #include "rdcumem.h"
 
@@ -86,10 +89,19 @@ NTKERNELAPI VOID MmFreeContiguousMemory(IN PVOID BaseAddress);
 
 #define WH_TAG          0x686C6352UL    /* 'Rclh' */
 #define WH_MAGIC        0x48774C43UL
+#define WH_RELIEF_POLL_MS   250UL
+#define WH_RELIEF_AFTER_MS  500UL
+#define WH_TURN_END        (-1L)
+#define WH_TURN_IDLE       (-2L)
+#define WH_TURN_HELD       (-3L)
 
-/* An event of the core is a KEVENT in RDCUCL_EVENT's storage, aligned to
-   a pointer as the storage is (rdcuclsv.h). */
-typedef char WhEventFits[sizeof(KEVENT) <= sizeof(RDCUCL_EVENT) ? 1 : -1];
+/* The kernel event and its kind fit the pointer-aligned storage
+   supplied by the core (rdcuclsv.h). */
+typedef struct WhEvent {
+    KEVENT  Event;
+    BOOLEAN Synchronization;
+} WH_EVENT;
+typedef char WhEventFits[sizeof(WH_EVENT) <= sizeof(RDCUCL_EVENT) ? 1 : -1];
 
 /* A thread made: its object referenced, or where that fails its handle
    kept, to wait on its end. */
@@ -98,13 +110,14 @@ typedef struct WhThreadRef {
     HANDLE                  Handle;
 } WH_THREAD;
 
-/* A front end's call (RdcuClWhCall), on its caller's stack until Done is
-   set: the executor touches nothing of it after that. */
+/* Synchronous calls live on the caller's stack until Done is set.
+   Posted calls live in pool, with copied arguments after the record. */
 typedef struct WhCallRec {
     struct WhCallRec       *Next;
     RDCUCL_WH_FN            Fn;
     PVOID                   Context;
     RDCUCL_STATUS           Result;
+    BOOLEAN                 Posted;
     KEVENT                  Done;           /* notification: answered */
 } WH_CALL;
 
@@ -125,16 +138,18 @@ struct RdcuClHost {
     KEVENT                  Started;        /* notification: Attach has answered */
     KEVENT                  Exited;         /* notification: the executor's end */
     KEVENT                  DefExited;      /* notification: the deferred thread's end */
-    KEVENT                  DefIdle;        /* notification: a Deferred admitted has returned */
+    KEVENT                  Relief;         /* synchronization: the relief thread's wake */
+    KEVENT                  CallsAnswered;  /* notification: Stop answered the queued calls */
+    KEVENT                  TurnFree;       /* notification: the turn token is free (HostLock) */
+    KEVENT                  ReliefExited;   /* notification: the relief thread's end */
     KTIMER                  Timer;          /* synchronization: the deferred run asked */
     WH_THREAD               Work;           /* the executor */
+    WH_THREAD               ReliefRef;
     WH_THREAD               Def;            /* the deferred thread */
     WH_CALL                *CallHead;       /* the calls waiting for the executor, in order (HostLock) */
     WH_CALL                *CallTail;
     BOOLEAN                 Running;        /* started and not yet stopped */
     BOOLEAN                 Detaching;      /* the detach has begun */
-    BOOLEAN                 Stopping;       /* a stop asked: no Deferred admitted */
-    BOOLEAN                 InDeferred;     /* a Deferred admitted and not yet returned */
     BOOLEAN                 Attached;       /* Attach returned RDCUCL_OK: runs may be made */
     BOOLEAN                 DefThread;      /* the deferred thread was started */
     BOOLEAN                 WorkWanted;
@@ -143,9 +158,20 @@ struct RdcuClHost {
     volatile BOOLEAN        StallWaits;      /* VMM can lose its timer during removal */
     BOOLEAN                 InlineRetire;
     BOOLEAN                 JoinThread;     /* NT with WDM 1.10: also wait on the thread */
-    UCHAR                   Reserved[2];
+    BOOLEAN                 UseRelief;      /* VMM, set before start */
+    PVOID                   TurnOwner;      /* this and the idle state below are under HostLock */
+    BOOLEAN                 ExecIdle;
+    BOOLEAN                 ExecBorrowed;
+    PVOID                   ExecThread;
+    BOOLEAN                 WatchArmed;
+    BOOLEAN                 WatchPending;
+    ULONG                   WatchSince;
+    ULONGLONG               ReliefTurns;    /* counts relief turns for the first-turn log */
     ULONG                   WorkDue;
     ULONG                   TimerDue;
+#ifdef RDCU_IOS_PERF
+    RDCUCL_HOST            *PerfNext;       /* WhIoLock */
+#endif
 };
 
 /* ------------------------------------------------------------------ */
@@ -315,28 +341,40 @@ static LARGE_INTEGER WhDue(ULONG ms)
     return due;
 }
 
+/* PASSIVE_LEVEL, HostLock acquired here to order with closing admission. */
+static BOOLEAN WhDetaching(RDCUCL_HOST *host)
+{
+    KIRQL irql;
+    BOOLEAN detaching;
+
+    KeAcquireSpinLock(&host->HostLock, &irql);
+    detaching = host->Detaching;
+    KeReleaseSpinLock(&host->HostLock, irql);
+    return detaching;
+}
+
 ULONG RdcuClSleep(RDCUCL_HOST *host, ULONG ms)
 {
-    LARGE_INTEGER due = WhDue(ms);
+    PVOID cancel = &host->Cancel;
+    NTSTATUS r;
 
-    if (host->Detaching) {
+    if (WhDetaching(host)) {
         return RDCUCL_WAIT_CANCELLED;
     }
-    if (host->StallWaits) {
-        return RdcuClAwStallWait(&host->Cancel, NULL, ms) == STATUS_TIMEOUT ?
-            RDCUCL_WAIT_ELAPSED : RDCUCL_WAIT_CANCELLED;
-    }
-    if (KeWaitForSingleObject(&host->Cancel, Executive, KernelMode, FALSE, &due) == STATUS_TIMEOUT) {
-        return RDCUCL_WAIT_ELAPSED;
-    }
-    return RDCUCL_WAIT_CANCELLED;
+    r = host->StallWaits ? RdcuClAwStallWait(cancel, NULL, ms) :
+        RdcuClAwWaitMs(1, &cancel, ms);
+    return r == STATUS_TIMEOUT && !WhDetaching(host) ?
+        RDCUCL_WAIT_ELAPSED : RDCUCL_WAIT_CANCELLED;
 }
 
 void RdcuClEventInit(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG kind)
 {
+    WH_EVENT *event = (WH_EVENT *)(PVOID)ev;
+
     (void)host;
-    KeInitializeEvent((PKEVENT)(PVOID)ev,
-                      kind == RDCUCL_EVENT_SYNCHRONIZATION ? SynchronizationEvent : NotificationEvent,
+    event->Synchronization = (BOOLEAN)(kind == RDCUCL_EVENT_SYNCHRONIZATION);
+    KeInitializeEvent(&event->Event,
+                      event->Synchronization ? SynchronizationEvent : NotificationEvent,
                       FALSE);
 }
 
@@ -352,22 +390,28 @@ void RdcuClEventReset(RDCUCL_HOST *host, RDCUCL_EVENT *ev)
     KeClearEvent((PKEVENT)(PVOID)ev);
 }
 
-/* The cancel event first, so that cancelled comes before signalled and a
-   synchronization event is not consumed by a wait that answers cancelled
-   (rdcuclsv.h); the kernel satisfies the lowest index of WaitAny. */
+/* The kernel satisfies the lowest index of WaitAny. If Stop starts
+   after the selection, restore any consumed synchronization signal
+   before answering cancelled (rdcuclsv.h). */
 ULONG RdcuClEventWait(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG ms)
 {
+    WH_EVENT *event = (WH_EVENT *)(PVOID)ev;
     PVOID objs[2];
-    LARGE_INTEGER due = WhDue(ms);
     NTSTATUS r;
 
-    if (host->Detaching) {
+    if (WhDetaching(host)) {
         return RDCUCL_WAIT_CANCELLED;
     }
     objs[0] = &host->Cancel;
-    objs[1] = ev;
+    objs[1] = &event->Event;
     r = host->StallWaits ? RdcuClAwStallWait(objs[0], objs[1], ms) :
-        KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
+        RdcuClAwWaitMs(2, objs, ms);
+    if (WhDetaching(host)) {
+        if (r == STATUS_WAIT_0 + 1 && event->Synchronization) {
+            (void)KeSetEvent(&event->Event, IO_NO_INCREMENT, FALSE);
+        }
+        return RDCUCL_WAIT_CANCELLED;
+    }
     if (r == STATUS_WAIT_0 + 1) {
         return RDCUCL_WAIT_SIGNALLED;
     }
@@ -381,12 +425,30 @@ ULONG RdcuClEventWait(RDCUCL_HOST *host, RDCUCL_EVENT *ev, ULONG ms)
 /* The entries asked for                                              */
 /* ------------------------------------------------------------------ */
 
+/* At or below DISPATCH_LEVEL, HostLock held. A DPC between ExecIdle and
+   the wait has the executor's thread identity. Its wake can mark a borrow
+   without an actual borrow. One turn owner keeps this safe, at the cost
+   of an extra switch to relief. */
+static void WhWakeRelief(RDCUCL_HOST *host)
+{
+    if (host->ExecIdle) {
+        if (KeGetCurrentThread() == host->ExecThread) {
+            host->ExecBorrowed = TRUE;
+            (void)KeSetEvent(&host->Relief, IO_NO_INCREMENT, FALSE);
+        } else if (!host->WatchArmed) {
+            (void)KeSetEvent(&host->Relief, IO_NO_INCREMENT, FALSE);
+        }
+    }
+}
+
+/* At or below DISPATCH_LEVEL, HostLock acquired here. */
 void RdcuClWakeWork(RDCUCL_HOST *host)
 {
     KIRQL irql;
 
     KeAcquireSpinLock(&host->HostLock, &irql);
     host->WorkWanted = TRUE;
+    WhWakeRelief(host);
     KeReleaseSpinLock(&host->HostLock, irql);
     (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);
 }
@@ -406,7 +468,8 @@ static void WhArm(RDCUCL_HOST *host)
     (void)KeSetTimer(&host->Timer, WhDue(left > 0 ? (ULONG)left : 0UL), NULL);
 }
 
-/* The earliest run kept: a later ask never delays one due earlier. */
+/* The earliest run kept: a later ask never delays one due earlier.
+   At or below DISPATCH_LEVEL, HostLock acquired here. */
 void RdcuClTimerAt(RDCUCL_HOST *host, ULONG ms)
 {
     KIRQL irql;
@@ -422,6 +485,7 @@ void RdcuClTimerAt(RDCUCL_HOST *host, ULONG ms)
         host->TimerDue = now + ms;
         host->TimerPending = TRUE;
         WhArm(host);
+        WhWakeRelief(host);
     }
     KeReleaseSpinLock(&host->HostLock, irql);
 }
@@ -512,7 +576,8 @@ static void WhStopLine(const char *what)
 
 #if defined(RDCU_IOTR)
 static RDCU_IOTICK WhIoHz;
-/* Leaf lock. IOS may hold its side lock when it records a sample. */
+/* IOS may hold its side lock when it records a sample.
+   Lock order: WhIoLock, then HostLock, never the reverse. */
 static KSPIN_LOCK WhIoLock;
 static LONG WhIoDepth;
 static RDCU_IOT_ACC WhIoPhase[RDCU_IOT_PHASES];
@@ -1062,7 +1127,6 @@ void RdcuIoTrStart(void)
     RdcuMemFill(WhPerf.StackMax, 0, sizeof(WhPerf.StackMax));
     RdcuMemFill(WhPerf.StackSamples, 0, sizeof(WhPerf.StackSamples));
     KeInitializeEvent(&WhPerfIdle, NotificationEvent, TRUE);
-    KeInitializeEvent(&WhPerfWake, SynchronizationEvent, FALSE);
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !WhPerfReadSwitch()) {
         return;
     }
@@ -1139,7 +1203,7 @@ void RdcuIoTrStop(void)
 #ifdef RDCU_IOS_PERF
     RdcuIoPerfStopRequest();
     if (WhPerfActive && KeGetCurrentIrql() == PASSIVE_LEVEL) {
-        (void)KeWaitForSingleObject(&WhPerfIdle, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&WhPerfIdle);
         WhLogDrain();
     }
     WhPerfCountEvents = WhPerfActive = FALSE;
@@ -1317,16 +1381,19 @@ static VOID WhDeferredThread(PVOID ctx)
     for (;;) {
         r = KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
         if (r != STATUS_WAIT_0 + 1) {
-            break;
+            if (WhDetaching(host)) {
+                break;
+            }
+            /* Returned early, no object named: wait for the timer again. */
+            (void)RdcuClSleep(host, 1);
+            continue;
         }
-        /* admitted under the lock, never once a stop is asked: the stop
-           waits for one admitted before it, then begins the detach */
+        /* Admission closes when Stop publishes cancellation. */
         KeAcquireSpinLock(&host->HostLock, &irql);
-        run = (BOOLEAN)(!host->Detaching && !host->Stopping && host->TimerPending &&
+        run = (BOOLEAN)(!host->Detaching && host->TimerPending &&
                         (LONG)(RdcuClClockMs() - host->TimerDue) >= 0);
         if (run) {
             host->TimerPending = FALSE;
-            host->InDeferred = TRUE;
         } else {
             /* early by the tick, or a later ask moved it: set again */
             WhArm(host);
@@ -1339,10 +1406,6 @@ static VOID WhDeferredThread(PVOID ctx)
             if (host->Cls->Deferred != NULL) {
                 host->Cls->Deferred(host->Inst);
             }
-            KeAcquireSpinLock(&host->HostLock, &irql);
-            host->InDeferred = FALSE;
-            (void)KeSetEvent(&host->DefIdle, IO_NO_INCREMENT, FALSE);
-            KeReleaseSpinLock(&host->HostLock, irql);
 #if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
             RdcuIoTrTurn(RDCU_IOT_DEFER, start, 1, 0, 0, 0);
 #endif
@@ -1390,7 +1453,7 @@ static void WhJoin(RDCUCL_HOST *host, WH_THREAD *t, PKEVENT ended)
     if (t->Obj == NULL && t->Handle == NULL) {
         return;
     }
-    (void)KeWaitForSingleObject(ended, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(ended);
     if (host->JoinThread) {
         if (t->Obj != NULL) {
             (void)KeWaitForSingleObject(t->Obj, Executive, KernelMode, FALSE, NULL);
@@ -1435,44 +1498,264 @@ static RDCUCL_STATUS WhInterface(RDCUCL_HOST *host, ULONG *ifn)
     return RdcuClWmMatch(host->Cls, &info, ifn);
 }
 
-/* A call answered: its result first, its event last, nothing of it
-   touched after (it is on its caller's stack). */
+/* Finish a posted call or answer a caller whose record is on its stack.
+   PASSIVE_LEVEL, no lock held. */
 static void WhAnswer(WH_CALL *c, RDCUCL_STATUS result)
 {
-    c->Result = result;
-    (void)KeSetEvent(&c->Done, IO_NO_INCREMENT, FALSE);
+    if (c->Posted) {
+        RdcuClMemFree(c);
+    } else {
+        c->Result = result;
+        (void)KeSetEvent(&c->Done, IO_NO_INCREMENT, FALSE);
+    }
 }
 
-/* The executor: Attach; then the front end's calls and Work, a call
-   before the next Work, whenever one is asked or Work is wanted or due,
-   until the detach begins; then every call still waiting answered
-   cancelled; then, once the deferred thread has ended, Detach; the
-   function unbound. Its end is signalled last. */
-static VOID WhWorkThread(PVOID ctx)
+/* At DISPATCH_LEVEL with HostLock held. */
+static void WhTakeTurn(RDCUCL_HOST *host)
 {
-    RDCUCL_HOST *host = (RDCUCL_HOST *)ctx;
-    RDCUCL_INST *inst = NULL;
-#ifdef RDCU_IOS_PERF
-    PVOID objs[3];
-#else
-    PVOID objs[2];
-#endif
-    ULONG waitCount = 2;
-    LARGE_INTEGER due;
+    host->TurnOwner = KeGetCurrentThread();
+    KeClearEvent(&host->TurnFree);
+}
+
+/* At DISPATCH_LEVEL with HostLock held. */
+static void WhReleaseTurn(RDCUCL_HOST *host)
+{
+    host->TurnOwner = NULL;
+    (void)KeSetEvent(&host->TurnFree, IO_NO_INCREMENT, FALSE);
+}
+
+/* PASSIVE_LEVEL on the relief thread, owning the turn with no lock held. */
+static void WhReliefTurn(RDCUCL_HOST *host)
+{
+    if (++host->ReliefTurns == 1) {
+        (void)RdcuClLogLine("rdcuclwh: relief serving (turn 1)");
+    }
+}
+
+/* One turn, or the time left until the next check. PASSIVE_LEVEL, no
+   lock held on entry, HostLock taken to admit the call or Work. */
+static LONG WhTurn(RDCUCL_HOST *host, BOOLEAN relief)
+{
     KIRQL irql;
-    RDCUCL_STATUS s;
     WH_CALL *call;
-    WH_CALL *next;
     BOOLEAN wanted;
     BOOLEAN timed;
     LONG left;
     ULONG when;
     ULONG r;
-    ULONG ifn = 0;
 #if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
-    RDCU_IOTICK start;
+    RDCU_IOTICK start = RdcuIoTrNow();
 #endif
+    /* the log's lines given at every turn, a Work's included, and an
+       idle wait never longer than 100 ms; a line may wait longer while
+       a Work runs or waits */
+    if (!relief) {
+        WhLogDrain();
+    }
+    KeAcquireSpinLock(&host->HostLock, &irql);
+    if (host->Detaching || (relief && (!host->ExecIdle || !host->ExecBorrowed))) {
+        KeReleaseSpinLock(&host->HostLock, irql);
+        return WH_TURN_END;
+    }
+    if (host->TurnOwner != NULL) {
+        KeReleaseSpinLock(&host->HostLock, irql);
+        return WH_TURN_HELD;
+    }
+    /* a front end's call, between two work entries: one at a time,
+       in order, before the next Work */
+    call = host->CallHead;
+    if (call != NULL) {
+        WhTakeTurn(host);
+        host->CallHead = call->Next;
+        if (host->CallHead == NULL) {
+            host->CallTail = NULL;
+        }
+        KeReleaseSpinLock(&host->HostLock, irql);
+        if (relief) WhReliefTurn(host);
+        call->Fn(host->Inst, call->Context);
+        KeAcquireSpinLock(&host->HostLock, &irql);
+        WhReleaseTurn(host);
+        KeReleaseSpinLock(&host->HostLock, irql);
+        WhAnswer(call, RDCUCL_OK);
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+        RdcuIoTrTurn(RDCU_IOT_WORK, start, 1, 0, 0, 0);
+#endif
+        return 0;
+    }
+    /* the wake taken before Work runs, so one asked while it runs
+       brings the next call forward */
+    wanted = host->WorkWanted;
+    timed = host->WorkTimed;
+    left = timed ? (LONG)(host->WorkDue - RdcuClClockMs()) : 0;
+    if (wanted || (timed && left <= 0)) {
+        WhTakeTurn(host);
+        host->WorkWanted = FALSE;
+        host->WorkTimed = FALSE;
+        KeReleaseSpinLock(&host->HostLock, irql);
+        if (relief) WhReliefTurn(host);
+        when = RdcuClClockMs();
+        r = host->Cls->Work(host->Inst, &when);
+        KeAcquireSpinLock(&host->HostLock, &irql);
+        if (r != RDCUCL_WORK_IDLE) {
+            host->WorkDue = when;
+            host->WorkTimed = TRUE;
+        }
+        WhReleaseTurn(host);
+        KeReleaseSpinLock(&host->HostLock, irql);
+#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
+        RdcuIoTrTurn(RDCU_IOT_WORK, start, 1, 0, 0, 0);
+#endif
+        return 0;
+    }
+    KeReleaseSpinLock(&host->HostLock, irql);
+    if (relief) {
+        left = timed ? left : WH_TURN_IDLE;
+    } else if (!timed || left > 100) {
+        left = 100;
+    }
+#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
+    RdcuIoTrTurn(RDCU_IOT_WORK, start, 0, 0, 0, 0);
+#endif
+    return left;
+}
 
+/* Windows 98 runs file-system code on a thread blocked in an NTKERN
+   wait. If that code waits for this device's I/O, only another thread
+   can serve it (rdc-usb-windows issue 0103, FD record 0031 section 18).
+   PASSIVE_LEVEL, HostLock taken for admission and released for waits. */
+static VOID WhReliefThread(PVOID ctx)
+{
+    RDCUCL_HOST *host = (RDCUCL_HOST *)ctx;
+    PVOID objs[2];
+    BOOLEAN serve;
+    ULONG now;
+    LONG left;
+    KIRQL irql;
+
+    objs[0] = &host->Cancel;
+    objs[1] = &host->Relief;
+    for (;;) {
+        KeAcquireSpinLock(&host->HostLock, &irql);
+        host->WatchArmed = FALSE;
+        if (host->Detaching) {
+            KeReleaseSpinLock(&host->HostLock, irql);
+            break;
+        }
+        left = WH_TURN_IDLE;
+        if (host->ExecIdle && !host->ExecBorrowed) {
+            now = RdcuClClockMs();
+            if (host->WorkWanted || host->CallHead != NULL ||
+                (host->WorkTimed && (LONG)(now - host->WorkDue) >= 0)) {
+                left = WH_RELIEF_POLL_MS;
+                if (!host->WatchPending) {
+                    host->WatchPending = TRUE;
+                    host->WatchSince = now;
+                }
+                if (now - host->WatchSince >= WH_RELIEF_AFTER_MS) {
+                    host->ExecBorrowed = TRUE;
+                }
+            } else if (host->WorkTimed) {
+                /* Start the watchdog when the timed Work becomes due. */
+                left = (LONG)(host->WorkDue - now);
+            }
+        }
+        serve = (BOOLEAN)(host->ExecIdle && host->ExecBorrowed && host->TurnOwner == NULL);
+        if (!serve && left > 0) {
+            if (left > (LONG)WH_RELIEF_POLL_MS) {
+                left = WH_RELIEF_POLL_MS;
+            }
+            host->WatchArmed = TRUE;
+        }
+        KeReleaseSpinLock(&host->HostLock, irql);
+        if (serve) {
+            left = WhTurn(host, TRUE);
+            if (left == 0) {
+                /* Drain after serving and answering the borrowed request. */
+                WhLogDrain();
+            }
+        }
+        if (left > 0) {
+            (void)RdcuClAwWaitMs(2, objs, (ULONG)left);
+        } else if (left == WH_TURN_IDLE) {
+            (void)KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+        }
+    }
+    (void)KeSetEvent(&host->ReliefExited, IO_NO_INCREMENT, FALSE);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Answer the queued calls when Detaching has closed the queue.
+   PASSIVE_LEVEL, HostLock taken to take the queue, released to answer. */
+static void WhCancelCalls(RDCUCL_HOST *host)
+{
+    KIRQL irql;
+    WH_CALL *call;
+    WH_CALL *next;
+
+    KeAcquireSpinLock(&host->HostLock, &irql);
+    call = host->CallHead;
+    host->CallHead = NULL;
+    host->CallTail = NULL;
+    KeReleaseSpinLock(&host->HostLock, irql);
+    while (call != NULL) {
+        next = call->Next;
+        WhAnswer(call, RDCUCL_E_CANCELLED);
+        call = next;
+    }
+}
+
+/* PASSIVE_LEVEL on the executor with no turn owned and no lock held.
+   A token wait can also let NTKERN borrow the thread. A zero bound
+   waits indefinitely for Cancel or TurnFree. */
+static void WhExecWait(RDCUCL_HOST *host, PVOID *objs, ULONG ms)
+{
+    KIRQL irql;
+
+    if (host->UseRelief) {
+        KeAcquireSpinLock(&host->HostLock, &irql);
+        host->WatchPending = FALSE;
+        host->ExecIdle = TRUE;
+        if (!host->WatchArmed &&
+            (host->WorkWanted || host->WorkTimed || host->CallHead != NULL)) {
+            (void)KeSetEvent(&host->Relief, IO_NO_INCREMENT, FALSE);
+        }
+        KeReleaseSpinLock(&host->HostLock, irql);
+    }
+    if (ms != 0) {
+        (void)RdcuClAwWaitMs(2, objs, ms);
+    } else {
+        (void)KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+    }
+    if (host->UseRelief) {
+        KeAcquireSpinLock(&host->HostLock, &irql);
+        host->ExecIdle = FALSE;
+        host->ExecBorrowed = FALSE;
+        KeReleaseSpinLock(&host->HostLock, irql);
+    }
+}
+
+/* The executor: Attach; then the front end's calls and Work, a call
+   before the next Work, whenever one is asked or Work is wanted or due,
+   until the detach begins; then every call still waiting answered
+   cancelled. Detach and unbind follow the ends of the relief and
+   deferred threads. Its end is signalled last. PASSIVE_LEVEL, HostLock
+   taken to change the run state and own the turn. */
+static VOID WhWorkThread(PVOID ctx)
+{
+    RDCUCL_HOST *host = (RDCUCL_HOST *)ctx;
+    RDCUCL_INST *inst = NULL;
+    PVOID objs[2];
+#ifdef RDCU_IOS_PERF
+    BOOLEAN perfLinked = FALSE;
+#endif
+    KIRQL irql;
+    RDCUCL_STATUS s;
+    LONG left;
+    ULONG ifn = 0;
+
+    KeAcquireSpinLock(&host->HostLock, &irql);
+    host->ExecThread = KeGetCurrentThread();
+    KeReleaseSpinLock(&host->HostLock, irql);
     s = WhInterface(host, &ifn);
     RdcuClStartTrace("match status interface", s, ifn, 0, 0);
     if (s == RDCUCL_OK) {
@@ -1480,26 +1763,34 @@ static VOID WhWorkThread(PVOID ctx)
         RdcuClStartTrace("attach status interface", s, ifn, 0, 0);
     }
     if (s == RDCUCL_OK) {
+        host->Inst = inst;
         /* the reset entries only now: before it there is no instance; none
            with no function bound (design record 0047, section 6) */
         if (host->Dev != NULL) {
             s = RdcuClAwSetReset(host->Dev, &WhResetOps, host);
         }
         if (s == RDCUCL_OK) {
-            host->Inst = inst;
             if (!WhThread(host, WhDeferredThread, &host->Def)) {
                 s = RDCUCL_E_NOMEM;
             } else {
                 host->DefThread = TRUE;
             }
         }
+        if (s == RDCUCL_OK && host->UseRelief &&
+            !WhThread(host, WhReliefThread, &host->ReliefRef)) {
+            s = RDCUCL_E_NOMEM;
+        }
         if (s != RDCUCL_OK) {
-            /* the detach begun as at a stop, then Detach */
+            /* Cancel any thread already made before Detach. */
             KeAcquireSpinLock(&host->HostLock, &irql);
             host->Detaching = TRUE;
             host->TimerPending = FALSE;
-            KeReleaseSpinLock(&host->HostLock, irql);
             (void)KeSetEvent(&host->Cancel, IO_NO_INCREMENT, FALSE);
+            KeReleaseSpinLock(&host->HostLock, irql);
+            if (host->DefThread) {
+                WhJoin(host, &host->Def, &host->DefExited);
+                host->DefThread = FALSE;
+            }
             host->Cls->Detach(inst);
             host->Inst = NULL;
         }
@@ -1522,86 +1813,41 @@ static VOID WhWorkThread(PVOID ctx)
     objs[0] = &host->Cancel;
     objs[1] = &host->Wake;
 #ifdef RDCU_IOS_PERF
-    if (WhPerfActive) {
-        objs[waitCount++] = &WhPerfWake;
+    if (s == RDCUCL_OK && WhPerfActive) {
+        KeAcquireSpinLock(&WhIoLock, &irql);
+        host->PerfNext = WhPerfExecutors;
+        WhPerfExecutors = host;
+        perfLinked = TRUE;
+        KeReleaseSpinLock(&WhIoLock, irql);
     }
 #endif
     while (s == RDCUCL_OK) {
-#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
-        start = RdcuIoTrNow();
-#endif
-        /* the log's lines given at every turn, a Work's included, and an
-           idle wait never longer than 100 ms; a line may wait longer while
-           a Work runs or waits */
-        WhLogDrain();
-        KeAcquireSpinLock(&host->HostLock, &irql);
-        if (host->Detaching) {
-            KeReleaseSpinLock(&host->HostLock, irql);
+        left = WhTurn(host, FALSE);
+        if (left == WH_TURN_HELD) {
+            objs[1] = &host->TurnFree;
+            WhExecWait(host, objs, 0);
+            objs[1] = &host->Wake;
+            continue;
+        }
+        if (left == WH_TURN_END) {
             break;
         }
-        /* a front end's call, between two work entries: one at a time,
-           in order, before the next Work */
-        call = host->CallHead;
-        if (call != NULL) {
-            host->CallHead = call->Next;
-            if (host->CallHead == NULL) {
-                host->CallTail = NULL;
-            }
-            KeReleaseSpinLock(&host->HostLock, irql);
-            call->Fn(host->Inst, call->Context);
-            WhAnswer(call, RDCUCL_OK);
-#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
-            RdcuIoTrTurn(RDCU_IOT_WORK, start, 1, 0, 0, 0);
-#endif
-            continue;
+        if (left > 0) {
+            WhExecWait(host, objs, (ULONG)left);
         }
-        /* the wake taken before Work runs, so one asked while it runs
-           brings the next call forward */
-        wanted = host->WorkWanted;
-        timed = host->WorkTimed;
-        left = timed ? (LONG)(host->WorkDue - RdcuClClockMs()) : 0;
-        if (wanted || (timed && left <= 0)) {
-            host->WorkWanted = FALSE;
-            host->WorkTimed = FALSE;
-        }
-        KeReleaseSpinLock(&host->HostLock, irql);
-        if (wanted || (timed && left <= 0)) {
-            when = RdcuClClockMs();
-            r = host->Cls->Work(host->Inst, &when);
-            if (r != RDCUCL_WORK_IDLE) {
-                KeAcquireSpinLock(&host->HostLock, &irql);
-                host->WorkDue = when;
-                host->WorkTimed = TRUE;
-                KeReleaseSpinLock(&host->HostLock, irql);
-            }
-#if defined(RDCU_IOTR) && (defined(RDCUCL_LOG_E9) || defined(RDCU_IOS_PERF))
-            RdcuIoTrTurn(RDCU_IOT_WORK, start, 1, 0, 0, 0);
-#endif
-            continue;
-        }
-        if (!timed || left > 100) {
-            left = 100;
-        }
-        due = WhDue((ULONG)left);
-#if defined(RDCU_IOTR) && defined(RDCUCL_LOG_E9)
-        RdcuIoTrTurn(RDCU_IOT_WORK, start, 0, 0, 0, 0);
-#endif
-        (void)KeWaitForMultipleObjects(waitCount, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL);
     }
+#ifdef RDCU_IOS_PERF
+    if (perfLinked) {
+        WhPerfUnlink(host);
+    }
+#endif
     WhStopLine("msprobe: whwork loop left");
-    /* the detach has begun, so no call is queued from here (RdcuClWhCall
-       looks under the same lock): those waiting are answered before
-       Detach, none of them run */
-    KeAcquireSpinLock(&host->HostLock, &irql);
-    call = host->CallHead;
-    host->CallHead = NULL;
-    host->CallTail = NULL;
-    KeReleaseSpinLock(&host->HostLock, irql);
-    while (call != NULL) {
-        next = call->Next;
-        WhAnswer(call, RDCUCL_E_CANCELLED);
-        call = next;
+    if (s == RDCUCL_OK) {
+        /* Cancel wakes waits as soon as admission closes. Detach also
+           needs Stop to have answered the queued callers. */
+        RdcuClAwWaitSignal(&host->CallsAnswered);
     }
+    WhJoin(host, &host->ReliefRef, &host->ReliefExited);
     if (host->DefThread) {
         /* the deferred thread ended before Detach is entered */
         WhJoin(host, &host->Def, &host->DefExited);
@@ -1619,7 +1865,7 @@ static VOID WhWorkThread(PVOID ctx)
     host->Dev = NULL;
 #ifdef RDCU_IOS_PERF
     if (s == RDCUCL_OK && WhPerfHost(0)) {
-        (void)KeWaitForSingleObject(&WhPerfIdle, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&WhPerfIdle);
     }
 #endif
     WhLogDrain();
@@ -1631,6 +1877,7 @@ static VOID WhWorkThread(PVOID ctx)
 /* For the front end                                                   */
 /* ------------------------------------------------------------------ */
 
+/* PASSIVE_LEVEL, no lock held. */
 RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values, RDCUCL_HOST **out)
 {
     RDCUCL_HOST *host;
@@ -1670,14 +1917,18 @@ RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values, RDCUC
     KeInitializeEvent(&host->Started, NotificationEvent, FALSE);
     KeInitializeEvent(&host->Exited, NotificationEvent, FALSE);
     KeInitializeEvent(&host->DefExited, NotificationEvent, FALSE);
-    KeInitializeEvent(&host->DefIdle, NotificationEvent, FALSE);
+    KeInitializeEvent(&host->Relief, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&host->CallsAnswered, NotificationEvent, FALSE);
+    KeInitializeEvent(&host->TurnFree, NotificationEvent, TRUE);
+    KeInitializeEvent(&host->ReliefExited, NotificationEvent, FALSE);
     KeInitializeTimerEx(&host->Timer, SynchronizationTimer);
     *out = host;
     return RDCUCL_OK;
 }
 
 /* Every flag of a run cleared, so that a host stopped, or whose start
-   failed, may be started again. */
+   failed, may be started again. PASSIVE_LEVEL, takes HostLock for the
+   admission and idle state. */
 static void WhReset(RDCUCL_HOST *host)
 {
     KIRQL irql;
@@ -1687,10 +1938,13 @@ static void WhReset(RDCUCL_HOST *host)
     KeAcquireSpinLock(&host->HostLock, &irql);
     host->Detaching = FALSE;
     host->Attached = FALSE;
+    host->ExecIdle = FALSE;
+    host->ExecBorrowed = FALSE;
+    host->ExecThread = NULL;
+    host->TurnOwner = NULL;
+    host->WatchArmed = FALSE;
     KeReleaseSpinLock(&host->HostLock, irql);
     host->Running = FALSE;
-    host->Stopping = FALSE;
-    host->InDeferred = FALSE;
     host->DefThread = FALSE;
     host->WorkWanted = FALSE;
     host->WorkTimed = FALSE;
@@ -1704,7 +1958,10 @@ static void WhReset(RDCUCL_HOST *host)
     KeClearEvent(&host->Started);
     KeClearEvent(&host->Exited);
     KeClearEvent(&host->DefExited);
-    KeClearEvent(&host->DefIdle);
+    KeClearEvent(&host->Relief);
+    (void)KeSetEvent(&host->TurnFree, IO_NO_INCREMENT, FALSE);
+    KeClearEvent(&host->ReliefExited);
+    KeClearEvent(&host->CallsAnswered);
     (void)KeCancelTimer(&host->Timer);
 }
 
@@ -1747,6 +2004,46 @@ static void WhPut(PVOID context)
     }
 }
 
+/* PASSIVE_LEVEL, no lock held. Ask Get_VMM_Version (service 00010000h)
+   only after VMM is known. The HID stand-in uses the same service and
+   the serial VCOMM probe read 040Ah on both editions of 98 and 045Ah
+   on ME (record 0031, section 18). WINWDM.386 on 95 also reports VMM. */
+static BOOLEAN WhUseRelief(void)
+{
+#if defined(_M_IX86) || defined(URBWDM_WDM_H)
+    ULONG version;
+
+    if (!RdcuPlatIsVmm()) {
+        return FALSE;
+    }
+#ifdef URBWDM_WDM_H
+    version = RdcuTestVmmVersion();
+#else
+    _asm {
+        push ebx
+        push esi
+        push edi
+        push ebp
+        int 20h
+        _emit 0x00
+        _emit 0x00
+        _emit 0x01
+        _emit 0x00
+        pop ebp
+        mov version, eax
+        pop edi
+        pop esi
+        pop ebx
+    }
+#endif
+    version &= 0xFFFFUL;
+    return (BOOLEAN)(version == 0x040AUL || version == 0x045AUL);
+#else
+    return FALSE;
+#endif
+}
+
+/* PASSIVE_LEVEL in the system process, no lock held on entry. */
 RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower,
                                  const ULONG *mask, ULONG interface_number,
                                  RDCUCL_AW_SIZE size, PVOID context)
@@ -1762,6 +2059,7 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
     }
     WhReset(host);
     host->Interface = interface_number;
+    host->UseRelief = WhUseRelief();
     /* asked here, at PASSIVE_LEVEL, for every join of the run (question
        930): 2000 and later, and NT under rdc-winwdm's host, answer 1.10;
        98 and ME answer 1.00 alone (record 0013, section 7.1) */
@@ -1800,7 +2098,7 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
         WhReset(host);
         return RDCUCL_E_NOMEM;
     }
-    (void)KeWaitForSingleObject(&host->Started, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&host->Started);
     s = host->AttachResult;
     if (s != RDCUCL_OK) {
         /* the executor unbinds and ends by itself */
@@ -1810,38 +2108,28 @@ RDCUCL_STATUS RdcuClWhStartSized(RDCUCL_HOST *host, struct _DEVICE_OBJECT *lower
     return s;
 }
 
+/* PASSIVE_LEVEL in the system process, no lock held on entry. */
 void RdcuClWhStop(RDCUCL_HOST *host)
 {
     KIRQL irql;
-    BOOLEAN busy;
 
     if (host == NULL || host->Magic != WH_MAGIC || !host->Running) {
         return;
     }
     WhStopLine("msprobe: whstop begin");
-    /* no Deferred admitted from here; one admitted before has returned
-       before the detach begins (rdcuclen.h) */
-    KeAcquireSpinLock(&host->HostLock, &irql);
-    host->Stopping = TRUE;
-    busy = host->InDeferred;
-    if (busy) {
-        KeClearEvent(&host->DefIdle);
-    }
-    KeReleaseSpinLock(&host->HostLock, irql);
-    if (busy) {
-        WhStopLine("msprobe: whstop deferred busy");
-        (void)KeWaitForSingleObject(&host->DefIdle, Executive, KernelMode, FALSE, NULL);
-    }
     WhStopLine("msprobe: whstop detach");
     /* the one moment the detach begins: no run made from here, every wait
        of the instance answers cancelled */
     KeAcquireSpinLock(&host->HostLock, &irql);
     host->Detaching = TRUE;
     host->TimerPending = FALSE;
-    KeReleaseSpinLock(&host->HostLock, irql);
     (void)KeSetEvent(&host->Cancel, IO_NO_INCREMENT, FALSE);
+    KeReleaseSpinLock(&host->HostLock, irql);
+    /* A nested caller may be holding the executor's idle wait. */
+    WhCancelCalls(host);
+    (void)KeSetEvent(&host->CallsAnswered, IO_NO_INCREMENT, FALSE);
     (void)KeCancelTimer(&host->Timer);
-    (void)KeWaitForSingleObject(&host->Exited, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&host->Exited);
     WhStopLine("msprobe: whstop executor ended");
     WhJoin(host, &host->Work, &host->Exited);
     WhStopLine("msprobe: whstop joined");
@@ -1868,10 +2156,23 @@ RDCUCL_DEV *RdcuClWhDev(const RDCUCL_HOST *host)
     return host->Dev;
 }
 
+/* At DISPATCH_LEVEL with HostLock held after admission. */
+static void WhQueue(RDCUCL_HOST *host, WH_CALL *call)
+{
+    if (host->CallTail != NULL) {
+        host->CallTail->Next = call;
+    } else {
+        host->CallHead = call;
+    }
+    host->CallTail = call;
+    WhWakeRelief(host);
+}
+
 /* Queued under HostLock only while runs may be made and the detach has
    not begun, the same lock under which the executor takes its calls and,
    once the detach has begun, answers those left; so every call queued is
-   answered. The record is on this stack until its answer. */
+   answered. The record is on this stack until its answer.
+   PASSIVE_LEVEL, HostLock acquired here and released before waiting. */
 RDCUCL_STATUS RdcuClWhCall(RDCUCL_HOST *host, RDCUCL_WH_FN fn, PVOID context)
 {
     WH_CALL call;
@@ -1884,22 +2185,57 @@ RDCUCL_STATUS RdcuClWhCall(RDCUCL_HOST *host, RDCUCL_WH_FN fn, PVOID context)
     call.Fn = fn;
     call.Context = context;
     call.Result = RDCUCL_E_CANCELLED;
+    call.Posted = FALSE;
     KeInitializeEvent(&call.Done, NotificationEvent, FALSE);
     KeAcquireSpinLock(&host->HostLock, &irql);
+    /* A synchronous caller cannot wait for a turn it already owns. */
+    if (host->TurnOwner != NULL && KeGetCurrentThread() == host->TurnOwner) {
+        KeReleaseSpinLock(&host->HostLock, irql);
+        return RDCUCL_E_BUSY;
+    }
     if (!host->Attached || host->Detaching) {
         KeReleaseSpinLock(&host->HostLock, irql);
         return RDCUCL_E_CANCELLED;
     }
-    if (host->CallTail != NULL) {
-        host->CallTail->Next = &call;
-    } else {
-        host->CallHead = &call;
-    }
-    host->CallTail = &call;
+    WhQueue(host, &call);
     KeReleaseSpinLock(&host->HostLock, irql);
     (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);
-    (void)KeWaitForSingleObject(&call.Done, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&call.Done);
     return call.Result;
+}
+
+/* PASSIVE_LEVEL, no lock held. Admission uses the synchronous queue. */
+RDCUCL_STATUS RdcuClWhPost(RDCUCL_HOST *host, RDCUCL_WH_FN fn, const void *args, ULONG size)
+{
+    WH_CALL *call;
+    KIRQL irql;
+
+    if (host == NULL || host->Magic != WH_MAGIC || fn == NULL ||
+        (size != 0 && args == NULL) || size > 0xFFFFFFFFUL - sizeof(*call)) {
+        return RDCUCL_E_PARAM;
+    }
+    call = (WH_CALL *)RdcuClWhAllocPrefix((ULONG)sizeof(*call) + size, 0);
+    if (call != NULL) {
+        call->Next = NULL;
+        call->Fn = fn;
+        call->Context = size != 0 ? call + 1 : NULL;
+        call->Posted = TRUE;
+        RdcuMemCopy(call->Context, args, size);
+    }
+    KeAcquireSpinLock(&host->HostLock, &irql);
+    if (!host->Attached || host->Detaching) {
+        KeReleaseSpinLock(&host->HostLock, irql);
+        RdcuClMemFree(call);
+        return RDCUCL_E_CANCELLED;
+    }
+    if (call == NULL) {
+        KeReleaseSpinLock(&host->HostLock, irql);
+        return RDCUCL_E_NOMEM;
+    }
+    WhQueue(host, call);
+    KeReleaseSpinLock(&host->HostLock, irql);
+    (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);
+    return RDCUCL_OK;
 }
 
 typedef struct WhPowerCall {
@@ -1955,6 +2291,35 @@ RDCUCL_STATUS RdcuClWhResume(RDCUCL_HOST *host, ULONG hint)
     call.Flags = hint;
     s = RdcuClWhCall(host, WhResumeFn, &call);
     return s == RDCUCL_OK ? call.Result : s;
+}
+
+/* PASSIVE_LEVEL, no lock held, as RdcuClWhPost. */
+RDCUCL_STATUS RdcuClWhPostSuspend(RDCUCL_HOST *host)
+{
+    WH_POWER_CALL call;
+
+    if (host == NULL || host->Magic != WH_MAGIC) {
+        return RDCUCL_E_PARAM;
+    }
+    call.Host = host;
+    call.Flags = 0;
+    call.Result = RDCUCL_OK;
+    return host->Cls->Suspend != NULL ?
+        RdcuClWhPost(host, WhSuspendFn, &call, sizeof(call)) : RDCUCL_OK;
+}
+
+RDCUCL_STATUS RdcuClWhPostResume(RDCUCL_HOST *host, ULONG hint)
+{
+    WH_POWER_CALL call;
+
+    if (host == NULL || host->Magic != WH_MAGIC) {
+        return RDCUCL_E_PARAM;
+    }
+    call.Host = host;
+    call.Flags = hint;
+    call.Result = RDCUCL_OK;
+    return host->Cls->Resume != NULL ?
+        RdcuClWhPost(host, WhResumeFn, &call, sizeof(call)) : RDCUCL_OK;
 }
 
 void RdcuClWhPowerDeclare(RDCUCL_HOST *host, RDCUCL_WH_POWER *power, ULONG answer)

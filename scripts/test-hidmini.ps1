@@ -4,9 +4,11 @@
 # with a WDM host and a USB half for a minidriver of the test's, by
 # tests\host\rdcuhmwt.c with src\common\rdcuclut.c; and the HID core's USB
 # half for a minidriver (RdcuHidPassClass in src\basic\hid\rdcuhdco.c) on a
-# fake lower edge and host, by tests\host\rdcuhdtm.c with the core's three
-# files and src\common\rdcuclut.c. Built with MSVC 6.0 (x86: rdcuhmwt.c at
-# /W4 /WX, as C with /Za (not with the WDK 7.1), unoptimized and with /O2; rdcuhdtm.c at /W3 /WX,
+# fake lower edge and host, by tests\host\rdcuhdtm.c, and the report half
+# by tests\host\rdcuhdth.c. Both link the core's three files and
+# src\common\rdcuclut.c. Built with MSVC 6.0 (x86: rdcuhmwt.c at /W4 /WX,
+# as C with /Za (not with the WDK 7.1), unoptimized and with /O2;
+# rdcuhdtm.c and rdcuhdth.c at /W3 /WX,
 # as scripts\test-hid.ps1 builds the core's suites, unoptimized and with
 # /O2), with Open Watcom 2's wcl386 and, where RDCU_WDK71 (else tools\WinDDK71) holds the WDK 7.1,
 # with its amd64 compiler; run on the build host; then the altered copies of
@@ -64,6 +66,9 @@ $Tests = [ordered]@{
     "rdcuhdtm" = @{ Test = (Join-Path $Root "tests\host\rdcuhdtm.c");
                     Units = [ordered]@{ "rdcuhdco.c" = $Hid; "rdcuhdrp.c" = $Hid; "rdcuhdtp.c" = $Hid; "rdcuclut.c" = $Common };
                     Incs = @($Hid, $Inc, $Common, $Inc); Warn = @("/W3", "/WX"); Za = @() }
+    "rdcuhdth" = @{ Test = (Join-Path $Root "tests\host\rdcuhdth.c");
+                    Units = [ordered]@{ "rdcuhdco.c" = $Hid; "rdcuhdrp.c" = $Hid; "rdcuhdtp.c" = $Hid; "rdcuclut.c" = $Common };
+                    Incs = @($Hid, $Inc, $Common, $Inc); Warn = @("/W3", "/WX"); Za = @() }
 }
 
 $m = $env:RDCU_MSVC6
@@ -72,6 +77,7 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-hidmi
 
 # Each altered copy: a name, its file, the test that must catch it, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "start-single-wait"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = 'RdcuClAwWaitSignal(&done);'; New = '(void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);'; Expected = "an early start wait retries before HID uses the IRP" },
     @{ Name = "host-before-down"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = "        s = HmDownWait(d, Irp);`r`n        if (NT_SUCCESS(s)) {`r`n            s = HmBind(d);`r`n        }"; New = "        s = HmBind(d);`r`n        if (NT_SUCCESS(s)) {`r`n            s = HmDownWait(d, Irp);`r`n        }" },
     @{ Name = "reads-not-ended"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = "    HmEndReads(d, STATUS_DEVICE_NOT_CONNECTED);"; New = "    HmEndReads(d, STATUS_SUCCESS);" },
     @{ Name = "calls-not-waited"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = "    wait = (BOOLEAN)(d->Calls != 0);"; New = "    wait = FALSE;" },
@@ -93,6 +99,7 @@ $Mutants = @(
     @{ Name = "polled"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = "    reg.DevicesArePolled = FALSE;"; New = "    reg.DevicesArePolled = TRUE;" },
     @{ Name = "power-next-unstarted"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = "    PoStartNextPowerIrp(Irp);`r`n"; New = "" },
     @{ Name = "query-status-unset"; File = "rdcuhdmw.c"; Test = "rdcuhmwt"; Old = "    case IRP_MN_CANCEL_REMOVE_DEVICE:`r`n        Irp->IoStatus.Status = STATUS_SUCCESS;"; New = "    case IRP_MN_CANCEL_REMOVE_DEVICE:" },
+    @{ Name = "scale-abs-range"; File = "rdcuhdco.c"; Test = "rdcuhdth"; Old = "    return (LONG)(val * 65535UL / range);"; New = "    return (LONG)(val * 65535UL / 65535UL);" },
     @{ Name = "armed-without-read"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "(h->Pass && (!h->Want || h->PassLen != 0))"; New = "(h->Pass && h->PassLen != 0)" },
     @{ Name = "read-left-asked"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "        h->PassCtx = NULL;`r`n        h->Want = 0;"; New = "        h->PassCtx = NULL;" },
     @{ Name = "two-reads"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "    if (h->Want) {`r`n        RdcuClUnlock(h->Host, tok);`r`n        return RDCUCL_E_BUSY;"; New = "    if (0) {`r`n        RdcuClUnlock(h->Host, tok);`r`n        return RDCUCL_E_BUSY;" },
@@ -215,6 +222,11 @@ try {
             $r = Run-One $exe
             # Caught by a failed check, or by a fault (an exit code below 0).
             $said = @($r.Text | Where-Object { $_ -match "^FAIL" })
+            if ($mu.ContainsKey("Expected")) {
+                $failed = $said | Where-Object { $_ -clike "FAIL* $($mu.Expected)" } | Select-Object -First 1
+                if ($r.Code -eq 0 -or -not $failed) { Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE EXPECTED CHECK"; return "not caught" }
+                Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"
+            }
             if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
             return "caught"
         }

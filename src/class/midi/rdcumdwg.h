@@ -36,7 +36,7 @@ typedef struct RdcuMdWg {
     RDCUCL_HOST    *Host;           /* NULL: not started, or stopped */
     RDCUCL_INST    *Inst;
     RDCUMD_INFO     Info;           /* as Attach found it; zero when not started */
-    KSPIN_LOCK      Lock;           /* the gate's */
+    KSPIN_LOCK      Lock;           /* the gate and power state */
     KEVENT          Idle;           /* notification: the last call left a closed gate */
     KEVENT          Unbound;        /* notification: no notification is set and none runs (not started, or stopped) */
     ULONG           Users;          /* calls inside the gate */
@@ -89,7 +89,9 @@ NTSTATUS RdcuMdWgBind(RDCUMD_WG *w, BOOLEAN capture, ULONG port,
    STOP to RDCUMD_STOP, ACQUIRE and PAUSE to RDCUMD_PAUSE, RUN to
    RDCUMD_RUN. STATUS_INVALID_PARAMETER: no such port or state.
    STATUS_DEVICE_NOT_READY: RUN of a port whose device has left, or at a
-   closed gate. Context: PASSIVE_LEVEL, not on the host's threads. */
+   closed gate. On the turn owner a busy RUN answers STATUS_DEVICE_BUSY.
+   Other states post and answer success, or STATUS_INSUFFICIENT_RESOURCES
+   if allocation fails. Context: PASSIVE_LEVEL, no lock held. */
 NTSTATUS RdcuMdWgState(RDCUMD_WG *w, BOOLEAN capture, ULONG port, ULONG ks);
 
 /* An output stream's bytes, queued (RdcuMdWrite): *used as the engine
@@ -106,8 +108,9 @@ NTSTATUS RdcuMdWgRead(RDCUMD_WG *w, ULONG port, UCHAR *bytes, ULONG size,
 
 /* The device leaves D0 (on FALSE) or is back in it (TRUE): the engine's
    Suspend or Resume through the host (RdcuClWhSuspend, RdcuClWhResume;
-   question 776), each once for a change. Context: PASSIVE_LEVEL, not on
-   the host's threads; the front end serializes it with RdcuMdWgStop. */
+   question 776), each once for a change. A busy call is posted.
+   Context: PASSIVE_LEVEL, no lock held. The front end serializes it
+   with RdcuMdWgStop. */
 void RdcuMdWgPower(RDCUMD_WG *w, BOOLEAN on);
 
 #endif /* RDCUMDWG_H */

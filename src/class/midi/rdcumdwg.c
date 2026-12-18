@@ -8,6 +8,7 @@
 
 #include <wdm.h>
 #include "rdcumdwg.h"
+#include "rdcuclaw.h"
 
 /* ------------------------------------------------------------------ */
 /* The gate                                                           */
@@ -125,7 +126,7 @@ void RdcuMdWgStop(RDCUMD_WG *w)
     }
     KeReleaseSpinLock(&w->Lock, irql);
     if (wait) {
-        (void)KeWaitForSingleObject(&w->Idle, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&w->Idle);
     }
     /* the engine's rule: every notification taken away before Detach */
     for (i = 0; i < w->Info.Outputs; i++) {
@@ -208,7 +209,7 @@ NTSTATUS RdcuMdWgBind(RDCUMD_WG *w, BOOLEAN capture, ULONG port,
         }
         /* the stop takes it away: returns once it has, as a taking away
            on an open gate returns once none of it runs */
-        (void)KeWaitForSingleObject(&w->Unbound, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&w->Unbound);
         return STATUS_SUCCESS;
     }
     s = RdcuMdBind(w->Inst, capture, port, notify, context);
@@ -218,7 +219,7 @@ NTSTATUS RdcuMdWgBind(RDCUMD_WG *w, BOOLEAN capture, ULONG port,
 
 /* RdcuMdSetState's arguments and answer, for the executor. */
 typedef struct WgState {
-    RDCUCL_INST    *Child;
+    RDCUCL_INST    *Midi;
     BOOLEAN         Capture;
     ULONG           Port;
     ULONG           State;
@@ -230,9 +231,8 @@ typedef struct WgState {
 static void WgSetState(RDCUCL_INST *inst, PVOID context)
 {
     WG_STATE *a = (WG_STATE *)context;
-
     (void)inst;
-    a->Result = RdcuMdSetState(a->Child, a->Capture, a->Port, a->State);
+    a->Result = RdcuMdSetState(a->Midi, a->Capture, a->Port, a->State);
 }
 
 NTSTATUS RdcuMdWgState(RDCUMD_WG *w, BOOLEAN capture, ULONG port, ULONG ks)
@@ -250,14 +250,27 @@ NTSTATUS RdcuMdWgState(RDCUMD_WG *w, BOOLEAN capture, ULONG port, ULONG ks)
     if (!WgEnter(w)) {
         return ks == RDCUMD_WG_KS_RUN ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS;
     }
-    a.Child = w->Inst;
+    /* A shared gate can close before the outer host stops. The child
+       instance itself lives until that host detaches. */
+    a.Midi = w->Inst;
     s = RdcuClWhCall(w->Host, WgSetState, &a);
-    WgLeave(w);
-    if (s == RDCUCL_OK) {
+    if (s == RDCUCL_E_BUSY && ks != RDCUMD_WG_KS_RUN) {
+        s = RdcuClWhPost(w->Host, WgSetState, &a, sizeof(a));
+        if (s == RDCUCL_E_NOMEM) {
+            (void)RdcuClLogLine("rdcumdwg: no memory to post stream state");
+        }
+    } else if (s == RDCUCL_OK) {
         s = a.Result;
+    }
+    WgLeave(w);
+    if (s == RDCUCL_E_BUSY) {
+        return STATUS_DEVICE_BUSY;
     }
     if (s == RDCUCL_OK) {
         return STATUS_SUCCESS;
+    }
+    if (s == RDCUCL_E_NOMEM) {
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
     /* the device has left, or the host has begun to detach it */
     if (s == RDCUCL_E_GONE || s == RDCUCL_E_CANCELLED) {
@@ -308,17 +321,34 @@ NTSTATUS RdcuMdWgRead(RDCUMD_WG *w, ULONG port, UCHAR *bytes, ULONG size,
 
 void RdcuMdWgPower(RDCUMD_WG *w, BOOLEAN on)
 {
+    KIRQL irql;
+    BOOLEAN suspended;
     RDCUCL_STATUS s;
 
     if (!WgEnter(w)) {
         return;
     }
-    if (!on && !w->Suspended) {
-        s = RdcuClWhSuspend(w->Host, NULL);
-        w->Suspended = (BOOLEAN)(s == RDCUCL_OK);
-    } else if (on && w->Suspended) {
-        (void)RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME);
-        w->Suspended = FALSE;
+    KeAcquireSpinLock(&w->Lock, &irql);
+    suspended = w->Suspended;
+    KeReleaseSpinLock(&w->Lock, irql);
+    if (on == suspended) {
+        s = on ? RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME) :
+            RdcuClWhSuspend(w->Host, NULL);
+        if (s == RDCUCL_E_BUSY) {
+            s = on ? RdcuClWhPostResume(w->Host, RDCUCL_RESUME_SAME) :
+                RdcuClWhPostSuspend(w->Host);
+            if (s == RDCUCL_E_NOMEM) {
+                (void)RdcuClLogLine("rdcumdwg: no memory to post power change");
+            }
+        } else if (on) {
+            /* A synchronous Resume answer clears the power mark. */
+            s = RDCUCL_OK;
+        }
+        if (s == RDCUCL_OK) {
+            KeAcquireSpinLock(&w->Lock, &irql);
+            w->Suspended = (BOOLEAN)!on;
+            KeReleaseSpinLock(&w->Lock, irql);
+        }
     }
     WgLeave(w);
 }

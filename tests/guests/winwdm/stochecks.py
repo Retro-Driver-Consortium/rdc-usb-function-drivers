@@ -985,7 +985,27 @@ def nt_msc_checks(system, case, t, controller="xhci"):
                    is not None, "host: node N rdcumsc start device -> 0"))
     scans = [(i, re.fullmatch(r"rdcumsnp: disk rescan issued for SCSI port (\d+), status ([0-9a-fA-F]{8})", line))
              for i, line in enumerate(img) if line.startswith("rdcumsnp: disk rescan issued")]
-    if case == "msc-stick" and system in ("nt351", "nt40"):
+    if case == "msc-stick" and system == "nt351":
+        first_slot = slots[0] if slots else len(img)
+        first_removal = gone[0] if gone else len(img)
+        appeared = []
+        for i in range(first_slot + 1, first_removal):
+            disk = re.fullmatch(r"rdcumsnp: Harddisk\d+ Partition0 appeared after "
+                                r"(disk class load|retained disk class lookup|disk rescan)", img[i])
+            if disk:
+                appeared.append((i, disk.group(1)))
+        # Record 0029, section 11.3: Scsidisk returns STATUS_NO_SUCH_DEVICE
+        # when its port walk finds no new disk.
+        out.append(yes(job, "late-disk-rescan", bool(appeared) and 1 <= len(scans) <= 8 and all(
+            scan is not None and int(scan.group(1)) in port and first_slot < i and
+            (int(scan.group(2), 16) < 0x80000000 or
+             (int(scan.group(2), 16) == 0xc000000e and appeared[0][0] < i))
+            for i, scan in scans) and (
+                any(reason != "disk rescan" for _, reason in appeared) or
+                any(int(scan.group(2), 16) < 0x80000000 for _, scan in scans)),
+            "Scsidisk's load or a Disk rescan found the class disk after the slot was ready. "
+            "One to eight rescans, each successful or STATUS_NO_SUCH_DEVICE once the disk is found"))
+    if case == "msc-stick" and system == "nt40":
         out.append(yes(job, "late-disk-rescan", 1 <= len(scans) <= 8 and all(
             scan is not None and int(scan.group(1)) in port and
             int(scan.group(2), 16) < 0x80000000 and any(slot < i for slot in slots)

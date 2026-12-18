@@ -8,6 +8,7 @@
 
 #include <wdm.h>
 #include "rdcuauwg.h"
+#include "rdcuclaw.h"
 
 static void WgZero(void *p, ULONG n)
 {
@@ -283,8 +284,8 @@ static void WgEnded(PVOID context, RDCUCL_STATUS why)
     }
 }
 
-/* The stream's state, read and written under the direction's lock (the
-   callbacks' Ended beside the caller's RUN and leaving RUN, the stop). */
+/* The direction's lock guards the stream state shared by the end
+   callback, RUN and halt. */
 static BOOLEAN WgRunning(RDCUAU_WG_DIR *d, BOOLEAN *ended, ULONG *stream)
 {
     KIRQL irql;
@@ -486,7 +487,7 @@ void RdcuAuWgStop(RDCUAU_WG *w)
     }
     KeReleaseSpinLock(&w->Lock, irql);
     if (wait) {
-        (void)KeWaitForSingleObject(&w->Idle, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&w->Idle);
     }
     /* Shared MIDI gates drain and unbind before the outer Detach. */
     if (w->Midi != NULL) {
@@ -542,12 +543,13 @@ void RdcuAuWgPublish(RDCUAU_WG *w, BOOLEAN capture, RDCUAU_WG_RING *ring)
     }
     KeReleaseSpinLock(&d->Lock, irql);
     if (wait) {
-        (void)KeWaitForSingleObject(&d->Quiet, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&d->Quiet);
     }
 }
 
 typedef struct WgRun {
     RDCUAU_CL_START Start;
+    RDCUAU_FE_WIRE  Wire;
     ULONG           Stream;
     RDCUCL_STATUS   Result;
 } WG_RUN;
@@ -578,7 +580,33 @@ static void WgStart(RDCUCL_INST *inst, PVOID context)
     }
 #endif
 
-    a->Result = audio != NULL ? RdcuAuClStart(audio, &a->Start, &a->Stream) : RDCUCL_E_NOT_SUPPLIED;
+    if (audio != NULL) {
+        RDCUAU_WG_DIR *d = (RDCUAU_WG_DIR *)a->Start.Context;
+        RDCUAU_FE_WIRE oldWire;
+        RDCUCL_STATUS oldWhy;
+        BOOLEAN oldEnded;
+        KIRQL irql;
+
+        /* Keep the old callback state until this turn is admitted. */
+        KeAcquireSpinLock(&d->Lock, &irql);
+        oldWire = d->Wire;
+        oldEnded = d->Ended;
+        oldWhy = d->Why;
+        d->Wire = a->Wire;
+        d->Ended = FALSE;
+        d->Why = RDCUCL_OK;
+        KeReleaseSpinLock(&d->Lock, irql);
+        a->Result = RdcuAuClStart(audio, &a->Start, &a->Stream);
+        if (a->Result != RDCUCL_OK) {
+            KeAcquireSpinLock(&d->Lock, &irql);
+            d->Wire = oldWire;
+            d->Ended = oldEnded;
+            d->Why = oldWhy;
+            KeReleaseSpinLock(&d->Lock, irql);
+        }
+    } else {
+        a->Result = RDCUCL_E_NOT_SUPPLIED;
+    }
 }
 
 typedef struct WgStop {
@@ -637,10 +665,14 @@ NTSTATUS RdcuAuWgRun(RDCUAU_WG *w, BOOLEAN capture, const RDCUAU_FE_PCM *pcm)
         return STATUS_SUCCESS;
     }
     if (running) {
-        /* ended by the core: stopped before it starts again */
+        /* The old stream still needs a stop before this start. */
         b.Stream = stream;
         b.Result = RDCUCL_E_CANCELLED;
-        (void)RdcuClWhCall(w->Host, WgStopFn, &b);
+        s = RdcuClWhCall(w->Host, WgStopFn, &b);
+        if (s == RDCUCL_E_BUSY) {
+            WgLeave(w);
+            return STATUS_DEVICE_BUSY;
+        }
         WgSetRunning(d, FALSE, 0);
     }
     WgZero(&a, sizeof(a));
@@ -660,12 +692,7 @@ NTSTATUS RdcuAuWgRun(RDCUAU_WG *w, BOOLEAN capture, const RDCUAU_FE_PCM *pcm)
     a.Start.RingBytes = RdcuAuFeRingBound(&r->Ring, &wire);
     KeReleaseSpinLock(&r->Lock, irql);
     a.Result = RDCUCL_E_CANCELLED;
-    /* the wire's form and a fresh end mark before any callback can run */
-    d->Wire = wire;
-    KeAcquireSpinLock(&d->Lock, &irql);
-    d->Ended = FALSE;
-    d->Why = RDCUCL_OK;
-    KeReleaseSpinLock(&d->Lock, irql);
+    a.Wire = wire;
     s = RdcuClWhCall(w->Host, WgStart, &a);
     if (s == RDCUCL_OK) {
         s = a.Result;
@@ -693,8 +720,11 @@ void RdcuAuWgHalt(RDCUAU_WG *w, BOOLEAN capture)
 {
     RDCUAU_WG_DIR *d = &w->Dir[capture ? 1 : 0];
     WG_STOP b;
+    RDCUCL_STATUS s;
+    KIRQL irql;
     ULONG stream;
 
+    WgZero(&b, sizeof(b));
 #ifdef RDCUAU_START_TRACE
     b.Counted = RDCUCL_E_CANCELLED;
 #endif
@@ -702,8 +732,20 @@ void RdcuAuWgHalt(RDCUAU_WG *w, BOOLEAN capture)
         if (WgRunning(d, NULL, &stream)) {
             b.Stream = stream;
             b.Result = RDCUCL_E_CANCELLED;
-            (void)RdcuClWhCall(w->Host, WgStopFn, &b);
-            WgSetRunning(d, FALSE, 0);
+            s = RdcuClWhCall(w->Host, WgStopFn, &b);
+            if (s == RDCUCL_E_BUSY) {
+                s = RdcuClWhPost(w->Host, WgStopFn, &b, sizeof(b));
+                if (s == RDCUCL_E_NOMEM) {
+                    /* RUN must stop this stream before starting another. */
+                    KeAcquireSpinLock(&d->Lock, &irql);
+                    d->Ended = TRUE;
+                    KeReleaseSpinLock(&d->Lock, irql);
+                    (void)RdcuClLogLine("rdcuauwg: no memory to post stream stop");
+                }
+            }
+            if (s == RDCUCL_OK || s == RDCUCL_E_CANCELLED) {
+                WgSetRunning(d, FALSE, 0);
+            }
         }
         WgLeave(w);
     }
@@ -717,17 +759,34 @@ void RdcuAuWgHalt(RDCUAU_WG *w, BOOLEAN capture)
 
 void RdcuAuWgPower(RDCUAU_WG *w, BOOLEAN on)
 {
+    KIRQL irql;
+    BOOLEAN suspended;
     RDCUCL_STATUS s;
 
     if (!WgEnter(w)) {
         return;
     }
-    if (!on && !w->Suspended) {
-        s = RdcuClWhSuspend(w->Host, NULL);
-        w->Suspended = (BOOLEAN)(s == RDCUCL_OK);
-    } else if (on && w->Suspended) {
-        (void)RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME);
-        w->Suspended = FALSE;
+    KeAcquireSpinLock(&w->Lock, &irql);
+    suspended = w->Suspended;
+    KeReleaseSpinLock(&w->Lock, irql);
+    if (on == suspended) {
+        s = on ? RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME) :
+            RdcuClWhSuspend(w->Host, NULL);
+        if (s == RDCUCL_E_BUSY) {
+            s = on ? RdcuClWhPostResume(w->Host, RDCUCL_RESUME_SAME) :
+                RdcuClWhPostSuspend(w->Host);
+            if (s == RDCUCL_E_NOMEM) {
+                (void)RdcuClLogLine("rdcuauwg: no memory to post power change");
+            }
+        } else if (on) {
+            /* A synchronous Resume answer clears the power mark. */
+            s = RDCUCL_OK;
+        }
+        if (s == RDCUCL_OK) {
+            KeAcquireSpinLock(&w->Lock, &irql);
+            w->Suspended = (BOOLEAN)!on;
+            KeReleaseSpinLock(&w->Lock, irql);
+        }
     }
     WgLeave(w);
 }
@@ -764,5 +823,6 @@ NTSTATUS RdcuAuWgMixer(RDCUAU_WG *w, ULONG capture, ULONG control, LONG channel,
     WgLeave(w);
     return st == RDCUCL_OK ? STATUS_SUCCESS : st == RDCUCL_E_PARAM ?
            STATUS_INVALID_PARAMETER : st == RDCUCL_E_NOT_SUPPLIED ?
-           STATUS_INVALID_DEVICE_REQUEST : STATUS_DEVICE_NOT_READY;
+           STATUS_INVALID_DEVICE_REQUEST : st == RDCUCL_E_BUSY ?
+           STATUS_DEVICE_BUSY : STATUS_DEVICE_NOT_READY;
 }

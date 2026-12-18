@@ -71,6 +71,8 @@ static int Allocs, Frees, FailAt;
 static int SpHeld;              /* the stand-in's lock */
 static int RpHeld;              /* a report half's lock */
 static int Logs;
+static int CaptureLog;
+static char LogText[4 * RDCUCL_UT_LINE];
 
 PVOID RdcuClMemAlloc(ULONG size)
 {
@@ -153,7 +155,18 @@ RDCUCL_STATUS RdcuClConfigGet(RDCUCL_HOST *host, ULONG setting, ULONG *value)
 
 BOOLEAN RdcuClLogLine(const char *text)
 {
-    (void)text;
+    if (CaptureLog) {
+        size_t used = strlen(LogText);
+        size_t len = strlen(text);
+
+        if (used + len + 1 < sizeof(LogText)) {
+            memcpy(LogText + used, text, len);
+            LogText[used + len] = '\n';
+            LogText[used + len + 1] = 0;
+        } else {
+            MUST(0, "room for every captured line");
+        }
+    }
     Logs++;
     return TRUE;
 }
@@ -1352,6 +1365,48 @@ static void TestTwoKeyboards(void)
     EQ(Allocs, Frees, "every allocation given back");
 }
 
+static void CheckKeyboardLog(const char *Expected)
+{
+    CHECK(strcmp(LogText, Expected) == 0, "the complete log contains only the expected keyboard metadata");
+    memset(LogText, 0, sizeof(LogText));
+}
+
+static void TestKeyboardLog(void)
+{
+    FDEV d;
+    RDCUHC_REQ *r;
+    ULONG level = RdcuClUtLevel;
+    ULONG savedNow = Now;
+
+    Fresh(0);
+    FInit(&d, 1, DescKbd0, sizeof(DescKbd0));
+    AddStart(&d, Mini);
+    Settle(&d, 10);
+    RdcuHcSetTypematic(&Hc, 300, 20);
+    r = d.Pending;
+    CHECK(r != NULL, "a keyboard read pending");
+    if (r != NULL) {
+        Now = 1000;
+        d.Rep[0] = 0x42;
+        d.Rep[2] = 0x1F;
+        d.Rep[3] = 0x2E;
+        d.RepN = 8;
+        d.Pending = NULL;
+        RdcuClUtLevel = RDCUCL_UT_TRACE;
+        CaptureLog = 1;
+        ReadEnd(&d, r);
+        CheckKeyboardLog("kbd report of 8 bytes at 1000 ms\n");
+        Now += 300;
+        RdcuHcTimer(d.Dev);
+        CheckKeyboardLog("typematic at 1300 ms\n");
+        CaptureLog = 0;
+        RdcuClUtLevel = level;
+        Now = savedNow;
+    }
+    Finish(&d);
+    EQ(Allocs, Frees, "every allocation given back");
+}
+
 static void TestTimerStopped(void)
 {
     FDEV d;
@@ -1477,6 +1532,7 @@ RDCU_TEST_MAIN_VOID(rdcuhcstBody)
     TestLights();
     TestModes();
     TestTwoKeyboards();
+    TestKeyboardLog();
     TestTimerStopped();
     TestGamePad();
     TestNoMemory();

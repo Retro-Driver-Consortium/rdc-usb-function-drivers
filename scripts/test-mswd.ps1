@@ -62,6 +62,7 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-mswd.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "start-single-wait"; File = "rdcumswd.c"; Old = ('        RdcuClAwWaitSignal(&done);' + "`r`n" + '        s = Irp->IoStatus.Status;'); New = ('        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);' + "`r`n" + '        s = Irp->IoStatus.Status;'); Expected = "an early start wait retries before storage uses the IRP" },
     @{ Name = "boot-bridge-unavailable"; File = "rdcumswd.c"; Old = "RDCU_MSBV_DESCRIPTOR_INIT(RDCU_MSBV_ROLE_SYS)"; New = "{RDCU_MSBV_DESCRIPTOR_MAGIC, RDCU_MSBV_DESCRIPTOR_SIZE, RDCU_MSBV_DESCRIPTOR_VERSION, RDCU_MSBV_ROLE_SYS, 0, RDCU_MSBV_HANDOFF_VERSION}" },
     @{ Name = "boot-handoff-unavailable"; File = "rdcumswd.c"; Old = "RDCU_MSBV_DESCRIPTOR_INIT(RDCU_MSBV_ROLE_SYS)"; New = "{RDCU_MSBV_DESCRIPTOR_MAGIC, RDCU_MSBV_DESCRIPTOR_SIZE, RDCU_MSBV_DESCRIPTOR_VERSION, RDCU_MSBV_ROLE_SYS, RDCU_MSBV_BRIDGE_VERSION, 0}" },
     @{ Name = "boot-reverse-with-live-urbs"; File = "rdcumswd.c"; Old = "held = RdcuClAwHandoff(dev, 1) == RDCUCL_OK;"; New = "held = 1;" },
@@ -416,6 +417,11 @@ try {
             if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
             # Caught by a failed check, or by a fault (an exit code below 0).
             $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
+            if ($mu.ContainsKey("Expected")) {
+                $failed = $said | Where-Object { $_ -clike "FAIL* $($mu.Expected)" } | Select-Object -First 1
+                if ($r.Code -eq 0 -or -not $failed) { Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE EXPECTED CHECK"; return "not caught" }
+                Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"
+            }
             if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
             return "caught"
         }

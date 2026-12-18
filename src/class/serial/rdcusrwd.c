@@ -31,6 +31,7 @@
 
 #include <wdm.h>
 #include "rdcuclwh.h"
+#include "rdcuclaw.h"
 #include "rdcusrwd.h"
 #include "rdcuclut.h"
 #include "rdcuplat.h"
@@ -353,7 +354,7 @@ static NTSTATUS WdDownWait(WD_DEV *d, PIRP Irp)
     IoSetCompletionRoutine(Irp, WdStarted, &done, TRUE, TRUE, TRUE);
     s = IoCallDriver(d->Lower, Irp);
     if (s == STATUS_PENDING) {
-        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&done);
         s = Irp->IoStatus.Status;
     }
     return s;
@@ -427,7 +428,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
         s = WdDown(d, Irp);
         WdRelease(d);
         WdRelease(d);
-        (void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&d->NoHolds);
         IoDetachDevice(d->Lower);
         IoDeleteDevice(Fdo);
         return s;

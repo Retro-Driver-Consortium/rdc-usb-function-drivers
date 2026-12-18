@@ -293,6 +293,7 @@ NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER inte
 static ULONGLONG fakeNow = (ULONGLONG)1000000000;
 static int secondsToRun;
 static int unsatisfiedWait;
+static PKEVENT earlyWait;
 static void (*rundownWaitHook)(PKEVENT event);
 static int timedWaits;          /* waits that ended by a timeout other than a second's */
 
@@ -322,6 +323,10 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
         return STATUS_SUCCESS;
     }
     check(e->Kind == EVENT_KIND, "a wait on an initialized event");
+    if (timeout == NULL && e == earlyWait && !e->Signalled) {
+        earlyWait = NULL;
+        return STATUS_UNSUCCESSFUL;
+    }
     if (rundownWaitHook != NULL) {
         rundownWaitHook(e);
     }
@@ -353,6 +358,14 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
     }
     check(0, "a wait on an event nothing can signal");
     return STATUS_SUCCESS;
+}
+
+/* The adapter is replaced by the front-end suite. */
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+        fakeNow += 10000;
+    }
 }
 
 NTSTATUS PsCreateSystemThread(HANDLE *h, ULONG access, PVOID attr, HANDLE process, PVOID client,
@@ -5267,12 +5280,12 @@ static void TestMapper(void)
 static void TestWaitSignal(void)
 {
     KEVENT event;
-    int was = pauses;
+    ULONGLONG before = fakeNow;
 
     KeInitializeEvent(&event, SynchronizationEvent, TRUE);
     unsatisfiedWait = 1;
     UasFeWaitSignal(&event);
-    check(!event.Signalled && pauses == was + 1 && lastPause == -10000,
+    check(!event.Signalled && fakeNow - before == 10000,
           "an anomalous wait retries after one millisecond and takes the signal");
 }
 
@@ -5415,7 +5428,13 @@ static void TestEventJoin(int vmm, int lowWdm)
     lastPause = 0;
     pauseAfterEnd = 0;
     Reset();
+    if (vmm) earlyWait = &Fdo()->Ended;
     check(Pnp(fdoDev, IRP_MN_STOP_DEVICE) == STATUS_SUCCESS, "the stop on the event route returns");
+    if (vmm) {
+        check(earlyWait == NULL && t->Ended && pauses == 1,
+              "an early end wait retries before the UAS worker is released");
+        earlyWait = NULL;
+    }
     check(t->Ended && t->Refs == 0, "on the event route the thread ended by its event, its object let go");
     check(objectWaits == 0 && pauses == 1 && lastPause == -100000 && pauseAfterEnd,
           "on the event route a pause of 10 ms after the thread's end in place of the wait on its object");
@@ -5626,6 +5645,30 @@ static void TestIosPieceRead(ULONG maxBytes)
 }
 #endif
 
+static int policyForceUnasked;
+
+ULONG TestPolicyValue(ULONG sent, const UAS_BR_POLICY *reply, PULONG source)
+{
+    if (policyForceUnasked) {
+        *source = UAS_BR_TELE_SRC_UNASKED;
+        return UAS_POLICY_FALLBACK_BYTES;
+    }
+    return UasPolicyValue(sent, reply, source);
+}
+
+static void CheckPolicyLog(const char *word, ULONG status, ULONG source)
+{
+    static const char prefix[] = "rdcuas: transfer policy ";
+    const char *line = strstr(logText, prefix);
+    char expected[100];
+
+    sprintf(expected, "%s%s (status %08lx, source %lu)\n", prefix, word,
+            (unsigned long)status, (unsigned long)source);
+    check(line != NULL && strncmp(line, expected, strlen(expected)) == 0 &&
+          strstr(line + sizeof(prefix) - 1, prefix) == NULL,
+          "policy start logs the expected outcome and source once");
+}
+
 static void TestPolicy(void)
 {
     static const NTSTATUS status[] = { STATUS_SUCCESS, STATUS_NOT_SUPPORTED,
@@ -5634,6 +5677,18 @@ static void TestPolicy(void)
         STATUS_SUCCESS, STATUS_NOT_SUPPORTED, STATUS_SUCCESS, STATUS_SUCCESS,
         STATUS_SUCCESS, STATUS_SUCCESS, STATUS_SUCCESS, STATUS_SUCCESS };
     static const ULONG source[] = { 1, 2, 2, 3, 4, 3, 5, 1, 1, 1, 5, 2, 4, 1, 1, 5, 5, 5 };
+    static const ULONG logSource[] = {
+        UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_UNSUPPORTED, UAS_BR_TELE_SRC_UNSUPPORTED,
+        UAS_BR_TELE_SRC_MALFORMED, UAS_BR_TELE_SRC_TRANSPORT, UAS_BR_TELE_SRC_MALFORMED,
+        UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_BUS,
+        UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_UNSUPPORTED,
+        UAS_BR_TELE_SRC_TRANSPORT, UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_BUS,
+        UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_BUS, UAS_BR_TELE_SRC_BUS
+    };
+    static const char * const outcome[] = {
+        "not asked", "answered", "not supported", "refused or malformed", "not delivered"
+    };
+    UAS_WDM_POLICY unasked;
     static const ULONG why[] = { 0, 0, 0, 0, 0, 0, 1, 2, 3, 2, 1, 4, 0, 0, 0, 1, 1, 1 };
     static const ULONG expected[] = { 2097152, 65536, 65536, 65536, 65536, 65536,
         122880, 1048576, 1048576, 1048576, 69632, 65536, 65536, 32768,
@@ -5644,6 +5699,7 @@ static void TestPolicy(void)
     ULONG i, j, bytes, expectedStatus;
     long blocks;
     PIRP late;
+    UCHAR device[18] = { 0 };
 
     TeleReset();
     threadCount = 0;
@@ -5667,10 +5723,12 @@ static void TestPolicy(void)
         selectedBytes = 0;
         noteWrites = 0;
         memset(noteValues, 0xCC, sizeof(noteValues));
+        logText[0] = 0;
         check(Pnp(fdoDev, IRP_MN_START_DEVICE) == STATUS_SUCCESS, "policy start completes");
+        expectedStatus = (i == 12) ? (ULONG)STATUS_IO_TIMEOUT : (ULONG)status[i];
+        CheckPolicyLog(outcome[logSource[i]], expectedStatus, logSource[i]);
         bytes = expected[i];
         check(policyQueries == 1 && selectedBytes == bytes, "policy chosen once before select");
-        expectedStatus = (i == 12) ? (ULONG)STATUS_IO_TIMEOUT : (ULONG)status[i];
         check(Fdo()->MaxTransfer == bytes, "effective min of policy engine and adapter");
         memset(&prop, 0, sizeof(prop));
         prop.q.PropertyId = StorageAdapterProperty;
@@ -5713,6 +5771,15 @@ static void TestPolicy(void)
     policyMalformed = 0;
     policyStatus = STATUS_SUCCESS;
     limitFound = 0;
+    memset(&unasked, 0, sizeof(unasked));
+    unasked.Lower = &busPdo;
+    logText[0] = 0;
+    policyForceUnasked = 1;
+    failAlloc = 1;
+    (void)UasWdmPolicy(&unasked, device, RDCUUAS_COMMAND_MAX);
+    policyForceUnasked = 0;
+    CheckPolicyLog(outcome[UAS_BR_TELE_SRC_UNASKED], (ULONG)STATUS_INSUFFICIENT_RESOURCES,
+                   UAS_BR_TELE_SRC_UNASKED);
 #if !defined(_WIN64)
     platVmm = 1;
     policyBytes = 2097152;

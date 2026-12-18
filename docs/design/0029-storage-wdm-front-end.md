@@ -308,15 +308,36 @@ Scsidisk for `3.51`, either `3.5` or `3.50` (NT 3.50), and either
 The earlier gate refused `3.50` and `3.1` before opening the class
 service (wwusb4-nt35-xhci-msc-r3 and wwusb4-nt31-xhci-msc-r3).
 The NT storage host suite checks the service reads, load and rejection
-of unsupported strings. The late-start guest reading is still owed on
-both systems (task 5.2-R).
-If the hive is unavailable, the value is malformed or the version is
-unsupported, the thread reports the condition once per port and leaves
-the service alone.
-It reads the native service's existing Start and Type. Missing,
-malformed, disabled or non-kernel services are reported and left intact.
-A new disk arrival permits one attempt. Media changes and completion do
-not re-arm the load. After success or STATUS_IMAGE_ALREADY_LOADED the
+of unsupported strings. The late-start guest readings are still owed on
+NT 3.50 and NT 3.1 (task 5.2-R), alongside an NT 4.0 boot with the host
+set to `Start=1` and a disk present before the Software hive loads.
+The scan thread reports a failed CurrentVersion read, a malformed value
+or an unsupported version once per port. It reads the native service's
+existing Start and Type after selecting a class. Missing, malformed,
+disabled or non-kernel services are reported and left intact.
+
+A new disk arrival permits one attempt. During a hosted boot, including
+a late-start (`Start=1`) NT 4.0 boot, a CurrentVersion key open that
+returns STATUS_OBJECT_NAME_NOT_FOUND or STATUS_OBJECT_PATH_NOT_FOUND
+indicates that the Software hive may still be loading. The scan thread
+logs the start of the wait once. The side's PASSIVE_LEVEL executor uses
+its existing clock and turns to queue a disk rescan with another load
+attempt every 2 seconds for the first 120 seconds from the initial
+missing-hive result. At 120 seconds it logs the change to one attempt
+every 30 seconds and continues at that cadence while a disk unit remains
+and the key is missing (maintainers). With a class disk already present,
+the first scan still reads CurrentVersion (to set the NT 3.1 zero
+partition number allowance, record 0091); if the key is missing it keeps
+the same wait and defers the letter pass until the hive appears. The
+wait ends when no disk unit remains, the version is read or a load
+attempt reports any other result. A missing CurrentVersion value and other failures still get one
+attempt per disk arrival. Media changes and scan completion do not re-arm
+the load. The retry uses no timer, DPC or new import. The NT storage host
+suite checks both retry cadences, the transition across clock wrap, class
+load and discovery, disk removal and the distinction between a missing
+key and a missing value.
+
+After success or STATUS_IMAGE_ALREADY_LOADED the
 thread looks for a class-owned disk again, reports the result, and uses
 the rescan IOCTL when it finds one. Already-loaded with no class disk
 has its own diagnostic. The hosted x86 image uses the native

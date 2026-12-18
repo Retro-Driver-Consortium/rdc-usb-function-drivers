@@ -124,3 +124,5 @@ A record carries no date, copies no code of another project, names no review too
 | [0101](0101-cdc-serial-class-lines-and-rndis.md) | CDC serial class lines by ACM protocol (00 to 06, FE), and RNDIS kept off the serial driver | Proposed, a draft for the maintainers' agreement | 9.2, 11.2 |
 | [0102](0102-worker-joins-on-9x-and-nt.md) | Worker joins on Windows 9x and NT | Proposed under the blanket agreement | 1.4, 4.3, 5.1, 8.2 |
 | [0103](0103-storage-dirty-on-write-issue.md) | Mark storage dirty when a write is issued | Directed for the storage flush defect | - |
+| [0104](0104-uas-idle-timer-and-paths.md) | UAS and storage on Windows 98 SE and ME: the watchdog timer left armed while idle and no wake asked for a due action in the turn preamble; the private (own-client map pump) and normal paths | Proposed | - |
+| [0110](0110-keyboard-input-never-logged.md) | Keyboard input stays out of logs | Proposed under the blanket agreement | - |

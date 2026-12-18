@@ -255,7 +255,7 @@ static void KbdReport(HID_DEV *h, const UCHAR *Rep, ULONG Len)
     }
     RdcuClUtSet(cur, 0, sizeof(cur));
     RdcuClUtCopy(cur, Rep, Len > 8 ? 8 : Len);
-    RdcuClUtLog(RDCUCL_UT_TRACE, "kbd report %02x %02x %02x at %u ms\n", cur[0], cur[2], cur[3], RdcuClClockMs());
+    RdcuClUtLog(RDCUCL_UT_TRACE, "kbd report of %u bytes at %u ms\n", Len, RdcuClClockMs());
     changed = (UCHAR)(cur[0] ^ h->Prev[0]);
     for (i = 0; i < 8; i++) {
         if (changed & (1 << i)) {
@@ -1956,7 +1956,7 @@ static BOOLEAN HidRepeat(HID_DEV *h, ULONG Now, USB_KEY_EVENT *Ev, BOOLEAN Allow
     Ev->Usage = h->RepUsage;
     Ev->Flags = UKEY_MAKE;
     h->RepNext = Now + (h->TypeRate ? 1000 / h->TypeRate : 33);
-    RdcuClUtLog(RDCUCL_UT_TRACE, "typematic %02x at %u ms\n", h->RepUsage, Now);
+    RdcuClUtLog(RDCUCL_UT_TRACE, "typematic at %u ms\n", Now);
     return TRUE;
 }
 

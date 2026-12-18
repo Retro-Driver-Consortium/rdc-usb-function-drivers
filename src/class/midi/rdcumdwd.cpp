@@ -30,6 +30,7 @@
 #include <portcls.h>
 extern "C" {
 #include "rdcumdwg.h"
+#include "rdcuclaw.h"
 #include "rdcumdco.h"
 #ifndef _WIN64
 #define RDCUMD_9X_REMOVE
@@ -367,7 +368,7 @@ public:
     }
     VOID Shutdown() {
         PAGED_CODE();
-        KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&lock);
         if (!dead) { dead = TRUE; RdcuMdWgStop(&wg); }
         KeReleaseMutex(&lock, FALSE);
     }
@@ -394,7 +395,7 @@ public:
 #ifdef RDCUMD_9X_REMOVE
         if (RdcuPlatIsVmm()) FilesPower(fdo, (BOOLEAN)(state.DeviceState != PowerDeviceD0));
 #endif
-        KeWaitForSingleObject(&lock, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&lock);
         if (!dead) RdcuMdWgPower(&wg, (BOOLEAN)(state.DeviceState == PowerDeviceD0));
         KeReleaseMutex(&lock, FALSE);
     }

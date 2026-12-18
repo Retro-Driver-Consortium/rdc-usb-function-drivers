@@ -77,6 +77,39 @@ Every change is an edit of `scripts/arrival-video/video-ranges.json` with its re
 
 **Found while moving it,** in the descriptor parsing that arrived: WINUSB 1.4-pre's `usbvideo.c` (SHA-256 `c719df0d36da91bb19b897cf25e6a44f00764871d87d2808a58fc483cd26af78`, `ParseStreaming` and `UvcAttach`) reads an uncompressed format's byte 21 when the format has 21 bytes, an MJPEG format's byte 3 when it has 3, and a processing unit's control bitmap for bControlSize bytes past a descriptor shorter than that; at the end of a configuration each read is past the copy. Not solved in WINUSB 1.4-pre, the file being its own; the parsing now refuses the first two and reads the bitmap no further than the descriptor goes, each an edit of the map, held by the host test's cut descriptors and three altered copies. Its rule (a descriptor's field read only within its bLength, USB 2.0, 9.5) is right; WINUSB 1.4-pre's form is not.
 
+After a failed bulk transfer, the core flags the frame and forgets the
+split payload and its deferred end-of-frame bit. A short-transfer error
+already proves the payload ended. After other errors, the core discards
+completions through the first short transfer or short packet (USB 2.0,
+section 5.8.3), or through the completion that reaches one frame buffer's
+worth of bytes. If the failure consumed only part of a payload and the
+camera never ends a payload short, the bound lets frame delivery resume
+when the core sees header-like bytes. The core may still read a
+continuation as a header and deliver damaged frames with the error flag
+clear, as before.
+
+The first intact header clears the gap and flags the new frame if it
+toggles the frame ID. A loss between frames can therefore flag the next
+whole frame, which the Stream Class front end drops. When the header
+keeps the same ID, assembly continues under the frame's existing error
+flag. The end-of-frame bit is optional (UVC 1.5, section 2.4.3.3).
+
+A bulk failure other than a short-transfer error also marks the pipe
+for halt clearing. A stop with a live pipe consumes the mark and asks
+for one pipe reset before closing. The close determines the stop
+result, including when a device reset's gate refuses both operations.
+A bulk-only streaming interface has no other alternate to select to
+clear the halt. Starting clears the mark and the assembly state.
+A failed bulk completion during the stop's wait for submissions still
+marks the pipe for halt clearing. Frame assembly stays stopped.
+A failure that first completes during the close itself is too late
+for it and stays an open limit of issue 0008.
+The host tests complete a stalled bulk transfer during that wait and
+run a peer device reset during the pipe reset's wait. The latter
+checks that the stop selects alternate 0 by number and that the
+stream can start again after the device reset invalidates the pipe.
+See [issue 0008](../issues/0008-failed-bulk-video-transfer.md).
+
 ### 7.2 The tests
 
 `scripts/test-video.ps1` builds `tests/host/rdcuvdtc.c`, rewritten for the contract, with the core, `src/common/rdcuclut.c` and the fake lower edge bound to the fake host (`tests/host/rdcuclfl.c`, `rdcuclfb.c`, `rdcuclfh.c`, `rdcuclfw.c`). The camera is the test's: the fake lower edge gained two hooks, each NULL unless a test sets it (`rdcuclfl.h`): `Answer`, which answers the control transfers in place of `ControlStatus` and `ControlIn`, and `IsoPackets`, which sets an isochronous transfer's packets after a completion with `RDCUCL_OK`. The checks of section 5 are kept, against the instance's calls, with: the pipe's capabilities, the packets back to back, `RDCUCL_XF_ISO_ASAP` (the fake's `LastStartFrame`), fewer packets under a smaller largest transfer, a start refused by the layer below, the bulk transfers' size, number and flag; the host told of each frame in a completion's context with no lock held; a refused resubmit given again by `Work`, 10 ms on while refused, and every later frame put together; a kept transfer, at a stop and at a restart; a close refused at a reset's gate; a device reset with a control and the stream given again, one while not streaming, one whose restore fails, and one held before its end while a stop is taken on another thread, which waits for the end and then lets the camera start again at once; a peer's reset while a call holds the stream (made inside the call's control transfer, as a call parked beneath it on a host with no thread), nothing restored inside the call, `Work` asked and setting the control and starting the stream again; a second reset before that `Work`, whose end recovers them; a detach whose close a reset's gate refuses, waiting for the gate; two transfers completed in the reverse order; a completion that comes while another is put together; a detach with every transfer in flight; a control interface or streaming interface not given refused; descriptors cut short. Every case ends with no violation of the fake lower edge or the fake host, every pipe closed and no memory left, but the kept case, whose memory stays. The altered copies are section 5's 22, their fragments where the move changed them, and 31 of the move's rules. Readings: `docs/testing/video-core.md`.

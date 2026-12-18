@@ -660,6 +660,15 @@ enum NtScanState {
 static enum NtScanState NtScan;        /* under the slot gate after Begin */
 enum { NtScanDisk = 1, NtScanLoad = 2 };
 static ULONG NtScanWork;              /* pending reasons, under the slot gate */
+/* Allow the boot Software hive to appear between class load attempts. */
+#define NT_HIVE_RETRY_MS 2000UL
+#define NT_HIVE_WAIT_MS 120000UL
+#define NT_HIVE_SLOW_RETRY_MS 30000UL
+/* Hive wait state is under the slot gate after Begin. */
+static BOOLEAN NtHiveWait;
+static BOOLEAN NtHiveWaitSlow;
+static ULONG NtHiveWaitStart;
+static ULONG NtHiveWaitNext;
 static UCHAR NtSkipLogged[NT_DISKS_MAX];
 #define NT_CLASS_ALIAS_LEAF L"RdcUsbDiskClassAlias"
 /* Use the volatile HARDWARE hive. A volatile subkey under Services
@@ -828,10 +837,24 @@ void RdcuMsNtTurn(void)
 {
     BOOLEAN queued;
     ULONG work = 0;
+    ULONG now;
 
     NtGateTake(NULL);
     NtRunner = &NtSelf;
     RdcuMsSlService();
+    if (NtHiveWait) {
+        now = RdcuClClockMs();
+        if ((LONG)(now - NtHiveWaitNext) >= 0) {
+            if (!NtHiveWaitSlow && now - NtHiveWaitStart >= NT_HIVE_WAIT_MS) {
+                NtHiveWaitSlow = TRUE;
+                RdcuClUtLog(RDCUCL_UT_INFO,
+                            "rdcumsnp: Software hive still not loaded after 120 s; "
+                            "disk class load retried every 30 s while a disk is present\n");
+            }
+            NtHiveWaitNext = now + (NtHiveWaitSlow ? NT_HIVE_SLOW_RETRY_MS : NT_HIVE_RETRY_MS);
+            NtQueueRescan(NtScanDisk | NtScanLoad);
+        }
+    }
     queued = (BOOLEAN)(NtScan == NtScanQueued);
     if (queued) {
         NtScan = NtScanRunning;
@@ -1108,7 +1131,8 @@ static NTSTATUS NtQueryNativeValue(HANDLE Key, const WCHAR *ValueName,
 }
 
 static NTSTATUS NtQueryNative(PUNICODE_STRING KeyName, const WCHAR *ValueName,
-                              PKEY_VALUE_PARTIAL_INFORMATION Data, ULONG Size)
+                              PKEY_VALUE_PARTIAL_INFORMATION Data, ULONG Size,
+                              NTSTATUS *OpenStatus)
 {
     OBJECT_ATTRIBUTES attrs;
     HANDLE key;
@@ -1116,6 +1140,9 @@ static NTSTATUS NtQueryNative(PUNICODE_STRING KeyName, const WCHAR *ValueName,
 
     InitializeObjectAttributes(&attrs, KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
     st = ZwOpenKey(&key, KEY_QUERY_VALUE, &attrs);
+    if (OpenStatus != NULL) {
+        *OpenStatus = st;
+    }
     if (NT_SUCCESS(st)) {
         st = NtQueryNativeValue(key, ValueName, Data, Size);
         (void)ZwClose(key);
@@ -1129,7 +1156,7 @@ static NTSTATUS NtClassServiceValue(PUNICODE_STRING Service, const WCHAR *Name, 
     PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
     NTSTATUS st;
 
-    st = NtQueryNative(Service, Name, value, sizeof(buf));
+    st = NtQueryNative(Service, Name, value, sizeof(buf), NULL);
     if (NT_SUCCESS(st)) {
         if (value->Type != REG_DWORD || value->DataLength != sizeof(*Result)) {
             return STATUS_INVALID_PARAMETER;
@@ -1163,8 +1190,9 @@ static const NT_CLASS_SERVICE NtScsidiskService = {
 };
 
 static BOOLEAN NtScsidisk31;
+static BOOLEAN NtVersionKnown;
 
-static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
+static NTSTATUS NtReadDiskClassVersion(const NT_CLASS_SERVICE **Selected, BOOLEAN *HiveMissing)
 {
     static const WCHAR versionKey[] =
         L"\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion";
@@ -1179,12 +1207,13 @@ static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
     ULONG buf[(sizeof(KEY_VALUE_PARTIAL_INFORMATION) + 16 * sizeof(WCHAR)) / sizeof(ULONG) + 1];
     PKEY_VALUE_PARTIAL_INFORMATION value = (PKEY_VALUE_PARTIAL_INFORMATION)buf;
     const NT_CLASS_SERVICE *service;
-    ULONG start, type;
     unsigned i;
-    NTSTATUS st;
+    NTSTATUS st, openStatus;
 
     RtlInitUnicodeString(&key, versionKey);
-    st = NtQueryNative(&key, L"CurrentVersion", value, sizeof(buf));
+    st = NtQueryNative(&key, L"CurrentVersion", value, sizeof(buf), &openStatus);
+    *HiveMissing = (BOOLEAN)(openStatus == STATUS_OBJECT_NAME_NOT_FOUND ||
+                             openStatus == STATUS_OBJECT_PATH_NOT_FOUND);
     if (!NT_SUCCESS(st)) {
         if (NtFirstScanError(NtScanVersionRead)) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot read the NT version for disk class load (%x)\n",
@@ -1227,6 +1256,22 @@ static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected)
         }
         NtScsidisk31 = scsidiskVersions[i].ZeroPartitionNumber;
         service = &NtScsidiskService;
+    }
+    NtVersionKnown = TRUE;
+    *Selected = service;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected, BOOLEAN *HiveMissing)
+{
+    const NT_CLASS_SERVICE *service;
+    UNICODE_STRING key;
+    ULONG start, type;
+    NTSTATUS st;
+
+    st = NtReadDiskClassVersion(&service, HiveMissing);
+    if (!NT_SUCCESS(st)) {
+        return st;
     }
     RtlInitUnicodeString(&key, service->Key);
     st = NtClassServiceValue(&key, L"Start", &start);
@@ -1790,17 +1835,22 @@ static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
         RtlInitUnicodeString(&owner, L"\\Driver\\Disk");
         placeholderSeen = RtlEqualUnicodeString(&File->DeviceObject->DriverObject->DriverName, &owner, TRUE);
     }
-    if (placeholderSeen) {
+    if (placeholderSeen || NtScsidisk31) {
         DISK_GEOMETRY geometry;
 
         /* Disk rereads capacity for removable media on this control. Its
-           cached geometry from the placeholder can bound the layout read. */
+           cached geometry from the placeholder can bound the layout read.
+           NT 3.1 Scsidisk also drops its geometry on a media change and
+           answers the layout of a replugged stick with STATUS_INVALID_PARAMETER
+           (C000000D, no bytes) until this control has read the capacity again. */
         st = NtDiskControl(File, Disk, IOCTL_DISK_GET_DRIVE_GEOMETRY,
                            &geometry, sizeof(geometry), &bytes, NULL);
         if (!NT_SUCCESS(st) || bytes != sizeof(geometry)) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot refresh Harddisk%u geometry (%x), bytes %u\n",
                         (unsigned)N, (unsigned)st, (unsigned)bytes);
-            return;
+            if (placeholderSeen) {
+                return;
+            }
         }
         if (!NtSlotMedium(addr.TargetId, &current) || current != gen) {
             return;
@@ -1891,6 +1941,36 @@ static PFILE_OBJECT NtFindClassDisk(PDEVICE_OBJECT *Disk, UCHAR *Vacant, const c
     return file;
 }
 
+static void NtSetHiveWait(BOOLEAN HiveMissing)
+{
+    NtGateTake(NULL);
+    if (HiveMissing) {
+        ULONG now = RdcuClClockMs();
+
+        if (!NtHiveWait) {
+            NtHiveWait = TRUE;
+            NtHiveWaitSlow = FALSE;
+            NtHiveWaitStart = now;
+            RdcuClUtLog(RDCUCL_UT_INFO,
+                        "rdcumsnp: Software hive not loaded; disk class load retried every 2 s for the first 120 s\n");
+        }
+        NtHiveWaitNext = now + (NtHiveWaitSlow ? NT_HIVE_SLOW_RETRY_MS : NT_HIVE_RETRY_MS);
+    } else {
+        NtHiveWait = FALSE;
+    }
+    NtGateGive();
+}
+
+static void NtEndHiveWait(BOOLEAN NoDisk)
+{
+    NtGateTake(NULL);
+    if (NtHiveWait && NoDisk) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class load wait cancelled, no disk present\n");
+    }
+    NtHiveWait = FALSE;
+    NtGateGive();
+}
+
 static void NtRescan(ULONG Work)
 {
     PFILE_OBJECT file;
@@ -1899,10 +1979,15 @@ static void NtRescan(ULONG Work)
     ULONG n, bytes;
     UCHAR initiallyVacant[NT_DISKS_MAX];
     UCHAR *vacant = initiallyVacant;
-    BOOLEAN dispatched;
+    BOOLEAN dispatched, hiveMissing = FALSE;
     const NT_CLASS_SERVICE *service = NULL;
 
-    if (!(Work & NtScanDisk) || !NtScanReadyNow()) {
+    /* A removal can queue only letter cleanup and still end the wait. */
+    if (!NtScanReadyNow()) {
+        NtEndHiveWait(TRUE);
+        return;
+    }
+    if (!(Work & NtScanDisk)) {
         return;
     }
     if (NtAliasLoaded) {
@@ -1919,7 +2004,8 @@ static void NtRescan(ULONG Work)
         if (!(Work & NtScanLoad)) {
             return;
         }
-        st = NtLoadDiskClass(&service);
+        st = NtLoadDiskClass(&service, &hiveMissing);
+        NtSetHiveWait(hiveMissing);
         if (!(st == STATUS_SUCCESS || st == STATUS_IMAGE_ALREADY_LOADED)) {
             return;
         }
@@ -1938,6 +2024,8 @@ static void NtRescan(ULONG Work)
         } else if (!NtAliasLoaded) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no SCSI class disk after disk class load\n");
         }
+    } else if (file != NULL && !NtVersionKnown) {
+        (void)NtReadDiskClassVersion(&service, &hiveMissing);
     }
     if (file == NULL) {
         if (NtAliasLoaded && NtFirstScanError(NtScanAliasNoDisk)) {
@@ -1947,8 +2035,14 @@ static void NtRescan(ULONG Work)
     }
     /* A pull during the lookup may have removed every real disk unit. */
     if (!NtScanReadyNow()) {
+        NtEndHiveWait(TRUE);
         ObDereferenceObject(file);
         return;
+    }
+    if (hiveMissing) {
+        NtSetHiveWait(TRUE);
+    } else {
+        NtEndHiveWait(FALSE);
     }
     st = NtDiskControl(file, disk, IOCTL_DISK_FIND_NEW_DEVICES, NULL, 0, &bytes, &dispatched);
     ObDereferenceObject(file);
@@ -1963,6 +2057,9 @@ static void NtRescan(ULONG Work)
         if (file != NULL) {
             ObDereferenceObject(file);
         }
+    }
+    if (hiveMissing) {
+        return;
     }
     for (n = 0; n < NT_DISKS_MAX; n++) {
         if (NtLateDisks[n] && NT_SUCCESS(NtOpenPartition(n, 0, &file, &disk))) {
@@ -3620,7 +3717,12 @@ static long NtBegin(PVOID Driver, PVOID Path)
     NtAliasOwner[0] = 0;
     NtScanErrors = 0;
     NtScsidisk31 = FALSE;
+    NtVersionKnown = FALSE;
     NtScanWork = 0;
+    NtHiveWait = FALSE;
+    NtHiveWaitSlow = FALSE;
+    NtHiveWaitStart = 0;
+    NtHiveWaitNext = 0;
     RdcuClUtSet(NtLateDisks, 0, sizeof(NtLateDisks));
     RdcuClUtSet(NtLetters, 0, sizeof(NtLetters));
     RdcuClUtSet(&NtLinkRoutines, 0, sizeof(NtLinkRoutines));

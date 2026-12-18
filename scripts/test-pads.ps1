@@ -62,6 +62,9 @@ $Common = Join-Path $Root "src\common"
 
 # The front end's mutants (record 0018, section 8, C1 to C3).
 $WMutants = @(
+    @{ Name = "interrupt-input-bytes"; Rule = "the trace adds a packet dump to the length"; File = "rdcupdub.c";
+       Old = 'XPT("in-len", x->Urb.Int.TransferBufferLength, 0, 0);';
+       New = 'XPT("in-len", x->Urb.Int.TransferBufferLength, 0, 0); XPTB("in", x->Buf, len > 24 ? 24 : len);' },
     @{ Name = "power-not-drained"; Rule = "C1, a power-down sent with transfers in the USB stack"; File = "rdcupdmd.c";
        Old = "return XpUsbPowerDown(dev, irp);"; New = "dev->PoweredDown = TRUE;" },
     @{ Name = "power-no-wait"; Rule = "C1, the wait left out"; File = "rdcupdub.c";
@@ -140,6 +143,15 @@ function Build-Pads {
     if ($Front) { $srcs = @($WMain); $incs = @($WKernel, $Pad, $Common); $list = $WSources }
     else { $srcs = @($Main); $incs = @($Pad); $list = $Sources }
     foreach ($s in $list) { if ($s -eq $Replaced) { $srcs += $With } else { $srcs += "$Pad\$s" } }
+    if ($Front) {
+        # Compile the USB completion with tracing. The front-end test supplies
+        # the trace functions, so the test never executes port I/O.
+        $usb = if ($Replaced -eq "rdcupdub.c") { $With } else { Join-Path $Pad "rdcupdub.c" }
+        $traceSource = Join-Path $Dir "pad-usb-trace.c"
+        @('#define XP_TRACE_E9', ('#include "' + $usb.Replace([char]92, [char]47) + '"')) |
+            Set-Content -LiteralPath $traceSource -Encoding Ascii
+        $srcs = @($srcs | Where-Object { $_ -ne $usb }) + @($traceSource)
+    }
     # The platform answer, with the selector the test sets (design record 0021).
     if ($Front) { if ($Replaced -eq "rdcuplat.c") { $srcs += $With } else { $srcs += "$Common\rdcuplat.c" } }
     $old = $ErrorActionPreference

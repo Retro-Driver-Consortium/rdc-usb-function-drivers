@@ -336,6 +336,8 @@ NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT d, int prop, ULONG size, PVOID buf, 
 #endif
 }
 
+static int earlyWait;
+
 NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable, PVOID timeout)
 {
     PKEVENT e = (PKEVENT)o;
@@ -345,6 +347,10 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
     (void)alertable;
     (void)timeout;
     check(heldLocks == 0, "a wait with a spin lock held");
+    if (earlyWait && timeout == NULL && !e->Signalled) {
+        earlyWait = 0;
+        return STATUS_UNSUCCESSFUL;
+    }
 #if defined(RDCUMS_WD_UAS)
     if (pumping && !e->Signalled) longjmp(powerYield, 1);
     if (!pumping && powerThread != NULL && o != (PVOID)&powerThread) PumpPower();
@@ -376,6 +382,13 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
         e->Signalled = 0;
     }
     return STATUS_SUCCESS;
+}
+
+/* The adapter is replaced by the front-end suite. */
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+    }
 }
 
 LONG InterlockedIncrement(LONG *p)
@@ -1646,7 +1659,10 @@ static void TestPending(void)
     belowPending = 1;
     laterAnswers = 0;
     Forget();
+    earlyWait = 1;
     check(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS, "a start the bus answers later succeeds");
+    check(!earlyWait && laterAnswers == 1, "an early start wait retries before storage uses the IRP");
+    if (laterAnswers == 0) exit(1);  /* The completion still names a stack event. */
     check(laterAnswers == 1 && strcmp(trail, "below:1b/0 create start ") == 0,
           "the bus's answer came inside the front end's wait, and the core was bound after it");
     check(starts == 1 && irp.Completed == 1, "bound once the bus completed it, and completed once");

@@ -8,6 +8,7 @@
 #include <wdm.h>
 #include "rdcuasbw.h"
 #include "rdcuaswp.h"
+#include "rdcuclaw.h"
 #include "rdcuclut.h"
 #include "rdcuplat.h"
 
@@ -253,7 +254,7 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
             if (!answered) {
                 t = NULL;
             } else {
-                (void)KeWaitForSingleObject(&t->Done, Executive, KernelMode, FALSE, NULL);
+                RdcuClAwWaitSignal(&t->Done);
             }
         }
         if (t != NULL) {
@@ -272,6 +273,13 @@ ULONG UasWdmPolicy(PVOID context, const UCHAR *device, ULONG ceiling)
         }
     }
     busBytes = bytes = UasPolicyValue(sent, &reply, &source);
+    RdcuClUtLog(RDCUCL_UT_INFO,
+        "rdcuas: transfer policy %s (status %08lx, source %lu)\n",
+        source == UAS_BR_TELE_SRC_BUS ? "answered" :
+        source == UAS_BR_TELE_SRC_UNSUPPORTED ? "not supported" :
+        source == UAS_BR_TELE_SRC_MALFORMED ? "refused or malformed" :
+        source == UAS_BR_TELE_SRC_TRANSPORT ? "not delivered" : "not asked",
+        (unsigned long)status, (unsigned long)source);
     UasReadLimit((USHORT)(device[8] | ((USHORT)device[9] << 8)),
                  (USHORT)(device[10] | ((USHORT)device[11] << 8)), &limit);
     bytes = UasDeviceLimit(bytes, source, limit.Found, limit.Type,

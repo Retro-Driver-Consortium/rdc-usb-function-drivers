@@ -75,7 +75,7 @@ typedef struct RdcuAuWgDir {
     RDCUAU_FE_WIRE      Wire;       /* the running stream's form on the bus */
     ULONG               Stream;     /* the table's stream (RdcuAuClStart) */
     BOOLEAN             Running;    /* started, and not stopped since */
-    BOOLEAN             Ended;      /* the core told its end since the start */
+    BOOLEAN             Ended;      /* core ended the stream or a stop could not be posted */
     UCHAR               Reserved[2];
     RDCUCL_STATUS       Why;        /* what it told */
 } RDCUAU_WG_DIR;
@@ -90,13 +90,12 @@ typedef struct RdcuAuWg {
     RDCUCL_STATUS       MixerStatus;
     ULONG               QueueMs;    /* RdcUsbAudioQueueMs in force */
     RDCUAU_WG_DIR       Dir[2];     /* 0 playback, 1 capture */
-    KSPIN_LOCK          Lock;       /* the gate's */
+    KSPIN_LOCK          Lock;       /* the gate and power state */
     KEVENT              Idle;       /* notification: the last call left a closed gate */
     ULONG               Users;      /* calls inside the gate */
     BOOLEAN             Open;       /* calls may enter */
     BOOLEAN             Suspended;  /* the table's Suspend run and no Resume since */
     BOOLEAN             Vmm;
-    UCHAR               Reserved;
 } RDCUAU_WG;
 
 /* Starts the core on the function below lower: the WDM host made with the
@@ -140,23 +139,25 @@ void RdcuAuWgPublish(RDCUAU_WG *w, BOOLEAN capture, RDCUAU_WG_RING *ring);
    answered RDCUCL_E_PARAM; STATUS_DEVICE_BUSY; STATUS_INSUFFICIENT_RESOURCES;
    STATUS_INVALID_DEVICE_REQUEST: no ring published; STATUS_DEVICE_NOT_READY
    for any other answer (suspended, the device gone or silent, the detach
-   begun, a closed gate). Context: PASSIVE_LEVEL, not on the host's
-   threads. */
+   begun, a closed gate). Context: PASSIVE_LEVEL, no lock held. */
 NTSTATUS RdcuAuWgRun(RDCUAU_WG *w, BOOLEAN capture, const RDCUAU_FE_PCM *pcm);
 
-/* Leaving RUN: the table's stop run on the executor; the fetch cursor,
-   the position, stays (a position moving back reads as a wrap). Always
-   taken. Context: as RdcuAuWgRun. */
+/* Leaving RUN: the table's stop runs on the executor or is posted on
+   a busy answer. If the post runs out of memory, the stream keeps running
+   until the next RUN or halt. The fetch cursor stays (a position moving back reads
+   as a wrap). Context: as RdcuAuWgRun. */
 void RdcuAuWgHalt(RDCUAU_WG *w, BOOLEAN capture);
 
 /* The device leaves D0 (on FALSE) or is back in it (TRUE): the table's
    Suspend or Resume through the host (RdcuClWhSuspend, RdcuClWhResume;
-   question 776), each once for a change. Context: PASSIVE_LEVEL, not on
-   the host's threads; the front end serializes it with RdcuAuWgStop. */
+   question 776), each once for a change. A busy call is posted.
+   Context: PASSIVE_LEVEL, no lock held. The front end serializes it
+   with RdcuAuWgStop. */
 void RdcuAuWgPower(RDCUAU_WG *w, BOOLEAN on);
 
 /* Mixer property, through the same gate and executor as RUN.
-   Context: PASSIVE_LEVEL, not on the host threads. */
+   A busy answer is returned as STATUS_DEVICE_BUSY.
+   Context: PASSIVE_LEVEL, no lock held. */
 NTSTATUS RdcuAuWgMixer(RDCUAU_WG *w, ULONG capture, ULONG control, LONG channel,
                        ULONG set, LONG *value, UAC_VOL_RANGE *range);
 

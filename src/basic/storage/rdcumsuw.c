@@ -12,6 +12,7 @@
 
 #if defined(RDCUMS_WD_UAS)
 #include "rdcuasbw.h"
+#include "rdcuclaw.h"
 
 RDCUCL_INST *RdcuMsUwEnter(PVOID Context)
 {
@@ -103,7 +104,7 @@ void RdcuMsUwStop(RDCUMS_UW *u)
     wait = (BOOLEAN)(u->Users != 0);
     KeReleaseSpinLock(&u->Lock, irql);
     if (wait) {
-        (void)KeWaitForSingleObject(&u->NoUsers, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&u->NoUsers);
     }
     RdcuClWhStop(u->EngHost);
 }

@@ -10,7 +10,7 @@ static IP_COUNTS WhPerf;
 static IP_CADENCE WhPerfCadence;
 static RDCU_IOTICK WhPerfLimits[5];
 static KEVENT WhPerfIdle;
-static KEVENT WhPerfWake;
+static RDCUCL_HOST *WhPerfExecutors;
 static volatile BOOLEAN WhPerfActive, WhPerfCountEvents;
 static BOOLEAN WhPerfWriting, WhPerfStopping;
 static ULONG WhPerfSeq, WhPerfHosts, WhPerfStopFailures;
@@ -70,6 +70,40 @@ void RdcuIoPerfStackSend(ULONG esp)
     KeReleaseSpinLock(&WhIoLock, irql);
 }
 #endif
+
+/* Reuse each executor's Wake so Cancel, Wake and the idle timer fit
+   within THREAD_WAIT_OBJECTS. WhIoLock holds the hosts on the list.
+   At or below DISPATCH_LEVEL. WhIoLock, then HostLock, never the reverse. */
+static void WhPerfWakeExecutors(void)
+{
+    RDCUCL_HOST *host;
+    KIRQL irql;
+
+    for (host = WhPerfExecutors; host != NULL; host = host->PerfNext) {
+        if (host->UseRelief) {
+            KeAcquireSpinLock(&host->HostLock, &irql);
+            WhWakeRelief(host);
+            KeReleaseSpinLock(&host->HostLock, irql);
+        }
+        (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);
+    }
+}
+
+/* Context: PASSIVE_LEVEL, no lock held. */
+static void WhPerfUnlink(RDCUCL_HOST *host)
+{
+    RDCUCL_HOST **link;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&WhIoLock, &irql);
+    for (link = &WhPerfExecutors; *link != NULL; link = &(*link)->PerfNext) {
+        if (*link == host) {
+            *link = host->PerfNext;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&WhIoLock, irql);
+}
 
 /* Called with WhIoLock held. The note sends no wake. The executor's
    usual idle wait of at most 100 ms brings it here without one. */
@@ -148,7 +182,7 @@ void RdcuIoPerfPieceDone(int write, ULONG urbs, const RDCU_IOT_SPLIT *split)
         WhPerfPromoteStopNote();
         if (WhPerfStopping && WhPerfStopFailures < WH_PERF_STOP_FAILURE_LIMIT) {
             WhPerfSettle = TRUE;
-            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);
+            WhPerfWakeExecutors();
         }
         for (i = 0; i < 4; i++) {
             if (split->Mask & (1UL << i)) {
@@ -160,7 +194,7 @@ void RdcuIoPerfPieceDone(int write, ULONG urbs, const RDCU_IOT_SPLIT *split)
     }
 }
 
-/* At or below DISPATCH_LEVEL, takes the leaf timing lock. */
+/* At or below DISPATCH_LEVEL, takes WhIoLock. */
 void RdcuIoPerfUrb(ULONG kind, RDCU_IOTICK sent, RDCU_IOTICK irp,
                    RDCU_IOTICK retired, int inlineRetire)
 {
@@ -183,7 +217,7 @@ void RdcuIoPerfUrb(ULONG kind, RDCU_IOTICK sent, RDCU_IOTICK irp,
 #endif
 }
 
-/* At or below DISPATCH_LEVEL, takes the leaf timing lock for a valid gap. */
+/* At or below DISPATCH_LEVEL, takes WhIoLock for a valid gap. */
 void RdcuIoPerfNext(RDCU_IOTICK previous, RDCU_IOTICK sent)
 {
 #ifdef IP_UAS_STAMPS
@@ -321,7 +355,8 @@ static int WhPerfSet(HANDLE key, const WCHAR *name, ULONG type, PVOID data, ULON
     return NT_SUCCESS(ZwSetValueKey(key, &n, 0, type, data, size));
 }
 
-/* Only the executor and passive unload can claim a snapshot. Registry I/O
+/* The executor, relief thread and passive unload can claim a snapshot.
+   WhPerfWriting under WhIoLock admits one writer at a time. Registry I/O
    and log output occur with no spin lock held. The final snapshot waits
    for the drain (no executor, no piece outstanding). A late piece ending
    makes a settle snapshot due once the pieces drain. A failed stop flush,
@@ -418,7 +453,7 @@ static void WhPerfReport(void)
         /* A different executor can take the event while this write is busy.
            Re-arm failed writes after this check so they do not wake it. */
         if (WhPerfFlushing || (WhPerfSettle && WhPerfCadence.Outstanding == 0)) {
-            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);
+            WhPerfWakeExecutors();
         }
         if (stopFlush && !ok && !final) {
             WhPerfFlushing = TRUE;
@@ -472,7 +507,7 @@ void RdcuIoPerfStopRequest(void)
         if (!WhPerfStopping) {
             WhPerfStopping = TRUE;
             WhPerfFlushing = TRUE;
-            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);
+            WhPerfWakeExecutors();
         }
         KeReleaseSpinLock(&WhIoLock, irql);
     }

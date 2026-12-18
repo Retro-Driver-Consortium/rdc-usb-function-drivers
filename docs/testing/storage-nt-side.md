@@ -690,6 +690,13 @@ and caught all nine of its altered copies.
 
 ### NT 3.1 mounted partition replug guest readings
 
+The mounted-partition change from ntusbgap (`1c219b04`) reached
+`rdcumsnp.c` through the 0.1.3.0 squash (`1fc207f2`), in the hunk with
+the "query on device type" diagnostic. The replug later failed on NT 3.1
+with C000000D when the disk class read the drive layout on Partition0.
+Reading geometry first fixed that failure in "NT 3.1 geometry before
+the layout" below.
+
 Emulator readings on QEMU under rdc-winwdm's `WDMHOST.SYS` (SHA-256
 `686bceb0e533fd0a44a8bf93dcd1d0cec70be410e290bc3f6484b3478354700a`, rdc-winwdm
 `dev` at `db916e98`), `rdcuxhci.sys` on `qemu-xhci`, of the image built from
@@ -718,3 +725,36 @@ restart) gave every disk its letter back after each re-arrival; with the
 earlier image none came back (`ntusbgap-nt31-multi-r2`). Each row is a single
 reading but the NT 3.1 replug, read twice. The packaged driver (not the test
 build that logs to port E9h) is not read.
+
+### NT 3.1 geometry before the layout
+
+A single NT 3.1 emulator reading used a stick plugged in after boot, then
+pulled and replugged. On replug, Scsidisk returned
+`STATUS_INVALID_PARAMETER` (C000000D) with zero bytes for
+`IOCTL_DISK_GET_DRIVE_LAYOUT` on `Harddisk1\Partition0`, and the stick had
+no drive letter. With `IOCTL_DISK_GET_DRIVE_GEOMETRY` sent first, a READ
+CAPACITY SRB was observed, the layout read succeeded, and D: returned.
+
+The failing reading is `fdnt3boot-nt31-late-w1b`; the reading with the change is
+`nt31replug-nt31-late-d1b` (a diagnostic build). The image of the final change was read on
+NT 3.1, 3.50, 3.51 and 4.0, each with the stick present at start (`early`) and plugged after
+logon (`late`), a pull and a replug in every row (`nt31replug-nt31-early-f2`,
+`nt31replug-nt31-late-f2`, and the same names for `nt35`, `nt351` and `nt40`). Each row is a
+single emulator reading. Its `rdcumsc.sys` is
+`d57df2853dfc0b59d23b2775636117d069bdc34272b9d7bb9d47bb0ec1930335` and its `WDMHOST.SYS`
+`e3e0b49a9b5369b1f339ed768cf8268ca8cfd040b88466de2303e045f329dfbb`. No native SCSI disk
+was beside the stick in any of them; the rig has no NT 3.1 SCSI adapter, so that case is
+covered by the host model alone.
+
+The host model used an existing native class disk on NT 3.1, 3.10,
+3.50, 3.51 and 4.0. Only 3.1 and 3.10 sent the geometry control and
+accepted a zero partition number. On 3.1 a failed geometry control
+still let the layout assign a letter while the same medium remained.
+With the Software hive missing, the letter pass waited through the
+fast and slow retries and ran after the hive appeared. Removing the
+last USB disk cancelled the wait with the native disk still present.
+
+Both MSVC 6.0 builds and the Open Watcom build passed 366,703 checks
+each. The read-only probe passed 295 checks. All 282 storage altered
+copies were caught. The native link export resolver passed 49 checks
+and caught all 15 of its altered copies.

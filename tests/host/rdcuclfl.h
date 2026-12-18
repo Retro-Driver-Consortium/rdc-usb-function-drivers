@@ -251,6 +251,7 @@ struct FakeLeState {
     UCHAR           LastOut[64];
     ULONG           LastOutLength;
     ULONG           Controls;       /* control transfers sent */
+    ULONG           InvalidPipeCloses; /* close calls with an invalid handle */
     ULONG           PipeResets;     /* halts cleared (sent) */
     ULONG           DevResets;      /* ports reset (or cycled) */
     ULONG           CyclesAsked;    /* RdcuClDevReset of kind CYCLE called, whatever it answered */

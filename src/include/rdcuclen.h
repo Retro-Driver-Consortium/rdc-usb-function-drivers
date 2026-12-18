@@ -17,10 +17,9 @@
  * but more than one core.
  *
  * Contexts (record 0002, section 4): every entry but Deferred is called
- * in work context, outside every lock, one at a time for an instance (no
- * entry of an instance is entered while another of its work entries
- * runs), on the executor that runs Work; each may wait through
- * RdcuClSleep and RdcuClEventWait, served on a host with no thread as
+ * in work context, outside every lock, on one thread at a time for an
+ * instance, ordinarily the executor. Each may wait through RdcuClSleep
+ * and RdcuClEventWait, served on a host with no thread as
  * rdc-usb-core's record 0007 serves its work entry (roadmap question 19).
  * Deferred is called in deferred context, never inside another Deferred
  * of the same instance and never once the host has begun to detach the

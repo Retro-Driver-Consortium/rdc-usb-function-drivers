@@ -564,6 +564,7 @@ static void WdUnbind(WD_DEV *d)
         }
         KeClearEvent(&d->NoHostUsers);
         KeReleaseSpinLock(&d->Lock, irql);
+        /* Only the next locked count check can end the drain. */
         (void)KeWaitForSingleObject(&d->NoHostUsers, Executive, KernelMode, FALSE, NULL);
     }
     RdcuClWhStop(host);
@@ -761,7 +762,7 @@ static ULONG WdAssignPort(WD_DEV *d)
         KeReleaseSpinLock(&WdLiveLock, irql);
         return n;
     }
-    (void)KeWaitForSingleObject(&WdAssignLock, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&WdAssignLock);
     for (i = 0; i <= RDCUPR_PORT_MAX; i++) {
         count[i] = 0;
     }
@@ -1260,8 +1261,12 @@ static VOID WdControlWork(PVOID Context)
             s = RdcuClWhCall(host, WdCtlFn, &c);
             WdHostDone(d);
         }
-        if (s != RDCUCL_OK) {
-            /* no host, or the detach began before the executor took it */
+        if (s == RDCUCL_E_BUSY) {
+            /* A call on the turn owner's thread cannot enter the executor. */
+            st = STATUS_DEVICE_BUSY;
+            c.Info = 0;
+        } else if (s != RDCUCL_OK) {
+            /* No host, or the call was cancelled before the executor took it. */
             st = d->Removed ? STATUS_DEVICE_NOT_CONNECTED : STATUS_DEVICE_NOT_READY;
             c.Info = 0;
         } else if (c.Status != RDCUCL_OK) {
@@ -1449,7 +1454,7 @@ static NTSTATUS WdDownWait(WD_DEV *d, PIRP Irp)
     IoSetCompletionRoutine(Irp, WdStarted, &done, TRUE, TRUE, TRUE);
     s = IoCallDriver(d->Lower, Irp);
     if (s == STATUS_PENDING) {
-        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&done);
         s = Irp->IoStatus.Status;
     }
     return s;
@@ -1500,7 +1505,7 @@ static NTSTATUS WdRemove(WD_DEV *d, PDEVICE_OBJECT Fdo, PIRP Irp)
     /* every request of this device ended first, a held power-down among
        them (passed below by the cancel work item), so nothing follows the
        removal down the stack */
-    (void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&d->NoHolds);
     Irp->IoStatus.Status = STATUS_SUCCESS;
     IoSkipCurrentIrpStackLocation(Irp);
     s = IoCallDriver(d->Lower, Irp);

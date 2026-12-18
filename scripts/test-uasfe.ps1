@@ -189,7 +189,8 @@ $Mutants = @(
     @{ Name = "fd-join-pause-on-nt"; File = "rdcuasfd.c"; Old = ('    if (!fdo->JoinThread) {' + "`r`n" + '        pause.QuadPart'); New = ('    if (fdo->ThreadRuns) {' + "`r`n" + '        pause.QuadPart') },
     @{ Name = "fd-join-no-pause"; File = "rdcuasfd.c"; Old = ('        (void)KeDelayExecutionThread(KernelMode, FALSE, &pause);' + "`r`n"); New = '' },
     @{ Name = "fd-join-pause-short"; File = "rdcuasfd.c"; Old = '        pause.QuadPart = -100000;'; New = '        pause.QuadPart = -10000;' },
-    @{ Name = "fd-join-no-end-wait"; File = "rdcuasfd.c"; Old = ('    (void)KeWaitForSingleObject(&fdo->Ended, Executive, KernelMode, FALSE, NULL);' + "`r`n"); New = '' },
+    @{ Name = "fd-join-no-end-wait"; File = "rdcuasfd.c"; Old = ('    RdcuClAwWaitSignal(&fdo->Ended);' + "`r`n"); New = '' },
+    @{ Name = "fd-join-single-end-wait"; File = "rdcuasfd.c"; Old = 'RdcuClAwWaitSignal(&fdo->Ended);'; New = '(void)KeWaitForSingleObject(&fdo->Ended, Executive, KernelMode, FALSE, NULL);'; Expected = "an early end wait retries before the UAS worker is released" },
     @{ Name = "fd-end-not-set"; File = "rdcuasfd.c"; Old = ('    (void)KeSetEvent(&fdo->Ended, IO_NO_INCREMENT, FALSE);' + "`r`n"); New = '' },
     @{ Name = "fd-end-not-initialized"; File = "rdcuasfd.c"; Old = ('    KeInitializeEvent(&fdo->Ended, NotificationEvent, FALSE);' + "`r`n"); New = '' },
     @{ Name = "fd-join-object-kept"; File = "rdcuasfd.c"; Old = ('        ObDereferenceObject(fdo->ThreadObj);' + "`r`n"); New = '' },
@@ -413,7 +414,7 @@ $MapperMutants = @(
     @{ Name = "mapper-resume"; File = "rdcuasfm.c"; Old = ('opcode == 0x1B || afterResume'); New = ('opcode == 0x1B && afterResume') },
     @{ Name = "mapper-resume-once"; File = "rdcuaspd.c"; Old = ('fdo->MapperAfterResume = FALSE;'); New = ('fdo->MapperAfterResume = TRUE;') },
     @{ Name = "mapper-total"; File = "rdcuasfd.c"; Old = ('now - cmd->AdmitTick >= cmd->MapperTotal * 10000000UL'); New = ('now - cmd->AdmitTick > cmd->MapperTotal * 10000000UL') },
-    @{ Name = "mapper-wait"; File = "rdcuasfd.c"; Old = ('NULL) != STATUS_SUCCESS) {'); New = ('NULL) == STATUS_TIMEOUT) {') },
+    @{ Name = "mapper-wait"; File = "rdcuasfd.c"; Old = 'RdcuClAwWaitSignal(event);'; New = '(void)KeWaitForSingleObject(event, Executive, KernelMode, FALSE, NULL);'; Expected = "an anomalous wait retries after one millisecond and takes the signal" },
     @{ Name = "mapper-invalidation"; File = "rdcuasfd.c"; Old = ('if (!RdcuPlatIsVmm()) {' + $crlf + '        IoInvalidateDeviceRelations'); New = ('if (UasFeSrbChildren(fdo)) {' + $crlf + '        IoInvalidateDeviceRelations') },
     @{ Name = "mapper-unread"; File = "rdcuasfm.c"; Old = ('if (inquiry == NULL || (inquiry[0] >> 5) != 0 || (inquiry[1] & 0x80) != 0) {'); New = ('if (inquiry == NULL) { return TRUE; }' + $crlf + '    if ((inquiry[0] >> 5) != 0 || (inquiry[1] & 0x80) != 0) {') },
     @{ Name = "mapper-tick-call-ref"; File = "rdcuasfd.c"; Old = ('cmd->MapperAborted = TRUE;' + $crlf + '                    (void)InterlockedIncrement(&cmd->Refs);'); New = ('cmd->MapperAborted = TRUE;') },
@@ -462,6 +463,13 @@ function Build-One {
     if ($T.ContainsKey("Lax")) { $lax = $T.Lax }
     foreach ($u in $T.Units.Keys) {
         if ($From -ne "" -and (Test-Path -LiteralPath (Join-Path $From $u))) { $src = Join-Path $From $u } else { $src = Join-Path $T.Units[$u] $u }
+        if ($T.Name -eq "rdcuaswt" -and $u -eq "rdcuasbw.c") {
+            # Exercise the log's defensive source with the host policy fixture.
+            $wrapper = Join-Path $obj $u
+            $body = [IO.File]::ReadAllText($src)
+            [IO.File]::WriteAllText($wrapper, ("#define UasPolicyValue TestPolicyValue`r`n" + $body), [Text.Encoding]::ASCII)
+            $src = $wrapper
+        }
         if ($lax -contains $u) {
             # An arrived unit compiled separately with /W3 /WX or -w3 -we, then linked.
             $o = Join-Path $obj ([System.IO.Path]::GetFileNameWithoutExtension($u) + ".obj")
@@ -582,7 +590,10 @@ try {
                 if ($r.TimedOut) { $hung = $true; continue }
                 # Caught by a failed check, or by a fault (an exit code below 0).
                 $said = @($r.Text | Where-Object { $_ -match "^FAIL" })
-                if ($r.Code -lt 0 -or ($r.Code -ne 0 -and $said.Count -ne 0)) { $seen = $true }
+                if ($mu.ContainsKey("Expected")) {
+                    $failed = $said | Where-Object { $_ -clike "FAIL* $($mu.Expected)" } | Select-Object -First 1
+                    if ($r.Code -ne 0 -and $failed) { Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"; $seen = $true }
+                } elseif ($r.Code -lt 0 -or ($r.Code -ne 0 -and $said.Count -ne 0)) { $seen = $true }
             }
             if (-not $built) { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
             if ($hung) { Write-Host "altered copy $($mu.Name): TIMED OUT after $MutantSeconds s in one of its tests (not counted as caught$(if ($seen) { ', although its other test failed a check' }))"; return "timed out" }

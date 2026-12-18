@@ -64,7 +64,22 @@ static ULONG ReadTickLow(void);
 
 /* The adapter suite also isolates guards that normally overlap. */
 #ifdef RDCU_TEST_AW_INLINE
+static const char StreamsQueryPrefix[] = "rdcuclaw: streams extension query ";
+static const char *StreamsQueryOutcome;
+static unsigned int StreamsQueryLogs;
+
+static BOOLEAN CaptureAdapterLog(const char *text)
+{
+    if (strncmp(text, StreamsQueryPrefix, sizeof(StreamsQueryPrefix) - 1) == 0) {
+        StreamsQueryOutcome = text + sizeof(StreamsQueryPrefix) - 1;
+        StreamsQueryLogs++;
+    }
+    return RdcuClLogLine(text);
+}
+
+#define RdcuClLogLine CaptureAdapterLog
 #include <rdcuclaw.c>
+#undef RdcuClLogLine
 #endif
 
 static int Checks;
@@ -120,11 +135,24 @@ static int InCompletion;            /* an IRP's completion routine runs */
 static int InDpc;                   /* a DPC runs */
 static PKDPC DpcHead;
 static PKDPC DpcTail;
+static long ActiveTimers;
+
+/* Counting the transitions avoids saving addresses of stack wait timers. */
+static void TimerDisarm(PKTIMER t)
+{
+    if (t->Set) {
+        --ActiveTimers;
+        t->Set = 0;
+    }
+}
+
 static long Allocs;
 static long AllocSeen;
 static long AllocFailAt;            /* the allocation, counted from AllocSeen 0, that fails; 0 none */
 static int ThreadsMade;
 static char LogText[512];
+static void (*OnSetEvent)(PKEVENT);
+static PKEVENT LastLockedClear;
 static void (*OnLetGo)(void);       /* run once, at the next let-go that leaves no lock held */
 
 void KeInitializeSpinLock(KSPIN_LOCK *l)
@@ -195,12 +223,18 @@ LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
     }
 #endif
     e->Signalled = 1;
+    if (OnSetEvent != NULL) {
+        OnSetEvent(e);
+    }
     return was;
 }
 
 void KeClearEvent(PKEVENT e)
 {
     e->Signalled = 0;
+    if (LocksHeld != 0) {
+        LastLockedClear = e;
+    }
 }
 
 void KeInitializeDpc(PKDPC d, PKDEFERRED_ROUTINE r, PVOID ctx)
@@ -470,7 +504,7 @@ static void TestHeartbeat(void)
         return;
     }
 
-    HeartbeatTimer->Set = 0;
+    TimerDisarm(HeartbeatTimer);
     HeartbeatCheckRead = 1;
     HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
     CHECK(HeartbeatTimer->Set && HeartbeatReadLocked,
@@ -487,7 +521,7 @@ static void TestHeartbeat(void)
           "heartbeat: a DPC delivered after stop does no work and cannot re-arm");
 
     RdcuIoTrStart();
-    HeartbeatTimer->Set = 0;
+    TimerDisarm(HeartbeatTimer);
     (void)KeInsertQueueDpc(HeartbeatDpc, NULL, NULL);
     RdcuIoTrStop();
     CHECK(HeartbeatCancels == 2 && !HeartbeatDpc->Queued,
@@ -495,7 +529,7 @@ static void TestHeartbeat(void)
     (void)KeRemoveQueueDpc(HeartbeatDpc);
 
     RdcuIoTrStart();
-    HeartbeatTimer->Set = 0;
+    TimerDisarm(HeartbeatTimer);
     OnLetGo = RdcuIoTrStop;
     HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
     CHECK(HeartbeatCancels == 3 && !HeartbeatTimer->Set,
@@ -503,7 +537,7 @@ static void TestHeartbeat(void)
     RdcuIoTrStop();
 
     RdcuIoTrStart();
-    HeartbeatTimer->Set = 0;
+    TimerDisarm(HeartbeatTimer);
     OnLetGo = RdcuIoTrStopNote;
     HeartbeatDpc->Routine(HeartbeatDpc, HeartbeatDpc->Context, NULL, NULL);
     CHECK(!HeartbeatTimer->Set,
@@ -574,7 +608,7 @@ static int FireTimers(int Fire)
         if (TimerOf[i] != NULL && TimerOf[i]->Set && TimerDpc[i] != NULL) {
             n++;
             if (Fire) {
-                TimerOf[i]->Set = 0;
+                TimerDisarm(TimerOf[i]);
                 (void)KeInsertQueueDpc(TimerDpc[i], NULL, NULL);
                 TimerOf[i] = NULL;
             }
@@ -599,6 +633,9 @@ BOOLEAN KeSetTimer(PKTIMER t, LARGE_INTEGER due, PKDPC dpc)
 #else
     (void)dpc;
 #endif
+    if (!was) {
+        ++ActiveTimers;
+    }
     t->Set = 1;
     t->Signalled = 0;
     t->Due = due.QuadPart < 0 ? Now + (ULONGLONG)(-due.QuadPart) : (ULONGLONG)due.QuadPart;
@@ -614,12 +651,19 @@ BOOLEAN KeCancelTimer(PKTIMER t)
 #ifdef RDCU_IOTR_HOST_TEST
     HeartbeatCancels++;
 #endif
-    t->Set = 0;
+    TimerDisarm(t);
     return was;
 }
 
 static int NoTimedWaits, FrozenInterruptClock;
-static ULONG TimedWaits;
+static int FreezeTimers;
+static ULONG StalledUs;
+static ULONG TimerObjectWaits;
+/* A strict model, not an observed kernel: a kernel wait with a Timeout
+   that follows one ended by timeout ignores its wake. Waits on a timer
+   object do not depend on it (record 0031, section 18). */
+static int TimedWaitLosesWake;
+static unsigned LostWakes;
 static int ForbidClockReads;
 static void RunDpcs(void);
 
@@ -667,6 +711,7 @@ ULONGLONG KeQueryInterruptTime(void)
 
 void KeStallExecutionProcessor(ULONG us)
 {
+    StalledUs += us;
     SetNow(Now + (ULONGLONG)us * 10);
     if (NoTimedWaits) RunDpcs();
 }
@@ -808,6 +853,7 @@ typedef struct {
     ULONG WaitN;                /* in a wait: its objects and its due time */
     PVOID *WaitO;
     int HasDue;
+    int TimedOut;               /* result of the last non-zero Timeout wait */
     ULONGLONG Due;
     OS_GO Go;
 } TH;
@@ -816,11 +862,24 @@ static TH Th[TH_MAX];
 static int ThReal;
 static int Wdm98;               /* kernel with the Windows 98 and ME thread objects */
 static int Wdm98Raised;         /* WKW120 raises the reported WDM level */
+static ULONG VmmVersion = 0x040AUL;
 
 int __stdcall RdcuPlatIsNt(void)
 {
     return !Wdm98;
 }
+int __stdcall RdcuPlatIsVmm(void)
+{
+    return Wdm98;
+}
+
+/* PASSIVE_LEVEL on VMM, no lock held. */
+ULONG RdcuTestVmmVersion(void)
+{
+    CHECK(Wdm98, "VMM version only queried on VMM");
+    return VmmVersion;
+}
+
 static int ObRefFail;           /* ObReferenceObjectByHandle refuses */
 static int ThCur;
 static int ThIdle;              /* turns given since the last progress of any thread */
@@ -1041,12 +1100,14 @@ NTSTATUS PsCreateSystemThread(HANDLE *h, ULONG access, PVOID attr, HANDLE proces
     OsGoMake(t);
     KeInitializeEvent(&t->Ended, NotificationEvent, FALSE);
     t->State = TH_NEW;
+    ThIdle = 0;     /* This thread has not taken its turn in the idle sweep. */
     t->Refs = 0;
     t->HandleOpen = 1;
     t->Routine = routine;
     t->Context = ctx;
     t->WaitN = 0;
     t->HasDue = 0;
+    t->TimedOut = 0;
     {
 #if defined(_WIN32)
         unsigned long id;
@@ -1117,9 +1178,14 @@ NTSTATUS ZwClose(HANDLE h)
     return STATUS_SUCCESS;
 }
 
+static unsigned BorrowLogs;
+static unsigned BorrowLogMatch;
+
 ULONG DbgPrint(const char *format, ...)
 {
+    static const char borrowed[] = "rdcuclwh: relief serving (turn 1)";
     va_list ap;
+    const char *p;
 
 #ifdef RDCU_IOT_PERF_TEST
     static const char giveUp[] = "uasperf: giving up shutdown snapshots\n";
@@ -1128,10 +1194,20 @@ ULONG DbgPrint(const char *format, ...)
     va_start(ap, format);
     if (strlen(format) < 8) {
         vsprintf(LogText, format, ap);
+        if (strcmp(format, "%s") == 0) {
+            for (p = LogText; *p != 0; p++) {
+                if (*p == borrowed[BorrowLogMatch]) {
+                    if (++BorrowLogMatch == sizeof(borrowed) - 1) {
+                        BorrowLogs++;
+                        BorrowLogMatch = 0;
+                    }
+                } else {
+                    BorrowLogMatch = *p == borrowed[0] ? 1 : 0;
+                }
+            }
+        }
 #ifdef RDCU_IOT_PERF_TEST
         if (strcmp(format, "%s") == 0) {
-            const char *p;
-
             /* The log drain may split this line across two chunks. */
             for (p = LogText; *p != 0; p++) {
                 if (*p == giveUp[PerfGiveUpMatch]) {
@@ -1260,8 +1336,157 @@ NTSTATUS IofCallDriver(PDEVICE_OBJECT d, PIRP irp)
     return d->Dispatch(d, irp);
 }
 
+static PKEVENT WatchEvent;
+static int WatchProbe, WatchSignals;
+static ULONGLONG WatchBound;
+
 static int Pump(void);
 static int Signalled(PVOID o, int take);
+
+enum BorrowMode {
+    BORROW_WAKE, BORROW_WATCHDOG, BORROW_STOP, BORROW_CALL, BORROW_TIMER,
+    BORROW_STOP_DEFERRED, BORROW_RETRY, BORROW_STOP_CALL,
+    BORROW_SERVING, BORROW_WATCHDOG_WAKE, BORROW_TRANSFER,
+    BORROW_REENTER_EXEC, BORROW_REENTER_RELIEF, BORROW_STOP_READY, BORROW_STOP_SELECTED,
+    BORROW_HANDBACK
+};
+
+static struct {
+    RDCUCL_HOST *Host;
+    RDCUCL_EVENT Done;
+    RDCUCL_EVENT TransferDone;
+    PKEVENT TurnFree;
+    PKEVENT ReliefEnd;
+    PKEVENT DeferredEnd;
+    PVOID ExecWake;
+    PVOID Cancel;
+    int ReliefTimers;
+    int TransferEnded;
+    int Exec;
+    int Armed;
+    enum BorrowMode Mode;
+    int Entered;
+    int Returned;
+    int Served;
+    int InWork;
+    int WorkThread;
+    int DeferredThread;
+    int DeferredHeld;
+    int DeferredRelease;
+    int DefJoinSeen;
+    int Handback;
+    int StopReleases;
+    int TransferSelected;
+    int Reentered;
+    int Works;
+    ULONG Elapsed;
+    ULONG WaitResult;
+    ULONG SleepResult;
+    RDCUCL_STATUS CallResult;
+} Borrow;
+
+/* The simulated current thread, including code nested in its waits. */
+static int NullCurrentThread;
+
+PVOID KeGetCurrentThread(void)
+{
+    return NullCurrentThread ? NULL : &Th[ThCur];
+}
+
+/* PASSIVE_LEVEL on the relief thread, no lock held. */
+static void BorrowCall(RDCUCL_INST *inst, PVOID ctx)
+{
+    (void)inst;
+    (void)ctx;
+    CHECK(ThCur != Borrow.Exec, "borrow: relief answers the nested call");
+    if (Borrow.Mode == BORROW_CALL) {
+        CHECK(LogText[0] == 0, "borrow: relief runs the turn before draining the log");
+    }
+    CHECK(Borrow.TurnFree != NULL && !Signalled(Borrow.TurnFree, 0),
+          "borrow: call runs with the turn held");
+    Borrow.Served = ThCur;
+}
+
+static void XLetRun(ULONG ms);
+
+static void ReenteredCall(RDCUCL_INST *inst, PVOID ctx)
+{
+    (void)inst;
+    (void)ctx;
+    CHECK(0, "borrow: same-owner callback must not be admitted");
+}
+
+/* The stop thread can run as soon as the admission lock is released. */
+static void BorrowStopRelease(void)
+{
+    ++Borrow.StopReleases;
+    CHECK(Signalled(Borrow.Cancel, 0), "borrow: Cancel published with detach admission");
+    if (Borrow.Mode == BORROW_STOP_READY) {
+        RdcuClEventSet(Borrow.Host, &Borrow.TransferDone);
+    }
+    ThPass(1);
+}
+
+/* Preempt relief after its watchdog check, but before admission.
+   Let the idle wait return and park the executor before it takes Work. */
+static void BorrowHandback(void)
+{
+    int switches;
+
+    if (Borrow.Handback == 0 && ThCur != Borrow.Exec) {
+        Borrow.Handback = 1;
+        RdcuClEventSet(Borrow.Host, &Borrow.Done);
+        OnLetGo = BorrowHandback;
+        for (switches = 0; Borrow.Handback != 2 && switches < 128; ++switches) {
+            ThPass(1);
+        }
+        CHECK(Borrow.Handback == 2, "borrow: executor left its idle wait before relief admission");
+    } else if (Borrow.Handback == 1 && ThCur == Borrow.Exec && Borrow.Returned) {
+        Borrow.Handback = 2;
+        ThPass(1);
+    } else {
+        OnLetGo = BorrowHandback;
+    }
+}
+
+/* PASSIVE_LEVEL, no lock held. The kernel runs the nested request on
+   the waiting executor, keeping its original wait on the stack. */
+static void BorrowRequest(void)
+{
+    ULONG since = RdcuClClockMs();
+
+    Borrow.Armed = 0;
+    Borrow.Returned = 0;
+    if (++Borrow.Entered == 2) {
+        RdcuClEventReset(Borrow.Host, &Borrow.Done);
+    }
+    CHECK(KeGetCurrentThread() == &Th[Borrow.Exec], "borrow: nested request on the executor");
+    if (Borrow.Mode == BORROW_CALL ||
+        (Borrow.Mode == BORROW_STOP_CALL && Borrow.Entered == 2)) {
+        if (Borrow.Mode == BORROW_CALL) {
+            LogText[0] = 0;
+            CHECK(RdcuClLogLine("borrow: a line waiting for the relief"),
+                  "borrow: line queued before relief runs");
+        }
+        Borrow.CallResult = RdcuClWhCall(Borrow.Host, BorrowCall, NULL);
+        if (Borrow.Mode == BORROW_CALL) {
+            CHECK(BorrowLogs == 1, "borrow: relief delivers the log before handback");
+        }
+    } else {
+        if (Borrow.Mode == BORROW_TIMER) {
+            RdcuClTimerAt(Borrow.Host, 0);
+        } else if (Borrow.Mode != BORROW_WATCHDOG && Borrow.Mode != BORROW_WATCHDOG_WAKE) {
+            RdcuClWakeWork(Borrow.Host);
+        }
+        if (Borrow.Mode == BORROW_HANDBACK) {
+            OnLetGo = BorrowHandback;
+        }
+        Borrow.WaitResult = RdcuClEventWait(Borrow.Host, &Borrow.Done, 1200);
+    }
+    Borrow.Elapsed = RdcuClClockMs() - since;
+    Borrow.Returned = 1;
+}
+
 
 /* The earliest time a thread in a wait waits for: its due time, or a
    timer among its objects that is set. 0 when none. */
@@ -1282,7 +1507,7 @@ static int ThEarliest(ULONGLONG *at)
         }
         for (k = 0; k < Th[i].WaitN; k++) {
             tm = (PKTIMER)Th[i].WaitO[k];
-            if (tm->Kind == 2 && tm->Set && (!found || tm->Due < *at)) {
+            if (!FreezeTimers && tm->Kind == 2 && tm->Set && (!found || tm->Due < *at)) {
                 *at = tm->Due;
                 found = 1;
             }
@@ -1301,6 +1526,8 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
     ULONGLONG deadline = 0;
     ULONGLONG at = 0;
     ULONG i;
+    int lost = 0;
+    int timed = 0;
     TH *me = &Th[ThCur];
 
     if (LocksHeld != 0) {
@@ -1320,8 +1547,61 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
             return STATUS_TIMEOUT;
         }
         if (NoTimedWaits) Fatal("a timed kernel wait during VMM removal");
-        ++TimedWaits;
+        timed = 1;
+        lost = TimedWaitLosesWake && me->TimedOut;
         deadline = Now + (ULONGLONG)(-timeout->QuadPart);
+    }
+    for (i = 0; i < n; i++) {
+        if (((PKTIMER)o[i])->Kind == 2) {
+            ++TimerObjectWaits;
+            lost = timed = 0;
+            break;
+        }
+    }
+    if (WatchProbe && n == 3 && ((PKEVENT)o[1])->Kind == 1 &&
+        ((PKTIMER)o[2])->Kind == 2 && ((PKTIMER)o[2])->Due - Now > 1000000UL) {
+        WatchEvent = (PKEVENT)o[1];
+        WatchBound = ((PKTIMER)o[2])->Due - Now;
+    }
+    if (Borrow.InWork && ThCur == Borrow.WorkThread) {
+        CHECK(timeout != NULL || i < n, "borrow: a turn uses only bounded waits");
+    }
+    if (Borrow.InWork && ThCur == Borrow.WorkThread && !Borrow.Reentered &&
+        (Borrow.Mode == BORROW_REENTER_EXEC || Borrow.Mode == BORROW_REENTER_RELIEF)) {
+        Borrow.Reentered = 1;
+        RdcuClWakeWork(Borrow.Host);
+        Borrow.CallResult = RdcuClWhCall(Borrow.Host, ReenteredCall, NULL);
+    }
+    if (Borrow.DeferredHeld && ThCur == Borrow.DeferredThread) {
+        CHECK(0, "borrow: Deferred never waits");
+    }
+    if (Borrow.Mode == BORROW_STOP_DEFERRED && Borrow.DeferredHeld &&
+        ThCur == Borrow.Exec && n == 1 && timeout == NULL &&
+        Borrow.ReliefEnd != NULL && Th[Borrow.Served].State == TH_DONE &&
+        !Signalled(o[0], 0)) {
+        /* The executor has reached the deferred thread's end fence. */
+        Borrow.DefJoinSeen = 1;
+        Borrow.DeferredRelease = 1;
+    }
+    if (Borrow.Served && ThCur == Borrow.Served && n >= 2) {
+        CHECK(o[1] != Borrow.ExecWake, "borrow: relief leaves the executor wake alone");
+    }
+    if (Borrow.Cancel != NULL && ThCur != Borrow.Exec && n == 3 && o[0] == Borrow.Cancel) {
+        Borrow.ReliefTimers++;
+    }
+    if (Borrow.Armed && ThCur == Borrow.Exec && n >= 2) {
+        if (Borrow.Mode == BORROW_TRANSFER) {
+            CHECK(o[1] == &Borrow.TransferDone, "borrow: nested request enters during transfer wait");
+        } else if (Borrow.Entered == 0) {
+            CHECK(Borrow.TurnFree != NULL && Signalled(Borrow.TurnFree, 0),
+                  "borrow: executor enters its idle wait with no turn");
+            Borrow.Cancel = o[0];
+            Borrow.ExecWake = o[1];
+        } else if (Borrow.Mode == BORROW_RETRY) {
+            CHECK(n == 2 && o[1] != Borrow.ExecWake,
+                  "borrow: second request enters during an untimed token wait");
+        }
+        BorrowRequest();
     }
     for (;;) {
         for (i = 0; i < n; i++) {
@@ -1329,6 +1609,20 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
                 me->WaitN = 0;
                 me->HasDue = 0;
                 ThIdle = 0;
+                if (lost) {
+                    ++LostWakes;
+                    Fatal("lost-wake model of a timed kernel wait: an object should have ended the wait");
+                }
+                if (timed) me->TimedOut = 0;
+                if (Borrow.Mode == BORROW_STOP_SELECTED && ThCur == Borrow.Served &&
+                    o[i] == &Borrow.TransferDone) {
+                    /* The dispatcher selected the transfer just before Stop.
+                       The relief thread resumes from the wait after detach begins. */
+                    Borrow.TransferSelected = 1;
+                    while (Borrow.StopReleases == 0) {
+                        ThPass(1);
+                    }
+                }
                 return STATUS_WAIT_0 + (NTSTATUS)i;
             }
         }
@@ -1340,6 +1634,11 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
             if (timeout != NULL && Now >= deadline) {
                 me->WaitN = 0;
                 me->HasDue = 0;
+                if (lost) {
+                    ++LostWakes;
+                    Fatal("lost-wake model of a timed kernel wait: the timeout should have ended the wait");
+                }
+                if (timed) me->TimedOut = 1;
                 return STATUS_TIMEOUT;
             }
             me->WaitN = n;
@@ -1363,28 +1662,82 @@ static NTSTATUS Wait(ULONG n, PVOID *o, LARGE_INTEGER *timeout)
             }
             continue;
         }
-        if (timeout == NULL) {
-            Fatal("a wait that never ends");
-        }
-        SetNow(deadline > Now ? deadline : Now);
-        if (Now > (ULONGLONG)3600 * 10000000UL) {
-            /* an hour of the test's time: a drain or a wait that goes on */
-            Fatal("a wait still going after an hour");
-        }
+        at = timeout != NULL ? deadline : ~(ULONGLONG)0;
         for (i = 0; i < n; i++) {
-            if (Signalled(o[i], 1)) {
-                return STATUS_WAIT_0 + (NTSTATUS)i;
+            PKTIMER tm = (PKTIMER)o[i];
+
+            if (!FreezeTimers && tm->Kind == 2 && tm->Set && tm->Due < at) {
+                at = tm->Due;
             }
         }
-        return STATUS_TIMEOUT;
+        if (at == ~(ULONGLONG)0) {
+            Fatal("a wait that never ends");
+        }
+        SetNow(at > Now ? at : Now);
+        if (Now > (ULONGLONG)3600 * 10000000UL) {
+            Fatal("a wait still going after an hour");
+        }
+        /* On this turn only the wait's deadline or its timer can pass. */
+        if (timeout != NULL && Now >= deadline) {
+            for (i = 0; i < n; i++) {
+                if (Signalled(o[i], 1)) {
+                    if (lost) {
+                        ++LostWakes;
+                        Fatal("lost-wake model of a timed kernel wait: an object should have ended the wait");
+                    }
+                    if (timed) me->TimedOut = 0;
+                    return STATUS_WAIT_0 + (NTSTATUS)i;
+                }
+            }
+            if (lost) {
+                ++LostWakes;
+                Fatal("lost-wake model of a timed kernel wait: the timeout should have ended the wait");
+            }
+            if (timed) me->TimedOut = 1;
+            return STATUS_TIMEOUT;
+        }
     }
 }
+
+static RDCUCL_HOST *SwitchWaitHost;
+static int SwitchWaitThread;
+static int EarlySinglePoll;
+static int EarlyPoll;
+static KEVENT SwitchedWaits;
+static const char *LostRetry;
+
+static void SwitchWaits(const char *failure)
+{
+    RdcuClWhUseStallWaits(SwitchWaitHost);
+    SwitchWaitHost = NULL;
+    NoTimedWaits = FreezeTimers = 1;
+    LostRetry = failure;
+    (void)KeSetEvent(&SwitchedWaits, IO_NO_INCREMENT, FALSE);
+}
+
+static int EarlyEventWait;     /* return early once on the test thread */
+static int EarlyMultipleWait;  /* return early once on a timer wait by the test thread */
+static int EarlyDeferredWait;  /* return early once before the deferred timer is due */
 
 NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable, LARGE_INTEGER *timeout)
 {
     (void)reason;
     (void)mode;
     (void)alertable;
+    if (SwitchWaitHost != NULL && SwitchWaitThread == 0 && ThCur == 0 &&
+        timeout == NULL && ((PKEVENT)o)->Kind == 1 && !Signalled(o, 0)) {
+        SwitchWaits("early call wait: the retry needs no timer during removal");
+        return STATUS_UNSUCCESSFUL;
+    }
+    if (EarlyEventWait && ThCur == 0 && timeout == NULL &&
+        ((PKEVENT)o)->Kind == 1 && !Signalled(o, 0)) {
+        EarlyEventWait = 0;
+        return STATUS_TIMEOUT;
+    }
+    if (EarlySinglePoll && timeout != NULL && timeout->QuadPart == 0) {
+        EarlySinglePoll = 0;
+        return STATUS_UNSUCCESSFUL;
+    }
     return Wait(1, &o, timeout);
 }
 
@@ -1397,6 +1750,27 @@ NTSTATUS KeWaitForMultipleObjects(ULONG n, PVOID *o, int type, int reason, int m
     (void)blocks;
     if (type != WaitAny || n > 3) {
         Fatal("a wait form the test does not have");
+    }
+    if (EarlyPoll && timeout != NULL && timeout->QuadPart == 0) {
+        EarlyPoll = 0;
+        return STATUS_UNSUCCESSFUL;
+    }
+    if (SwitchWaitHost != NULL && SwitchWaitThread != 0 && ThCur == SwitchWaitThread &&
+        timeout == NULL && n == 3 && ((PKTIMER)o[2])->Kind == 2 &&
+        !Signalled(o[0], 0) && !Signalled(o[1], 0)) {
+        SwitchWaits("early idle wait: the retry needs no timer during removal");
+        return STATUS_UNSUCCESSFUL;
+    }
+    if (timeout == NULL && ((PKTIMER)o[n - 1])->Kind == 2 &&
+        !Signalled(o[n - 1], 0)) {
+        if (EarlyMultipleWait && ThCur == 0 && n == 3) {
+            EarlyMultipleWait = 0;
+            return STATUS_UNSUCCESSFUL;
+        }
+        if (EarlyDeferredWait && ThCur != 0 && n == 2 && !Signalled(o[0], 0)) {
+            EarlyDeferredWait = 0;
+            return STATUS_TIMEOUT;
+        }
     }
     return Wait(n, o, timeout);
 }
@@ -1453,6 +1827,10 @@ NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, LARGE_INTEGER *inte
 
     (void)mode;
     (void)alertable;
+    if (LostRetry != NULL) {
+        CHECK(0, LostRetry);
+        Fatal("the retry delay's timer was lost");
+    }
     Delays++;
     LastDelay = interval->QuadPart;
     /* a wait on an event no one sets, so the turn and the time pass as at
@@ -1467,8 +1845,9 @@ static int Signalled(PVOID o, int take)
     PKEVENT e = (PKEVENT)o;
     PKTIMER t = (PKTIMER)o;
 
-    if (e->Kind == 2 && t->Set && Now >= t->Due) {
-        t->Set = 0;
+    if (!FreezeTimers && e->Kind == 2 && t->Set && Now >= t->Due) {
+        TimerForget(t);
+        TimerDisarm(t);
         t->Signalled = 1;
     }
     if (!e->Signalled) {
@@ -1834,6 +2213,12 @@ static struct {
     int V1Bad;                  /* a query or block not as record 0011 has it */
     int V1Unregs;
     PVOID V1Device;
+#ifdef RDCU_TEST_AW_INLINE
+    RDCUCL_DEV *Client;
+    int NoQueryMemory;
+    int GoneBeforeQuery;
+    int QueryCalls;
+#endif
     int V1Ctx;                  /* its address the bus's context */
     ULONG Cap;                  /* the capability's count; 0: STATUS_NOT_SUPPORTED */
     int CapQueries;
@@ -1935,6 +2320,9 @@ static int BusV1Query(PIRP irp, PIO_STACK_LOCATION loc)
         return 1;
     }
     SBus.V1Device = v->ClientDeviceObject;
+#ifdef RDCU_TEST_AW_INLINE
+    SBus.Client = (RDCUCL_DEV *)v->ClientHandle;
+#endif
     v->BusHandleContext = &SBus.V1Ctx;
     v->Unregister = BusV1Unreg;
     Complete(irp, STATUS_SUCCESS);
@@ -2014,6 +2402,14 @@ static NTSTATUS BusCapability(PIRP irp, PIO_STACK_LOCATION loc)
         ((PUCHAR)irp->AssociatedIrp.SystemBuffer)[0] = (UCHAR)(SBus.Cap & 0xFF);
         ((PUCHAR)irp->AssociatedIrp.SystemBuffer)[1] = (UCHAR)(SBus.Cap >> 8);
         b->ResultLength = 2;
+#ifdef RDCU_TEST_AW_INLINE
+        if (SBus.NoQueryMemory) {
+            AllocFailAt = AllocSeen + 1;
+        }
+        if (SBus.GoneBeforeQuery) {
+            SBus.Client->Dead = TRUE;
+        }
+#endif
         nt = STATUS_SUCCESS;
     }
     Complete(irp, nt);
@@ -2029,6 +2425,11 @@ static NTSTATUS BusSext(PIRP irp, PIO_STACK_LOCATION loc)
     ULONG bus = SBus.Flagged ? 0x00020000UL : 0UL;
     NTSTATUS nt = STATUS_SUCCESS;
 
+#ifdef RDCU_TEST_AW_INLINE
+    if (e != NULL && e->Operation == RDCUCL_AU_SEXT_OP_QUERY) {
+        SBus.QueryCalls++;
+    }
+#endif
     if (!SBus.Ext) {
         Complete(irp, STATUS_NOT_SUPPORTED);
         return STATUS_NOT_SUPPORTED;
@@ -3941,6 +4342,15 @@ static int UPendOn(USBD_PIPE_HANDLE h)
     return BusOn(h);
 }
 
+#ifdef RDCU_TEST_AW_INLINE
+static void CheckStreamsQueryLog(const char *outcome, int sent)
+{
+    CHECK(SBus.QueryCalls == sent && StreamsQueryLogs == 1 &&
+          strcmp(StreamsQueryOutcome, outcome) == 0,
+          "streams: QUERY send and its one diagnostic match the outcome");
+}
+#endif
+
 static void TestStreamsFind(void)
 {
     RDCUCL_STREAMS ans;
@@ -3960,7 +4370,13 @@ static void TestStreamsFind(void)
 
     /* this project's bus: V1, the capability, QUERY, in that order */
     UBus();
+#ifdef RDCU_TEST_AW_INLINE
+    StreamsQueryLogs = 0;
+#endif
     UBind();
+#ifdef RDCU_TEST_AW_INLINE
+    CheckStreamsQueryLog("answered", 1);
+#endif
     CHECK(strncmp(SBus.Log, "VCQ", 3) == 0, "streams: the bind asks V1, then the capability, then QUERY (16.3)");
     CHECK(SBus.V1Bad == 0, "streams: V1, the block and QUERY as record 0011 has them");
     CHECK(SBus.V1Device != NULL, "streams: V1's client device object the image's holding device");
@@ -3988,7 +4404,13 @@ static void TestStreamsFind(void)
     /* V1 and no extension: group B, no streams (16.4) */
     UBus();
     SBus.Ext = 0;
+#ifdef RDCU_TEST_AW_INLINE
+    StreamsQueryLogs = 0;
+#endif
     UBind();
+#ifdef RDCU_TEST_AW_INLINE
+    CheckStreamsQueryLog("refused", 1);
+#endif
     CHECK(strncmp(SBus.Log, "VC", 2) == 0, "streams: group B: V1 and the capability asked");
     CHECK(RdcuClStreamsQuery(U.Set, 3, &streams, &flags) == RDCUCL_OK && streams == 0 && flags == 0,
           "streams: group B: 0 (q1074)");
@@ -4013,6 +4435,25 @@ static void TestStreamsFind(void)
     CHECK(RdcuClStreamsQuery(U.Set, 3, &streams, &flags) == RDCUCL_OK && streams == 0, "streams: the capability refused: 0");
     RdcuClAwUnbind(U.Dev);
     CHECK(SBus.V1Unregs == 1, "streams: the capability refused: V1 let go");
+
+#ifdef RDCU_TEST_AW_INLINE
+    UBus();
+    SBus.NoQueryMemory = 1;
+    StreamsQueryLogs = 0;
+    UBind();
+    CheckStreamsQueryLog("not sent", 0);
+    CHECK(AllocSeen >= AllocFailAt, "streams: the QUERY allocation was attempted");
+    AllocFailAt = 0;
+    RdcuClAwUnbind(U.Dev);
+
+    UBus();
+    SBus.GoneBeforeQuery = 1;
+    StreamsQueryLogs = 0;
+    U.Dev = NULL;
+    CHECK(RdcuClAwBind(&Lower, NULL, &U.Dev) == RDCUCL_E_GONE && U.Dev == NULL,
+          "streams: a function lost before QUERY cannot finish binding");
+    CheckStreamsQueryLog("not sent", 0);
+#endif
 }
 
 #ifdef RDCU_CLOCK_TICKS
@@ -5296,7 +5737,8 @@ static void InlineRundownDone(RDCUCL_XFER *x)
     TDone(x);
     if (!InCompletion) return;
     ThPass(1);
-    CHECK(!w->Returned && w->Waiter->WaitN == 1 && w->Waiter->WaitO[0] == &x->Pipe->Idle,
+    CHECK(!w->Returned && w->Waiter->WaitN == 2 && w->Waiter->WaitO[0] == &x->Pipe->Idle &&
+          ((PKTIMER)w->Waiter->WaitO[1])->Kind == 2,
           "inline rundown: pipe drain waits for the running callback");
     if (w->Unbind) {
         InlineWait = w;
@@ -5518,6 +5960,7 @@ static struct {
     ULONG ResumeHint;           /* the hint the last Resume was given */
     int Beside;                /* an entry or call that ran beside a Work, or off the executor */
     int AttachFail;
+    ULONG AgainMs;              /* the next due time requested by Work */
     ULONG SleepMs;              /* the next Work's wait */
     ULONG SleepGot;
     int Order;
@@ -5565,7 +6008,6 @@ static ULONG XWork(RDCUCL_INST *i, ULONG *nb)
     ULONG ms = X.SleepMs;
 
     (void)i;
-    (void)nb;
     if (X.InWork || ThCur != X.Exec) {
         X.Beside++;
     }
@@ -5576,6 +6018,10 @@ static ULONG XWork(RDCUCL_INST *i, ULONG *nb)
         X.SleepGot = RdcuClSleep(X.Host, ms);
     }
     X.InWork = 0;
+    if (X.AgainMs != 0) {
+        *nb = RdcuClClockMs() + X.AgainMs;
+        return RDCUCL_WORK_PASS_DONE;
+    }
     return RDCUCL_WORK_IDLE;
 }
 
@@ -5628,10 +6074,18 @@ static void XCaller(PVOID ctx)
 static void XLetRun(ULONG ms)
 {
     KEVENT ev;
+    KTIMER timer;
     LARGE_INTEGER due;
 
-    KeInitializeEvent(&ev, NotificationEvent, FALSE);
     due.QuadPart = -(LONGLONG)ms * 10000;
+    if (TimedWaitLosesWake) {
+        KeInitializeTimerEx(&timer, NotificationTimer);
+        (void)KeSetTimer(&timer, due, NULL);
+        (void)KeWaitForSingleObject(&timer, 0, 0, FALSE, NULL);
+        (void)KeCancelTimer(&timer);
+        return;
+    }
+    KeInitializeEvent(&ev, NotificationEvent, FALSE);
     if (KeWaitForSingleObject(&ev, 0, 0, FALSE, &due) != STATUS_TIMEOUT) {
         Fatal("the test's own wait ended early");
     }
@@ -5773,6 +6227,117 @@ static void TestPowerResume(RDCUCL_HOST *host)
     X.ResumeResult = RDCUCL_OK;
 }
 
+typedef struct PostTest {
+    RDCUCL_HOST *Host;
+    KEVENT Ready;
+    int Order;
+    int Hold;
+} POST_TEST;
+
+typedef struct PostValue {
+    POST_TEST *Test;
+    int Value;
+} POST_VALUE;
+
+static void PostRead(RDCUCL_INST *inst, PVOID ctx)
+{
+    POST_VALUE *a = (POST_VALUE *)ctx;
+
+    (void)inst;
+    a->Test->Order = 10 * a->Test->Order + a->Value;
+}
+
+static void PostFromTurn(RDCUCL_INST *inst, PVOID ctx)
+{
+    POST_TEST *p = (POST_TEST *)ctx;
+    POST_VALUE a;
+    long base = Allocs;
+
+    (void)inst;
+    a.Test = p;
+    a.Value = 9;
+    AllocFailAt = AllocSeen + 1;
+    CHECK(RdcuClWhPost(p->Host, PostRead, &a, sizeof(a)) == RDCUCL_E_NOMEM &&
+          Allocs == base, "post: no memory leaves nothing queued");
+    AllocFailAt = 0;
+    a.Value = 1;
+    CHECK(RdcuClWhPost(p->Host, PostRead, &a, sizeof(a)) == RDCUCL_OK,
+          "post: the owner can post to its own queue");
+    a.Value = 2;
+    CHECK(RdcuClWhPost(p->Host, PostRead, &a, sizeof(a)) == RDCUCL_OK,
+          "post: a second record is queued");
+    a.Value = 9;
+    CHECK(p->Order == 0 && Allocs == base + 2, "post: one allocation per pending record");
+    if (p->Hold) {
+        (void)KeSetEvent(&p->Ready, IO_NO_INCREMENT, FALSE);
+        CHECK(RdcuClSleep(p->Host, 1000) == RDCUCL_WAIT_CANCELLED,
+              "post: stop closes admission while the owner holds the turn");
+    }
+}
+
+static VOID PostCaller(PVOID ctx)
+{
+    POST_TEST *p = (POST_TEST *)ctx;
+
+    (void)RdcuClWhCall(p->Host, PostFromTurn, p);
+    (void)PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static void TestPost(void)
+{
+    RDCUCL_CLASS cls;
+    POST_TEST p;
+    POST_VALUE a;
+    HANDLE caller;
+    PVOID obj = NULL;
+    long base = Allocs;
+
+    memset(&cls, 0, sizeof(cls));
+    memset(&X, 0, sizeof(X));
+    memset(&p, 0, sizeof(p));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = XDetach;
+    cls.Work = XWork;
+    ThReal = 1;
+    CHECK(RdcuClWhCreate(&cls, NULL, &p.Host) == RDCUCL_OK, "post: host created");
+    CHECK(RdcuClWhPost(p.Host, PostRead, NULL, 0) == RDCUCL_E_CANCELLED &&
+          RdcuClWhPost(p.Host, PostRead, NULL, 1) == RDCUCL_E_PARAM,
+          "post: closed admission and invalid arguments");
+    CHECK(RdcuClWhStart(p.Host, NULL, NULL, 0) == RDCUCL_OK, "post: host started");
+    (void)RdcuClWhCall(p.Host, PostFromTurn, &p);
+    a.Test = &p;
+    a.Value = 3;
+    (void)RdcuClWhCall(p.Host, PostRead, &a);
+    CHECK(p.Order == 123, "post: copied arguments and FIFO order with a later call");
+
+    p.Hold = 1;
+    p.Order = 0;
+    KeInitializeEvent(&p.Ready, NotificationEvent, FALSE);
+    if (PsCreateSystemThread(&caller, 0, NULL, NULL, NULL, PostCaller, &p) != STATUS_SUCCESS ||
+        ObReferenceObjectByHandle(caller, 0, NULL, 0, &obj, NULL) != STATUS_SUCCESS) {
+        Fatal("post: making the caller thread");
+    }
+    (void)ZwClose(caller);
+    (void)KeWaitForSingleObject(&p.Ready, Executive, KernelMode, FALSE, NULL);
+    RdcuClWhStop(p.Host);
+    XCallerJoin(obj);
+    CHECK(p.Order == 0, "post: stop drops queued functions");
+    RdcuClWhDelete(p.Host);
+    CHECK(Allocs == base && ThAllGone(), "post: stop frees all queued records");
+    ThReal = 0;
+}
+
+static void TestWaitTimer(void)
+{
+    KEVENT event;
+    PVOID obj = &event;
+
+    KeInitializeEvent(&event, NotificationEvent, TRUE);
+    CHECK(ActiveTimers == 0 && RdcuClAwWaitMs(1, &obj, 100) == STATUS_WAIT_0 &&
+          ActiveTimers == 0, "timer: an event-ended wait leaves no active timer");
+}
+
 static void TestHostCall(void)
 {
     RDCUCL_CLASS cls;
@@ -5800,6 +6365,10 @@ static void TestHostCall(void)
     memset(&c1, 0, sizeof(c1));
     CHECK(RdcuClWhCall(host, XCallFn, &c1) == RDCUCL_E_CANCELLED && c1.Ran == 0,
           "call: before the start, cancelled and not run");
+    NullCurrentThread = 1;
+    CHECK(RdcuClWhCall(host, XCallFn, &c1) == RDCUCL_E_CANCELLED && c1.Ran == 0,
+          "call: a null thread cannot own an unheld turn");
+    NullCurrentThread = 0;
     CHECK(RdcuClWhCall(NULL, XCallFn, &c1) == RDCUCL_E_PARAM && RdcuClWhCall(host, NULL, &c1) == RDCUCL_E_PARAM &&
           RdcuClWhSuspend(NULL, NULL) == RDCUCL_E_PARAM && RdcuClWhResume(NULL, RDCUCL_RESUME_SAME) == RDCUCL_E_PARAM,
           "call: no host, no function refused");
@@ -6120,11 +6689,572 @@ static void TestHostBare(void)
     ThReal = 0;
 }
 
+/* The test's thread wakes the executor 10 ms into its second idle turn,
+   after the first 100 ms turn ran out and well before Work is due. */
+static void TestTimedWaitLosesWake(void)
+{
+    RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+
+    memset(&X, 0, sizeof(X));
+    memset(&cls, 0, sizeof(cls));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = XDetach;
+    cls.Work = XWork;
+    cls.Deferred = XDeferred;
+    X.AgainMs = 1000;
+    ThReal = 1;
+    TimedWaitLosesWake = 1;
+    LostWakes = 0;
+    CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK, "lost-wake model: host created");
+    CHECK(RdcuClWhStart(host, NULL, NULL, 0) == RDCUCL_OK, "lost-wake model: Attach");
+    XLetRun(110);
+    CHECK(X.Works == 1 && Th[X.Exec].WaitN != 0, "lost-wake model: waiting again after an idle turn");
+    RdcuClWakeWork(host);
+    XLetRun(1);
+    CHECK(X.Works == 2 && LostWakes == 0, "lost-wake model of a timed kernel wait: Work ran on the wake");
+    RdcuClWhStop(host);
+    RdcuClWhDelete(host);
+    TimedWaitLosesWake = 0;
+    ThReal = 0;
+}
+
+static void CountWatchSignal(PKEVENT event)
+{
+    if (event == WatchEvent) {
+        ++WatchSignals;
+    }
+}
+
+static void TestWatch(void)
+{
+    RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+    int before, i;
+
+    memset(&X, 0, sizeof(X));
+    memset(&cls, 0, sizeof(cls));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = XDetach;
+    cls.Work = XWork;
+    X.AgainMs = 1000;
+    ThReal = 1;
+    Wdm98 = 1;
+    WatchProbe = 1;
+    CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK &&
+          RdcuClWhStart(host, NULL, NULL, 0) == RDCUCL_OK, "watch: host started");
+    XLetRun(5);
+    CHECK(WatchEvent != NULL && WatchBound <= 2500000UL,
+          "watch: relief caps the timed Work watch at one poll period");
+    CHECK(WatchEvent != NULL && !Signalled(WatchEvent, 0),
+          "watch: relief has taken its initial signal");
+    WatchSignals = 0;
+    OnSetEvent = CountWatchSignal;
+    before = X.Works;
+    for (i = 0; i < 20; ++i) {
+        RdcuClWakeWork(host);
+        XLetRun(1);
+    }
+    CHECK(X.Works == before + 20 && WatchSignals <= 1,
+          "watch: external wakes served by executor signal relief at most once");
+    X.AgainMs = 0;
+    RdcuClWakeWork(host);
+    XLetRun(300);
+    WatchSignals = 0;
+    RdcuClWakeWork(host);
+    CHECK(WatchSignals == 1, "watch: a wake signals relief after it goes dormant");
+    OnSetEvent = NULL;
+    RdcuClWhStop(host);
+    RdcuClWhDelete(host);
+    WatchProbe = 0;
+    WatchEvent = NULL;
+    Wdm98 = 0;
+    ThReal = 0;
+}
+
+/* The fake bus returns the transfer independently of the nested request. */
+static void BorrowTransferDone(RDCUCL_XFER *x)
+{
+    TDone(x);
+    RdcuClEventSet(Borrow.Host, &Borrow.TransferDone);
+}
+
+/* PASSIVE_LEVEL on either executor, with no lock held. */
+static ULONG BorrowWork(RDCUCL_INST *inst, ULONG *when)
+{
+    (void)inst;
+    CHECK(!Borrow.InWork, "borrow: Work never overlaps");
+    Borrow.Works++;
+    if (Borrow.Works == 1) {
+        Borrow.TurnFree = LastLockedClear;
+        Borrow.Host = X.Host;
+        Borrow.Exec = X.Exec;
+        Borrow.Armed = 1;
+        Borrow.WorkThread = ThCur;
+        RdcuClEventInit(X.Host, &Borrow.Done, RDCUCL_EVENT_NOTIFICATION);
+        if (Borrow.Mode == BORROW_REENTER_EXEC) {
+            Borrow.Armed = 0;
+            Borrow.InWork = 1;
+            (void)RdcuClSleep(X.Host, 10);
+            Borrow.InWork = 0;
+            Borrow.Returned = 1;
+        } else if (Borrow.Mode == BORROW_TRANSFER) {
+            RdcuClEventInit(X.Host, &Borrow.TransferDone, RDCUCL_EVENT_NOTIFICATION);
+            Borrow.InWork = 1;
+            CHECK(RdcuClEventWait(X.Host, &Borrow.TransferDone, 1500) == RDCUCL_WAIT_SIGNALLED,
+                  "borrow: outer transfer wait ends on completion");
+            Borrow.TransferEnded = 1;
+            Borrow.InWork = 0;
+        } else if (Borrow.Mode == BORROW_STOP_READY || Borrow.Mode == BORROW_STOP_SELECTED) {
+            RdcuClEventInit(X.Host, &Borrow.TransferDone, RDCUCL_EVENT_SYNCHRONIZATION);
+        }
+        if (Borrow.Mode == BORROW_WATCHDOG || Borrow.Mode == BORROW_TIMER) {
+            *when = RdcuClClockMs() + 40;
+            return RDCUCL_WORK_PASS_DONE;
+        }
+    } else if (!Borrow.Returned) {
+        CHECK(ThCur != Borrow.Exec, "borrow: relief serves the nested request");
+        Borrow.Served = ThCur;
+        Borrow.WorkThread = ThCur;
+        Borrow.InWork = 1;
+        if (Borrow.Mode == BORROW_STOP_DEFERRED) {
+            RdcuClTimerAt(X.Host, 0);
+        } else if (Borrow.Mode == BORROW_REENTER_RELIEF) {
+            (void)RdcuClSleep(X.Host, 10);
+        } else if (Borrow.Mode == BORROW_STOP_READY || Borrow.Mode == BORROW_STOP_SELECTED) {
+            Borrow.SleepResult = RdcuClEventWait(X.Host, &Borrow.TransferDone, 1000);
+        }
+        if (Borrow.Mode == BORROW_SERVING && Borrow.Works <= 3) {
+            if (Borrow.Works == 2) {
+                Borrow.Elapsed = RdcuClClockMs();
+                *when = Borrow.Elapsed + 40;
+            } else {
+                CHECK(RdcuClClockMs() - Borrow.Elapsed == 40,
+                      "borrow: serving relief runs timed Work when due");
+            }
+            Borrow.InWork = 0;
+            return Borrow.Works == 2 ? RDCUCL_WORK_PASS_DONE : RDCUCL_WORK_IDLE;
+        }
+        RdcuClEventSet(X.Host, &Borrow.Done);
+        if ((Borrow.Mode == BORROW_RETRY || Borrow.Mode == BORROW_STOP_CALL) && Borrow.Works == 2) {
+            Borrow.Armed = 1;
+        }
+        if (Borrow.Mode != BORROW_SERVING &&
+            Borrow.Mode != BORROW_STOP_READY && Borrow.Mode != BORROW_STOP_SELECTED &&
+            (Borrow.Mode != BORROW_RETRY || Borrow.Works == 2)) {
+            RdcuClWakeWork(X.Host);
+            Borrow.SleepResult = RdcuClSleep(X.Host,
+                Borrow.Mode == BORROW_STOP || Borrow.Mode == BORROW_STOP_CALL ||
+                Borrow.Mode == BORROW_STOP_DEFERRED ? 1000 : 40);
+        }
+        Borrow.InWork = 0;
+    } else {
+        CHECK(ThCur == Borrow.Exec, "borrow: executor resumes after relief");
+        if (Borrow.Mode == BORROW_TRANSFER) {
+            CHECK(Borrow.TransferEnded, "borrow: queued Work runs after the transfer wait");
+        }
+    }
+    CHECK(Borrow.TurnFree != NULL && !Signalled(Borrow.TurnFree, 0),
+          "borrow: Work holds the turn through its return");
+    return RDCUCL_WORK_IDLE;
+}
+
+static void BorrowRecordEnd(PKEVENT event)
+{
+    /* The last signal before each thread exits is its end event. */
+    if (ThCur == Borrow.DeferredThread) {
+        Borrow.DeferredEnd = event;
+    } else if (ThCur == Borrow.Served) {
+        Borrow.ReliefEnd = event;
+    }
+}
+
+/* Preempt Deferred between instructions. Only the fake scheduler yields.
+   Bound the number of switches so a broken teardown can finish the test. */
+static void ThDeferredCheckpoint(void)
+{
+    int switches;
+
+    Borrow.DeferredThread = ThCur;
+    Borrow.DeferredHeld = 1;
+    for (switches = 0; !Borrow.DeferredRelease && switches < 128; ++switches) {
+        ThPass(1);
+    }
+    CHECK(Borrow.DeferredRelease, "borrow: Stop joins the preempted Deferred");
+    Borrow.DeferredHeld = 0;
+}
+
+/* PASSIVE_LEVEL on the deferred thread, with no lock held. */
+static void BorrowDeferred(RDCUCL_INST *inst)
+{
+    if (Borrow.Mode == BORROW_STOP_DEFERRED) {
+        ThDeferredCheckpoint();
+    }
+    XDeferred(inst);
+}
+
+/* PASSIVE_LEVEL on the executor, with no lock held. */
+static void BorrowDetach(RDCUCL_INST *inst)
+{
+    CHECK(!Borrow.InWork && (!Borrow.Served || Th[Borrow.Served].State == TH_DONE),
+          "borrow: relief ended before Detach");
+    if (Borrow.Mode == BORROW_STOP_DEFERRED) {
+        CHECK(Borrow.DefJoinSeen && Borrow.DeferredThread != 0 &&
+              Th[Borrow.DeferredThread].State == TH_DONE && Borrow.DeferredEnd != NULL &&
+              Signalled(Borrow.DeferredEnd, 0) && Borrow.ReliefEnd != NULL &&
+              Signalled(Borrow.ReliefEnd, 0),
+              "borrow: both thread exit events are signalled before Detach");
+        Borrow.DeferredRelease = 1;
+    }
+    XDetach(inst);
+}
+
+/* PASSIVE_LEVEL on the test thread, with no lock held. */
+static void TestBorrow(enum BorrowMode mode)
+{
+    RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+    RDCUCL_DEV *dev = NULL;
+    TX transfer;
+    ULONG since;
+
+    memset(&transfer, 0, sizeof(transfer));
+    memset(&X, 0, sizeof(X));
+    memset(&Borrow, 0, sizeof(Borrow));
+    memset(&cls, 0, sizeof(cls));
+    Borrow.Mode = mode;
+    BorrowLogs = BorrowLogMatch = 0;
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = BorrowDetach;
+    cls.Work = BorrowWork;
+    cls.Deferred = BorrowDeferred;
+    ThReal = 1;
+    Wdm98 = 1;
+    CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK, "borrow: host created");
+    if (mode == BORROW_TRANSFER) {
+        dev = BindHigh();
+        TxInit(&transfer, Open(dev, 0, 0, 0x02, 2, 512), 10, 0);
+        transfer.X.Complete = BorrowTransferDone;
+        CHECK(Submit(&transfer) == RDCUCL_OK, "borrow: outer transfer submitted");
+    }
+    CHECK(RdcuClWhStart(host, NULL, NULL, 0) == RDCUCL_OK, "borrow: Attach");
+    if (mode == BORROW_TRANSFER) {
+        XLetRun(1210);
+        CHECK(Borrow.Entered == 1 && Borrow.Returned && Borrow.Elapsed == 1200 &&
+              Borrow.WaitResult == RDCUCL_WAIT_TIMED_OUT && Borrow.InWork && Borrow.Works == 1,
+              "borrow: nested request times out inside Work, without a second turn");
+        BusEnd(0, USBD_STATUS_SUCCESS, STATUS_SUCCESS, 10);
+        XLetRun(10);
+        CHECK(transfer.Done == 1 && Borrow.TransferEnded && Borrow.Works == 2,
+              "borrow: queued Work runs once the outer transfer finishes");
+        RdcuClAwUnbind(dev);
+    } else if (mode == BORROW_SERVING) {
+        XLetRun(60);
+        CHECK(Borrow.Works == 3 && !Borrow.Returned,
+              "borrow: relief runs timed Work while executor stays borrowed");
+        since = RdcuClClockMs();
+        RdcuClWakeWork(host);
+        XLetRun(10);
+        CHECK(Borrow.Returned && Borrow.Works == 4 && RdcuClClockMs() - since == 10,
+              "borrow: external wake alerts the already serving relief");
+    } else if (mode == BORROW_WATCHDOG_WAKE) {
+        XLetRun(310);
+        CHECK(Borrow.Entered == 1 && Borrow.ReliefTimers == 0,
+              "borrow: watchdog is dormant without pending work");
+        RdcuClWakeWork(host);
+        XLetRun(400);
+        CHECK(!Borrow.Served, "borrow: watchdog ages pending work, not idle time");
+        XLetRun(200);
+        CHECK(Borrow.ReliefTimers != 0 && Borrow.Returned,
+              "borrow: external wake starts the dormant watchdog");
+    } else if (mode == BORROW_STOP_DEFERRED) {
+        int switches;
+
+        for (switches = 0; !Borrow.DeferredHeld && switches < 128; ++switches) {
+            ThPass(1);
+        }
+    } else {
+        XLetRun(mode == BORROW_STOP ||
+                mode == BORROW_STOP_CALL || mode == BORROW_STOP_READY ||
+                mode == BORROW_STOP_SELECTED || mode == BORROW_REENTER_EXEC ||
+                mode == BORROW_REENTER_RELIEF ? 20 : 1300);
+    }
+    if (mode == BORROW_STOP || mode == BORROW_STOP_DEFERRED || mode == BORROW_STOP_CALL) {
+        CHECK(Borrow.InWork && Borrow.Served, "borrow: stop while relief is in Work");
+    }
+    if (mode == BORROW_STOP_DEFERRED) {
+        CHECK(Borrow.DeferredHeld, "borrow: stop also waits for Deferred");
+        OnSetEvent = BorrowRecordEnd;
+        OnLetGo = BorrowStopRelease;
+    }
+    if (mode == BORROW_STOP_SELECTED) {
+        RdcuClEventSet(host, &Borrow.TransferDone);
+        ThPass(1);
+        CHECK(Borrow.TransferSelected, "borrow: dispatcher selected transfer before stop");
+    }
+    if (mode == BORROW_STOP_READY || mode == BORROW_STOP_SELECTED) {
+        CHECK(Borrow.InWork && Borrow.Served, "borrow: stop races a blocked relief turn");
+        OnLetGo = BorrowStopRelease;
+    }
+    RdcuClWhStop(host);
+    OnSetEvent = NULL;
+    OnLetGo = NULL;
+    if (mode == BORROW_STOP_READY || mode == BORROW_STOP_SELECTED) {
+        CHECK(Borrow.StopReleases == 1 && Borrow.SleepResult == RDCUCL_WAIT_CANCELLED,
+              "borrow: stop cancels the ready transfer wait");
+        CHECK(Signalled(&Borrow.TransferDone, 0),
+              "borrow: a cancelled wait leaves the synchronization event set");
+    } else if (mode == BORROW_REENTER_EXEC || mode == BORROW_REENTER_RELIEF) {
+        CHECK(Borrow.Reentered && Borrow.CallResult == RDCUCL_E_BUSY,
+              "borrow: same-owner call refused before enqueue");
+        if (mode == BORROW_REENTER_EXEC) {
+            CHECK(Borrow.Works == 2, "borrow: owner wake runs after the turn returns");
+        }
+    } else if (mode == BORROW_HANDBACK) {
+        CHECK(Borrow.Handback == 2 && Borrow.Works == 2 && Borrow.Served == 0,
+              "borrow: relief cannot admit Work after handback");
+    } else if (mode == BORROW_TRANSFER) {
+        CHECK(Borrow.Served == 0, "borrow: no relief turn while executor owns the token");
+    } else if (mode == BORROW_CALL) {
+        CHECK(Borrow.Returned && Borrow.Served && Borrow.CallResult == RDCUCL_OK,
+              "borrow: nested call answered");
+    } else {
+        CHECK(Borrow.Entered && Borrow.Returned && Borrow.Served &&
+              Borrow.WaitResult == RDCUCL_WAIT_SIGNALLED, "borrow: nested request completed by relief");
+    }
+    if (mode == BORROW_WATCHDOG) {
+        CHECK(Borrow.Elapsed >= 500 && Borrow.Elapsed < 850, "borrow: watchdog serves due Work");
+    } else if (mode == BORROW_CALL) {
+        CHECK(Borrow.Elapsed < 250, "borrow: nested call alerts relief immediately");
+    } else if (mode == BORROW_TIMER) {
+        CHECK(Borrow.Elapsed < 250 && X.Deferreds == 1, "borrow: nested timer arm alerts relief immediately");
+    } else if (mode != BORROW_TRANSFER && mode != BORROW_WATCHDOG_WAKE) {
+        CHECK(Borrow.Elapsed < 250, "borrow: nested Work wake alerts relief immediately");
+    }
+    if (mode == BORROW_STOP) {
+        CHECK(Borrow.SleepResult == RDCUCL_WAIT_CANCELLED && Borrow.Works == 2,
+              "borrow: stop cancels active relief Work without another turn");
+    } else if (mode == BORROW_STOP_DEFERRED) {
+        CHECK(Borrow.StopReleases == 1 && Borrow.Works == 2 &&
+              Borrow.SleepResult == RDCUCL_WAIT_CANCELLED,
+              "borrow: Stop cancels the relief turn while Deferred is preempted");
+    } else if (mode == BORROW_STOP_CALL) {
+        CHECK(Borrow.Entered == 2 && Borrow.CallResult == RDCUCL_E_CANCELLED && Borrow.Works == 2,
+              "borrow: stop answers a queued nested call");
+    } else if (mode == BORROW_RETRY) {
+        CHECK(Borrow.Entered == 2 && Borrow.Works == 3,
+              "borrow: relief serves again while the executor waits for the turn");
+    } else if (mode != BORROW_CALL && mode != BORROW_SERVING && mode != BORROW_TRANSFER &&
+               mode != BORROW_REENTER_EXEC && mode != BORROW_REENTER_RELIEF &&
+               mode != BORROW_STOP_READY && mode != BORROW_STOP_SELECTED && mode != BORROW_HANDBACK) {
+        CHECK(Borrow.Works == 3, "borrow: queued Work survives handback");
+    }
+    CHECK(BorrowLogs == (mode == BORROW_TRANSFER || mode == BORROW_REENTER_EXEC || mode == BORROW_HANDBACK ? 0U : 1U),
+          "borrow: one takeover log with the first turn count");
+    CHECK(X.Detaches == 1 && X.Beside == 0 && ThAllGone(), "borrow: executor detaches once, all threads joined");
+    if (mode == BORROW_WAKE) {
+        memset(&Borrow, 0, sizeof(Borrow));
+        CHECK(RdcuClWhStart(host, NULL, NULL, 0) == RDCUCL_OK, "borrow: host restarted");
+        XLetRun(100);
+        RdcuClWhStop(host);
+        CHECK(Borrow.Served && BorrowLogs == 1 && ThAllGone(), "borrow: takeover logged once across restart");
+    }
+    RdcuClWhDelete(host);
+    Wdm98 = 0;
+    ThReal = 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* The threads' ends on Windows 98 and ME (record 0031, section 14)    */
 /* ------------------------------------------------------------------ */
 
 static void BindUnbind(void);
+
+/* PASSIVE_LEVEL on the test thread, with no lock held. */
+static void TestHostWin95(void)
+{
+    RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+    int made = ThreadsMade;
+
+    memset(&X, 0, sizeof(X));
+    memset(&cls, 0, sizeof(cls));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = XDetach;
+    cls.Work = XWork;
+    ThReal = 1;
+    Wdm98 = 1;
+    VmmVersion = 0x0400UL;
+    CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK, "join95: host created");
+    CHECK(RdcuClWhStart(host, NULL, NULL, 0) == RDCUCL_OK &&
+          ThreadsMade == made + 2, "join95: one executor and one deferred thread");
+    RdcuClWhStop(host);
+    CHECK(X.Detaches == 1 && X.Beside == 0 && ThAllGone(), "join95: stopped");
+    RdcuClWhDelete(host);
+    VmmVersion = 0x040AUL;
+    Wdm98 = 0;
+    ThReal = 0;
+}
+
+/* PASSIVE_LEVEL on the executor, with no lock held. */
+static void EarlyWaitDetach(RDCUCL_INST *inst)
+{
+    CHECK(ThLive() == 2, "early wait: relief and deferred ended before Detach");
+    XDetach(inst);
+}
+
+/* PASSIVE_LEVEL on the test thread, with no lock held. */
+static void TestHostEarlyWait(int stall)
+{
+    RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+    XCALL call;
+    RDCUCL_EVENT event;
+    RDCUCL_STATUS status;
+    ULONG result;
+    int delays;
+    ULONG stalled;
+    ULONGLONG before;
+
+    memset(&X, 0, sizeof(X));
+    memset(&call, 0, sizeof(call));
+    memset(&cls, 0, sizeof(cls));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = EarlyWaitDetach;
+    cls.Work = XWork;
+    cls.Deferred = XDeferred;
+    ThReal = 1;
+    Wdm98 = 1;
+    CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK, "early wait: host created");
+
+    if (!stall) EarlyDeferredWait = 1;
+    stalled = StalledUs;
+    EarlyEventWait = 1;
+    status = RdcuClWhStart(host, NULL, NULL, 0);
+    CHECK(!EarlyEventWait && status == RDCUCL_OK && X.Attaches == 1,
+          "early wait: start waits for Attach");
+    if (X.Attaches == 0) {
+        Fatal("start returned while Attach was still pending");
+    }
+    CHECK(StalledUs - stalled == 1000, "early wait: start retries after 1 ms");
+
+    stalled = StalledUs;
+    EarlyEventWait = 1;
+    status = RdcuClWhCall(host, XCallFn, &call);
+    CHECK(!EarlyEventWait && status == RDCUCL_OK && call.Ran == 1 && call.Inst == RdcuClWhInst(host),
+          "early wait: call keeps its record until answered");
+    if (!call.Ran) {
+        Fatal("call returned with its stack record still queued");
+    }
+    CHECK(StalledUs - stalled == 1000, "early wait: call retries after 1 ms");
+
+    if (!stall) {
+        RdcuClEventInit(host, &event, RDCUCL_EVENT_NOTIFICATION);
+        EarlyMultipleWait = 1;
+        before = Now;
+        result = RdcuClEventWait(host, &event, 5);
+        CHECK(!EarlyMultipleWait && result == RDCUCL_WAIT_TIMED_OUT && Now - before == 50000,
+              "early wait: an unnamed result neither cancels nor shortens the finite wait");
+        CHECK(!EarlyDeferredWait && X.Deferreds == 0,
+              "early wait: the deferred wait returned before a timer was due");
+        RdcuClTimerAt(host, 5);
+        (void)RdcuClSleep(host, 30);
+        CHECK(X.Deferreds == 1, "early wait: the later timer still runs Deferred");
+    }
+    if (stall) {
+        RdcuClWhUseStallWaits(host);
+        NoTimedWaits = 1;
+    }
+    delays = Delays;
+    before = Now;
+    EarlyEventWait = 1;
+    RdcuClWhStop(host);
+    NoTimedWaits = 0;
+    CHECK(!EarlyEventWait && (stall ? Delays == delays && Now - before == 310000 :
+                             Delays == delays + 3 && Now - before == 310000),
+          "early wait: stop retries before joining the executor");
+    CHECK(X.Detaches == 1 && X.Beside == 0 && ThAllGone(), "early wait: stop detaches once and joins all threads");
+    RdcuClWhDelete(host);
+    Wdm98 = 0;
+    ThReal = 0;
+}
+
+static void TestWaitModeSwitch(int caller)
+{
+    RDCUCL_CLASS cls;
+    RDCUCL_HOST *host = NULL;
+    XCALL call;
+    ULONG stalled;
+
+    memset(&X, 0, sizeof(X));
+    memset(&cls, 0, sizeof(cls));
+    memset(&call, 0, sizeof(call));
+    cls.Version = RDCUCL_CONTRACT_VERSION;
+    cls.Attach = XAttach;
+    cls.Detach = XDetach;
+    cls.Work = XWork;
+    ThReal = Wdm98 = 1;
+    if (RdcuClWhCreate(&cls, NULL, &host) != RDCUCL_OK ||
+        RdcuClWhStart(host, NULL, NULL, 0) != RDCUCL_OK) {
+        Fatal("wait mode switch: host startup");
+    }
+    KeInitializeEvent(&SwitchedWaits, NotificationEvent, FALSE);
+    SwitchWaitThread = caller ? 0 : X.Exec;
+    SwitchWaitHost = host;
+    stalled = StalledUs;
+    if (caller) {
+        CHECK(RdcuClWhCall(host, XCallFn, &call) == RDCUCL_OK && call.Ran == 1 &&
+              call.Thread == X.Exec && SwitchedWaits.Signalled && StalledUs - stalled == 1000,
+              "early call wait: the retry needs no timer during removal");
+    } else {
+        (void)KeWaitForSingleObject(&SwitchedWaits, Executive, KernelMode, FALSE, NULL);
+        CHECK(StalledUs - stalled == 1000 && X.Works == 1,
+              "early idle wait: the retry needs no timer during removal");
+    }
+    RdcuClWhStop(host);
+    CHECK(X.Detaches == 1 && X.Beside == 0 && ThAllGone(),
+          "wait mode switch: Stop finishes and joins every thread");
+    LostRetry = NULL;
+    NoTimedWaits = FreezeTimers = 0;
+    RdcuClWhDelete(host);
+    Wdm98 = ThReal = 0;
+}
+
+static void TestWaitZero(void)
+{
+    KEVENT event;
+    PVOID object = &event;
+
+    KeInitializeEvent(&event, NotificationEvent, FALSE);
+    EarlyPoll = 1;
+    CHECK(RdcuClAwWaitMs(1, &object, 0) == STATUS_TIMEOUT && !EarlyPoll,
+          "zero-bound wait: an unnamed status is reported as timeout");
+}
+
+static void TestStallWaitUnnamed(void)
+{
+    KEVENT event, other;
+    ULONG stalled;
+
+    KeInitializeEvent(&event, NotificationEvent, FALSE);
+    KeInitializeEvent(&other, NotificationEvent, FALSE);
+    stalled = StalledUs;
+    EarlySinglePoll = 1;
+    CHECK(RdcuClAwStallWait(&event, NULL, 5) == STATUS_TIMEOUT &&
+          !EarlySinglePoll && StalledUs - stalled == 5000,
+          "single-object stall wait: an unnamed status leaves the full bound");
+
+    stalled = StalledUs;
+    EarlyPoll = 1;
+    CHECK(RdcuClAwStallWait(&event, &other, 5) == STATUS_TIMEOUT &&
+          !EarlyPoll && StalledUs - stalled == 5000,
+          "two-object stall wait: an unnamed status leaves the full bound");
+}
 
 static void TestHostJoin98(int raised)
 {
@@ -6143,6 +7273,7 @@ static void TestHostJoin98(int raised)
     ThReal = 1;
     Wdm98 = 1;
     Wdm98Raised = raised;
+    VmmVersion = raised ? 0x045AUL : 0x040AUL;
     Delays = 0;
     WdmAsks = 0;
     CHECK(RdcuClWhCreate(&cls, NULL, &host) == RDCUCL_OK, "join98: host made");
@@ -6165,9 +7296,9 @@ static void TestHostJoin98(int raised)
     XLetRun(10);
     CHECK(X.Works >= 1, "join98: Work run");
     RdcuClWhStop(host);
-    CHECK(X.Detaches == 1 && X.Beside == 0 && Delays == 2 && LastDelay == -100000,
+    CHECK(X.Detaches == 1 && X.Beside == 0 && Delays == 3 && LastDelay == -100000,
           "join98: stopped: each thread's end by its event, then 10 ms in place of its object");
-    CHECK(ThAllGone(), "join98: both threads ended, their objects let go");
+    CHECK(ThAllGone(), "join98: all three threads ended, their objects let go");
     CHECK(HoldLive == 1, "join98: the image held for the session after the stop (q930)");
 
     /* the handle kept where the object is not referenced: closed, not
@@ -6178,14 +7309,20 @@ static void TestHostJoin98(int raised)
     XLetRun(10);
     RdcuClWhStop(host);
     ObRefFail = 0;
-    CHECK(X.Detaches == 2 && Delays == 4 && ThAllGone(), "join98: the handles closed, not waited on");
+    CHECK(X.Detaches == 2 && Delays == 6 && ThAllGone(), "join98: the handles closed, not waited on");
 
     /* an Attach that fails: the executor's end joined the same way */
     X.AttachFail = 1;
     BusReset(CfgHigh, sizeof(CfgHigh));
-    CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_E_STALL && Delays == 5 && ThAllGone(),
+    CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_E_STALL && Delays == 7 && ThAllGone(),
           "join98: an Attach that fails, the executor's end joined");
     X.AttachFail = 0;
+    ThreadFailAt = ThreadsMade + 3;
+    BusReset(CfgHigh, sizeof(CfgHigh));
+    CHECK(RdcuClWhStart(host, &Lower, NULL, 0) == RDCUCL_E_NOMEM &&
+          X.Detaches == 3 && Delays == 9 && ThAllGone(),
+          "join98: failure to start relief joins deferred and detaches");
+    ThreadFailAt = 0;
     RdcuClWhDelete(host);
     CHECK(ThAllGone() && Allocs == base, "join98: nothing left");
     made = HoldMade;
@@ -6193,6 +7330,7 @@ static void TestHostJoin98(int raised)
     CHECK(HoldLive == 1 && HoldMade == made, "join98: a bind and unbind after it change nothing: held for the session");
     Wdm98 = 0;
     Wdm98Raised = 0;
+    VmmVersion = 0x040AUL;
     ThReal = 0;
 }
 
@@ -7459,13 +8597,39 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestDeaf();
     TestHold();
     TestHost();
+    TestWaitTimer();
     TestHostCall();
+    TestPost();
     CHECK(HoldLive == 1, "hold: the hosts' runs where WDM 1.10 is answered held the image too");
     TestStoreJet();
 #ifdef RDCU_TEST_UAS
     TestStoreJetUas();
 #endif
     TestHostBare();
+    TestTimedWaitLosesWake();
+    TestWatch();
+    TestBorrow(BORROW_WAKE);
+    TestBorrow(BORROW_WATCHDOG);
+    TestBorrow(BORROW_STOP);
+    TestBorrow(BORROW_CALL);
+    TestBorrow(BORROW_TIMER);
+    TestBorrow(BORROW_STOP_DEFERRED);
+    TestBorrow(BORROW_RETRY);
+    TestBorrow(BORROW_STOP_CALL);
+    TestBorrow(BORROW_SERVING);
+    TestBorrow(BORROW_WATCHDOG_WAKE);
+    TestBorrow(BORROW_TRANSFER);
+    TestBorrow(BORROW_REENTER_EXEC);
+    TestBorrow(BORROW_REENTER_RELIEF);
+    TestBorrow(BORROW_STOP_READY);
+    TestBorrow(BORROW_STOP_SELECTED);
+    TestBorrow(BORROW_HANDBACK);
+    TestHostWin95();
+    TestHostEarlyWait(0);
+    TestHostEarlyWait(1);
+    TestWaitModeSwitch(0);
+    TestWaitModeSwitch(1);
+    TestWaitZero();
     TestHostJoin98(0);
     TestHostJoin98(1);
 #ifdef RDCU_IOT_PERF_TEST
@@ -7479,6 +8643,7 @@ RDCU_TEST_MAIN_VOID(rdcuclwxBody)
     TestPerfUasStamps();
     TestPerfPreamble();
 #endif
+    TestStallWaitUnnamed();
     CHECK(HoldLive == 1 && HoldMade == HoldDeleted + 1, "hold: the session's device stands at the run's end");
     CHECK(Allocs == base + KeptAllocs, "the whole run: no memory left but what a drain kept for the run");
     CHECK(LocksHeld == 0 && DpcHead == NULL, "the whole run: no lock held, no DPC queued");

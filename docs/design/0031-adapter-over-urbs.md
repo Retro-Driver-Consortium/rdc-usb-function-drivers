@@ -144,6 +144,8 @@ Each is also a numbered question of `docs/roadmap.md`, decided not by the mainta
 - **614. The waits and the control transfer's form** (section 10). (a) Every request an operation waits on sent on an IRP of its own and waited for on an event; a control transfer's timeout the wait's own, then `IoCancelIrp` of its IRP and a wait for its completion; a drain's `ABORT_PIPE` sent again every 50 ms while a transfer of the pipe is accepted; a request in `URB_FUNCTION_CONTROL_TRANSFER` sent on the default pipe with no handle and `USBD_DEFAULT_PIPE_TRANSFER` (8; WDK 7.1 `usb.h` 273, not in the Windows 2000 DDK); (b) section 4's `KTIMER` and DPC for the timeout, `ABORT_PIPE` once; (c) as (a), the control transfer with no flag. **Recommended: (a)**: the IRP is the adapter's until its completion has run, so its cancel cannot reach another request, and no timer is left to stop; a transfer admitted before the drain's mark may reach the stack after an abort; the flag is the one WDK 7.1 names for the default pipe, whether 98's stack takes it is a guest reading (section 12); (b) has a DPC to wait for and a drain that may not end; (c) names no pipe at all on a stack that wants one. Decided: (a).
 - **615. Streams and the cycle in step 2** (section 10). (a) `RdcuClStreamsQuery` answering 0 with no flag, `RdcuClStreamsOpen` `RDCUCL_E_NOT_SUPPLIED`, until step 4; a cycle sent as `IOCTL_INTERNAL_USB_CYCLE_PORT` after the drains, with no restore and the end told the result; (b) the streams through the bus's extension now; (c) a cycle refused `RDCUCL_E_NOT_SUPPLIED`. **Recommended: (a)**: 0 is the contract's answer for a layer below with no route of its own for a stream (`rdcuclle.h`), and step 4 needs the bus's extension and a front end to read it with; the cycle's request is in both kits' `usbioctl.h` (section 1); (b) writes a route no guest can read before step 3; (c) leaves a core no cycle where the bus has one. Decided: (a).
 - **616. The WDM host's executor and deferred entry** (section 11). (a) Two system threads an instance: the executor runs `Attach`, `Work` and `Detach`, the reset entries inside a `Work`; the deferred thread waits on a synchronization timer and runs `Deferred`; a stop admits no `Deferred` and waits for one admitted before it, then the detach begins at one moment, a cancel event set; each thread's end waited for on the thread, its object referenced when it is made or its handle kept where that fails; (b) section 5's `KTIMER` and DPC for `Deferred`; (c) one thread for both. **Recommended: (a)**: Windows 98 and 2000 export no call that waits for a queued DPC (`KeFlushQueuedDpcs` is in neither of the Windows 98 lists), so a DPC's end could not be waited for before the instance's memory is freed, and a thread's can (`ObReferenceObjectByHandle` is in both lists; whether 98 signals a thread object at its end is a guest reading); (b) leaves that wait out; (c) holds `Deferred` behind a `Work` that waits, which may wait for what `Deferred` sets. Decided: (a).
+
+  Section 18, T6 supersedes the stop order in this question.
 - **617. How step 2 is checked** (section 12). (a) The two kernel files compiled with the repository's WDM toolchains (MSVC 6.0 with the Windows 2000 DDK, WDK 7.1 amd64) and linked into a check image never packaged, `rdcuclwk.sys`, whose imports are held to lists and to both Windows 98 lists; the number checks proven by altered copies that must fail to compile; the logic read by a host test over a small kernel of the test's own and a fake bus, with altered copies; (b) a front end's driver built at once; (c) a compile alone. **Recommended: (a)**: no front end exists yet (records 0029 and 0030 are designs, their steps after this one), the import check reads an image, and the host test reads what a guest cannot set up on demand (a cancel during a send, a completion inside `IoCancelIrp`, an abort that is not answered); (b) is the front ends' own step; (c) checks no import and no rule. Decided: (a).
 
 ## 10. Step 2: the kernel part as made (questions 612 to 615)
@@ -169,6 +171,7 @@ Each is also a numbered question of `docs/roadmap.md`, decided not by the mainta
 ## 11. Step 2: the WDM host as made (question 616)
 
 `src/adapt/rdcuclwh.c` and `rdcuclwh.h`, section 5 as made, with one change: `Deferred` runs on a thread, not in the timer's DPC.
+Section 18, T6 supersedes the stop order below and in question 616.
 
 - **What a front end calls:** `RdcuClWhCreate` (the class table, checked as `rdcuclsh.c` checks it, and the settings' values the front end read, copied), `RdcuClWhStart` (the bind, the executor, `Attach` on it, its answer returned), `RdcuClWhStop` and `RdcuClWhDelete`; `RdcuClWhInst` and `RdcuClWhDev`. `RdcuClWhStart` and `RdcuClWhStop` are called in the system process, where `PsCreateSystemThread` is to be called on 98, ME and 2000 and where a thread's handle kept for its end is valid: the front end's start and stop or removal paths (inferred for the PnP manager's requests, not read on a running system). Since record 0029's step 3, `RdcuClWhStart`'s interface number may be `RDCUCL_WH_IF_MATCH`: the executor then gives `Attach` the first interface of the bound set, at alternate 0, that a row of the class table matches (`src/adapt/rdcuclwm.c`, pure; record 0029, section 9.1; question 630), none matching answering `RDCUCL_E_PARAM`.
 - **The threads:** the executor runs `Attach`; on `RDCUCL_OK` the reset entries go to the adapter and the deferred thread starts; then `Work` whenever it is woken (`RdcuClWakeWork`, a synchronization event; a wake asked while `Work` runs brings the next call forward) or its time has come; then, once the detach has begun and the deferred thread has ended, `Detach`, and the function unbound. The deferred thread waits on the instance's timer, a synchronization timer that `RdcuClTimerAt` sets for the earliest run asked, and admits a run of `Deferred` under the host's lock when one is due: none before `Attach` has returned `RDCUCL_OK`, none once a stop is asked. Each thread's end is waited for on the thread itself: its object, referenced when it is made, or where the reference fails its handle, kept open until then and waited on by `ZwWaitForSingleObject`; the executor's end event is waited for first, as `Attach`'s answer and the unbind come before it. (Changed by section 14, question 930: each thread's end event first, then the thread only where WDM 1.10 is answered.)
@@ -188,9 +191,12 @@ Each is also a numbered question of `docs/roadmap.md`, decided not by the mainta
 
 **As made** (`src/adapt/rdcuclwh.c` and `.h`; question 775):
 
+Section 18, T6 supersedes the detach order below. Stop answers the
+queued calls before the executor enters Detach.
+
 - `RdcuClWhCall(host, fn, context)` runs a front end's function on the instance's executor and waits for it. The function is given the core's instance and the context; it is a work entry as `rdcuclen.h` has them (work context, outside every lock, no other work entry of the instance beside it, its waits answering cancelled once the detach has begun). The call's record is on the caller's stack, queued under the host's lock; the executor takes the waiting calls one at a time, in the order made, each before it looks at `Work` again, runs it outside every lock, then sets the record's result and, last, its event, touching nothing of it after.
 - **The detach.** A call is queued only while the instance is attached (its `Attach` answered `RDCUCL_OK`) and its detach has not begun, under the same lock under which the detach's flag is set; once the executor has seen the detach begin it answers every call still waiting `RDCUCL_E_CANCELLED`, none of them run, before the deferred thread's end is waited for and `Detach` entered. So every call queued is answered, and none runs on an instance being detached. A call made before a start, after a stop or after an `Attach` that failed answers `RDCUCL_E_CANCELLED` at once. A call already running when the detach begins finishes, its waits answering cancelled.
-- **Where it may be called:** in work context (`PASSIVE_LEVEL`), never on the instance's own threads (on the executor it would wait for itself) and not with `RdcuClWhStop` running on the same thread; a front end calls it from the threads its framework calls it on.
+- **Where it may be called:** in work context (`PASSIVE_LEVEL`), outside `RdcuClWhStop` on the calling thread. T3 and T4 in section 18 govern calls from the instance's own threads.
 
 **Suspend and Resume** (question 776): `RdcuClWhSuspend` and `RdcuClWhResume` run the class table's `Suspend` and `Resume` through the same call, so neither is entered beside a work entry, and answer as it does; a table whose entry is `NULL` answers `RDCUCL_OK` with nothing run. The host returns `Suspend`'s flags and passes the caller's resume hint to `Resume`. A front end calls the entries from its power path. The MIDI and audio front ends use the SAME hint (records 0020 and 0043). The UAS front end and the storage front end's UAS path use the flags and the bus's resume state through `RdcuClWhPowerDeclare`, `RdcuClWhPowerWake` and `RdcuClWhPowerWithdraw`. The front ends own the declaration state. Record 0033 describes the hint and bus exchange and answers record 0002's open choice 7.
 
@@ -358,3 +364,188 @@ configuration, alternate selection and reset restoration, is returned
 by the maximum-transfer query, and bounds pipe admission. The pure
 pipe check permits up to 2 MiB and accepts one URB per transfer as
 before, including on a stream. The adapter knows no device kind.
+
+## 18. A borrowed executor on Windows 98 and ME (issue 0103)
+
+In Windows 98 SE emulator readings with QEMU xHCI and the Bulk-Only
+driver, the original idle wait, the timer-object wait and a delay all
+hung. The initial readings hung three of three times. In four of four
+hangs read with thread identities, the I/O Supervisor entered the
+request on the executor's own thread while that thread was in its idle
+wait. The file system then waited on that thread for the read that
+only the executor could serve. Requests on other threads ran, and
+after the I/O Supervisor's 20 s timeout VFAT reported "Error Reading
+Disk". See rdc-usb-windows issue 0103.
+
+After `RdcuPlatIsVmm` has identified VMM, `Get_VMM_Version`
+distinguishes 98 (4.10) and ME (4.90) from 95 under WINWDM.386.
+The VMM call is the one used in the HID stand-in (record 0035).
+Both editions of 98 and ME answered those versions in the serial
+VCOMM probe.
+
+**T1.** A turn is one admitted entry into the core from a host
+thread: a front end's queued call or post, a Work, or a timed Work run.
+Under HostLock the host admits the entry and records its runner,
+`KeGetCurrentThread`, as TurnOwner. The runner lets go of the turn
+under HostLock when the entry returns. Only one thread can own the
+turn. TurnFree is a notification event set when the turn is free,
+so handback stays visible if it precedes the executor's wait.
+Deferred is an independent, nonblocking entry, which may run beside
+the turn as the contract allows.
+
+**T2.** The executor ordinarily runs the turns. On Windows 98 and
+ME the relief may admit one only while the executor is idle-borrowed.
+The executor must still be in its idle wait (ExecIdle, holding no
+turn), and a wake must have come on that executor's own thread or
+the watchdog must have found work waiting for WH_RELIEF_AFTER_MS.
+The watchdog stays dormant when no work is pending or timed. During
+a bounded watch wait before a borrow, WatchArmed is set under HostLock.
+External wakes and the executor entering idle leave an armed watchdog
+to recheck within WH_RELIEF_POLL_MS. For timed Work still ahead, it
+waits at most the smaller of the time left and WH_RELIEF_POLL_MS. A wake on the idle
+executor's own thread marks the borrow and signals relief immediately.
+A DPC interrupting the executor between setting ExecIdle and waiting also
+has the executor's thread identity. Its wake can mark a borrow without an
+actual borrow. Only one thread can own the turn, so the extra relief switch
+is safe.
+Relief admits nothing after handback or after detach begins. An
+admitted turn runs to its end. Windows NT and Windows 95 keep their
+one executor.
+
+**T3.** NTKERN can run other code on a thread blocked inside a turn.
+On that turn owner's thread, `RdcuClWakeWork`, `RdcuClTimerAt` and
+like entries mark the work and return. The marked Work runs after
+the current turn lets go. `RdcuClWhCall` answers RDCUCL_E_BUSY at
+once and queues nothing. The boot path answers RDCU_MSBV_REFUSED.
+A caller that needs no answer may use `RdcuClWhPost` at PASSIVE_LEVEL
+with no lock held. It copies the arguments into one nonpaged record
+and admits the record to the same queue while attached and not
+detaching. What is posted runs after the current turn, before every
+call queued later, and is dropped by a stop. Posting never waits.
+The record is freed after the function returns or when stop drops it.
+
+**T4.** An idle-borrowed executor owns no turn. Its reentered
+`RdcuClWhCall` queues the call and waits for the answer as on
+any other caller's thread. Relief serves it under T2.
+
+**T5.** A turn may use the contract's bounded waits
+(`RdcuClEventWait`, `RdcuClSleep` and synchronous transfers).
+It may not wait unboundedly or wait for another turn. A synchronous
+transfer whose time has passed is cancelled, and the cancel returns
+when the adapter's drain has ended the transfer or, at its 5 s bound,
+kept it. The cancel is refused only during the device's own reset or
+another drain of the pipe, and each of those ends the transfer. Outside a
+turn, the executor's idle wait and the relief's watchdog wait
+hold no lock. TurnFree handback is part of the executor's idle
+wait. Deferred makes no wait. The deferred thread waits for its
+own timer between entries. NTKERN can also borrow that timer wait.
+Nothing relieves the deferred thread, so no Deferred runs until the nested
+read ends, bounded by the I/O Supervisor's time-out as before this change.
+Start, call replies on callers' threads and teardown use lifecycle waits.
+On Windows 98 an untimed event wait can return early. For these events
+and the timing writer's idle event, the host waits for STATUS_SUCCESS
+and stalls the processor for 1 ms before retrying. VMM can lose the
+timer behind a delay during removal, including while a wait that began
+before StallWaits was set is being retried.
+
+**T6.** Stop sets Detaching and signals Cancel in one hold of
+HostLock. From that point admission is closed and waits within
+a running turn answer cancelled. A sleep or event wait rechecks
+Detaching after the kernel wait, including if it selected a
+timeout or completion. If it consumed a synchronization signal
+before the recheck, the host restores the signal. The running
+entry can then return at its next wait. Stop answers queued calls
+cancelled and frees queued posts without entering them, then signals
+CallsAnswered.
+After crossing that fence and the relief and deferred thread end
+events, with the last turn released, the executor enters Detach
+once. Any Deferred already admitted when Stop begins returns before
+the executor enters Detach. This order supersedes sections 11 and
+13 and question 616.
+
+An I/O request for this device made on a thread that holds the turn
+still waits for the I/O Supervisor's 20 s time-out (T3). The same
+holds when both the executor and the relief are borrowed at once.
+
+Such borrows inside a turn do happen. A measuring build at commit
+8f09a29c, which counts requests and changes no decision, was read in
+five emulator runs of the stress legs on Windows 98 SE (three
+`98se-load-clean`, two `98se-load`), and all five passed. In the
+Bulk-Only driver 2,757 requests entered on the thread that held the
+turn, 149 of them while that thread was blocked in a wait. Every one
+was answered, the slowest after 1.1 s, with no time-out of the I/O
+Supervisor. Where the build kept the request type they were writes.
+That the file system did not wait for those writes on the borrowed
+thread is an inference. A read that does wait there was not seen and
+is not excluded. 140,790 requests entered on the idle executor, the
+case the relief serves. In the UAS driver no request entered on the
+turn's thread.
+
+If Stop begins while a nested request is still waiting on the borrowed
+executor, Stop waits until the front end or the I/O Supervisor time-out
+ends that request and the executor can return from its idle wait to run
+Detach. In storage, on `AEP_PEND_UNCONFIG_DCB` the I/O Supervisor side
+marks the matching unit as draining and answers outstanding IOPs as no
+device, including requests already given to the core. The unit-left
+callback also drains IOPs as no device, but runs during Detach, after
+the executor is back. The WDM removal path stops the host before its
+side's Gone callback. For UAS it first closes the engine gate, drains
+its users and stops the engine host before stopping the unit host.
+
+`RdcuClWhStart` and `RdcuClWhStop` wait for the executor. Call them only
+from the front end's Plug and Play path, never from a thread borrowed
+from the host.
+
+The executor drains the log before looking for a turn. Relief drains
+only after a turn it has run and after answering any waiting caller.
+This gives a borrowed request its turn before the drain can write
+timing snapshots to the registry (RdcUsbUasPerf, off by default).
+A timing snapshot requested while the executor is borrowed waits for
+handback. The post-turn drain also delivers queued lines while the executor
+stays borrowed. The host test queues a line on the borrowed
+executor and checks the order at the relief's call and its reply.
+
+The transfer helper (`src/common/rdcuclsx.c`) is not changed. An
+earlier form of this change bounded its wait after a refused cancel
+and kept the part's memory until a later handback. It answered a
+theory that the status completion was lost, which the thread readings
+disproved. No path to it was found over this adapter, and it needed
+rules of its own in each core for recovery, resets and timed
+commands, so it was taken out.
+
+What bounds a transfer that the layer below never hands back is
+therefore the adapter's drain alone: at its bound it answers the
+transfer `RDCUCL_E_KEPT` and leaves its memory allocated. The helper
+itself has no bound. It waits for as long as a part stays unended
+after a refused cancel, or while the adapter is still sending,
+cancelling or completing the part, which the drain never keeps. Over
+this adapter a cancel is refused during a reset of the same device or
+another drain of the pipe. The storage cores ask for no device reset
+and drain a pipe only from the turn that waits. On a host that refuses
+a cancel during reset, the wait lasts until that host ends the transfer.
+
+On Windows 98 and ME an untimed dispatcher wait can return without
+naming a satisfied object. Before taking ownership, reading a reply,
+or releasing storage, an untimed single-object wait uses
+`RdcuClAwWaitSignal` and proceeds only on success. Every retry in
+`RdcuClAwWaitSignal` or `AwWaitDue` pauses for 1 ms with a processor stall,
+made as 100 stalls of 10 us at or below APC_LEVEL with no lock held.
+Each pause is bounded. The number of retries is not: like the wait, it
+ends when the object is signalled.
+VMM can lose the timer behind a delay during removal and leave the
+retry blocked, even when the original wait began before the host switched
+to stall waits. The next dispatcher wait gives up the processor when it
+blocks. Early returns one after another, which would keep the processor
+from a signaller of lower priority, have not been seen.
+A successful wait, including a normal NT wait, takes one call with no
+pause. `AwWaitDue` retries an unnamed result with its original timer
+still armed. If that timer is lost in a removal, the wait lasts until
+its event or the cancel event is set, as it does without an early
+return. A zero-bound poll returns a selected object index or
+`STATUS_TIMEOUT`, including on an unnamed result. An early return can
+still wake a loop that admits work only after checking its own state. NT
+thread joins keep their thread-object or handle waits. The fake kernel
+reads retry, result selection and deferred delivery with early returns.
+
+The emulator legs for the changed image are `98se-load` and
+`98se-load-clean` in rdc-usb-windows's stress rig.

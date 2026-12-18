@@ -60,6 +60,43 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-aufw.
 $NL = "`r`n"
 # Each altered copy of rdcuauwg.c: a name, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "early-idle-wait"; Old = 'RdcuClAwWaitSignal(&w->Idle);';
+       New = '(void)KeWaitForSingleObject(&w->Idle, Executive, KernelMode, FALSE, NULL);';
+       Expected = "early audio idle wait: the gate drains before shutdown" },
+    @{ Name = "early-ring-wait"; Old = 'RdcuClAwWaitSignal(&d->Quiet);';
+       New = '(void)KeWaitForSingleObject(&d->Quiet, Executive, KernelMode, FALSE, NULL);';
+       Expected = "early audio gate wait: ring release waits for the callback" },
+    @{ Name = "resume-not-posted"; Old = "s = on ? RdcuClWhPostResume(w->Host, RDCUCL_RESUME_SAME) :";
+       New = "s = on ? RDCUCL_OK :"; Expected = "audio power: posted Resume precedes RUN" },
+    @{ Name = "shared-resume-not-posted"; Old = "s = on ? RdcuClWhPostResume(w->Host, RDCUCL_RESUME_SAME) :";
+       New = "s = on ? (w->MidiCount ? RDCUCL_OK : RdcuClWhPostResume(w->Host, RDCUCL_RESUME_SAME)) :";
+       Expected = "function: posted outer Resume precedes shared MIDI RUN" },
+    @{ Name = "suspend-not-posted"; Old = "                RdcuClWhPostSuspend(w->Host);";
+       New = "                RDCUCL_OK;"; Expected = "audio power: posted Suspend runs before posted Resume" },
+    @{ Name = "power-state-updated-with-no-memory"; Old = "        if (s == RDCUCL_OK) {";
+       New = "        if (s == RDCUCL_OK || s == RDCUCL_E_NOMEM) {"; Expected = "audio power: failed Suspend post preserves state" },
+    @{ Name = "halt-not-posted"; Old = "                s = RdcuClWhPost(w->Host, WgStopFn, &b, sizeof(b));";
+       New = "                s = RDCUCL_OK;"; Expected = "reentrant halt: posted stop prevents another refill after the turn" },
+    @{ Name = "halt-forgets-stream-with-no-memory"; Old = "            if (s == RDCUCL_OK || s == RDCUCL_E_CANCELLED) {";
+       New = "            if (s == RDCUCL_OK || s == RDCUCL_E_CANCELLED || s == RDCUCL_E_NOMEM) {";
+       Expected = "reentrant halt: no memory marks the old stream ended" },
+    @{ Name = "halt-keeps-stream-running-after-no-memory";
+       Old = "                    d->Ended = TRUE;$NL                    KeReleaseSpinLock(&d->Lock, irql);";
+       New = "                    KeReleaseSpinLock(&d->Lock, irql);";
+       Expected = "RUN after a failed halt post: stops the old stream and starts the other format" },
+    @{ Name = "mixer-busy-answers-not-ready";
+       Old = "STATUS_INVALID_DEVICE_REQUEST : st == RDCUCL_E_BUSY ?$NL           STATUS_DEVICE_BUSY : STATUS_DEVICE_NOT_READY;";
+       New = "STATUS_INVALID_DEVICE_REQUEST : STATUS_DEVICE_NOT_READY;";
+       Expected = "mixer glue: a reentrant call answers busy" },
+    @{ Name = "reentrant-restart-forgets-stream"; Old = "        if (s == RDCUCL_E_BUSY) {$NL            WgLeave(w);";
+       New = "        if (s == RDCUCL_E_PARAM) {$NL            WgLeave(w);";
+       Expected = "reentrant restart: a refused stop preserves the ended stream" },
+    @{ Name = "run-publishes-before-turn"; Old = "    a.Wire = wire;";
+       New = "    a.Wire = wire;$NL    d->Wire = wire;$NL    KeAcquireSpinLock(&d->Lock, &irql);$NL    d->Ended = FALSE;$NL    d->Why = RDCUCL_OK;$NL    KeReleaseSpinLock(&d->Lock, irql);";
+       Expected = "reentrant halt: busy RUN leaves the old callback state" },
+    @{ Name = "run-keeps-refused-format"; Old = "        if (a->Result != RDCUCL_OK) {";
+       New = "        if (a->Result == RDCUCL_OK) {";
+       Expected = "RUN refused by the core: old callback state restored" },
     @{ Name = "stall-at-start"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    if (vmm) RdcuClWhUseStallWaits(host);$NL    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);" },
     @{ Name = "mixer-no-call"; Old = "    c->Status = audio != NULL ? RdcuAuClMixer(audio, c->Capture, c->Control, c->Channel, c->Set, &c->Value, &c->Range) : RDCUCL_E_NOT_SUPPLIED;";
        New = "    c->Status = RDCUCL_E_REFUSED;" },
@@ -73,7 +110,7 @@ $Mutants = @(
     @{ Name = "take-no-wait"; Old = "    wait = (BOOLEAN)(ring == NULL && d->Calls != 0);"; New = "    wait = FALSE;" },
     @{ Name = "take-no-count"; Old = "    if (r != NULL) {$NL        d->Calls++;$NL    }"; New = "    if (r != NULL) {$NL        ;$NL    }" },
     @{ Name = "take-kept"; Old = "    d->Ring = ring;$NL    wait ="; New = "    if (ring != NULL)$NL        d->Ring = ring;$NL    wait =" },
-    @{ Name = "halt-no-stop"; Old = "            (void)RdcuClWhCall(w->Host, WgStopFn, &b);$NL            WgSetRunning(d, FALSE, 0);$NL        }$NL        WgLeave(w);"; New = "            WgSetRunning(d, FALSE, 0);$NL        }$NL        WgLeave(w);" },
+    @{ Name = "halt-no-stop"; Old = "            s = RdcuClWhCall(w->Host, WgStopFn, &b);"; New = "            s = RDCUCL_OK;" },
     @{ Name = "run-twice"; Old = "    if (running && !ended) {$NL        WgLeave(w);"; New = "    if (0) {$NL        WgLeave(w);" },
     @{ Name = "no-bound"; Old = "    a.Start.RingBytes = RdcuAuFeRingBound(&r->Ring, &wire);"; New = "    a.Start.RingBytes = 0;" },
     @{ Name = "learn-no-rates"; Old = "        RdcuAuFeLearn(w->Info.Desc, k, w->Info.HighSpeed, rates, count, &w->Dir[k].Formats);"; New = "        count = 0;$NL        RdcuAuFeLearn(w->Info.Desc, k, w->Info.HighSpeed, rates, count, &w->Dir[k].Formats);" },
@@ -178,8 +215,19 @@ try {
             # after the line it prints when the cases of rdcuclwx.c are over
             $at2 = [Array]::IndexOf(@($r.Text), "-- the audio front end's glue --")
             $mine = if ($at2 -ge 0) { @($r.Text[($at2 + 1)..($r.Text.Count - 1)]) } else { @() }
-            if ($at2 -ge 0 -and $r.Code -ne 0 -and @($mine | Where-Object { $_ -match "^(FAIL|FATAL)" }).Count -gt 0) { $caught++ }
-            else { Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE GLUE'S CASES"; $bad = $true }
+            if ($mu.ContainsKey("Expected")) {
+                $failed = $mine | Where-Object { $_ -clike "FAIL line *: $($mu.Expected)" } | Select-Object -First 1
+                if ($r.Code -ne 0 -and $failed) {
+                    Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"
+                    $caught++
+                    continue
+                }
+            } elseif ($at2 -ge 0 -and $r.Code -ne 0 -and @($mine | Where-Object { $_ -match "^(FAIL|FATAL)" }).Count -gt 0) {
+                $caught++
+                continue
+            }
+            Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE GLUE'S CASES"
+            $bad = $true
         }
         Write-Host "audio front end glue's altered copies: $caught of $($Mutants.Count) caught"
     }

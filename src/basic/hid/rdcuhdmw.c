@@ -525,7 +525,7 @@ static void HmEndReads(HM_DEV *d, NTSTATUS s)
         (void)HmComplete(irp, s, 0);
     }
     if (wait) {
-        (void)KeWaitForSingleObject(&d->ReadsGone, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&d->ReadsGone);
         KeAcquireSpinLock(&d->Lock, &irql);
         d->Draining = FALSE;
         KeReleaseSpinLock(&d->Lock, irql);
@@ -547,7 +547,7 @@ static void HmRundown(HM_DEV *d)
     host = d->Host;
     KeReleaseSpinLock(&d->Lock, irql);
     if (wait) {
-        (void)KeWaitForSingleObject(&d->NoCalls, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&d->NoCalls);
     }
     if (host != NULL) {
         RdcuClWhStop(host);
@@ -586,7 +586,7 @@ static NTSTATUS HmDownWait(HM_DEV *d, PIRP Irp)
     IoSetCompletionRoutine(Irp, HmStarted, &done, TRUE, TRUE, TRUE);
     s = IoCallDriver(d->Lower, Irp);
     if (s == STATUS_PENDING) {
-        (void)KeWaitForSingleObject(&done, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&done);
         s = Irp->IoStatus.Status;
     }
     return s;

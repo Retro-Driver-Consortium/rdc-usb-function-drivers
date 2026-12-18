@@ -492,7 +492,7 @@ static NTSTATUS InComplete(PDEVICE_OBJECT unused, PIRP irp, PVOID context)
         static ULONG traced;
         if (traced < 24) {
             traced++;
-            XPTB("in", x->Buf, len > 24 ? 24 : len);
+            XPT("in-len", x->Urb.Int.TransferBufferLength, 0, 0);
         }
 #endif
         if (len > XP_PKT_LEN)

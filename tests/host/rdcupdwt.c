@@ -34,10 +34,53 @@ static HID_DEVICE_EXTENSION HidExt;
 static XP_DEV Dev;
 static void (*OnSend)(PIRP);
 
+static struct {
+    char Tag[64];
+    ULONG A, B, C, ByteCount;
+    UCHAR Bytes[XP_PKT_LEN];
+    int IsByteTrace;
+} InputTrace[8];
+static unsigned InputTraceCount;
+static int CaptureInputTrace;
+
 static void Fatal(const char *s)
 {
     printf("FAIL rdcupdwt.c:0: %s\n", s);
     exit(1);
+}
+
+static unsigned RecordInputTrace(const char *tag)
+{
+    unsigned i = InputTraceCount++;
+    if (i >= sizeof(InputTrace) / sizeof(InputTrace[0]))
+        Fatal("too many traces in one input completion");
+    if (strlen(tag) >= sizeof(InputTrace[i].Tag))
+        Fatal("input trace tag too long");
+    strcpy(InputTrace[i].Tag, tag);
+    return i;
+}
+
+void XpTrace(const char *tag, ULONG a, ULONG b, ULONG c)
+{
+    if (CaptureInputTrace) {
+        unsigned i = RecordInputTrace(tag);
+        InputTrace[i].A = a;
+        InputTrace[i].B = b;
+        InputTrace[i].C = c;
+    }
+}
+
+void XpTraceBytes(const char *tag, const UCHAR *p, ULONG n)
+{
+    if (CaptureInputTrace) {
+        unsigned i = RecordInputTrace(tag);
+        if (n > sizeof(InputTrace[i].Bytes))
+            Fatal("input trace byte dump too long");
+        InputTrace[i].IsByteTrace = 1;
+        InputTrace[i].ByteCount = n;
+        if (n)
+            memcpy(InputTrace[i].Bytes, p, n);
+    }
 }
 
 /* ---- the kernel ---- */
@@ -406,6 +449,36 @@ static void End(void)
 
 static const UCHAR Press[20] = { 0, 20, 0, 0x10 };
 
+static void CheckInputTrace(const UCHAR *packet, ULONG length)
+{
+    memset(InputTrace, 0, sizeof(InputTrace));
+    InputTraceCount = 0;
+    CaptureInputTrace = 1;
+    EndUsb(FirstIn(), STATUS_SUCCESS, packet, length);
+    CaptureInputTrace = 0;
+    CHECK(InputTraceCount == 1);
+    CHECK(!strcmp(InputTrace[0].Tag, "in-len"));
+    CHECK(InputTrace[0].A == length);
+    CHECK(InputTrace[0].B == 0 && InputTrace[0].C == 0);
+    CHECK(!InputTrace[0].IsByteTrace && InputTrace[0].ByteCount == 0);
+}
+
+static void TestInputTrace(void)
+{
+    UCHAR packet[4 + sizeof(Press)] = { 0, 1 };
+    Begin();
+    Dev.Family = XP_FAM_X360W;
+    memcpy(packet + 4, Press, sizeof(Press));
+    /* The receiver drops a pad-shaped packet until the slot has a pad. */
+    CHECK(!Dev.Chan[0].Pad.Present);
+    CheckInputTrace(packet, sizeof(packet));
+    CHECK(Dev.Chan[0].Pad.Buttons == 0);
+    Dev.Chan[0].Pad.Present = 1;
+    CheckInputTrace(packet, sizeof(packet));
+    CHECK(Dev.Chan[0].Pad.Buttons == XP_B_A);
+    End();
+}
+
 /* C1: nothing of the driver's is in the USB stack when the IRP goes down. */
 static void TestPowerPassive(void)
 {
@@ -669,6 +742,7 @@ static void TestPlatform(void)
 RDCU_TEST_MAIN_VOID(rdcupdwtBody)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    TestInputTrace();
     TestPowerPassive();
     TestPowerDispatch();
     TestPowerIdle();

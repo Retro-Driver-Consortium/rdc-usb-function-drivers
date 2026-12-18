@@ -30,6 +30,7 @@ ntoskrnl.exe!IoReleaseCancelSpinLock
 ntoskrnl.exe!KeCancelTimer
 ntoskrnl.exe!KeClearEvent
 ntoskrnl.exe!KeDelayExecutionThread
+ntoskrnl.exe!KeGetCurrentThread
 ntoskrnl.exe!KefAcquireSpinLockAtDpcLevel
 ntoskrnl.exe!KeInitializeDpc
 ntoskrnl.exe!KeInitializeEvent

@@ -25,6 +25,7 @@
 #include "ntddk.h"
 #include "ntddser.h"
 #include "rdcuclwh.h"
+#include "rdcuclaw.h"
 #include "rdcuclut.h"
 #include "rdcuplat.h"
 #include "rdcusrwd.h"
@@ -53,6 +54,11 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path);
 static int g_locks;                 /* spin locks held */
 static ULONG g_now = 1000;          /* ms */
 static int g_sleeps;
+static PDEVICE_OBJECT g_pendingLower;
+static PIRP g_pendingStart;
+static int g_earlyStartWait;
+static int g_captureNoHolds, g_holdWaitReturned;
+static PKEVENT g_noHolds;
 static int g_badwaits;
 static void (*g_waithook)(PKEVENT e);
 
@@ -96,6 +102,10 @@ void KeInitializeEvent(PKEVENT e, int type, BOOLEAN state)
 {
     e->Type = type;
     e->Signalled = state;
+    if (g_captureNoHolds && type == NotificationEvent) {
+        g_noHolds = e;
+        g_captureNoHolds = 0;
+    }
 }
 
 LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait)
@@ -115,8 +125,32 @@ NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable,
     (void)reason;
     (void)mode;
     (void)alertable;
-    (void)timeout;
     CHECK(g_locks == 0);
+    if (timeout == NULL && !e->Signalled && g_pendingStart != NULL) {
+        PIRP irp = g_pendingStart;
+        PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(irp);
+        PIO_COMPLETION_ROUTINE complete = sl->CompletionRoutine;
+
+        if (g_earlyStartWait) {
+            g_earlyStartWait = 0;
+            return STATUS_TIMEOUT;
+        }
+        CHECK(sl->Context == e);
+        g_pendingStart = NULL;
+        sl->CompletionRoutine = NULL;
+        irp->IoStatus.Status = STATUS_SUCCESS;
+        CHECK(complete(g_pendingLower, irp, e) == STATUS_MORE_PROCESSING_REQUIRED);
+    }
+    if (e == g_noHolds && timeout == NULL) {
+        if (!g_holdWaitReturned) {
+            e->Signalled = 0;
+            g_holdWaitReturned = 1;
+            return STATUS_UNSUCCESSFUL;
+        }
+        /* Model the outstanding owner releasing its last hold. */
+        e->Signalled = 1;
+        g_noHolds = NULL;
+    }
     if (!e->Signalled && g_waithook != NULL) {
         g_waithook(e);
     }
@@ -140,6 +174,13 @@ NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER inte
     g_sleeps++;
     g_now += (ULONG)(-interval->QuadPart / 10000);
     return STATUS_SUCCESS;
+}
+
+void RdcuClAwWaitSignal(void *object)
+{
+    while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {
+        g_now++;
+    }
 }
 
 #define MAX_TIMERS 16
@@ -486,6 +527,13 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT d, PIRP irp)
     PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(irp);
     CHECK(d == &g_lower);
     g_passedDown++;
+    if (g_earlyStartWait && sl->MajorFunction == IRP_MJ_PNP &&
+        sl->MinorFunction == IRP_MN_START_DEVICE && sl->CompletionRoutine != NULL) {
+        g_pendingLower = d;
+        g_pendingStart = irp;
+        irp->IoStatus.Status = STATUS_PENDING;
+        return STATUS_PENDING;
+    }
     irp->IoStatus.Status = STATUS_SUCCESS;
     if (sl->CompletionRoutine != NULL) {
         PIO_COMPLETION_ROUTINE r = sl->CompletionRoutine;
@@ -904,6 +952,38 @@ static void StartDriver(int vmm, int nt)
     CHECK(g_image == (PVOID)&g_drv);
 }
 
+static void TestEarlyStartWait(void)
+{
+    NTSTATUS s;
+    ULONG before = g_now;
+
+    CHECK(g_drv.DriverExtension->AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
+    g_fdo = g_devs[g_ndevs - 1];
+    g_earlyStartWait = 1;
+    s = Pnp(IRP_MN_START_DEVICE);
+    Check(s == STATUS_SUCCESS && !g_earlyStartWait && g_pendingStart == NULL && g_now - before == 1,
+          __FILE__, __LINE__, "early start wait: the serial driver waits for the lower completion");
+    /* A broken wait leaves a completion whose stack event has gone. */
+    g_pendingStart = NULL;
+    g_earlyStartWait = 0;
+    CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
+}
+
+static void TestEarlyRemoveWait(void)
+{
+    NTSTATUS status;
+
+    g_captureNoHolds = 1;
+    CHECK(g_drv.DriverExtension->AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
+    g_fdo = g_devs[g_ndevs - 1];
+    CHECK(g_noHolds != NULL);
+    g_holdWaitReturned = 0;
+    status = Pnp(IRP_MN_REMOVE_DEVICE);
+    Check(status == STATUS_SUCCESS && g_holdWaitReturned && g_noHolds == NULL && g_fdo->Deleted,
+          __FILE__, __LINE__, "early serial removal wait: wait for the last hold before deleting the device");
+    g_noHolds = NULL;
+}
+
 /* Under VMM: the VCOMM side serves a device only with RdcUsbSerialVcomm 1
    read at its start; registered once, each port's name added once and
    kept across a removal (record 0013, questions 181 and 184). */
@@ -966,6 +1046,8 @@ static void TestSides(void)
     /* the named device that keeps the image, made at DriverEntry */
     CHECK(g_ndevs == ndevs + 1 && WIs(g_devs[ndevs]->Name, "\\Device\\RdcuSerialVcomm") &&
           !(g_devs[ndevs]->Flags & DO_DEVICE_INITIALIZING));
+    TestEarlyStartWait();
+    TestEarlyRemoveWait();
     TestVcommStart();
     /* a second copy of the image finds the name taken and does not begin */
     {

@@ -10,7 +10,7 @@ They run on Windows 98 Second Edition and later, with Windows' own USB drivers o
 
 The easiest way is through rdc-usb-windows' Setup, which offers these drivers and installs the right ones for your Windows.
 
-To install by hand, use the [latest release](releases/): Release 1 (0.1.8.0), 2026-12-15. Pick the folder for your device, then the folder for your Windows, and point Device Manager's "Have Disk" at it:
+To install by hand, use the [latest release](releases/): Release 1 (0.1.9.0), 2026-12-18. Pick the folder for your device, then the folder for your Windows, and point Device Manager's "Have Disk" at it:
 
 | Folder | For |
 |---|---|

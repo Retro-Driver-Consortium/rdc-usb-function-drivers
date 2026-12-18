@@ -1047,9 +1047,15 @@
    "sha1": "59c34bfc6b6b80c5b57d36e2b8cd132971848564",
    "code": true,
    "text": [
-    "            BulkData(u, x->Buf, X->Actual, x->Size);"
+    "            BulkData(u, x->Buf, X->Actual, x->Size);",
+    "        } else {",
+    "            u->FillErr = 1;",
+    "            u->Gap = 1;",
+    "            u->PayloadLeft = 0;",
+    "            u->PendingEof = 0;",
+    "            u->BulkSkip = X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc;"
    ],
-   "reason": "As above, for a bulk transfer."
+   "reason": "As above, for a bulk transfer. A bulk failure flags the frame and forgets the split payload while streaming. A short-transfer error already ends the payload (issue 0008)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1062,9 +1068,13 @@
    "sha1": "6241b6ec668c342de0a877bc18b37cf26e5f6758",
    "code": true,
    "text": [
-    "    tok = RdcuClLock(u->Host);"
+    "    tok = RdcuClLock(u->Host);",
+    "    /* The stop can still use the halt mark while it waits for submissions. */",
+    "    if (X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&",
+    "        X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE)",
+    "        u->BulkFailed = 1;"
    ],
-   "reason": "One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns."
+   "reason": "Lock the transfer bookkeeping (question 835). Failed bulk completions other than short, cancelled, gone or kept mark the pipe for halt clearing even during the stop's wait for submissions. Frame assembly stays stopped (issue 0008)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1403,9 +1413,9 @@
     "    RDCUCL_TOKEN tok;",
     "    RDCUCL_STATUS r;",
     "    RDCUCL_PIPE *p;",
-    "    BOOLEAN lost;"
+    "    BOOLEAN lost, reset;"
    ],
-   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments."
+   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. The local reset flag carries the bulk failure mark out of the lock (issue 0008)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1510,6 +1520,8 @@
     "        p = u->Pipe;",
     "        lost = u->PipeLost;",
     "        busy = u->ResetsDrained != u->ResetGen;",
+    "        reset = (BOOLEAN)(!lost && p != NULL && u->BulkFailed);",
+    "        if (reset) u->BulkFailed = 0;",
     "        RdcuClUnlock(u->Host, tok);",
     "        if (lost) {",
     "            /* a reset closed, or may have closed, the pipe: once every reset begun has drained,",
@@ -1528,6 +1540,14 @@
     "            break;",
     "        }",
     "        if (p == NULL) break;",
+    "        if (reset) {",
+    "            /* A bulk-only interface has no other alternate to clear a halt. */",
+    "            RdcuClPipeReset(p);",
+    "            tok = RdcuClLock(u->Host);",
+    "            lost = u->PipeLost;                    /* a device reset may have run during the wait */",
+    "            RdcuClUnlock(u->Host, tok);",
+    "            if (lost) continue;",
+    "        }",
     "        r = RdcuClPipeClose(p);",
     "        if (r == RDCUCL_E_BUSY) {",
     "            if (!Wait) return;",
@@ -1537,7 +1557,7 @@
     "        if (r == RDCUCL_E_KEPT) u->Kept = TRUE;",
     "        break;"
    ],
-   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments."
+   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. A live bulk pipe marked by a failed transfer gets one halt-clear attempt before close, since it has no other alternate to select. The close decides the result, with the lost-pipe check repeated after the reset can wait (issue 0008)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2778,9 +2798,10 @@
    "sha1": "9ee88137b6f9a0831047933b05e97f60d611a227",
    "code": true,
    "text": [
-    "    UCHAR       Fid, FidValid, FillErr, FillOver, FillStill;"
+    "    UCHAR       Fid, FidValid, FillErr, FillOver, FillStill;",
+    "    UCHAR       Gap;"
    ],
-   "reason": "FillStill: the payload header's still bit, set on any payload of the frame and published with it (record 0044, section 22; question 1116)."
+   "reason": "FillStill: the payload header's still bit, set on any payload of the frame and published with it (record 0044, section 22; question 1116). Gap remembers missing payloads until an intact header (issue 0008)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3225,6 +3246,7 @@
     "    u->Fill = 0; u->Ready = 1; u->Read = 2;",
     "    u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0; u->FillStill = 0;",
     "    u->BulkPayload = payload; u->PayloadLeft = 0; u->PendingEof = 0; u->DeferEof = 0;",
+    "    u->BulkSkip = 0; u->BulkFailed = 0; u->Gap = 0;",
     "    u->ReadyLen = 0;",
     "    /* the largest transfer the layer below takes, where it says (in place of the controller's) */",
     "    if (RdcuClDevQuery(u->Dev, RDCUCL_Q_MAX_TRANSFER, &maxXfer) != RDCUCL_OK) maxXfer = 0;",
@@ -3335,7 +3357,7 @@
     "    return USB_OK;",
     "}"
    ],
-   "reason": "The start written over the lower edge (questions 833 to 836), with the probe's negotiated answer checked before the commit and the exact size computed with its overflow checked (record 0044, section 22; questions 1114 and 1118)."
+   "reason": "The start written over the lower edge (questions 833 to 836), with the probe's negotiated answer checked before the commit and the exact size computed with its overflow checked (record 0044, section 22; questions 1114 and 1118). Starting clears the bulk discard, bulk failure mark and gap state (issue 0008)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3530,6 +3552,83 @@
     "}"
    ],
    "reason": "The descriptor checks uvc98 has and the core lacks, written new from the class specification (record 0044, section 22; questions 1110 to 1113): the VS input header looked for and held to its bNumFormats and bControlSize, its wTotalLength bounding the whole class block (a descriptor that runs past it ends the walk), a bad format or frame left out and logged and a format that keeps no frame removed, a reused slot's MJPEG flag and bits per pixel cleared in each direction, and the endpoint checks (the header's address only, its reserved bits 6 to 4 clear and a nonzero number, no isochronous endpoint at alternate 0, the reserved fourth transaction encoding refused, wMaxPacketSize's reserved bits clear, high-bandwidth sizes, one transaction at full speed)."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    113,
+    113
+   ],
+   "sha1": "bd1a42c2b52509536f2b4a3818e05fcab1566e1f",
+   "code": true,
+   "text": [
+    "    ULONG       BulkPayload, PayloadLeft;",
+    "    ULONG       BulkSkip;",
+    "    UCHAR       BulkFailed;"
+   ],
+   "reason": "BulkSkip bounds the discarded bulk bytes after a failed completion, and BulkFailed remembers when a stop needs to clear a halt (issue 0008)."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    392,
+    392
+   ],
+   "sha1": "c7e83ab87b937571ac74bdb778df1945c93977a4",
+   "code": true,
+   "text": [
+    "    if (u->BulkSkip) {",
+    "        ULONG packet = GET16(u->BulkEp + 4) & 0x7FF;",
+    "        /* A short packet ends a payload (USB 2.0, 5.8.3). Bound the",
+    "           discard for cameras that never send one. */",
+    "        if (len < size || (packet && len % packet != 0) || len >= u->BulkSkip) u->BulkSkip = 0;",
+    "        else u->BulkSkip -= len;",
+    "        return;",
+    "    }",
+    "    if (u->PayloadLeft) {"
+   ],
+   "reason": "Discard bulk bytes until a payload end or the bound after a failed transfer (issue 0008)."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    418,
+    418
+   ],
+   "sha1": "c70315ce4566d73340774014e8bf47293780f05a",
+   "code": true,
+   "text": [
+    "    if (u->FidValid && (fl & 1) != u->Fid) {",
+    "        FrameDone(u);",
+    "        if (u->Gap) u->FillErr = 1;               /* the new frame may have lost its start */",
+    "    }",
+    "    u->Gap = 0;"
+   ],
+   "reason": "Carry a gap across the first intact header if the frame ID toggled (issue 0008)."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    448,
+    448
+   ],
+   "sha1": "beb6502e06221ecdce9e3af87ef0f11a8a04f473",
+   "code": true,
+   "text": [
+    "                } else if (x->Pkt[i].Status != USB_OK) {",
+    "                    u->FillErr = 1;",
+    "                    u->Gap = 1;",
+    "                }"
+   ],
+   "reason": "A failed isochronous packet can leave a gap across frames (issue 0008)."
   }
  ]
 }

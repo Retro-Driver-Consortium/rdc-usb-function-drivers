@@ -148,6 +148,8 @@ NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG title, ULONG type
 #define PASSIVE_LEVEL 0
 #define DISPATCH_LEVEL 2
 KIRQL KeGetCurrentIrql(void);
+PVOID KeGetCurrentThread(void);
+ULONG RdcuTestVmmVersion(void);
 
 #define FILE_DEVICE_UNKNOWN 0x00000022UL
 #define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)

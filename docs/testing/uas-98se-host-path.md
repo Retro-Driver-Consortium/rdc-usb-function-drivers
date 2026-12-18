@@ -125,3 +125,51 @@ passed its LE checks. The installation leaves `RdcUsbUasPerf` off by
 default. A Windows 98 SE run is still needed to measure the inline
 entry, preamble and async pop and to attribute the earlier 52 us
 reading of `d`.
+
+### Idle watchdog and start policy (record 0104)
+
+On the build host, the IOS side suite (`scripts/test-msis.ps1`) passed
+with MSVC 6.0, Open Watcom 2 and WDK 7.1, including the MSVC and Watcom
+preamble counter builds. The fake one-shot was programmed once for
+forty single-in-flight commands. The tests also read late DONE, the
+eight-action continuation, earlier and wrapped deadlines, normal and
+missed expiry, timeout, removal and stopped ingress. All 286 altered
+copies were caught, including idle cancel, skipping a due action in the
+final scan, omitting the final scan, dropping the continuation, ignoring
+an earlier deadline and retaining an overdue due time while idle. The
+UAS front end suite (`scripts/test-uasfe.ps1`) passed and caught all
+325 altered copies. Its policy cases observed one answer or refusal log
+per start. The storage front end suite (`scripts/test-mswd.ps1`) and the
+URB adapter and UAS core host suites (`scripts/test-urbad.ps1 -NoMutants`
+and `scripts/test-uas.ps1 -NoMutants`) passed. The adapter fixture read
+streams QUERY acceptance and fallback on refusal. These were build-host
+readings.
+
+Guest readings of the two candidate packages (emulator, single; the table
+and the failures are in rdc-usb-windows `docs/testing/uas-per-command-readings.md`):
+Windows 98 SE, the UAS driver on rdc-usb-windows's xHCI driver, hot-plug,
+copy and compare, Safely Remove and controller restart, with the map pump
+off: pass; with it on: pass on the rerun. The 30-minute load with a forced
+detach, the interrupted I/O, the replug and the compare passed on both
+candidates (the pump-on leg passed in full; the Bulk-Only half of the
+pump-off leg stopped at rdc-usb-windows issue 0103). The same hot-plug,
+copy, Safely Remove and restart reading on Windows XP passes on both
+candidates, as does the 30-minute load there; the inbox XP EHCI stack with
+the UAS disk (the foreign-stack policy) passes, the surprise removal on
+Windows ME passes on both, and standby with the mounted UAS disk passes on
+Windows XP (S3 entered and left, the disk read after, still bound); the
+Windows 2000 non-ACPI profile with the UAS disk passes on both (the UAS
+binding and a fresh read; standby and hibernation are not served there). The stalled-device reading of section 5 has a rig (a
+block backend held by the host): on the installed 0.1.8.0 and on both
+candidates a read held that way does not return after the release. The
+driver answers the held read and the ones behind it with IORS_TIME_OUT about
+20 s after it was issued and the disk is read again after the device reset,
+and the emulated limit holds nothing by then, so the hang is above the
+driver (Windows 98 SE's I/O supervisor and file system with the timed-out
+read) and is the same with and without the candidates. It is recorded as a known
+limitation with no regression from the candidates (as on 0.1.8.0), and is
+cross-referenced to rdc-usb-windows issue 0103, whose lane is checking the
+shared I/O supervisor and file system path after a timeout. Windows 98 SE and ME
+standby could not be read (QEMU does not enter the S1 state those systems
+ask for; the UAS disk read before and after the sleep call), and the
+Bulk-Only readings are not read here.

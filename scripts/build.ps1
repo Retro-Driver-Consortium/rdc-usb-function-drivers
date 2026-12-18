@@ -56,6 +56,7 @@
 #      (these checks run before the arrival checks, in this order: the
 #      settings check scripts\check-settings.py, its self-test and
 #      scripts\test-check-settings.py's synthetic trees and altered copies;
+#      the keyboard logging check scripts\check-keylog.py and its self-test;
 #      then the still image INF scripts\check-ptpinf.py, its altered copies
 #      with it; then the MIDI and audio INFs scripts\check-midinf.py, its altered
 #      copies with it; and the UAS INF scripts\check-uasinf.py, its altered
@@ -611,6 +612,8 @@ $steps = @(
     @{ Name = "check: the settings are documented"; Run = (Python-Step "check-settings.py" @()) },
     @{ Name = "check: the settings check, its self-test"; Run = (Python-Step "check-settings.py" @("--self-test")) },
     @{ Name = "check: the settings check, its synthetic trees and altered copies"; Run = (Python-Step "test-check-settings.py" @()) },
+    @{ Name = "check: keyboard input stays out of logs"; Run = (Python-Step "check-keylog.py" @()) },
+    @{ Name = "check: the keyboard logging check, its self-test"; Run = (Python-Step "check-keylog.py" @("--self-test")) },
     @{ Name = "check: the Windows ME PTP camera INF"; Run = (Python-Step "check-ptpinf.py" @("--self-test")) },
     @{ Name = "check: the MIDI and audio INFs"; Run = (Python-Step "check-midinf.py" @("--self-test")) },
     @{ Name = "check: the UAS INF"; Run = (Python-Step "check-uasinf.py" @("--self-test")) },

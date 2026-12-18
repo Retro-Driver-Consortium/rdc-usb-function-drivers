@@ -203,13 +203,32 @@ One ring a stream, as `uacstream.h`'s, in nonpaged memory allocated with the str
 
 ### 12.6 The KS states and the gate (question 1041)
 
-The glue's gate is the MIDI front end's (question 778): every call that reaches the table enters it; the stop closes it, waits for every call inside to leave, then stops and deletes the host. RUN runs `RdcuAuClStart` on the executor (`RdcuClWhCall`) with the stream's start and the glue's callbacks; leaving RUN (PAUSE, ACQUIRE or STOP) runs `RdcuAuClStop`; so a start and a stop never run beside the table's `Work` (question 775). One stream a direction, as `uacstream.h`'s gate. A stream the core ends by itself (the device gone, feedback lost, a suspend, a peer's reset: its `Ended`) is marked; its position stands still, and its next RUN starts it again, as `uacwdm.cpp`'s next `Run` did. RUN's answers: `RDCUCL_OK` success; `RDCUCL_E_PARAM` `STATUS_NOT_SUPPORTED`; `RDCUCL_E_BUSY` `STATUS_DEVICE_BUSY`; `RDCUCL_E_NOMEM` `STATUS_INSUFFICIENT_RESOURCES`; any other (a suspend, the device gone or silent, the detach begun, a closed gate) `STATUS_DEVICE_NOT_READY`, as `uacwdm.cpp`'s `Run` answered a device it could not reach. Leaving RUN always succeeds.
+The glue's gate is the MIDI front end's (question 778): every call that reaches the table enters it; the stop closes it, waits for every call inside to leave, then stops and deletes the host. RUN runs `RdcuAuClStart` on the executor (`RdcuClWhCall`) with the stream's start and the glue's callbacks; leaving RUN (PAUSE, ACQUIRE or STOP) runs `RdcuAuClStop`; so a start and a stop never run beside the table's `Work` (question 775). One stream a direction, as `uacstream.h`'s gate. A stream the core ends by itself (the device gone, feedback lost, a suspend, a peer's reset: its `Ended`) is marked; its position stands still, and its next RUN starts it again, as `uacwdm.cpp`'s next `Run` did. RUN's answers: `RDCUCL_OK` success; `RDCUCL_E_PARAM` `STATUS_NOT_SUPPORTED`; `RDCUCL_E_BUSY` `STATUS_DEVICE_BUSY`; `RDCUCL_E_NOMEM` `STATUS_INSUFFICIENT_RESOURCES`; any other (a suspend, the device gone or silent, the detach begun, a closed gate) `STATUS_DEVICE_NOT_READY`, as `uacwdm.cpp`'s `Run` answered a device it could not reach. Leaving RUN always succeeds. If the host refuses a halt on the turn owner's thread, the glue posts
+a stop with a copy of the stream number and marks the stream no longer
+running. The stop runs before later calls and Work. RUN publishes its wire
+format and clears its end state on the admitted turn before the core
+can call back. If the call is refused or the core start fails, the
+previous wire format and end state stand. The host test reenters RUN
+with a second format while a posted stop is pending. A failed allocation
+is logged and marks the stream ended under the direction lock. The glue
+keeps Running and the stream number so the next RUN stops the old stream
+before starting the next one. If the host refuses
+the stop before a restart, RUN answers STATUS_DEVICE_BUSY and leaves
+the old stream's state as it was.
 
 The engine's callbacks reach the stream's ring through the glue: each direction publishes its ring to them under a spin lock of the direction, a callback counted while it uses it; a stream's close stops it, then takes its ring away and waits for a callback still in its notification, so no callback touches a ring that is freed, also when the stop was refused because the detach had begun (`RdcuAuEsStop` calls none of the callbacks, but the table's `Detach` may tell a stream's end through `Ended`, by `AuAfterReset`; the guard covers `Ended` as it covers `Fill`, `Data` and `Progress`). The ring's own lock is a second spin lock, held only for its cursors and copies; PortCls's notification is asked with neither held, since PortCls may read the position from inside it.
 
 ### 12.7 Power and PnP (questions 1042 and 1043)
 
-**Power** (question 1042): the adapter's `PowerChangeState` runs the table's `Suspend` through `RdcuClWhSuspend` when the device leaves D0 and `Resume` through `RdcuClWhResume` when it is back, each once for a change (question 776), as the MIDI front end does. The suspend ends every running stream, told `RDCUCL_E_CANCELLED` (question 1013); a RUN after the resume starts it again; a RUN while suspended answers not ready. This is `uacwdm.cpp`'s `PowerLocal`, which drained its streams in every state other than D0 for its host's next `Run`.
+**Power** (question 1042): the adapter's `PowerChangeState` runs the table's `Suspend` through `RdcuClWhSuspend` when the device leaves D0 and `Resume` through `RdcuClWhResume` when it is back, each once for a change (question 776), as the MIDI front end does. The suspend ends every running stream, told `RDCUCL_E_CANCELLED` (question 1013); a RUN after the resume starts it again; a RUN while suspended answers not ready. This follows `uacwdm.cpp`'s `PowerLocal`, which drained its streams in every state other than D0 for its host's next `Run`.
+
+When the turn owner's Suspend or Resume call answers RDCUCL_E_BUSY,
+the glue posts the power entry and records the requested power state
+if the post succeeds. The power entry runs before later turns, including
+on an audio function with shared MIDI children. The device may leave
+D0 before the posted Suspend runs because the turn owner cannot wait.
+A failed allocation
+is logged and leaves the glue's power state as it was.
 
 **PnP** (question 1043): a query to stop is refused (no resources to rebalance, no restart path, as the MIDI front end); a stop, a surprise removal and a removal shut the device down first (the gate closed, the host stopped) and are then passed to PortCls, as `uacwdm.cpp` passes them; at a removal the adapter's reference is dropped first. Streams still open after the shutdown answer at the closed gate: RUN not ready, leaving RUN taken, the position standing still. That a client can then stop and close them after a surprise removal passed to PortCls is `uacwdm.cpp`'s experience on 2000 and later; the MIDI front end records the contrary for PortCls's MIDI port on 2000 (`rdcumdwd.cpp`, at its surprise removal), so the guest round reads it (section 12.10).
 

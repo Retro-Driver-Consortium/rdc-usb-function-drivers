@@ -167,3 +167,74 @@ descriptor length or retain the old high byte of `wTotalLength`.
 | Script | Result |
 |---|---|
 | `scripts/test-urbad.ps1` | MSVC 6.0 (C, optimized C and C++ as applicable), Open Watcom 2 and WDK 7.1 amd64: `rdcuclwt` 792, `rdcuclwx` 576, `rdcumsbw` 709 and `rdcumdwt` 675 checks on each applicable leg, all 0 failures. Altered copies caught: 99 of 99 pure, including both new copies, 124 of 124 kernel, 12 of 12 Bulk-Only proof and 16 of 16 MIDI glue. Exit 0. |
+
+## Borrowed executor (issue 0103)
+
+The build-host tests use the fake WDM kernel. No guest was used
+for these readings.
+
+| Rule | Reading in `rdcuclwx` | Altered copy in `test-urbad.ps1` |
+|---|---|---|
+| T1 | Work and an upward call own the turn through their entry. The executor's idle wait starts with TurnFree signalled. Work stays serialized through transfer completion and handback. | `work-releases-turn-early` |
+| T2 | The watchdog ages pending work. A scheduler checkpoint returns the idle executor just before relief tries to admit Work. The executor takes that Work. The Windows 95 and NT cases keep a single executor. | `watchdog-ages-idle`, `relief-admits-after-handback`, `relief-starts-on-95` |
+| T3 | The fake kernel reenters a call from a bounded wait on each turn owner. The call answers busy without entering its callback. A wake on the owner brings forward the next Work. A nested disk request while Work owns the turn waits to the modelled timeout. | `turn-owner-queues-call` |
+| T4 | The fake kernel reenters a call on the idle executor. Relief serves it and the caller gets its answer before the watchdog would take over. | `relief-no-nested-call` |
+| T5 | The fake dispatcher checks the runner's waits for a bound and checks for a held lock at every wait. Deferred yields only through the test scheduler checkpoint. | `turn-makes-unbounded-wait` |
+| T6 | Stop publishes Cancel with admission closed, rejects queued calls and cancels both a ready transfer wait and a transfer result which the dispatcher selected just before Stop. Detach runs once, on the executor, after the last turn and both thread ends. | `stop-cancel-after-call-answers`, `stop-wait-returns-selected-transfer`, `stop-wait-consumes-synchronization-event`, `relief-stop-answers-queued-call-ok`, `detach-skips-deferred-end` |
+
+The Deferred checkpoint preempts an admitted Deferred while relief
+owns a turn. Stop cancels that turn, and the scheduler resumes
+Deferred when the executor reaches its end fence. The altered
+copy that moves the join after Detach fails the exit-order check.
+
+The `test-urbad.ps1` source check catches an altered `WhTakeTurn`
+annotation that claims PASSIVE_LEVEL while HostLock is held.
+The audio glue suite checks that a failed halt post marks the running
+stream ended and that the next RUN stops it before starting a second
+format. It also checks that a busy restart preserves the old stream and
+that RUN with a second format keeps the old callback state while a posted
+stop still waits for its turn.
+
+Earlier borrowed-executor runs also covered the class contract, XP and
+NT storage, and the Realtek reader.
+
+## Early dispatcher returns (issue 0103)
+
+The fake kernel returns early from the idle executor's bounded wait or
+from the caller's wait inside `RdcuClWhCall` as the host switches to stall
+waits and the model stops delivering timer signals. The retry stalls
+for 1 ms and Stop joins every thread. Restoring a timer-backed retry
+in either path hits the check for a delay that cannot finish. A separate
+zero-bound poll receives an unnamed status and answers `STATUS_TIMEOUT`.
+
+The finite wait retains its bound after an unnamed result, and the
+deferred thread still delivers a later timer request. The front-end
+suites read the audio Idle fence, the printer port assignment gate,
+printer and serial NoHolds, and the video JobReady and Exited waits.
+They also read the lower start waits of storage and HID and the end
+wait of the UAS worker.
+
+### Build-host runs for both issue 0103 sections
+
+Every unaltered leg below reported zero failures. Each named altered copy
+exited 1 at its expected check.
+
+| Suite | Toolchains | Checks | Altered copies caught | Early-wait altered copies | Exit |
+|---|---|---|---|---|---|
+| `scripts/test-urbad.ps1 -AlterJobs 10` | MSVC 6.0, Open Watcom 2, WDK 7.1 amd64 | `rdcuclwt` 798, `rdcuclwx` 2168 (plain), 1664 (inline-off), 2380 (iso-trace), 2177 (heartbeat), 6123 (x86 ticks), 11359 (MSVC and Watcom perf), 10855 (perf-inline-off), 11363 (perf-loge9), 6121 (amd64 ticks), `rdcumsbw` 1355, `rdcumdwt` 1399 | 102 of 102 pure, 276 of 276 kernel, 15 of 15 Bulk-Only proof, 27 of 27 MIDI glue | `aw-idle-retry-timer`, `wh-call-retry-timer`, `aw-zero-returns-unnamed-result`, `aw-stall-accepts-unnamed-result` | 0 |
+| `scripts/test-aufw.ps1` | MSVC 6.0, Open Watcom 2, WDK 7.1 amd64 | `rdcuaufw` 1388, `rdcuaups` 21 | 30 of 30 | `early-idle-wait` | 0 |
+| `scripts/test-printer.ps1` | MSVC 6.0, Open Watcom 2 | `rdcuprtp` 95, `rdcuprte` 1046, `rdcuprwt` 11903 | 53 of 53 engine per compiler, 40 of 40 front end per compiler | `early-assign-wait`, `early-noholds-wait` | 0 |
+| `scripts/test-srnt.ps1` | MSVC 6.0, Open Watcom 2 | `rdcusrtn` 132, `rdcusrvt` 2167, `rdcusrwt` 2303 | 82 of 82 | `early-noholds-wait` | 0 |
+| `scripts/test-serial.ps1` | MSVC 6.0, Open Watcom 2, WDK 7.1 amd64 | `rdcusrtv` 200597, `rdcusrth` 88 (msvc6/ow), 89 (wdk64), `rdcusrtn` 32 (msvc6/ow), 33 (wdk64), `rdcusrto` 35 (msvc6/ow), 36 (wdk64), `rdcusrte` 1664 | 98 of 98 per compiler | - | 0 |
+| `scripts/test-videosm.ps1` | MSVC 6.0, Open Watcom 2 | `rdcuvdtw` 585, 2000 DDK compile and 59 externals checked | 61 of 61 per compiler | `early-job-wait`, `early-exit-wait` | 0 |
+| `scripts/test-uasfe.ps1 -AlterJobs 6` | MSVC 6.0, Open Watcom 2, WDK 7.1 amd64 | `rdcuomct` 379, `rdcuastw` 422, `rdcuastf` 112, `rdcuaswt` 19290 (msvc6-c/msvc6-o2/ow), 19283 (msvc6-inline-off), 16976 (wdk71-amd64), `rdcuastb` 81 | 326 of 326 | - | 0 |
+| `scripts/test-msfe.ps1` including `test-mswd.ps1` | MSVC 6.0, Open Watcom 2, WDK 7.1 amd64 | `rdcumsft` 68, `rdcumswt` 4190 (msvc6-c), 9979 (msvc6-o2/msvc6-boot-c/ow), 1250 (wdk71-amd64), IOS Direct modes 0, 1 and 2 and the IOS route checks | 30 of 30 pure front end, 113 of 113 WDM, 23 of 23 IOS-side, 6 of 6 IOS routes | - | 0 |
+| `scripts/test-hidmini.ps1` | MSVC 6.0, Open Watcom 2, WDK 7.1 amd64 | `rdcuhmwt` 193, `rdcuhdtm` 276, `rdcuhdth` 97 | 38 of 38 | - | 0 |
+
+The serial core's existing run-beside-run altered copies that did not
+terminate were stopped after at least 60 seconds. The unaltered legs
+finished under their own control.
+
+The 13 arrival checks exited 0. The snapshot check verified 76 historical
+evidence rows, and the UAS check placed all 192 functions in the engine map.
+The provenance and text checks also exited 0.

@@ -81,6 +81,7 @@ None. The driver reads no registry value.
 - The still pin and the camera's button are not served.
 - MJPEG frames are passed through, not decoded; a program needs its own decoder.
 - One capture stream at a time is served for each camera.
+- On Windows 98 SE, unplugging a camera while the viewer previews can leave the viewer open and Windows unable to finish shutting down; close the viewer before you unplug the camera, and if Windows hangs, switch the computer off.
 
 **Windows 2000 (draft).** On Windows 2000 SP4's own USB stack, a camera
 whose first interface is VideoControl binds as one device and provides

@@ -53,6 +53,7 @@
 #include <strmini.h>
 #include <ksmedia.h>
 #include "rdcuclwh.h"
+#include "rdcuclaw.h"
 #include "rdcuplat.h"
 #include "rdcuvdco.h"
 #include "rdcuvdfl.h"
@@ -1002,7 +1003,7 @@ static VOID VsThread(PVOID Context)
     }
     KeSetEvent(&d->BootDone, IO_NO_INCREMENT, FALSE);
     for (;;) {
-        KeWaitForSingleObject(&d->JobReady, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&d->JobReady);
         if (d->Job == VS_JOB_EXIT) break;
         if (d->Job == VS_JOB_MAP) VsMapJob(d);
         else if (d->Job == VS_JOB_FILL) VsFillJob(d);
@@ -1028,7 +1029,7 @@ static VOID VsThread(PVOID Context)
 static VOID VS_STDCALL VsJoinBody(VS_JOIN *j)
 {
     VS_DEV *d = j->Dev;
-    KeWaitForSingleObject(&d->Exited, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&d->Exited);
     if (d->ThreadObj) {
         KeWaitForSingleObject(d->ThreadObj, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(d->ThreadObj);
@@ -1055,7 +1056,7 @@ static void VsJoinAsk(VS_DEV *d)
     d->Join.Dev = d;
     d->JoinOk = FALSE;
     ExQueueWorkItem(&d->JoinItem, DelayedWorkQueue);
-    KeWaitForSingleObject(&d->Join.Done, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&d->Join.Done);
 }
 
 /* The end's LowToHigh step, inside the serialization: the join's item has
@@ -1212,9 +1213,9 @@ static VOID STREAMAPI VsLow(PVOID Context)
     d->Boot.Dev = d;
     ExInitializeWorkItem(&d->Item, VsBootItem, &d->Boot);
     ExQueueWorkItem(&d->Item, DelayedWorkQueue);
-    KeWaitForSingleObject(&d->Boot.Done, Executive, KernelMode, FALSE, NULL);
+    RdcuClAwWaitSignal(&d->Boot.Done);
     if (d->ThreadMade) {
-        KeWaitForSingleObject(&d->BootDone, Executive, KernelMode, FALSE, NULL);
+        RdcuClAwWaitSignal(&d->BootDone);
         if (!NT_SUCCESS(d->BootStatus)) {
             VsJoinAsk(d);
             while (!d->JoinOk) {

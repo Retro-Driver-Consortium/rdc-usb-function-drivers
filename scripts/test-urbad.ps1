@@ -225,6 +225,184 @@ $KMutants = @(
     @{ Name = "tick-retry-skipped"; File = "rdcuclck.h"; Tick = $true;
        Old = "attempt < 2"; New = "attempt < 1";
        Expected = "tick carry: the other reader publishes on both samples" },
+    @{ Name = "ntkern-executor-timed-wait"; File = "rdcuclwh.c"; Show = $true;
+       Old = '        (void)RdcuClAwWaitMs(2, objs, ms);';
+       New = '        { LARGE_INTEGER due = WhDue(ms); (void)KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, &due, NULL); }' },
+    @{ Name = "aw-event-wait-no-retry"; File = "rdcuclaw.c"; Show = $true;
+       Old = 'while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) {';
+       New = 'while (KeWaitForSingleObject(object, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) { if (object != NULL) break;';
+       Expected = "early wait: start waits for Attach" },
+    @{ Name = "aw-due-accepts-unnamed-result"; File = "rdcuclaw.c"; Show = $true;
+       Old = 'if ((ULONG)(r - STATUS_WAIT_0) <= n) {';
+       New = 'if ((ULONG)(r - STATUS_WAIT_0) <= n || r == STATUS_UNSUCCESSFUL) {';
+       Expected = "early wait: an unnamed result neither cancels nor shortens the finite wait" },
+    @{ Name = "aw-idle-retry-timer"; File = "rdcuclaw.c"; Show = $true;
+       Old = '/* Returned early, no object named. The timer keeps the bound. */' + "`r`n" + '        AwWaitRetry();';
+       New = '{ LARGE_INTEGER pause; pause.QuadPart = -10000; (void)KeDelayExecutionThread(KernelMode, FALSE, &pause); }';
+       Expected = "early idle wait: the retry needs no timer during removal" },
+    @{ Name = "wh-call-retry-timer"; File = "rdcuclwh.c"; Show = $true;
+       Old = 'RdcuClAwWaitSignal(&call.Done);';
+       New = 'while (KeWaitForSingleObject(&call.Done, Executive, KernelMode, FALSE, NULL) != STATUS_SUCCESS) { LARGE_INTEGER pause; pause.QuadPart = -10000; (void)KeDelayExecutionThread(KernelMode, FALSE, &pause); }';
+       Expected = "early call wait: the retry needs no timer during removal" },
+    @{ Name = "aw-zero-returns-unnamed-result"; File = "rdcuclaw.c"; Show = $true;
+       Old = 'return (ULONG)(r - STATUS_WAIT_0) < n ? r : STATUS_TIMEOUT;'; New = 'return r;';
+       Expected = "zero-bound wait: an unnamed status is reported as timeout" },
+    @{ Name = "aw-stall-accepts-unnamed-result"; File = "rdcuclaw.c"; Show = $true;
+       Old = 'if ((ULONG)(status - STATUS_WAIT_0) < (other != NULL ? 2UL : 1UL)) return status;';
+       New = 'if (status != STATUS_TIMEOUT) return status;';
+       Expected = "single-object stall wait: an unnamed status leaves the full bound" },
+    @{ Name = "wh-deferred-exits-on-early-wait"; File = "rdcuclwh.c"; Show = $true;
+       Old = 'if (WhDetaching(host)) {' + "`r`n" + '                break;';
+       New = 'if (r != STATUS_WAIT_0 + 1) {' + "`r`n" + '                break;';
+       Expected = "early wait: the later timer still runs Deferred" },
+    @{ Name = "wh-call-wait-no-retry"; File = "rdcuclwh.c"; Show = $true;
+       Old = 'RdcuClAwWaitSignal(&call.Done);'; New = '(void)KeWaitForSingleObject(&call.Done, Executive, KernelMode, FALSE, NULL);';
+       Expected = "early wait: call keeps its record until answered" },
+    @{ Name = "wh-stop-wait-no-retry"; File = "rdcuclwh.c"; Show = $true;
+       Old = 'RdcuClAwWaitSignal(&host->Exited);'; New = '(void)KeWaitForSingleObject(&host->Exited, Executive, KernelMode, FALSE, NULL);';
+       Expected = "early wait: stop retries before joining the executor" },
+    @{ Name = "relief-starts-on-95"; File = "rdcuclwh.c";
+       Old = "version == 0x040AUL || version == 0x045AUL"; New = "version >= 0x0400UL";
+       Expected = "join95: one executor and one deferred thread" },
+    @{ Name = "relief-not-started"; File = "rdcuclwh.c";
+       Old = "if (s == RDCUCL_OK && host->UseRelief &&"; New = "if (s == RDCUCL_OK && host->ExecThread == NULL && host->UseRelief &&";
+       Expected = "borrow: nested request completed by relief" },
+    @{ Name = "relief-no-nested-wake"; File = "rdcuclwh.c";
+       Old = "    host->WorkWanted = TRUE;`r`n    WhWakeRelief(host);"; New = "    host->WorkWanted = TRUE;";
+       Expected = "borrow: nested Work wake alerts relief immediately" },
+    @{ Name = "relief-no-nested-call"; File = "rdcuclwh.c";
+       Old = "    host->CallTail = call;`r`n    WhWakeRelief(host);"; New = "    host->CallTail = call;";
+       Expected = "borrow: nested call alerts relief immediately" },
+    @{ Name = "relief-no-nested-timer"; File = "rdcuclwh.c";
+       Old = "        WhArm(host);`r`n        WhWakeRelief(host);"; New = "        WhArm(host);";
+       Expected = "borrow: nested timer arm alerts relief immediately" },
+    @{ Name = "relief-watchdog-late"; File = "rdcuclwh.c";
+       Old = "#define WH_RELIEF_POLL_MS   250UL"; New = "#define WH_RELIEF_POLL_MS   3000UL";
+       Expected = "borrow: watchdog serves due Work" },
+    @{ Name = "relief-watchdog-early"; File = "rdcuclwh.c";
+       Old = "#define WH_RELIEF_AFTER_MS  500UL"; New = "#define WH_RELIEF_AFTER_MS  1UL";
+       Expected = "borrow: watchdog serves due Work" },
+    @{ Name = "relief-no-token"; File = "rdcuclwh.c";
+       Old = "    if (host->TurnOwner != NULL) {"; New = "    if (host->TurnOwner != NULL && host->ExecIdle) {";
+       Expected = "borrow: Work never overlaps" },
+    @{ Name = "relief-no-handback"; File = "rdcuclwh.c";
+       Old = "        host->ExecIdle = FALSE;`r`n        host->ExecBorrowed = FALSE;"; New = "        host->WatchPending = FALSE;";
+       Expected = "borrow: executor resumes after relief" },
+    @{ Name = "relief-admits-after-handback"; File = "rdcuclwh.c"; Show = $true;
+       Old = "    if (host->Detaching || (relief && (!host->ExecIdle || !host->ExecBorrowed))) {";
+       New = "    if (host->Detaching) {";
+       Expected = "borrow: executor resumes after relief" },
+    @{ Name = "watchdog-ages-idle"; File = "rdcuclwh.c"; Show = $true;
+       Old = "                    host->WatchSince = now;";
+       New = "                    host->WatchSince = now - WH_RELIEF_AFTER_MS;";
+       Expected = "borrow: watchdog ages pending work, not idle time" },
+    @{ Name = "work-releases-turn-early"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        WhTakeTurn(host);`r`n        host->WorkWanted = FALSE;";
+       New = "        WhTakeTurn(host);`r`n        WhReleaseTurn(host);`r`n        host->WorkWanted = FALSE;";
+       Expected = "borrow: Work holds the turn through its return" },
+    @{ Name = "detach-skips-deferred-end"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        /* the deferred thread ended before Detach is entered */`r`n        WhJoin(host, &host->Def, &host->DefExited);";
+       New = "        (void)host->Def;";
+       Setup = @{ Old = "        host->Cls->Detach(host->Inst);"; New = "        host->Cls->Detach(host->Inst);`r`n        if (host->DefThread) WhJoin(host, &host->Def, &host->DefExited);" };
+       Expected = "borrow: both thread exit events are signalled before Detach" },
+    @{ Name = "turn-makes-unbounded-wait"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        RdcuClAwWaitMs(1, &cancel, ms);";
+       New = "        (ms == 40 ? KeWaitForSingleObject(cancel, Executive, KernelMode, FALSE, NULL) : RdcuClAwWaitMs(1, &cancel, ms));";
+       Expected = "borrow: a turn uses only bounded waits" },
+    @{ Name = "relief-token-wait-unmarked"; File = "rdcuclwh.c";
+       Old = "            WhExecWait(host, objs, 0);"; New = "            (void)KeWaitForMultipleObjects(2, objs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);";
+       Expected = "borrow: nested request completed by relief" },
+    @{ Name = "relief-shares-executor-wake"; File = "rdcuclwh.c";
+       Old = "    objs[1] = &host->Relief;"; New = "    objs[1] = &host->Wake;";
+       Expected = "borrow: relief leaves the executor wake alone" },
+    @{ Name = "relief-loses-serving-wake"; File = "rdcuclwh.c";
+       Old = "        } else if (!host->WatchArmed) {";
+       New = "        } else if (!host->WatchArmed && !host->ExecBorrowed) {";
+       Expected = "borrow: external wake alerts the already serving relief" },
+    @{ Name = "relief-ignores-timed-turn"; File = "rdcuclwh.c";
+       Old = "        left = timed ? left : WH_TURN_IDLE;"; New = "        left = WH_TURN_IDLE;";
+       Expected = "borrow: relief runs timed Work while executor stays borrowed" },
+    @{ Name = "relief-polls-for-turn"; File = "rdcuclwh.c";
+       Old = "            WhExecWait(host, objs, 0);"; New = "            WhExecWait(host, objs, 2);";
+       Expected = "borrow: second request enters during an untimed token wait" },
+    @{ Name = "relief-watchdog-always-polls"; File = "rdcuclwh.c";
+       Old = "        left = WH_TURN_IDLE;"; New = "        left = WH_RELIEF_POLL_MS;";
+       Expected = "borrow: watchdog is dormant without pending work" },
+    @{ Name = "relief-watchdog-misses-pending-work"; File = "rdcuclwh.c";
+       Old = "        } else if (!host->WatchArmed) {`r`n            (void)KeSetEvent(&host->Relief, IO_NO_INCREMENT, FALSE);";
+       New = "";
+       Expected = "borrow: external wake starts the dormant watchdog" },
+    @{ Name = "watch-signals-while-armed"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        } else if (!host->WatchArmed) {"; New = "        } else {";
+       Expected = "watch: external wakes served by executor signal relief at most once" },
+    @{ Name = "watch-executor-signals-while-armed"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        if (!host->WatchArmed &&`r`n            (host->WorkWanted || host->WorkTimed || host->CallHead != NULL)) {";
+       New = "        if (host->WorkWanted || host->WorkTimed || host->CallHead != NULL) {";
+       Expected = "watch: external wakes served by executor signal relief at most once" },
+    @{ Name = "watch-waits-past-poll"; File = "rdcuclwh.c"; Show = $true;
+       Old = "                left = WH_RELIEF_POLL_MS;`r`n            }`r`n            host->WatchArmed = TRUE;";
+       New = "                (void)0;`r`n            }`r`n            host->WatchArmed = TRUE;";
+       Expected = "watch: relief caps the timed Work watch at one poll period" },
+    @{ Name = "watch-armed-when-dormant"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        host->WatchArmed = FALSE;"; New = "";
+       Expected = "watch: a wake signals relief after it goes dormant" },
+    @{ Name = "post-no-memory-ok"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        return RDCUCL_E_NOMEM;`r`n    }`r`n    WhQueue(host, call);";
+       New = "        return RDCUCL_OK;`r`n    }`r`n    WhQueue(host, call);";
+       Expected = "post: no memory leaves nothing queued" },
+    @{ Name = "post-corrupt-args"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        RdcuMemCopy(call->Context, args, size);";
+       New = "        RdcuMemCopy(call->Context, args, size);`r`n        if (size > sizeof(PVOID)) ((UCHAR *)call->Context)[sizeof(PVOID)] = 0;";
+       Expected = "post: copied arguments and FIFO order with a later call" },
+    @{ Name = "stop-runs-post"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);";
+       New = "        if (call->Posted) call->Fn(host->Inst, call->Context);`r`n        WhAnswer(call, RDCUCL_E_CANCELLED);";
+       Expected = "post: stop drops queued functions" },
+    @{ Name = "stop-leaks-post"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);";
+       New = "        if (!call->Posted) WhAnswer(call, RDCUCL_E_CANCELLED);";
+       Expected = "post: stop frees all queued records" },
+    @{ Name = "wait-leaves-timer"; File = "rdcuclaw.c"; Show = $true;
+       Old = "    (void)KeCancelTimer(&timer);"; New = "";
+       Expected = "timer: an event-ended wait leaves no active timer" },
+    @{ Name = "turn-owner-queues-call"; File = "rdcuclwh.c"; Show = $true;
+       Old = "    if (host->TurnOwner != NULL && KeGetCurrentThread() == host->TurnOwner) {";
+       New = "    if (host->ExecThread == NULL) {";
+       Expected = "borrow: same-owner call refused before enqueue" },
+    @{ Name = "null-turn-owner"; File = "rdcuclwh.c";
+       Old = "host->TurnOwner != NULL && KeGetCurrentThread() == host->TurnOwner";
+       New = "KeGetCurrentThread() == host->TurnOwner";
+       Expected = "call: a null thread cannot own an unheld turn" },
+    @{ Name = "relief-drains-before-turn"; File = "rdcuclwh.c";
+       Old = "    if (!relief) {`r`n        WhLogDrain();`r`n    }";
+       New = "    WhLogDrain();";
+       Expected = "borrow: relief runs the turn before draining the log" },
+    @{ Name = "relief-skips-log"; File = "rdcuclwh.c";
+       Old = "                WhLogDrain();";
+       New = "                (void)0;";
+       Expected = "borrow: relief delivers the log before handback" },
+    @{ Name = "stop-cancel-after-call-answers"; File = "rdcuclwh.c"; Show = $true;
+       Old = "    (void)KeSetEvent(&host->Cancel, IO_NO_INCREMENT, FALSE);`r`n    KeReleaseSpinLock(&host->HostLock, irql);`r`n    /* A nested caller may be holding the executor's idle wait. */`r`n    WhCancelCalls(host);";
+       New = "    KeReleaseSpinLock(&host->HostLock, irql);`r`n    WhCancelCalls(host);`r`n    (void)KeSetEvent(&host->Cancel, IO_NO_INCREMENT, FALSE);";
+       Expected = "borrow: Cancel published with detach admission" },
+    @{ Name = "stop-wait-returns-selected-transfer"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        RdcuClAwWaitMs(2, objs, ms);`r`n    if (WhDetaching(host)) {`r`n        if (r == STATUS_WAIT_0 + 1 && event->Synchronization) {`r`n            (void)KeSetEvent(&event->Event, IO_NO_INCREMENT, FALSE);`r`n        }`r`n        return RDCUCL_WAIT_CANCELLED;`r`n    }";
+       New = "        RdcuClAwWaitMs(2, objs, ms);";
+       Expected = "borrow: stop cancels the ready transfer wait" },
+    @{ Name = "stop-wait-consumes-synchronization-event"; File = "rdcuclwh.c"; Show = $true;
+       Old = "if (r == STATUS_WAIT_0 + 1 && event->Synchronization) {";
+       New = "if (r == STATUS_WAIT_0 + 1 && !event->Synchronization) {";
+       Expected = "borrow: a cancelled wait leaves the synchronization event set" },
+    @{ Name = "relief-stop-answers-queued-call-ok"; File = "rdcuclwh.c"; Show = $true;
+       Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);";
+       New = "        WhAnswer(call, host->UseRelief ? RDCUCL_OK : RDCUCL_E_CANCELLED);";
+       Expected = "borrow: stop answers a queued nested call" },
+    @{ Name = "relief-not-joined"; File = "rdcuclwh.c";
+       Old = "    WhJoin(host, &host->ReliefRef, &host->ReliefExited);"; New = "    (void)host->ReliefRef;";
+       Expected = "borrow: executor detaches once, all threads joined" },
+    @{ Name = "relief-no-first-turn-log"; File = "rdcuclwh.c";
+       Old = "    if (++host->ReliefTurns == 1) {"; New = "    if (++host->ReliefTurns == 2) {";
+       Expected = "borrow: one takeover log with the first turn count" },
     @{ Name = "clock-x86-carry-lost"; File = "rdcuclwh.c"; Tick = $true;
        Old = "return RdcuClTickMs(low, high, f);"; New = "(void)high; return RdcuClTickMs(low, 0, f);";
        Expected = "host clock: continuous across low-word wrap" },
@@ -377,8 +555,8 @@ $KMutants = @(
     @{ Name = "wh-heartbeat-leaves-dpc-queued"; File = "rdcuclwh.c"; Heartbeat = $true; Old = "(void)KeRemoveQueueDpc(&WhIoDpc);"; New = "(void)0;" },
     @{ Name = "control-in-short-over-length"; File = "rdcuclaw.c"; Show = $true; Old = "if (s == RDCUCL_OK || s == RDCUCL_E_SHORT) {"; New = "if (s == RDCUCL_OK) {" },
     @{ Name = "control-in-over-length-count"; File = "rdcuclaw.c"; Show = $true; Old = "moved = 0;`r`n            } else {`r`n                moved = plan.Length;"; New = "moved = plan.Length;`r`n            } else {`r`n                moved = plan.Length;" },
-    @{ Name = "perf-stop-no-wake"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "WhPerfFlushing = TRUE;`r`n            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);"; New = "WhPerfFlushing = TRUE;" },
-    @{ Name = "perf-late-piece-no-wake"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "WhPerfSettle = TRUE;`r`n            (void)KeSetEvent(&WhPerfWake, IO_NO_INCREMENT, FALSE);"; New = "WhPerfSettle = TRUE;" },
+    @{ Name = "perf-stop-no-wake"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "WhPerfFlushing = TRUE;`r`n            WhPerfWakeExecutors();"; New = "WhPerfFlushing = TRUE;" },
+    @{ Name = "perf-late-piece-no-wake"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "WhPerfSettle = TRUE;`r`n            WhPerfWakeExecutors();"; New = "WhPerfSettle = TRUE;" },
     @{ Name = "perf-settle-write-lost"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "        if (settle && !ok) {`r`n            WhPerfSettle = TRUE;`r`n        }`r`n"; New = "" },
     @{ Name = "perf-critical-note-takes-lock"; File = "rdcuclwh.c"; Perf = $true; Heartbeat = $true; Show = $true; Old = "    (void)InterlockedExchange((LONG *)&WhIoStopNoted, 1);"; New = "    RdcuIoPerfStopRequest();" },
     @{ Name = "perf-critical-note-misses-piece"; File = "rdcuipwd.h"; Perf = $true; Show = $true; Old = "        WhPerfPromoteStopNote();`r`n"; New = "" },
@@ -414,7 +592,7 @@ $KMutants = @(
     @{ Name = "sender-gap"; File = "rdcuclaw.c"; Old = "    if (!cancel) {`r`n        s->InSubmit = 0;`r`n        AwQueue(dev, s);`r`n        if (p->IdleWait == AW_IDLE_PROGRESS) AwIdleCheck(p);`r`n    }`r`n    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (!cancel) {`r`n        return;`r`n    }`r`n    /* CancelAsked is set: no later cancel is made, so this is the one */`r`n    (void)IoCancelIrp(s->Irp);"; New = "    KeReleaseSpinLock(&dev->Lock, irql);`r`n    if (cancel) {`r`n        (void)IoCancelIrp(s->Irp);`r`n    }" },
     @{ Name = "cancel-queued-lost"; File = "rdcuclaw.c"; Old = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD) && !s->CancelAsked) {"; New = "(s->State == AW_S_BUSY || s->State == AW_S_HELD) && !s->CancelAsked) {" },
     @{ Name = "cancel-twice"; File = "rdcuclaw.c"; Old = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD) && !s->CancelAsked) {"; New = "(s->State == AW_S_BUSY || s->State == AW_S_QUEUED || s->State == AW_S_HELD)) {" },
-    @{ Name = "drain-no-slice"; File = "rdcuclaw.c"; Old = "(void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, &due);"; New = "(void)KeWaitForSingleObject(&p->Idle, Executive, KernelMode, FALSE, NULL);" },
+    @{ Name = "drain-no-slice"; File = "rdcuclaw.c"; Old = "(void)RdcuClAwWaitMs(1, &idle, AW_DRAIN_SLICE_MS);"; New = "(void)KeWaitForSingleObject(idle, Executive, KernelMode, FALSE, NULL);" },
     @{ Name = "abort-handle"; File = "rdcuclaw.c"; Old = "urb.UrbHeader.Function = (USHORT)URB_FUNCTION_ABORT_PIPE;`r`n            urb.UrbPipeRequest.PipeHandle = p->Handle;"; New = "urb.UrbHeader.Function = (USHORT)URB_FUNCTION_ABORT_PIPE;`r`n            urb.UrbPipeRequest.PipeHandle = NULL;" },
     @{ Name = "drain-refuses-not"; File = "rdcuclaw.c"; Old = "p->Au.State = RDCUCL_AU_P_DRAINING;`r`n    }`r`n    KeReleaseSpinLock(&dev->Lock, irql);`r`n    return st;"; New = "p->Au.State = RDCUCL_AU_P_OPEN;`r`n    }`r`n    KeReleaseSpinLock(&dev->Lock, irql);`r`n    return st;" },
     @{ Name = "reset-pipe-function"; File = "rdcuclaw.c"; Old = "urb.UrbHeader.Function = (USHORT)URB_FUNCTION_RESET_PIPE;"; New = "urb.UrbHeader.Function = (USHORT)URB_FUNCTION_ABORT_PIPE;" },
@@ -446,26 +624,29 @@ $KMutants = @(
     @{ Name = "wh-bare-match"; File = "rdcuclwh.c"; Old = "        if (interface_number == RDCUCL_WH_IF_MATCH) {`r`n            return RDCUCL_E_PARAM;"; New = "        if (interface_number == 0xFFFFFFFEUL) {`r`n            return RDCUCL_E_PARAM;" },
     @{ Name = "wh-bare-reset"; File = "rdcuclwh.c"; Old = "        if (host->Dev != NULL) {`r`n            s = RdcuClAwSetReset("; New = "        if (host != NULL) {`r`n            s = RdcuClAwSetReset(" },
     @{ Name = "wh-clock"; File = "rdcuclwh.c"; Old = "return (ULONG)(KeQueryInterruptTime() / 10000);"; New = "return (ULONG)(KeQueryInterruptTime() / 1000);" },
-    @{ Name = "wh-sleep"; File = "rdcuclwh.c"; Old = "return RDCUCL_WAIT_ELAPSED;"; New = "return RDCUCL_WAIT_CANCELLED;" },
+    @{ Name = "wh-sleep"; File = "rdcuclwh.c"; Old = "        RDCUCL_WAIT_ELAPSED : RDCUCL_WAIT_CANCELLED;"; New = "        RDCUCL_WAIT_CANCELLED : RDCUCL_WAIT_CANCELLED;" },
     @{ Name = "wh-memory-zero"; File = "rdcuclwh.c"; Old = "        RdcuMemFill(p, 0, clear);"; New = "        RdcuMemFill(p, 0, clear > 4 ? 4 : clear);" },
     @{ Name = "wh-dma-devaddr"; File = "rdcuclwh.c"; Old = "*devaddr = at.LowPart;"; New = "*devaddr = 0;" },
     @{ Name = "wh-dma-pool"; File = "rdcuclwh.c"; Old = "p = MmAllocateContiguousMemory(size, highest);"; New = "p = ExAllocatePoolWithTag(NonPagedPool, size, WH_TAG); (void)highest;" },
     @{ Name = "wh-log-unbounded"; File = "rdcuclwh.c"; Old = "if (n < WH_LOG_SIZE - WhLogUsed) {"; New = "if (n < WH_LOG_SIZE - WhLogUsed + 0x10000UL) {" },
     # the front end's calls on the executor (record 0031, section 13; questions 775 and 776)
-    @{ Name = "wh-call-beside"; File = "rdcuclwh.c"; Old = "    if (host->CallTail != NULL) {`r`n        host->CallTail->Next = &call;`r`n    } else {`r`n        host->CallHead = &call;`r`n    }`r`n    host->CallTail = &call;`r`n    KeReleaseSpinLock(&host->HostLock, irql);"; New = "    KeReleaseSpinLock(&host->HostLock, irql);`r`n    fn(host->Inst, context);`r`n    WhAnswer(&call, RDCUCL_OK);" },
-    @{ Name = "wh-call-in-detach"; File = "rdcuclwh.c"; Old = "    if (!host->Attached || host->Detaching) {"; New = "    if (!host->Attached) {" },
-    @{ Name = "wh-call-before-attach"; File = "rdcuclwh.c"; Old = "    if (!host->Attached || host->Detaching) {"; New = "    if (host->Detaching) {" },
+    @{ Name = "wh-call-beside"; File = "rdcuclwh.c"; Old = "    WhQueue(host, &call);`r`n    KeReleaseSpinLock(&host->HostLock, irql);"; New = "    KeReleaseSpinLock(&host->HostLock, irql);`r`n    fn(host->Inst, context);`r`n    WhAnswer(&call, RDCUCL_OK);" },
+    @{ Name = "wh-call-in-detach"; File = "rdcuclwh.c"; Old = "    if (!host->Attached || host->Detaching) {`r`n        KeReleaseSpinLock(&host->HostLock, irql);`r`n        return RDCUCL_E_CANCELLED;"; New = "    if (!host->Attached) {`r`n        KeReleaseSpinLock(&host->HostLock, irql);`r`n        return RDCUCL_E_CANCELLED;" },
+    @{ Name = "wh-call-before-attach"; File = "rdcuclwh.c"; Old = "    if (!host->Attached || host->Detaching) {`r`n        KeReleaseSpinLock(&host->HostLock, irql);`r`n        return RDCUCL_E_CANCELLED;"; New = "    if (host->Detaching) {`r`n        KeReleaseSpinLock(&host->HostLock, irql);`r`n        return RDCUCL_E_CANCELLED;" },
     @{ Name = "wh-call-unanswered"; File = "rdcuclwh.c"; Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);"; New = "        (void)0;" },
     @{ Name = "wh-call-run-at-detach"; File = "rdcuclwh.c"; Old = "        WhAnswer(call, RDCUCL_E_CANCELLED);"; New = "        call->Fn(host->Inst, call->Context);`r`n        WhAnswer(call, RDCUCL_OK);" },
     @{ Name = "wh-clears-pool-tail"; File = "rdcuclwh.c"; Old = "RdcuMemFill(p, 0, clear);"; New = "RdcuMemFill(p, 0, size);" },
-    @{ Name = "wh-call-result"; File = "rdcuclwh.c"; Old = "            WhAnswer(call, RDCUCL_OK);"; New = "            WhAnswer(call, RDCUCL_E_CANCELLED);" },
-    @{ Name = "wh-call-lifo"; File = "rdcuclwh.c"; Old = "    if (host->CallTail != NULL) {`r`n        host->CallTail->Next = &call;`r`n    } else {`r`n        host->CallHead = &call;`r`n    }`r`n    host->CallTail = &call;"; New = "    call.Next = host->CallHead;`r`n    host->CallHead = &call;`r`n    if (host->CallTail == NULL) {`r`n        host->CallTail = &call;`r`n    }" },
+    @{ Name = "wh-call-result"; File = "rdcuclwh.c"; Old = "        WhAnswer(call, RDCUCL_OK);"; New = "        WhAnswer(call, RDCUCL_E_CANCELLED);" },
+    @{ Name = "wh-call-lifo"; File = "rdcuclwh.c"; Show = $true;
+       Old = "    if (host->CallTail != NULL) {`r`n        host->CallTail->Next = call;`r`n    } else {`r`n        host->CallHead = call;`r`n    }`r`n    host->CallTail = call;";
+       New = "    call->Next = host->CallHead;`r`n    host->CallHead = call;`r`n    if (host->CallTail == NULL) host->CallTail = call;";
+       Expected = "post: copied arguments and FIFO order with a later call" },
     @{ Name = "wh-suspend-direct"; File = "rdcuclwh.c"; Old = "        s = RdcuClWhCall(host, WhSuspendFn, &call);"; New = "        WhSuspendFn(host->Inst, &call);" },
     @{ Name = "wh-resume-direct"; File = "rdcuclwh.c"; Old = "    s = RdcuClWhCall(host, WhResumeFn, &call);"; New = "    WhResumeFn(host->Inst, &call);`r`n    s = RDCUCL_OK;" },
     @{ Name = "closed-handle-valid"; File = "rdcuclaw.c"; Old = "return (BOOLEAN)(q != NULL && q->Au.State != RDCUCL_AU_P_CLOSED);"; New = "return (BOOLEAN)(q != NULL && q->Au.State != 0x99UL);" },
     # record 0031, section 14: the bounded waits (questions 931 and 932) and the threads' ends on 98 (question 930)
     @{ Name = "aw-request-unbounded"; File = "rdcuclaw.c"; Old = "        timeout_ms = AW_REQ_MS;"; New = "        timeout_ms = 0x7FFFFFFFUL;" },
-    @{ Name = "aw-cancel-unbounded"; File = "rdcuclaw.c"; Old = "due.QuadPart = Int32x32To64((LONG)AW_CANCEL_MS, -10000L);"; New = "due.QuadPart = Int32x32To64((LONG)0x7FFFFFFFL, -10000L);" },
+    @{ Name = "aw-cancel-unbounded"; File = "rdcuclaw.c"; Old = "RdcuClAwWaitMs(1, &done, AW_CANCEL_MS)"; New = "RdcuClAwWaitMs(1, &done, 0x7FFFFFFFUL)" },
     @{ Name = "aw-left-not-dead"; File = "rdcuclaw.c"; Old = "                dev->Dead = TRUE;`r`n                dev->Requests--;"; New = "                dev->Requests--;" },
     @{ Name = "aw-left-not-left"; File = "rdcuclaw.c"; Old = "                r->State = AW_RQ_LEFT;"; New = "                r->State = AW_RQ_WAITED;" },
     @{ Name = "aw-done-frees-not"; File = "rdcuclaw.c"; Old = "    if (left) {`r`n        ExFreePool(r);"; New = "    if (left && r == NULL) {`r`n        ExFreePool(r);" },
@@ -492,13 +673,13 @@ $KMutants = @(
     # record 0031, section 14, item 4: the image's hold (questions 930 and 933, maintainers: "hold images"; question 977)
     @{ Name = "aw-hold-not-taken"; File = "rdcuclaw.c"; Old = "    s = AwHold();`r`n    if (s != RDCUCL_OK) {`r`n        return s;`r`n    }`r`n    dev = (RDCUCL_DEV *)AwAlloc"; New = "    s = RDCUCL_OK;`r`n    (void)AwHold;`r`n    dev = (RDCUCL_DEV *)AwAlloc" },
     @{ Name = "aw-hold-failure-ignored"; File = "rdcuclaw.c"; Old = "    s = AwHold();`r`n    if (s != RDCUCL_OK) {`r`n        return s;`r`n    }`r`n    dev = (RDCUCL_DEV *)AwAlloc"; New = "    (void)AwHold();`r`n    dev = (RDCUCL_DEV *)AwAlloc" },
-    @{ Name = "aw-hold-without-image"; File = "rdcuclaw.c"; Old = "    if (AwImage == NULL) {`r`n        return RDCUCL_E_PARAM;`r`n    }`r`n    (void)KeWaitForSingleObject(&AwHoldGate"; New = "    (void)KeWaitForSingleObject(&AwHoldGate" },
+    @{ Name = "aw-hold-without-image"; File = "rdcuclaw.c"; Old = "    if (AwImage == NULL) {`r`n        return RDCUCL_E_PARAM;`r`n    }`r`n    RdcuClAwWaitSignal(&AwHoldGate"; New = "    RdcuClAwWaitSignal(&AwHoldGate" },
     @{ Name = "aw-hold-not-made-binds"; File = "rdcuclaw.c"; Old = "        } else {`r`n            s = RDCUCL_E_NOMEM;`r`n        }`r`n    }`r`n    (void)KeSetEvent(&AwHoldGate"; New = "        }`r`n    }`r`n    (void)KeSetEvent(&AwHoldGate" },
     @{ Name = "aw-hold-made-again"; File = "rdcuclaw.c"; Old = "    if (AwHoldDev == NULL) {`r`n        while"; New = "    if (AwHoldDev == NULL || AwHoldDev != NULL) {`r`n        while" },
     @{ Name = "aw-hold-one-name"; File = "rdcuclaw.c"; Old = "        AwHoldName[i++] = (WCHAR)hex[(v >> ((n - 1) * 4)) & 0xF];"; New = "        AwHoldName[i++] = (WCHAR)hex[v & 0];" },
     # the streams through the bus (record 0031, section 16)
     @{ Name = "aw-streams-asked-high"; File = "rdcuclaw.c"; Old = "if (speed == RDCUCL_SPEED_SUPER && AwStreamEndpoint(dev)) {"; New = "if (AwStreamEndpoint(dev) || speed != RDCUCL_SPEED_SUPER) {" },
-    @{ Name = "aw-streams-no-ext-needed"; File = "rdcuclaw.c"; Old = "        dev->HcFlags = ext.HcFlags;`r`n        dev->Streams = TRUE;`r`n    }"; New = "        dev->HcFlags = ext.HcFlags;`r`n    }`r`n    dev->Streams = TRUE;" },
+    @{ Name = "aw-streams-no-ext-needed"; File = "rdcuclaw.c"; Old = "    st = AwSext(dev, RDCUCL_AU_SEXT_OP_QUERY, NULL, 0, &ext);"; New = "    dev->Streams = TRUE;`r`n    st = AwSext(dev, RDCUCL_AU_SEXT_OP_QUERY, NULL, 0, &ext);" },
     @{ Name = "aw-unregister-lost"; File = "rdcuclaw.c"; Old = "        unreg(bus);"; New = "        (void)bus;" },
     @{ Name = "aw-resume-no-irp-preset"; File = "rdcuclaw.c"; Old = 'if (ioctl == AW_IOCTL_RESUME_STATE) {'; New = 'if (ioctl == 0) {' },
     @{ Name = "aw-resume-invalid-parameter"; File = "rdcuclaw.c"; Old = 'nt == STATUS_INVALID_PARAMETER || (NT_SUCCESS(nt)'; New = 'nt == STATUS_UNSUCCESSFUL || (NT_SUCCESS(nt)' },
@@ -547,7 +728,7 @@ $BMutants = @(
     @{ Name = "submit-no-wake"; File = "rdcumsco.c"; Dir = "src\basic\storage"; Old = "        m->QTail = r;`r`n    }`r`n    RdcuClWakeWork(m->Host);"; New = "        m->QTail = r;`r`n    }" },
     @{ Name = "submit-continue-empty-no-tail"; File = "rdcumsco.c"; Dir = "src\basic\storage"; Old = "            m->QTail = r;"; New = "            ;" },
     @{ Name = "submit-does-not-continue"; File = "rdcumsco.c"; Dir = "src\basic\storage"; Old = "if ((r->Flags & RDCUMS_RQ_CONTINUE_IO) != 0) {"; New = "if ((r->Flags & RDCUMS_RQ_CONTINUE_IO) == 0xFF) {" },
-    @{ Name = "wake-no-work"; File = "rdcuclwh.c"; Old = "    KeAcquireSpinLock(&host->HostLock, &irql);`r`n    host->WorkWanted = TRUE;`r`n    KeReleaseSpinLock(&host->HostLock, irql);`r`n    (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);"; New = "    KeAcquireSpinLock(&host->HostLock, &irql);`r`n    KeReleaseSpinLock(&host->HostLock, irql);`r`n    (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);" },
+    @{ Name = "wake-no-work"; File = "rdcuclwh.c"; Old = "    KeAcquireSpinLock(&host->HostLock, &irql);`r`n    host->WorkWanted = TRUE;`r`n    WhWakeRelief(host);`r`n    KeReleaseSpinLock(&host->HostLock, irql);`r`n    (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);"; New = "    KeAcquireSpinLock(&host->HostLock, &irql);`r`n    KeReleaseSpinLock(&host->HostLock, irql);`r`n    (void)KeSetEvent(&host->Wake, IO_NO_INCREMENT, FALSE);" },
     @{ Name = "work-no-complete"; File = "rdcumsco.c"; Dir = "src\basic\storage"; Old = "        UnitRun(m, r);`r`n        r->Complete(r);"; New = "        UnitRun(m, r);" },
     @{ Name = "sense-kept"; File = "rdcumsco.c"; Dir = "src\basic\storage"; Old = "            UnitData(r, s->Sense, r->Cdb[4] < 18 ? r->Cdb[4] : 18);`r`n            s->SenseValid = 0;"; New = "            UnitData(r, s->Sense, r->Cdb[4] < 18 ? r->Cdb[4] : 18);" }
 )
@@ -557,20 +738,45 @@ $BMutants = @(
 # interface the select's answer left without pipe handles (record 0050,
 # section 19; question 1171), which rdcumdwt.c's first-only shapes catch.
 $WMutants = @(
+    @{ Name = "resume-not-posted"; Old = "s = on ? RdcuClWhPostResume(w->Host, RDCUCL_RESUME_SAME) :";
+       New = "s = on ? RDCUCL_OK :"; Expected = "MIDI power: posted Resume precedes RUN on another thread" },
+    @{ Name = "suspend-not-posted"; Old = "                RdcuClWhPostSuspend(w->Host);";
+       New = "                RDCUCL_OK;"; Expected = "MIDI power: posted Suspend runs before posted Resume" },
+    @{ Name = "power-state-updated-with-no-memory"; Old = "        if (s == RDCUCL_OK) {";
+       New = "        if (s == RDCUCL_OK || s == RDCUCL_E_NOMEM) {"; Expected = "MIDI power: failed Suspend post preserves state" },
+    @{ Name = "state-run-posted"; Old = "    if (s == RDCUCL_E_BUSY && ks != RDCUMD_WG_KS_RUN) {";
+       New = "    if (s == RDCUCL_E_BUSY) {"; Expected = "MIDI state: reentrant RUN reports busy" },
+    @{ Name = "state-busy-wrong-status"; Old = "        return STATUS_DEVICE_BUSY;";
+       New = "        return STATUS_INVALID_PARAMETER;"; Expected = "MIDI state: reentrant RUN reports busy" },
+    @{ Name = "state-no-memory-wrong-status"; Old = "    if (s == RDCUCL_E_NOMEM) {`r`n        return STATUS_INSUFFICIENT_RESOURCES;";
+       New = "    if (s == RDCUCL_E_NOMEM) {`r`n        return STATUS_INVALID_PARAMETER;"; Expected = "MIDI state: no memory leaves the old transfer in flight" },
+    @{ Name = "state-not-posted"; Old = "        s = RdcuClWhPost(w->Host, WgSetState, &a, sizeof(a));";
+       New = "        s = RDCUCL_OK;"; Expected = "MIDI state: posted drain runs before the next RUN" },
+    @{ Name = "acquire-not-posted"; Old = "    if (s == RDCUCL_E_BUSY && ks != RDCUMD_WG_KS_RUN) {";
+       New = "    if (s == RDCUCL_E_BUSY && ks != RDCUMD_WG_KS_RUN && ks != RDCUMD_WG_KS_ACQUIRE) {";
+       Expected = "MIDI state: busy non-RUN state is accepted for posting" },
     @{ Name = "wg-stall-at-start"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    if (vmm) RdcuClWhUseStallWaits(host);`r`n    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);" },
     @{ Name = "wg-state-direct"; Old = "    s = RdcuClWhCall(w->Host, WgSetState, &a);"; New = "    WgSetState(w->Inst, &a);`r`n    s = RDCUCL_OK;" },
-    @{ Name = "wg-stop-nowait"; Old = "    if (wait) {`r`n        (void)KeWaitForSingleObject(&w->Idle,"; New = "    if (wait && w->Users == 0xFFFFFFFFUL) {`r`n        (void)KeWaitForSingleObject(&w->Idle," },
+    @{ Name = "wg-stop-nowait"; Old = "    if (wait) {`r`n        RdcuClAwWaitSignal(&w->Idle);"; New = "    if (wait && w->Users == 0xFFFFFFFFUL) {`r`n        RdcuClAwWaitSignal(&w->Idle);" },
     @{ Name = "wg-gone-write-kept"; Old = "    if (s == RDCUCL_E_GONE) {`r`n        *used = size;"; New = "    if (s == RDCUCL_E_GONE) {`r`n        *used = 0;" },
     @{ Name = "wg-closed-write-kept"; Old = "        /* gone: the bytes dropped, so that a client can drain and close */`r`n        *used = size;"; New = "        /* gone: the bytes dropped, so that a client can drain and close */`r`n        *used = 0;" },
     @{ Name = "wg-acquire-as-stop"; Old = "ks == RDCUMD_WG_KS_STOP ? RDCUMD_STOP : RDCUMD_PAUSE;"; New = "ks == RDCUMD_WG_KS_PAUSE ? RDCUMD_PAUSE : RDCUMD_STOP;" },
     @{ Name = "wg-gone-run-taken"; Old = "    if (s == RDCUCL_E_GONE || s == RDCUCL_E_CANCELLED) {`r`n        return ks == RDCUMD_WG_KS_RUN ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS;"; New = "    if (s == RDCUCL_E_GONE || s == RDCUCL_E_CANCELLED) {`r`n        return STATUS_SUCCESS;" },
     @{ Name = "wg-closed-run-taken"; Old = "    if (!WgEnter(w)) {`r`n        return ks == RDCUMD_WG_KS_RUN ? STATUS_DEVICE_NOT_READY : STATUS_SUCCESS;"; New = "    if (!WgEnter(w)) {`r`n        return STATUS_SUCCESS;" },
-    @{ Name = "wg-power-direct"; Old = "        s = RdcuClWhSuspend(w->Host, NULL);"; New = "        RdcuMdClass.Suspend(w->Inst);`r`n        s = RDCUCL_OK;" },
-    @{ Name = "wg-resume-lost"; Old = "        (void)RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME);"; New = "        (void)0;" },
+    @{ Name = "wg-power-direct";
+       Old = "            RdcuClWhSuspend(w->Host, NULL);";
+       New = "            (RdcuMdClass.Suspend(w->Inst), RDCUCL_OK);";
+       Expected = "D3: on the executor" },
+    @{ Name = "wg-resume-lost";
+       Old = "        s = on ? RdcuClWhResume(w->Host, RDCUCL_RESUME_SAME) :";
+       New = "        s = on ? RDCUCL_OK :";
+       Expected = "D0: the engine's Resume, the IN transfers kept again" },
     @{ Name = "wg-leave-silent"; Old = "        (void)KeSetEvent(&w->Idle, IO_NO_INCREMENT, FALSE);"; New = "        (void)0;" },
     @{ Name = "wg-read-closed"; Old = "        return STATUS_SUCCESS;`r`n    }`r`n    s = RdcuMdRead"; New = "        *used = 1;`r`n        return STATUS_SUCCESS;`r`n    }`r`n    s = RdcuMdRead" },
     @{ Name = "wg-name-unbounded"; Old = "    name[31] = 0;"; New = "    name[31] = 0x41;" },
-    @{ Name = "wg-unbind-nowait"; Old = "        (void)KeWaitForSingleObject(&w->Unbound, Executive, KernelMode, FALSE, NULL);"; New = "        (void)0;" },
+    @{ Name = "wg-unbind-nowait"; Old = "        RdcuClAwWaitSignal(&w->Unbound);"; New = "        (void)0;" },
+    @{ Name = "wg-stop-single-wait"; Old = "        RdcuClAwWaitSignal(&w->Idle);"; New = "        (void)KeWaitForSingleObject(&w->Idle, Executive, KernelMode, FALSE, NULL);"; Expected = "early MIDI gate wait: shutdown waits for the user to leave" },
+    @{ Name = "wg-unbind-single-wait"; Old = "        RdcuClAwWaitSignal(&w->Unbound);"; New = "        (void)KeWaitForSingleObject(&w->Unbound, Executive, KernelMode, FALSE, NULL);"; Expected = "early MIDI gate wait: unbind waits for notifications to be removed" },
     @{ Name = "wg-interface-0"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    s = RdcuClWhStart(host, lower, NULL, 0);" },
     @{ Name = "wg-interface-1"; Old = "    s = RdcuClWhStart(host, lower, NULL, RDCUCL_WH_IF_MATCH);"; New = "    s = RdcuClWhStart(host, lower, NULL, 1);" },
     @{ Name = "aw-unfilled-not-reselected"; File = "rdcuclaw.c"; Old = "if (counts[i] != 0 && AwUnfilled(&dev->If[i], counts[i])) {"; New = "if (counts[i] != 0 && AwUnfilled(&dev->If[i], counts[i]) && counts[i] == 0) {" }
@@ -832,6 +1038,14 @@ if (Test-TickClockMask $whText) {
     Write-Host "x86 tick clock: SOURCE CHECK FAILED"
     $bad = $true
 }
+# The source annotation is part of the lock contract at both sites.
+$turnAnnotation = '(?m)^/\* At DISPATCH_LEVEL with HostLock held\. \*/\r?\nstatic void WhTakeTurn\('
+if ($whText -cnotmatch $turnAnnotation) {
+    Write-Host "WhTakeTurn IRQL annotation: SOURCE CHECK FAILED"
+    $bad = $true
+} else {
+    Write-Host "WhTakeTurn IRQL annotation: source check passed"
+}
 $awHeader = [System.IO.File]::ReadAllText((Join-Path $Adapt "rdcuclaw.h"))
 $uasBuild = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "build-uasfe.ps1"))
 if (-not (Test-InlineRetireDefault $awHeader) -or -not (Test-UasBuildOptIn $uasBuild)) {
@@ -1042,7 +1256,15 @@ try {
             # when the cases of rdcuclwx.c are over
             $at2 = [Array]::IndexOf(@($r.Text), "-- the MIDI front end's glue --")
             $mine = if ($at2 -ge 0) { @($r.Text[($at2 + 1)..($r.Text.Count - 1)]) } else { @() }
-            if ($at2 -ge 0 -and $r.Code -ne 0 -and @($mine | Where-Object { $_ -match "^(FAIL|FATAL)" }).Count -gt 0) { return "caught" }
+            if ($mu.ContainsKey("Expected")) {
+                $failed = $mine | Where-Object { $_ -clike "FAIL line *: $($mu.Expected)" } | Select-Object -First 1
+                if ($r.Code -ne 0 -and $failed) {
+                    Write-Host "altered copy $($mu.Name): $failed"
+                    return "caught"
+                }
+            } elseif ($at2 -ge 0 -and $r.Code -ne 0 -and @($mine | Where-Object { $_ -match "^(FAIL|FATAL)" }).Count -gt 0) {
+                return "caught"
+            }
             Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE GLUE'S CASES"
             return "not caught"
         }

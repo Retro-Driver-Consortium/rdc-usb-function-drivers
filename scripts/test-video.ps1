@@ -68,6 +68,40 @@ $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, and its edits (fragment,
 # replacement) of rdcuvdco.c.
 $Mutants = @(
+    @{ Name = "bulk-stop-stall-unmarked"; Rule = "a bulk stall completed while stopping leaves the pipe unmarked";
+       Edits = @(, @("    if (X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&",
+                     "    if (!u->Stopping && X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&")) },
+    @{ Name = "bulk-stop-lost-pipe-closed"; Rule = "a stop closes the pipe even if the device reset invalidated it during the pipe reset";
+       Edits = @(, @("            if (lost) continue;$NL", "")) },
+    @{ Name = "bulk-stop-reset-mark-kept"; Rule = "the stop leaves the bulk failure marked after trying to reset the pipe";
+       Edits = @(, @("        if (reset) u->BulkFailed = 0;$NL", "")) },
+    @{ Name = "bulk-skip-short-transfer-ignored"; Rule = "a short completion of whole packets does not end the discard";
+       Edits = @(, @("if (len < size || (packet && len % packet != 0) || len >= u->BulkSkip)",
+                     "if ((packet && len % packet != 0) || len >= u->BulkSkip)")) },
+    @{ Name = "bulk-loss-unflagged"; Rule = "a failed bulk transfer does not flag the current frame";
+       Edits = @(, @("            u->FillErr = 1;$NL            u->Gap = 1;", "            u->Gap = 1;")) },
+    @{ Name = "bulk-loss-bytes-owed"; Rule = "a failed bulk transfer leaves the old payload's bytes owed";
+       Edits = @(, @("            u->PayloadLeft = 0;$NL            u->PendingEof = 0;", "            u->PendingEof = 0;")) },
+    @{ Name = "bulk-loss-eof-owed"; Rule = "a failed bulk transfer leaves the old payload's end bit deferred";
+       Edits = @(, @("            u->PendingEof = 0;$NL            u->BulkSkip = X->Status", "            u->BulkSkip = X->Status")) },
+    @{ Name = "bulk-loss-no-skip"; Rule = "a failed bulk transfer never causes a discard";
+       Edits = @(, @("    if (u->BulkSkip) {", "    if (u->BulkSkip && !u->Running) {")) },
+    @{ Name = "bulk-skip-full-packets-end"; Rule = "a full completion of whole packets ends the discard";
+       Edits = @(, @("len < size || (packet && len % packet != 0) || len >= u->BulkSkip",
+                     "len < size || (packet && len % packet != 0) || len == size || len >= u->BulkSkip")) },
+    @{ Name = "bulk-skip-short-packet-ignored"; Rule = "a short packet in a full completion does not end the discard";
+       Edits = @(@("        ULONG packet = GET16(u->BulkEp + 4) & 0x7FF;$NL", ""),
+                 @("len < size || (packet && len % packet != 0) || len >= u->BulkSkip",
+                   "len < size || len >= u->BulkSkip")) },
+    @{ Name = "bulk-skip-unbounded"; Rule = "the discard has no bound when completions never end short";
+       Edits = @(@(" || len >= u->BulkSkip) u->BulkSkip", ") u->BulkSkip"),
+                 @("        else u->BulkSkip -= len;$NL", "")) },
+    @{ Name = "bulk-gap-lost-at-toggle"; Rule = "a bulk gap does not flag the frame after a frame ID toggle";
+       Edits = @(, @("        if (u->Gap) u->FillErr = 1;", "        if (u->Gap && u->NAlts) u->FillErr = 1;")) },
+    @{ Name = "iso-gap-unmarked"; Rule = "a lost isochronous packet does not mark a gap";
+       Edits = @(, @("                    u->Gap = 1;$NL", "")) },
+    @{ Name = "bulk-short-error-skips"; Rule = "a short-transfer error starts a discard";
+       Edits = @(, @("X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc", "u->FrameAlloc")) },
     @{ Name = "stop-busy-as-done"; Rule = "a stop that finds Work's recovery holding the stream once the resets have ended answers done, not busy";
        Edits = @(, @("            if (u->Owned) r = RDCUCL_E_BUSY;", "            if (u->Owned) r = USB_OK;")) },
     @{ Name = "stop-close-refused-done"; Rule = "a stop whose close a later reset's gate refused answered done with the pipe standing";
@@ -120,13 +154,13 @@ $Mutants = @(
     @{ Name = "bulk-no-split"; Rule = "a bulk payload that spans transfers not followed";
        Edits = @(, @("    }$NL    if (len == size && u->BulkPayload > len && len >= 2 && p[0] >= 2 && p[0] <= len) {$NL        u->PayloadLeft = u->BulkPayload - len;$NL        u->DeferEof = 1;$NL", "")) },
     @{ Name = "fid-ignored"; Rule = "a new frame id not a new frame";
-       Edits = @(, @("    if (u->FidValid && (fl & 1) != u->Fid) FrameDone(u);       /* a new frame began */$NL", "           /* a new frame began */$NL")) },
+       Edits = @(, @("        FrameDone(u);$NL        if (u->Gap)", "        if (u->Gap)")) },
     @{ Name = "error-bit-ignored"; Rule = "the header's error bit not carried to the frame";
        Edits = @(, @("    if (fl & 0x40) u->FillErr = 1;", "    ;")) },
     @{ Name = "size-ignored"; Rule = "a frame of the wrong size not flagged";
        Edits = @(, @("    if (u->Expected && u->FillLen != u->Expected) u->FillErr = 1;", "    ;")) },
     @{ Name = "lost-packet-ignored"; Rule = "a lost packet not flagged";
-       Edits = @(, @("} else if (x->Pkt[i].Status != USB_OK) u->FillErr = 1;", "}")) },
+       Edits = @(, @("                    u->FillErr = 1;$NL                    u->Gap = 1;", "                    u->Gap = 1;")) },
     @{ Name = "overflow-ignored"; Rule = "a frame larger than the buffer not flagged";
        Edits = @(, @("    if (u->FillOver) u->FillErr = 1;", "    ;")) },
     @{ Name = "truncated-unflagged"; Rule = "a read cut short not flagged";

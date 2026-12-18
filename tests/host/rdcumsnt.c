@@ -661,7 +661,8 @@ static int keyOpen, keyFails, keyReads;
 static ULONG hostStartLength = sizeof(ULONG);
 static NTSTATUS hostStartStatus = STATUS_SUCCESS;
 static const WCHAR *ntVersion = L"4.0";
-static NTSTATUS versionStatus;
+static NTSTATUS versionOpenStatus, versionValueStatus;
+static unsigned versionReads;
 static ULONG versionType;
 static int versionOdd, versionEmpty;
 enum { NativeNormal, NativeShortHeader, NativePastBuffer, NativeShortData };
@@ -981,6 +982,10 @@ NTSTATUS ZwOpenKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs)
     } else {
         CheckScanContext();
         if (WEqualStr(name, "\\Registry\\Machine\\Software\\Microsoft\\Windows NT\\CurrentVersion")) {
+            versionReads++;
+            if (versionOpenStatus != STATUS_SUCCESS) {
+                return versionOpenStatus;
+            }
             kind = VersionKey;
         } else {
             check(WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk") ||
@@ -1011,8 +1016,8 @@ NTSTATUS ZwQueryValueKey(HANDLE Key, PUNICODE_STRING Name, int Class, PVOID Data
     check(Key == &keyOpen && keyOpen && Class == 2, "query an open key for partial information");
     if (keyOpen == VersionKey) {
         check(WEqualStr(Name, "CurrentVersion"), "read the installed NT version");
-        if (versionStatus != STATUS_SUCCESS) {
-            return versionStatus;
+        if (versionValueStatus != STATUS_SUCCESS) {
+            return versionValueStatus;
         }
         RtlInitUnicodeString(&version, ntVersion);
         value->Type = versionType;
@@ -1097,7 +1102,7 @@ static int diskPullOnOpen, diskPullOnCompletion, ideAt, surplusAt;
 static int ideCloses, surplusCloses, diskChangeOnOpen;
 static void RescanInquiry(void);
 static void ScanStickSlots(void);
-static NTSTATUS ReadGeometryCapacity(void);
+static NTSTATUS ReadGeometryCapacity(UCHAR Target);
 static void ChangeScanDisk(void);
 static FILE_OBJECT *diskRequestFile;
 static ULONG diskCode;
@@ -1113,7 +1118,8 @@ enum { PartRefresh, PartWrongStart, PartWrongLength, PartWrongNumber, PartWrongO
        PartGeometryShort, PartGeometryPull, PartAbsent };
 static int partReply, partReads, partFsReads, partOpens, partZeroNumber;
 static ULONG nativePartStart, nativeCapacity;
-static int modelStick, emptyReader, geometryReads, geometryPull, geometryShort;
+static int modelStick, emptyReader, geometryReads, geometryPull, geometryShort, geometryCurrent;
+static int geometryFails;
 #define STICK_START 63UL
 #define STICK_LENGTH 1032129UL
 #define STICK_LAST 1032191UL
@@ -1434,8 +1440,11 @@ PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, 
             return NULL;
         }
     } else if (Code == IOCTL_DISK_GET_DRIVE_GEOMETRY) {
-        check(Device == &newDisk && newFile.References == 1 && Out != NULL &&
-              OutLen == sizeof(DISK_GEOMETRY), "build a read-only geometry refresh on the whole disk");
+        PFILE_OBJECT file = DiskFile(Device);
+
+        check((Device == &newDisk || Device == &upperDisk) && file->References == 1 &&
+              Out != NULL && OutLen == sizeof(DISK_GEOMETRY),
+              "build a read-only geometry refresh on the whole disk");
     } else if (Code == IOCTL_DISK_GET_PARTITION_INFO) {
         check((Device == &numberedDisk || Device == &numberedFs) && numberedFile.References == 1 &&
               Out != NULL && OutLen == sizeof(PARTITION_INFORMATION),
@@ -1532,11 +1541,12 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
         NTSTATUS st;
         IO_STATUS_BLOCK *geometryIos = diskIos;
 
-        check(Device == &newDisk && sp->FileObject == &newFile,
+        check((Device == &newDisk || Device == &upperDisk) && sp->FileObject == DiskFile(Device),
               "refresh geometry on the addressed disk with its file");
         geometryReads++;
-        st = ReadGeometryCapacity();
-        geometryIos->Information = sizeof(DISK_GEOMETRY) - geometryShort;
+        st = geometryFails ? STATUS_IO_DEVICE_ERROR : ReadGeometryCapacity(addressTarget);
+        geometryCurrent = NT_SUCCESS(st);
+        geometryIos->Information = geometryCurrent ? sizeof(DISK_GEOMETRY) - geometryShort : 0;
         if (geometryPull) {
             Detach(&hostA);
         }
@@ -1592,9 +1602,19 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
     if (diskCode == IOCTL_DISK_GET_DRIVE_LAYOUT) {
         PDRIVE_LAYOUT_INFORMATION layout = (PDRIVE_LAYOUT_INFORMATION)diskOutput;
         PPARTITION_INFORMATION e = layout->PartitionEntry;
+        PFILE_OBJECT file = DiskFile(Device);
+        UNICODE_STRING version;
 
-        check(sp->FileObject == (Device == &newDisk ? &newFile : &nativeFile), "layout request keeps its file");
+        check(file != NULL && sp->FileObject == file, "layout request keeps its file");
         layoutReads++;
+        RtlInitUnicodeString(&version, ntVersion);
+        /* Model the stale-geometry replug unless the layout can answer independently. */
+        if (!geometryFails && !geometryCurrent && file != NULL &&
+            WEqualStr(&file->DeviceObject->DriverObject->DriverName, "\\Driver\\Scsidisk") &&
+            (WEqualStr(&version, "3.1") || WEqualStr(&version, "3.10"))) {
+            diskIos->Information = 0;
+            return STATUS_INVALID_PARAMETER;
+        }
         memset(e, 0, 4 * sizeof(*e));
         layout->PartitionCount = layoutInvalid ? 5 : 4;
         e[0].PartitionNumber = 1;
@@ -2068,6 +2088,9 @@ void RdcuMsUnitWork(RDCUMS_UNIT *Unit)
     }
     if (Unit->ChangeNext) {
         Unit->ChangeNext = 0;
+        if (Unit->Host == &hostA && Unit->Number == 0) {
+            geometryCurrent = 0;
+        }
         inNotice = 1;
         RdcuMsNtSide.Changed(Unit->Host, Unit);
         inNotice = 0;
@@ -2391,6 +2414,9 @@ static void Attach(RDCUCL_HOST *h, int units, RDCUCL_STATUS answer, RDCUCL_STATU
     s = NtCls()->Attach(h, NULL, 0, &inst);
     onExec = NULL;
     check(s == want, "the class table's Attach answers the unit core's");
+    if (s == RDCUCL_OK && h == &hostA) {
+        geometryCurrent = 0;
+    }
 }
 
 static void Detach(RDCUCL_HOST *h)
@@ -2398,6 +2424,9 @@ static void Detach(RDCUCL_HOST *h)
     onExec = h;
     NtCls()->Detach(h->Inst);
     onExec = NULL;
+    if (h == &hostA) {
+        geometryCurrent = 0;
+    }
 }
 
 static void RescanInquiry(void)
@@ -2420,13 +2449,13 @@ static ULONG ReadCapacity(UCHAR Target)
            ((ULONG)dataBuf[2] << 8) | dataBuf[3];
 }
 
-static NTSTATUS ReadGeometryCapacity(void)
+static NTSTATUS ReadGeometryCapacity(UCHAR Target)
 {
-    nativeCapacity = ReadCapacity(0);
+    nativeCapacity = ReadCapacity(Target);
     if (nativeCapacity == 0 && (senseBuf[2] & 0x0F) == 0x06 && senseBuf[12] == 0x28) {
-        nativeCapacity = ReadCapacity(0);
+        nativeCapacity = ReadCapacity(Target);
     }
-    check(nativeCapacity == STICK_LAST, "the refreshed disk geometry uses the real capacity");
+    check(nativeCapacity == (modelStick ? STICK_LAST : 7), "the refreshed disk geometry uses the real capacity");
     return nativeCapacity == 0 ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
 }
 
@@ -3438,7 +3467,9 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
     serviceStart = 0;
     serviceType = 1;
     ntVersion = L"4.0";
-    loadStatus = versionStatus = addressStatus = STATUS_SUCCESS;
+    loadStatus = addressStatus = STATUS_SUCCESS;
+    versionOpenStatus = versionValueStatus = STATUS_SUCCESS;
+    versionReads = 0;
     versionType = REG_SZ;
     versionOdd = versionEmpty = expectedServiceKey = 0;
     nativeReply = NativeNormal;
@@ -3452,7 +3483,8 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
     numberedDisk.DeviceType = FILE_DEVICE_DISK;
     numberedFs.DeviceType = FILE_DEVICE_DISK_FILE_SYSTEM;
     nativePartStart = nativeCapacity = 0;
-    modelStick = emptyReader = geometryReads = geometryPull = geometryShort = 0;
+    modelStick = emptyReader = geometryReads = geometryPull = geometryShort = geometryCurrent = 0;
+    geometryFails = 0;
     failLayoutAlloc = 0;
     addressPath = addressTarget = addressLun = 0;
     addressLength = addressBytes = sizeof(SCSI_ADDRESS);
@@ -3803,7 +3835,7 @@ static void TestClassVersion(void)
 
         BeginIdeScan();
         if (mode == 0) {
-            versionStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+            versionValueStatus = STATUS_OBJECT_NAME_NOT_FOUND;
             diagnostic = "cannot read the NT version for disk class load (c0000034)";
         } else if (mode == 1) {
             versionType = REG_DWORD;
@@ -3830,6 +3862,275 @@ static void TestClassVersion(void)
         Detach(&hostB);
         Detach(&hostA);
     }
+}
+
+static void TestClassHiveWait(void)
+{
+    static const char armed[] = "Software hive not loaded; disk class load retried every 2 s for the first 120 s";
+    static const char slowed[] = "Software hive still not loaded after 120 s; "
+                                 "disk class load retried every 30 s while a disk is present";
+    static const char cancelled[] = "disk class load wait cancelled, no disk present";
+    const char *logged;
+    ULONG savedClock = clockMs;
+    unsigned i;
+
+    BeginIdeScan();
+    ntVersion = L"3.51";
+    versionOpenStatus = STATUS_OBJECT_PATH_NOT_FOUND;
+    loadMakesDisk = 1;
+    RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    clockMs += 1999UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 1 && loadCount == 0,
+          "the hive retry is not due before two seconds");
+    clockMs++;
+    for (i = 0; i < 3; i++) {
+        RunScan();
+        check(versionReads == i + 2 && loadCount == 0 && diskSends == 0,
+              "a due retry reads the version once while the hive is missing");
+        clockMs += 2000UL;
+    }
+    versionOpenStatus = STATUS_SUCCESS;
+    RunScan();
+    clockMs += 2000UL;
+    Turn();
+    check(versionReads == 5 && loadCount == 1 && loadKey == ScsiKey && aliasLoads == 0 &&
+          diskSends == 1 && scanRoutine == NULL && Has("class Scsidisk load status 00000000"),
+          "the available hive yields one native class load and one disk rescan");
+    logged = strstr(logText, armed);
+    check(logged != NULL && strstr(logged + 1, armed) == NULL && !Has(slowed),
+          "the successful wait was armed once");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    clockMs = 0xffffffffUL - 1000UL;
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    for (i = 1; i < 60; i++) {
+        clockMs += 2000UL;
+        RunScan();
+        check(versionReads == i + 1 && !Has(slowed),
+              "the hive retry stays on the two-second cadence for the first 120 seconds");
+    }
+    clockMs += 2000UL;
+    RunScan();
+    check(versionReads == 61 && Has(slowed),
+          "the 120-second retry switches to the slow cadence across clock wrap");
+    for (i = 0; i < 3; i++) {
+        clockMs += 2000UL;
+        Turn();
+        check(scanRoutine == NULL, "the fast cadence stops after 120 seconds");
+        clockMs += 27999UL;
+        Turn();
+        check(scanRoutine == NULL && versionReads == 61 + i,
+              "the slow retry is not due before 30 seconds");
+        clockMs++;
+        RunScan();
+        check(versionReads == 62 + i && loadCount == 0,
+              "the missing hive is still retried every 30 seconds");
+    }
+    logged = strstr(logText, slowed);
+    check(logged != NULL && strstr(logged + 1, slowed) == NULL,
+          "the change to the slow cadence is logged once");
+    Detach(&hostA);
+    RunScan();
+    clockMs += 30000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 64 && Has(cancelled),
+          "removing the last disk ends the slow hive wait");
+    clockMs = savedClock;
+
+    BeginIdeScan();
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    Detach(&hostA);
+    clockMs += 2000UL;
+    RunScan();
+    clockMs += 2000UL;
+    Turn();
+    logged = strstr(logText, cancelled);
+    check(scanRoutine == NULL && versionReads == 1 && loadCount == 0 &&
+          logged != NULL && strstr(logged + 1, cancelled) == NULL,
+          "the last disk leaving cancels the wait without another version read");
+    versionOpenStatus = STATUS_SUCCESS;
+    loadMakesDisk = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(versionReads == 2 && loadCount == 1 && diskSends == 1,
+          "a later arrival gets a fresh class load attempt");
+    Detach(&hostA);
+
+    BeginIdeScan();
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    diskAt = 1;
+    versionOpenStatus = STATUS_SUCCESS;
+    clockMs += 2000UL;
+    RunScan();
+    clockMs += 2000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 2 && loadCount == 0 && diskSends == 1,
+          "finding an existing class disk ends the hive wait without loading the class");
+    Detach(&hostA);
+
+    for (i = 0; i < 3; i++) {
+        BeginIdeScan();
+        if (i == 0) {
+            versionValueStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+        } else if (i == 1) {
+            versionValueStatus = STATUS_OBJECT_PATH_NOT_FOUND;
+        } else {
+            versionOpenStatus = STATUS_ACCESS_DENIED;
+        }
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        clockMs += 2000UL;
+        Turn();
+        check(scanRoutine == NULL && !keyOpen && versionReads == 1 && loadCount == 0 &&
+              Has("cannot read the NT version for disk class load") && !Has(armed),
+              "a missing version value or denied key open does not arm a hive wait");
+        Detach(&hostA);
+    }
+}
+
+static void BeginNativeDiskScan(const WCHAR *Version, const WCHAR *Owner)
+{
+    BeginScanPort(3);
+    ntVersion = Version;
+    RtlInitUnicodeString(&diskDriver.DriverName, Owner);
+    diskAt = 0;
+    diskAppear = 1;
+    diskAppearsAt = 1;
+    layoutPort = 2;
+    layoutReply = LayoutAfterPlaceholder;
+    nativeCapacity = STICK_LAST;
+    partZeroNumber = 1;
+    modelStick = 1;
+}
+
+static void TestNativeDiskVersion(void)
+{
+    static const struct {
+        const WCHAR *Version;
+        const WCHAR *Owner;
+        BOOLEAN Nt31;
+    } cases[] = {
+        { L"3.1", L"\\Driver\\Scsidisk", TRUE },
+        { L"3.10", L"\\Driver\\Scsidisk", TRUE },
+        { L"3.50", L"\\Driver\\Scsidisk", FALSE },
+        { L"3.51", L"\\Driver\\Scsidisk", FALSE },
+        { L"4.0", L"\\Driver\\Disk", FALSE }
+    };
+    static const char refreshFailure[] = "cannot refresh Harddisk1 geometry (c0000185), bytes 0";
+    const char *logged;
+    unsigned i;
+    int pull;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        BeginNativeDiskScan(cases[i].Version, cases[i].Owner);
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(versionReads == 1 && !loadCount && !serviceRead && diskSends == 1,
+              "a native disk rescan reads the version without loading the class");
+        check(geometryReads == cases[i].Nt31 && layoutReads == 1 && partReads == 1 &&
+              dosOwned[2] == cases[i].Nt31,
+              "with a native disk present only NT 3.1 refreshes geometry and accepts a zero partition number");
+        ChangeScanDisk();
+        RunScan();
+        check(versionReads == 1 && diskSends == 2 && !loadCount,
+              "the next scan uses the known version without loading the class");
+        Detach(&hostA);
+        RunScan();
+    }
+
+    for (pull = 0; pull < 2; pull++) {
+        BeginNativeDiskScan(L"3.1", L"\\Driver\\Scsidisk");
+        geometryFails = 1;
+        geometryPull = pull;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        logged = strstr(logText, refreshFailure);
+        check(geometryReads == 1 && logged != NULL && strstr(logged + 1, refreshFailure) == NULL,
+              "a failed NT 3.1 geometry refresh is logged once");
+        check(layoutReads == !pull && dosOwned[2] == !pull,
+              "after a failed refresh NT 3.1 reads the layout and assigns a letter if the medium remains");
+        if (!pull) {
+            Detach(&hostA);
+        }
+        RunScan();
+    }
+}
+
+static void TestNativeDiskHiveWait(void)
+{
+    ULONG savedClock = clockMs;
+    static const char readFailure[] = "cannot read the NT version for disk class load";
+    const char *logged;
+
+    BeginNativeDiskScan(L"3.1", L"\\Driver\\Scsidisk");
+    versionOpenStatus = STATUS_OBJECT_PATH_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(versionReads == 1 && !loadCount && diskSends == 1 && !addressReads &&
+          !geometryReads && !layoutReads && !dosCreated && Has("Software hive not loaded"),
+          "a missing hive defers the letter pass even when a native disk can be rescanned");
+    clockMs += 1999UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 1, "the native disk waits two seconds for the first retry");
+    clockMs++;
+    RunScan();
+    check(versionReads == 2 && !addressReads, "the native disk retries without reading letters while the hive is missing");
+    clockMs += 118000UL;
+    RunScan();
+    check(versionReads == 3 && !addressReads && Has("retried every 30 s"),
+          "the native disk uses the slow hive retry after 120 seconds");
+    versionOpenStatus = STATUS_SUCCESS;
+    clockMs += 29999UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 3, "the slow native disk retry waits the full 30 seconds");
+    clockMs++;
+    RunScan();
+    check(versionReads == 4 && !loadCount && geometryReads == 1 && layoutReads == 1 && dosOwned[2],
+          "the native disk reads the version before assigning a letter when the hive appears");
+    clockMs += 30000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 4, "the native disk stops retrying after a successful version read");
+    Detach(&hostA);
+    RunScan();
+
+    BeginNativeDiskScan(L"3.1", L"\\Driver\\Scsidisk");
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    Detach(&hostA);
+    RunScan();
+    clockMs += 2000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 1 && !addressReads &&
+          Has("disk class load wait cancelled, no disk present"),
+          "removing the last USB disk cancels the wait with a native disk still present");
+
+    BeginNativeDiskScan(L"3.51", L"\\Driver\\Scsidisk");
+    versionOpenStatus = STATUS_ACCESS_DENIED;
+    nativePartStart = STICK_START;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    ChangeScanDisk();
+    RunScan();
+    clockMs += 2000UL;
+    Turn();
+    logged = strstr(logText, readFailure);
+    check(scanRoutine == NULL && versionReads == 2 && !loadCount && !geometryReads &&
+          layoutReads == 2 && dosOwned[2] && logged != NULL && strstr(logged + 1, readFailure) == NULL,
+          "a denied version read logs once and the native disk letter pass proceeds without a hive wait");
+    Detach(&hostA);
+    RunScan();
+    clockMs = savedClock;
 }
 
 static void TestNt31PartitionNumber(void)
@@ -3871,6 +4172,7 @@ static void TestNt31PartitionNumber(void)
         nativeCapacity = STICK_LAST;
         partReply = cases[i].Reply;
         partZeroNumber = 1;
+        modelStick = 1;
         Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
         RunScan();
         check(loadCount == 1 && loadKey == cases[i].Service && aliasLoads == 0 &&
@@ -3898,14 +4200,18 @@ static void TestMountedPartitionReplug(void)
 {
     static const struct {
         const WCHAR *Version;
+        int Service;
         BOOLEAN Nt31;
         int Reply;
     } cases[] = {
-        { L"3.1", TRUE, PartRefresh },
-        { L"3.10", TRUE, PartRefresh },
-        { L"3.1", TRUE, PartWrongLength },
-        { L"3.1", TRUE, PartAbsent },
-        { L"3.50", FALSE, PartRefresh }
+        { L"3.1", ScsiKey, TRUE, PartRefresh },
+        { L"3.10", ScsiKey, TRUE, PartRefresh },
+        { L"3.1", ScsiKey, TRUE, PartWrongLength },
+        { L"3.1", ScsiKey, TRUE, PartAbsent },
+        { L"3.5", ScsiKey, FALSE, PartRefresh },
+        { L"3.50", ScsiKey, FALSE, PartRefresh },
+        { L"3.51", ScsiKey, FALSE, PartRefresh },
+        { L"4.0", DiskKey, FALSE, PartRefresh }
     };
     static const char queryFailure[] = "Harddisk1 Partition1 query on device type 8 failed (c000000d)\n";
     unsigned i;
@@ -3914,17 +4220,20 @@ static void TestMountedPartitionReplug(void)
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         BeginIdeScan();
         ntVersion = cases[i].Version;
-        expectedServiceKey = ScsiKey;
+        expectedServiceKey = cases[i].Service;
         RtlInitUnicodeString(&diskDriver.DriverName, L"\\Driver\\Scsidisk");
         loadMakesDisk = 1;
         diskStatus = STATUS_INVALID_DEVICE_REQUEST;
         layoutPort = 2;
         layoutReply = LayoutAfterPlaceholder;
         nativeCapacity = STICK_LAST;
+        modelStick = 1;
 
         Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
         RunScan();
-        check(loadCount == 1 && loadKey == ScsiKey && partReads == 1 &&
+        check(geometryReads == cases[i].Nt31 && layoutReads == 1,
+              "the first Scsidisk scan refreshes geometry before layout only on NT 3.1");
+        check(loadCount == 1 && loadKey == cases[i].Service && partReads == 1 &&
               dosCreated == 1 && dosOwned[2], "the first scan assigns C: through the class device");
 
         numberedVpb.Flags = VPB_MOUNTED;
@@ -3940,6 +4249,8 @@ static void TestMountedPartitionReplug(void)
         logText[0] = 0;
         Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
         RunScan();
+        check(geometryReads == 2 * cases[i].Nt31 && layoutReads == 2,
+              "the Scsidisk replug refreshes geometry again only on NT 3.1");
         check(partReads == 1 + (cases[i].Nt31 && partReply != PartAbsent) &&
               partFsReads == !cases[i].Nt31,
               "only NT 3.1 queries the class device behind the mounted filesystem");
@@ -3972,6 +4283,10 @@ static void TestClassLoad(void)
     RunScan();
     check(loadCount == 0 && serviceRead == 1 && Has("class Disk service Start unavailable (c0000034)"),
           "a missing native service is reported without a load");
+    clockMs += 2000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 1 && serviceRead == 1 && loadCount == 0,
+          "a missing service key does not retry after a successful version read");
     Detach(&hostA);
 
     BeginIdeScan();
@@ -5521,6 +5836,9 @@ RDCU_TEST_MAIN_ARGS(rdcumsntBody)
 #endif
         TestRescan();
         TestClassVersion();
+        TestClassHiveWait();
+        TestNativeDiskVersion();
+        TestNativeDiskHiveWait();
         TestNt31PartitionNumber();
         TestMountedPartitionReplug();
         TestClassLoad();

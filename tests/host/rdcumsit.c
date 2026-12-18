@@ -3767,7 +3767,7 @@ static void TestPreamble(void)
     RdcuMsIsDpc();
     check(PreambleSamples == 3 && LastPreamble.Timer.Start == 0 &&
           LastPreamble.Timer.End == 0,
-          "preamble: a turn with watchdog cancellation has no timer-set sample");
+          "preamble: a turn going idle has no timer-set sample");
 
     FCalldown(RDCU_IP_PRE_DIRECT);
     check(PreambleSamples == 4 && LastPreamble.Kind == RDCU_IP_PRE_DIRECT &&
@@ -4051,65 +4051,6 @@ static void TestIngressTimerOff(void)
 }
 #endif
 
-static void TestWatchdogSteadyLoad(void)
-{
-    RDCUMS_IS_REC *stream;
-    RDCUMS_IS_IO *io;
-    RDCUMS_REQ *held;
-    int i;
-
-    Reset();
-    nio = 0;
-    EnableFakeWatchdog();
-    MakeUnit(&disk, 0, 0, 512, 99999);
-    MakeUnit(&disk2, 0, 0, 512, 99999);
-    disk2.Info.Number = 1;
-    Arrive(&disk);
-    Arrive(&disk2);
-    Load();
-    stream = RecOf(1);
-
-    /* Keep a command whose first watchdog wake wraps to zero
-       outstanding across the stream's answer turns. */
-    nowMs = 0UL - 21001UL;
-    Request(Iop(RecOf(0), RDCUMS_IP_READ, 0, 1, data));
-    RdcuMsIsDpc();
-    held = Take();
-    check(held != NULL && watchdogPrograms == 1 && watchdogDelay == 21001UL,
-          "lazy watchdog: first accepted command arms once across both scans");
-    for (i = 0; i < 40; i++) {
-        nowMs++;
-        io = Iop(stream, RDCUMS_IP_READ, (ULONG)i, 1, data + 512);
-        Request(io);
-        RdcuMsIsDpc();
-        CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
-        RdcuMsIsDpc();
-        check(ndone == i + 1 && doneIo[i] == io && doneStatus[i] == RDCUMS_IP_S_SUCCESS,
-              "lazy watchdog: every command in the stream completes once");
-    }
-    check(watchdogPrograms == 1, "lazy watchdog: forty command turns share the first timer");
-
-    CompleteReq(held, RDCUMS_S_SUCCESS, 0, NULL, 512);
-    RdcuMsIsDpc();
-    RdcuMsIsDpc();
-    check(ndone == 41 && watchdogPrograms == 2 && watchdogDelay == 0,
-          "lazy watchdog: going idle cancels once");
-    io = Iop(stream, RDCUMS_IP_READ, 0, 1, data);
-    Request(io);
-    check(watchdogPrograms == 2, "lazy watchdog: raw ingress does not program the timer");
-    RdcuMsIsDpc();
-    check(watchdogPrograms == 3 && watchdogDelay == 21001UL,
-          "lazy watchdog: the next registered command arms again");
-    CompleteReq(Take(), RDCUMS_S_SUCCESS, 0, NULL, 512);
-    RdcuMsIsDpc();
-    check(ndone == 42 && doneIo[41] == io && doneStatus[41] == RDCUMS_IP_S_SUCCESS &&
-          watchdogPrograms == 4 && watchdogDelay == 0,
-          "lazy watchdog: the new command completes and the timer cancels again");
-    RdcuMsIsSide.Left(NULL, &disk2);
-    RdcuMsIsSide.Left(NULL, &disk);
-    Drop();
-}
-
 static void TestWatchdogEarlierDeadline(void)
 {
     RDCUMS_IS_REC *rec;
@@ -4147,8 +4088,8 @@ static void TestWatchdogEarlierDeadline(void)
 
     RdcuMsIsSide.Left(NULL, &disk);
     check(ndone == 2 && doneIo[1] == longer && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
-          watchdogPrograms == 4 && watchdogDelay == 0,
-          "lazy watchdog: removal answers the flush and cancels the timer");
+          watchdogPrograms == 3 && watchdogDelay == 57999UL,
+          "lazy watchdog: removal answers the flush and leaves the timer armed");
     stopped = Iop(rec, RDCUMS_IP_READ, 1, 1, data);
     Request(stopped);
     RdcuMsIsDpc();
@@ -4156,7 +4097,7 @@ static void TestWatchdogEarlierDeadline(void)
     CompleteReq(req, RDCUMS_S_SUCCESS, 0, NULL, 0);
     RdcuMsIsDpc();
     check(ndone == 3 && doneIo[2] == stopped && doneStatus[2] == RDCUMS_IP_S_NO_DEVICE &&
-          watchdogPrograms == 4 && watchdogDelay == 0,
+          watchdogPrograms == 3 && watchdogDelay == 0,
           "lazy watchdog: stopped ingress answers once and stale callbacks leave the timer idle");
     Drop();
 }
@@ -4212,6 +4153,7 @@ static void TestWatchdogEarliest(void)
     RDCUMS_IS_REC *rec;
     RDCUMS_IS_IO *first;
     RDCUMS_IS_IO *later;
+    unsigned long armed;
 
     Reset();
     nio = 0;
@@ -4235,8 +4177,9 @@ static void TestWatchdogEarliest(void)
     FireWatchdog();
     check(ndone == 1 && doneIo[0] == first && doneStatus[0] == RDCUMS_IP_S_TIME_OUT &&
           watchdogDelay != 0, "watchdog: only the earlier IOP expires");
+    armed = watchdogDelay;
     RdcuMsIsSide.Left(NULL, &disk);
-    check(watchdogDelay == 0, "watchdog: removal cancels before the next calldown");
+    check(watchdogDelay == armed, "watchdog: removal leaves the remaining one-shot armed");
     RdcuMsIsDpc();
     FireWatchdog();
     check(ndone == 2 && doneIo[1] == later && doneStatus[1] == RDCUMS_IP_S_NO_DEVICE &&
@@ -5970,10 +5913,96 @@ static void TestDirectIngress(void)
     InlineEnd();
 }
 
+static void TestWatchdogSteadyLoad(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_IS_IO *io;
+    int i;
+
+    /* The first one-shot wraps to zero; no IOP spans two commands. */
+    nowMs = 0UL - 21001UL;
+    for (i = 0; i < 40; i++) {
+        io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+        check(ndone == i && asyncReq != NULL &&
+              watchdogPrograms == 1 && watchdogDelay == 21001UL,
+              "idle watchdog: one set across single-in-flight submissions");
+        CompleteAsync(RDCUMS_S_SUCCESS, 0, RDCUST_HANDBACK | RDCUST_TASK_ENDED, 512);
+        check(ndone == i, "idle watchdog: completion queues DONE for the next turn");
+        RdcuMsIsDpc();
+        check(ndone == i + 1 && doneIo[i] == io && doneStatus[i] == RDCUMS_IP_S_SUCCESS &&
+              watchdogPrograms == 1 && watchdogDelay == 21001UL,
+              "idle watchdog: due DONE needs no preamble wake and idle leaves the timer armed");
+        nowMs++;
+    }
+    nowMs = 0;
+    FireWatchdog();
+    check(watchdogPrograms == 1 && watchdogDelay == 0 && ndone == 40,
+          "idle watchdog: stale expiry wakes once with nothing outstanding");
+    io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(watchdogPrograms == 2 && watchdogDelay == 21001UL,
+          "idle watchdog: a request after expiry arms a new timer");
+    PublishDoneAfterFinalScan();
+    RdcuMsIsDpc();
+    check(ndone == 41 && doneIo[40] == io && watchdogPrograms == 2,
+          "idle watchdog: the next command completes without a timer write");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestWatchdogIdleOverdue(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    PublishDoneAfterFinalScan();
+    RdcuMsIsDpc();
+
+    /* The one-shot expired without its DPC. The idle scan must forget it. */
+    nowMs = 21002;
+    watchdogDelay = 0;
+    RdcuMsIsDpc();
+    check(watchdogPrograms == 1 && watchdogDelay == 0,
+          "idle watchdog: clearing an overdue due time does not program the timer");
+
+    /* After nearly one full clock wrap the stale due time would look early. */
+    nowMs = 20001;
+    (void)AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    check(watchdogPrograms == 2 && watchdogDelay == 21001UL,
+          "idle watchdog: a missed expiry cannot suppress the next timer set");
+    PublishDoneAfterFinalScan();
+    RdcuMsIsDpc();
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
+static void TestWatchdogLateDone(void)
+{
+    RDCUMS_IS_REC *rec = StartAsyncDisk();
+    RDCUMS_IS_IO *io = AsyncDiskRequest(rec, RDCUMS_IP_READ, 1);
+    int more;
+
+    /* Release the register and preamble scan locks, then publish DONE
+       as the empty dispatch loop drops the lock for the last time. */
+    unlocksToHold = 3;
+    unlockHold = PublishDoneAfterFinalScan;
+    more = RdcuMsIsDpc();
+    check(!more && asyncReq == NULL && ndone == 0 &&
+          watchdogPrograms == 2 && watchdogDelay == 1,
+          "idle watchdog: the final scan wakes a DONE queued after dispatch");
+    nowMs++;
+    FireWatchdog();
+    RdcuMsIsDpc();
+    check(ndone == 1 && doneIo[0] == io && doneStatus[0] == RDCUMS_IP_S_SUCCESS,
+          "idle watchdog: the late DONE answers on the next turn");
+    RdcuMsIsSide.Left(NULL, &disk);
+    Drop();
+}
+
 static void TestDeferredBatches(void)
 {
     RDCUMS_IS_REC *rec = StartAsyncDisk();
     int i, more, before;
+    unsigned long armed;
 
     for (i = 0; i < 20; i++) {
         Request(Iop(rec, RDCUMS_IP_MEDIA_CHECK, 0, 0, NULL));
@@ -5983,8 +6012,8 @@ static void TestDeferredBatches(void)
     more = RdcuMsIsDpc();
     check(more && ndone == 16 && nin == 4, "calldown: continuation consumes the next batch");
     more = RdcuMsIsDpc();
-    check(!more && ndone == 20 && nin == 0 && watchdogDelay == 0,
-          "calldown: idle after the remaining work");
+    check(!more && ndone == 20 && nin == 0 && watchdogPrograms == 1 && watchdogDelay != 0,
+          "calldown: idle after the remaining work leaves the one-shot armed");
     RdcuMsIsSide.Left(NULL, &disk);
     Drop();
 
@@ -5993,7 +6022,8 @@ static void TestDeferredBatches(void)
     rec->Fields.MaxXfer = 512;
     Request(Iop(rec, RDCUMS_IP_WRITE, 0, 10, data));
     more = RdcuMsIsDpc();
-    check(more && asyncSubmits == 4 && ndone == 0, "calldown: eight ready SEND/DONE actions");
+    check(more && asyncSubmits == 4 && ndone == 0 && watchdogDelay == 1,
+          "calldown: eight ready SEND/DONE actions return more and wake the remaining action");
     (void)RdcuMsIsDpc();
     (void)RdcuMsIsDpc();
     check(asyncSubmits == 10 && ndone == 1 && doneStatus[0] == RDCUMS_IP_S_SUCCESS,
@@ -6020,8 +6050,9 @@ static void TestDeferredBatches(void)
     check(ndone == 16 && watchdogDelay == 1, "watchdog: second bounded answer batch");
     nowMs++;
     FireWatchdog();
+    armed = watchdogDelay;
     (void)RdcuMsIsDpc();
-    check(ndone == 20 && submits == 1 && rec->InUse == 0 && rec->FenceGen == 0 && watchdogDelay == 0,
+    check(ndone == 20 && submits == 1 && rec->InUse == 0 && rec->FenceGen == 0 && watchdogDelay == armed,
           "worker gate: absolute cutoff answers stalled admissions without a write fence");
     for (i = 0; i < ndone; i++) {
         check(doneStatus[i] == RDCUMS_IP_S_TIME_OUT, "watchdog: each gated or held IOP times out");
@@ -7005,6 +7036,8 @@ RDCU_TEST_MAIN_VOID(rdcumsitBody)
     TestInlinePreamble();
 #endif
     TestWatchdogSteadyLoad();
+    TestWatchdogIdleOverdue();
+    TestWatchdogLateDone();
     TestWatchdogEarlierDeadline();
     TestWatchdogLostExpiry();
     TestWatchdogEarliest();

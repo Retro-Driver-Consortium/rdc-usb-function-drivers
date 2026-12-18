@@ -61,8 +61,24 @@ void RdcuClAwUseStallWaits(RDCUCL_DEV *dev);
    Context: work, before transfers run. */
 void RdcuClAwUseInlineRetire(RDCUCL_DEV *dev);
 
+/* Waits on an event or mutex without a bound. Windows 98 can return from
+   such a wait before the object is signalled, while its signaller still
+   owns what the caller is about to use or release, so the wait is made
+   again, after a 1 ms processor stall, until it answers STATUS_SUCCESS.
+   No timer is used, so it is safe where VMM can lose one
+   (RdcuClAwUseStallWaits). Not for a thread object on Windows 98 or ME.
+   Context: PASSIVE_LEVEL, or APC_LEVEL in a stream class callback, no
+   lock held. */
+void RdcuClAwWaitSignal(void *object);
+
+/* WaitAny on one or two kernel objects, at most ms; zero only looks.
+   Returns STATUS_WAIT_0 + the object's index, or STATUS_TIMEOUT.
+   Context: PASSIVE_LEVEL, no lock held. */
+long RdcuClAwWaitMs(ULONG n, PVOID *objs, ULONG ms);
+
 /* Poll one kernel event, or either of two if other is supplied, with
-   a bound of ms of processor stalls. Returns the kernel wait status.
+   a bound of ms of processor stalls. Returns STATUS_WAIT_0 + the
+   event's index, or STATUS_TIMEOUT.
    Context: PASSIVE_LEVEL, with no lock held. */
 long RdcuClAwStallWait(void *event, void *other, unsigned long ms);
 
