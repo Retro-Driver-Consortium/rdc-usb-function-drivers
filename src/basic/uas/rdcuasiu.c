@@ -358,6 +358,122 @@ ULONG UasParseConfig(const UCHAR *cfg, ULONG length, PUAS_CONFIG_INFO info)
     return UAS_CFG_OK;
 }
 
+/* Record 0111. Each step reads at most one complete descriptor. */
+ULONG UasAlternateBegin(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length,
+                        ULONG offset, ULONG generation)
+{
+    const UCHAR *p;
+    UAS_ALTERNATE *alt;
+
+    uasZero((PUCHAR)scan, sizeof(*scan));
+    alt = &scan->Alternate;
+    if (generation == 0) {
+        return alt->Status = UAS_CFG_STALE;
+    }
+    if (cfg == NULL || length < 9 || cfg[0] < 9 || cfg[1] != 2 ||
+        length != ((ULONG)cfg[3] << 8 | cfg[2]) ||
+        offset < cfg[0] || offset > length || length - offset < 9) {
+        return alt->Status = UAS_CFG_MALFORMED;
+    }
+    p = cfg + offset;
+    if (p[0] < 9 || p[0] > length - offset || p[1] != UAS_DESC_INTERFACE) {
+        return alt->Status = UAS_CFG_MALFORMED;
+    }
+    if (p[5] != UAS_CLASS || p[6] != UAS_SUBCLASS || p[7] != UAS_PROTOCOL) {
+        return alt->Status = UAS_CFG_NO_INTERFACE;
+    }
+    alt->Config = cfg;
+    alt->ConfigLength = length;
+    alt->Generation = generation;
+    alt->Info.InterfaceNumber = p[2];
+    alt->Info.AlternateSetting = p[3];
+    alt->Info.EndpointCount = p[4];
+    scan->Offset = offset + p[0];
+    return alt->Status = UAS_CFG_MORE;
+}
+
+ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)
+{
+    UAS_ALTERNATE *alt;
+    const UCHAR *p;
+    const UCHAR *ep;
+    ULONG remaining;
+    ULONG bit;
+    ULONG id;
+    ULONG exp;
+
+    alt = &scan->Alternate;
+    if (generation == 0 || generation != alt->Generation) {
+        return alt->Status = UAS_CFG_STALE;
+    }
+    if (alt->Status != UAS_CFG_MORE) {
+        return alt->Status;
+    }
+    remaining = alt->ConfigLength - scan->Offset;
+    p = alt->Config + scan->Offset;
+    if (remaining != 0 && (remaining < 2 || p[0] < 2 || p[0] > remaining ||
+        (p[1] == UAS_DESC_INTERFACE && p[0] < 9))) {
+        return alt->Status = UAS_CFG_MALFORMED;
+    }
+    if (remaining == 0 || p[1] == UAS_DESC_INTERFACE) {
+        if (scan->Endpoints != alt->Info.EndpointCount) {
+            return alt->Status = UAS_CFG_BAD_PIPES;
+        }
+        for (id = 0; id < UAS_PIPES; id++) {
+            if (alt->Endpoint[id] == NULL) {
+                return alt->Status = UAS_CFG_BAD_PIPES;
+            }
+        }
+        return alt->Status = UAS_CFG_OK;
+    }
+    scan->Offset += p[0];
+    switch (p[1]) {
+    case UAS_DESC_ENDPOINT:
+        if (p[0] < 7) {
+            return alt->Status = UAS_CFG_MALFORMED;
+        }
+        bit = 1UL << ((p[2] & 0x0F) + ((p[2] & 0x80) ? 16 : 0));
+        if (++scan->Endpoints > alt->Info.EndpointCount ||
+            (p[2] & 0x70) != 0 || (p[2] & 0x0F) == 0 ||
+            (scan->Addresses & bit) != 0 || (p[3] & 3) != 2 ||
+            ((p[5] & 7) == 0 && p[4] == 0)) {
+            return alt->Status = UAS_CFG_BAD_PIPES;
+        }
+        scan->Addresses |= bit;
+        scan->Pending = p;
+        scan->Streams = 0;
+        scan->Companion = FALSE;
+        break;
+    case UAS_DESC_SS_COMPANION:
+        if (p[0] < 6 || scan->Pending == NULL || scan->Companion) {
+            return alt->Status = UAS_CFG_MALFORMED;
+        }
+        alt->Info.SuperSpeed = TRUE;
+        scan->Companion = TRUE;
+        exp = p[3] & 0x1F;
+        scan->Streams = (exp == 0) ? 0 : (exp > 16 ? 0x10000UL : 1UL << exp);
+        break;
+    case UAS_DESC_PIPE_USAGE:
+        if (p[0] < 4) {
+            return alt->Status = UAS_CFG_MALFORMED;
+        }
+        id = p[2];
+        ep = scan->Pending;
+        if (ep == NULL || id < 1 || id > UAS_PIPES ||
+            alt->Endpoint[id - 1] != NULL ||
+            ((ep[2] & 0x80) != 0) != (id == UAS_PIPE_STATUS || id == UAS_PIPE_DATA_IN)) {
+            return alt->Status = UAS_CFG_BAD_PIPES;
+        }
+        alt->Endpoint[id - 1] = ep;
+        alt->Info.EndpointAddress[id - 1] = ep[2];
+        alt->Info.MaxPacket[id - 1] = ((ULONG)ep[5] << 8 | ep[4]) & 0x7FF;
+        alt->Info.MaxStreams[id - 1] = scan->Streams;
+        scan->Pending = NULL;
+        break;
+    }
+    return UAS_CFG_MORE;
+}
+
 /* ------------------------------------------------------------------ */
 /* REPORT LUNS                                                        */
 /* ------------------------------------------------------------------ */

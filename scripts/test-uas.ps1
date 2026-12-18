@@ -157,10 +157,20 @@ $Mutants = @(
 # ClFhCallLimit, exit 3), and the run is stopped after these seconds and
 # counted caught; a run that cannot be stopped fails this script by name.
 $EngineRunLimit = 60
-# Each engine mutant: rdcuasxp.c with one rule broken, caught by rdcuastx.
+# Each engine mutant replaces one source in rdcuastx.
 # When an edit removes a helper's only call, sizeof keeps a reference
 # without running the helper or changing the planted fault.
 $EngineMutants = @(
+    @{ Name = "alternate-direction"; File = "rdcuasiu.c"; Rule = "an endpoint accepted in the wrong direction";
+       Edits = @(, @("alt->Endpoint[id - 1] != NULL ||$NL            ((ep[2] & 0x80) != 0) != (id == UAS_PIPE_STATUS || id == UAS_PIPE_DATA_IN)", "alt->Endpoint[id - 1] != NULL")) },
+    @{ Name = "alternate-duplicate"; File = "rdcuasiu.c"; Rule = "a second endpoint accepted for an already assigned pipe usage";
+       Edits = @(, @("            alt->Endpoint[id - 1] != NULL ||$NL", "")) },
+    @{ Name = "alternate-departed"; File = "rdcuasiu.c"; Rule = "a descriptor read after the generation was invalidated";
+       Edits = @(, @("    if (generation == 0 || generation != alt->Generation)", "    (void)generation;$NL    if (0)")) },
+    @{ Name = "attach-generation"; Rule = "the selected alternate accepted after its generation changed";
+       Edits = @(, @("alternate->Status != UAS_CFG_OK ||$NL        generation != alternate->Generation", "alternate->Status != UAS_CFG_OK")) },
+    @{ Name = "attach-configuration-length"; Rule = "the selected alternate accepted after the configuration length changed";
+       Edits = @(, @("alternate->Config != info.Config ||$NL                              alternate->ConfigLength != info.ConfigLength", "alternate->Config != info.Config")) },
     @{ Name = "perf-loses-final-status-irp";
        Edits = @(, @("req->PerfRoute.FinalStatus = x->PerfStatusIrp;",
                     "req->PerfRoute.FinalStatus = 0;")) },
@@ -723,6 +733,8 @@ function Build-Engine {
     param([string]$C, [string]$Dir, [string]$XpDir, [string]$Copy = "")
     $cd = "$Root\src\basic\cdrom"
     $rp = "$Root\src\basic\uas\rdcuasrp.c"
+    $iu = "$Root\src\basic\uas\rdcuasiu.c"
+    if ($Copy -eq "rdcuasiu.c") { $iu = Join-Path $Dir $Copy }
     $om = "$cd\rdcuomc.c"
     if ($Copy -eq "rdcuasrp.c") { $rp = Join-Path $Dir $Copy }
     if ($Copy -eq "rdcuomc.c") { $om = Join-Path $Dir $Copy }
@@ -730,13 +742,13 @@ function Build-Engine {
     return Build-Test $C $Dir "rdcuastx" @("$Root\tests\host\rdcuastx.c", "$Root\tests\host\rdcuasfk.c",
         "$Root\tests\host\rdcuclfl.c", "$Root\tests\host\rdcuclfh.c", "$Root\tests\host\rdcuclfw.c",
         "$Root\tests\host\rdcuclfb.c", "$Root\tests\host\rdcuasxt.c", "$Root\src\basic\uas\rdcuasdc.c",
-        "$Root\src\basic\uas\rdcuasiu.c", "$Root\src\basic\uas\rdcuasmu.c", "$Root\src\common\rdcuclut.c",
+        $iu, "$Root\src\basic\uas\rdcuasmu.c", "$Root\src\common\rdcuclut.c",
         "$Root\src\adapt\rdcuclwm.c", $rp, $om) `
         @("$XpDir", "$Root\src\basic\uas", $cd, "$Root\src\basic\storage", "$Root\src\common", "$Root\src\include", "$Root\tests\host")
 }
 
-# Runs the engine's mutants: each written from rdcuasxp.c, built with
-# rdcuastx in its own folder, and run; each must fail.
+# Build and run rdcuastx in a separate folder for each altered source.
+# Each run must fail.
 function Run-EngineMutants {
     param([string]$C, [string]$Dir)
     # Each copy's verdict: "caught" ("caught, not stopped" for one whose run
@@ -750,6 +762,7 @@ function Run-EngineMutants {
         $t = switch ($file) {
             "rdcuomc.c" { [System.IO.File]::ReadAllText("$Root\src\basic\cdrom\$file") }
             "rdcuasrp.c" { [System.IO.File]::ReadAllText("$xp\$file") }
+            "rdcuasiu.c" { [System.IO.File]::ReadAllText("$xp\$file") }
             default { $engineSource }
         }
         $applies = $true

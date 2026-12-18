@@ -1074,6 +1074,32 @@
   ],
   "edits": [
     {
+      "dest": "src/basic/uas/rdcuasiu.c",
+      "source": "src/uas/uas_iu.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        361
+      ],
+      "sha1": "2f870cac703619bd013d6ee80ebe0af3c2fed6d1",
+      "code": true,
+      "text": "/* Record 0111. Each step reads at most one complete descriptor. */\nULONG UasAlternateBegin(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length,\n                        ULONG offset, ULONG generation)\n{\n    const UCHAR *p;\n    UAS_ALTERNATE *alt;\n\n    uasZero((PUCHAR)scan, sizeof(*scan));\n    alt = &scan->Alternate;\n    if (generation == 0) {\n        return alt->Status = UAS_CFG_STALE;\n    }\n    if (cfg == NULL || length < 9 || cfg[0] < 9 || cfg[1] != 2 ||\n        length != ((ULONG)cfg[3] << 8 | cfg[2]) ||\n        offset < cfg[0] || offset > length || length - offset < 9) {\n        return alt->Status = UAS_CFG_MALFORMED;\n    }\n    p = cfg + offset;\n    if (p[0] < 9 || p[0] > length - offset || p[1] != UAS_DESC_INTERFACE) {\n        return alt->Status = UAS_CFG_MALFORMED;\n    }\n    if (p[5] != UAS_CLASS || p[6] != UAS_SUBCLASS || p[7] != UAS_PROTOCOL) {\n        return alt->Status = UAS_CFG_NO_INTERFACE;\n    }\n    alt->Config = cfg;\n    alt->ConfigLength = length;\n    alt->Generation = generation;\n    alt->Info.InterfaceNumber = p[2];\n    alt->Info.AlternateSetting = p[3];\n    alt->Info.EndpointCount = p[4];\n    scan->Offset = offset + p[0];\n    return alt->Status = UAS_CFG_MORE;\n}\n\nULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)\n{\n    UAS_ALTERNATE *alt;\n    const UCHAR *p;\n    const UCHAR *ep;\n    ULONG remaining;\n    ULONG bit;\n    ULONG id;\n    ULONG exp;\n\n    alt = &scan->Alternate;\n    if (generation == 0 || generation != alt->Generation) {\n        return alt->Status = UAS_CFG_STALE;\n    }\n    if (alt->Status != UAS_CFG_MORE) {\n        return alt->Status;\n    }\n    remaining = alt->ConfigLength - scan->Offset;\n    p = alt->Config + scan->Offset;\n    if (remaining != 0 && (remaining < 2 || p[0] < 2 || p[0] > remaining ||\n        (p[1] == UAS_DESC_INTERFACE && p[0] < 9))) {\n        return alt->Status = UAS_CFG_MALFORMED;\n    }\n    if (remaining == 0 || p[1] == UAS_DESC_INTERFACE) {\n        if (scan->Endpoints != alt->Info.EndpointCount) {\n            return alt->Status = UAS_CFG_BAD_PIPES;\n        }\n        for (id = 0; id < UAS_PIPES; id++) {\n            if (alt->Endpoint[id] == NULL) {\n                return alt->Status = UAS_CFG_BAD_PIPES;\n            }\n        }\n        return alt->Status = UAS_CFG_OK;\n    }\n    scan->Offset += p[0];\n    switch (p[1]) {\n    case UAS_DESC_ENDPOINT:\n        if (p[0] < 7) {\n            return alt->Status = UAS_CFG_MALFORMED;\n        }\n        bit = 1UL << ((p[2] & 0x0F) + ((p[2] & 0x80) ? 16 : 0));\n        if (++scan->Endpoints > alt->Info.EndpointCount ||\n            (p[2] & 0x70) != 0 || (p[2] & 0x0F) == 0 ||\n            (scan->Addresses & bit) != 0 || (p[3] & 3) != 2 ||\n            ((p[5] & 7) == 0 && p[4] == 0)) {\n            return alt->Status = UAS_CFG_BAD_PIPES;\n        }\n        scan->Addresses |= bit;\n        scan->Pending = p;\n        scan->Streams = 0;\n        scan->Companion = FALSE;\n        break;\n    case UAS_DESC_SS_COMPANION:\n        if (p[0] < 6 || scan->Pending == NULL || scan->Companion) {\n            return alt->Status = UAS_CFG_MALFORMED;\n        }\n        alt->Info.SuperSpeed = TRUE;\n        scan->Companion = TRUE;\n        exp = p[3] & 0x1F;\n        scan->Streams = (exp == 0) ? 0 : (exp > 16 ? 0x10000UL : 1UL << exp);\n        break;\n    case UAS_DESC_PIPE_USAGE:\n        if (p[0] < 4) {\n            return alt->Status = UAS_CFG_MALFORMED;\n        }\n        id = p[2];\n        ep = scan->Pending;\n        if (ep == NULL || id < 1 || id > UAS_PIPES ||\n            alt->Endpoint[id - 1] != NULL ||\n            ((ep[2] & 0x80) != 0) != (id == UAS_PIPE_STATUS || id == UAS_PIPE_DATA_IN)) {\n            return alt->Status = UAS_CFG_BAD_PIPES;\n        }\n        alt->Endpoint[id - 1] = ep;\n        alt->Info.EndpointAddress[id - 1] = ep[2];\n        alt->Info.MaxPacket[id - 1] = ((ULONG)ep[5] << 8 | ep[4]) & 0x7FF;\n        alt->Info.MaxStreams[id - 1] = scan->Streams;\n        scan->Pending = NULL;\n        break;\n    }\n    return UAS_CFG_MORE;\n}",
+      "reason": "Design record 0111: bounded alternate validation over the original configuration."
+    },
+    {
+      "dest": "src/basic/uas/rdcuasiu.h",
+      "source": "src/uas/uas_iu.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        147
+      ],
+      "sha1": "c92076a958109583c6bc68580e0439abd3eadf77",
+      "code": true,
+      "text": "#define UAS_CFG_MORE            4   /* continue this alternate */\n#define UAS_CFG_STALE           5   /* device or configuration changed */\n\ntypedef struct _UAS_ALTERNATE {\n    UAS_CONFIG_INFO Info;\n    const UCHAR *Config;\n    ULONG ConfigLength;\n    ULONG Generation;\n    const UCHAR *Endpoint[UAS_PIPES]; /* original descriptors, by pipe id - 1 */\n    ULONG Status;\n} UAS_ALTERNATE;\n\ntypedef struct _UAS_ALT_SCAN {\n    UAS_ALTERNATE Alternate;\n    ULONG Offset;\n    ULONG Endpoints;\n    ULONG Addresses;\n    ULONG Streams;\n    const UCHAR *Pending;\n    BOOLEAN Companion;\n} UAS_ALT_SCAN;\n\n/* Any context, lock not held. offset is an interface boundary found by the\n * host's configuration walk. generation identifies this live configuration.\n * After a checkpoint, pass its current generation (zero if gone) before\n * advancing the scan. Use Alternate only after UAS_CFG_OK. */\nULONG UasAlternateBegin(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length,\n                        ULONG offset, ULONG generation);\nULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation);",
+      "reason": "Design record 0111: bounded alternate validation over the original configuration."
+    },
+    {
       "dest": "src/basic/uas/rdcuasdc.c",
       "source": "src/uas/uas_iu.c",
       "kind": "replace",

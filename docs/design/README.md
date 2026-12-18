@@ -126,3 +126,4 @@ A record carries no date, copies no code of another project, names no review too
 | [0103](0103-storage-dirty-on-write-issue.md) | Mark storage dirty when a write is issued | Directed for the storage flush defect | - |
 | [0104](0104-uas-idle-timer-and-paths.md) | UAS and storage on Windows 98 SE and ME: the watchdog timer left armed while idle and no wake asked for a due action in the turn preamble; the private (own-client map pump) and normal paths | Proposed | - |
 | [0110](0110-keyboard-input-never-logged.md) | Keyboard input stays out of logs | Proposed under the blanket agreement | - |
+| [0111](0111-uas-validated-alternate.md) | Bounded validation and attach from the selected UAS alternate | Proposed under the blanket agreement | 4.2 |

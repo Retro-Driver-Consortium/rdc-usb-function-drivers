@@ -5549,8 +5549,9 @@ static void uasFreeInstance(RDCUCL_INST *u)
  * host then offers the interface to the storage core (question 124). Any
  * failure closes what was opened, in reverse, and leaves nothing.
  */
-static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
-                               ULONG interface_number, RDCUCL_INST **inst)
+static RDCUCL_STATUS uasAttachCore(RDCUCL_HOST *host, RDCUCL_DEV *dev,
+                                   ULONG interface_number, const UAS_ALTERNATE *alternate,
+                                   RDCUCL_INST **inst)
 {
     RDCUCL_DEV_INFO info;
     RDCUCL_INST *u;
@@ -5574,6 +5575,10 @@ static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
     if (st != RDCUCL_OK) {
         return st;
     }
+    if (alternate != NULL && (alternate->Config != info.Config ||
+                              alternate->ConfigLength != info.ConfigLength)) {
+        return RDCUCL_E_PARAM;
+    }
     u = (RDCUCL_INST *)RdcuClMemAlloc(sizeof(RDCUCL_INST));
     if (u == NULL) {
         return RDCUCL_E_NOMEM;
@@ -5582,14 +5587,17 @@ static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
     u->Dev = dev;
     u->Speed = info.Speed;
     u->Attaching = TRUE;
-    if (uasParseInterface(info.Config, info.ConfigLength, interface_number,
-                          &u->Info) != UAS_CFG_OK ||
+    if (alternate != NULL) {
+        u->Info = alternate->Info;
+    } else if (uasParseInterface(info.Config, info.ConfigLength, interface_number,
+                                 &u->Info) != UAS_CFG_OK ||
         u->Info.InterfaceNumber != interface_number) {
         RdcuClMemFree(u);
         return RDCUCL_E_NOT_SUPPLIED;
     }
     for (id = 0; id < UAS_PIPES; id++) {
-        u->Ep[id] = uasFindEndpoint(info.Config, info.ConfigLength,
+        u->Ep[id] = (alternate != NULL) ? alternate->Endpoint[id] :
+                    uasFindEndpoint(info.Config, info.ConfigLength,
                                     u->Info.InterfaceNumber,
                                     u->Info.AlternateSetting,
                                     u->Info.EndpointAddress[id]);
@@ -5728,6 +5736,27 @@ static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
     RdcuClUnlock(host, tok);
     *inst = u;
     return RDCUCL_OK;
+}
+
+static RDCUCL_STATUS uasAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev,
+                               ULONG interface_number, RDCUCL_INST **inst)
+{
+    return uasAttachCore(host, dev, interface_number, NULL, inst);
+}
+
+RDCUCL_STATUS RdcuUasAttachAlternate(RDCUCL_HOST *host, RDCUCL_DEV *dev,
+                                     const UAS_ALTERNATE *alternate,
+                                     ULONG generation, RDCUCL_INST **inst)
+{
+    *inst = NULL;
+    if (generation == 0) {
+        return RDCUCL_E_GONE;
+    }
+    if (alternate == NULL || alternate->Status != UAS_CFG_OK ||
+        generation != alternate->Generation) {
+        return RDCUCL_E_PARAM;
+    }
+    return uasAttachCore(host, dev, alternate->Info.InterfaceNumber, alternate, inst);
 }
 
 /*
