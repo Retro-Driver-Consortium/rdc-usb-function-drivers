@@ -177,6 +177,12 @@ $EngineMutants = @(
        Edits = @(, @(" ||$NL            p != scan->Pending + scan->Pending[0])", ")")) },
     @{ Name = "alternate-reserved-streams"; File = "rdcuasiu.c"; Rule = "a reserved MaxStreams value accepted";
        Edits = @(, @("        if (exp > 16) {", "        if (0) {")) },
+    @{ Name = "alternate-partial-companions"; File = "rdcuasiu.c"; Rule = "companions present for only some endpoints accepted";
+       Edits = @(, @("        if (scan->Companions != 0 && scan->Companions != scan->Endpoints) {", "        if (0) {")) },
+    @{ Name = "attach-companion-free-super"; Rule = "a companion-free alternate admitted at SuperSpeed";
+       Edits = @(, @("    if (alternate != NULL && info.Speed >= RDCUCL_SPEED_SUPER &&$NL        !alternate->Info.SuperSpeed) {", "    if (0) {")) },
+    @{ Name = "attach-first-pipe-refused"; Rule = "the command pipe rejected before partial-open cleanup is exercised";
+       Edits = @(, @("            caps.MaxLength = UAS_IU_COMMAND_LENGTH;", "            caps.MaxLength = UAS_IU_COMMAND_LENGTH + (u->CommandBytes == 32 ? 1 : 0);")) },
     @{ Name = "attach-generation"; Rule = "the selected alternate accepted after its generation changed";
        Edits = @(, @("alternate->Status != UAS_CFG_OK ||$NL        generation != alternate->Generation", "alternate->Status != UAS_CFG_OK")) },
     @{ Name = "attach-configuration-length"; Rule = "the selected alternate accepted after the configuration length changed";

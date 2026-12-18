@@ -612,6 +612,12 @@ static void TestValidatedAttach(void)
     small[2] = (UCHAR)(length + sizeof(unrelated));
     CHECK(TestScan(&scan, small, length + sizeof(unrelated), 44) == UAS_CFG_MALFORMED);
 
+    /* Omit only the status endpoint's companion. */
+    memcpy(small, FakeLe.Config, 77);
+    memcpy(small + 77, FakeLe.Config + 83, length - 83);
+    small[2] = (UCHAR)(length - 6);
+    CHECK(TestScan(&scan, small, length - 6, 44) == UAS_CFG_MALFORMED);
+
     /* MaxStreams 16 is the largest bulk value; 17 and above are reserved
        and refused, as the lower edge's stream count refuses them. */
     memcpy(small, FakeLe.Config, length);
@@ -622,6 +628,16 @@ static void TestValidatedAttach(void)
     CHECK(TestScan(&scan, small, length, 44) == UAS_CFG_MALFORMED);
     small[80] = 0x1F;
     CHECK(TestScan(&scan, small, length, 44) == UAS_CFG_MALFORMED);
+    Done(__LINE__);
+
+    /* The descriptor scan has no link speed; validated attach does. */
+    Start(FALSE);
+    FakeLe.Dev.Speed = RDCUCL_SPEED_SUPER;
+    CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 32) == UAS_CFG_OK);
+    CHECK(!scan.Alternate.Info.SuperSpeed);
+    CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_E_NOT_SUPPLIED);
+    CHECK(AttachLeft == NULL && !FakeLe.Dev.Selected[0]);
+    CHECK(FakeLe.PipeOpenCount == 0);
     Done(__LINE__);
 
     /* The legacy failure scenarios through the validated entry: nothing
@@ -648,11 +664,12 @@ static void TestValidatedAttach(void)
     Done(__LINE__);
 
     Start(FALSE);
-    FakeLe.MaxTransfer = 16;        /* below the status pipe's 288 bytes */
+    FakeLe.MaxTransfer = 32;        /* fits the command pipe, not the status pipe */
     CHECK(TestScan(&scan, FakeLe.Config, FakeLe.ConfigLength, 32) == UAS_CFG_OK);
     AttachLeft = NULL;
     CHECK(AttachSelection(&scan.Alternate, 1) == RDCUCL_E_PARAM);
     CHECK(AttachLeft == NULL && PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
+    CHECK(FakeLe.PipeOpenCount == 1 && FakeLe.PipeCloseCount == 1);
     Done(__LINE__);
 }
 
@@ -893,11 +910,12 @@ static void TestAttachRefused(void)
     CHECK(PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
     Done(__LINE__);
 
-    /* A pipe that cannot be opened. */
+    /* The command pipe opens before the status pipe fails. */
     Start(FALSE);
-    FakeLe.MaxTransfer = 16;        /* below the status pipe's 288 bytes */
+    FakeLe.MaxTransfer = 32;        /* fits the command pipe, not the status pipe */
     CHECK(Attach(FALSE) == RDCUCL_E_PARAM);
     CHECK(PipesOpen() == 0 && FakeLe.Dev.Alt[0] == 0);
+    CHECK(FakeLe.PipeOpenCount == 1 && FakeLe.PipeCloseCount == 1);
     Done(__LINE__);
 }
 

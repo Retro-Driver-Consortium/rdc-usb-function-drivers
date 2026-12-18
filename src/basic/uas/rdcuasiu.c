@@ -361,8 +361,9 @@ ULONG UasParseConfig(const UCHAR *cfg, ULONG length, PUAS_CONFIG_INFO info)
 /* Record 0111. Each step reads at most one complete descriptor. Each
  * endpoint takes its Pipe Usage before the next endpoint or the alternate's
  * end, so the four distinct usages make exactly four endpoints; its
- * companion, if any, follows it directly, MaxStreams 0 to 16 (USB 3.2,
- * 9.6.7; above 16 is reserved). */
+ * companion, if present, follows it directly. Companions cover either all
+ * endpoints or none, MaxStreams 0 to 16 (USB 3.2, 9.6.7; above 16 is
+ * reserved). */
 ULONG UasAlternateBegin(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length,
                         ULONG offset, ULONG generation)
 {
@@ -426,6 +427,9 @@ ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)
         if (scan->Endpoints != alt->Info.EndpointCount) {
             return alt->Status = UAS_CFG_BAD_PIPES;
         }
+        if (scan->Companions != 0 && scan->Companions != scan->Endpoints) {
+            return alt->Status = UAS_CFG_MALFORMED;
+        }
         for (id = 0; id < UAS_PIPES; id++) {
             if (alt->Endpoint[id] == NULL) {
                 return alt->Status = UAS_CFG_BAD_PIPES;
@@ -465,6 +469,7 @@ ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation)
         }
         alt->Info.SuperSpeed = TRUE;
         scan->Companion = TRUE;
+        scan->Companions++;
         scan->Streams = (exp == 0) ? 0 : 1UL << exp;
         break;
     case UAS_DESC_PIPE_USAGE:

@@ -11,23 +11,34 @@ The engine suite checks truncated and overrun descriptors, the
 configuration length, a non-bulk endpoint, a duplicate endpoint address,
 a wrong direction, an extra endpoint and a repeated pipe usage. A fifth
 endpoint without a pipe usage, after the four pairs or before them, is
-refused. A SuperSpeed companion after an unrelated descriptor is refused,
-as are MaxStreams values 17 and 31; 16 is accepted as 65,536 streams. At a
+refused. The validator rejects a SuperSpeed companion after an unrelated
+descriptor, a SuperSpeed alternate missing just the status endpoint's
+companion, and MaxStreams values 17 and 31. It accepts 16 as 65,536 streams.
+A companion-free alternate attaches at High Speed. On a SuperSpeed link,
+the descriptor scan accepts the same bytes and the validated attach entry
+refuses them before interface selection or pipe open. At a
 simulated host checkpoint the descriptor storage is invalidated, once for
 departure and once for a replacement with a different live generation.
 Continuation returns stale before touching it, keeps the scan offset and
 stays stale on later calls. Attach rejects a departed
 generation, a replaced generation and changes to the configuration
 pointer or length before selecting an interface. The stream refusal,
-REPORT LUNS timeout and unopenable pipe scenarios also run through the new
-entry: each leaves the result cleared, no pipe open, the interface at
-alternate 0 and no memory held.
+REPORT LUNS timeout and status pipe open failure also run through the new
+entry. Each clears the result, leaves no pipe open, restores alternate 0
+and releases all memory. With the fake transfer limit at 32 bytes, the
+32-byte command pipe opens and the 288-byte status pipe fails. Both the
+legacy and validated entry tests count one successful open and one
+explicit close.
 
-The build-host run of scripts/test-uas.ps1 exited 0. The engine ran
-6,511 checks with zero failures and zero build warnings on each of
-MSVC 6.0 and Open Watcom. Each compiler caught all 206 altered engine
-copies, including the ten for this change. The UAS arrival check and
-its self-test exited 0.
+The engine ran 6,526 checks with zero failures and zero build warnings
+on MSVC 6.0, Open Watcom and WDK 7.1 amd64. On each compiler, permitting
+partial companions failed one assertion, admitting a companion-free
+alternate at SuperSpeed failed two assertions, and forcing refusal of
+the first pipe failed the open and close count assertion in both entry
+tests. Each altered run exited 1. The standard UAS host suite exited 0,
+with all 209 altered engine copies caught on MSVC 6.0 and Open Watcom.
+The full front-end host suite exited 0 and caught all 326 altered copies.
+The UAS arrival check and its self-test exited 0.
 
 The WDM image build passed for x86 and amd64, including the import
 checks against both Windows 98 floors for x86 and the amd64 import list.

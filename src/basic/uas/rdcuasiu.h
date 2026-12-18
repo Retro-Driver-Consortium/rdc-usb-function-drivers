@@ -173,6 +173,7 @@ typedef struct _UAS_ALT_SCAN {
     ULONG Streams;
     const UCHAR *Pending;
     BOOLEAN Companion;
+    UCHAR Companions;
 } UAS_ALT_SCAN;
 
 /* Any context, lock not held. offset is an interface boundary found by the

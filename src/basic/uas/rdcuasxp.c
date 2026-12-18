@@ -5579,6 +5579,10 @@ static RDCUCL_STATUS uasAttachCore(RDCUCL_HOST *host, RDCUCL_DEV *dev,
                               alternate->ConfigLength != info.ConfigLength)) {
         return RDCUCL_E_PARAM;
     }
+    if (alternate != NULL && info.Speed >= RDCUCL_SPEED_SUPER &&
+        !alternate->Info.SuperSpeed) {
+        return RDCUCL_E_NOT_SUPPLIED;
+    }
     u = (RDCUCL_INST *)RdcuClMemAlloc(sizeof(RDCUCL_INST));
     if (u == NULL) {
         return RDCUCL_E_NOMEM;

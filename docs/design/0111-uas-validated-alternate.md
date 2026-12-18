@@ -24,10 +24,12 @@ roles once, on a distinct bulk endpoint of the proper direction. Each
 endpoint must receive its Pipe Usage descriptor before the next endpoint
 or the alternate's end, so the alternate has exactly four endpoints and
 none without a role. A companion must directly follow its endpoint, and
-a MaxStreams value above 16 is reserved for bulk endpoints and rejects
-the alternate, as the lower edge's stream count does. It rejects short
-or overrun descriptors, mismatched endpoint counts, and duplicate
-endpoint addresses or pipe usages. At the next interface or
+a companion on any endpoint requires a companion on every endpoint in
+that alternate. A MaxStreams value above 16 is reserved for bulk endpoints
+and rejects the alternate. The lower edge reports zero streams for those
+values. The validator rejects short or overrun descriptors, mismatched
+endpoint counts, and duplicate endpoint addresses or pipe usages. At the
+next interface or
 configuration end it publishes the parsed fields and the four original
 descriptor references. The host keeps successful results only, preserves
 their contents and passes the chosen result to attach.
@@ -39,13 +41,20 @@ pinned for the lifetime promised by RdcuClDevInfo, and serialize departure
 and configuration replacement against admission to attach. A generation
 must change when a device or configuration is replaced, including reuse
 of the same storage. The existing high-speed limit and common alternate
-selection, pipe opening, discovery and cleanup apply. The legacy class
-table continues to use its existing parser and endpoint lookup. The class
-contract tables and version do not change.
+selection, pipe opening, discovery and cleanup apply. The descriptor
+scan has no operating speed. A host that knows the link speed excludes a
+companion-free alternate when ranking candidates at SuperSpeed or faster.
+The validated attach entry checks the speed from RdcuClDevInfo and
+refuses such an alternate before allocating an instance or selecting an
+interface. At High Speed a companion-free alternate is valid. The legacy
+class table continues to use its existing parser and endpoint lookup. The
+class contract tables and version do not change.
 
 Host tests cover a near-64 KiB configuration, malformed boundaries and
 endpoint descriptors, wrong directions, duplicate usages, an endpoint
-without a usage, a misplaced companion, reserved MaxStreams values,
+without a usage, a misplaced companion, a partial set of companions,
+reserved MaxStreams values, a companion-free alternate on a SuperSpeed
+link, exact command pipe open and close counts when status pipe open fails,
 departure and replacement at a host checkpoint, stale attach admission
 and the attach failure paths through the new entry, alongside the legacy
 tests.
