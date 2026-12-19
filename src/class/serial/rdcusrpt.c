@@ -660,6 +660,8 @@ static void UcNotifyJoin(RDCUSR_PORT *p, const UCHAR *buf, ULONG len, BOOLEAN sh
                 return;
             if (!p->TxChecking && !UcXferBusy(&p->Out) && !UcXferBusy(&p->In[0])) {
                 p->IoGrant = m->IoReady(&p->Chip, buf, len);
+                if (p->TxHeld && p->IoGrant < 0)
+                    p->IoGrant = 0;
                 if (p->IoGrant < 0 && p->TxStaged)
                     RdcuClWakeWork(p->Host);
             }
@@ -865,7 +867,7 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
            while asleep are newer and win. An operation half done when the
            device slept starts again. */
         p->ResendPending = FALSE;
-        p->RxFlowActive = p->RxFlowValue = FALSE;
+        p->RxFlowActive = p->RxFlowValue = p->RxFlowRetry = FALSE;
         p->PulseWaiting = FALSE;
         if (p->Open && !p->Closing) {
             p->RestoreGen = p->OpenGen;
@@ -891,7 +893,7 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
     if (p->RxFlowActive) {
         UcZero(&ro, sizeof(ro));
         ro.Op = AC_OP_RX_FLOW;
-        ro.Value = p->RxFlowValue;
+        ro.Value = p->RxFlowTarget;
     } else if (p->CurRestore) {
         UcZero(&ro, sizeof(ro));
         if (p->CurRestore == UC_RS_OPEN) { ro.Op = AC_OP_OPEN; ro.Value = p->RestoreGen; }
@@ -904,12 +906,15 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         if ((ro.Op & UCOP_F_CLOSING) && !p->ClosesLeft)
             goto none;
         ro.Op &= ~UCOP_F_CLOSING;
-    } else if (p->SoftRts && UcLive(p) && p->RxFull != p->RxFlowValue) {
+    } else if (p->SoftRts && UcLive(p) &&
+               (p->RxFlowRetry || p->RxFull != p->RxFlowValue)) {
+        if (p->RxFlowRetry && (LONG)(RdcuClClockMs() - p->RxFlowRetryAt) < 0)
+            goto none;
         p->RxFlowActive = TRUE;
-        p->RxFlowValue = p->RxFull;
+        p->RxFlowTarget = p->RxFull;
         UcZero(&ro, sizeof(ro));
         ro.Op = AC_OP_RX_FLOW;
-        ro.Value = p->RxFlowValue;
+        ro.Value = p->RxFlowTarget;
     } else {
         goto none;
     }
@@ -942,6 +947,13 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
     else
         r = AcChipStep(&p->Chip, ro.Op, ro.Value, data, &step, p->CtlOk, p->CtlData, p->CtlLen,
                        &s, &state);
+    if (r & AC_STEP_FAIL) {
+        /* The bridge cannot safely continue with the register bank unknown. */
+        p->Gone = p->GoneOwed = TRUE;
+    }
+    if (p->DrivenIo && ro.Op == AC_OP_POLL && step == 1 && p->IoGrant < 0 &&
+        p->CtlOk && RdcuSrModule(p->Chip.Family)->IoReady(&p->Chip, p->CtlData, p->CtlLen) >= 0)
+        p->IoGrant = 0;
     if (r & AC_STEP_STATE)
         UcOweState(p, state);
     if (r & AC_STEP_TX_ZERO) {
@@ -1005,6 +1017,13 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
     }
     if (p->RxFlowActive) {
         p->RxFlowActive = FALSE;
+        p->RxFlowRetry = (BOOLEAN)!p->CtlOk;
+        if (p->RxFlowRetry) {
+            p->RxFlowRetryAt = RdcuClClockMs() + UC_POLL_MS;
+            RdcuClTimerAt(p->Host, UC_POLL_MS);
+        } else {
+            p->RxFlowValue = p->RxFlowTarget;
+        }
     } else if (p->CurRestore) {
         p->CurRestore = 0;
     } else {
@@ -1109,7 +1128,7 @@ static void UcAdmitTx(RDCUSR_PORT *p)
     RDCUCL_TOKEN t = RdcuClLock(p->Host);
 
     if (!p->DrivenIo || !p->TxStaged || p->IoGrant >= 0 || !UcLive(p) ||
-        p->OpenPending || p->TxHalted || UcConfigPending(p) ||
+        p->OpenPending || p->TxHalted || p->TxHeld || UcConfigPending(p) ||
         UcXferBusy(&p->Notify) || UcXferBusy(&p->In[0]) || UcXferBusy(&p->Out)) {
         RdcuClUnlock(p->Host, t);
         return;
@@ -1135,7 +1154,7 @@ static void UcAdmitTx(RDCUSR_PORT *p)
     if (st == RDCUCL_E_GONE)
         p->Gone = TRUE;
     if (st == RDCUCL_OK && m->TxCheck(&s, p->TxStaged, reply, bytes) &&
-        UcLive(p) && p->TxStaged && epoch == p->TxEpoch && !UcConfigPending(p)) {
+        UcLive(p) && p->TxStaged && epoch == p->TxEpoch && !p->TxHeld && !UcConfigPending(p)) {
         UcGo(p, &p->Out, p->OutPipe, UcTxFrame(p, p->TxStaged), 0);
         p->TxStaged = 0;
         RdcuClUnlock(p->Host, t);
@@ -1169,6 +1188,13 @@ void UcPortTick(RDCUSR_PORT *p)
     }
     if (p->PulseWaiting && (!p->PulseCancelling || !p->Out.Busy)) {
         LONG left = (LONG)(p->PulseAt - RdcuClClockMs());
+        if (left > 0)
+            RdcuClTimerAt(p->Host, (ULONG)left);
+        else
+            RdcuClWakeWork(p->Host);
+    }
+    if (p->RxFlowRetry && UcLive(p)) {
+        LONG left = (LONG)(p->RxFlowRetryAt - RdcuClClockMs());
         if (left > 0)
             RdcuClTimerAt(p->Host, (ULONG)left);
         else
@@ -1262,7 +1288,7 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->RawBaud = FALSE;
         p->LineKnown = p->LineDirty = p->CtlKnown = p->CtlDirty = FALSE;
         p->WireDtr = p->WireRts = 0;
-        p->RxFlowValue = FALSE;
+        p->RxFlowValue = p->RxFlowRetry = p->TxHeld = FALSE;
         p->WantFlow = p->HwFlow = 0;
         /* After what the previous session left, and before this one's line
            coding. A chip's bulk transfers wait for both. */
@@ -1391,7 +1417,14 @@ long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
         UcLeave(p, t);
         return rc;
     }
-    if (flags & UCK_TX)
+    if (flags & UCK_TX_HOLD) {
+        p->TxHeld = TRUE;
+        if (p->IoGrant < 0)
+            p->IoGrant = 0;
+    }
+    if (flags & UCK_TX_RESUME)
+        p->TxHeld = FALSE;
+    if (flags & (UCK_TX | UCK_TX_RESUME))
         p->TxWant = TRUE;
     if (flags & UCK_RX) {
         p->RxFull = FALSE;
@@ -1448,6 +1481,8 @@ long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
         rc = RDCUCL_E_PARAM;
     } else if (code == UCOP_BREAK && !(p->Caps & UCIF_CAP_BREAK)) {
         rc = RDCUCL_OK;                 /* not supported: accepted, not sent */
+    } else if (code == UCOP_FLOW && !AcFlowSupported(p->Caps, op->Value)) {
+        rc = RDCUCL_E_NOT_SUPPLIED;
     } else if (code == UCOP_LINE_CODING &&
                (rc = AcCheckLine(&p->Chip.Limits, lc.Rate, lc.Bits, lc.Parity, lc.Stop)) != 0) {
         /* Leave the stored settings intact if the bridge cannot use this framing. */
@@ -1504,6 +1539,8 @@ long RdcuSrSetState(RDCUSR_PORT *p, const struct AC_DCB *dcb, unsigned long mask
     if (rc == 0) {
         rc = AcCheckLine(&p->Chip.Limits, now.Rate, now.DataBits, now.Parity, now.StopBits);
     }
+    if (rc == 0 && (mask & AC_mBitMask) && !AcFlowSupported(p->Caps, AcDcbFlow(&nd)))
+        rc = RDCUCL_E_NOT_SUPPLIED;
     if (rc == 0) {
         p->Dcb = nd;
         if (mask & AC_mBaudRate)

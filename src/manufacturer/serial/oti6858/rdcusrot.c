@@ -10,12 +10,14 @@ static const AC_ID g_Ids[] = {
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, set_termios and open.
    92 is the lowest rate whose rounded divisor fits the 16-bit field. */
+/* Work, before publication. */
 static void OtiSetup(AC_CHIP *c)
 {
-    Limits(&c->Limits, 92, 3000000, DB_5_TO_8, SB_1 | SB_15 | SB_2, 7);
+    UartLimits(&c->Limits, 92, 3000000, 7);
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, set_termios. */
+/* Any context, with stable inputs. */
 static AC_U16 OtiDivisor(AC_U32 rate)
 {
     if (rate < 92) rate = 92;
@@ -24,13 +26,15 @@ static AC_U16 OtiDivisor(AC_U32 rate)
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, set_termios. */
+/* Any context, with stable inputs. */
 static AC_U32 OtiRate(const AC_CHIP *c, AC_U32 rate)
 {
     (void)c;
     return 6000000 / OtiDivisor(rate);
 }
 
-/* Linux 6.12 drivers/usb/serial/oti6858.c, tiocmget. */
+/* Any context. The pin definitions describe active-low inputs.
+   tiocmget tests the raw bits and leaves their polarity open. */
 static AC_U16 OtiState(AC_U8 pins)
 {
     return (AC_U16)(((pins & 0x10) ? AC_SS_NOCTS : 0) |
@@ -42,6 +46,7 @@ static AC_U16 OtiState(AC_U8 pins)
 /* Linux 6.12 drivers/usb/serial/oti6858.c, open, setup_line, set_termios and tiocmset.
    Keep bytes with undocumented meanings in the status block. A poll retries
    settings that could not be sent while the device had input waiting. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int OtiStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,
                    const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state)
 {
@@ -108,7 +113,7 @@ static int OtiStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
     }
     if (c->LinePending & 2) {
         lines = (AC_U8)(((c->Flags & AC_CF_DTR) ? 8 : 0) |
-                        ((c->Flags & (AC_CF_RTS | AC_CF_RTSFLOW)) ? 4 : 0));
+                        ((c->Flags & AC_CF_RTS) ? 4 : 0));
     }
     if ((in[7] == 0 || op == AC_OP_CLOSE) &&
         (in[0] != (AC_U8)divisor || in[1] != (AC_U8)(divisor >> 8) ||
@@ -130,6 +135,7 @@ static int OtiStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, read_int_callback. */
+/* Transfer completion, port lock held. */
 static int OtiNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state)
 {
     (void)c;
@@ -142,6 +148,7 @@ static int OtiNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, read_int_callback.
    Receive first when possible. Hold output until the new line is echoed. */
+/* Work or transfer completion, port lock held. */
 static int OtiReady(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len)
 {
     AC_U8 lines;
@@ -155,13 +162,14 @@ static int OtiReady(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len)
         buf[1] != (AC_U8)(c->UartDivisor >> 8) || (buf[2] & 0xFB) != c->UartLcr))
         return 0;
     lines = (AC_U8)(((c->Flags & AC_CF_DTR) ? 8 : 0) |
-                    ((c->Flags & (AC_CF_RTS | AC_CF_RTSFLOW)) ? 4 : 0));
+                    ((c->Flags & AC_CF_RTS) ? 4 : 0));
     if ((c->LinePending & 2) && (buf[4] & 0x0C) != lines)
         return 0;
     return -1;
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, send_data. */
+/* Work, port lock held. */
 static int OtiTxCheck(AC_SETUP *s, AC_U32 count, const AC_U8 *in, AC_U32 len)
 {
     if (in == 0)
@@ -171,13 +179,15 @@ static int OtiTxCheck(AC_SETUP *s, AC_U32 count, const AC_U8 *in, AC_U32 len)
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, set_termios and tiocmget.
    The upper side can gate on CTS reported by the device. */
+/* Any context, with stable inputs. */
 static AC_U32 OtiFlow(const AC_CHIP *c)
 {
     (void)c;
-    return UCIF_CAP_FLOW | UCIF_CAP_CTSNOW;
+    return UCIF_CAP_FLOW | UCIF_CAP_CTSNOW | UCIF_CAP_NORTS;
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, serial driver operations. */
+/* Any context, with stable inputs. */
 static int OtiBreak(const AC_CHIP *c)
 {
     (void)c;
@@ -185,6 +195,7 @@ static int OtiBreak(const AC_CHIP *c)
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, open, clears the two bulk halts. */
+/* Any context, with stable inputs. */
 static int OtiResets(const AC_CHIP *c)
 {
     (void)c;

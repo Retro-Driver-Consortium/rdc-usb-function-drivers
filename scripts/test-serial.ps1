@@ -174,7 +174,67 @@ $Mutants = @(
     @{ Name = "ark-high-rate"; File = "rdcusrar.c"; Rule = "the 921600 baud register extension is dropped";
        Edits = @(, @("rate == 921600 ? 2", "rate == 921600 ? 0")) },
     @{ Name = "ark-failed-latch"; File = "rdcusrar.c"; Rule = "a failed latch write lets a divisor byte reach TX";
-       Edits = @(, @("*step >= 2 && *step <= 4", "*step >= 3 && *step <= 4")) },
+       Edits = @(, @("*step >= 2 && *step <= 5", "*step >= 3 && *step <= 5")) },
+    @{ Name = "mct-endpoint-order"; File = "rdcusrac.c"; Rule = "status and receive endpoints are reversed";
+       Edits = @(, @("bi = ni < 0 ? -1 : AcFindEpAfter(a, 3, 1, ni);", "bi = ni; ni = AcFindEpAfter(a, 3, 1, bi);")) },
+    @{ Name = "ark-dma-disable"; File = "rdcusrar.c"; Rule = "the divisor bank is selected after DMA disable failed";
+       Edits = @(, @("!ok && *step == 1", "!ok && *step == 0")) },
+    @{ Name = "ark-normal-restore"; File = "rdcusrar.c"; Rule = "normal LCR failure skips recovery";
+       Edits = @(, @("*step >= 2 && *step <= 5", "*step >= 2 && *step <= 4")) },
+    @{ Name = "ark-recovery-restore"; File = "rdcusrar.c"; Rule = "recovery LCR failure leaves the port live";
+       Edits = @(, @("case 9:$NL        if (!ok)$NL            return AC_STEP_FAIL;", "case 9:$NL        if (!ok)$NL            return AC_STEP_DONE;")) },
+    @{ Name = "ark-stop-port"; File = "rdcusrpt.c"; Rule = "failed LCR recovery leaves the session running";
+       Edits = @(, @("p->Gone = p->GoneOwed = TRUE;", "p->GoneOwed = TRUE;")) },
+    @{ Name = "mct-rts-retry"; File = "rdcusrpt.c"; Rule = "failed RTS is treated as confirmed";
+       Edits = @(, @("p->RxFlowRetry = (BOOLEAN)!p->CtlOk;", "p->RxFlowRetry = FALSE;")) },
+    @{ Name = "uart-stop-width"; File = "rdcusrac.c"; Rule = "the shared selector accepts either stop count at every width";
+       Edits = @(, @("(stop == 1 && bits != 5) || (stop == 2 && bits == 5)", "(stop == 1 && bits == 0) || (stop == 2 && bits == 0)")) },
+    @{ Name = "belkin-rts-cap"; File = "rdcusrbs.c"; Rule = "early firmware accepts receive RTS handshake";
+       Edits = @(, @("(c->Part ? UCIF_CAP_NORTS : 0)", "(c->Part ? 0 : UCIF_CAP_NORTS)")) },
+    @{ Name = "oti-rts-cap"; File = "rdcusrot.c"; Rule = "manual RTS is advertised as receive handshake";
+       Edits = @(, @("UCIF_CAP_CTSNOW | UCIF_CAP_NORTS", "UCIF_CAP_CTSNOW")) },
+    @{ Name = "fintek-rts-cap"; File = "rdcusrfn.c"; Rule = "manual RTS is advertised as receive handshake";
+       Edits = @(, @("return UCIF_CAP_NORTS;", "return 0;")) },
+    @{ Name = "paired-rts-alone"; File = "rdcusrac.c"; Rule = "paired hardware accepts receive RTS alone";
+       Edits = @(, @("(flow & UCIF_FLOW_CTS)))", "(flow & UCIF_FLOW_RTS)))")) },
+    @{ Name = "oti-poll-revokes-grant"; File = "rdcusrpt.c"; Rule = "status from a newer poll cannot revoke a transmit grant";
+       Edits = @(, @("p->DrivenIo && ro.Op == AC_OP_POLL && step == 1", "p->DrivenIo && ro.Op == AC_OP_POLL && step == 2")) },
+    @{ Name = "oti-xoff-staged"; File = "rdcusrpt.c"; Rule = "XOFF leaves a staged packet eligible to send";
+       Edits = @(, @("p->TxHeld = TRUE;$NL        if (p->IoGrant < 0)", "p->TxHeld = FALSE;$NL        if (p->IoGrant > 0)")) },
+    @{ Name = "ark-460800"; File = "rdcusrar.c"; Rule = "the 460800 baud extension is dropped";
+       Edits = @(, @("rate == 460800 ? 1 : 0", "rate == 460800 ? 0 : 0")) },
+    @{ Name = "ark-rlsi-msr"; File = "rdcusrar.c"; Rule = "a line interrupt loses the preceding modem bits";
+       Edits = @(, @("AcChipUartState(c->UartMsr, (AC_U8)(id == 6 ? buf[2] : 0))", "AcChipUartState(buf[3], (AC_U8)(id == 6 ? buf[2] : 0))")) },
+    @{ Name = "ark-open-msr"; File = "rdcusrar.c"; Rule = "opening uses the RX register as the modem status";
+       Edits = @(, @("*step == 2 && ok && inLen == 1", "*step == 1 && ok && inLen == 1")) },
+    @{ Name = "oti-echo"; File = "rdcusrot.c"; Rule = "an interrupt with old coding admits output";
+       Edits = @(, @("(c->LinePending & 1) && (buf[0]", "(c->LinePending & 4) && (buf[0]")) },
+    @{ Name = "oti-check-short"; File = "rdcusrot.c"; Rule = "an empty transmit check reply is accepted";
+       Edits = @(, @("return len == 1 && in[0] == 0;", "return len == 0 || (len == 1 && in[0] == 0);")) },
+    @{ Name = "oti-check-failed"; File = "rdcusrpt.c"; Rule = "a failed transmit check admits output";
+       Edits = @(, @("st == RDCUCL_OK && m->TxCheck(&s, p->TxStaged, reply, bytes)", "(st != RDCUCL_OK || m->TxCheck(&s, p->TxStaged, reply, bytes))")) },
+    @{ Name = "oti-purge-staged"; File = "rdcusrpt.c"; Rule = "purge leaves an old pull staged";
+       Edits = @(, @("if (flags & UCK_PURGE_TX) {$NL        if (p->TxStaged)$NL            p->DoneCount++;$NL        p->TxStaged = 0;", "if (flags & UCK_PURGE_TX) {$NL        if (p->TxStaged)$NL            p->DoneCount++;")) },
+    @{ Name = "oti-reset-staged"; File = "rdcusrpt.c"; Rule = "reset leaves an old pull staged";
+       Edits = @(, @("if (p->TxStaged)$NL        p->DoneCount++;$NL    p->TxStaged = 0;", "if (p->TxStaged)$NL        p->DoneCount++;")) },
+    @{ Name = "oti-close-staged"; File = "rdcusrpt.c"; Rule = "close and open leave a prior pull staged";
+       Edits = @(, @("p->DoneCount = p->DoneSent = 0;$NL    p->TxStaged = 0;", "p->DoneCount = p->DoneSent = 0;")) },
+    @{ Name = "oti-pin-dsr"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
+       Edits = @(, @("((pins & 0x08) ? 0 : AC_SS_DSR)", "((pins & 0x08) ? AC_SS_DSR : 0)")) },
+    @{ Name = "oti-pin-ri"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
+       Edits = @(, @("((pins & 0x02) ? 0 : AC_SS_RING)", "((pins & 0x02) ? AC_SS_RING : 0)")) },
+    @{ Name = "oti-pin-dcd"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
+       Edits = @(, @("((pins & 0x01) ? 0 : AC_SS_DCD)", "((pins & 0x01) ? AC_SS_DCD : 0)")) },
+    @{ Name = "oti-pin-cts"; File = "rdcusrot.c"; Rule = "CTS has inverted polarity";
+       Edits = @(, @("((pins & 0x10) ? AC_SS_NOCTS : 0)", "((pins & 0x10) ? 0 : AC_SS_NOCTS)")) },
+    @{ Name = "mct-open-state"; File = "rdcusrmt.c"; Rule = "the initial modem status is dropped";
+       Edits = @(, @("*state = AcChipUartState(in[0], 0);", "*state = AcChipUartState(0, 0);")) },
+    @{ Name = "oti-open-state"; File = "rdcusrot.c"; Rule = "open ignores modem pins";
+       Edits = @(, @("*state = OtiState(in[6]);$NL        return AC_STEP_STATE;$NL    }$NL    if (c->LinePending", "*state = 0;$NL        return AC_STEP_STATE;$NL    }$NL    if (c->LinePending")) },
+    @{ Name = "mct-coded-rates"; File = "rdcusrmt.c"; Rule = "coded 300 and 4800 have wrong divisors";
+       Edits = @(, @("{ 1, 2, 3, 4, 6, 8, 9, 10, 11, 12 }", "{ 0, 2, 3, 4, 5, 7, 9, 10, 11, 12 }")) },
+    @{ Name = "mct-standard-divisor"; File = "rdcusrmt.c"; Rule = "standard 115200 has the wrong divisor";
+       Edits = @(, @("return 115200 / rate;", "return 115199 / rate;")) },
     @{ Name = "oti-staged-cts"; File = "rdcusrot.c"; Rule = "staged output ignores CTS going inactive";
        Edits = @(, @("(buf[6] & 0x10)", "(buf[6] & 0x20)")) },
     @{ Name = "oti-denied-tx"; File = "rdcusrot.c"; Rule = "a full transmit buffer is treated as available";

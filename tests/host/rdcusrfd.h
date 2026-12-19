@@ -28,6 +28,7 @@ typedef struct FakeSrState {
     ULONG           Count;          /* control requests sent, all */
     ULONG           FailAt;         /* the Nth from now STALLs, 0 none */
     BOOLEAN         FailAll;
+    ULONG           FailAgain;      /* requests after the first injected failure */
     UCHAR           PartNum;        /* CP210x GET_PARTNUM */
     UCHAR           CommErrors;     /* CP210x GET_COMM_STATUS error word low byte */
     UCHAR           ModemStatus;    /* CP210x GET_MDMSTS */
@@ -41,6 +42,8 @@ typedef struct FakeSrState {
     UCHAR           ChProbeShort;   /* CH341: so many of them answer one byte first */
     UCHAR           OtiStatus[8];
     UCHAR           OtiDeny;
+    BOOLEAN         OtiDelayEcho;
+    BOOLEAN         OtiShortCheck;
     UCHAR           ChDivisorFails; /* CH341: so many divisor writes time out first */
 } FAKE_SR;
 

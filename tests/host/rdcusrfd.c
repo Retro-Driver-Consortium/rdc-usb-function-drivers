@@ -150,9 +150,9 @@ void FakeSrMct(void)
 {
     Dev(0x0711, 0x0230, 0x0110, 0x0102, 0);
     If(0, 0, 3, 0, 0);
-    Ep(0x81, 3, 64, 2);
-    Ep(0x02, 2, 32, 0);
     Ep(0x83, 3, 2, 2);
+    Ep(0x02, 2, 32, 0);
+    Ep(0x81, 3, 64, 2);
 }
 
 static void FakeSrCh34xControl(const UCHAR *setup)
@@ -227,13 +227,19 @@ void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length)
     if (FakeSrDevice[8] == 0xA0 && FakeSrDevice[9] == 0x0E) {
         if (setup[0] == 0xC0 && setup[1] == 1 && length == 8)
             memcpy(FakeLe.ControlIn, FakeSr.OtiStatus, 8);
-        if (setup[0] == 0x40 && setup[1] == 0 && length == 8)
+        if (setup[0] == 0x40 && setup[1] == 0 && length == 8 && !FakeSr.OtiDelayEcho)
             memcpy(FakeSr.OtiStatus, buffer, 8);
-        if (setup[0] == 0xC1 && setup[1] == 0 && length == 1)
+        if (setup[0] == 0xC1 && setup[1] == 0 && length == 1) {
             FakeLe.ControlIn[0] = FakeSr.OtiDeny;
+            if (FakeSr.OtiShortCheck)
+                FakeLe.ControlInLength = 0;
+        }
     }
-    if (FakeSr.FailAll || (FakeSr.FailAt != 0 && --FakeSr.FailAt == 0))
+    if (FakeSr.FailAll || (FakeSr.FailAt != 0 && --FakeSr.FailAt == 0)) {
         FakeLe.ControlStatus = RDCUCL_E_STALL;
+        FakeSr.FailAt = FakeSr.FailAgain;
+        FakeSr.FailAgain = 0;
+    }
 }
 
 BOOLEAN FakeSrIs(ULONG n, ULONG type, ULONG req, ULONG value, ULONG index, ULONG length)

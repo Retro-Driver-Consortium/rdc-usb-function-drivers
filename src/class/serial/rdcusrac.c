@@ -282,8 +282,7 @@ int AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
             bo = AcFindEpAfter(a, 2, 0, bo);
         }
         if (flags & AC_PORT_INTERRUPT_RX) {
-            bi = ni;
-            ni = AcFindEpAfter(a, 3, 1, bi);
+            bi = ni < 0 ? -1 : AcFindEpAfter(a, 3, 1, ni);
         }
         if (bi < 0 || bo < 0 ||
             (ni < 0 && (flags & (AC_PORT_INTERRUPT_RX | AC_PORT_REQUIRE_NOTIFY))))
@@ -488,9 +487,19 @@ long AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC
         return AC_IE_BAUDRATE;
     if (parity > 4 || !(l->Parity & (1UL << parity)))
         return AC_IE_DEFAULT;
-    if (stop > 2 || !(l->StopBits & (1UL << stop)))
+    if (stop > 2 || !(l->StopBits & (1UL << stop)) ||
+        ((l->StopBits & UCIF_STOP_UART) &&
+         ((stop == 1 && bits != 5) || (stop == 2 && bits == 5))))
         return AC_IE_DEFAULT;
     return 0;
+}
+
+/* Any context. A paired mode cannot apply receive RTS on its own. */
+int AcFlowSupported(AC_U32 caps, AC_U32 flow)
+{
+    return !(flow & UCIF_FLOW_RTS) ||
+           (!(caps & UCIF_CAP_NORTS) &&
+            (!(caps & UCIF_CAP_PAIRFLOW) || (flow & UCIF_FLOW_CTS)));
 }
 
 AC_U32 AcDcbFlow(const AC_DCB *dcb)

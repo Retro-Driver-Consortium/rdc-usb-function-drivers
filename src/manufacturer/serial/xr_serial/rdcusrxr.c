@@ -34,6 +34,7 @@ static const XR_REGS g_Regs[] = {
 };
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, id_table, port_probe and line settings. */
+/* Work, before publication. */
 static void XrSetup(AC_CHIP *c)
 {
     if (c->Pid < 0x1410)
@@ -51,6 +52,7 @@ static void XrSetup(AC_CHIP *c)
 }
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, set_reg_uart and set_reg_um. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int XrWrite(const AC_CHIP *c, AC_SETUP *s, AC_U16 reg, AC_U16 value)
 {
     const XR_REGS *r = &g_Regs[c->Part];
@@ -59,12 +61,14 @@ static int XrWrite(const AC_CHIP *c, AC_SETUP *s, AC_U16 reg, AC_U16 value)
 }
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, set_reg_um. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int XrUm(const AC_CHIP *c, AC_SETUP *s, AC_U16 reg, AC_U16 value)
 {
     return Send(s, T_VENDOR_DEV_OUT, 0, value, (AC_U16)(0x400 | (reg + c->Channel)), 0);
 }
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, uart_enable and uart_disable. */
+/* Work, port lock held. */
 static int XrEnable(const AC_CHIP *c, AC_SETUP *s, AC_U32 step)
 {
     const XR_REGS *r = &g_Regs[c->Part];
@@ -78,6 +82,7 @@ static int XrEnable(const AC_CHIP *c, AC_SETUP *s, AC_U32 step)
 }
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, uart_disable. */
+/* Work, port lock held. */
 static int XrDisable(const AC_CHIP *c, AC_SETUP *s, AC_U32 step)
 {
     if (step == 0) return XrWrite(c, s, g_Regs[c->Part].Enable, 0);
@@ -123,6 +128,7 @@ static const AC_U16 g_ClockMasks[][3] = {
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, xr21v141x_set_baudrate
    and xr21v141x_set_line_settings. */
+/* Work, port lock held. */
 static int XrFractional(const AC_CHIP *c, const AC_U8 *data, AC_U32 step, AC_SETUP *s)
 {
     AC_LC lc;
@@ -148,6 +154,7 @@ static int XrFractional(const AC_CHIP *c, const AC_U8 *data, AC_U32 step, AC_SET
 }
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, xr_cdc_set_line_coding. */
+/* Work, port lock held. */
 static int XrCdcLine(const AC_CHIP *c, const AC_U8 *data, AC_SETUP *s)
 {
     unsigned i;
@@ -160,6 +167,7 @@ static int XrCdcLine(const AC_CHIP *c, const AC_U8 *data, AC_SETUP *s)
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, xr_set_termios and xr_set_flow_mode.
    The engine runs XON/XOFF itself. Disable the UART while changing its format
    or hardware flow, then re-enable it even after a failed register write. */
+/* Work, port lock held. */
 static int XrConfigure(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                        AC_U32 *step, int ok, AC_SETUP *s)
 {
@@ -189,6 +197,7 @@ static int XrConfigure(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, xr_port_probe, gpio_init, open,
    close, break_ctl, tiocmget and tiocmset_port. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int XrStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                   AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len,
                   AC_SETUP *s, AC_U16 *state)
@@ -255,6 +264,7 @@ static int XrStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
 }
 
 /* Linux 6.12 drivers/usb/serial/xr_serial.c, xr_set_flow_mode. */
+/* Any context, with stable inputs. */
 static AC_U32 XrFlow(const AC_CHIP *c)
 {
     (void)c;

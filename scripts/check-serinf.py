@@ -41,6 +41,19 @@ CLASS_GUID = "{4D36E978-E325-11CE-BFC1-08002BE10318}"
 MODULES = ("ftdi/rdcusrft.c", "pl2303/rdcusrpl.c", "cp210x/rdcusrcp.c",
            "mct_u232/rdcusrmt.c", "belkin_sa/rdcusrbs.c", "ark3116/rdcusrar.c", "oti6858/rdcusrot.c",
            "f81232/rdcusrfn.c", "moschip/rdcusrmc.c", "xr_serial/rdcusrxr.c")
+# The accepted device IDs from design record 0013. The INF and module
+# tables can both be edited, so compare them to an independent list.
+BRIDGE_IDS = frozenset("USB\\VID_%s&PID_%s" % tuple(pair.split(":")) for pair in """
+0403:6001 0403:6006 0403:6010 0403:6011 0403:6014 0403:6015 0403:6040
+0403:6041 0403:6042 0403:6043 0403:6044 0403:6045 0403:6048 0403:8372
+04BB:0A03 04E2:1400 04E2:1401 04E2:1402 04E2:1403 04E2:1410 04E2:1411
+04E2:1412 04E2:1414 04E2:1420 04E2:1422 04E2:1424 050D:0103 050D:0109
+050D:1203 0557:2008 0565:0001 056C:8007 05AD:0FBA 067B:2303 067B:2304
+067B:23A3 067B:23B3 067B:23C3 067B:23D3 067B:23E3 067B:23F3 067B:AAA0
+0711:0200 0711:0210 0711:0230 0731:0528 0921:1000 0921:1200 0EA0:6858
+10C4:EA60 10C4:EA61 10C4:EA63 10C4:EA70 10C4:EA71 10C4:EA7A 10C4:EA7B
+18EC:3118 1934:0706 6547:0232 9710:7715 9710:7720 9710:7820 9710:7840
+""".split())
 MANUAL_ID = "RDCUSER\\MANUAL_SERIAL"
 # The ACM subclass with each protocol an ACM port uses (00, 01 to 06, FE);
 # no line without a protocol, which would reach RNDIS (02/02/FF).
@@ -196,13 +209,9 @@ def check_cdcm(man, man_path, composite):
              " ".join(sorted(man_ids - composite))))
 
 
-def common(root, boards):
-    """The source lists both files are held to, and the split of rdcucdc.inf."""
-    mod = os.path.join(root, "src", "manufacturer", "serial")
-    inf_ids, manual_ids = set(), set()
-    for rel in MODULES:
-        p = os.path.join(mod, rel.replace("/", os.sep))
-        text = read(p).decode("ascii", "replace")
+def bridge_ids(sources):
+    inf_ids, manual_ids, claimed = set(), set(), {}
+    for p, text in sources:
         m = re.findall(r"static const AC_ID g_Ids\d*\[\] = \{(.*?)\};", text, re.S)
         check(bool(m), "%s: no module table" % p)
         if not m:
@@ -212,10 +221,21 @@ def common(root, boards):
             if not r:
                 continue
             i = "USB\\VID_%s&PID_%s" % (r.group(1).upper(), r.group(2).upper())
+            check(i not in claimed, "%s: %s also claimed by %s" % (p, i, claimed.get(i)))
+            claimed[i] = p
             (manual_ids if "manual only" in line else inf_ids).add(i)
-    check(len(inf_ids) == 63, "%d INF-marked bridge ids, not 63" % len(inf_ids))
+    check(inf_ids == BRIDGE_IDS, "bridge IDs missing [%s] extra [%s]"
+          % (" ".join(sorted(BRIDGE_IDS - inf_ids)), " ".join(sorted(inf_ids - BRIDGE_IDS))))
     check(not manual_ids, "%d manual-only bridge ids, expected none" % len(manual_ids))
     check(not (inf_ids & manual_ids), "an id is both INF and manual only")
+    return inf_ids, manual_ids
+
+
+def common(root, boards):
+    """The source lists both files are held to, and the split of rdcucdc.inf."""
+    mod = os.path.join(root, "src", "manufacturer", "serial")
+    paths = [os.path.join(mod, rel.replace("/", os.sep)) for rel in MODULES]
+    inf_ids, manual_ids = bridge_ids((p, read(p).decode("ascii", "replace")) for p in paths)
 
     single, composite, esp32 = classify_boards(
         boards.decode("ascii", "replace").splitlines())
@@ -429,6 +449,35 @@ def split_selftest():
     return bad, total
 
 
+def bridge_selftest():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    mod = os.path.join(root, "src", "manufacturer", "serial")
+    sources = [(rel, read(os.path.join(mod, rel)).decode("ascii")) for rel in MODULES]
+    expected, _ = bridge_ids(sources)
+    if fails:
+        for msg in fails:
+            print("FAIL selftest: " + msg)
+        return len(fails), 0
+    mct = "USB\\VID_0711&PID_0230"
+    oti = "USB\\VID_0EA0&PID_6858"
+    other = "USB\\VID_0EA0&PID_6958"
+    cases = (
+        (sources + [("another module", "static const AC_ID g_Ids[] = {\n"
+                     "    { 0x0711, 0x0230, AC_FAM_MCT },\n};")], expected, mct, "duplicate"),
+        ([(p, text.replace("0x0EA0, 0x6858", "0x0EA0, 0x6958")) for p, text in sources],
+         expected - {oti} | {other}, other, "substitution"),
+    )
+    bad = 0
+    for changed, inf, changed_id, name in cases:
+        ids, _ = bridge_ids(changed)
+        check(ids == inf, "INF and module IDs differ")
+        if not any(changed_id in msg for msg in fails):
+            print("FAIL selftest: missed bridge ID " + name)
+            bad += 1
+        del fails[:]
+    return bad, len(cases)
+
+
 def selftest():
     """The %key% reading and the split's cases, on lines that must pass and
     lines that must fail."""
@@ -451,9 +500,10 @@ def selftest():
             bad += 1
     del fails[:]
     split_bad, split_cases = split_selftest()
-    bad += split_bad
+    bridge_bad, bridge_cases = bridge_selftest()
+    bad += split_bad + bridge_bad
     print("check-serinf self-test: %d cases, %d failures"
-          % (len(cases) + split_cases, bad))
+          % (len(cases) + split_cases + bridge_cases, bad))
     return 1 if bad else 0
 
 

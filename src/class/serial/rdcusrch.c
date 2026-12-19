@@ -62,6 +62,12 @@ void Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_
     l->Max56Baud = 0;
 }
 
+/* Work, before the port is published. */
+void UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par)
+{
+    Limits(l, lo, hi, DB_5_TO_8, SB_1 | SB_15 | SB_2 | UCIF_STOP_UART, par);
+}
+
 void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 inMax)
 {
     AC_U8 *p = (AC_U8 *)c;
@@ -241,6 +247,7 @@ int AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */
+/* Any context. */
 AC_U8 AcChipUartLcr(const AC_LC *lc)
 {
     static const AC_U8 parity[] = { 0, 0x08, 0x18, 0x28, 0x38 };
@@ -249,6 +256,7 @@ AC_U8 AcChipUartLcr(const AC_LC *lc)
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */
+/* Any context. */
 AC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr)
 {
     AC_U16 state = (AC_U16)(((msr & 0x80) ? AC_SS_DCD : 0) | ((msr & 0x20) ? AC_SS_DSR : 0) |

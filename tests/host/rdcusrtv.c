@@ -2144,6 +2144,12 @@ static void TestNewFamilies(void)
     unsigned i;
     B b;
     AC_FUNC port;
+    static const AC_U8 otiPins[] = { 0x10, 0x08, 0x02, 0x01 };
+    static const AC_U16 otiBits[] = { AC_SS_NOCTS, AC_SS_DSR, AC_SS_RING, AC_SS_DCD };
+    static const NEW_STEP arkMid[] = {
+        W(0xFE, 0, 2), W(0xFE, 0x83, 3), W(0xFE, 7, 0), W(0xFE, 0, 1),
+        W(0xFE, 3, 3), W(0xFE, 1, 14), W(0xFE, 8, 2)
+    };
 #define VECTOR(op, value, data, v, buf, len) NewSteps(&c, op, value, data, v, sizeof(v) / sizeof(*(v)), buf, len)
 #define SETUP(vid, pid, rev) Dev(dev, vid, pid, 0x0110, rev, 0, 8, 0); AcChipSetup(&c, AcChipFamily(vid, pid), dev, 0, 64)
     for (i = 0; i < sizeof(ids) / sizeof(*ids); i++)
@@ -2151,6 +2157,9 @@ static void TestNewFamilies(void)
 
     SETUP(0x0711, 0x0210, 0x0102);
     VECTOR(AC_OP_OPEN, 0, 0, mctOpen, &msr, 1);
+    step = 3;
+    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, &msr, 1, &setup, &state) == AC_STEP_STATE &&
+          state == (AC_SS_DCD | AC_SS_DSR));
     Lc7(line, 50000, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, mctDefault, 0, 0);
     Lc7(line, 300, 2, 2, 7);
@@ -2163,11 +2172,28 @@ static void TestNewFamilies(void)
     CHECK(AcChipRate(&c, 50000) == 9600);
     off = 0;
     CHECK(AcChipNotify(&c, mct, 2, &off, &state) && state == (AC_SS_NOCTS | 0x13));
+    Lc7(line, 115200, 0, 0, 8);
+    step = 0;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 1, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          setup.Data[0] == 1 && setup.Data[1] == 0);
+    SETUP(0x050D, 0x0109, 0x0102);
+    Lc7(line, 4800, 0, 0, 8);
+    step = 0;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 1, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          setup.Data[0] == 6 && setup.Data[1] == 0);
     SETUP(0x0711, 0x0230, 0x0102);
+    Lc7(line, 300, 0, 0, 8);
+    step = 0;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 1, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          setup.Data[0] == 1 && setup.Data[1] == 0);
+    Lc7(line, 50000, 0, 0, 8);
+    step = 0;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 1, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          setup.Data[0] == 8 && setup.Data[1] == 0);
     Lc7(line, 115200, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, mctCode, 0, 0);
     Cfg(&b, 1); If(&b, 0, 0, 3, 0, 0, 0);
-    Ep(&b, 0x81, 3, 64, 2); Ep(&b, 1, 2, 32, 0); Ep(&b, 0x83, 3, 2, 2);
+    Ep(&b, 0x83, 3, 2, 2); Ep(&b, 1, 2, 32, 0); Ep(&b, 0x81, 3, 64, 2);
     Fix(&b);
     CHECK(AcChipFindPorts(c.Family, b.b, b.n, &port, 1) == 1 &&
           port.BulkIn == 0x81 && port.NotifyEp == 0x83);
@@ -2195,6 +2221,15 @@ static void TestNewFamilies(void)
     SETUP(0x18EC, 0x3118, 0x0100);
     VECTOR(AC_OP_INIT, 0, 0, arkInit, 0, 0);
     VECTOR(AC_OP_OPEN, 0, 0, arkOpen, &msr, 1);
+    step = 1; /* RX, MSR and LSR replies belong to distinct steps. */
+    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, ark, 1, &setup, &state) == AC_STEP_SEND);
+    step = 2;
+    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, &msr, 1, &setup, &state) ==
+          (AC_STEP_SEND | AC_STEP_STATE) && state == (AC_SS_DCD | AC_SS_DSR));
+    step = 3;
+    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, mct + 1, 1, &setup, &state) == AC_STEP_SEND);
+    Lc7(line, 460800, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, arkMid, 0, 0);
     Lc7(line, 921600, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, arkFast, 0, 0);
     Lc7(line, 3000000, 0, 0, 8);
@@ -2202,6 +2237,13 @@ static void TestNewFamilies(void)
     step = 2;
     CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_SEND &&
           Is(&setup, 0x40, 0xFE, 3, 3, 0));
+    step = 1; /* DMA disable failed: never select the divisor bank. */
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_DONE);
+    step = 5; /* The normal LCR write failed: try restoring LCR again. */
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          step == 8 && Is(&setup, 0x40, 0xFE, 3, 3, 0));
+    step = 9; /* The recovery LCR write failed: the port must stop. */
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) & AC_STEP_FAIL);
     Lc7(line, 75, 1, 4, 5);
     VECTOR(UCOP_LINE_CODING, 0, line, arkSlow, 0, 0);
     VECTOR(UCOP_CONTROL, 2, 0, arkCtl, 0, 0);
@@ -2210,11 +2252,17 @@ static void TestNewFamilies(void)
     VECTOR(UCOP_BREAK, 0, 0, arkUnbreak, 0, 0);
     VECTOR(AC_OP_CLOSE, 0, 0, arkClose, 0, 0);
     off = 0;
-    CHECK(AcChipNotify(&c, ark, 4, &off, &state) && state == 1);
+    CHECK(AcChipNotify(&c, ark, 4, &off, &state) && state == AC_SS_DCD);
+    ark[1] = 6; ark[2] = 8; ark[3] = 0x20;
+    off = 0;
+    CHECK(AcChipNotify(&c, ark, 4, &off, &state) && state == (AC_SS_DCD | AC_SS_FRAMING));
 
     SETUP(0x0EA0, 0x6858, 0x0100);
     CHECK(AcChipPolls(&c) && !AcChipBreak(&c));
     VECTOR(AC_OP_OPEN, 0, 0, otiOpen, oti, 8);
+    step = 1;
+    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, oti, 8, &setup, &state) == AC_STEP_STATE &&
+          state == AC_SS_DCD);
     VECTOR(AC_OP_POLL, 0, 0, otiOpen, oti, 8);
     Lc7(line, 115200, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, otiMid, oti, 8);
@@ -2225,7 +2273,15 @@ static void TestNewFamilies(void)
     VECTOR(UCOP_CONTROL, 1, 0, otiCtl, oti, 8);
     VECTOR(AC_OP_CLOSE, 0, 0, otiClose, oti, 8);
     off = 0;
-    CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == 1);
+    CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == AC_SS_DCD);
+    for (i = 0; i < sizeof(otiPins); i++) {
+        oti[6] ^= otiPins[i];
+        off = 0;
+        CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == (AC_SS_DCD ^ otiBits[i]));
+        oti[6] ^= otiPins[i];
+        off = 0;
+        CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == AC_SS_DCD);
+    }
 #undef VECTOR
 #undef SETUP
 }

@@ -142,10 +142,14 @@ struct RdcuSrPort {
     ULONG           TxStaged;       /* bytes waiting for device admission */
     ULONG           TxEpoch;        /* invalidates an admission in flight */
     BOOLEAN         TxChecking;
+    BOOLEAN         TxHeld;        /* software XOFF covers a staged pull too */
     BOOLEAN         DrivenIo;
     BOOLEAN         SoftRts;
     BOOLEAN         RxFlowActive;  /* a one-request receive throttle is in flight */
-    BOOLEAN         RxFlowValue;   /* the value most recently handed to the module */
+    BOOLEAN         RxFlowValue;   /* the last confirmed receive throttle */
+    BOOLEAN         RxFlowTarget;
+    BOOLEAN         RxFlowRetry;
+    ULONG           RxFlowRetryAt;
     BOOLEAN         CtlBusy;        /* a control transfer is running (Work) */
     UCHAR           CtlData[UC_CONTROL_DATA];
     ULONG           CtlLen;         /* IN bytes the last step returned */

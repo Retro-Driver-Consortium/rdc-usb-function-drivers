@@ -15,6 +15,7 @@ static const AC_ID g_Ids[] = {
 
 /* Linux 6.12 drivers/usb/serial/belkin_sa.c, port_probe and set_termios.
    The divisor fits wValue from 4 baud upward. */
+/* Work, before publication. */
 static void BelSetup(AC_CHIP *c)
 {
     c->Part = (AC_U8)(c->BcdDevice <= 0x0206);
@@ -22,6 +23,7 @@ static void BelSetup(AC_CHIP *c)
 }
 
 /* Linux 6.12 drivers/usb/serial/belkin_sa.c, set_termios, and belkin_sa.h, BELKIN_SA_BAUD. */
+/* Any context, with stable inputs. */
 static AC_U32 BelRate(const AC_CHIP *c, AC_U32 rate)
 {
     (void)c;
@@ -29,6 +31,7 @@ static AC_U32 BelRate(const AC_CHIP *c, AC_U32 rate)
 }
 
 /* Linux 6.12 drivers/usb/serial/belkin_sa.c, set_termios, tiocmset and break_ctl. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int BelStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,
                    const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state)
 {
@@ -67,6 +70,7 @@ static int BelStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
 }
 
 /* Linux 6.12 drivers/usb/serial/belkin_sa.c, read_int_callback, and belkin_sa.h, MSR/LSR. */
+/* Transfer completion, port lock held. */
 static int BelNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state)
 {
     (void)c;
@@ -78,10 +82,10 @@ static int BelNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U
 }
 
 /* Linux 6.12 drivers/usb/serial/belkin_sa.c, set_termios. */
+/* Any context, with stable inputs. */
 static AC_U32 BelFlow(const AC_CHIP *c)
 {
-    (void)c;
-    return UCIF_CAP_FLOW | UCIF_CAP_CTSFLOW;
+    return UCIF_CAP_FLOW | UCIF_CAP_CTSFLOW | (c->Part ? UCIF_CAP_NORTS : 0);
 }
 
 const RDCUSR_MODULE RdcuSrBelkin = {

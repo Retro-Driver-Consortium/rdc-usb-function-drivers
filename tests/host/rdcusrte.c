@@ -213,6 +213,8 @@ static unsigned long UpRxFilter(void *ctx, unsigned long run, unsigned char *dat
     AC_U32 actions = 0;
     In(u, run);
     len = AcRxFilter(&u->FlowDcb, &u->Flow, data, len, &actions);
+    if (u->FlowDcb.BitMask & AC_fOutX)
+        CHECK(RdcuSrKick(u->Port, (u->Flow.Status & AC_fXoffHold) ? UCK_TX_HOLD : UCK_TX_RESUME) == 0);
     if (actions & AC_RX_KICK_TX)
         CHECK(RdcuSrKick(u->Port, UCK_TX) == 0);
     u->InCall--;
@@ -2079,6 +2081,24 @@ static void TestPure(void)
     CHECK(AcFindVendorPorts(c, n, 0, f, 2) == 2 && f[1].CommIf == 1);
 }
 
+static void CheckUartStops(UP *u)
+{
+    UCIF_OP raw;
+    memset(&raw, 0, sizeof(raw));
+    raw.Op = UCOP_LINE_CODING;
+    WORKCTX();
+    AcEncodeLineCoding(9600, 2, 0, 5, raw.Data);
+    CHECK(RdcuSrControl(u->Port, &raw) == AC_IE_DEFAULT);
+    AcEncodeLineCoding(9600, 1, 0, 8, raw.Data);
+    CHECK(RdcuSrControl(u->Port, &raw) == AC_IE_DEFAULT);
+    AcEncodeLineCoding(9600, 1, 0, 5, raw.Data);
+    CHECK(RdcuSrControl(u->Port, &raw) == 0);
+    AcEncodeLineCoding(9600, 2, 0, 8, raw.Data);
+    CHECK(RdcuSrControl(u->Port, &raw) == 0);
+    BACK();
+    Settle();
+}
+
 static void TestNewBridgeIo(void)
 {
     static const UCHAR mctStatus[] = { 0x90, 0 };
@@ -2089,26 +2109,37 @@ static void TestNewBridgeIo(void)
     if (Attach() == RDCUCL_OK && Open(&g_u, 0) == 0) {
         Settle();
         CHECK(Queued(0x81) == 1 && Queued(0x83) == 1);
-        CHECK(FakeSrIn(0x81, "a", 1));
         CHECK(FakeSrIn(0x83, mctStatus, sizeof(mctStatus)));
-        CHECK(g_u.RxLen == 1 && g_u.Rx[0] == 'a' && g_u.Last == AC_SS_DCD);
+        CHECK(g_u.RxLen == 0 && g_u.Last == AC_SS_DCD);
+        CHECK(FakeSrIn(0x81, "ab", 2));
+        CHECK(g_u.RxLen == 2 && memcmp(g_u.Rx, "ab", 2) == 0 && g_u.Last == AC_SS_DCD);
+        CHECK(FakeSrIn(0x81, "cde", 3));
+        CHECK(g_u.RxLen == 5 && memcmp(g_u.Rx, "abcde", 5) == 0);
         CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_CTS | UCIF_FLOW_RTS) == 0);
         Settle();
         g_u.RxRoom = 0;
+        FakeSr.FailAt = 1;
+        n = FakeSr.Count;
         CHECK(FakeSrIn(0x81, "b", 1));
         Settle();
+        Pass(100);
+        CHECK(FakeSr.Count == n + 2 && FakeSrIs(n + 1, 0x40, 10, 0, 0, 1) &&
+              FakeSr.Log[(n + 1) % FSR_LOG].Data[0] == 9);
         n = FakeSr.Count;
-        CHECK(n != 0 && FakeSrIs(n - 1, 0x40, 10, 0, 0, 1) && FakeSr.Log[(n - 1) % FSR_LOG].Data[0] == 9);
+        FakeSr.FailAt = 1;
         g_u.RxRoom = sizeof(g_u.Rx);
         CHECK(Kick(&g_u, UCK_RX) == 0);
         Settle();
-        CHECK(g_u.RxLen == 2 && FakeSr.Count == n + 1 && FakeSr.Log[n % FSR_LOG].Data[0] == 11);
+        Pass(100);
+        CHECK(g_u.RxLen == 6 && FakeSr.Count == n + 2 && FakeSrIs(n + 1, 0x40, 10, 0, 0, 1) &&
+              FakeSr.Log[(n + 1) % FSR_LOG].Data[0] == 11);
         Send(&g_u, payload, sizeof(payload) - 1);
         CHECK(Queued(0x02) == 1);
         CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 16));
         CHECK(g_u.Sent == 16 && Queued(0x02) == 1);
         CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
         CHECK(g_u.Sent == sizeof(payload) - 1);
+        CheckUartStops(&g_u);
         CHECK(Close(&g_u, 0) == 0);
         Settle();
     } else {
@@ -2117,10 +2148,11 @@ static void TestNewBridgeIo(void)
     End();
 
     Begin(); FakeSrOti();
-    if (Attach() == RDCUCL_OK && Open(&g_u, 0) == 0) {
+    if (Attach() == RDCUCL_OK && OpenWithRx(&g_u, 0, UpRxFilter, 0) == 0) {
         Settle();
         CHECK(Queued(0x81) == 0 && Queued(0x83) == 1);
-        CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_CTS | UCIF_FLOW_RTS) == 0);
+        CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_RTS) == RDCUCL_E_NOT_SUPPLIED);
+        CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_CTS) == 0);
         Settle();
         Send(&g_u, payload, sizeof(payload) - 1);
         CHECK(Queued(0x02) == 0);
@@ -2143,9 +2175,27 @@ static void TestNewBridgeIo(void)
         CHECK(FakeSr.Count == n + 1 && FakeSrIs(n, 0xC1, 0, sizeof(payload) - 1, 0, 1));
         CHECK(Queued(0x02) == 0 && Queued(0x83) == 1 && g_u.Sent == 0);
         FakeSr.OtiDeny = 0;
+        g_u.FlowDcb.BitMask = AC_fOutX;
+        g_u.FlowDcb.XoffChar = 0x13;
+        g_u.FlowDcb.XonChar = 0x11;
+        FakeSr.OtiStatus[7] = 1;
+        CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+        CHECK(FakeSrIn(0x81, "\x13", 1));
+        CHECK(g_u.Flow.Status & AC_fXoffHold);
+        FakeSr.OtiStatus[7] = 0;
         CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
         Settle();
-        CHECK(FakeSr.Count == n + 2 && Queued(0x02) == 1 && Queued(0x83) == 0);
+        CHECK(Queued(0x02) == 0 && g_u.Port->TxStaged == sizeof(payload) - 1);
+        if (Queued(0x02) == 0) {
+            FakeSr.OtiStatus[7] = 1;
+            CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+            CHECK(FakeSrIn(0x81, "\x11", 1));
+            CHECK(!(g_u.Flow.Status & AC_fXoffHold));
+            FakeSr.OtiStatus[7] = 0;
+            CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+            Settle();
+        }
+        CHECK(Queued(0x02) == 1 && Queued(0x83) == 0);
         CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, sizeof(payload) - 1));
         CHECK(g_u.Sent == sizeof(payload) - 1 && Queued(0x83) == 1);
         Send(&g_u, "z", 1);
@@ -2153,12 +2203,221 @@ static void TestNewBridgeIo(void)
         CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
         Settle();
         CHECK(Queued(0x02) == 0);
+        CheckUartStops(&g_u);
         CHECK(Close(&g_u, 0) == 0);
         Settle();
     } else {
         CHECK(0);
     }
     End();
+}
+
+static void TestBridgeLimits(void)
+{
+    unsigned i;
+    static const UCHAR ids[][4] = {
+        { 0x47, 0x65, 0x32, 0x02 }, { 0x34, 0x19, 0x06, 0x07 },
+        { 0x10, 0x97, 0x20, 0x78 }
+    };
+
+    for (i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
+        Begin(); FakeSrOti();
+        memcpy(FakeSrDevice + 8, ids[i], sizeof(ids[i]));
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        CheckUartStops(&g_u);
+        CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_RTS) == RDCUCL_E_NOT_SUPPLIED);
+        if (i != 1)
+            CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_CTS | UCIF_FLOW_RTS) == 0);
+        CHECK(Close(&g_u, 0) == 0);
+        End();
+    }
+    for (i = 6; i <= 7; i++) {
+        Begin(); FakeSrOti();
+        FakeSrDevice[8] = 0x0D; FakeSrDevice[9] = 0x05;
+        FakeSrDevice[10] = 3; FakeSrDevice[11] = 1;
+        FakeSrDevice[12] = (UCHAR)i; FakeSrDevice[13] = 2;
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_RTS) == (i == 6 ? RDCUCL_E_NOT_SUPPLIED : 0));
+        Settle();
+        CHECK(Close(&g_u, 0) == 0);
+        End();
+    }
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    FakeSrDevice[8] = 0xE2; FakeSrDevice[9] = 0x04;
+    FakeSrDevice[10] = 0x10; FakeSrDevice[11] = 0x14;
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_RTS) == RDCUCL_E_NOT_SUPPLIED);
+    CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_CTS | UCIF_FLOW_RTS) == 0);
+    CHECK(Close(&g_u, 0) == 0);
+    End();
+}
+
+static void TestArkLatchFailures(void)
+{
+    unsigned i;
+    static const ULONG failAt[] = { 1, 5, 3, 5 };
+    for (i = 0; i < sizeof(failAt) / sizeof(*failAt); i++) {
+        UCIF_OP raw;
+        ULONG n, m;
+        Begin(); FakeSrOti();
+        FakeSrDevice[8] = 0x47; FakeSrDevice[9] = 0x65;
+        FakeSrDevice[10] = 0x32; FakeSrDevice[11] = 0x02;
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        n = FakeSr.Count;
+        FakeSr.FailAt = failAt[i];
+        FakeSr.FailAgain = i >= 2 ? 1 : 0;
+        memset(&raw, 0, sizeof(raw));
+        raw.Op = UCOP_LINE_CODING;
+        AcEncodeLineCoding(460800, 0, 0, 8, raw.Data);
+        WORKCTX();
+        CHECK(RdcuSrControl(g_u.Port, &raw) == 0);
+        BACK();
+        Settle();
+        CHECK(FakeSrIs(n, 0x40, 0xFE, 0, 2, 0));
+        m = n + failAt[i];
+        if (i == 0) {
+            CHECK(FakeSr.Count == m);
+        } else {
+            CHECK(FakeSrIs(m, 0x40, 0xFE, 3, 3, 0));
+            CHECK(FakeSr.Count == m + (i == 1 ? 2 : 1));
+        }
+        CHECK(g_u.Gone == (i >= 2 ? 1UL : 0UL));
+        CHECK(Op(&g_u, UCOP_CONTROL, 1) == (i >= 2 ? RDCUCL_E_GONE : 0));
+        CHECK(Close(&g_u, 0) == 0);
+        End();
+    }
+}
+
+static void TestOtiPollCTS(void)
+{
+    Begin(); FakeSrOti();
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Op(&g_u, UCOP_FLOW, UCIF_FLOW_CTS) == 0);
+    Settle();
+    Send(&g_u, "a", 1);
+    CHECK(g_u.Port->TxStaged == 1);
+    CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+    FakeSr.OtiStatus[6] |= 0x10;
+    ClFhAdvance(100);
+    Settle();
+    CHECK(Queued(0x02) == 0 && g_u.Port->TxStaged == 1);
+    CHECK(Close(&g_u, 0) == 0);
+    End();
+}
+
+static void TestOtiLineEcho(void)
+{
+    UCIF_OP raw;
+    UCHAR echo[8];
+    ULONG i, n;
+
+    Begin(); FakeSrOti();
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    FakeSr.OtiDelayEcho = TRUE;
+    memset(&raw, 0, sizeof(raw));
+    raw.Op = UCOP_LINE_CODING;
+    AcEncodeLineCoding(115200, 0, 0, 8, raw.Data);
+    WORKCTX();
+    CHECK(RdcuSrControl(g_u.Port, &raw) == 0);
+    BACK();
+    n = FakeSr.Count;
+    Settle();
+    CHECK(FakeSrIs(n + 1, 0x40, 0, 0, 0, 8));
+    memcpy(echo, FakeSr.Log[(n + 1) % FSR_LOG].Data, sizeof(echo));
+    Send(&g_u, "b", 1);
+    n = FakeSr.Count;
+    for (i = 0; i < 3; i++) {
+        CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+        Settle();
+        CHECK(g_u.Port->TxStaged == 1 && Queued(0x02) == 0 && FakeSr.Count == n);
+    }
+    memcpy(FakeSr.OtiStatus, echo, sizeof(echo));
+    FakeSr.OtiShortCheck = TRUE;
+    CHECK(FakeSrIn(0x83, echo, sizeof(echo)));
+    Settle();
+    CHECK(FakeSrIs(n++, 0xC1, 0, 1, 0, 1) && Queued(0x02) == 0 && g_u.Done == 0);
+    FakeSr.OtiShortCheck = FALSE;
+    FakeSr.FailAt = 1;
+    CHECK(FakeSrIn(0x83, echo, sizeof(echo)));
+    Settle();
+    CHECK(FakeSrIs(n++, 0xC1, 0, 1, 0, 1) && Queued(0x02) == 0 && g_u.Done == 0);
+    CHECK(FakeSrIn(0x83, echo, sizeof(echo)));
+    Settle();
+    CHECK(FakeSrIs(n, 0xC1, 0, 1, 0, 1) && Queued(0x02) == 1);
+    CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
+    CHECK(g_u.Sent == 1 && g_u.Done == 1);
+    CHECK(Close(&g_u, 0) == 0);
+    End();
+}
+
+enum { OTI_PURGE, OTI_REOPEN, OTI_RESET };
+
+static void OtiCheckWait(RDCUCL_HOST *host, PVOID ctx)
+{
+    unsigned action = *(const unsigned *)ctx;
+    RDCUSR_PORT *port = g_u.Port;
+
+    host->WaitHook = NULL;
+    CHECK(port->TxChecking && port->TxStaged == 1 &&
+          FakeSrIs(FakeSr.Count - 1, 0xC1, 0, 1, 0, 1));
+    if (action == OTI_PURGE) {
+        CHECK(Kick(&g_u, UCK_PURGE_TX) == 0);
+    } else if (action == OTI_REOPEN) {
+        int was = ClFhContext();
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        FakeLeCancelWork();
+        ClFhSetContext(CLFH_CTX_WORK);
+        UcPortWork(port); /* the close drains before the new open */
+        ClFhSetContext(was);
+        CHECK(Open(&g_u, 0) == 0);
+    } else {
+        int was = ClFhContext();
+        RDCUCL_STATUS st;
+        FakeLe.ResetBegin = RsBegin; FakeLe.ResetRestore = RsRestore; FakeLe.ResetEnd = RsEnd;
+        ClFhSetContext(CLFH_CTX_WORK);
+        CHECK(ClFhDevResetBegin(&g_h));
+        st = RdcuClDevReset(FakeLeDev(), RDCUCL_RESET_PORT);
+        ClFhDevResetEnd(&g_h);
+        ClFhSetContext(was);
+        CHECK(st == RDCUCL_OK);
+    }
+}
+
+static void TestOtiCheckLifetime(void)
+{
+    unsigned action;
+    for (action = OTI_PURGE; action <= OTI_RESET; action++) {
+        Begin(); FakeSrOti();
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        Send(&g_u, "a", 1);
+        CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+        FakeLe.ControlDelay = 1;
+        g_h.WaitHookContext = &action;
+        g_h.WaitHook = OtiCheckWait;
+        Settle();
+        CHECK(g_h.WaitHook == NULL && Queued(0x02) == 0 && g_u.Sent == 0 &&
+              g_u.Done == (action == OTI_REOPEN ? 0UL : 1UL));
+        CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+        Settle();
+        CHECK(Queued(0x02) == 0 && g_u.Done == (action == OTI_REOPEN ? 0UL : 1UL));
+        Send(&g_u, "b", 1);
+        if (Queued(0x02) == 0) {
+            CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+            Settle();
+        }
+        CHECK(Queued(0x02) == 1 && FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
+        CHECK(g_u.Sent == 1 && g_u.Done == (action == OTI_REOPEN ? 1UL : 2UL));
+        CHECK(Close(&g_u, 0) == 0);
+        End();
+    }
 }
 
 static void TestFintekNotification(void)
@@ -2206,6 +2465,11 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestNotifyHalts();
     TestChips();
     TestNewBridgeIo();
+    TestBridgeLimits();
+    TestArkLatchFailures();
+    TestOtiPollCTS();
+    TestOtiLineEcho();
+    TestOtiCheckLifetime();
     TestFintekNotification();
     TestFtdiPacketOrder();
     TestSioTx();

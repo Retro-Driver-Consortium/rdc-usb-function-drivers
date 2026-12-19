@@ -6,20 +6,37 @@ Design record 0013, section 18, lists the devices and interface sources.
 |---|---|
 | MCT U232 | All four IDs, normal and coded baud divisors at 300 and 115200 baud, 9600 fallback, both companion baud requests, 7E2 and 8N1, open-time MSR read, DTR and RTS, break start and end, close and interrupt MSR/LSR. |
 | Belkin and Peracom | All six IDs, divisors at 4, 9600 and 230400 baud, parity and character size, stop bits, DTR and RTS, early firmware without automatic RTS, break start and end, close and short or complete status notifications. |
-| ARK3116 | Both IDs, the IrDA setup writes, the open-time UART reads, divisors at 75, 921600 and 3000000 baud, the high-rate register, recovery after a failed divisor-latch write, parity and stop bits, flow, modem control, break start and end, close and modem interrupts. |
+| ARK3116 | Both IDs, the IrDA setup writes, the open-time UART reads, divisors at 75, 460800, 921600 and 3000000 baud, the high-rate register, recovery after a failed divisor-latch write, parity and stop bits, flow, modem control, break start and end, close and modem interrupts. |
 | OTi6858 | ID, open and periodic status reads, 92, 115200 and 3000000 baud, line packet fields, modem control, active-low modem inputs, line drop at close and the absence of a break request. |
 
-The engine's fake U232-P25 used separate interrupt IN pipes for data and
-status. A 17-byte write went out as 16 bytes and one byte. With handshake
+The OTi6858 ID comes from the Linux device table macros. The supplied
+reference does not include the header defining their numeric values.
+
+The engine's fake U232-P25 used the first interrupt IN pipe for status and
+the second for data. A 17-byte write went out as 16 bytes and one byte. With handshake
 enabled, the fake observed RTS drop while the receive queue was full and
 rise when the upper side accepted data again.
+
+The MCT fixture delivered payloads of two and three bytes on the data
+endpoint and kept the modem status on the other endpoint. A failed RTS
+request on each edge was followed by a successful retry without a new
+receive transition. ARK3116 fault injection covered DMA disable, normal
+LCR restore and recovery LCR restore. Failure of the recovery write stopped
+the session before it could accept another control request.
 
 The fake OTi6858 advertised two bytes of input before it received a bulk IN
 request. The engine waited for the device's transmit-buffer check before
 submitting OUT. A denial retained the staged packet for the next status
 notification. Inactive CTS held staged output when CTS flow was enabled.
 The next successful check granted the write and completion counted the
-payload. A purge discarded a staged write.
+payload. A newer poll revoked an interrupt's transmit grant when CTS went
+inactive. A received XOFF held staged bytes and XON allowed a fresh grant.
+Old line status, a short buffer-check reply and a failed buffer check held
+output. A matching line echo and a successful check admitted it. Purge,
+close and reopen, and peer reset were exercised while the buffer check
+was waiting. The surviving sessions each observed one discarded-pull
+completion. The four input pins were also toggled individually under the
+active-low interpretation from the Linux pin comments.
 
 The fixture-first run with the four modules absent failed 183 assertions.
 The completed module suite passed 201081 control and pure checks and
@@ -60,3 +77,15 @@ Fintek, MosChip and Exar cases. The upper-side suite caught 4 of 4.
 The x86 image was 94656 bytes and passed the import checks for both
 editions of Windows 98. The amd64 image was 86528 bytes and passed its
 import check.
+
+The endpoint and latch vectors failed on the earlier implementation.
+The flow and line-format vectors also failed before their fixes. With the
+fixes, the host suite passed 201639 control and pure checks and 3380 engine
+checks per compiler. The serial upper-side checks passed. Both INF checker
+regressions failed on the earlier checker and passed with the independent
+ID list and duplicate detection in place. The serial suite caught 169 of
+169 altered copies, and its upper-side checks caught 4 of 4.
+
+The x86 image was 95456 bytes and passed the Windows 98 first edition and
+Second Edition import checks. The amd64 image was 87040 bytes and passed
+its import check.

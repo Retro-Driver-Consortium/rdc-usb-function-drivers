@@ -12,17 +12,19 @@ static const AC_ID g_Ids[] = {
 };
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, calculate_baud_rate, open and set_termios. */
+/* Work, before publication. */
 static void MctSetup(AC_CHIP *c)
 {
     c->UartLcr = 3;
     c->Part = (AC_U8)(c->Pid == 0x0230 || c->Pid == 0x0109);
     c->OutLimit = (AC_U16)(c->Pid == 0x0230 ? 16 : 0);
     c->UartDivisor = (AC_U16)(c->Part ? 8 : 12);
-    Limits(&c->Limits, 300, 115200, DB_5_TO_8, SB_1 | SB_15 | SB_2, 7);
+    UartLimits(&c->Limits, 300, 115200, 7);
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, calculate_baud_rate. */
 static const AC_U32 g_Rates[] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };
+/* Any context, with stable inputs. */
 static AC_U32 MctRate(const AC_CHIP *c, AC_U32 rate)
 {
     unsigned i;
@@ -34,6 +36,7 @@ static AC_U32 MctRate(const AC_CHIP *c, AC_U32 rate)
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, set_baud_rate. */
+/* Any context, with stable inputs. */
 static AC_U32 MctDivisor(const AC_CHIP *c, AC_U32 rate)
 {
     static const AC_U8 codes[] = { 1, 2, 3, 4, 6, 8, 9, 10, 11, 12 };
@@ -48,6 +51,7 @@ static AC_U32 MctDivisor(const AC_CHIP *c, AC_U32 rate)
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, set_line_ctrl and set_modem_ctrl. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int MctByte(AC_SETUP *s, AC_U8 req, AC_U8 byte)
 {
     Send(s, T_VENDOR_DEV_OUT, req, 0, 0, 1);
@@ -56,15 +60,17 @@ static int MctByte(AC_SETUP *s, AC_U8 req, AC_U8 byte)
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, set_modem_ctrl, throttle and unthrottle. */
-static int MctModem(const AC_CHIP *c, AC_SETUP *s)
+/* Work, port lock held. */
+static int MctModem(const AC_CHIP *c, int throttled, AC_SETUP *s)
 {
     AC_U16 lines = LineBits(c);
-    if ((c->Flags & AC_CF_RTSFLOW) && c->RxThrottled)
+    if ((c->Flags & AC_CF_RTSFLOW) && throttled)
         lines &= (AC_U16)~2;
     return MctByte(s, 10, (AC_U8)(8 | lines));
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, open, set_termios, break_ctl and tiocmset. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int MctStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,
                    const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state)
 {
@@ -76,7 +82,7 @@ static int MctStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
             SetLines(c, 3);
             c->RxThrottled = 0;
             SetFlow(c, 0);
-            return MctModem(c, s);
+            return MctModem(c, c->RxThrottled, s);
         case 1:
             c->UartLcr = 3;
             return MctByte(s, 7, c->UartLcr);
@@ -105,7 +111,7 @@ static int MctStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
         case 3:
             if (op == UCOP_FLOW) {
                 if (c->RxThrottled)
-                    return MctModem(c, s);
+                    return MctModem(c, c->RxThrottled, s);
             } else {
                 c->UartLcr = (AC_U8)(AcChipUartLcr(&lc) | (c->UartLcr & 0x40));
                 return MctByte(s, 7, c->UartLcr);
@@ -116,15 +122,14 @@ static int MctStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
     case UCOP_CONTROL:
         if (*step == 0) {
             SetLines(c, value);
-            return MctModem(c, s);
+            return MctModem(c, c->RxThrottled, s);
         }
         break;
     case AC_OP_RX_FLOW:
-        if (*step == 0) {
+        if (*step == 0 && (c->Flags & AC_CF_RTSFLOW))
+            return MctModem(c, value != 0, s);
+        if (ok)
             c->RxThrottled = (AC_U8)(value != 0);
-            if (c->Flags & AC_CF_RTSFLOW)
-                return MctModem(c, s);
-        }
         break;
     case UCOP_BREAK:
     case AC_OP_CLOSE:
@@ -140,6 +145,7 @@ static int MctStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
 }
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, read_int_callback, and mct_u232.h, MSR/LSR. */
+/* Transfer completion, port lock held. */
 static int MctNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state)
 {
     (void)c;
@@ -152,6 +158,7 @@ static int MctNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U
 
 /* Linux 6.12 drivers/usb/serial/mct_u232.c, set_baud_rate and throttle.
    The transmitter's CTS gate is in the chip. */
+/* Any context, with stable inputs. */
 static AC_U32 MctFlow(const AC_CHIP *c)
 {
     (void)c;

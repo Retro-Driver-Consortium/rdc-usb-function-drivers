@@ -809,17 +809,22 @@ static void NtXoffReceive(NT_PORT *p, ULONG bytes)
 /* The filter runs once even when delivery has to wait for ring space. */
 static unsigned long NtRxFilterSpan(NT_PORT *p, AC_U16 state, UCHAR *data, ULONG len)
 {
-    AC_U32 actions = 0;
+    AC_U32 actions = 0, before, changed;
     KIRQL irql;
 
     KeAcquireSpinLock(&p->Lock, &irql);
+    before = p->Flow.Status;
     /* An errored byte will be quoted as data, even if it equals XON or XOFF. */
     if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))
         len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
     NtXoffReceive(p, len);
     if (actions & AC_RX_KICK_TX)
         p->Kicks |= UCK_TX;
+    changed = (before ^ p->Flow.Status) & AC_fXoffHold;
+    before = p->Flow.Status;
     KeReleaseSpinLock(&p->Lock, irql);
+    if (changed)
+        (void)RdcuSrKick(p->Core, (before & AC_fXoffHold) ? UCK_TX_HOLD : UCK_TX_RESUME);
     NtPoke(p);
     return len;
 }
@@ -1146,6 +1151,8 @@ static NTSTATUS NtStatusOf(NT_PORT *p, long rc)
     if (rc == 0) {
         return STATUS_SUCCESS;
     }
+    if (rc == RDCUCL_E_NOT_SUPPLIED)
+        return STATUS_NOT_SUPPORTED;
     if (rc == RDCUCL_E_GONE && p->Gone) {
         return STATUS_NO_SUCH_DEVICE;
     }
@@ -1769,12 +1776,14 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_SET_XOFF:
         KeAcquireSpinLock(&p->Lock, &irql);
         p->Flow.Status |= AC_fXoffHold;
+        p->Kicks = (p->Kicks & ~UCK_TX_RESUME) | UCK_TX_HOLD;
         KeReleaseSpinLock(&p->Lock, irql);
+        NtPoke(p);
         return NtDone(Irp, STATUS_SUCCESS, 0);
     case IOCTL_SERIAL_SET_XON:
         KeAcquireSpinLock(&p->Lock, &irql);
         p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
-        p->Kicks |= UCK_TX;
+        p->Kicks = (p->Kicks & ~UCK_TX_HOLD) | UCK_TX | UCK_TX_RESUME;
         KeReleaseSpinLock(&p->Lock, irql);
         NtPoke(p);
         return NtDone(Irp, STATUS_SUCCESS, 0);

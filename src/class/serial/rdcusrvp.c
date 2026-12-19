@@ -182,6 +182,8 @@ static void UvKick(RDCUSR_VX_PORT *p, AC_U32 flags)
     AC_U32 f;
 
     VP_LOCK(f);
+    if (flags & (UCK_TX_HOLD | UCK_TX_RESUME))
+        p->Kick &= ~(UCK_TX_HOLD | UCK_TX_RESUME);
     p->Kick |= flags;
     VP_UNLOCK(f);
     UvSchedule(p);
@@ -479,13 +481,18 @@ static unsigned long UvRxFilter(void *ctx, unsigned long run, unsigned char *dat
                                 unsigned long len)
 {
     RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
-    AC_U32 actions = 0, f;
+    AC_U32 actions = 0, f, before, changed;
 
     (void)run;
     VP_LOCK(f);
+    before = p->Flow.Status;
     if (!p->Closing)
         len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
+    changed = (before ^ p->Flow.Status) & AC_fXoffHold;
+    before = p->Flow.Status;
     VP_UNLOCK(f);
+    if (changed)
+        (void)RdcuSrKick(p->Core, (before & AC_fXoffHold) ? UCK_TX_HOLD : UCK_TX_RESUME);
     if (actions & AC_RX_KICK_TX)
         UvKick(p, UCK_TX);
     return len;
@@ -693,6 +700,10 @@ static int RDCUSR_VXCC PortSetCommState(RDCUSR_VX_PORT *p, AC_DCB *dcb, AC_U32 m
     if (rc) {
         VP_UNLOCK(f);
         return UvFail(p, rc);
+    }
+    if (!AcFlowSupported(p->Caps, AcDcbFlow(&nd))) {
+        VP_UNLOCK(f);
+        return UvFail(p, RDCUSR_VX_IE_DEFAULT);
     }
     p->Dcb = nd;
     if (mask & AC_mBitMask) {
@@ -983,6 +994,8 @@ static int RDCUSR_VXCC PortGetProperties(RDCUSR_VX_PORT *p, RDCUSR_VX_COMMPROP *
                              RDCUSR_VX_PCF_PARITY_CHECK | RDCUSR_VX_PCF_XONXOFF | RDCUSR_VX_PCF_SETXCHAR |
                              RDCUSR_VX_PCF_TOTALTIMEOUTS | RDCUSR_VX_PCF_INTTIMEOUTS |
                              RDCUSR_VX_PCF_SPECIALCHARS;
+    if (p->Caps & UCIF_CAP_NORTS)
+        cp->dwProvCapabilities &= ~RDCUSR_VX_PCF_RTSCTS;
     cp->dwSettableParams = RDCUSR_VX_SP_PARITY | RDCUSR_VX_SP_BAUD | RDCUSR_VX_SP_DATABITS |
                            RDCUSR_VX_SP_STOPBITS | RDCUSR_VX_SP_HANDSHAKING | RDCUSR_VX_SP_PARITY_CHECK |
                            RDCUSR_VX_SP_RLSD;
@@ -1015,12 +1028,13 @@ static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 i
         VP_LOCK(f);
         p->Flow.Status |= AC_fXoffHold;
         VP_UNLOCK(f);
+        UvKick(p, UCK_TX_HOLD);
         return UvOk(p);
     case RDCUSR_VX_SETXON:
         VP_LOCK(f);
         p->Flow.Status &= ~AC_fXoffHold;
         VP_UNLOCK(f);
-        UvKick(p, UCK_TX);
+        UvKick(p, UCK_TX | UCK_TX_RESUME);
         return UvOk(p);
     case RDCUSR_VX_SETRTS:
     case RDCUSR_VX_CLRRTS:

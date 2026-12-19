@@ -19,16 +19,17 @@ static const AC_ID g_Ids7715[] = {
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, calc_baud_rate_divisor;
    Linux 6.12 drivers/usb/serial/mos7720.c, calc_baud_rate_divisor. */
+/* Work, before publication. */
 static void MosSetup(AC_CHIP *c)
 {
     c->Channel = (AC_U8)(c->Family == AC_FAM_MCS78 ? 1 : 2);
     c->UartLcr = 3;
-    Limits(&c->Limits, 50, c->Channel == 1 ? 3145728UL : 115200UL,
-           DB_5_TO_8, SB_1 | SB_15 | SB_2, PAR_ALL);
+    UartLimits(&c->Limits, 50, c->Channel == 1 ? 3145728UL : 115200UL, PAR_ALL);
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, set_uart_reg and set_reg_sync;
    Linux 6.12 drivers/usb/serial/mos7720.c, write_mos_reg. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int MosWrite(AC_SETUP *s, AC_U8 channel, AC_U8 reg, AC_U8 val)
 {
     return Send(s, T_VENDOR_DEV_OUT, 0x0E, (AC_U16)((channel << 8) | val), reg, 0);
@@ -36,12 +37,14 @@ static int MosWrite(AC_SETUP *s, AC_U8 channel, AC_U8 reg, AC_U8 val)
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, get_uart_reg and get_reg_sync;
    Linux 6.12 drivers/usb/serial/mos7720.c, read_mos_reg. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int MosRead(AC_SETUP *s, AC_U8 channel, AC_U8 reg)
 {
     return Send(s, T_VENDOR_DEV_IN, 0x0D, (AC_U16)(channel << 8), reg, 1);
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, attach and port_probe, port 1. */
+/* Work, before publication. */
 static int MosInit(AC_CHIP *c, AC_U32 step, int ok, const AC_U8 *in, AC_U32 len, AC_SETUP *s)
 {
     static const AC_U8 regs[] = { 4, 5, 6, 3, 2, 7, 0x3A, 0x3E };
@@ -60,6 +63,7 @@ static int MosInit(AC_CHIP *c, AC_U32 step, int ok, const AC_U8 *in, AC_U32 len,
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, open;
    Linux 6.12 drivers/usb/serial/mos7720.c, open. */
+/* Work, port lock held. */
 static int MosOpen(AC_CHIP *c, AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len, AC_SETUP *s)
 {
     AC_U8 ch = c->Channel;
@@ -114,6 +118,7 @@ static int MosOpen(AC_CHIP *c, AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7720.c, divisor_table and calc_baud_rate_divisor. */
+/* Any context, with stable inputs. */
 static AC_U16 Mos77Divisor(AC_U32 rate)
 {
     static const AC_U32 rates[] = {
@@ -133,6 +138,7 @@ static AC_U16 Mos77Divisor(AC_U32 rate)
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, send_cmd_write_baud_rate;
    Linux 6.12 drivers/usb/serial/mos7720.c, send_cmd_write_baud_rate. */
+/* Work, port lock held. */
 static int MosLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
                    const AC_U8 *in, AC_U32 len, AC_SETUP *s)
 {
@@ -174,12 +180,14 @@ static int MosLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, change_port_settings and tiocmset;
    Linux 6.12 drivers/usb/serial/mos7720.c, change_port_settings and tiocmset. */
+/* Work, port lock held. */
 static int MosLines(AC_CHIP *c, AC_SETUP *s)
 {
     return MosWrite(s, c->Channel, 4, (AC_U8)(8 | LineBits(c) | (BothFlow(c) ? 0x20 : 0)));
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c and mos7720.c, break, close and tiocmget. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int MosStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                    AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len,
                    AC_SETUP *s, AC_U16 *state)
@@ -233,6 +241,7 @@ static int MosStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c and mos7720.c, change_port_settings. */
+/* Any context, with stable inputs. */
 static AC_U32 MosFlow(const AC_CHIP *c)
 {
     (void)c;

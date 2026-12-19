@@ -512,16 +512,26 @@ end uses the same port interface. The Windows 98 and ME INF binds them by ID.
 | ARK3116 | 6547:0232, 18EC:3118 | Linux 6.12 drivers/usb/serial/ark3116.c |
 | OTi6858 | 0EA0:6858 | Linux 6.12 drivers/usb/serial/oti6858.c |
 
-MCT uses the first interrupt IN endpoint for data and the second for
-status. The port finder can require this layout. A module can impose an OUT
+MCT uses the first interrupt IN endpoint for modem and line status and the
+second for data, including two-byte payloads. The port finder can require this layout. A module can impose an OUT
 transfer limit below the endpoint maximum, as the U232-P25 requires.
 Its CTS gate follows the baud request and the engine can ask the module to
-change RTS as receive backpressure starts and ends.
+change RTS as receive backpressure starts and ends. A failed RTS request
+is retried while the receive state is unchanged. ARK3116 ends a line change
+if DMA cannot be disabled. It restores the normal register bank on a failed
+divisor sequence, and stops the port if the recovery write fails. Bridges
+with a shared UART stop selector accept 1.5 stop bits with 5 data bits or
+2 stop bits with 6 through 8 data bits.
 
 OTi6858 advertises receive readiness through a status packet. The engine
 can consume one receive grant per status and stage one transmit packet
 while a module checks device buffer space by a control request. A denial
-holds the staged bytes for a later status. OTi6858 uses active-low modem
+holds the staged bytes for a later status. A newer poll can revoke the
+transmit grant, and software XOFF holds a staged packet until XON.
+OTi6858, Belkin revision 0x0206 and Fintek F81232 do not offer receive RTS
+handshake. A bridge that implements paired hardware flow rejects a request
+for receive RTS handshake alone.
+OTi6858 uses active-low modem
 inputs as documented by the pin definitions. It retains the requested line
 settings across polls and waits for the device to report them before granting
 a write. Close, purge and suspend discard the staged transfer through the

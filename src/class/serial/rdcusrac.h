@@ -210,6 +210,7 @@ void   AcDcbToLine(const AC_DCB *dcb, AC_LINE *line);
 long   AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC_U8 stop);
 
 /* The UCOP_FLOW value a DCB asks for (ucif.h UCIF_FLOW_*). */
+int    AcFlowSupported(AC_U32 caps, AC_U32 flow); /* any context */
 AC_U32 AcDcbFlow(const AC_DCB *dcb);
 
 /* Default DCB for a new port: 9600 8N1, DTR and RTS enabled. */

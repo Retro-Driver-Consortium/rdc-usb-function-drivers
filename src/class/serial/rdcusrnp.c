@@ -344,7 +344,7 @@ void RdcuSrNtProps(const UCIF_LIMITS *l, unsigned long caps, RDCUSR_NT_COMMPROP 
     cp->ProvCapabilities = RDCUSR_NT_PCF_DTRDSR | RDCUSR_NT_PCF_CD | RDCUSR_NT_PCF_PARITY_CHECK |
                            RDCUSR_NT_PCF_XONXOFF | RDCUSR_NT_PCF_SETXCHAR | RDCUSR_NT_PCF_TOTALTIMEOUTS |
                            RDCUSR_NT_PCF_INTTIMEOUTS;
-    if (caps & UCIF_CAP_FLOW) {
+    if ((caps & (UCIF_CAP_FLOW | UCIF_CAP_NORTS)) == UCIF_CAP_FLOW) {
         cp->ProvCapabilities |= RDCUSR_NT_PCF_RTSCTS;
     }
     cp->SettableParams = RDCUSR_NT_SP_PARITY | RDCUSR_NT_SP_BAUD | RDCUSR_NT_SP_DATABITS |

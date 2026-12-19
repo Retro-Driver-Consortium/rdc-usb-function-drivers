@@ -23,6 +23,8 @@
 #define UCK_RX        0x02   /* the receive queue has room again */
 #define UCK_PURGE_TX  0x04   /* PurgeComm(TX): abort OUT transfers in flight */
 #define UCK_PURGE_RX  0x08   /* PurgeComm(RX): drop data held by the SYS */
+#define UCK_TX_HOLD   0x10   /* software XOFF holds staged output */
+#define UCK_TX_RESUME 0x20   /* software XON releases staged output */
 
 /* Control operations, sent in call order and never coalesced (7.2) */
 #define UCOP_LINE_CODING  1  /* Data[0..6] = SET_LINE_CODING payload */
@@ -104,6 +106,8 @@ typedef struct UCIF_PACKET_RX {
 #define UCIF_CAP_CTSNOW 0x0010   /* the chip reports CTS soon after open, unasked (FTDI, CP210x) */
 #define UCIF_CAP_PAIRFLOW 0x0020 /* one RTS/CTS mode for both directions (FTDI, PL2303) */
 
+#define UCIF_CAP_NORTS 0x0040   /* no receive RTS handshake */
+
 #define UCIF_FLOW_CTS   0x0001   /* UCOP_FLOW: transmit held while CTS is off */
 #define UCIF_FLOW_RTS   0x0002   /* UCOP_FLOW: RTS driven by the receive side */
 
@@ -114,6 +118,8 @@ typedef struct UCIF_PACKET_RX {
  * is the highest rate with 5 or 6 data bits. The VxD copies them at open:
  * the table is not read after Gone.
  */
+#define UCIF_STOP_UART 0x0100   /* stop selector depends on the data width */
+
 typedef struct UCIF_LIMITS {
     unsigned long MinBaud;
     unsigned long MaxBaud;

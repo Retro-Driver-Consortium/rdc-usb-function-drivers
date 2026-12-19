@@ -1243,7 +1243,7 @@
         355
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\nAC_U8  AcChipUartLcr(const AC_LC *lc);             /* 8250 layout; any context */\nAC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr);      /* 8250 layout; any context */\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        PortFlags;         /* AC_PORT_* endpoint requirements */\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify returns a state or requests a deferred status poll. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n    /* Fixed header bytes per OUT packet. A null buffer queries the size;\n       a non-null buffer receives the header for count payload bytes. 0: unframed. */\n    AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);\n    /* Optional status-driven I/O. IoReady returns received bytes available,\n       -1 for a transmit opportunity, or zero. TxCheck builds an admission\n       read when in is null and otherwise interprets its reply. */\n    int (*IoReady)(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len);\n    int (*TxCheck)(AC_SETUP *s, AC_U32 count, const AC_U8 *in, AC_U32 len);\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
+      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nvoid   UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par); /* setup, work */\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\nAC_U8  AcChipUartLcr(const AC_LC *lc);             /* 8250 layout; any context */\nAC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr);      /* 8250 layout; any context */\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        PortFlags;         /* AC_PORT_* endpoint requirements */\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify returns a state or requests a deferred status poll. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n    /* Fixed header bytes per OUT packet. A null buffer queries the size;\n       a non-null buffer receives the header for count payload bytes. 0: unframed. */\n    AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);\n    /* Optional status-driven I/O. IoReady returns received bytes available,\n       -1 for a transmit opportunity, or zero. TxCheck builds an admission\n       read when in is null and otherwise interprets its reply. */\n    int (*IoReady)(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len);\n    int (*TxCheck)(AC_SETUP *s, AC_U32 count, const AC_U8 *in, AC_U32 len);\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
       "reason": "Record 0013, section 3 (questions 174 and 371): the module's table, the list of a binary's modules, and the helpers the modules reach. Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
     },
     {
@@ -2130,7 +2130,7 @@
         160
       ],
       "sha1": "8c18e589e1cee4eb34fdab27ea46771038f58e29",
-      "text": "        if (flags & AC_PORT_INTERRUPT_RX) {\n            bi = ni;\n            ni = AcFindEpAfter(a, 3, 1, bi);\n        }\n        if (bi < 0 || bo < 0 ||\n            (ni < 0 && (flags & (AC_PORT_INTERRUPT_RX | AC_PORT_REQUIRE_NOTIFY))))\n            continue;",
+      "text": "        if (flags & AC_PORT_INTERRUPT_RX) {\n            bi = ni < 0 ? -1 : AcFindEpAfter(a, 3, 1, ni);\n        }\n        if (bi < 0 || bo < 0 ||\n            (ni < 0 && (flags & (AC_PORT_INTERRUPT_RX | AC_PORT_REQUIRE_NOTIFY))))\n            continue;",
       "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families."
     },
     {
@@ -2348,6 +2348,90 @@
       "sha1": "694376ba6a8217bfafa53f96cd7f9c10abb610d9",
       "text": "\n#define AC_NOTIFY_STATE 1\n#define AC_NOTIFY_POLL  2",
       "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        345,
+        345
+      ],
+      "sha1": "4ed5e19162d226c581100d450644dce5d3533696",
+      "text": "    if (stop > 2 || !(l->StopBits & (1UL << stop)) ||\n        ((l->StopBits & UCIF_STOP_UART) &&\n         ((stop == 1 && bits != 5) || (stop == 2 && bits == 5))))",
+      "reason": "Reject stop counts that the shared UART selector cannot encode for the requested width."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        350
+      ],
+      "sha1": "bb5192e160e46ca22eb3dd4bf8cab980b779adac",
+      "text": "/* Any context. A paired mode cannot apply receive RTS on its own. */\nint AcFlowSupported(AC_U32 caps, AC_U32 flow)\n{\n    return !(flow & UCIF_FLOW_RTS) ||\n           (!(caps & UCIF_CAP_NORTS) &&\n            (!(caps & UCIF_CAP_PAIRFLOW) || (flow & UCIF_FLOW_CTS)));\n}",
+      "reason": "Validate that a requested receive RTS handshake is available."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        189
+      ],
+      "sha1": "f8e3d5dd48fc321bd89da9d8145e23326fc54e34",
+      "text": "int    AcFlowSupported(AC_U32 caps, AC_U32 flow); /* any context */",
+      "reason": "Declare the shared handshake check."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        45
+      ],
+      "sha1": "ac2397eb05d8b78c46beb3ff677726d7cbe62a8c",
+      "text": "#define UCK_TX_HOLD   0x10   /* software XOFF holds staged output */\n#define UCK_TX_RESUME 0x20   /* software XON releases staged output */",
+      "reason": "Let software XOFF hold a staged transmit packet."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        93
+      ],
+      "sha1": "6f5be550f826ccd2f28467210a63b361b14e4c08",
+      "text": "#define UCIF_CAP_NORTS 0x0040   /* no receive RTS handshake */",
+      "reason": "Expose lack of receive RTS handshake."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        105
+      ],
+      "sha1": "c8ad51da2bd23896ae027eaf93c4da4812eea56c",
+      "text": "#define UCIF_STOP_UART 0x0100   /* stop selector depends on the data width */",
+      "reason": "Mark bridges with a width-dependent stop selector."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        78
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "/* Work, before the port is published. */\nvoid UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par)\n{\n    Limits(l, lo, hi, DB_5_TO_8, SB_1 | SB_15 | SB_2 | UCIF_STOP_UART, par);\n}",
+      "reason": "Share the setup of bridges with the UART stop selector."
     }
   ],
   "_dir": "E:\\rdc-usb-wt\\fdserial-families\\scripts\\arrival-serial"

@@ -9,13 +9,15 @@ static const AC_ID g_Ids[] = {
 };
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, set_termios and find_clk. */
+/* Work, before publication. */
 static void FinSetup(AC_CHIP *c)
 {
     c->UartLcr = 3;
-    Limits(&c->Limits, 2, 1500000, DB_5_TO_8, SB_1 | SB_15 | SB_2, PAR_ALL);
+    UartLimits(&c->Limits, 2, 1500000, PAR_ALL);
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, find_clk and set_baudrate. */
+/* Any context, with stable inputs. */
 static int FinClock(AC_U32 rate, AC_U8 *clock, AC_U16 *divisor)
 {
     static const AC_U32 bases[] = { 115200, 921600, 1152000, 1500000 };
@@ -32,6 +34,7 @@ static int FinClock(AC_U32 rate, AC_U8 *clock, AC_U16 *divisor)
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, set_baudrate fallback. */
+/* Any context, with stable inputs. */
 static AC_U32 FinRate(const AC_CHIP *c, AC_U32 rate)
 {
     AC_U8 clock;
@@ -44,12 +47,14 @@ static AC_U32 FinRate(const AC_CHIP *c, AC_U32 rate)
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, get_register and set_register. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int FinRead(AC_SETUP *s, AC_U16 reg)
 {
     return Send(s, T_VENDOR_DEV_IN, 0xA0, reg, 0, 1);
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, set_register. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int FinWrite(AC_SETUP *s, AC_U16 reg, AC_U8 value)
 {
     Send(s, T_VENDOR_DEV_OUT, 0xA0, reg, 0, 1);
@@ -58,6 +63,7 @@ static int FinWrite(AC_SETUP *s, AC_U16 reg, AC_U8 value)
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, set_baudrate and set_termios. */
+/* Work, port lock held. */
 static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
                    const AC_U8 *in, AC_U32 len, AC_SETUP *s)
 {
@@ -95,6 +101,7 @@ static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, open, close, set_mctrl,
    break_ctl, read_msr and lsr_worker. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int FinStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                    AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len,
                    AC_SETUP *s, AC_U16 *state)
@@ -146,6 +153,7 @@ static int FinStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, update_line_status. */
+/* Transfer completion, port lock held. */
 static int FinNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state)
 {
     (void)c;
@@ -157,6 +165,7 @@ static int FinNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, process_read_urb and handle_lsr. */
+/* Transfer completion, port lock held. */
 static AC_U32 FinUnframe(const AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U8 *errors)
 {
     AC_U32 off, count = 0;
@@ -175,6 +184,7 @@ static AC_U32 FinUnframe(const AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U8 *errors
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, process_read_urb. */
+/* Transfer completion, port lock held. */
 static AC_U32 FinStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len)
 {
     AC_U8 errors = 0;
@@ -182,6 +192,7 @@ static AC_U32 FinStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len)
 }
 
 /* Linux 6.12 drivers/usb/serial/f81232.c, handle_lsr. */
+/* Transfer completion, port lock held. */
 static AC_U32 FinRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *count, int max)
 {
     AC_U8 errors = 0;
@@ -195,7 +206,14 @@ static AC_U32 FinRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *cou
     return n;
 }
 
+/* Any context. Fintek provides manual modem outputs. */
+static AC_U32 FinFlow(const AC_CHIP *c)
+{
+    (void)c;
+    return UCIF_CAP_NORTS;
+}
+
 const RDCUSR_MODULE RdcuSrFintek = {
     AC_FAM_FINTEK, 0, 1, AC_PORT_REQUIRE_NOTIFY, g_Ids, FinSetup, FinStep,
-    FinRx, FinStrip, FinNotify, 0, 0, 0, FinRate, 0, 0, 0
+    FinRx, FinStrip, FinNotify, FinFlow, 0, 0, FinRate, 0, 0, 0
 };
