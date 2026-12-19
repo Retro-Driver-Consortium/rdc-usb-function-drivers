@@ -3917,10 +3917,18 @@ static void REnd(PVOID ctx, RDCUCL_STATUS result)
 
 static KEVENT PipeResetEntered, PipeResetRelease, PipeResetReturned;
 
+static NTSTATUS WaitResetOverlap(PVOID object)
+{
+    LARGE_INTEGER timeout;
+
+    timeout.QuadPart = -10000000;
+    return KeWaitForSingleObject(object, Executive, KernelMode, FALSE, &timeout);
+}
+
 static void PausePipeReset(void)
 {
     KeSetEvent(&PipeResetEntered, 0, FALSE);
-    (void)KeWaitForSingleObject(&PipeResetRelease, Executive, KernelMode, FALSE, NULL);
+    CHECK(WaitResetOverlap(&PipeResetRelease) == STATUS_SUCCESS, "overlap: release the pipe reset");
 }
 
 static void RunPipeReset(PVOID ctx)
@@ -3935,7 +3943,10 @@ static void CheckResetDrain(PVOID ctx)
     TX t;
 
     KeSetEvent(&PipeResetRelease, 0, FALSE);
-    (void)KeWaitForSingleObject(&PipeResetReturned, Executive, KernelMode, FALSE, NULL);
+    if (WaitResetOverlap(&PipeResetReturned) != STATUS_SUCCESS) {
+        CHECK(0, "overlap: the pipe reset returned during ResetBegin");
+        return;
+    }
     TxInit(&t, (RDCUCL_PIPE *)ctx, 1, 0);
     if (RdcuClXferSubmit(&t.X) != RDCUCL_E_REFUSED) {
         CHECK(0, "overlap: the old pipe still refuses submissions inside ResetBegin");
@@ -3962,10 +3973,18 @@ static void TestResetOverlap(void)
         ObReferenceObjectByHandle(h, 0, NULL, 0, &obj, NULL) != STATUS_SUCCESS)
         Fatal("overlap: pipe reset thread could not start");
     (void)ZwClose(h);
-    (void)KeWaitForSingleObject(&PipeResetEntered, Executive, KernelMode, FALSE, NULL);
-    OnPipeReset = NULL;
-    CHECK(RdcuClDevReset(dev, RDCUCL_RESET_PORT) == RDCUCL_OK, "overlap: device reset returns");
-    (void)KeWaitForSingleObject(obj, Executive, KernelMode, FALSE, NULL);
+    if (WaitResetOverlap(&PipeResetEntered) == STATUS_SUCCESS) {
+        OnPipeReset = NULL;
+        CHECK(RdcuClDevReset(dev, RDCUCL_RESET_PORT) == RDCUCL_OK, "overlap: device reset returns");
+    } else {
+        OnPipeReset = NULL;
+        CHECK(0, "overlap: the pipe reset reached the bus");
+    }
+    KeSetEvent(&PipeResetRelease, 0, FALSE);
+    if (WaitResetOverlap(obj) != STATUS_SUCCESS) {
+        CHECK(0, "overlap: join the pipe reset thread");
+        Fatal("overlap: the pipe reset thread still owns the pipe");
+    }
     ObDereferenceObject(obj);
     ThReal = real;
     RdcuClAwUnbind(dev);
