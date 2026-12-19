@@ -349,7 +349,7 @@ $Mutants = @(
     @{ Name = "reset-forever"; File = "rdcusrpt.c"; Rule = "a halted pipe reset without end";
        Edits = @(, @("if (p->RxHalted && p->RxResets < UC_RESET_TRIES) rx", "if (p->RxHalted) rx")) },
     @{ Name = "reset-old-generation"; File = "rdcusrpt.c"; Rule = "an old reset result counted in a new session";
-       Edits = @(, @("p->Closing || gen != p->OpenGen)", "p->Closing)")) },
+       Edits = @(, @("p->Closing || gen != p->OpenGen)", "p->Closing || (gen != p->OpenGen && 0))")) },
     @{ Name = "rx-halt-repeated"; File = "rdcusrpt.c"; Rule = "each outstanding IN error reported after the last reset";
        Edits = @(, @("!p->RxHalted && p->RxResets >= UC_RESET_TRIES", "p->RxResets >= UC_RESET_TRIES")) },
     @{ Name = "note-fragment-survives-halt"; File = "rdcusrpt.c"; Rule = "a partial notification kept across reset";
