@@ -125,6 +125,7 @@ typedef struct UP {
     void  (*OnDone)(struct UP *u, unsigned long run);
     void  (*OnState)(struct UP *u, unsigned long run);
     void  (*OnGone)(struct UP *u, unsigned long run);
+    BOOLEAN PurgeFlowPull;
     BOOLEAN Closed;         /* a close has returned: no callback may come */
     long    CloseRc;
 } UP;
@@ -171,8 +172,20 @@ static int UpFlowPull(void *ctx, unsigned long run, unsigned char *byte)
 
     In(u, run);
     have = AcTxFlow(&u->Flow, byte);
+    if (have && u->PurgeFlowPull) {
+        u->PurgeFlowPull = FALSE;
+        CHECK(RdcuSrKick(u->Port, UCK_PURGE_TX) == 0);
+    }
     u->InCall--;
     return have;
+}
+
+static void UpFlowRequeue(void *ctx, unsigned long run, unsigned char byte)
+{
+    UP *u = (UP *)ctx;
+    In(u, run);
+    AcTxFlowRequeue(&u->Flow, byte);
+    u->InCall--;
 }
 
 static unsigned long UpPull(void *ctx, unsigned long run, unsigned char *b, unsigned long max)
@@ -251,8 +264,8 @@ static long UpPacket(void *ctx, unsigned long run, unsigned short state,
 static long OpenWithRx(UP *u, ULONG n, UCIF_RX_FILTER filter, int packet)
 {
     RDCUSR_PORT_INFO info;
-    UCIF_FLOW_TX rx;
-    UCIF_CALLBACKS *cb = &rx.Rx.Rx.Base;
+    UCIF_FLOW_REQUEUE rx;
+    UCIF_CALLBACKS *cb = &rx.Tx.Rx.Rx.Base;
     long rc;
 
     memset(u, 0, sizeof(*u));
@@ -261,13 +274,14 @@ static long OpenWithRx(UP *u, ULONG n, UCIF_RX_FILTER filter, int packet)
     if (RdcuSrPortInfo(g_i, n, &info) != RDCUCL_OK) { BACK(); return -1; }
     u->Port = info.Port;
     cb->Size = (info.Caps & UCIF_CAP_FLOW_TX) ? sizeof(rx) :
-               packet ? sizeof(rx.Rx) : filter != NULL ? sizeof(rx.Rx.Rx) : sizeof(*cb);
+               packet ? sizeof(rx.Tx.Rx) : filter != NULL ? sizeof(rx.Tx.Rx.Rx) : sizeof(*cb);
     cb->Context = u;
     cb->RxData = UpRx; cb->TxPull = UpPull; cb->TxDone = UpDone; cb->SerialState = UpState; cb->Gone = UpGone;
-    rx.Rx.Rx.Filter = filter;
-    rx.Rx.Packet = packet ? UpPacket : NULL;
-    rx.Rx.FilterPacket = NULL;
-    rx.FlowPull = UpFlowPull;
+    rx.Tx.Rx.Rx.Filter = filter;
+    rx.Tx.Rx.Packet = packet ? UpPacket : NULL;
+    rx.Tx.Rx.FilterPacket = NULL;
+    rx.Tx.FlowPull = UpFlowPull;
+    rx.FlowRequeue = UpFlowRequeue;
     rc = RdcuSrOpen(u->Port, cb);
     BACK();
     return rc;
@@ -2176,11 +2190,11 @@ static void TestNewBridgeIo(void)
         Send(&g_u, payload, sizeof(payload) - 1);
         CHECK(Queued(0x02) == 0);
         n = FakeSr.Count;
-        FakeSr.OtiStatus[6] |= 0x10;
+        FakeSr.OtiStatus[6] &= (UCHAR)~0x10;
         CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
         Settle();
         CHECK(FakeSr.Count == n && Queued(0x02) == 0);
-        FakeSr.OtiStatus[6] &= (UCHAR)~0x10;
+        FakeSr.OtiStatus[6] |= 0x10;
         FakeSr.OtiStatus[7] = 2;
         CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
         CHECK(Queued(0x81) == 1 && Queued(0x02) == 0 && Queued(0x83) == 0);
@@ -2337,7 +2351,7 @@ static void TestOtiPollCTS(void)
     Send(&g_u, "a", 1);
     CHECK(g_u.Port->TxStaged == 1);
     CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
-    FakeSr.OtiStatus[6] |= 0x10;
+    FakeSr.OtiStatus[6] &= (UCHAR)~0x10;
     ClFhAdvance(100);
     Settle();
     CHECK(Queued(0x02) == 0 && g_u.Port->TxStaged == 1);
@@ -2574,6 +2588,37 @@ static void TestFintekShortClock(void)
         CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     } else
         CHECK(0);
+    End();
+}
+
+static void TestOtiFlowPullPurge(void)
+{
+    RDCUCL_PIPE *out;
+    unsigned i;
+    static const UCHAR bytes[] = { 0x11, 0x13 };
+
+    Begin();
+    FakeSrOti();
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    out = FakeSrPipe(0x02);
+    for (i = 0; i < sizeof(bytes); i++) {
+        g_u.PurgeFlowPull = TRUE;
+        g_u.Flow.FlowPending = 1;
+        g_u.Flow.FlowChar = bytes[i];
+        CHECK(Kick(&g_u, UCK_TX) == 0);
+        Settle();
+        CHECK(!g_u.PurgeFlowPull && Queued(0x02) == 0);
+        CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+        Settle();
+        CHECK(Queued(0x02) == 1 && out->Head->Length == 1 &&
+              ((const UCHAR *)out->Head->Buffer)[0] == bytes[i]);
+        if (out->Head != NULL)
+            CHECK(FakeLeComplete(out, RDCUCL_OK, 1));
+        Settle();
+        CHECK(Queued(0x02) == 0);
+    }
+    CHECK(Close(&g_u, 0) == 0);
     End();
 }
 
@@ -2842,8 +2887,9 @@ static void TestMosVariants(void)
         }
         if (Attach() == RDCUCL_OK && Open(&g_u, 0) == 0) {
             Settle();
+            CHECK(FakeLe.PipeResets == 2);
             if (!i)
-                CHECK(FakeLe.PipeResets == 2 && g_u.Port->Func.BulkOut == 0x05);
+                CHECK(g_u.Port->Func.BulkOut == 0x05);
             Send(&g_u, payload, sizeof(payload) - 1);
             out = FakeSrPipe(g_u.Port->Func.BulkOut);
             CHECK(out->Head != NULL && out->Head->Length == sizeof(payload) - 1 &&
@@ -2983,6 +3029,7 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestFintekNotification();
     TestRequiredModemPipe();
     TestFintekShortClock();
+    TestOtiFlowPullPurge();
     TestOtiPriority();
     TestFamilyFailures();
     TestFamilyBankResume();

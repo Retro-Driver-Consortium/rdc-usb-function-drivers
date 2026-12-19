@@ -108,6 +108,7 @@ struct RdcuSrPort {
     ULONG           ClosesLeft;     /* closes still queued or running */
     UCIF_CALLBACKS  Cb;
     int (*FlowPull)(void *, unsigned long, unsigned char *);
+    void (*FlowRequeue)(void *, unsigned long, unsigned char);
     UCIF_RX_FILTER  RxFilter;
     unsigned long (*RxFilterPacket)(void *, unsigned long, unsigned short, unsigned char *, unsigned long);
     long (*RxPacket)(void *, unsigned long, unsigned short, int, const unsigned char *, unsigned long);

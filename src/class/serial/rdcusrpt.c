@@ -615,6 +615,12 @@ tx:
             have = p->FlowPull(cb.Context, run, &byte);
             t = RdcuClLock(p->Host);
             p->Pulling = FALSE;
+            if (have && epoch != p->TxEpoch && p->FlowRequeue != NULL &&
+                p->Open && !p->Closing && !p->Gone) {
+                RdcuClUnlock(p->Host, t);
+                p->FlowRequeue(cb.Context, run, byte);
+                t = RdcuClLock(p->Host);
+            }
             if (!UcLive(p))
                 break;
             if (have && epoch == p->TxEpoch) {
@@ -1339,6 +1345,8 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->Cb = *cb;
         p->FlowPull = p->DrivenIo && cb->Size >= sizeof(UCIF_FLOW_TX) ?
                       ((const UCIF_FLOW_TX *)cb)->FlowPull : NULL;
+        p->FlowRequeue = p->FlowPull != NULL && cb->Size >= sizeof(UCIF_FLOW_REQUEUE) ?
+                         ((const UCIF_FLOW_REQUEUE *)cb)->FlowRequeue : NULL;
         p->RxFilter = cb->Size >= sizeof(UCIF_FILTERED_RX) ?
                       ((const UCIF_FILTERED_RX *)cb)->Filter : NULL;
         p->RxPacket = p->RxPacketStride && cb->Size >= sizeof(UCIF_PACKET_RX) ?

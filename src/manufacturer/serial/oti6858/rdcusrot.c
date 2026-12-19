@@ -33,14 +33,13 @@ static AC_U32 OtiRate(const AC_CHIP *c, AC_U32 rate)
     return 6000000 / OtiDivisor(rate);
 }
 
-/* Any context. The pin definitions describe active-low inputs.
-   tiocmget tests the raw bits and leaves their polarity open. */
+/* Any context. Linux tiocmget reports the four modem inputs active high. */
 static AC_U16 OtiState(AC_U8 pins)
 {
-    return (AC_U16)(((pins & 0x10) ? AC_SS_NOCTS : 0) |
-                    ((pins & 0x08) ? 0 : AC_SS_DSR) |
-                    ((pins & 0x02) ? 0 : AC_SS_RING) |
-                    ((pins & 0x01) ? 0 : AC_SS_DCD));
+    return (AC_U16)(((pins & 0x10) ? 0 : AC_SS_NOCTS) |
+                    ((pins & 0x08) ? AC_SS_DSR : 0) |
+                    ((pins & 0x02) ? AC_SS_RING : 0) |
+                    ((pins & 0x01) ? AC_SS_DCD : 0));
 }
 
 /* Linux 6.12 drivers/usb/serial/oti6858.c, open, setup_line, set_termios and tiocmset.
@@ -156,7 +155,7 @@ static int OtiReady(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len)
         return 0;
     if (buf[7])
         return buf[7];
-    if ((c->Flags & AC_CF_CTSFLOW) && (buf[6] & 0x10))
+    if ((c->Flags & AC_CF_CTSFLOW) && !(buf[6] & 0x10))
         return 0;
     if ((c->LinePending & 1) && (buf[0] != (AC_U8)c->UartDivisor ||
         buf[1] != (AC_U8)(c->UartDivisor >> 8) || (buf[2] & 0xFB) != c->UartLcr))

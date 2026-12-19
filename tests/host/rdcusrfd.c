@@ -137,7 +137,7 @@ void FakeSrCh34x(UCHAR version)
 
 void FakeSrOti(void)
 {
-    static const UCHAR status[] = { 0x9C, 0, 3, 0x43, 0x4C, 9, 0x0A, 0 };
+    static const UCHAR status[] = { 0x9C, 0, 3, 0x43, 0x4C, 9, 0x1A, 0 };
     Dev(0x0EA0, 0x6858, 0x0110, 0x0100, 0);
     If(0, 0, 3, 0xFF, 0);
     Ep(0x81, 2, 64, 0);

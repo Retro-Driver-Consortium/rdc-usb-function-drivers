@@ -184,7 +184,7 @@ typedef struct NtPort {
     KEVENT              LeftEv;         /* notification: Left has come */
     ULONG               Caps;
     UCIF_LIMITS         Limits;
-    UCIF_FLOW_TX        Cb;
+    UCIF_FLOW_REQUEUE        Cb;
 
     /* names */
     BOOLEAN             Linked;
@@ -1032,6 +1032,18 @@ static int NtFlowPull(void *ctx, unsigned long run, unsigned char *byte)
     return have;
 }
 
+/* Session callback, with the upper port lock acquired here. */
+static void NtFlowRequeue(void *ctx, unsigned long run, unsigned char byte)
+{
+    NT_PORT *p = (NT_PORT *)ctx;
+    KIRQL irql;
+
+    (void)run;
+    KeAcquireSpinLock(&p->Lock, &irql);
+    AcTxFlowRequeue(&p->Flow, byte);
+    KeReleaseSpinLock(&p->Lock, irql);
+}
+
 static unsigned long NtTxPull(void *ctx, unsigned long run, unsigned char *buf, unsigned long max)
 {
     NT_PORT *p = (NT_PORT *)ctx;
@@ -1401,7 +1413,7 @@ static NTSTATUS NtCreate(NT_PORT *p, PIRP Irp)
             rc = RDCUCL_E_GONE;
             break;
         }
-        rc = RdcuSrOpen(p->Core, &p->Cb.Rx.Rx.Base);
+        rc = RdcuSrOpen(p->Core, &p->Cb.Tx.Rx.Rx.Base);
         if (rc == 0) {
             /* before the admission is let go: a Left after it sees the
                session and keeps the block for this open's close */
@@ -1990,17 +2002,18 @@ static NT_PORT *NtGetDevice(void)
     p->TxNone.Count = &p->TxCount;
     p->TxNone.Get = &p->TxGet;
     p->TxNone.Put = &p->TxPut;
-    p->Cb.Rx.Rx.Base.Size = sizeof(p->Cb);
-    p->Cb.Rx.Rx.Base.Context = p;
-    p->Cb.Rx.Rx.Base.RxData = NtRxData;
-    p->Cb.Rx.Rx.Filter = NtRxFilter;
-    p->Cb.Rx.Packet = NtRxPacket;
-    p->Cb.Rx.FilterPacket = NtFilterPacket;
-    p->Cb.Rx.Rx.Base.TxPull = NtTxPull;
-    p->Cb.FlowPull = NtFlowPull;
-    p->Cb.Rx.Rx.Base.TxDone = NtTxDone;
-    p->Cb.Rx.Rx.Base.SerialState = NtSerialState;
-    p->Cb.Rx.Rx.Base.Gone = NtGone;
+    p->Cb.Tx.Rx.Rx.Base.Size = sizeof(p->Cb);
+    p->Cb.Tx.Rx.Rx.Base.Context = p;
+    p->Cb.Tx.Rx.Rx.Base.RxData = NtRxData;
+    p->Cb.Tx.Rx.Rx.Filter = NtRxFilter;
+    p->Cb.Tx.Rx.Packet = NtRxPacket;
+    p->Cb.Tx.Rx.FilterPacket = NtFilterPacket;
+    p->Cb.Tx.Rx.Rx.Base.TxPull = NtTxPull;
+    p->Cb.Tx.FlowPull = NtFlowPull;
+    p->Cb.FlowRequeue = NtFlowRequeue;
+    p->Cb.Tx.Rx.Rx.Base.TxDone = NtTxDone;
+    p->Cb.Tx.Rx.Rx.Base.SerialState = NtSerialState;
+    p->Cb.Tx.Rx.Rx.Base.Gone = NtGone;
     p->InUse = TRUE;
     dev->Flags |= DO_BUFFERED_IO;
     dev->Flags &= ~DO_DEVICE_INITIALIZING;

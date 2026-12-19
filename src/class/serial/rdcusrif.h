@@ -106,6 +106,13 @@ typedef struct UCIF_FLOW_TX {
     int (*FlowPull)(void *ctx, unsigned long run, unsigned char *byte);
 } UCIF_FLOW_TX;
 
+/* Return an unstaged flow byte to the upper side after an epoch change.
+   Called in the same run as FlowPull, with no core lock held. */
+typedef struct UCIF_FLOW_REQUEUE {
+    UCIF_FLOW_TX Tx;
+    void (*FlowRequeue)(void *ctx, unsigned long run, unsigned char byte);
+} UCIF_FLOW_REQUEUE;
+
 /* UCIF_TABLE.Caps */
 #define UCIF_CAP_BREAK  0x0001   /* ACM bmCapabilities D2; a chip that sends break */
 #define UCIF_CAP_LINE   0x0002   /* ACM bmCapabilities D1; every chip */

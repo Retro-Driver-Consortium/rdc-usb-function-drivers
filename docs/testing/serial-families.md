@@ -7,7 +7,7 @@ Design record 0013, section 18, lists the devices and interface sources.
 | MCT U232 | All four IDs, normal and coded baud divisors at 300 and 115200 baud, 9600 fallback, both companion baud requests, 7E2 and 8N1, open-time MSR read, DTR and RTS, break start and end, close and interrupt MSR/LSR. |
 | Belkin and Peracom | All six IDs, divisors at 4, 9600 and 230400 baud, parity and character size, stop bits, DTR and RTS, early firmware without automatic RTS, break start and end, close and short or complete status notifications. |
 | ARK3116 | Both IDs, the IrDA setup writes, the open-time UART reads, divisors at 75, 460800, 921600 and 3000000 baud, the high-rate register, recovery after a failed divisor-latch write, parity and stop bits, flow, modem control, break start and end, close and modem interrupts. |
-| OTi6858 | ID, open and periodic status reads, 92, 115200 and 3000000 baud, line packet fields, modem control, active-low modem inputs, line drop at close and the absence of a break request. |
+| OTi6858 | ID, open and periodic status reads, 92, 115200 and 3000000 baud, line packet fields, modem control, active-high modem inputs, line drop at close and the absence of a break request. |
 
 The OTi6858 ID comes from the Linux device table macros. The supplied
 reference does not include the header defining their numeric values.
@@ -35,8 +35,8 @@ Old line status, a short buffer-check reply and a failed buffer check held
 output. A matching line echo and a successful check admitted it. Purge,
 close and reopen, and peer reset were exercised while the buffer check
 was waiting. The surviving sessions each observed one discarded-pull
-completion. The four input pins were also toggled individually under the
-active-low interpretation from the Linux pin comments.
+completion. The four input pins were toggled individually to check the
+active-high interpretation used by Linux tiocmget.
 
 The fixture-first run with the four modules absent failed 183 assertions.
 The completed module suite passed 201081 control and pure checks and
@@ -79,13 +79,17 @@ editions of Windows 98. The amd64 image was 86528 bytes and passed its
 import check.
 
 The endpoint and latch vectors failed on the earlier implementation.
-The flow and line-format vectors also failed before their fixes. With the
-fixes, the host suite passed 201639 control and pure checks and 3380 engine
-checks per compiler. The serial upper-side checks passed. Both INF checker
+The flow and line-format vectors also failed before their fixes. The
+final fixture-first run found missing bulk resets on the MCS7840 and
+MCS7820, inverted OTi6858 modem inputs and CTS admission, and the loss of
+both XON and XOFF when transmit purge ran inside the flow pull. All these
+vectors passed with the fixes. The host suite passed 201893 control and
+pure checks and 4897 engine checks on each compiler leg. The NT and VCOMM
+programs passed 134, 2290 and 4086 checks per build. Both INF checker
 regressions failed on the earlier checker and passed with the independent
-ID list and duplicate detection in place. The serial suite caught 169 of
-169 altered copies, and its upper-side checks caught 4 of 4.
+ID list and duplicate detection in place. The serial suite caught 174 of
+174 altered copies, and its upper-side checks caught 4 of 4.
 
-The x86 image was 95456 bytes and passed the Windows 98 first edition and
-Second Edition import checks. The amd64 image was 87040 bytes and passed
+The x86 image was 98144 bytes and passed the Windows 98 first edition and
+Second Edition import checks. The amd64 image was 88576 bytes and passed
 its import check.

@@ -311,10 +311,11 @@ static AC_U32 MosFlow(const AC_CHIP *c)
     return UCIF_CAP_FLOW | UCIF_CAP_CTSNOW | UCIF_CAP_PAIRFLOW;
 }
 
-/* Any context. MCS77 opens with clean bulk endpoints. */
+/* Any context. Both Linux open paths clear the serial bulk halts. */
 static int MosResetsPipes(const AC_CHIP *c)
 {
-    return c->Channel == 2;
+    (void)c;
+    return 1;
 }
 
 /* Use the engine's bulk transfer size. The reference driver's 32-byte

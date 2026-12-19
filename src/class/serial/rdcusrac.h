@@ -368,6 +368,7 @@ AC_U32 AcTxPut(const AC_QUEUE *q, const AC_U8 *data, AC_U32 len);
  * fOutxCtsFlow done in the VxD, design 6.3) holds it.
  */
 int AcTxFlow(AC_FLOW *flow, AC_U8 *out);
+void AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte);
 AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 

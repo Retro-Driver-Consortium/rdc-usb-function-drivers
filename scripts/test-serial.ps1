@@ -154,6 +154,10 @@ $Mutants = @(
        Edits = @(, @("if (result == AC_NOTIFY_POLL) {$NL                if (UcLive(p)) {$NL                    p->PollDue = TRUE;", "if (result == AC_NOTIFY_POLL) {$NL                if (UcLive(p)) {$NL                    p->PollDue = FALSE;")) },
     @{ Name = "fintek-status-interrupt"; File = "rdcusrfn.c"; Rule = "a modem status interrupt does not request a poll";
        Edits = @(, @("return AC_NOTIFY_POLL;", "return 0;")) },
+    @{ Name = "moschip-open-reset"; File = "rdcusrmc.c"; Rule = "MCS78 opens without resetting the bulk pipes";
+       Edits = @(, @("(void)c;$NL    return 1;$NL}", "return c->Channel == 2;$NL}")) },
+    @{ Name = "flow-pull-purge"; File = "rdcusrpt.c"; Rule = "purge loses a flow byte pulled before staging";
+       Edits = @(, @("p->FlowRequeue(cb.Context, run, byte);", "(void)byte;")) },
     @{ Name = "moschip-clock"; File = "rdcusrmc.c"; Rule = "the selected baud clock is dropped";
        Edits = @(, @("(clk << 4)", "(clk << 3)")) },
     @{ Name = "moschip-parallel-pair"; File = "rdcusrmc.c"; Rule = "the MCS7715 selects the parallel endpoint pair";
@@ -227,13 +231,13 @@ $Mutants = @(
     @{ Name = "oti-close-staged"; File = "rdcusrpt.c"; Rule = "close and open leave a prior pull staged";
        Edits = @(, @("p->DoneCount = p->DoneSent = 0;$NL    p->TxStaged = 0;", "p->DoneCount = p->DoneSent = 0;")) },
     @{ Name = "oti-pin-dsr"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
-       Edits = @(, @("((pins & 0x08) ? 0 : AC_SS_DSR)", "((pins & 0x08) ? AC_SS_DSR : 0)")) },
+       Edits = @(, @("((pins & 0x08) ? AC_SS_DSR : 0)", "((pins & 0x08) ? 0 : AC_SS_DSR)")) },
     @{ Name = "oti-pin-ri"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
-       Edits = @(, @("((pins & 0x02) ? 0 : AC_SS_RING)", "((pins & 0x02) ? AC_SS_RING : 0)")) },
+       Edits = @(, @("((pins & 0x02) ? AC_SS_RING : 0)", "((pins & 0x02) ? 0 : AC_SS_RING)")) },
     @{ Name = "oti-pin-dcd"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
-       Edits = @(, @("((pins & 0x01) ? 0 : AC_SS_DCD)", "((pins & 0x01) ? AC_SS_DCD : 0)")) },
+       Edits = @(, @("((pins & 0x01) ? AC_SS_DCD : 0)", "((pins & 0x01) ? 0 : AC_SS_DCD)")) },
     @{ Name = "oti-pin-cts"; File = "rdcusrot.c"; Rule = "CTS has inverted polarity";
-       Edits = @(, @("((pins & 0x10) ? AC_SS_NOCTS : 0)", "((pins & 0x10) ? 0 : AC_SS_NOCTS)")) },
+       Edits = @(, @("((pins & 0x10) ? 0 : AC_SS_NOCTS)", "((pins & 0x10) ? AC_SS_NOCTS : 0)")) },
     @{ Name = "mct-open-state"; File = "rdcusrmt.c"; Rule = "the initial modem status is dropped";
        Edits = @(, @("*state = AcChipUartState(in[0], 0);", "*state = AcChipUartState(0, 0);")) },
     @{ Name = "oti-open-state"; File = "rdcusrot.c"; Rule = "open ignores modem pins";
@@ -243,7 +247,7 @@ $Mutants = @(
     @{ Name = "mct-standard-divisor"; File = "rdcusrmt.c"; Rule = "standard 115200 has the wrong divisor";
        Edits = @(, @("return 115200 / rate;", "return 115199 / rate;")) },
     @{ Name = "oti-staged-cts"; File = "rdcusrot.c"; Rule = "staged output ignores CTS going inactive";
-       Edits = @(, @("(buf[6] & 0x10)", "(buf[6] & 0x20)")) },
+       Edits = @(, @("!(buf[6] & 0x10)", "(buf[6] & 0x10)")) },
     @{ Name = "oti-denied-tx"; File = "rdcusrot.c"; Rule = "a full transmit buffer is treated as available";
        Edits = @(, @("len == 1 && in[0] == 0", "len == 1 && in[0] <= 1")) },
     @{ Name = "oti-rx-grant"; File = "rdcusrpt.c"; Rule = "a read goes ahead without a status grant";

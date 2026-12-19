@@ -2263,7 +2263,7 @@ static void TestNewFamilies(void)
     VECTOR(AC_OP_OPEN, 0, 0, otiOpen, oti, 8);
     step = 1;
     CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, oti, 8, &setup, &state) == AC_STEP_STATE &&
-          state == AC_SS_DCD);
+          state == (AC_SS_NOCTS | AC_SS_DSR | AC_SS_RING));
     VECTOR(AC_OP_POLL, 0, 0, otiOpen, oti, 8);
     Lc7(line, 115200, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, otiMid, oti, 8);
@@ -2273,15 +2273,16 @@ static void TestNewFamilies(void)
     VECTOR(UCOP_LINE_CODING, 0, line, otiSlow, oti, 8);
     VECTOR(UCOP_CONTROL, 1, 0, otiCtl, oti, 8);
     VECTOR(AC_OP_CLOSE, 0, 0, otiClose, oti, 8);
+    oti[6] = 0;
     off = 0;
-    CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == AC_SS_DCD);
+    CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == AC_SS_NOCTS);
     for (i = 0; i < sizeof(otiPins); i++) {
         oti[6] ^= otiPins[i];
         off = 0;
-        CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == (AC_SS_DCD ^ otiBits[i]));
+        CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == (AC_SS_NOCTS ^ otiBits[i]));
         oti[6] ^= otiPins[i];
         off = 0;
-        CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == AC_SS_DCD);
+        CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == AC_SS_NOCTS);
     }
 #undef VECTOR
 #undef SETUP

@@ -792,6 +792,15 @@ int AcTxFlow(AC_FLOW *flow, AC_U8 *out)
     return 1;
 }
 
+void AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte)
+{
+    /* A newer flow transition takes precedence over the returned byte. */
+    if (!flow->FlowPending) {
+        flow->FlowChar = byte;
+        flow->FlowPending = 1;
+    }
+}
+
 AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
 {
     AC_U32 n = 0;

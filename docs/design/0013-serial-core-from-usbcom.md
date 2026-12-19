@@ -533,14 +533,19 @@ transmit grant, and software XOFF holds staged application data until XON.
 Automatic outgoing XON and XOFF have separate admission for one byte, so
 a local XON can reach a stopped peer while the application packet waits.
 The upper side supplies that byte independently of the outstanding pull
-and still observes the CTS policy.
+and still observes the CTS policy. If a purge changes the transmit epoch
+between pull and staging, the engine returns the byte to the upper side
+for another pull. The upper side keeps any newer flow byte already owed.
+A host fixture purges inside the flow pull and checks that the original
+byte reaches bulk OUT once.
+
 OTi6858, Belkin revision 0x0206 and Fintek F81232 do not offer receive RTS
 handshake. A bridge that implements paired hardware flow rejects a request
 for receive RTS handshake alone.
-OTi6858 uses active-low modem
-inputs as documented by the pin definitions. It retains the requested line
-settings across polls and waits for the device to report them before granting
-a write. Close, purge and suspend discard the staged transfer through the
+OTi6858 reports active-high CTS, DSR, RI and DCD, as Linux tiocmget
+interprets them. The first physical reading confirmed the polarity. The
+module retains the requested line settings across polls and waits for the
+device to report them before granting a write. Close, purge and suspend discard the staged transfer through the
 same session rules as the other transfers.
 
 Host vectors check the request sequences, rate encodings, revision and
@@ -575,9 +580,10 @@ MCS7715 use the documented divisor path up to 115200 baud. The Linux
 high-rate path marks its own clock programming as incorrect.
 OPEN writes SP1 on both parts and SP2 on the MCS7720. The shared Linux
 routine writes both, but its register table identifies SP2 as MCS7720-only.
-Both parts reset the two serial bulk pipes on OPEN. MosChip OUT transfers
-use the shared engine's limit of 4096 bytes. The host sends 33 bytes
-through one transfer. Linux's 32-byte allocation describes its own
+All four MosChip parts reset the two serial bulk pipes on OPEN, as the
+Linux mos7720 and mos7840 open paths do. The host vectors check both
+resets on each part. MosChip OUT transfers use the shared engine's limit
+of 4096 bytes. The host sends 33 bytes through one transfer. Linux's 32-byte allocation describes its own
 buffering.
 
 Exar reuses CDC Union pairing with its vendor register operations. Its

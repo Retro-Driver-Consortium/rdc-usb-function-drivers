@@ -63,7 +63,7 @@ struct RdcuSrVxPort {
     AC_U32          Magic;
     VP_SLOT        *Slot;
     RDCUSR_PORT    *Core;           /* the core's port of this session */
-    UCIF_FLOW_TX  Cb;
+    UCIF_FLOW_REQUEUE  Cb;
     AC_DCB          Dcb;
     AC_FLOW         Flow;
     AC_QUEUE        RxQ, TxQ;
@@ -547,6 +547,18 @@ static int UvFlowPull(void *ctx, unsigned long run, unsigned char *byte)
            AcTxFlow(&p->Flow, byte);
     VP_UNLOCK(f);
     return have;
+}
+
+/* Session callback, with the upper port lock acquired here. */
+static void UvFlowRequeue(void *ctx, unsigned long run, unsigned char byte)
+{
+    RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
+    AC_U32 f;
+
+    (void)run;
+    VP_LOCK(f);
+    AcTxFlowRequeue(&p->Flow, byte);
+    VP_UNLOCK(f);
 }
 
 static unsigned long UvTxPull(void *ctx, unsigned long run, unsigned char *buf, unsigned long max)
@@ -1432,17 +1444,18 @@ static RDCUSR_VX_PORT *UvNew(VP_SLOT *s)
     AcDefaultDcb(&p->Dcb, p->OwnRxSize);
     p->WireDtr = 1;
     p->WireRts = 1;
-    p->Cb.Rx.Rx.Base.Size = (p->Caps & UCIF_CAP_FLOW_TX) ? sizeof(p->Cb) : sizeof(p->Cb.Rx.Rx);
-    p->Cb.Rx.Packet = NULL;
-    p->Cb.Rx.FilterPacket = NULL;
-    p->Cb.FlowPull = UvFlowPull;
-    p->Cb.Rx.Rx.Base.Context = p;
-    p->Cb.Rx.Rx.Base.RxData = UvRxData;
-    p->Cb.Rx.Rx.Filter = UvRxFilter;
-    p->Cb.Rx.Rx.Base.TxPull = UvTxPull;
-    p->Cb.Rx.Rx.Base.TxDone = UvTxDone;
-    p->Cb.Rx.Rx.Base.SerialState = UvSerialState;
-    p->Cb.Rx.Rx.Base.Gone = UvGone;
+    p->Cb.Tx.Rx.Rx.Base.Size = (p->Caps & UCIF_CAP_FLOW_TX) ? sizeof(p->Cb) : sizeof(p->Cb.Tx.Rx.Rx);
+    p->Cb.Tx.Rx.Packet = NULL;
+    p->Cb.Tx.Rx.FilterPacket = NULL;
+    p->Cb.Tx.FlowPull = UvFlowPull;
+    p->Cb.FlowRequeue = UvFlowRequeue;
+    p->Cb.Tx.Rx.Rx.Base.Context = p;
+    p->Cb.Tx.Rx.Rx.Base.RxData = UvRxData;
+    p->Cb.Tx.Rx.Rx.Filter = UvRxFilter;
+    p->Cb.Tx.Rx.Rx.Base.TxPull = UvTxPull;
+    p->Cb.Tx.Rx.Rx.Base.TxDone = UvTxDone;
+    p->Cb.Tx.Rx.Rx.Base.SerialState = UvSerialState;
+    p->Cb.Tx.Rx.Rx.Base.Gone = UvGone;
     return p;
 }
 
@@ -1498,7 +1511,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
             rc = RDCUCL_E_GONE;
             break;
         }
-        rc = RdcuSrOpen(p->Core, &p->Cb.Rx.Rx.Base);
+        rc = RdcuSrOpen(p->Core, &p->Cb.Tx.Rx.Rx.Base);
         if (rc == 0) {
             VP_LOCK(f);
             s->Session = p;
