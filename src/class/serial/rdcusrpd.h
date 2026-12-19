@@ -18,6 +18,7 @@ AC_U32 RdcuPdLoadEntry(void);
 AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path);
 int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes);
 void RdcuPdRegClose(AC_U32 key);
+void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why);
 #endif
 
 #endif

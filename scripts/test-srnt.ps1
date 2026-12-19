@@ -64,6 +64,18 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "image-refusal-wrong-reason"; File = "rdcusrvp.c";
+       Old = "VpRefuse(why, RDCUSR_VP_MZ, VpPeWord(p), 0x5a4d, 0)";
+       New = "VpRefuse(why, RDCUSR_VP_PE, VpPeWord(p), 0x5a4d, 0)";
+       Expected = "why->Reason == reason" },
+    @{ Name = "image-refusal-wrong-page"; File = "rdcusrvp.c";
+       Old = "VpRefuse(why, RDCUSR_VP_PAGE, page, offset, length)";
+       New = "VpRefuse(why, RDCUSR_VP_PAGE, last + 1, offset, length)";
+       Expected = "why->A == a && why->B == b && why->C == c" },
+    @{ Name = "stub-does-not-report-refusal"; File = "rdcusrpd.c";
+       Old = "        RdcuPdLogRefusal(&why);";
+       New = "        (void)why;";
+       Expected = "why->Reason == reason" },
     @{ Name = "serial-child-retired-instance-stays-reserved"; File = "rdcusrvw.c";
        Old = "        if (other->Removed || !other->Parent) {";
        New = "        if (other->Removed) {";
@@ -81,12 +93,12 @@ $Mutants = @(
        New = "            if ((flags & 0x20UL) == 0)";
        Expected = "code section must be executable" },
     @{ Name = "stub-ignores-published-code-range"; File = "rdcusrvp.c";
-       Old = "        !VpImageCode(entry, present, &rva, &length) ||`r`n        entry->CodeRva != rva || entry->CodeLength != length)";
-       New = "        !VpImageCode(entry, present, &rva, &length))";
+       Old = "    if (entry->CodeRva != rva)";
+       New = "    if (rva == 0)";
        Expected = "published code RVA must match" },
     @{ Name = "stub-ignores-low-identity-bit"; File = "rdcusrvp.c";
-       Old = "VpPeDword(identity + 4) == entry->DriverControl";
-       New = "(VpPeDword(identity + 4) & ~1UL) == (entry->DriverControl & ~1UL)";
+       Old = "VpPeDword(identity + 4) != entry->DriverControl";
+       New = "(VpPeDword(identity + 4) & ~1UL) != (entry->DriverControl & ~1UL)";
        Expected = "image identity must match the entire callback" },
     @{ Name = "serial-child-initialises-during-query-remove"; File = "rdcusrvp.c";
        Old = "s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove &&";
@@ -133,24 +145,24 @@ $Mutants = @(
        New = "        char data[RDCUSR_VX_KEY_BYTES];`r`n        bytes = sizeof(data);`r`n        result = RdcuVxRegEnumValue(key, i, name, data, &bytes);";
        Expected = "Begin clears a stale child mapping with oversized data" },
     @{ Name = "stub-accepts-absent-callback"; File = "rdcusrvp.c";
-       Old = "    if (!VpImageBytes(entry, present, control, 1) ||";
-       New = "    (void)control;`r`n    if (";
+       Old = "    if (!VpImageBytes(entry, present, control, 1, why) ||";
+       New = "    if (";
        Expected = "absent callback page" },
     @{ Name = "stub-accepts-image-data"; File = "rdcusrvp.c";
        Old = "            if ((flags & 0x20000020UL) != 0x20000020UL)";
        New = "            if (flags == 0)";
        Expected = "executable data is not a code section" },
     @{ Name = "stub-accepts-bad-mz"; File = "rdcusrvp.c";
-       Old = "    if (!p || VpPeWord(p) != 0x5a4d)";
-       New = "    if (!p)";
+       Old = "    if (VpPeWord(p) != 0x5a4d)";
+       New = "    if (VpPeWord(p) == 0xffff)";
        Expected = "bad MZ" },
     @{ Name = "stub-accepts-bad-pe"; File = "rdcusrvp.c";
-       Old = "    if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c)";
-       New = "    if (!p || VpPeWord(p + 4) != 0x14c)";
+       Old = "    if (VpPeDword(p) != 0x4550)";
+       New = "    if (VpPeDword(p) == 0xffffffffUL)";
        Expected = "bad PE signature" },
     @{ Name = "stub-accepts-wrong-image"; File = "rdcusrvp.c";
-       Old = "    return identity && VpPeDword(identity) == RDCUSR_VX_ENTRY_MAGIC &&";
-       New = "    return identity &&";
+       Old = "    if (VpPeDword(identity) != RDCUSR_VX_ENTRY_MAGIC)";
+       New = "    if (VpPeDword(identity) == 0xffffffffUL)";
        Expected = "bad image identification" },
     @{ Name = "serial-child-not-invalidated"; File = "rdcusrvw.c";
        Old = "    VwUnlock();`r`n    IoInvalidateDeviceRelations(Pdo, BusRelations);"; New = "    VwUnlock();`r`n    (void)Pdo;";
@@ -205,8 +217,8 @@ $Mutants = @(
        New = "    RdcuPdRegClose(key); if (have) { key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_BACKUP); if (key) { have = PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry)); RdcuPdRegClose(key); } }";
        Expected = "a valid volatile entry never reads the persistent key" },
     @{ Name = "stub-accepts-previous-tag"; File = "rdcusrpd.c";
-       Old = "    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag) ||";
-       New = "    if (!have || (!RdcuVpCheckEntry(&entry, sizeof(entry), tag) && !RdcuVpCheckEntry(&entry, sizeof(entry), tag - 1)) ||";
+       Old = "    if (!RdcuVpCheckEntry(&entry, sizeof(entry), tag, &why) ||";
+       New = "    if ((!RdcuVpCheckEntry(&entry, sizeof(entry), tag, &why) && !RdcuVpCheckEntry(&entry, sizeof(entry), tag - 1, &why)) ||";
        Expected = "mismatched tag" },
     @{ Name = "serial-begin-leaves-legacy-entry"; File = "rdcusrvw.c";
        Old = "    RdcuVxClearEntryBackup();"; New = "";
@@ -296,12 +308,12 @@ $Mutants = @(
     @{ Name = "vx-init-one-order"; File = "rdcusrvp.c"; Old = "    if (!number)`r`n        number = VpControlNumber(c);"; New = "    if (!number && c == 0x10000UL)`r`n        number = VpControlNumber(c);" },
     @{ Name = "vx-edited-name-ignored"; File = "rdcusrvp.c"; Old = "            s->Number = number;"; New = "            number = s->Number;" },
     @{ Name = "vx-session-number-reused"; File = "rdcusrvp.c"; Old = "if (s->Core == 0 && s->Session == 0 && !s->Opening"; New = "if (s->Core == 0 && !s->Opening" },
-    @{ Name = "vx-entry-magic-unchecked"; File = "rdcusrvp.c"; Old = "entry->Magic == RDCUSR_VX_ENTRY_MAGIC && "; New = "" },
-    @{ Name = "vx-entry-version-unchecked"; File = "rdcusrvp.c"; Old = "entry->Version == RDCUSR_VX_ENTRY_VERSION &&"; New = "" },
-    @{ Name = "vx-entry-length-unchecked"; File = "rdcusrvp.c"; Old = "entry->Size == sizeof(*entry) &&"; New = "" },
-    @{ Name = "vx-entry-bytes-unchecked"; File = "rdcusrvp.c"; Old = "return bytes == sizeof(*entry) &&"; New = "(void)bytes; return" },
+    @{ Name = "vx-entry-magic-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Magic != RDCUSR_VX_ENTRY_MAGIC)"; New = "if (entry->Magic == 0xffffffffUL)" },
+    @{ Name = "vx-entry-version-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Version != RDCUSR_VX_ENTRY_VERSION)"; New = "if (entry->Version == 0xffffffffUL)" },
+    @{ Name = "vx-entry-length-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Size != sizeof(*entry))"; New = "if (entry->Size == 0xffffffffUL)" },
+    @{ Name = "vx-entry-bytes-unchecked"; File = "rdcusrvp.c"; Old = "    if (bytes != sizeof(*entry))"; New = "    if (bytes == 0)" },
     @{ Name = "v-owner"; File = "rdcusrvp.c"; Old = " && (owner == 0 || owner == s)"; New = ""; Expected = "an occupied number cannot be adopted" },
-    @{ Name = "v-boottag"; File = "rdcusrvp.c"; Old = "entry->BootTag == tag"; New = "entry->BootTag == (tag | entry->BootTag)"; Expected = "!RdcuVpCheckEntry(&entry, sizeof(entry), 122)" },
+    @{ Name = "v-boottag"; File = "rdcusrvp.c"; Old = "entry->BootTag != tag"; New = "entry->BootTag != (tag | entry->BootTag)"; Expected = "!RdcuVpCheckEntry(&entry, sizeof(entry), 122, 0)" },
     @{ Name = "serial-child-own-enum-name"; File = "rdcusrvw.c";
        Old = "AcNotePortName(&scan->Choice, scan->Data, bytes, own);";
        New = "AcNotePortName(&scan->Choice, scan->Data, bytes, own && depth != 0);";
@@ -310,10 +322,10 @@ $Mutants = @(
        Old = "        owner = UvSlotOf(number);";
        New = "        owner = UvSlotOf(number); if (s && !s->Devnode) s = owner;";
        Expected = "swapped first name cannot bind a different child" },
-    @{ Name = "vx-entry-tag-unchecked"; File = "rdcusrvp.c"; Old = "    return bytes == sizeof(*entry)"; New = "    tag = entry->BootTag;`r`n    return bytes == sizeof(*entry)" },
-    @{ Name = "vx-entry-end-inclusive"; File = "rdcusrvp.c"; Old = "entry->DriverControl - entry->ImageBase < entry->ImageLength"; New = "entry->DriverControl - entry->ImageBase <= entry->ImageLength" },
-    @{ Name = "vx-entry-base-unchecked"; File = "rdcusrvp.c"; Old = "entry->DriverControl >= entry->ImageBase &&"; New = "entry->DriverControl <= entry->ImageBase &&" },
-    @{ Name = "vx-entry-range-wrap"; File = "rdcusrvp.c"; Old = "entry->ImageLength - 1 <= 0xffffffffUL - entry->ImageBase &&"; New = "" },
+    @{ Name = "vx-entry-tag-unchecked"; File = "rdcusrvp.c"; Old = "    if (entry->BootTag != tag)"; New = "    tag = entry->BootTag;`r`n    if (entry->BootTag != tag)" },
+    @{ Name = "vx-entry-end-inclusive"; File = "rdcusrvp.c"; Old = "entry->DriverControl - entry->ImageBase >= entry->ImageLength"; New = "entry->DriverControl - entry->ImageBase > entry->ImageLength" },
+    @{ Name = "vx-entry-base-unchecked"; File = "rdcusrvp.c"; Old = "entry->DriverControl < entry->ImageBase ||"; New = "entry->DriverControl > entry->ImageBase ||" },
+    @{ Name = "vx-entry-range-wrap"; File = "rdcusrvp.c"; Old = "entry->ImageLength - 1 > 0xffffffffUL - entry->ImageBase"; New = "entry->ImageLength == 0" },
     @{ Name = "vx-enum-skipped"; File = "rdcusrvw.c"; Old = "VwEnumPorts(&scan, key, 3, 1);"; New = "VwEnumPorts(&scan, key, 0, 0);" },
     @{ Name = "vx-serialcomm-skipped"; File = "rdcusrvw.c"; Old = "if (bytes <= sizeof(scan.Data))"; New = "if (bytes == 0)" },
     @{ Name = "owed-overtaken"; File = "rdcusrvp.c"; Old = "if (p->OpCount < RDCUSR_VX_OPS && !p->SetOwed && !p->CtlOwed) {"; New = "if (p->OpCount < RDCUSR_VX_OPS) {" },

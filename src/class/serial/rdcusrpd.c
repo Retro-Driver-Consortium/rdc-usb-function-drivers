@@ -44,6 +44,30 @@ static void RdcuPdRegClose(AC_U32 key)
 {
     (void)VMM_RegCloseKey(key);
 }
+/* The VxD cannot call the WDM image before the hand-over is validated. */
+static void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why)
+{
+    const char *label = "rdcusrpd: hand-over refused, hex reason and operands";
+    const char *hex = "0123456789abcdef";
+    AC_U32 values[4];
+    char line[96], *out = line;
+    int i, shift;
+
+    values[0] = why->Reason;
+    values[1] = why->A;
+    values[2] = why->B;
+    values[3] = why->C;
+    while (*label)
+        *out++ = *label++;
+    for (i = 0; i < 4; i++) {
+        *out++ = ' ';
+        for (shift = 28; shift >= 0; shift -= 4)
+            *out++ = hex[(values[i] >> shift) & 15];
+    }
+    *out++ = '\n';
+    *out = '\0';
+    Out_Debug_String(line);
+}
 #else
 #define VxPagePresent RdcuVxPagePresent
 #endif
@@ -59,6 +83,7 @@ static int PdRead(AC_U32 key, const char *name, AC_U32 kind, void *data, AC_U32 
 AC_U32 RdcuPdLoadEntry(void)
 {
     RDCUSR_VX_ENTRY entry;
+    RDCUSR_VX_WHY why;
     AC_U32 tag, key;
     int have;
 
@@ -68,9 +93,13 @@ AC_U32 RdcuPdLoadEntry(void)
     have = PdRead(key, RDCUSR_VX_BOOT_VALUE, RDCUSR_PD_DWORD, &tag, sizeof(tag)) &&
            PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry));
     RdcuPdRegClose(key);
-    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag) ||
-        !RdcuVpCheckImage(&entry, VxPagePresent))
+    if (!have)
         return 0;
+    if (!RdcuVpCheckEntry(&entry, sizeof(entry), tag, &why) ||
+        !RdcuVpCheckImage(&entry, VxPagePresent, &why)) {
+        RdcuPdLogRefusal(&why);
+        return 0;
+    }
     return entry.DriverControl;
 }
 

@@ -737,7 +737,7 @@ int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
 {
     CHECK(g_vxIrq == 0 && g_vxPublishes == 0);
     Check(!g_legacyEntry, __FILE__, __LINE__, "Begin removes the legacy callback before volatile publication");
-    CHECK(RdcuVpCheckEntry(entry, sizeof(*entry), g_now));
+    CHECK(RdcuVpCheckEntry(entry, sizeof(*entry), g_now, 0));
     CHECK(entry->DriverControl == (AC_U32)RdcuVpDriverControl);
     CHECK(entry->ImageBase == ((AC_U32)RdcuVpDriverControl & ~0xfffUL) && entry->ImageLength == 0x1000);
     g_vxPublishes++;

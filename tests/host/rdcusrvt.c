@@ -502,28 +502,28 @@ static void TestEntry(void)
 {
     RDCUSR_VX_ENTRY entry, invalid;
 
-    CHECK(RdcuVpFormatEntry(&entry, 0x1000, 0x1000, 0x200, 123));
+    CHECK(RdcuVpFormatEntry(&entry, 0x1000, 0x1000, 0x200, 123, 0));
     CHECK(entry.Magic == RDCUSR_VX_ENTRY_MAGIC && entry.Version == RDCUSR_VX_ENTRY_VERSION);
     CHECK(entry.Size == 40 && entry.DriverControl == 0x1000 && entry.ImageBase == 0x1000);
     CHECK(entry.ImageLength == 0x200 && entry.BootTag == 123);
-    CHECK(RdcuVpCheckEntry(&entry, sizeof(entry), 123));
-    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry) - 1, 123));
-    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), 124));
-    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), 122));
+    CHECK(RdcuVpCheckEntry(&entry, sizeof(entry), 123, 0));
+    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry) - 1, 123, 0));
+    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), 124, 0));
+    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), 122, 0));
     invalid = entry;
     invalid.Magic ^= 1;
-    CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123));
+    CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123, 0));
     invalid = entry;
     invalid.Version++;
-    CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123));
+    CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123, 0));
     invalid = entry;
     invalid.Size--;
-    CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123));
-    CHECK(!RdcuVpFormatEntry(&entry, 0xfff, 0x1000, 0x200, 123));
-    CHECK(!RdcuVpFormatEntry(&entry, 0x1200, 0x1000, 0x200, 123));
-    CHECK(RdcuVpFormatEntry(&entry, 0x11ff, 0x1000, 0x200, 123));
-    CHECK(!RdcuVpFormatEntry(&entry, 0x1000, 0x1000, 0, 123));
-    CHECK(!RdcuVpFormatEntry(&entry, 0xfffffff0UL, 0xfffffff0UL, 0x20, 123));
+    CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123, 0));
+    CHECK(!RdcuVpFormatEntry(&entry, 0xfff, 0x1000, 0x200, 123, 0));
+    CHECK(!RdcuVpFormatEntry(&entry, 0x1200, 0x1000, 0x200, 123, 0));
+    CHECK(RdcuVpFormatEntry(&entry, 0x11ff, 0x1000, 0x200, 123, 0));
+    CHECK(!RdcuVpFormatEntry(&entry, 0x1000, 0x1000, 0, 123, 0));
+    CHECK(!RdcuVpFormatEntry(&entry, 0xfffffff0UL, 0xfffffff0UL, 0x20, 123, 0));
 }
 
 static void TestArrive(void)
@@ -1296,6 +1296,13 @@ void RdcuPdRegClose(AC_U32 key)
     g_registryHandles--;
 }
 
+static RDCUSR_VX_WHY g_stubWhy;
+
+void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why)
+{
+    g_stubWhy = *why;
+}
+
 static AC_U8 g_stubImage[0x4000];
 
 static void StubWord(AC_U8 *image, AC_U32 offset, AC_U32 value)
@@ -1308,6 +1315,142 @@ static void StubDword(AC_U8 *image, AC_U32 offset, AC_U32 value)
 {
     StubWord(image, offset, value);
     StubWord(image, offset + 2, value >> 16);
+}
+
+static void CheckWhy(const RDCUSR_VX_WHY *why, AC_U32 reason, AC_U32 a, AC_U32 b, AC_U32 c)
+{
+    CHECK(why->Reason == reason);
+    CHECK(why->A == a && why->B == b && why->C == c);
+}
+
+static void TestImageRefusals(AC_U8 *image, AC_U32 base, AC_U32 control)
+{
+    RDCUSR_VX_ENTRY entry;
+    RDCUSR_VX_WHY why = { 0, 0, 0, 0 };
+
+    entry = g_volatileEntry;
+    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), g_tag + 1, &why));
+    CheckWhy(&why, RDCUSR_VP_TAG, g_tag, g_tag + 1, 0);
+    CHECK(!RdcuVpPrepareImage(&entry, base - 1, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IDENTITY_BASE, base - 1, base, 0x3000);
+
+    g_absentPage = base >> 12;
+    CHECK(!RdcuVpPrepareImage(&entry, base + 0x2010, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_PAGE, base >> 12, 0, 64);
+    g_absentPage = 0;
+
+    entry = g_volatileEntry;
+    entry.Size--;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_ENTRY_SIZE, sizeof(entry) - 1, sizeof(entry), sizeof(entry));
+
+    entry = g_volatileEntry;
+    entry.Magic = 0;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_MAGIC, 0, RDCUSR_VX_ENTRY_MAGIC, 0);
+
+    entry = g_volatileEntry;
+    entry.Version++;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_VERSION, RDCUSR_VX_ENTRY_VERSION + 1, RDCUSR_VX_ENTRY_VERSION, 0);
+
+    entry = g_volatileEntry;
+    entry.ImageBase = 0;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IMAGE_BASE, 0, 0x3000, control);
+
+    entry = g_volatileEntry;
+    entry.ImageLength = 0;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IMAGE_LENGTH, base, 0, control);
+
+    entry = g_volatileEntry;
+    entry.ImageLength = 0xffffffffUL;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IMAGE_WRAP, base, 0xffffffffUL, control);
+
+    entry = g_volatileEntry;
+    entry.DriverControl = base + 0x3000;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_CONTROL_RANGE, base, 0x3000, base + 0x3000);
+
+    entry = g_volatileEntry;
+    entry.IdentityRva = 0x3000;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_BYTE_RANGE, 0x3000, 8, 0x3000);
+
+    entry = g_volatileEntry;
+    entry.CodeRva++;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_CODE_RVA, 0x1001, 0x1000, 0x1000);
+
+    entry = g_volatileEntry;
+    entry.CodeLength--;
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_CODE_LENGTH, 0x1ff, 0x200, 0x1000);
+
+    entry = g_volatileEntry;
+    StubWord(image, 0, 0);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_MZ, 0, 0x5a4d, 0);
+    StubWord(image, 0, 0x5a4d);
+
+    StubDword(image, 0x80, 0);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_PE, 0, 0x4550, 0x80);
+    StubDword(image, 0x80, 0x4550);
+
+    StubWord(image, 0x84, 0);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_MACHINE, 0, 0x14c, 0x80);
+    StubWord(image, 0x84, 0x14c);
+
+    StubWord(image, 0x98, 0);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_OPTIONAL_MAGIC, 0, 0x10b, 0x80);
+    StubWord(image, 0x98, 0x10b);
+
+    StubDword(image, 0xd0, 0x3001);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IMAGE_SIZE, 0x3001, 0x3000, base);
+    StubDword(image, 0xd0, 0x3000);
+
+    StubDword(image, 0xd4, 0x3001);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_HEADERS_SIZE, 0x3001, 0x3000, 0x80);
+    StubDword(image, 0xd4, 0x400);
+
+    StubWord(image, 0x94, 0x20);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_OPTIONAL_RANGE, 0x20, 0x98, 0x400);
+    StubWord(image, 0x94, 0xe0);
+
+    StubWord(image, 0x86, 0);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_SECTION_COUNT, 0, 0x178, 0x400);
+    StubWord(image, 0x86, 2);
+
+    StubDword(image, 0x19c, 0x40000020);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_SECTION_FLAGS, 0x40000020, 0x1000, 0x1000);
+    StubDword(image, 0x19c, 0x60000020);
+
+    StubDword(image, 0x184, 0x1200);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_NO_CODE, 0x1000, 0x400, 0x3000);
+    StubDword(image, 0x184, 0x1000);
+
+    StubDword(image, 0x2010, 0);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IDENTITY_MAGIC, 0, RDCUSR_VX_ENTRY_MAGIC, 0x2010);
+    StubDword(image, 0x2010, RDCUSR_VX_ENTRY_MAGIC);
+
+    StubDword(image, 0x2014, control ^ 1);
+    CHECK(!RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CheckWhy(&why, RDCUSR_VP_IDENTITY_CONTROL, control ^ 1, control, 0x2010);
+    StubDword(image, 0x2014, control);
+    CHECK(RdcuVpCheckImage(&entry, RdcuVxPagePresent, &why));
+    CHECK(why.Reason == 0);
 }
 
 static void TestStubEntry(void)
@@ -1334,13 +1477,13 @@ static void TestStubEntry(void)
     StubDword(image, 0x2010, RDCUSR_VX_ENTRY_MAGIC);
     StubDword(image, 0x2014, control);
     g_tag = 123;
-    CHECK(RdcuVpFormatEntry(&g_persistentEntry, 0x1000, 0x1000, 0x200, g_tag));
+    CHECK(RdcuVpFormatEntry(&g_persistentEntry, 0x1000, 0x1000, 0x200, g_tag, 0));
     CHECK(RdcuPdLoadEntry() == 0);
     g_dynamic = 1;
     Check(RdcuPdLoadEntry() == 0 && g_persistentReads == 0, __FILE__, __LINE__,
           "a missing volatile entry never reads the persistent key");
-    CHECK(RdcuVpFormatEntry(&g_volatileEntry, control, base, 0x3000, g_tag));
-    CHECK(RdcuVpPrepareImage(&g_volatileEntry, base + 0x2010, RdcuVxPagePresent));
+    CHECK(RdcuVpFormatEntry(&g_volatileEntry, control, base, 0x3000, g_tag, 0));
+    CHECK(RdcuVpPrepareImage(&g_volatileEntry, base + 0x2010, RdcuVxPagePresent, 0));
     CHECK(g_volatileEntry.CodeRva == 0x1000 && g_volatileEntry.CodeLength == 0x200);
     g_entryKind = RDCUSR_PD_BINARY;
     g_entryBytes = sizeof(g_volatileEntry);
@@ -1348,6 +1491,7 @@ static void TestStubEntry(void)
           "a valid volatile entry never reads the persistent key");
     g_tag++;
     Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "mismatched tag");
+    CheckWhy(&g_stubWhy, RDCUSR_VP_TAG, g_tag - 1, g_tag, 0);
     g_tag--;
 
     g_entryBytes--;
@@ -1367,6 +1511,7 @@ static void TestStubEntry(void)
     g_volatileEntry.Size = sizeof(g_volatileEntry);
     g_absentPage = control >> 12;
     Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "absent callback page");
+    CheckWhy(&g_stubWhy, RDCUSR_VP_PAGE, control >> 12, 0x1000, 1);
     g_absentPage = base >> 12;
     Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "absent image header page");
     g_absentPage = 0;
@@ -1401,6 +1546,10 @@ static void TestStubEntry(void)
     g_volatileEntry.DriverControl = base + 0x3000;
     CHECK(RdcuPdLoadEntry() == 0);
     CHECK(g_registryHandles == 0 && g_persistentReads == 0);
+    g_volatileEntry.DriverControl = control;
+    g_volatileEntry.CodeRva = 0x1000;
+    StubDword(image, 0x2014, control);
+    TestImageRefusals(image, base, control);
 }
 
 #include "rdcunopt.h"

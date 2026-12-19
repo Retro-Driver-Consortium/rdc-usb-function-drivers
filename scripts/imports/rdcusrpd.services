@@ -1,5 +1,6 @@
 # Exact inline dynalinks in rdcusrpd.vxd.
 00010061 vmm!_CopyPageTable
+000100C2 vmm!Out_Debug_String
 00010148 vmm!_RegOpenKey
 00010149 vmm!_RegCloseKey
 00010151 vmm!_RegQueryValueEx

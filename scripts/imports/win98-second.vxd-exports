@@ -1,5 +1,6 @@
 # Windows 98 Second Edition VMM and VCOMM service slots used by rdcusrpd.
 00010061 vmm!_CopyPageTable
+000100C2 vmm!Out_Debug_String
 00010148 vmm!_RegOpenKey
 00010149 vmm!_RegCloseKey
 00010151 vmm!_RegQueryValueEx

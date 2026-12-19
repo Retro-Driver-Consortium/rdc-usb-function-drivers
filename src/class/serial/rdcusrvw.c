@@ -57,11 +57,24 @@ static PDEVICE_OBJECT VwKeep;
 static KEVENT VwNumberLock;
 static WCHAR VwKeepName[] = L"\\Device\\RdcuSerialVcomm";
 
+void RDCUSR_VXCC RdcuVwLogRefusal(const char *stage, const RDCUSR_VX_WHY *why)
+{
+    RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: %s refused, reason %lu (%08lx %08lx %08lx)\n",
+                stage, why->Reason, why->A, why->B, why->C);
+}
+
+void RDCUSR_VXCC RdcuVwLogRegistry(const char *step, AC_U32 result)
+{
+    RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: %s failed, VMM status %08lx\n", step, result);
+}
+
 static long VwBegin(void *Driver)
 {
     PDRIVER_OBJECT driver = (PDRIVER_OBJECT)Driver;
     RDCUSR_VX_ENTRY entry;
+    RDCUSR_VX_WHY why;
     UNICODE_STRING name;
+    int published;
     NTSTATUS s;
 
     name.Buffer = VwKeepName;
@@ -77,10 +90,14 @@ static long VwBegin(void *Driver)
     VwClearMap();
     RdcuVxClearEntryBackup();
     VwKeep->Flags &= ~DO_DEVICE_INITIALIZING;
-    if (!RdcuVpFormatEntry(&entry, (AC_U32)RdcuVpDriverControl, (AC_U32)driver->DriverStart,
-                          driver->DriverSize, RdcuVxSystemTime()) || !RdcuVxPublishEntry(&entry)) {
+    published = RdcuVpFormatEntry(&entry, (AC_U32)RdcuVpDriverControl, (AC_U32)driver->DriverStart,
+                                  driver->DriverSize, RdcuVxSystemTime(), &why);
+    if (!published)
+        RdcuVwLogRefusal("FormatEntry", &why);
+    else
+        published = RdcuVxPublishEntry(&entry);
+    if (!published)
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: VCOMM hand-over was not published\n");
-    }
     return 0;
 }
 

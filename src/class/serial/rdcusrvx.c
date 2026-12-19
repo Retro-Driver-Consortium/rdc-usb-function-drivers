@@ -393,26 +393,36 @@ void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
 int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
 {
     VMMHKEY key;
-    DWORD tag, result = ERROR_CANTWRITE;
+    RDCUSR_VX_WHY why;
+    DWORD result;
+    const char *step = "RegCreateKey";
 
     VxEntry = *entry;
-    if (!RdcuVpPrepareImage(&VxEntry, (AC_U32)&VxIdentity, VxPagePresent))
+    if (!RdcuVpPrepareImage(&VxEntry, (AC_U32)&VxIdentity, VxPagePresent, &why)) {
+        RdcuVwLogRefusal("PrepareImage", &why);
         return 0;
+    }
     entry = &VxEntry;
-    if (VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key) == ERROR_SUCCESS) {
-        tag = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
-                                (PBYTE)&entry->BootTag, sizeof(entry->BootTag));
-        if (tag == ERROR_SUCCESS)
+    result = VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key);
+    if (result == ERROR_SUCCESS) {
+        step = "RegSetValueEx " RDCUSR_VX_BOOT_VALUE;
+        result = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
+                                   (PBYTE)&entry->BootTag, sizeof(entry->BootTag));
+        if (result == ERROR_SUCCESS) {
+            step = "RegSetValueEx " RDCUSR_VX_ENTRY_VALUE;
             result = VMM_RegSetValueEx(key, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
                                        (PBYTE)entry, sizeof(*entry));
+        }
         (void)VMM_RegCloseKey(key);
     }
     if (result != ERROR_SUCCESS) {
-        if (VMM_RegCreateDynKey(RDCUSR_VX_ENTRY_KEY, 0, &VxProvider, VxValues,
-                              sizeof(VxValues) / sizeof(VxValues[0]), &key) == ERROR_SUCCESS) {
-            result = ERROR_SUCCESS;
+        RdcuVwLogRegistry(step, result);
+        result = VMM_RegCreateDynKey(RDCUSR_VX_ENTRY_KEY, 0, &VxProvider, VxValues,
+                                     sizeof(VxValues) / sizeof(VxValues[0]), &key);
+        if (result == ERROR_SUCCESS)
             (void)VMM_RegCloseKey(key);
-        }
+        else
+            RdcuVwLogRegistry("RegCreateDynKey", result);
     }
     return result == ERROR_SUCCESS;
 }
