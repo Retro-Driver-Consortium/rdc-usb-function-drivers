@@ -40,6 +40,7 @@ ntoskrnl.exe!KeInitializeTimer
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeQuerySystemTime
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
 ntoskrnl.exe!KeWaitForMultipleObjects

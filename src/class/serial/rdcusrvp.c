@@ -1494,7 +1494,7 @@ static int VpRefuse(RDCUSR_VX_WHY *why, AC_U32 reason, AC_U32 a, AC_U32 b, AC_U3
 }
 
 #define VP_KERNEL_BASE 0xc0000000UL
-#define VP_IDENTITY_BYTES 8UL
+#define VP_IDENTITY_BYTES 12UL
 
 /* Host fixtures map synthetic ring-0 addresses to ordinary test buffers. */
 #ifdef RDCUSR_VX_HOST
@@ -1552,9 +1552,11 @@ int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag,
         return VpRefuse(why, RDCUSR_VP_MAGIC, entry->Magic, RDCUSR_VX_ENTRY_MAGIC, 0);
     if (entry->Version != RDCUSR_VX_ENTRY_VERSION)
         return VpRefuse(why, RDCUSR_VP_VERSION, entry->Version, RDCUSR_VX_ENTRY_VERSION, 0);
+    /* Absent image pages refuse the entry before any live bytes are read. */
     if (!VpEntryPages(entry, present, why))
         return 0;
 
+    /* A reused address must still identify the image and match its code. */
     identity = VP_BYTES(entry->IdentityAddress);
     value = VpIdentityWord(identity);
     if (value != RDCUSR_VX_ENTRY_MAGIC)
@@ -1570,6 +1572,10 @@ int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag,
     }
     if (entry->BootTag != tag)
         return VpRefuse(why, RDCUSR_VP_TAG, entry->BootTag, tag, 0);
+    /* The two stored values can agree even when both predate this Begin. */
+    value = VpIdentityWord(identity + 8);
+    if (tag != value)
+        return VpRefuse(why, RDCUSR_VP_TAG, tag, value, entry->IdentityAddress);
     return 1;
 }
 

@@ -31,7 +31,7 @@ struct VxD_Desc_Block RDCUSRPD_DDB = {
 };
 
 typedef char PdRegistryConstants[
-    RDCUSR_PD_DYN_DATA == HKEY_DYN_DATA &&
+    RDCUSR_VX_HKLM == HKEY_LOCAL_MACHINE &&
     RDCUSR_PD_BINARY == REG_BINARY && RDCUSR_PD_DWORD == REG_DWORD ? 1 : -1];
 
 static AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
@@ -102,7 +102,8 @@ AC_U32 RdcuPdLoadEntry(void)
     AC_U32 tag, key, kind, bytes = sizeof(entry);
     int have;
 
-    key = RdcuPdRegOpen(RDCUSR_PD_DYN_DATA, RDCUSR_VX_ENTRY_KEY);
+    /* VCOMM loads the stub for a child only after Begin publishes. */
+    key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_KEY);
     if (!key)
         return 0;
     have = PdRead(key, RDCUSR_VX_BOOT_VALUE, RDCUSR_PD_DWORD, &tag, sizeof(tag)) &&

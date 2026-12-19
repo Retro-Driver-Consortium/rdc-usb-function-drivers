@@ -4,7 +4,7 @@
 
 Task 9.5 step 1 implements the image's COM number chooser, per-devnode
 VCOMM add and registry hand-over. The build-host readings and the
-remaining V4 volatile publication readings are in
+remaining V4 registry hand-over readings are in
 [serial-vcomm-side.md](../testing/serial-vcomm-side.md#task-95-step-1).
 
 **Roadmap:** tasks 9.1 and 9.2 (the front end and the upper sides record 0013, section 16.5, left out of the engine's slice); rdc-usb-windows's tasks 17.1 and 25.6, which read the serial drivers on rdc-winwdm's two loaders, and which the maintainers put into the first release.
@@ -362,30 +362,41 @@ depends on arrival order when the bus cannot distinguish adapters.
 ### 11.2 How the VxD reaches the image (questions 1463 and 1469)
 
 The 9x NTKERN loader keeps no PE header for this image in memory, so no
-section flags or image size are available. The stub reads the hand-over at
-`Sys_Dynamic_Device_Init` through VMM's registry service. Entry version 3
-carries magic, version, size, `DriverControl`, `IdentityAddress`, `BootTag`
-and the first 32 bytes at `DriverControl` copied at publication.
+section flags or image size are available. At Begin, after taking the named
+device and before creating any serial child, the image publishes to
+`HKEY_LOCAL_MACHINE\Software\Retro Driver Consortium\RdcUsbSerial` using
+VMM's registry services. It clears the existing callback and tag first,
+writes BootTag (DWORD), then writes DriverControl (BINARY). A failed
+publication clears any partially written values and fails Begin. The
+unload routine clears both values. The VCOMM side stays pinned while
+VCOMM can retain its pointers.
 
-The image runs the same validator before publication that the stub runs before
-registration. The validator checks magic, version and exact size. It checks
-both address spans for wrap and requires every byte to be at or above
-`0xC0000000` before any page query or read. It checks that every page touched
-by the probe and the eight-byte identity record is present. It then checks the
-record's magic and relocated callback address, the 32 live bytes against the
-probe, and exact equality with the separate `BootTag` value. Refusals record a
-stable reason and its operands. The build checks that `RdcuVpDriverControl`
-and `VxIdentity` are in resident sections.
+At Sys_Dynamic_Device_Init the stub opens the same key. The version 3
+binary layout remains 56 bytes. It carries magic, version, size,
+DriverControl, IdentityAddress, BootTag and the first 32 bytes of
+DriverControl. Both sides run the same validator. It checks magic,
+version and exact size, then checks both address spans for wrap and
+requires ring-0 addresses before any page query or read.
 
-Freshness rests on the image's lifetime. The entry lives under volatile
-`HKEY_DYN_DATA` and is published only after `\Device\RdcuSerialVcomm` exists.
-Once `Begin` returns zero, `DriverEntry` has no remaining failure path.
-The pinned side clears the `DriverUnload` callback because VCOMM retains
-the image's pointers. The volatile entry expires with the boot. The probe
-and identity checks guard against accidents. Ring-3 forgery is out of scope.
-`BootTag` comes from VMM's elapsed system time and can repeat across boots.
+Freshness rests on order and validation. VCOMM loads the stub for a
+child only after Begin has published and the image has created the
+child. Missing pages in the probe or identity span reject an absent
+image. An address reused by another image is rejected when the
+identity magic, relocated callback address or 32 live code bytes differ.
+A stale tag is rejected even when both registry values agree, because
+the registry tag must also match the loaded identity's copy. The
+12-byte identity holds the magic, relocated callback address and
+the 32-bit tag formed by XORing the two halves of the system time at Begin.
+The tag can collide and does not independently identify a boot. Ring-3
+forgery is out of scope. The build checks both the callback and identity
+symbols for resident placement.
 
-The image deletes any legacy HKLM callback value at Begin. Publication and lookup use only HKEY_DYN_DATA. A persistent fallback is a possible future design that would require a real boot identity. For V4, on each guest, read whether ordinary writes to HKEY_DYN_DATA work and whether the dynamic provider is needed. Query HKEY_DYN_DATA\RdcUsbSerial from ring 3, for example by browsing its values in Regedit, and observe whether VMM invokes the provider's pi_R3 handlers at ring 0. The provider currently gives VMM its ring-0 routines in those fields. V6 holds by construction: the child devnodes exist only while the image runs, so VCOMM cannot load the stub for them before the image is up.
+On Windows 98 SE, ordinary creation under HKEY_DYN_DATA was denied
+(status 5). Dynamic creation returned a key, but ring 0 and ring 3
+could not read either value (status 1011). V4 now reads BootTag and
+DriverControl from the HKLM key in ring 3 and observes publication
+before stub registration. V6 follows from child creation order.
+
 Recorded alternative (a): the image's named device `\Device\RdcuSerialVcomm` answers one `DeviceIoControl` with the callback entry, opened by the stub through NTKERN's file services as `usbcomv.c` reached `USBCOM.SYS`. It would need the control device to answer requests (today `WdOther` refuses everything and the side's `Request` is NULL, so `VwKeep` would need a handler: create, cleanup and close succeed, one buffered IOCTL, everything else refused) and, on 95, `_NtKernCreateFile`, `_NtKernDeviceIoControl` and `_NtKernClose` under NTKERN's id from `WINWDM.386`, which risks components that look for NTKERN. Not taken. (The earlier fallback in which the image loads the stub itself does not work: VCOMM's later load of an already-loaded module does not run the init, and a registration outside a VCOMM load gets only the devnode-0 call.)
 
 **Question 1463.** (d) as above; (a) the named device; (b) the image loads the stub. **Recommended: (d)**: one loader-independent path with nothing asked of another repository.

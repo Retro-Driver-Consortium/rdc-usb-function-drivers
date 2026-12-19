@@ -1774,7 +1774,7 @@ from their CP210x tables.
 
 1468. **New USB serial families** (serial shortcomings 3.4). (a) MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar, as modules of the serial core; the families that need a firmware download (Keyspan, TI 3410, Digi) not done; (b) fewer. **Answered by the maintainers** (maintainers: "Include MosChip/Exar now" and the list above): (a).
 
-1469. **Validating the serial VCOMM hand-over without a resident header** (record 0038, section 11.2, amends question 1463; task 9.5). (a) A versioned volatile entry with the callback address, a 32-byte code probe and a relocated identity record, checked by the image and the stub; (b) linker-ordered image markers; (c) read the driver file at Begin. **Recommended: (a)**. The 9x loader keeps no PE header in memory, so section flags and image size are unavailable. **Answered by the maintainers**: (a), with both address spans checked for wrap and ring-0 addresses before any page query or read.
+1469. **Validating the serial VCOMM hand-over without a resident header** (record 0038, section 11.2, amends question 1463; task 9.5). (a) A versioned HKLM entry with the callback address, a 32-byte code probe and a relocated identity record with the Begin boot tag, checked by the image and the stub; (b) linker-ordered image markers; (c) read the driver file at Begin. **Recommended: (a)**. The 9x loader keeps no PE header in memory, so section flags and image size are unavailable. **Answered by the maintainers**: (a), with both address spans checked for wrap and ring-0 addresses before any page query or read.
 
 ## Superseded
 

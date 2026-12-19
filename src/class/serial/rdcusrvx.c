@@ -33,6 +33,9 @@
 
 /* The side's header first: vcomm.h sets #pragma pack(1) and leaves it. */
 #include "rdcusrvp.h"
+#ifdef RDCUSR_VX_HOST
+#include "rdcusrvx-host.h"
+#else
 #include <basedef.h>
 #include <vmm.h>
 #include <vmmreg.h>
@@ -334,100 +337,90 @@ unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long in
     return result;
 }
 
-/* VMMREG.H's dynamic provider is the alternate way to expose the same
-   two immutable values when HKEY_DYN_DATA refuses ordinary writes. */
-static RDCUSR_VX_ENTRY VxEntry;
-
-/* The relocated callback ties the registry record to this loaded image.
-   Keep the symbol visible in the link map for the resident section check. */
-const struct {
+/* Keep the identity visible in the link map for the resident section check. */
+struct {
     AC_U32 Magic;
     void (RDCUSR_VXCC *Control)(unsigned long, unsigned long, unsigned long,
                                unsigned long, unsigned long, unsigned long);
-} VxIdentity = { RDCUSR_VX_ENTRY_MAGIC, RdcuVpDriverControl };
-typedef char VxIdentitySize[sizeof(VxIdentity) == 8 ? 1 : -1];
+    AC_U32 BootTag;
+} VxIdentity = { RDCUSR_VX_ENTRY_MAGIC, RdcuVpDriverControl, 0 };
+typedef char VxIdentitySize[sizeof(VxIdentity) == 12 ? 1 : -1];
 
-static VMMREGRET RDCUSR_VXCC VxQueryEntry(PVOID context, PVALCONTEXT values, DWORD count,
-                                          PVOID data, DWORD *bytes, DWORD reserved)
+#define VX_CONTROL_ADDRESS ((AC_U32)RdcuVpDriverControl)
+#define VX_IDENTITY_ADDRESS ((AC_U32)&VxIdentity)
+#define VX_SET_BOOT_TAG(tag) (VxIdentity.BootTag = (tag))
+#define VX_ENTRY_PAGE VxPagePresent
+#endif
+
+static DWORD VxDeleteEntry(VMMHKEY key)
 {
-    DWORD i, j, need = 0, offset = 0;
-    const BYTE *source;
-    BYTE *out = (BYTE *)data;
+    DWORD entry = VMM_RegDeleteValue(key, RDCUSR_VX_ENTRY_VALUE);
+    DWORD tag = VMM_RegDeleteValue(key, RDCUSR_VX_BOOT_VALUE);
 
-    (void)context;
-    (void)reserved;
-    for (i = 0; i < count; i++) {
-        values[i].valuelen = values[i].value_context == &VxEntry ? sizeof(VxEntry) : sizeof(VxEntry.BootTag);
-        need += values[i].valuelen;
-    }
-    if (!out || *bytes < need) {
-        *bytes = need;
-        return data ? ERROR_MORE_DATA : ERROR_SUCCESS;
-    }
-    for (i = 0; i < count; i++) {
-        source = (const BYTE *)values[i].value_context;
-        values[i].val_buff_ptr = out + offset;
-        for (j = 0; j < (DWORD)values[i].valuelen; j++)
-            out[offset++] = source[j];
-    }
-    *bytes = need;
-    return ERROR_SUCCESS;
+    if (entry != ERROR_SUCCESS && entry != ERROR_FILE_NOT_FOUND)
+        return entry;
+    return tag == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : tag;
 }
 
-static PROVIDER VxProvider = {
-    VxQueryEntry, VxQueryEntry, VxQueryEntry, VxQueryEntry, PROVIDER_KEEPS_VALUE_LENGTH
-};
-static PVALUE VxValues[] = {
-    { RDCUSR_VX_ENTRY_VALUE, sizeof(VxEntry), &VxEntry, REG_BINARY },
-    { RDCUSR_VX_BOOT_VALUE, sizeof(VxEntry.BootTag), &VxEntry.BootTag, REG_DWORD }
-};
-
-void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
+void RDCUSR_VXCC RdcuVxClearEntry(void)
 {
     VMMHKEY key;
+    DWORD result = VMM_RegOpenKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_KEY, &key);
 
-    if (VMM_RegOpenKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_BACKUP, &key) == ERROR_SUCCESS) {
-        (void)VMM_RegDeleteValue(key, RDCUSR_VX_ENTRY_VALUE);
+    if (result == ERROR_FILE_NOT_FOUND)
+        return;
+    if (result == ERROR_SUCCESS) {
+        result = VxDeleteEntry(key);
         (void)VMM_RegCloseKey(key);
     }
+    if (result != ERROR_SUCCESS)
+        RdcuVwLogRegistry("ClearEntry", result);
 }
 
-int RDCUSR_VXCC RdcuVxPublishEntry(void)
+int RDCUSR_VXCC RdcuVxPublishEntry(unsigned long bootTag)
 {
     VMMHKEY key;
+    RDCUSR_VX_ENTRY entry;
     RDCUSR_VX_WHY why;
-    DWORD result;
-    const char *step = "RegCreateKey";
+    DWORD result, cleanup;
+    int published = 0;
 
-    if (!RdcuVpFormatEntry(&VxEntry, (AC_U32)RdcuVpDriverControl, (AC_U32)&VxIdentity,
-                           RdcuVxSystemTime(), VxPagePresent, &why)) {
-        RdcuVwLogRefusal("FormatEntry", &why);
-        return 0;
-    }
-    result = VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key);
-    if (result == ERROR_SUCCESS) {
-        step = "RegSetValueEx " RDCUSR_VX_BOOT_VALUE;
-        result = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
-                                   (PBYTE)&VxEntry.BootTag, sizeof(VxEntry.BootTag));
-        if (result == ERROR_SUCCESS) {
-            step = "RegSetValueEx " RDCUSR_VX_ENTRY_VALUE;
-            result = VMM_RegSetValueEx(key, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
-                                       (PBYTE)&VxEntry, sizeof(VxEntry));
+    result = VMM_RegCreateKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_KEY, &key);
+    if (result != ERROR_SUCCESS) {
+        RdcuVwLogRegistry("RegCreateKey", result);
+        RdcuVxClearEntry();
+    } else {
+        /* Invalidate the old callback before changing either tag. */
+        result = VxDeleteEntry(key);
+        if (result != ERROR_SUCCESS) {
+            RdcuVwLogRegistry("ClearEntry", result);
+        } else {
+            VX_SET_BOOT_TAG(bootTag);
+            if (RdcuVpFormatEntry(&entry, VX_CONTROL_ADDRESS, VX_IDENTITY_ADDRESS,
+                                  bootTag, VX_ENTRY_PAGE, &why)) {
+                result = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
+                                          (PBYTE)&entry.BootTag, sizeof(entry.BootTag));
+                if (result == ERROR_SUCCESS)
+                    result = VMM_RegSetValueEx(key, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
+                                              (PBYTE)&entry, sizeof(entry));
+                published = result == ERROR_SUCCESS;
+                if (!published)
+                    RdcuVwLogRegistry("RegSetValueEx", result);
+            } else {
+                RdcuVwLogRefusal("FormatEntry", &why);
+            }
+        }
+        if (!published) {
+            cleanup = VxDeleteEntry(key);
+            if (cleanup != ERROR_SUCCESS)
+                RdcuVwLogRegistry("ClearEntry", cleanup);
         }
         (void)VMM_RegCloseKey(key);
     }
-    if (result != ERROR_SUCCESS) {
-        RdcuVwLogRegistry(step, result);
-        result = VMM_RegCreateDynKey(RDCUSR_VX_ENTRY_KEY, 0, &VxProvider, VxValues,
-                                     sizeof(VxValues) / sizeof(VxValues[0]), &key);
-        if (result == ERROR_SUCCESS)
-            (void)VMM_RegCloseKey(key);
-        else
-            RdcuVwLogRegistry("RegCreateDynKey", result);
-    }
-    return result == ERROR_SUCCESS;
+    return published;
 }
 
+#ifndef RDCUSR_VX_HOST
 /* CONFIGMG.H puts Get_Device_ID at service 7 of CONFIGMG (device 33h). */
 #define ___CONFIGMG_Get_Device_ID ((CONFIGMG_DEVICE_ID << 16) | 7)
 
@@ -514,3 +507,4 @@ void __declspec(naked) VxTimeoutThunk(void)
     _asm cld
     _asm ret
 }
+#endif

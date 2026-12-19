@@ -26,8 +26,7 @@
 /* The registry hand-over (record 0038, section 11.2). */
 #define RDCUSR_VX_ENTRY_MAGIC   0x45565352UL /* 'RSVE' */
 #define RDCUSR_VX_ENTRY_VERSION 3UL
-#define RDCUSR_VX_ENTRY_KEY     "RdcUsbSerial"
-#define RDCUSR_VX_ENTRY_BACKUP  "Software\\Retro Driver Consortium\\RdcUsbSerial"
+#define RDCUSR_VX_ENTRY_KEY     "Software\\Retro Driver Consortium\\RdcUsbSerial"
 #define RDCUSR_VX_ENTRY_VALUE   "DriverControl"
 #define RDCUSR_VX_BOOT_VALUE    "BootTag"
 

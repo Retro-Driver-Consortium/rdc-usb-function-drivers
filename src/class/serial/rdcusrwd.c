@@ -549,6 +549,10 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
 static VOID WdUnload(PDRIVER_OBJECT Driver)
 {
     (void)Driver;
+#if defined(_X86_)
+    if (WdSideNow == &RdcuSrVxSide)
+        RdcuVxClearEntry();
+#endif
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)

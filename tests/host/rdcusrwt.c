@@ -332,6 +332,8 @@ static int WIs(const WCHAR *w, const char *s)
     return WEq(w, t);
 }
 
+static void (*g_vcommUnload)(PDRIVER_OBJECT);
+
 NTSTATUS IoCreateDevice(PDRIVER_OBJECT driver, ULONG extension, PUNICODE_STRING name, ULONG type,
                         ULONG characteristics, BOOLEAN exclusive, PDEVICE_OBJECT *out)
 {
@@ -355,6 +357,8 @@ NTSTATUS IoCreateDevice(PDRIVER_OBJECT driver, ULONG extension, PUNICODE_STRING 
     d->DeviceType = type;
     d->Flags = DO_DEVICE_INITIALIZING;
     if (name != NULL) {
+        if (WIs(name->Buffer, "\\Device\\RdcuSerialVcomm"))
+            g_vcommUnload = driver->DriverUnload;
         memcpy(d->Name, name->Buffer, name->Length);
     }
     g_devs[g_ndevs++] = d;
@@ -690,34 +694,35 @@ ULONG RdcuClClockMs(void) { return g_now; }
 /* VMM and VCOMM, for the VCOMM side                                  */
 /* ------------------------------------------------------------------ */
 
-#define WT_CONTROL  0xc0001000UL
-#define WT_IDENTITY 0xc0002000UL
+#include "rdcusrvx-host.h"
 
 static AC_U8 g_controlBytes[32];
-static AC_U32 g_identityWords[2] = { RDCUSR_VX_ENTRY_MAGIC, WT_CONTROL };
+static AC_U32 g_identityWords[3] = { RDCUSR_VX_ENTRY_MAGIC, VX_CONTROL_ADDRESS };
 static RDCUSR_VX_ENTRY g_published;
-static int g_haveEntry;
+static AC_U32 g_registryTag;
+static int g_haveEntry, g_haveTag, g_entryKey, g_entryHandles, g_failSetType;
 
 const AC_U8 *RdcuVpHostBytes(AC_U32 address)
 {
-    CHECK(address == WT_CONTROL || address == WT_IDENTITY);
-    return address == WT_CONTROL ? g_controlBytes : (const AC_U8 *)g_identityWords;
+    CHECK(address == VX_CONTROL_ADDRESS || address == VX_IDENTITY_ADDRESS);
+    return address == VX_CONTROL_ADDRESS ? g_controlBytes : (const AC_U8 *)g_identityWords;
 }
 
 AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
 {
-    return g_haveEntry && root == RDCUSR_PD_DYN_DATA && !strcmp(path, RDCUSR_VX_ENTRY_KEY);
+    return g_entryKey && root == RDCUSR_VX_HKLM &&
+           !strcmp(path, "Software\\Retro Driver Consortium\\RdcUsbSerial");
 }
 
 int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
 {
     CHECK(key == 1);
-    if (!strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes == sizeof(AC_U32)) {
+    if (g_haveTag && !strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes == sizeof(AC_U32)) {
         *kind = RDCUSR_PD_DWORD;
-        memcpy(data, &g_now, *bytes);
+        memcpy(data, &g_registryTag, *bytes);
         return 1;
     }
-    if (!strcmp(name, RDCUSR_VX_ENTRY_VALUE) && *bytes == sizeof(g_published)) {
+    if (g_haveEntry && !strcmp(name, RDCUSR_VX_ENTRY_VALUE) && *bytes == sizeof(g_published)) {
         *kind = RDCUSR_PD_BINARY;
         memcpy(data, &g_published, *bytes);
         return 1;
@@ -738,7 +743,7 @@ unsigned long RDCUSR_VXCC RdcuVxSystemTime(void) { return g_now; }
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {
     if (page >= 0xc0000UL)
-        return page == (WT_CONTROL >> 12) || page == (WT_IDENTITY >> 12);
+        return page == (VX_CONTROL_ADDRESS >> 12) || page == (VX_IDENTITY_ADDRESS >> 12);
     return 1;
 }
 unsigned long RDCUSR_VXCC RdcuVxScheduleEvent(unsigned long ref) { (void)ref; return 1; }
@@ -770,28 +775,75 @@ int RDCUSR_VXCC RdcuVxDeviceId(unsigned long devnode, char *id)
 
 KIRQL KeGetCurrentIrql(void) { return PASSIVE_LEVEL; }
 
-static int g_legacyEntry = 1;
-
-void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
+void RdcuWtSetBootTag(AC_U32 tag)
 {
-    g_legacyEntry = 0;
+    Check(!g_haveEntry && !g_haveTag, __FILE__, __LINE__,
+          "Begin clears both stale values before publication");
+    g_identityWords[2] = tag;
 }
 
-int RDCUSR_VXCC RdcuVxPublishEntry(void)
+void KeQuerySystemTime(PLARGE_INTEGER now)
 {
-    PDEVICE_OBJECT keep = g_ndevs ? g_devs[g_ndevs - 1] : NULL;
-    RDCUSR_VX_WHY why;
+    now->QuadPart = g_now;
+}
 
-    CHECK(g_vxIrq == 0 && g_vxPublishes == 0);
-    Check(!g_legacyEntry, __FILE__, __LINE__, "Begin removes the legacy callback before volatile publication");
-    CHECK(keep && WIs(keep->Name, "\\Device\\RdcuSerialVcomm") &&
-          !(keep->Flags & DO_DEVICE_INITIALIZING));
-    memcpy(g_controlBytes, (const void *)(AC_U32)RdcuVpDriverControl, sizeof(g_controlBytes));
-    g_haveEntry = RdcuVpFormatEntry(&g_published, WT_CONTROL, WT_IDENTITY,
-                                    g_now, RdcuVxPagePresent, &why);
-    CHECK(g_haveEntry);
-    g_vxPublishes++;
-    return g_haveEntry;
+DWORD VMM_RegOpenKey(VMMHKEY root, const char *path, VMMHKEY *key)
+{
+    if (!RdcuPdRegOpen(root, path))
+        return ERROR_FILE_NOT_FOUND;
+    *key = 1;
+    g_entryHandles++;
+    return ERROR_SUCCESS;
+}
+
+DWORD VMM_RegCreateKey(VMMHKEY root, const char *path, VMMHKEY *key)
+{
+    g_entryKey = 1;
+    return VMM_RegOpenKey(root, path, key);
+}
+
+DWORD VMM_RegDeleteValue(VMMHKEY key, const char *name)
+{
+    int *have;
+
+    CHECK(key == 1 && g_entryHandles == 1 && !g_vxIrq);
+    CHECK(!strcmp(name, RDCUSR_VX_ENTRY_VALUE) || !strcmp(name, RDCUSR_VX_BOOT_VALUE));
+    have = !strcmp(name, RDCUSR_VX_ENTRY_VALUE) ? &g_haveEntry : &g_haveTag;
+    if (!*have)
+        return ERROR_FILE_NOT_FOUND;
+    *have = 0;
+    return ERROR_SUCCESS;
+}
+
+DWORD VMM_RegSetValueEx(VMMHKEY key, const char *name, DWORD reserved,
+                      DWORD type, PBYTE data, DWORD bytes)
+{
+    CHECK(key == 1 && g_entryHandles == 1 && reserved == 0 && !g_vxIrq);
+    if (type == (DWORD)g_failSetType)
+        return 5;
+    if (type == REG_DWORD && !strcmp(name, RDCUSR_VX_BOOT_VALUE) &&
+        bytes == sizeof(g_registryTag)) {
+        CHECK(!g_haveEntry);
+        memcpy(&g_registryTag, data, bytes);
+        g_haveTag = 1;
+    } else if (type == REG_BINARY && !strcmp(name, RDCUSR_VX_ENTRY_VALUE) &&
+               bytes == sizeof(g_published)) {
+        CHECK(g_haveTag);
+        memcpy(&g_published, data, bytes);
+        g_haveEntry = 1;
+        g_vxPublishes++;
+    } else {
+        CHECK(0);
+        return 5;
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD VMM_RegCloseKey(VMMHKEY key)
+{
+    CHECK(key == 1 && g_entryHandles == 1);
+    g_entryHandles--;
+    return ERROR_SUCCESS;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path)
@@ -1914,9 +1966,12 @@ static void TestSides(void)
           L"OtherPort", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
     CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
           L"RDCUSER\\PORT\\012AB", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
+    g_entryKey = g_haveEntry = g_haveTag = 1;
+    g_published.BootTag = g_registryTag = g_now - 1;
     StartDriver(1, 0);
+    CHECK(g_ndevs == ndevs + 1 && g_published.BootTag == g_now && g_registryTag == g_now);
     CHECK(!g_drv.DriverStart && !g_drv.DriverSize && !g_drv.DriverSection);
-    CHECK(RdcuPdLoadEntry() == WT_CONTROL);
+    CHECK(RdcuPdLoadEntry() == VX_CONTROL_ADDRESS);
     Check(ValueOf("RDCUSER\\PORT\\012AB") != NULL, __FILE__, __LINE__,
           "Begin preserves a foreign value with a short hex name");
     if (ValueOf("RDCUSER\\PORT\\012AB"))
@@ -1949,6 +2004,20 @@ static void TestSides(void)
         g_nt = 0;
         CHECK(DriverEntry(&g_drv, &path) == STATUS_OBJECT_NAME_COLLISION);
     }
+    CHECK(RdcuPdLoadEntry() == VX_CONTROL_ADDRESS);
+    CHECK(g_vcommUnload != NULL);
+    if (g_vcommUnload)
+        g_vcommUnload(&g_drv);
+    Check(!g_haveEntry && !g_haveTag && RdcuPdLoadEntry() == 0, __FILE__, __LINE__,
+          "Unload removes both hand-over values");
+    g_failSetType = REG_DWORD;
+    CHECK(!RdcuVxPublishEntry(++g_now));
+    CHECK(!g_haveEntry && !g_haveTag && !g_entryHandles);
+    g_failSetType = REG_BINARY;
+    CHECK(!RdcuVxPublishEntry(++g_now));
+    Check(!g_haveEntry && !g_haveTag && !g_entryHandles, __FILE__, __LINE__,
+          "Failed callback write removes the partial tag");
+    g_failSetType = 0;
     StartDriver(0, 0);
     CHECK(strcmp(RdcuSrWdSide()->Name, "log") == 0);
     CHECK(g_drv.DriverUnload != NULL);

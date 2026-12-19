@@ -101,17 +101,12 @@ interfaces.
   x86. The x86 image was 84480 bytes, SHA-256
   `037a1c54bd75d7733facfe005bdd44fb232ed55181c65fa580e57355a8cc5489`.
 
-V4 still needs a guest reading of ordinary HKEY_DYN_DATA writes and the
-dynamic provider. Query HKEY_DYN_DATA\RdcUsbSerial from ring 3, for
-example by browsing its values in Regedit, and observe whether VMM
-invokes the provider's pi_R3 handlers in ring 0. The provider supplies
-ring-0 routines in those fields.
+V4 reads BootTag (DWORD) and DriverControl (BINARY) from
+`HKEY_LOCAL_MACHINE\Software\Retro Driver Consortium\RdcUsbSerial` in
+ring 3, and observes publication before stub registration. The revised
+path awaits a guest reading. On Windows 98 SE the earlier HKEY_DYN_DATA
+path could not read either value in ring 0 or ring 3 (status 1011).
 
-The image clears the legacy HKLM callback value at Begin. Its
-publisher and the stub use only HKEY_DYN_DATA. The tag from
-Get_System_Time at Begin checks the volatile values against each
-other. It can repeat across boots. A persistent fallback would
-require a real boot identity in a future design.
 The step 1 tests supplied the kept number and own registry values to
 the pure chooser.
 
@@ -164,12 +159,9 @@ of the parent's location, remains to be read in a guest.
 The red run of `scripts/test-srnt.ps1 -NoMutants` could not build
 `rdcusrvt` because the stub interface was absent. The green run passed
 2,289 checks in that suite on MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom.
-The added vectors cover absent, valid and malformed volatile entries,
-short reads, an address at the exclusive image limit, a different boot
-tag, a matching and a stale persistent entry, and volatile precedence.
-The altered copies that bypass the boot tag comparison, disable the
-persistent fallback or give the persistent entry precedence each failed
-its named assertion. The stub-only altered-copy run caught 3 of 3.
+The stub vectors covered missing and malformed entries, short reads,
+address bounds and a mismatched tag. The stub-only altered-copy run
+caught 3 of 3 for the hand-over used in that build.
 The full upper-side altered-copy run caught 108 of 113. Five fragments
 from the parallel port and child changes were absent or repeated, and
 the old close-wait altered executable had to be stopped. The serial
@@ -201,7 +193,7 @@ for those VMM and VCOMM ordinals.
 The INF check passed. Five altered INFs each failed the check for the
 removed child model, destination, loader, driver or DCB entry.
 Registration through VCOMM, the DIOC result,
-unload refusal and registry provider behavior await a guest reading.
+unload refusal and registry hand-over behavior await a guest reading.
 
 ## Child enumeration and VCOMM together
 
@@ -231,8 +223,7 @@ checks, and the amd64 imports matched their list.
 The regressions failed on the original code. A child REMOVE deleted a
 PDO that BusRelations should still report. WAIT_WAKE succeeded. A
 first callback for a devnode whose COM5 had been edited to COM6 added
-the other child's port. A matching persistent entry supplied a callback
-when the volatile entry was absent. An adopted edit left the old
+the other child's port. An adopted edit left the old
 FriendlyName and SERIALCOMM value. Serial-less parents with equal
 location text collided, both across bus numbers and with identical
 reported properties. The aggregate collector omitted the stub from
@@ -245,8 +236,7 @@ colliding children separate instance ids and SERIALCOMM values. They
 refuse the edited first callback and unidentified devnodes, check the
 two registry values after a later edit, and reserve the adopted number
 against another allocation. The loader tests exercise the stub's
-registry reads, including refusal of a matching persistent value.
-Begin clears the legacy value before attempting volatile publication.
+registry reads.
 
 The unaltered upper-side suite passed 134 NT, 2325 VCOMM and 5934
 front-end checks per compiler leg, and caught all 130 altered copies.
@@ -327,3 +317,24 @@ The serial build passed the service and import checks. The VxD linked
 with zero warnings. Reading its LE object table gave 2045h, 2047h and
 2045h, in that order. Loading this build and opening a port remain
 guest readings.
+
+## HKLM hand-over (task 9.5, question 1469)
+
+The new loader and front-end HKLM fixtures both failed on the previous
+implementation in each of the three host compiler legs. The corrected
+fixtures test the real publisher with a fake VMM registry. Begin clears
+the prior callback and tag, writes both values before the first child,
+and leaves no readable callback after either value write fails. The
+fixture calls the unload routine and observes both values removed. The
+stub refuses missing image pages, a reused address with different
+identity or probe bytes, and a prior tag even when the two registry
+values agree.
+
+Each of the three upper-side compiler legs passed 134 NT, 2435 VCOMM
+and 7462 front-end checks. All 156 altered copies were caught. The
+serial core suite passed all three compiler legs.
+
+The serial image build placed the callback in .text and the writable
+identity in .data. Both Windows 98 service floors and the x86 and amd64
+import checks passed. The updated rig built and its offline evidence
+selftest passed. The HKLM path still awaits a guest reading.

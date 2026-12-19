@@ -11,9 +11,9 @@
 # and a serial core of the test's. Built with MSVC 6.0 (x86: /W4 /WX, as C
 # with /Za, unoptimized and with /O2) and with Open Watcom 2's wcl386; run on
 # the build host; then the altered copies, each of which must fail. No
-# amd64 leg: both sides are x86 alone (questions 708 and 728). The VCOMM
-# side's int 20h part (rdcusrvx.c) is not built here: scripts\build-srfe.ps1
-# compiles it with its checks against vcomm.h.
+# amd64 leg: both sides are x86 alone (questions 708 and 728). The registry
+# publisher in rdcusrvx.c uses fake VMM services here. The driver build
+# compiles the int 20h wrappers and checks the layouts against vcomm.h.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-srnt.ps1
 #       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
@@ -51,11 +51,11 @@ $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $KFake = Join-Path $Root "tests\host\srntk"
 $Units = @{ "rdcusrnp.c" = $Serial; "rdcusrac.c" = $Serial; "rdcusrwd.c" = $Serial; "rdcusrnt.c" = $Serial; "rdcuclut.c" = $Common;
-           "rdcusrvp.c" = $Serial; "rdcusrpd.c" = $Serial; "rdcusrvw.c" = $Serial }
+           "rdcusrvx.c" = $Serial; "rdcusrvp.c" = $Serial; "rdcusrpd.c" = $Serial; "rdcusrvw.c" = $Serial }
 $Tests = @(
     @{ Name = "rdcusrtn"; Src = (Join-Path $Root "tests\host\rdcusrtn.c"); Units = @("rdcusrnp.c", "rdcusrac.c") },
     @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c", "rdcusrpd.c") },
-    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c", "rdcusrpd.c") }
+    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c", "rdcusrpd.c", "rdcusrvx.c") }
 )
 
 $m = $env:RDCU_MSVC6
@@ -96,7 +96,7 @@ $Mutants = @(
     @{ Name = "stub-does-not-report-refusal"; File = "rdcusrpd.c";
        Old = "        RdcuPdLogRefusal(&why);";
        New = "        (void)why;";
-       Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_ENTRY_SIZE" },
+       Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_PAGE" },
     @{ Name = "serial-child-retired-instance-stays-reserved"; File = "rdcusrvw.c";
        Old = "        if (other->Removed || !other->Parent) {";
        New = "        if (other->Removed) {";
@@ -197,17 +197,23 @@ $Mutants = @(
     @{ Name = "serial-child-map-stale"; File = "rdcusrvw.c";
        Old = "if (result == 0 && VwOwnMap(name)) {"; New = "if (result == 0 && VwOwnMap(name) && i == 0) {";
        Expected = "Begin clears stale serial child values and preserves foreign entries" },
-    @{ Name = "stub-accepts-persistent-entry"; File = "rdcusrpd.c";
-       Old = "    RdcuPdRegClose(key);";
-       New = "    RdcuPdRegClose(key); if (!have) { key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_BACKUP); if (key) { have = PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry)); RdcuPdRegClose(key); } }";
-       Expected = "a missing volatile entry never reads the persistent key" },
-    @{ Name = "stub-persistent-overrides-primary"; File = "rdcusrpd.c";
-       Old = "    RdcuPdRegClose(key);";
-       New = "    RdcuPdRegClose(key); if (have) { key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_BACKUP); if (key) { have = PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry)); RdcuPdRegClose(key); } }";
-       Expected = "a valid volatile entry never reads the persistent key" },
-    @{ Name = "serial-begin-leaves-legacy-entry"; File = "rdcusrvw.c";
-       Old = "    RdcuVxClearEntryBackup();"; New = "";
-       Expected = "Begin removes the legacy callback before volatile publication" },
+    @{ Name = "stub-opens-wrong-root"; File = "rdcusrpd.c";
+       Old = "key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_KEY);";
+       New = "key = RdcuPdRegOpen(0x80000006UL, RDCUSR_VX_ENTRY_KEY);";
+       Expected = "RdcuPdLoadEntry() == control" },
+    @{ Name = "stub-trusts-only-registry-tag"; File = "rdcusrvp.c";
+       Old = "    if (tag != value)"; New = "    if (tag != value && !tag)";
+       Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_TAG" },
+    @{ Name = "serial-begin-leaves-stale-entry"; File = "rdcusrvx.c";
+       Old = "        result = VxDeleteEntry(key);`r`n        if (result != ERROR_SUCCESS) {";
+       New = "        result = ERROR_SUCCESS;`r`n        if (result != ERROR_SUCCESS) {";
+       Expected = "Begin clears both stale values before publication" },
+    @{ Name = "serial-publish-leaves-partial-tag"; File = "rdcusrvx.c";
+       Old = "cleanup = VxDeleteEntry(key);"; New = "cleanup = ERROR_SUCCESS;";
+       Expected = "Failed callback write removes the partial tag" },
+    @{ Name = "serial-unload-leaves-entry"; File = "rdcusrwd.c";
+       Old = "        RdcuVxClearEntry();"; New = "        (void)Driver;";
+       Expected = "Unload removes both hand-over values" },
     @{ Name = "cleanup-admits-requests"; File = "rdcusrnt.c";
        Old = "p->Cleaned = TRUE;"; New = "p->Cleaned = FALSE;" },
     @{ Name = "xoff-shares-write-pull"; File = "rdcusrnt.c";

@@ -1225,49 +1225,39 @@ static void TestOpenWhileLeaving(void)
     CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
 }
 
-static RDCUSR_VX_ENTRY g_volatileEntry, g_persistentEntry;
+static RDCUSR_VX_ENTRY g_entry;
 static AC_U32 g_entryBytes, g_entryKind, g_tag;
-static int g_dynamic, g_registryHandles, g_persistentReads;
+static int g_keyPresent, g_registryHandles, g_tagPresent;
 
 AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
 {
-    if (root == RDCUSR_PD_DYN_DATA && g_dynamic && !strcmp(path, RDCUSR_VX_ENTRY_KEY)) {
-        g_registryHandles++;
-        return 1;
-    }
-    if (root == RDCUSR_VX_HKLM && !strcmp(path, RDCUSR_VX_ENTRY_BACKUP)) {
-        g_persistentReads++;
-        g_registryHandles++;
-        return 2;
-    }
-    return 0;
+    if (root != RDCUSR_VX_HKLM || !g_keyPresent ||
+        strcmp(path, "Software\\Retro Driver Consortium\\RdcUsbSerial"))
+        return 0;
+    g_registryHandles++;
+    return 1;
 }
 
 int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
 {
-    if (key == 1 && !strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes >= sizeof(g_tag)) {
+    CHECK(key == 1 && g_registryHandles > 0);
+    if (g_tagPresent && !strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes >= sizeof(g_tag)) {
         *(AC_U32 *)data = g_tag;
         *kind = RDCUSR_PD_DWORD;
         *bytes = sizeof(g_tag);
         return 1;
     }
-    if (strcmp(name, RDCUSR_VX_ENTRY_VALUE) || (key == 1 && !g_entryBytes))
+    if (strcmp(name, RDCUSR_VX_ENTRY_VALUE) || !g_entryBytes)
         return 0;
-    if (key == 2) {
-        memcpy(data, &g_persistentEntry, sizeof(g_persistentEntry));
-        *kind = RDCUSR_PD_BINARY;
-        *bytes = sizeof(g_persistentEntry);
-    } else {
-        memcpy(data, &g_volatileEntry, g_entryBytes);
-        *kind = g_entryKind;
-        *bytes = g_entryBytes;
-    }
+    memcpy(data, &g_entry, g_entryBytes);
+    *kind = g_entryKind;
+    *bytes = g_entryBytes;
     return 1;
 }
 
 void RdcuPdRegClose(AC_U32 key)
 {
-    CHECK((key == 1 || key == 2) && g_registryHandles > 0);
+    CHECK(key == 1 && g_registryHandles > 0);
     g_registryHandles--;
 }
 
@@ -1327,6 +1317,7 @@ static void TestStubEntry(void)
     StubDword(control + 28, 0x11443322UL);
     StubDword(identity, RDCUSR_VX_ENTRY_MAGIC);
     StubDword(identity + 4, control);
+    StubDword(identity + 8, g_tag);
     CHECK(RdcuVpFormatEntry(&entry, control, identity, g_tag, StubPage, &why));
     CHECK(entry.Version == 3 && entry.Size == 56 && entry.CodeProbe[31] == 0x11);
     g_pageQueries = g_pagesAtRead = 0;
@@ -1355,29 +1346,34 @@ static void TestStubEntry(void)
     RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_PAGE, 0xfffffUL, bad.DriverControl, 32, 1);
     bad = entry;
     bad.IdentityAddress = 0;
-    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, 0, 8, STUB_BASE, 0);
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, 0, 12, STUB_BASE, 0);
     bad.IdentityAddress = STUB_BASE - 1;
-    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, STUB_BASE - 1, 8, STUB_BASE, 0);
-    bad.IdentityAddress = 0xfffffff9UL;
-    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, bad.IdentityAddress, 8, STUB_BASE, 0);
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, STUB_BASE - 1, 12, STUB_BASE, 0);
+    bad.IdentityAddress = 0xfffffff5UL;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, bad.IdentityAddress, 12, STUB_BASE, 0);
     g_stubAbsentPage = (control + 31) >> 12;
     RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, control, 32, 2);
     g_stubAbsentPage = identity >> 12;
-    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, identity, 8, 3);
+    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, identity, 12, 3);
     g_stubAbsentPage = (identity + 7) >> 12;
-    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, identity, 8, 4);
+    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, identity, 12, 4);
     g_stubAbsentPage = 0;
 
-    g_persistentEntry = entry;
     CHECK(RdcuPdLoadEntry() == 0);
-    g_dynamic = 1;
-    Check(RdcuPdLoadEntry() == 0 && g_persistentReads == 0, __FILE__, __LINE__,
-          "a missing volatile entry never reads the persistent key");
-    g_volatileEntry = entry;
+    g_keyPresent = g_tagPresent = 1;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_entry = entry;
     g_entryKind = RDCUSR_PD_BINARY;
     g_entryBytes = sizeof(entry);
-    Check(RdcuPdLoadEntry() == control && g_persistentReads == 0, __FILE__, __LINE__,
-          "a valid volatile entry never reads the persistent key");
+    CHECK(RdcuPdLoadEntry() == control);
+    g_tagPresent = 0;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_tagPresent = 1;
+    g_stubAbsentPage = control >> 12;
+    g_pagesAtRead = 0;
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_PAGE);
+    CHECK(g_pagesAtRead == 0);
+    g_stubAbsentPage = 0;
     g_entryBytes--;
     CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_ENTRY_SIZE);
     g_entryBytes++;
@@ -1396,10 +1392,10 @@ static void TestStubEntry(void)
     CHECK(g_stubWhy.A == (control ^ 1) && g_stubWhy.B == control && g_stubWhy.C == identity);
     StubDword(identity + 4, control);
 
-    g_volatileEntry.CodeProbe[31] ^= 1;
+    g_entry.CodeProbe[31] ^= 1;
     CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_CODE_PROBE);
     CHECK(g_stubWhy.A == 31 && g_stubWhy.B == 0x11 && g_stubWhy.C == 0x10);
-    g_volatileEntry = entry;
+    g_entry = entry;
     /* The same virtual address has been reused by a different image. */
     StubDword(control + 28, 0x22443322UL);
     CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_CODE_PROBE);
@@ -1410,7 +1406,13 @@ static void TestStubEntry(void)
     CHECK(g_stubWhy.A == entry.BootTag && g_stubWhy.B == g_tag && g_stubWhy.C == 0);
     g_tag--;
     CHECK(RdcuPdLoadEntry() == control);
-    CHECK(g_registryHandles == 0 && g_persistentReads == 0);
+    /* Both registry values agree, but the loaded image holds a newer tag. */
+    StubDword(identity + 8, g_tag + 1);
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_TAG);
+    CHECK(g_stubWhy.A == g_tag && g_stubWhy.B == g_tag + 1 && g_stubWhy.C == identity);
+    StubDword(identity + 8, g_tag);
+    CHECK(RdcuPdLoadEntry() == control);
+    CHECK(g_registryHandles == 0);
 }
 
 #include "rdcunopt.h"

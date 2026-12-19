@@ -59,8 +59,8 @@ void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle);
 
 #define RDCUSR_VX_DEVICE_ID_BYTES 200
 int RDCUSR_VXCC RdcuVxDeviceId(unsigned long devnode, char *id);
-void RDCUSR_VXCC RdcuVxClearEntryBackup(void);
-int RDCUSR_VXCC RdcuVxPublishEntry(void);
+void RDCUSR_VXCC RdcuVxClearEntry(void);
+int RDCUSR_VXCC RdcuVxPublishEntry(unsigned long bootTag);
 unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path);
 void RDCUSR_VXCC RdcuVxRegClose(unsigned long key);
 unsigned long RDCUSR_VXCC RdcuVxRegEnumKey(unsigned long key, unsigned long index, char *name);

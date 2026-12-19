@@ -74,6 +74,7 @@ static long VwBegin(void *Driver)
 {
     PDRIVER_OBJECT driver = (PDRIVER_OBJECT)Driver;
     UNICODE_STRING name;
+    LARGE_INTEGER now;
     NTSTATUS s;
 
     name.Buffer = VwKeepName;
@@ -86,11 +87,14 @@ static long VwBegin(void *Driver)
         return (long)s;
     }
     KeInitializeEvent(&VwNumberLock, SynchronizationEvent, TRUE);
+    KeQuerySystemTime(&now);
+    if (!RdcuVxPublishEntry((ULONG)now.QuadPart ^ (ULONG)(now.QuadPart >> 32))) {
+        IoDeleteDevice(VwKeep);
+        VwKeep = NULL;
+        return STATUS_UNSUCCESSFUL;
+    }
     VwClearMap();
-    RdcuVxClearEntryBackup();
     VwKeep->Flags &= ~DO_DEVICE_INITIALIZING;
-    if (!RdcuVxPublishEntry())
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: VCOMM hand-over was not published\n");
     return 0;
 }
 

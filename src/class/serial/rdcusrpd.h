@@ -7,7 +7,6 @@
 
 #include "rdcusrvp.h"
 
-#define RDCUSR_PD_DYN_DATA 0x80000006UL
 #define RDCUSR_PD_BINARY   3
 #define RDCUSR_PD_DWORD    4
 

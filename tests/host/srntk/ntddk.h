@@ -247,6 +247,7 @@ void KeInitializeEvent(PKEVENT e, int type, BOOLEAN state);
 LONG KeSetEvent(PKEVENT e, LONG inc, BOOLEAN wait);
 void KeClearEvent(PKEVENT e);
 NTSTATUS KeWaitForSingleObject(PVOID o, int reason, int mode, BOOLEAN alertable, PLARGE_INTEGER timeout);
+void KeQuerySystemTime(PLARGE_INTEGER now);
 NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER interval);
 void KeInitializeTimer(PKTIMER t);
 BOOLEAN KeSetTimer(PKTIMER t, LARGE_INTEGER due, PKDPC dpc);
