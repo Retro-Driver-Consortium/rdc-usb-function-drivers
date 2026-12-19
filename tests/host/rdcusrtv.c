@@ -760,7 +760,7 @@ static void TestChipIds(void)
     CHECK(AcChipFamily(0x10C4, 0xEA63) == AC_FAM_CP210X);
     CHECK(AcChipFamily(0x10C4, 0xEA7A) == AC_FAM_CP210X);
     CHECK(AcChipFamily(0x10C4, 0xEA7B) == AC_FAM_CP210X);
-    CHECK(AcChipFamily(0x10C4, 0xEA80) == AC_FAM_CP210X);
+    CHECK(AcChipFamily(0x10C4, 0xEA80) == AC_FAM_CDC);
     CHECK(AcChipFamily(0x10C4, 0x80A9) == AC_FAM_CP210X);
     CHECK(AcChipFamily(0x1A86, 0x7523) == AC_FAM_CH341);
     CHECK(AcChipFamily(0x1A86, 0x5523) == AC_FAM_CH341);
@@ -774,6 +774,7 @@ static void TestFtdiRevisions(void)
 {
     static const AC_U16 high[] = { 0x2800, 0x2900, 0x3000, 0x3100, 0x3200, 0x3300, 0x3600 };
     static const AC_U32 rates[] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };
+    static const AC_U16 ids[] = { 0x6040, 0x6041, 0x6042, 0x6043, 0x6044, 0x6045, 0x6048 };
     AC_CHIP c;
     AC_SETUP s;
     AC_U8 d[18], lc[8];
@@ -781,7 +782,8 @@ static void TestFtdiRevisions(void)
     AC_U16 state = 0;
 
     for (i = 0; i < sizeof(high) / sizeof(high[0]); i++) {
-        Dev(d, 0x0403, 0x6048, 0x0200, high[i], 0, 64, 0);
+        CHECK(AcChipFamily(0x0403, ids[i]) == AC_FAM_FTDI);
+        Dev(d, 0x0403, ids[i], 0x0200, high[i], 0, 64, 0);
         AcChipSetup(&c, AC_FAM_FTDI, d, 0, 512);
         CHECK(c.Channel == 1 && c.Limits.MaxBaud == 12000000);
         AcChipSetup(&c, AC_FAM_FTDI, d, 1, 512);
@@ -1050,6 +1052,49 @@ static void TestPl2303Revisions(void)
             CHECK(Is(&s, 0x40, 1, 0x0404, 0, 0));
         }
     }
+}
+
+static void TestPl2303Tb(void)
+{
+    AC_CHIP c;
+    AC_SETUP s;
+    AC_U8 d[18], lc[8], answer = 0;
+    AC_U32 step = 0;
+    AC_U16 state = 0;
+
+    Dev(d, 0x067B, 0x2303, 0x0200, 0x0500, 0, 64, 0);
+    AcChipSetup(&c, AC_FAM_PL2303, d, 0, 64);
+    CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &state) == AC_STEP_SEND);
+    CHECK(Is(&s, 0xC0, 1, 0x8080, 0, 1));
+    step++;
+    CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, &answer, 1, &s, &state) == AC_STEP_SEND);
+    CHECK(c.Part == AC_PL_TB && c.Limits.MaxBaud == 12000000);
+    CHECK(Is(&s, 0xC0, 1, 0x8484, 0, 1));
+    Lc7(lc, 100000, 0, 0, 8);
+    step = 0;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &state) == AC_STEP_SEND);
+    CHECK(Is(&s, 0x21, 0x20, 0, 0, 7));
+    CHECK(s.Data[0] == 0x80 && s.Data[1] == 0x07 && s.Data[2] == 0x01 && s.Data[3] == 0x80);
+}
+
+static void TestCdcFailedBreak(void)
+{
+    AC_CHIP c;
+    AC_SETUP s;
+    AC_U32 step = 0;
+    AC_U16 state = 0;
+
+    AC_U8 d[18];
+
+    Dev(d, 0x2341, 0x0043, 0x0200, 0, 0, 64, 0);
+    AcChipSetup(&c, AC_FAM_CDC, d, 0, 64);
+    CHECK(Step(&c, UCOP_BREAK, 0xFFFF, NULL, &step, 1, NULL, 0, &s, &state) == AC_STEP_SEND);
+    CHECK(Is(&s, 0x21, 0x23, 0xFFFF, 0, 0));
+    step++;
+    CHECK(Step(&c, UCOP_BREAK, 0xFFFF, NULL, &step, 0, NULL, 0, &s, &state) == AC_STEP_DONE);
+    step = 0;
+    CHECK(Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &state) == AC_STEP_SEND);
+    CHECK(Is(&s, 0x21, 0x22, 0, 0, 0));
 }
 
 static void TestPl2303(void)
@@ -1965,6 +2010,8 @@ RDCU_TEST_MAIN_VOID(rdcusrtvBody)
     TestFtdiRevisions();
     TestPl2303();
     TestPl2303Revisions();
+    TestPl2303Tb();
+    TestCdcFailedBreak();
     TestCp210x();
     TestCh341();
     TestCdcSteps();

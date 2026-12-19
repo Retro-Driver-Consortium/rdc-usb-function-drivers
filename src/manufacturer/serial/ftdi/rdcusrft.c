@@ -21,7 +21,13 @@ static const AC_ID g_Ids[] = {
     { 0x0403, 0x6011, AC_FAM_FTDI },     /* FT4232H (INF) */
     { 0x0403, 0x6014, AC_FAM_FTDI },     /* FT232H (INF) */
     { 0x0403, 0x6015, AC_FAM_FTDI },     /* FT-X (INF) */
-    { 0x0403, 0x6006, AC_FAM_FTDI },      /* FT232R alternative id (INF) */
+    { 0x0403, 0x6006, AC_FAM_FTDI },      /* 8U232AM alternate id (INF) */
+    { 0x0403, 0x6040, AC_FAM_FTDI },      /* FT2233HP (INF) */
+    { 0x0403, 0x6041, AC_FAM_FTDI },      /* FT4233HP (INF) */
+    { 0x0403, 0x6042, AC_FAM_FTDI },      /* FT2232HP (INF) */
+    { 0x0403, 0x6043, AC_FAM_FTDI },      /* FT4232HP (INF) */
+    { 0x0403, 0x6044, AC_FAM_FTDI },      /* FT233HP (INF) */
+    { 0x0403, 0x6045, AC_FAM_FTDI },      /* FT232HP (INF) */
     { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */
     { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */
     { 0, 0, 0 }
@@ -232,7 +238,17 @@ static AC_U32 FtStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len)
     return put;
 }
 
+/* SIO puts the byte count in every packet so the bridge can strip the header. */
+static AC_U32 FtTxFrame(const AC_CHIP *c, AC_U8 *header, AC_U32 count)
+{
+    if (c->Part != AC_FT_SIO)
+        return 0;
+    if (header != 0)
+        *header = (AC_U8)((count << 2) | 1);
+    return 1;
+}
+
 const RDCUSR_MODULE RdcuSrFtdi = {
     AC_FAM_FTDI, 0, 0, 0, g_Ids,
-    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0
+    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0, FtTxFrame
 };

@@ -234,7 +234,7 @@ $Mutants = @(
                  @("    if (div < 9 || div > 255 || (limited && ps < 3)) {$NL", "    if (div < 9 || div > 255) {$NL")) },
     @{ Name = "ch341-limited-break"; File = "rdcusrcx.c"; Rule = "a restricted part denied BREAK";
        Edits = @(@("const RDCUSR_MODULE RdcuSrCh34x = {$NL", "static int CxBreak(const AC_CHIP *c)$NL{$NL    return !(c->Flags & AC_CF_CHLIMIT);$NL}$NL${NL}const RDCUSR_MODULE RdcuSrCh34x = {$NL"),
-                 @("    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, 0, 0", "    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, CxBreak, 0")) },
+                 @("    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, 0, 0, 0", "    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, CxBreak, 0, 0")) },
     @{ Name = "ch341-probe-ignored"; File = "rdcusrcx.c"; Rule = "the BREAK register's stalled read not taken as a restricted part";
        Edits = @(, @("            c->Flags |= AC_CF_CHLIMIT;", "            c->Flags &= (AC_U8)~AC_CF_CHLIMIT;")) },
     @{ Name = "ch341-probe-anyfail"; File = "rdcusrcx.c"; Rule = "a BREAK probe that timed out taken as a restricted part";
@@ -313,6 +313,26 @@ $Mutants = @(
                  @("        p->PollArmed = FALSE;$NL        if (UcLive(p)) {$NL", "        p->PollArmed = FALSE;$NL        if (!p->Gone) {$NL")) },
     @{ Name = "reset-forever"; File = "rdcusrpt.c"; Rule = "a halted pipe reset without end";
        Edits = @(, @("if (p->RxHalted && p->RxResets < UC_RESET_TRIES) rx", "if (p->RxHalted) rx")) },
+    @{ Name = "reset-old-generation"; File = "rdcusrpt.c"; Rule = "an old reset result counted in a new session";
+       Edits = @(, @("p->Closing || gen != p->OpenGen)", "p->Closing)")) },
+    @{ Name = "rx-halt-repeated"; File = "rdcusrpt.c"; Rule = "each outstanding IN error reported after the last reset";
+       Edits = @(, @("!p->RxHalted && p->RxResets >= UC_RESET_TRIES", "p->RxResets >= UC_RESET_TRIES")) },
+    @{ Name = "note-fragment-survives-halt"; File = "rdcusrpt.c"; Rule = "a partial notification kept across reset";
+       Edits = @(, @("    p->NoteLen = 0;`r`n    p->NotifyHalted = TRUE;", "    p->NotifyHalted = TRUE;")) },
+    @{ Name = "last-lines-survive-close"; File = "rdcusrpt.c"; Rule = "modem lines carried into a fresh session";
+       Edits = @(, @("    p->LastLines = 0;", "")) },
+    @{ Name = "notify-kept-retried"; File = "rdcusrpt.c"; Rule = "a kept notification pipe reset again";
+       Edits = @(, @("        if (ns == RDCUCL_E_KEPT) p->NotifyResets = UC_RESET_TRIES;", "")) },
+    @{ Name = "notify-success-keeps-retries"; File = "rdcusrpt.c"; Rule = "successful notification leaves the previous failure count";
+       Edits = @(, @("        if (ok) {`r`n            p->NotifyResets = 0;`r`n            UcNotifyJoin", "        if (ok) {`r`n            UcNotifyJoin")) },
+    @{ Name = "notify-halt-loses-lines"; File = "rdcusrpt.c"; Rule = "notifications exhausted by stalls lose the last modem lines";
+       Edits = @(, @("    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweState(p, (AC_U16)(p->LastLines | AC_SS_OVERRUN));", "    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweState(p, AC_SS_OVERRUN);")) },
+    @{ Name = "last-lines-drop-ring"; File = "rdcusrpt.c"; Rule = "the last modem lines lose ring";
+       Edits = @(, @("AC_SS_DCD | AC_SS_DSR | AC_SS_RING | AC_SS_NOCTS", "AC_SS_DCD | AC_SS_DSR | AC_SS_NOCTS")) },
+    @{ Name = "pl2303-tb-probe-as-hx"; File = "rdcusrpl.c"; Rule = "a successful TB probe selects the HX part";
+       Edits = @(, @("            else if (c->BcdDevice == 0x0500)`r`n                c->Part = AC_PL_TB;`r`n", "")) },
+    @{ Name = "cdc-break-failure-recorded"; File = "rdcusrch.c"; Rule = "a failed CDC break-on is recorded as on";
+       Edits = @(, @("if (*step == 1 && op == UCOP_BREAK && ok)", "if (*step == 1 && op == UCOP_BREAK)")) },
     @{ Name = "interval-asked"; File = "rdcusrpt.c"; Rule = "an interval asked other than the descriptor's";
        Edits = @(, @("    caps.Interval = 0;", "    caps.Interval = transfers == 1 && length <= UC_NOTIFY_SIZE ? 1 : 0;")) },
     @{ Name = "attach-timer"; File = "rdcusrcl.c"; Rule = "a deferred run asked inside an attach";

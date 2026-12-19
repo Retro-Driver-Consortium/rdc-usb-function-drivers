@@ -1765,7 +1765,7 @@ Superseded by question 1343. The answer above is kept as history.
 
 1466. **Binding the common bridges by id on 98 and ME** (`rdcuser9.inf`; task 9.5 and the serial shortcomings). (a) FTDI 6001 and 6010 and CP210x EA60 bind by id; (b) manual selection only, as now. **Answered by the maintainers** (maintainers: "Bind by id (Recommended)"): (a).
 
-1467. **More ids for the chips already supported** (serial shortcomings 3.1 and 3.2). (a) The FT232R alternative id, FT4232HA, FT8U100AX with its SIO part, the rebadged PL2303 ids and the further CP210x ids, in the module tables and the INFs; (b) none. **Answered by the maintainers** (maintainers: "Add all (Recommended)"): (a).
+1467. **More ids for the chips already supported** (serial shortcomings 3.1 and 3.2). (a) The 8U232AM alternate id, FTDI HP parts, FT4232HA, FT8U100AX with its SIO part, the rebadged PL2303 ids and the further CP210x ids, in the module tables and the INFs. EA80 is left out because it is the CP2110 HID-to-UART bridge; (b) none. **Answered by the maintainers** (maintainers: "Add all (Recommended)"): (a).
 
 1468. **New USB serial families** (serial shortcomings 3.4). (a) MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar, as modules of the serial core; the families that need a firmware download (Keyspan, TI 3410, Digi) not done; (b) fewer. **Answered by the maintainers** (maintainers: "Include MosChip/Exar now" and the list above): (a).
 

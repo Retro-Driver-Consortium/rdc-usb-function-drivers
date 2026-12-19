@@ -54,3 +54,20 @@ failed six close and CP210x checks. The restricted-break vector failed four
 checks before the pulse was implemented. The final fast runs passed on two
 x86 builds and one amd64 build, each with 200,710 pure checks and 2,231
 engine checks and zero build warnings. These were build-host readings.
+
+## SIO output and reset cases
+
+The fake lower edge received SIO writes of 4, 63, 64 and 200 payload
+bytes in transfers of 5, 64, 66 and 204 bytes. For 200 payload bytes
+the packet sizes were 64, 64, 64 and 12. The upper side received
+payload counts on full completions and on short completions ending
+after the header or inside the payload. The baseline before the fix
+failed the framing and completion checks. The pure baseline failed
+the CP2110 exclusion and six FTDI HP factory id checks.
+
+The fast serial run passed with 200,730 pure checks and 2,709 engine
+checks on each of the three host builds, with zero build warnings.
+Ten altered copies failed their host vectors. They cover the reset
+generation check, an eight-transfer IN halt, notification fragments
+and reset limits, stale modem state, ring preservation, the PL2303TB
+probe and divisor, and a failed CDC break-on.

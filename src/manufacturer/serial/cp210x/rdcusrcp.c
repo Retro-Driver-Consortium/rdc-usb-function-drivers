@@ -24,7 +24,6 @@ static const AC_ID g_Ids[] = {
     { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */
-    { 0x10C4, 0xEA80, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0x10C4, 0x80A9, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0, 0, 0 }
 };
@@ -259,5 +258,5 @@ static int StepCp(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
 
 const RDCUSR_MODULE RdcuSrCp210x = {
     AC_FAM_CP210X, 0, 1, 0, g_Ids,
-    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate
+    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate, 0
 };

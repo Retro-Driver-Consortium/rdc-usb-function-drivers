@@ -112,7 +112,7 @@
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
    "destination": "UcPump",
-   "note": "the operations in UcStep (Work), the OUT and the deliveries in UcRun"
+   "note": "the operations in UcStep (Work), the OUT and the deliveries in UcRun; reserve packet headers before pulling payload and add them through the module hook"
   },
   {
    "file": "ucio.c",
@@ -120,7 +120,7 @@
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
    "destination": "UcComplete",
-   "note": "the zero-length packet is RDCUCL_XF_ZERO_PACKET"
+   "note": "the zero-length packet is RDCUCL_XF_ZERO_PACKET; OUT completion counts payload after subtracting packet headers"
   },
   {
    "file": "ucio.c",

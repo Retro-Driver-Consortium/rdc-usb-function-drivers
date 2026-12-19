@@ -1243,7 +1243,7 @@
         355
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        Pad;\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
+      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        Pad;\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n    /* Fixed header bytes per OUT packet. A null buffer queries the size;\n       a non-null buffer receives the header for count payload bytes. 0: unframed. */\n    AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
       "reason": "Record 0013, section 3 (questions 174 and 371): the module's table, the list of a binary's modules, and the helpers the modules reach."
     },
     {
@@ -1267,7 +1267,7 @@
         37
       ],
       "sha1": "e163cc654ce89b9bc45e94b11e2ef591978c3823",
-      "text": "    { 0x0403, 0x6006, AC_FAM_FTDI },      /* FT232R alternative id (INF) */\n    { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */\n    { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */\n    { 0, 0, 0 }\n};\n",
+      "text": "    { 0x0403, 0x6006, AC_FAM_FTDI },      /* 8U232AM alternate id (INF) */\n    { 0x0403, 0x6040, AC_FAM_FTDI },      /* FT2233HP (INF) */\n    { 0x0403, 0x6041, AC_FAM_FTDI },      /* FT4233HP (INF) */\n    { 0x0403, 0x6042, AC_FAM_FTDI },      /* FT2232HP (INF) */\n    { 0x0403, 0x6043, AC_FAM_FTDI },      /* FT4232HP (INF) */\n    { 0x0403, 0x6044, AC_FAM_FTDI },      /* FT233HP (INF) */\n    { 0x0403, 0x6045, AC_FAM_FTDI },      /* FT232HP (INF) */\n    { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */\n    { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */\n    { 0, 0, 0 }\n};\n",
       "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the additional FTDI ids."
     },
     {
@@ -1363,8 +1363,8 @@
         789
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "const RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0\n};",
-      "reason": "Record 0013, section 3 (question 174): the module's table."
+      "text": "/* SIO puts the byte count in every packet so the bridge can strip the header. */\nstatic AC_U32 FtTxFrame(const AC_CHIP *c, AC_U8 *header, AC_U32 count)\n{\n    if (c->Part != AC_FT_SIO)\n        return 0;\n    if (header != 0)\n        *header = (AC_U8)((count << 2) | 1);\n    return 1;\n}\n\nconst RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0, FtTxFrame\n};",
+      "reason": "Record 0013, section 17: Register the FTDI hooks including the SIO transmit header."
     },
     {
       "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
@@ -1495,7 +1495,7 @@
         800
       ],
       "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
-      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0\n};",
+      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0, 0\n};",
       "reason": "Record 0013, section 3 (question 174): the module's table."
     },
     {
@@ -1579,7 +1579,7 @@
         715
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate\n};",
+      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate, 0\n};",
       "reason": "Record 0013, section 3 (question 174): the module's table."
     },
     {
@@ -1867,7 +1867,7 @@
         49
       ],
       "sha1": "0b99674f7ca8cef08d60e9269cf6e5fce2a9fbaf",
-      "text": "    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA80, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0x80A9, AC_FAM_CP210X },    /* CP210x (INF) */",
+      "text": "    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0x80A9, AC_FAM_CP210X },    /* CP210x (INF) */",
       "reason": "Record 0013, section 17: Bind the additional CP210x ids."
     },
     {

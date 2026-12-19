@@ -393,5 +393,5 @@ static int CxStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
 
 const RDCUSR_MODULE RdcuSrCh34x = {
     AC_FAM_CH341, 0, 0, 0, g_Ids,
-    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, 0, 0
+    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, 0, 0, 0
 };

@@ -301,6 +301,44 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
     return again;
 }
 
+/* A partial completion may end inside a header. Only its payload was sent. */
+static ULONG UcTxPayload(const RDCUSR_PORT *p, ULONG wire)
+{
+    ULONG packet = p->Func.OutMax, header = p->TxHeaderSize;
+    ULONG tail;
+
+    if (header == 0)
+        return wire;
+    tail = wire % packet;
+    return (wire / packet) * (packet - header) + (tail > header ? tail - header : 0);
+}
+
+/* Work backwards so adding the headers cannot overwrite unread payload.
+   Lock held; the module uses only the port's chip state. */
+static ULONG UcTxFrame(RDCUSR_PORT *p, ULONG bytes)
+{
+    const RDCUSR_MODULE *m;
+    ULONG payload, frames, start, wire, count, i, length;
+
+    if (p->TxHeaderSize == 0)
+        return bytes;
+    m = RdcuSrModule(p->Chip.Family);
+    payload = p->Func.OutMax - p->TxHeaderSize;
+    frames = (bytes + payload - 1) / payload;
+    length = bytes + frames * p->TxHeaderSize;
+    count = bytes - (frames - 1) * payload;
+    while (frames != 0) {
+        frames--;
+        start = frames * payload;
+        wire = frames * p->Func.OutMax;
+        for (i = count; i != 0; i--)
+            p->Out.Buffer[wire + p->TxHeaderSize + i - 1] = p->Out.Buffer[start + i - 1];
+        m->TxFrame(&p->Chip, p->Out.Buffer + wire, count);
+        count = payload;
+    }
+    return length;
+}
+
 /* Marks x on its way. Lock held. */
 static void UcGo(RDCUSR_PORT *p, UC_XFER *x, RDCUCL_PIPE *pipe, ULONG len, ULONG flags)
 {
@@ -454,19 +492,19 @@ static void UcRun(RDCUSR_PORT *p)
         }
         if (p->TxWant && !p->Suspended && !p->TxHalted && !p->OpenPending && p->OutPipe != NULL &&
             !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p)) {
-            ULONG n;
+            ULONG n, capacity = UcTxPayload(p, UC_OUT_SIZE);
             p->TxWant = FALSE;
             p->Pulling = TRUE;
             RdcuClUnlock(p->Host, t);
-            n = cb.TxPull(cb.Context, run, p->Out.Buffer, UC_OUT_SIZE);
+            n = cb.TxPull(cb.Context, run, p->Out.Buffer, capacity);
             t = RdcuClLock(p->Host);
             p->Pulling = FALSE;
             if (UcSimulatesBreak(p) && p->OpCount)
                 RdcuClWakeWork(p->Host);
             if (n == 0)
                 continue;
-            if (n > UC_OUT_SIZE)
-                n = UC_OUT_SIZE;
+            if (n > capacity)
+                n = capacity;
             if (p->Closing || p->Gone)
                 break;
             if (p->Suspended) {
@@ -474,7 +512,7 @@ static void UcRun(RDCUSR_PORT *p)
                 p->DoneCount++;
                 continue;
             }
-            UcGo(p, &p->Out, p->OutPipe, n,
+            UcGo(p, &p->Out, p->OutPipe, UcTxFrame(p, n),
                  (p->Quirks & AC_Q_SEND_ZERO_PACKET) ? RDCUCL_XF_ZERO_PACKET : 0);
             RdcuClUnlock(p->Host, t);
             (void)UcSubmit(p, &p->Out);
@@ -591,7 +629,7 @@ static void UcComplete(RDCUCL_XFER *xfer)
             }
         } else if (p->Open && !p->Closing) {
             p->DoneCount++;
-            p->DoneSent += ok ? xfer->Actual : 0;
+            p->DoneSent += ok ? UcTxPayload(p, xfer->Actual) : 0;
         }
         break;
     default:
@@ -1034,7 +1072,7 @@ static ULONG UcDrainMs(RDCUSR_PORT *p)
     if (rate == 0)
         return UC_DRAIN_MS;
     halfBits = 2UL * (1 + lc.Bits + (lc.Parity != 0)) + 2 + lc.Stop;
-    scaled = p->Out.X.Length * halfBits * 500;
+    scaled = UcTxPayload(p, p->Out.X.Length) * halfBits * 500;
     ms = scaled / rate + (scaled % rate != 0);
     return ms > UC_DRAIN_MS ? UC_DRAIN_MS : ms;
 }
@@ -1292,6 +1330,15 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
     UcXferInit(p, &p->Out, UC_X_OUT, 0, &at, UC_OUT_SIZE);
     UcXferInit(p, &p->Notify, UC_X_NOTIFY, 0, &at, UC_NOTIFY_SIZE);
     AcChipSetup(&p->Chip, inst->Family, inst->Info.Device, f->CommIf, f->InMax);
+    {
+        const RDCUSR_MODULE *m = RdcuSrModule(p->Chip.Family);
+        if (m != NULL && m->TxFrame != NULL)
+            p->TxHeaderSize = m->TxFrame(&p->Chip, NULL, 0);
+    }
+    if (p->TxHeaderSize != 0 && f->OutMax <= p->TxHeaderSize) {
+        RdcuClMemFree(p);
+        return RDCUCL_E_PARAM;
+    }
     if (inst->Family == AC_FAM_CDC && (p->Quirks & AC_Q_CONTROL_LINE_STATE))
         p->Chip.Flags |= AC_CF_CDC_NO_CONTROL;
     *out = p;

@@ -338,7 +338,7 @@ Read in the source, nothing run. WINUSB 1.4-pre's serial files: `src/core/serchi
 | S4 | The walk refuses a configuration with more than 32 alternate settings (`AcScan`, `acmcore.c` 65) and reads four endpoints of each (81), so a port of a large composite device is not found | Not affected: `ser_probe` and `SerialAttach` walk the descriptors with no table. They do not follow a Union that names the pair reversed, Call Management's data interface, or one interface with both, which the arrived walk does | Fixed: bounded without refusing (16.3; question 376) |
 | S5 | A CP210x's receive errors and received breaks are not reported (no `GET_COMM_STATUS`, no embedded events) | Poll `GET_COMM_STATUS` and report the error word alongside modem state (section 16.5) | Fixed in the core |
 | S6 | A CP2102N's flow control is never used, its early firmware reading the block wrongly (`chipcore.c` 213-218) | Not solved: `cp_set_flow` writes it to every part, the firmware not asked | Open, a limit; the safer of the two kept |
-| S7 | The ids of the bridges: FT232R's alternative 6006h, FT4232HA 6048h, the rebadged PL2303s, CP210x EA61h, EA63h, EA7Ah, EA7Bh, EA80h, 80A9h not in the table | Listed (`serchip.h`, `sc_ids`) | Facts for the INFs and modules (questions 174, 210); none added, an id being taken only where no maker's driver serves it (section 1) |
+| S7 | The ids of the bridges: 8U232AM's alternative 6006h, FT4232HA 6048h, the rebadged PL2303s, CP210x EA61h, EA63h, EA7Ah, EA7Bh, EA80h, 80A9h not in the table | Listed (`serchip.h`, `sc_ids`) | Facts for the INFs and modules (questions 174, 210); none added, an id being taken only where no maker's driver serves it (section 1) |
 | S9 | The FTDI framing given no room for a state (`max` 0) reads and writes the one before the first (`AcChipRx`, `chipcore.c` 763-766) | Not affected: `sc_rx_strip` (`serchip.h` 657-671) stores one modem and one line status, with no list | Fixed: with no room nothing is stored. No caller gives 0 (`ucio.c` 544 gives 64) |
 | S8 | CH340 and CH341 not covered | Covered (`serchip.h` 372-460) | Question 211's module, `src/manufacturer/serial/ch34x/rdcusrcx.c`, written here |
 
@@ -406,13 +406,24 @@ The front end, the VCOMM and NT upper sides, the INFs, `docs/using/` for the set
 Questions 1466 and 1467 record the maintainers' decision to bind the three
 formerly manual ids and the additional bridge ids on Windows 98 and ME.
 The 9x INF uses the same model strings. The NT INF retains the manual model
-and the CDC board lists retain their CDC ids.
+and the CDC board lists retain their CDC ids. The CP2110 at 10C4:EA80
+uses HID to reach its UART and is left for the HID driver. The CP210x
+table in Linux 6.12 drivers/usb/serial/cp210x.c also omits it.
 
 The FT8U100AX uses the SIO part below bcdDevice 0200h. Its SET_BAUD_RATE
 value has ten fixed codes from 300 to 115200 baud, with an intermediate
 request using the next supported rate, as in USBWIN 1.3's serchip.h
 (ft_set_line). Its line setting permits seven or eight data bits. The FTDI
 HP and FT4232HA revisions use the high-speed divisor and interface channel.
+Linux 6.12 drivers/usb/serial/ftdi_sio_ids.h lists the six HP factory ids
+6040h through 6045h and identifies 6006h as the 8U232AM alternate id.
+
+On SIO, every bulk OUT packet begins with a byte holding the payload size
+in bits 7:2 and bit 0 set (Linux 6.12 drivers/usb/serial/ftdi_sio.c,
+ftdi_prepare_write_buffer). A module can supply a fixed-size header for
+each OUT packet. The core reserves header room before pulling data and
+counts only completed payload bytes toward the upper side. The host
+vectors check 4, 63, 64 and 200 payload bytes and partial completions.
 For unknown FTDI revisions, a multi-interface configuration selects the
 interface channel and a single-interface configuration uses channel zero.
 
@@ -425,6 +436,14 @@ The host vectors check the new ids, the SIO baud codes, high-speed
 divisors, interface channels and PL2303 requests for each probe outcome.
 The serial INF check compares the 9x model set against the module tables
 and verifies the NT manual model and CDC board lists.
+
+### Overlapping adapter resets
+
+The URB adapter keeps the old pipe draining from device ResetBegin until
+the reset closes it, even if an earlier pipe reset returns during
+ResetBegin. Otherwise a completion or deferred entry can submit to the
+old pipe. The adapter host test overlaps the two resets and checks that a
+submit after the old pipe reset returns is still refused.
 
 ## How its counts were taken
 

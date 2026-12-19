@@ -70,6 +70,7 @@ struct RdcuSrPort {
     ULONG           Index;
     AC_FUNC         Func;
     AC_CHIP         Chip;
+    ULONG           TxHeaderSize;
     ULONG           Caps;           /* UCIF_CAP_* */
     ULONG           Quirks;
     RDCUCL_PIPE    *InPipe, *OutPipe, *NotifyPipe;

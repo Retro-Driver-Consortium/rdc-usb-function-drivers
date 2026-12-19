@@ -262,5 +262,5 @@ static int PlNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U1
 
 const RDCUSR_MODULE RdcuSrPl2303 = {
     AC_FAM_PL2303, 1, 0, 0, g_Ids,
-    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0
+    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0, 0
 };
