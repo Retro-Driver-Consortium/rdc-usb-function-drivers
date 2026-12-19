@@ -135,6 +135,8 @@ typedef struct _DRIVER_EXTENSION { PDRIVER_ADD_DEVICE AddDevice; } DRIVER_EXTENS
 typedef struct _DRIVER_OBJECT {
     PDRIVER_EXTENSION DriverExtension;
     PDRIVER_UNLOAD DriverUnload;
+    PVOID DriverStart;
+    ULONG DriverSize;
     PDRIVER_DISPATCH MajorFunction[IRP_MJ_MAXIMUM_FUNCTION + 1];
 } DRIVER_OBJECT, *PDRIVER_OBJECT;
 

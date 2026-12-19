@@ -148,6 +148,15 @@ $Mutants = @(
        Edits = @(, @("(errors & 0x0C)", "(errors & 0x04)")) },
     @{ Name = "ftdi-unmarked-overrun"; File = "rdcusrpt.c"; Rule = "a synthetic receive overrun looks like packet status";
        Edits = @(, @("state |= UCIF_SS_RX_LOST;", "state |= 0;")) },
+    @{ Name = "com-leading-zero"; File = "rdcusrac.c"; Rule = "a COM name with a leading zero discarded";
+       Edits = @(, @("    if (len < 4)$NL        return 0;$NL    if ((s[0]", "    if (len < 4 || s[3] == '0')$NL        return 0;$NL    if ((s[0]")) },
+    @{ Name = "com-kept-own-collision"; File = "rdcusrac.c"; Rule = "the child's own registry value blocks its kept number";
+       Edits = @(, @("!(choice->Foreign[n >> 3] & (1u << (n & 7)))", "!((choice->Foreign[n >> 3] | choice->Own[n >> 3]) & (1u << (n & 7)))")) },
+    @{ Name = "com-kept-foreign-collision"; File = "rdcusrac.c"; Rule = "the kept number overrides a foreign claim";
+       Edits = @(, @("n <= AC_COM_MAX && !(choice->Foreign[n >> 3] & (1u << (n & 7)))", "n <= AC_COM_MAX")) },
+    @{ Name = "com-255-excluded"; File = "rdcusrac.c"; Rule = "COM255 cannot be newly allocated";
+       Edits = @(, @("choice->Minimum; n <= AC_COM_MAX;", "choice->Minimum; n < AC_COM_MAX;")) },
+
     @{ Name = "flow-hidden-behind-full-head"; File = "rdcusrpt.c"; Rule = "later flow spans blocked by a full head";
        Edits = @(, @("            if (pos == p->RxCount)$NL", "            if (pos == p->RxCount || pos != 0)$NL")) },
     @{ Name = "flow-left-in-span"; File = "rdcusrac.c"; Rule = "flow bytes retained after being applied";

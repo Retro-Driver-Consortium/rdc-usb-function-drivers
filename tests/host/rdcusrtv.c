@@ -659,12 +659,12 @@ static void TestQueues(void)
 
 static void TestPortNames(void)
 {
-    AC_U8 used[32];
+    AC_PORT_CHOICE choice;
     char s[8];
 
     CHECK(AcParsePortName("COM3", 4) == 3 && AcParsePortName("com255", 6) == 255);
     CHECK(AcParsePortName("Com12", 5) == 12);
-    CHECK(AcParsePortName("COM0", 4) == 0 && AcParsePortName("COM03", 5) == 0);
+    CHECK(AcParsePortName("COM0", 4) == 0 && AcParsePortName("COM03", 5) == 3);
     CHECK(AcParsePortName("COM256", 6) == 0 && AcParsePortName("LPT1", 4) == 0);
     CHECK(AcParsePortName("COM", 3) == 0 && AcParsePortName("COM1x", 5) == 0);
     CHECK(AcParsePortName("COM1000", 7) == 0);
@@ -673,17 +673,31 @@ static void TestPortNames(void)
     CHECK(AcFormatPortName(255, s) == 6 && strcmp(s, "COM255") == 0);
     CHECK(AcFormatPortName(100, s) == 6 && strcmp(s, "COM100") == 0);
 
-    memset(used, 0, sizeof(used));
-    used[0] = (1 << 1) | (1 << 2) | (1 << 3);                  /* COM1-3 used */
-    CHECK(AcChoosePort(used, 0, 3) == 4);
-    CHECK(AcChoosePort(used, 7, 3) == 7);                      /* remembered */
-    CHECK(AcChoosePort(used, 3, 3) == 4);                      /* remembered taken */
-    CHECK(AcChoosePort(used, 0, 5) == 5);
-    CHECK(AcChoosePort(used, 300, 3) == 4);
-    memset(used, 0xFF, sizeof(used));
-    CHECK(AcChoosePort(used, 9, 3) == 0);
-    used[31] &= 0x7F;                                          /* COM255 free */
-    CHECK(AcChoosePort(used, 0, 3) == 255);
+    memset(&choice, 0, sizeof(choice));
+    choice.Minimum = 3;
+    AcNotePortName(&choice, "COM3", 4, 0);     /* modem hardware key */
+    AcNotePortName(&choice, "LPT4", 4, 0);
+    CHECK(AcChoosePort(&choice) == 4);
+    AcNotePortName(&choice, "COM4", 4, 0);     /* first arrival reserved it */
+    CHECK(AcChoosePort(&choice) == 5);
+    choice.Kept = 2;                          /* kept below the minimum */
+    AcNotePortName(&choice, "COM2", 4, 1);     /* stale value of this child */
+    CHECK(AcChoosePort(&choice) == 2);
+    choice.Kept = 3;
+    AcNotePortName(&choice, "COM3", 4, 1);     /* own value and foreign claim */
+    CHECK(AcChoosePort(&choice) == 5);
+    choice.Kept = 300;
+    AcNotePortName(&choice, "COM5", 4, 1);
+    CHECK(AcChoosePort(&choice) == 6);
+    memset(choice.Foreign, 0xff, sizeof(choice.Foreign));
+    CHECK(AcChoosePort(&choice) == 0);
+    choice.Foreign[31] &= 0x7f;
+    choice.Minimum = 255;
+    CHECK(AcChoosePort(&choice) == 255);
+    choice.Minimum = 256;
+    CHECK(AcChoosePort(&choice) == 0);
+    choice.Kept = 255;
+    CHECK(AcChoosePort(&choice) == 255);
 }
 
 /* ---- chip modules (chipcore.c, design 6.3) ------------------------------ */

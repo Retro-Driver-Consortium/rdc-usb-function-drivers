@@ -379,6 +379,18 @@
       "sha1": "4bee77b9e51b6c0a3bb3c249614a5f10f4f3d4d2",
       "text": "    /* SIO and AM have no latency timer. */\n    Dev(d, 0x0403, 0x8372, 0x0110, 0x0100, 0, 64, 0);\n    AcChipSetup(&c, AC_FAM_FTDI, d, 0, 64);\n    step = 1;\n    CHECK(c.Part == AC_FT_SIO &&\n          Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n    Dev(d, 0x0403, 0x6001, 0x0110, 0x0200, 0, 64, 0);\n    AcChipSetup(&c, AC_FAM_FTDI, d, 0, 64);\n    step = 1;\n    CHECK(c.Part == AC_FT_AM &&\n          Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);\n",
       "reason": "Check that older FTDI parts skip the latency request."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        462,
+        486
+      ],
+      "sha1": "08c7de76e469a49f6c2e5cef62ec3b397c59edd6",
+      "text": "    AC_PORT_CHOICE choice;\n    char s[8];\n\n    CHECK(AcParsePortName(\"COM3\", 4) == 3 && AcParsePortName(\"com255\", 6) == 255);\n    CHECK(AcParsePortName(\"Com12\", 5) == 12);\n    CHECK(AcParsePortName(\"COM0\", 4) == 0 && AcParsePortName(\"COM03\", 5) == 3);\n    CHECK(AcParsePortName(\"COM256\", 6) == 0 && AcParsePortName(\"LPT1\", 4) == 0);\n    CHECK(AcParsePortName(\"COM\", 3) == 0 && AcParsePortName(\"COM1x\", 5) == 0);\n    CHECK(AcParsePortName(\"COM1000\", 7) == 0);\n    CHECK(AcFormatPortName(3, s) == 4 && strcmp(s, \"COM3\") == 0);\n    CHECK(AcFormatPortName(42, s) == 5 && strcmp(s, \"COM42\") == 0);\n    CHECK(AcFormatPortName(255, s) == 6 && strcmp(s, \"COM255\") == 0);\n    CHECK(AcFormatPortName(100, s) == 6 && strcmp(s, \"COM100\") == 0);\n\n    memset(&choice, 0, sizeof(choice));\n    choice.Minimum = 3;\n    AcNotePortName(&choice, \"COM3\", 4, 0);     /* modem hardware key */\n    AcNotePortName(&choice, \"LPT4\", 4, 0);\n    CHECK(AcChoosePort(&choice) == 4);\n    AcNotePortName(&choice, \"COM4\", 4, 0);     /* first arrival reserved it */\n    CHECK(AcChoosePort(&choice) == 5);\n    choice.Kept = 2;                          /* kept below the minimum */\n    AcNotePortName(&choice, \"COM2\", 4, 1);     /* stale value of this child */\n    CHECK(AcChoosePort(&choice) == 2);\n    choice.Kept = 3;\n    AcNotePortName(&choice, \"COM3\", 4, 1);     /* own value and foreign claim */\n    CHECK(AcChoosePort(&choice) == 5);\n    choice.Kept = 300;\n    AcNotePortName(&choice, \"COM5\", 4, 1);\n    CHECK(AcChoosePort(&choice) == 6);\n    memset(choice.Foreign, 0xff, sizeof(choice.Foreign));\n    CHECK(AcChoosePort(&choice) == 0);\n    choice.Foreign[31] &= 0x7f;\n    choice.Minimum = 255;\n    CHECK(AcChoosePort(&choice) == 255);\n    choice.Minimum = 256;\n    CHECK(AcChoosePort(&choice) == 0);\n    choice.Kept = 255;\n    CHECK(AcChoosePort(&choice) == 255);",
+      "reason": "Record 0038, section 11.7: exercise the chooser with registry and live names, saved numbers and range limits."
     }
   ]
 }

@@ -2096,6 +2096,42 @@
       "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
       "text": "AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);\n\n/* Remove outgoing software flow characters from a mutable receive span. */\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions);",
       "reason": "Record 0013: declare the flow filter and the delivery entry for prefiltered spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        629,
+        640
+      ],
+      "sha1": "28cf47d2a3b27c86e2e5a264954f0831a3fce8b8",
+      "text": "    if (len < 4)\n        return 0;\n    if ((s[0] | 0x20) != 'c' || (s[1] | 0x20) != 'o' || (s[2] | 0x20) != 'm')\n        return 0;\n    for (i = 3; i < len; i++) {\n        if (s[i] < '0' || s[i] > '9')\n            return 0;\n        n = n * 10 + (AC_U32)(s[i] - '0');\n        if (n > AC_COM_MAX)\n            return 0;\n    }\n    return n;",
+      "reason": "Record 0038, section 11.4: accept only decimal COM numbers in range, including a leading zero."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        654,
+        667
+      ],
+      "sha1": "5380971ed20a8d264658b5488d31fbbfb905f6dc",
+      "text": "void AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own)\n{\n    AC_U32 n = AcParsePortName(name, len);\n    AC_U8 *used = own ? choice->Own : choice->Foreign;\n\n    if (n != 0)\n        used[n >> 3] |= (AC_U8)(1u << (n & 7));\n}\n\nAC_U32 AcChoosePort(const AC_PORT_CHOICE *choice)\n{\n    AC_U32 n = choice->Kept;\n\n    if (n >= 1 && n <= AC_COM_MAX && !(choice->Foreign[n >> 3] & (1u << (n & 7))))\n        return n;\n    for (n = choice->Minimum < 1 ? 1 : choice->Minimum; n <= AC_COM_MAX; n++)\n        if (!((choice->Foreign[n >> 3] | choice->Own[n >> 3]) & (1u << (n & 7))))\n            return n;\n    return 0;\n}",
+      "reason": "Record 0038, section 11.4: classify registry names by ownership and prefer the kept number when no other port claims it."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        353,
+        358
+      ],
+      "sha1": "0f1b78b1c4cac04ed972976be17d33671617435d",
+      "text": "typedef struct AC_PORT_CHOICE {\n    AC_U8 Foreign[32];    /* names held by other ports */\n    AC_U8 Own[32];        /* this child's hardware key and SERIALCOMM values */\n    AC_U32 Kept;\n    AC_U32 Minimum;\n} AC_PORT_CHOICE;\n\n/* Records a COM name of known ownership. Other names are ignored. */\nvoid AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own);\n\n/* Keeps Kept if free of foreign claims, else finds the first free number\n   at or above Minimum. Returns 0 if the range is exhausted. */\nAC_U32 AcChoosePort(const AC_PORT_CHOICE *choice);",
+      "reason": "Record 0038, section 11.4: declare the port-number chooser input and the name collector."
     }
   ]
 }

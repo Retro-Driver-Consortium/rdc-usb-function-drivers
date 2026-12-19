@@ -23,9 +23,26 @@
 #include "rdcusrac.h"
 #include "rdcusrvh.h"
 
+/* The registry hand-over (record 0038, section 11.2). */
+#define RDCUSR_VX_ENTRY_MAGIC   0x45565352UL /* 'RSVE' */
+#define RDCUSR_VX_ENTRY_VERSION 1UL
+#define RDCUSR_VX_ENTRY_KEY     "RdcUsbSerial"
+#define RDCUSR_VX_ENTRY_BACKUP  "Software\\Retro Driver Consortium\\RdcUsbSerial"
+#define RDCUSR_VX_ENTRY_VALUE   "DriverControl"
+#define RDCUSR_VX_BOOT_VALUE    "BootTag"
+
+typedef struct RDCUSR_VX_ENTRY {
+    AC_U32 Magic, Version, Size;
+    AC_U32 DriverControl, ImageBase, ImageLength, BootTag;
+} RDCUSR_VX_ENTRY;
+
+int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
+                      AC_U32 length, AC_U32 tag);
+int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag);
+
 /* ---- The side's sizes ------------------------------------------------ */
 
-#define RDCUSR_VX_NAMES        16           /* names one image adds (usbcomv.c UV_NAMES) */
+#define RDCUSR_VX_NAMES        16           /* concurrent ports and sessions (usbcomv.c UV_NAMES) */
 #define RDCUSR_VX_OPS          UCIF_VXD_OPS /* operations kept for the event */
 #define RDCUSR_VX_RX_DEFAULT   16384UL      /* the side's own queues (usbcomv.c 289-291) */
 #define RDCUSR_VX_TX_DEFAULT   65536UL
@@ -249,10 +266,11 @@ int RdcuSrVxDecide(int vmm, int nt, int present, unsigned long value);
 
 /* ---- The side's entries (rdcusrvw.c's side table calls them) ---------- */
 
-/* A port of a started function: registered with VCOMM at the first one,
-   given a name, added once (record 0013, questions 181 and 184). Passive,
-   in the start request. */
-void RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, unsigned long minPort);
+/* Passive. Returns the chosen number, or 0. The devnode can be
+   supplied at arrival or associated before the child is started. */
+AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
+                       unsigned long devnode);
+void RdcuSrVpDevnode(RDCUSR_PORT *port, unsigned long devnode);
 /* No entry of the port admitted from now; returns once those admitted
    have returned. Passive. */
 void RdcuSrVpLeaving(RDCUSR_PORT *port);
@@ -265,8 +283,6 @@ void RdcuSrVwSleep(unsigned long ms);
 
 /* ---- For the log and the host test ------------------------------------ */
 
-/* 0: not registered yet; 1: registered with reference data; 2: refused. */
-unsigned long RdcuSrVpRegistered(void);
 /* The name of slot n ("" for none) and whether a port is behind it. */
 const char *RdcuSrVpName(unsigned long n, int *bound);
 

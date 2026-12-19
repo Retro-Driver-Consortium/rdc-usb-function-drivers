@@ -702,9 +702,8 @@
   {
    "file": "usbcomv.c",
    "function": "UvRegisterPortDriver",
-   "class": "upper side",
-   "dest": "src/class/serial/rdcusrvx.c",
-   "destination": "RdcuVxRegister"
+   "class": "left out",
+   "reason": "the separate VCOMM port driver owns registration (record 0038, section 11.1)"
   },
   {
    "file": "usbcomv.c",
@@ -1055,7 +1054,7 @@
    "function": "UvNameEq",
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
-   "destination": "UvNameEq"
+   "destination": "VpNumberOf"
   },
   {
    "file": "usbcomv.c",
@@ -1074,9 +1073,8 @@
   {
    "file": "usbcomv.c",
    "function": "UvDynamicInit",
-   "class": "upper side",
-   "dest": "src/class/serial/rdcusrvp.c",
-   "destination": "RdcuSrVpArrived"
+   "class": "left out",
+   "reason": "the image publishes DriverControl at Begin and the separate port driver owns dynamic initialisation (record 0038, sections 11.1 and 11.2)"
   },
   {
    "file": "usbcomv.c",

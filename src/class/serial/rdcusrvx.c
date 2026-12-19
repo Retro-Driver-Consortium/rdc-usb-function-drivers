@@ -35,6 +35,7 @@
 #include "rdcusrvp.h"
 #include <basedef.h>
 #include <vmm.h>
+#include <vmmreg.h>
 #include <vcomm.h>
 
 /* ------------------------------------------------------------------ */
@@ -286,15 +287,122 @@ void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle)
     VMMCall(Cancel_Time_Out)
 }
 
-unsigned long RDCUSR_VXCC RdcuVxRegister(void)
+unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path)
 {
-    DWORD r, keep;
-    _asm mov keep, esp
-    _asm push offset RdcuVpDriverControl
-    VxDCall(_VCOMM_Register_Port_Driver)
-    _asm mov esp, keep
-    _asm mov r, eax
-    return r;
+    VMMHKEY key;
+
+    if (VMM_RegOpenKey(parent, (PCHAR)path, &key) != ERROR_SUCCESS)
+        return 0;
+    return key;
+}
+
+void RDCUSR_VXCC RdcuVxRegClose(unsigned long key)
+{
+    (void)VMM_RegCloseKey(key);
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegEnumKey(unsigned long key, unsigned long index, char *name)
+{
+    return VMM_RegEnumKey(key, index, name, RDCUSR_VX_KEY_BYTES);
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegPortName(unsigned long key, char *data, unsigned long *bytes)
+{
+    DWORD kind, result;
+
+    result = VMM_RegQueryValueEx(key, "PortName", 0, &kind, (PBYTE)data, bytes);
+    if (result == ERROR_SUCCESS && kind != REG_SZ)
+        *bytes = 0;
+    return result;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long index,
+                                          char *name, char *data, unsigned long *bytes)
+{
+    DWORD kind, nameBytes = RDCUSR_VX_KEY_BYTES;
+    DWORD result = VMM_RegEnumValue(key, index, name, &nameBytes, 0, &kind, (PBYTE)data, bytes);
+
+    if (result == ERROR_SUCCESS && kind != REG_SZ)
+        *bytes = 0;
+    return result;
+}
+
+/* VMMREG.H's dynamic provider is the alternate way to expose the same
+   two immutable values when HKEY_DYN_DATA refuses ordinary writes. */
+static RDCUSR_VX_ENTRY VxEntry;
+
+static VMMREGRET RDCUSR_VXCC VxQueryEntry(PVOID context, PVALCONTEXT values, DWORD count,
+                                          PVOID data, DWORD *bytes, DWORD reserved)
+{
+    DWORD i, j, need = 0, offset = 0;
+    const BYTE *source;
+    BYTE *out = (BYTE *)data;
+
+    (void)context;
+    (void)reserved;
+    for (i = 0; i < count; i++) {
+        values[i].valuelen = values[i].value_context == &VxEntry ? sizeof(VxEntry) : sizeof(VxEntry.BootTag);
+        need += values[i].valuelen;
+    }
+    if (!out || *bytes < need) {
+        *bytes = need;
+        return data ? ERROR_MORE_DATA : ERROR_SUCCESS;
+    }
+    for (i = 0; i < count; i++) {
+        source = (const BYTE *)values[i].value_context;
+        values[i].val_buff_ptr = out + offset;
+        for (j = 0; j < (DWORD)values[i].valuelen; j++)
+            out[offset++] = source[j];
+    }
+    *bytes = need;
+    return ERROR_SUCCESS;
+}
+
+static PROVIDER VxProvider = {
+    VxQueryEntry, VxQueryEntry, VxQueryEntry, VxQueryEntry, PROVIDER_KEEPS_VALUE_LENGTH
+};
+static PVALUE VxValues[] = {
+    { RDCUSR_VX_ENTRY_VALUE, sizeof(VxEntry), &VxEntry, REG_BINARY },
+    { RDCUSR_VX_BOOT_VALUE, sizeof(VxEntry.BootTag), &VxEntry.BootTag, REG_DWORD }
+};
+
+int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
+{
+    VMMHKEY key, backup = 0;
+    DWORD tag = ERROR_CANTWRITE, result = ERROR_CANTWRITE;
+
+    if (VMM_RegCreateKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_BACKUP, &backup) == ERROR_SUCCESS)
+        (void)VMM_RegDeleteValue(backup, RDCUSR_VX_ENTRY_VALUE);
+    else
+        backup = 0;
+
+    if (VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key) == ERROR_SUCCESS) {
+        tag = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
+                                (PBYTE)&entry->BootTag, sizeof(entry->BootTag));
+        if (tag == ERROR_SUCCESS)
+            result = VMM_RegSetValueEx(key, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
+                                       (PBYTE)entry, sizeof(*entry));
+        (void)VMM_RegCloseKey(key);
+    }
+    if (result != ERROR_SUCCESS) {
+        VxEntry = *entry;
+        if (VMM_RegCreateDynKey(RDCUSR_VX_ENTRY_KEY, 0, &VxProvider, VxValues,
+                              sizeof(VxValues) / sizeof(VxValues[0]), &key) == ERROR_SUCCESS) {
+            result = ERROR_SUCCESS;
+            (void)VMM_RegCloseKey(key);
+        }
+    }
+    if (backup) {
+        /* The persistent copy is usable only with an independently
+           verified current-boot tag. Prefer the volatile tag if written. */
+        if (result != ERROR_SUCCESS &&
+            VMM_RegSetValueEx(backup, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
+                              (PBYTE)entry, sizeof(*entry)) == ERROR_SUCCESS &&
+            tag == ERROR_SUCCESS)
+            result = ERROR_SUCCESS;
+        (void)VMM_RegCloseKey(backup);
+    }
+    return result == ERROR_SUCCESS;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)

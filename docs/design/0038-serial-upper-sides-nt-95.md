@@ -2,6 +2,11 @@
 
 **Status: Agreed under the maintainers' decision on design records used by shipped code (roadmap, "Decided"). The Decided section records the maintainers' rule that the serial front end and its upper sides are in one binary. The record was written before its code; its step 1 (section 9), the front end and the NT side, and its step 2 (section 10), the VCOMM side, are made with their host tests and the image's WDM build, not read yet in a guest.** Twenty questions, roadmap 707 to 716, 727 to 734, 1250 and 1251, each decided under the maintainers' standing instruction by its recommended option, recorded as delegated and not as the maintainers' pick. The single emulator readings of removal under a waiting read are recorded in sections 10.9 and 10.10.
 
+Task 9.5 step 1 implements the image's COM number chooser, per-devnode
+VCOMM add and registry hand-over. The build-host readings and the
+remaining V4 fallback question are in
+[serial-vcomm-side.md](../testing/serial-vcomm-side.md#task-95-step-1).
+
 **Roadmap:** tasks 9.1 and 9.2 (the front end and the upper sides record 0013, section 16.5, left out of the engine's slice); rdc-usb-windows's tasks 17.1 and 25.6, which read the serial drivers on rdc-winwdm's two loaders, and which the maintainers put into the first release.
 
 ## Decided

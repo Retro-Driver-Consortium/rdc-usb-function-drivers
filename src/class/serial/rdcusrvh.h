@@ -49,9 +49,21 @@ void RDCUSR_VXCC RdcuVxCancelEvent(unsigned long handle);
 unsigned long RDCUSR_VXCC RdcuVxSetTimeout(unsigned long ms, unsigned long ref);
 /* Cancel_Time_Out on a handle not yet run. Any time. */
 void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle);
-/* _VCOMM_Register_Port_Driver with RdcuVpDriverControl; VCOMM's answer
-   (0: refused). PASSIVE_LEVEL, outside interrupt time. */
-unsigned long RDCUSR_VXCC RdcuVxRegister(void);
+/* VMM registry services, at passive level (VMMREG.H). */
+#define RDCUSR_VX_HKLM          0x80000002UL
+#define RDCUSR_VX_REG_SZ        1UL
+#define RDCUSR_VX_MORE_DATA     234UL
+#define RDCUSR_VX_KEY_BYTES     256
+
+struct RDCUSR_VX_ENTRY;
+int RDCUSR_VXCC RdcuVxPublishEntry(const struct RDCUSR_VX_ENTRY *entry);
+unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path);
+void RDCUSR_VXCC RdcuVxRegClose(unsigned long key);
+unsigned long RDCUSR_VXCC RdcuVxRegEnumKey(unsigned long key, unsigned long index, char *name);
+unsigned long RDCUSR_VXCC RdcuVxRegPortName(unsigned long key, char *data, unsigned long *bytes);
+unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long index,
+                                          char *name, char *data, unsigned long *bytes);
+
 /* _VCOMM_Add_Port(ref, RdcuVpPortOpen, name); VCOMM's answer. The name
    must live as long as the image (VCOMM keeps the pointer). */
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name);

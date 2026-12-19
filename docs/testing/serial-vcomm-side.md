@@ -68,3 +68,44 @@ in its baseline run. With the correction, both returned IE_HARDWARE,
 PortWrite reported zero bytes written, and the transmit queue remained
 empty. `scripts/test-srnt.ps1 -NoMutants` passed 2,225 VCOMM checks on
 each of MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom 2.
+
+## Task 9.5 step 1
+
+On the build host, the old parser rejected COM03 and the old VCOMM
+side added ports at arrival before a per-devnode initialisation. Both
+new assertions failed before the implementation changed. The chooser
+input and entry format tests also failed to compile against the old
+interfaces.
+
+- `scripts/test-serial.ps1 -NoMutants` passed on MSVC 6.0, Open Watcom 2
+  and WDK 7.1 amd64. The chooser suite passed 200732 checks per build.
+  It covered a kept number below the minimum, a foreign claim, a modem's
+  COM name, an LPT name, stale own values, successive arrivals and COM255.
+  The additional MSVC 6.0 altered-copy run caught all four new chooser
+  copies. The existing run-beside-run copy hung and was stopped
+  manually. The script counted that termination as caught.
+- `scripts/test-srnt.ps1 -NoMutants` and `scripts/test-srnt.ps1` passed on
+  MSVC 6.0 /Od and /O2 and Open Watcom 2. Each build passed 2271 VCOMM,
+  2854 WDM front-end and 134 NT pure-side checks. All 97 altered copies
+  were caught. The fake VCOMM checked both argument orders, devnode zero,
+  per-call reference data, stable name pointers, renaming and adds with
+  interrupts enabled. The front-end fake checked the SERIALCOMM and Enum
+  scans and the entry handed to the VMM side at Begin. The pure reader
+  checked the record size, format, range and boot tag.
+- `python -B scripts/arrival-serial/serial_arrival.py check`,
+  `scripts/check-lists.ps1`, `scripts/check-text.ps1`,
+  `scripts/check-provenance.ps1`, `python -B scripts/check-suites.py` and
+  `python -B scripts/check-serinf.py` passed.
+- `scripts/build-srfe.ps1` built x86 with the 98 DDK VxD headers and
+  amd64. Both import lists passed, including both Windows 98 floors on
+  x86. The x86 image was 84480 bytes, SHA-256
+  `037a1c54bd75d7733facfe005bdd44fb232ed55181c65fa580e57355a8cc5489`.
+
+V4 still needs a guest reading of ordinary HKEY_DYN_DATA writes and the
+dynamic provider. The image clears the HKLM backup at Begin and writes
+it when volatile publication fails. If the boot-tag value could not be
+written to HKEY_DYN_DATA, the image reports the hand-over unavailable.
+The independent VMM boot identity for that case is still unresolved.
+The kept number and own registry values were supplied to the pure
+chooser by the tests. The PDO step will supply both from the child's
+hardware key and its SERIALCOMM values.

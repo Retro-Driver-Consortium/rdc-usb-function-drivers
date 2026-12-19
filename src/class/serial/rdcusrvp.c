@@ -5,20 +5,17 @@
  * src/serial/usbcom/usbcomv.c (commit 8f8ad83), placed function by
  * function by the correspondence map
  * scripts/arrival-serial/serial-engine-map.json, its port written for the
- * one binary: the core is in the same image (rdcusrif.h), so there is no
- * table to fetch and no port driver VxD.
+ * image, with registration through the port driver stub (record 0038,
+ * section 11).
  *
- * What it keeps from usbcomv.c: the port functions VCOMM calls, some of
- * them at interrupt time, touch only the port's own state with interrupts
- * off around a queue update and schedule a global event; that event, with
- * PortOpen and PortClose, is the only place the core's entries are called
- * (record 0013, question 186). The receive and transmit queues are
- * VCOMM's PortData queues, worked by the core's queue and flow functions
- * (rdcusrac.c). Operations are handed to the core in call order.
+ * The port functions may run at interrupt time and schedule a global
+ * event. That event, PortOpen and PortClose are the only places that
+ * call the core. Operations reach the core in call order. The receive
+ * and transmit queues are VCOMM's PortData queues.
  *
- * What it adds for the one binary: the ports' names, each added to VCOMM
- * once for the life of the system and served by whichever port is behind
- * it (questions 181, 183 and 184); an admission of the core's entries that
+ * The names VCOMM receives live for the life of the image. The side adds
+ * each name on every initialisation VCOMM makes for its devnode. It has
+ * an admission of the core's entries that
  * the front end's Leaving closes (record 0038, section 2); the core's
  * sessions and runs (record 0013, section 5.1).
  *
@@ -38,16 +35,10 @@
 #define VP_ADMIT_OPEN   1UL     /* entries admitted */
 #define VP_ADMIT_SHUT   2UL     /* from Leaving to Left */
 
-/* Registration with VCOMM (question 181). */
-#define VP_REG_NONE     0UL
-#define VP_REG_DONE     1UL
-#define VP_REG_REFUSED  2UL
-
-/* One name added to VCOMM, kept for the image's life (question 184). */
+/* A binding of a COM number to a port or a draining session. */
 typedef struct VP_SLOT {
-    char            Name[8];        /* "COM<n>", the pointer VCOMM keeps */
     AC_U32          Number;
-    AC_U32          Added;          /* _VCOMM_Add_Port answered nonzero */
+    unsigned long   Devnode;
     RDCUSR_PORT    *Core;           /* the port behind the name, NULL none */
     AC_U32          Caps;
     UCIF_LIMITS     Lim;
@@ -95,7 +86,10 @@ struct RdcuSrVxPort {
 };
 
 static VP_SLOT VpSlots[RDCUSR_VX_NAMES];
-static AC_U32  VpReg, VpRef, VpRefGiven, VpInRegister;
+/* VCOMM retains these addresses even after a port leaves or is renamed. */
+static char VpNames[AC_COM_MAX + 1][8];
+static AC_U32 VpMaxAdded;
+static AC_U32 VpMaxScanned;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                      */
@@ -119,18 +113,6 @@ static void UvZero(void *d, AC_U32 n)
     while (n--) {
         *dd++ = 0;
     }
-}
-
-static int UvNameEq(const char *a, const char *b)
-{
-    while (*a && *b) {
-        if ((*a | 0x20) != (*b | 0x20)) {
-            return 0;
-        }
-        a++;
-        b++;
-    }
-    return *a == *b;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1007,7 +989,7 @@ static int RDCUSR_VXCC PortGetProperties(RDCUSR_VX_PORT *p, RDCUSR_VX_COMMPROP *
 
 static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 in, AC_U32 *out)
 {
-    AC_U32 f, value, i;
+    AC_U32 f, value;
     AC_U8 ch;
 
     switch (fn) {
@@ -1054,13 +1036,8 @@ static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 i
         return UvOk(p);
     case RDCUSR_VX_GETMAXCOM:
         if (out) {
-            value = 0;
             VP_LOCK(f);
-            for (i = 0; i < RDCUSR_VX_NAMES; i++) {
-                if (VpSlots[i].Added && VpSlots[i].Number > value) {
-                    value = VpSlots[i].Number;
-                }
-            }
+            value = VpMaxAdded > VpMaxScanned ? VpMaxAdded : VpMaxScanned;
             VP_UNLOCK(f);
             *out = value ? value - 1 : 0; /* Win16 COM id */
         }
@@ -1331,14 +1308,25 @@ const RDCUSR_VX_FUNCS RdcuSrVxFuncs = {
 /* Open                                                               */
 /* ------------------------------------------------------------------ */
 
-static VP_SLOT *UvSlotOf(const char *name)
+/* VCOMM passes a NUL-terminated name. Bound the read to the size of
+   a name in the image's table. */
+static AC_U32 VpNumberOf(const char *name)
+{
+    AC_U32 len = 0;
+
+    while (len < sizeof(VpNames[0]) && name[len])
+        len++;
+    return AcParsePortName(name, len);
+}
+
+static VP_SLOT *UvSlotOf(AC_U32 number)
 {
     AC_U32 i;
 
     for (i = 0; i < RDCUSR_VX_NAMES; i++) {
-        if (VpSlots[i].Name[0] && UvNameEq(VpSlots[i].Name, name)) {
+        if (number && VpSlots[i].Number == number &&
+            (VpSlots[i].Core || VpSlots[i].Session || VpSlots[i].Opening))
             return &VpSlots[i];
-        }
     }
     return 0;
 }
@@ -1415,15 +1403,12 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
     long rc = RDCUCL_E_GONE, why = 0;
 
     (void)vm;
-    s = name ? UvSlotOf(name) : 0;
-    if (s == 0) {
-        if (err) {
-            *err = (unsigned long)RDCUSR_VX_IE_BADID;
-        }
-        return 0;
-    }
+    i = name ? VpNumberOf(name) : 0;
     VP_LOCK(f);
-    if (s->Session || s->Opening) {
+    s = UvSlotOf(i);
+    if (s == 0) {
+        why = VpNames[i][0] ? RDCUSR_VX_IE_HARDWARE : RDCUSR_VX_IE_BADID;
+    } else if (s->Session || s->Opening) {
         why = RDCUSR_VX_IE_OPEN;
     } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0) {
         why = RDCUSR_VX_IE_HARDWARE;
@@ -1486,20 +1471,72 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
 /* Registration and names (questions 181, 183, 184)                   */
 /* ------------------------------------------------------------------ */
 
-/* DriverControl: the only call kept is the one VCOMM makes from inside
-   _VCOMM_Register_Port_Driver with devnode 0, whose reference data every
-   add then uses (record 0013, section 7.1, unknown 1); its later
-   arguments are not read. Any other call adds nothing: each name is added
-   once, by the side itself. */
+int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag)
+{
+    return bytes == sizeof(*entry) && entry->Size == sizeof(*entry) &&
+           entry->Magic == RDCUSR_VX_ENTRY_MAGIC && entry->Version == RDCUSR_VX_ENTRY_VERSION &&
+           entry->BootTag == tag && entry->ImageBase != 0 && entry->ImageLength != 0 &&
+           entry->ImageLength - 1 <= 0xffffffffUL - entry->ImageBase &&
+           entry->DriverControl >= entry->ImageBase &&
+           entry->DriverControl - entry->ImageBase < entry->ImageLength;
+}
+
+int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
+                      AC_U32 length, AC_U32 tag)
+{
+    entry->Magic = RDCUSR_VX_ENTRY_MAGIC;
+    entry->Version = RDCUSR_VX_ENTRY_VERSION;
+    entry->Size = sizeof(*entry);
+    entry->DriverControl = control;
+    entry->ImageBase = base;
+    entry->ImageLength = length;
+    entry->BootTag = tag;
+    return RdcuVpCheckEntry(entry, sizeof(*entry), tag);
+}
+
+/* VCOMM.H and the port-driver documentation place the name at opposite
+   ends of the last three arguments. An I/O base or IRQ fits in 16 bits,
+   as in the VCOMM probe. Devnode identifies the port even after a rename. */
 void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, unsigned long ref,
                                      unsigned long a, unsigned long b, unsigned long c)
 {
-    (void)a;
+    VP_SLOT *s = 0, *owner;
+    AC_U32 f, i, number;
+    char *name = 0;
+
     (void)b;
-    (void)c;
-    if (fn == RDCUSR_VX_DC_INITIALIZE && devnode == 0 && VpInRegister && !VpRefGiven) {
-        VpRef = ref;
-        VpRefGiven = 1;
+    if (fn != RDCUSR_VX_DC_INITIALIZE || devnode == 0)
+        return;
+    number = a >= 0x10000UL ? VpNumberOf((const char *)a) : 0;
+    if (!number && c >= 0x10000UL)
+        number = VpNumberOf((const char *)c);
+    if (!number)
+        return;
+
+    VP_LOCK(f);
+    owner = UvSlotOf(number);
+    for (i = 0; i < RDCUSR_VX_NAMES; i++) {
+        if (VpSlots[i].Devnode == devnode) {
+            s = &VpSlots[i];
+            break;
+        }
+    }
+    if (s == 0 && owner && owner->Devnode == 0)
+        s = owner;
+    if (s && s->Admit == VP_ADMIT_OPEN && (owner == 0 || owner == s)) {
+        s->Number = number;
+        s->Devnode = devnode;
+        name = VpNames[number];
+        if (!name[0])
+            (void)AcFormatPortName(number, name);
+    }
+    VP_UNLOCK(f);
+
+    if (name && RdcuVxAddPort(ref, name)) {
+        VP_LOCK(f);
+        if (number > VpMaxAdded)
+            VpMaxAdded = number;
+        VP_UNLOCK(f);
     }
 }
 
@@ -1517,86 +1554,60 @@ int RdcuSrVxDecide(int vmm, int nt, int present, unsigned long value)
     return value == 1 ? RDCUSR_VX_ON : RDCUSR_VX_OFF_VALUE;
 }
 
-/* The slot for a port arriving: the lowest-numbered name at or above the
-   lowest number that the side has added and that no port, open or session
-   holds (question 184: a later device is served by the name already
-   added); else a new name, the lowest number at or above it that the side
-   has not added; NULL when the side's names or the numbers are used up. */
-static VP_SLOT *VpPick(AC_U32 minPort)
+/* Caller holds the interrupt lock across the choice and the reservation. */
+static VP_SLOT *VpPick(const AC_PORT_CHOICE *choice)
 {
-    AC_U8 used[32];
-    VP_SLOT *best = 0, *spare = 0;
+    AC_PORT_CHOICE available = *choice;
+    VP_SLOT *spare = 0;
     AC_U32 i, n;
 
-    UvZero(used, sizeof(used));
     for (i = 0; i < RDCUSR_VX_NAMES; i++) {
         VP_SLOT *s = &VpSlots[i];
-        if (s->Name[0] == 0) {
-            if (spare == 0) {
+        if (s->Core == 0 && s->Session == 0 && !s->Opening && s->Admit == VP_ADMIT_NONE) {
+            if (!spare)
                 spare = s;
-            }
-            continue;
-        }
-        used[s->Number >> 3] |= (AC_U8)(1u << (s->Number & 7));
-        if (s->Core == 0 && s->Session == 0 && !s->Opening && s->Admit == VP_ADMIT_NONE &&
-            s->Number >= minPort && (best == 0 || s->Number < best->Number)) {
-            best = s;
+        } else {
+            n = s->Number;
+            available.Foreign[n >> 3] |= (AC_U8)(1u << (n & 7));
         }
     }
-    if (best != 0 || spare == 0) {
-        return best;
-    }
-    n = AcChoosePort(used, 0, minPort);
-    if (n == 0) {
+    n = AcChoosePort(&available);
+    if (!spare || !n)
         return 0;
-    }
     spare->Number = n;
-    (void)AcFormatPortName(n, spare->Name);
+    if (!VpNames[n][0])
+        (void)AcFormatPortName(n, VpNames[n]);
     return spare;
 }
 
-void RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, unsigned long minPort)
+AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
+                       unsigned long devnode)
 {
     VP_SLOT *s;
-    AC_U32 f, fresh, r;
+    AC_U32 f, highest, number = 0;
 
-    if (VpReg == VP_REG_NONE) {
-        VpInRegister = 1;
-        r = RdcuVxRegister();
-        VpInRegister = 0;
-        VpReg = (r != 0 && VpRefGiven) ? VP_REG_DONE : VP_REG_REFUSED;
-        RdcuClUtLog(VpReg == VP_REG_DONE ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                    "rdcusrvp: _VCOMM_Register_Port_Driver %08lx, reference data %s %08lx\n",
-                    (unsigned long)r, VpRefGiven ? "given" : "not given", (unsigned long)VpRef);
+    /* Use the same system names as the chooser, outside the interrupt lock. */
+    for (highest = AC_COM_MAX; highest != 0; highest--) {
+        if ((choice->Foreign[highest >> 3] | choice->Own[highest >> 3]) &
+            (1u << (highest & 7)))
+            break;
     }
-    if (VpReg != VP_REG_DONE) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvp: not registered with VCOMM: the port is not added\n");
-        return;
-    }
-    s = VpPick(minPort);
-    if (s == 0) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvp: no name left for a port\n");
-        return;
-    }
-    fresh = !s->Added;
     VP_LOCK(f);
-    s->Core = info->Port;
-    s->Caps = info->Caps;
-    s->Lim = info->Limits;
-    s->Calls = 0;
-    s->Admit = VP_ADMIT_OPEN;
-    VP_UNLOCK(f);
-    if (fresh) {
-        /* the name added once, for the life of the system: VCOMM has no
-           service that takes a port away (question 184) */
-        r = RdcuVxAddPort(VpRef, s->Name);
-        VP_LOCK(f);
-        s->Added = r != 0;
-        VP_UNLOCK(f);
-        RdcuClUtLog(r != 0 ? RDCUCL_UT_INFO : RDCUCL_UT_ERR, "rdcusrvp: %s added to VCOMM: %08lx\n", s->Name, (unsigned long)r);
-    } else {
-        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrvp: %s served again\n", s->Name);
+    VpMaxScanned = highest;
+    s = VpPick(choice);
+    if (s) {
+        number = s->Number;
+        s->Devnode = devnode;
+        s->Core = info->Port;
+        s->Caps = info->Caps;
+        s->Lim = info->Limits;
+        s->Calls = 0;
+        s->Admit = VP_ADMIT_OPEN;
     }
+    VP_UNLOCK(f);
+    if (!number)
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvp: no name left for a port\n");
+    return number;
 }
 
 static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port)
@@ -1604,11 +1615,23 @@ static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port)
     AC_U32 i;
 
     for (i = 0; i < RDCUSR_VX_NAMES; i++) {
-        if (VpSlots[i].Name[0] && VpSlots[i].Core == port && port != 0) {
+        if (VpSlots[i].Core == port && port != 0) {
             return &VpSlots[i];
         }
     }
     return 0;
+}
+
+void RdcuSrVpDevnode(RDCUSR_PORT *port, unsigned long devnode)
+{
+    AC_U32 f;
+    VP_SLOT *s;
+
+    VP_LOCK(f);
+    s = VpSlotOfCore(port);
+    if (s && s->Admit == VP_ADMIT_OPEN)
+        s->Devnode = devnode;
+    VP_UNLOCK(f);
 }
 
 void RdcuSrVpLeaving(RDCUSR_PORT *port)
@@ -1645,6 +1668,7 @@ void RdcuSrVpLeft(RDCUSR_PORT *port)
     VP_LOCK(f);
     s->Admit = VP_ADMIT_NONE;
     s->Core = 0;
+    s->Devnode = 0;
     if (s->CloseDeferred) {
         p = s->Session;
         s->CloseDeferred = 0;
@@ -1657,12 +1681,6 @@ void RdcuSrVpLeft(RDCUSR_PORT *port)
         s->Session = 0;
         VP_UNLOCK(f);
     }
-    RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrvp: %s has no port behind it\n", s->Name);
-}
-
-unsigned long RdcuSrVpRegistered(void)
-{
-    return VpReg;
 }
 
 const char *RdcuSrVpName(unsigned long n, int *bound)
@@ -1676,5 +1694,5 @@ const char *RdcuSrVpName(unsigned long n, int *bound)
     if (bound) {
         *bound = VpSlots[n].Core != 0;
     }
-    return VpSlots[n].Name;
+    return VpNames[VpSlots[n].Number];
 }

@@ -571,7 +571,7 @@ ULONG RdcuClClockMs(void) { return g_now; }
 /* VMM and VCOMM, for the VCOMM side                                  */
 /* ------------------------------------------------------------------ */
 
-static int g_vxRegs, g_vxAdds, g_vxIrq;
+static int g_vxPublishes, g_vxAdds, g_vxIrq, g_vxKeys, g_vxScans;
 static char g_vxName[8][8];
 
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
@@ -586,16 +586,77 @@ void RDCUSR_VXCC RdcuVxRing0ToWin32(void *ring0, void *win32) { (void)ring0; (vo
 unsigned long RDCUSR_VXCC RdcuVxIrqOff(void) { g_vxIrq++; return 0x200; }
 void RDCUSR_VXCC RdcuVxIrqRestore(unsigned long flags) { (void)flags; g_vxIrq--; }
 
-unsigned long RDCUSR_VXCC RdcuVxRegister(void)
+int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
 {
-    g_vxRegs++;
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0, 0x0C, 0, 0, 0);
+    CHECK(g_vxIrq == 0 && g_vxPublishes == 0);
+    CHECK(RdcuVpCheckEntry(entry, sizeof(*entry), g_now));
+    CHECK(entry->DriverControl == (AC_U32)RdcuVpDriverControl);
+    CHECK(entry->ImageBase == ((AC_U32)RdcuVpDriverControl & ~0xfffUL) && entry->ImageLength == 0x1000);
+    g_vxPublishes++;
     return 1;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path)
+{
+    unsigned long key = 0;
+
+    CHECK(!g_vxIrq);
+    if (parent == RDCUSR_VX_HKLM && strcmp(path, "HARDWARE\\DEVICEMAP\\SERIALCOMM") == 0) {
+        key = 1;
+        g_vxScans++;
+    } else if (parent == RDCUSR_VX_HKLM && strcmp(path, "Enum") == 0)
+        key = 2;
+    else if (parent == 2 && strcmp(path, "MODEM") == 0)
+        key = 3;
+    else if (parent == 3 && strcmp(path, "Device") == 0)
+        key = 4;
+    else if (parent == 4 && strcmp(path, "Instance") == 0)
+        key = 5;
+    if (key)
+        g_vxKeys++;
+    return key;
+}
+
+void RDCUSR_VXCC RdcuVxRegClose(unsigned long key)
+{
+    CHECK(key >= 1 && key <= 5 && g_vxKeys > 0);
+    g_vxKeys--;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegEnumKey(unsigned long key, unsigned long index, char *name)
+{
+    static const char *names[] = { "MODEM", "Device", "Instance" };
+
+    CHECK(g_vxIrq == 0 && key >= 2 && key <= 4);
+    if (index)
+        return 259;
+    strcpy(name, names[key - 2]);
+    return 0;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegPortName(unsigned long key, char *data, unsigned long *bytes)
+{
+    CHECK(g_vxIrq == 0 && key == 5 && *bytes >= 5);
+    strcpy(data, "COM4");
+    *bytes = 5;
+    return 0;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long index,
+                                          char *name, char *data, unsigned long *bytes)
+{
+    CHECK(g_vxIrq == 0 && key == 1 && *bytes >= 5);
+    if (index > 1)
+        return 259;
+    strcpy(name, index ? "Printer" : "Serial");
+    strcpy(data, index ? "LPT5" : "COM3");
+    *bytes = 5;
+    return 0;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)
 {
-    CHECK(ref == 0x0C && g_vxAdds < 8);
+    CHECK(ref == 0x0C && g_vxAdds < 8 && g_vxIrq == 0);
     strcpy(g_vxName[g_vxAdds++], name);
     return 1;
 }
@@ -962,6 +1023,8 @@ static void StartDriver(int vmm, int nt)
     g_vmm = vmm;
     g_nt = nt;
     g_image = NULL;
+    g_drv.DriverStart = (void *)((AC_U32)RdcuVpDriverControl & ~0xfffUL);
+    g_drv.DriverSize = 0x1000;
     CHECK(DriverEntry(&g_drv, &path) == STATUS_SUCCESS);
     CHECK(g_image == (PVOID)&g_drv);
 }
@@ -998,15 +1061,15 @@ static void TestEarlyRemoveWait(void)
     g_noHolds = NULL;
 }
 
-/* Under VMM: the VCOMM side serves a device only with RdcUsbSerialVcomm 1
-   read at its start; registered once, each port's name added once and
-   kept across a removal (record 0013, questions 181 and 184). */
+/* Under VMM the switch gates arrivals. The registry scan skips COM3
+   and COM4 and ignores LPT5. The fake VCOMM adds at each initialization. */
 static void TestVcommStart(void)
 {
     static const ULONG stored[3] = { VCOMM_NONE, 0, 2 };
+    char first[] = "COM5", second[] = "COM6";
     void *vp;
     unsigned long err = 0;
-    int i;
+    int i, scans = g_vxScans;
 
     g_port[0].Caps = UCIF_CAP_LINE;
     g_port[1].Caps = UCIF_CAP_LINE;
@@ -1015,7 +1078,7 @@ static void TestVcommStart(void)
         CHECK(g_drvx.AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
         g_fdo = g_devs[g_ndevs - 1];
         CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
-        CHECK(g_vxRegs == 0 && g_vxAdds == 0);
+        CHECK(g_vxPublishes == 1 && g_vxAdds == 0 && g_vxKeys == 0 && g_vxScans == scans);
         CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
     }
     g_vcommStored = 1;
@@ -1023,8 +1086,10 @@ static void TestVcommStart(void)
     CHECK(g_drvx.AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
     g_fdo = g_devs[g_ndevs - 1];
     CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
-    CHECK(g_vxRegs == 1 && g_vxAdds == 2 && RdcuSrVpRegistered() == 1);
-    CHECK(strcmp(g_vxName[0], "COM3") == 0 && strcmp(g_vxName[1], "COM4") == 0);
+    CHECK(g_vxPublishes == 1 && g_vxAdds == 0 && g_vxKeys == 0);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, 0, 0, (unsigned long)first);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 12, 0x0C, (unsigned long)second, 0, 0);
+    CHECK(g_vxAdds == 2 && strcmp(g_vxName[0], first) == 0 && strcmp(g_vxName[1], second) == 0);
     /* VCOMM opens a name: the core's port opened, then closed */
     vp = RdcuVpPortOpen(g_vxName[1], 1, &err);
     CHECK(vp != NULL && g_port[1].Opens == 1 && g_port[1].SetStates == 1);
@@ -1038,7 +1103,9 @@ static void TestVcommStart(void)
     CHECK(g_drvx.AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
     g_fdo = g_devs[g_ndevs - 1];
     CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
-    CHECK(g_vxRegs == 1 && g_vxAdds == 2);
+    CHECK(g_vxPublishes == 1 && g_vxAdds == 2);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 13, 0x0C, 0, 0, (unsigned long)first);
+    CHECK(g_vxAdds == 3 && strcmp(g_vxName[2], first) == 0);
     CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
     CHECK(g_vxIrq == 0);
     /* the NT tests begin from fresh ports */
