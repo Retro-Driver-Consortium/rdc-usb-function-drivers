@@ -390,6 +390,11 @@ void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
     }
 }
 
+unsigned long RDCUSR_VXCC RdcuVxIdentityAddress(void)
+{
+    return (unsigned long)&VxIdentity;
+}
+
 int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
 {
     VMMHKEY key;

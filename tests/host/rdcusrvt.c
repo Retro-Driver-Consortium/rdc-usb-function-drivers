@@ -1342,6 +1342,27 @@ static void ScanHeader(AC_U8 *image, AC_U32 pe, AC_U32 size)
     StubDword(image, pe + 24 + 56, size);
 }
 
+static void TestImageDump(void)
+{
+    AC_U32 base = ((AC_U32)g_scanImage + 0xfffUL) & ~0xfffUL;
+    AC_U32 lowest = 0;
+    AC_U8 *bytes = (AC_U8 *)base;
+    char hex[33];
+    unsigned int i;
+
+    g_scanFirst = base >> 12;
+    g_scanLast = g_scanFirst + 3;
+    g_scanGap = g_scanFirst + 1;
+    CHECK(RdcuVpPresentRun(base + 0x3010, ScanPage, &lowest) == 2);
+    CHECK(lowest == g_scanFirst + 2);
+
+    for (i = 0; i < 16; i++)
+        bytes[i] = (AC_U8)(i * 17);
+    CHECK(RdcuVpPageHex(g_scanFirst, ScanPage, hex));
+    CHECK(strcmp(hex, "00112233445566778899aabbccddeeff") == 0);
+    CHECK(!RdcuVpPageHex(0xfffffUL, ScanPage, hex));
+}
+
 static void TestFindImage(void)
 {
     AC_U32 base = ((AC_U32)g_scanImage + 0xfffUL) & ~0xfffUL;
@@ -1662,6 +1683,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
     TestDecide();
     TestEntry();
     TestFindImage();
+    TestImageDump();
     TestStubEntry();
     TestArrive();
     TestOpen(&p);

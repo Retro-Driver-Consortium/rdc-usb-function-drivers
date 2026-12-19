@@ -82,6 +82,9 @@ typedef int (RDCUSR_VXCC *RDCUSR_VX_PAGE_QUERY)(unsigned long page);
 int RdcuVpFindImage(AC_U32 control, AC_U32 hintBase, AC_U32 hintLength,
                     RDCUSR_VX_PAGE_QUERY present, AC_U32 *base, AC_U32 *length,
                     RDCUSR_VX_WHY *why);
+/* Refusal diagnostics at VCOMM Begin. A zero count means no lowest page. */
+AC_U32 RdcuVpPresentRun(AC_U32 control, RDCUSR_VX_PAGE_QUERY present, AC_U32 *lowest);
+int RdcuVpPageHex(AC_U32 page, RDCUSR_VX_PAGE_QUERY present, char hex[33]);
 int RDCUSR_VXCC RdcuVpPrepareImage(RDCUSR_VX_ENTRY *entry, AC_U32 identity, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
 int RdcuVpCheckImage(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
 

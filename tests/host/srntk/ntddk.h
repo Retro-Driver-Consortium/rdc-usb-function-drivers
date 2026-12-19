@@ -173,6 +173,9 @@ typedef struct _DRIVER_OBJECT {
     PDRIVER_UNLOAD DriverUnload;
     PVOID DriverStart;
     ULONG DriverSize;
+    ULONG Flags;
+    PVOID DriverSection;
+    NTSTATUS (*DriverInit)(struct _DRIVER_OBJECT *, PUNICODE_STRING);
     PDRIVER_DISPATCH MajorFunction[IRP_MJ_MAXIMUM_FUNCTION + 1];
 } DRIVER_OBJECT, *PDRIVER_OBJECT;
 

@@ -699,6 +699,7 @@ static const char *g_vxNamePointer[24];
 
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block) { free((void *)block); }
+unsigned long RDCUSR_VXCC RdcuVxIdentityAddress(void) { return 0; }
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void) { return g_now; }
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {

@@ -1596,6 +1596,37 @@ int RdcuVpFindImage(AC_U32 control, AC_U32 hintBase, AC_U32 hintLength,
     return VpRefuse(why, RDCUSR_VP_FIND_HEADER, control, first, first - page);
 }
 
+#ifndef RDCUSR_ENTRY_ONLY
+AC_U32 RdcuVpPresentRun(AC_U32 control, RDCUSR_VX_PAGE_QUERY present, AC_U32 *lowest)
+{
+    AC_U32 first = control >> 12;
+    AC_U32 page = first;
+
+    for (; page && first - page < VP_IMAGE_SCAN_PAGES && present(page); page--)
+        *lowest = page;
+    return first - page;
+}
+
+int RdcuVpPageHex(AC_U32 page, RDCUSR_VX_PAGE_QUERY present, char hex[33])
+{
+    static const char digits[] = "0123456789abcdef";
+    const AC_U8 *bytes;
+    unsigned int i;
+    AC_U8 value;
+
+    if (!present(page))
+        return 0;
+    bytes = (const AC_U8 *)(AC_UPTR)(page << 12);
+    for (i = 0; i < 16; i++) {
+        value = bytes[i];
+        hex[2 * i] = digits[value >> 4];
+        hex[2 * i + 1] = digits[value & 15];
+    }
+    hex[32] = 0;
+    return 1;
+}
+#endif
+
 static int VpImageCode(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
                        AC_U32 *codeRva, AC_U32 *codeLength, RDCUSR_VX_WHY *why)
 {
