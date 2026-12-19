@@ -26,8 +26,8 @@
 #define AC_CS_ACM        0x02
 #define AC_CS_UNION      0x06
 
-#define AC_MAX_ALTS      32  /* about 1.3 KiB of stack; kernel stacks are small */
-#define AC_MAX_EPS       4
+#define AC_MAX_ALTS      32  /* bound descriptor scanning stack use */
+#define AC_MAX_EPS       5
 
 typedef struct AC_ALT {
     AC_IFACE If;
@@ -43,6 +43,7 @@ static AC_U16 AcLe16(const AC_U8 *p) { return (AC_U16)(p[0] | (p[1] << 8)); }
 
 static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in);
 static int AcHasBulkPair(const AC_ALT *a);
+static int AcFindEpAfter(const AC_ALT *a, AC_U8 xferType, int in, int prev);
 
 /* Whether the whole configuration walks: its length in *total, or -1. */
 static int AcCheck(const AC_U8 *cfg, AC_U32 len, AC_U32 *total)
@@ -85,9 +86,9 @@ static int AcUseful(const AC_ALT *a)
 /* Fills alts[]; returns the count, or -1 if malformed. A configuration of more
    alternates than the table holds is not refused: those no port can be found
    in give up their places, and past a table of useful ones the rest is left
-   out. Of an alternate's endpoints the first usable one of each type and
-   direction that a port uses is kept. */
-static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)
+   out. Keep the first usable endpoint of each type and direction, plus a
+   second where the selected layout calls for one. */
+static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max, unsigned flags)
 {
     AC_U32 total, off;
     AC_ALT *a = 0;
@@ -102,7 +103,11 @@ static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)
             a = 0;
             if (n >= max) {
                 for (i = 0, k = 0; i < n; i++)
-                    if (AcUseful(&alts[i])) {
+                    if (AcUseful(&alts[i]) ||
+                        ((flags & AC_PORT_CDC_UNION) && alts[i].If.Class == 2) ||
+                        ((flags & AC_PORT_INTERRUPT_RX) &&
+                        AcFindEp(&alts[i], 2, 0) >= 0 &&
+                        AcFindEpAfter(&alts[i], 3, 1, AcFindEp(&alts[i], 3, 1)) >= 0)) {
                         if (k != i)
                             alts[k] = alts[i];
                         k++;
@@ -124,8 +129,13 @@ static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)
         } else if (cfg[off + 1] == AC_DT_ENDPOINT && a != 0) {
             AC_U8 type = (AC_U8)(cfg[off + 3] & 3);
             AC_U16 mp = (AC_U16)(AcLe16(cfg + off + 4) & 0x07FF);
+            int in = cfg[off + 2] & 0x80;
+            int first = AcFindEp(a, type, in);
+            int second = (type == 2 && (flags & AC_PORT_SECOND_BULK)) ||
+                         (type == 3 && in && (flags & AC_PORT_INTERRUPT_RX));
             if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&
-                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {
+                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&
+                 AcFindEpAfter(a, type, in, first) < 0))) {
                 a->EpAddr[a->NumEps] = cfg[off + 2];
                 a->EpAttr[a->NumEps] = cfg[off + 3];
                 a->EpMax[a->NumEps] = mp;
@@ -163,8 +173,13 @@ int AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max)
 /* Index of the first endpoint of `a` with this type/direction, or -1. */
 static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in)
 {
+    return AcFindEpAfter(a, xferType, in, -1);
+}
+
+static int AcFindEpAfter(const AC_ALT *a, AC_U8 xferType, int in, int prev)
+{
     int i;
-    for (i = 0; i < a->NumEps; i++) {
+    for (i = prev + 1; i < a->NumEps; i++) {
         if ((a->EpAttr[i] & 3) == xferType &&
             ((a->EpAddr[i] & 0x80) != 0) == (in != 0) &&
             a->EpMax[i] != 0)
@@ -231,11 +246,17 @@ static int AcRndisIad(const AC_U8 *cfg, AC_U8 number)
 int AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                       AC_FUNC *out, int max)
 {
+    return AcFindVendorPortsEx(cfg, len, notifyFromFirst, 0, out, max);
+}
+
+int AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
+                        unsigned flags, AC_FUNC *out, int max)
+{
     AC_ALT alts[AC_MAX_ALTS];
     int nalts, i, n = 0, firstIntr = -1, k;
     AC_U8 firstIntrIf = 0;
 
-    nalts = AcScan(cfg, len, alts, AC_MAX_ALTS);
+    nalts = AcScan(cfg, len, alts, AC_MAX_ALTS, flags);
     if (nalts < 0)
         return -1;
     for (i = 0; i < nalts; i++) {
@@ -249,11 +270,23 @@ int AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
         const AC_ALT *a = &alts[i];
         AC_FUNC *f = &out[n];
         int bi, bo, ni;
-        if (a->If.Alt != 0 || !AcHasBulkPair(a) || AcClaimed(out, n, a->If.Number))
+        if (a->If.Alt != 0 || AcClaimed(out, n, a->If.Number))
             continue;
         bi = AcFindEp(a, 2, 1);
         bo = AcFindEp(a, 2, 0);
         ni = AcFindEp(a, 3, 1);
+        if (flags & AC_PORT_SECOND_BULK) {
+            if (bi < 0 || bo < 0)
+                continue;
+            bi = AcFindEpAfter(a, 2, 1, bi);
+            bo = AcFindEpAfter(a, 2, 0, bo);
+        }
+        if (flags & AC_PORT_INTERRUPT_RX) {
+            bi = ni < 0 ? -1 : AcFindEpAfter(a, 3, 1, ni);
+        }
+        if (bi < 0 || bo < 0 ||
+            (ni < 0 && (flags & (AC_PORT_INTERRUPT_RX | AC_PORT_REQUIRE_NOTIFY))))
+            continue;
         f->CommIf = f->DataIf = a->If.Number;
         f->CommAlt = f->DataAlt = 0;
         f->BulkIn = a->EpAddr[bi];
@@ -275,6 +308,8 @@ int AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
         f->Caps = AC_CAP_LINE | AC_CAP_BREAK;
         f->Flags = AC_F_COMBINED;
         n++;
+        if (flags & AC_PORT_FIRST_ONLY)
+            break;
     }
     return n;
 }
@@ -285,7 +320,8 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
     AC_ALT alts[AC_MAX_ALTS];
     int n, i, found = 0;
 
-    n = AcScan(cfg, len, alts, AC_MAX_ALTS);
+    n = AcScan(cfg, len, alts, AC_MAX_ALTS,
+               (quirks & AC_Q_REQUIRE_UNION) ? AC_PORT_CDC_UNION : 0);
     if (n < 0)
         return -1;
     if (quirks & AC_Q_IGNORE_DEVICE)
@@ -298,7 +334,8 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
         int haveUnion = 0, haveCm = 0, haveData = 0, j, k;
         AC_U8 uCtl = 0, uSub = 0, cmData = 0, dataNum = 0;
 
-        if (c->If.Class != 0x02 || c->If.SubClass != 0x02)
+        if (c->If.Class != 0x02 ||
+            (c->If.SubClass != 0x02 && !(quirks & AC_Q_REQUIRE_UNION)))
             continue;
         /* Protocol FF is a vendor's own. RNDIS presents its control
            interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite
@@ -362,6 +399,8 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
                 f.Flags |= AC_F_UNION | AC_F_SWAPPED;
             }
         }
+        if ((quirks & AC_Q_REQUIRE_UNION) && (!haveUnion || uCtl != c->If.Number))
+            continue;
         if (!haveData && haveCm && cmData != c->If.Number) {
             dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;
         }
@@ -382,7 +421,7 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
             }
         }
         if (k < 0) {
-            if (!AcHasBulkPair(c))
+            if ((quirks & AC_Q_REQUIRE_UNION) || !AcHasBulkPair(c))
                 continue;           /* no usable data path: not a port */
             k = i;
             f.Flags = (AC_U8)((f.Flags & ~(AC_F_UNION | AC_F_SWAPPED |
@@ -440,7 +479,8 @@ void AcDcbToLine(const AC_DCB *dcb, AC_LINE *line)
 
 long AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC_U8 stop)
 {
-    if (rate == 0 || rate < l->MinBaud || rate > l->MaxBaud)
+    if (rate == 0 || rate < l->MinBaud || rate > l->MaxBaud ||
+        (rate != l->MinBaud && rate < l->MinOtherBaud))
         return AC_IE_BAUDRATE;
     if (bits > 16 || !(l->DataBits & (1UL << bits)))
         return AC_IE_BYTESIZE;
@@ -448,9 +488,19 @@ long AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC
         return AC_IE_BAUDRATE;
     if (parity > 4 || !(l->Parity & (1UL << parity)))
         return AC_IE_DEFAULT;
-    if (stop > 2 || !(l->StopBits & (1UL << stop)))
+    if (stop > 2 || !(l->StopBits & (1UL << stop)) ||
+        ((l->StopBits & UCIF_STOP_UART) &&
+         ((stop == 1 && bits != 5) || (stop == 2 && bits == 5))))
         return AC_IE_DEFAULT;
     return 0;
+}
+
+/* Any context. A paired mode cannot apply receive RTS on its own. */
+int AcFlowSupported(AC_U32 caps, AC_U32 flow)
+{
+    return !(flow & UCIF_FLOW_RTS) ||
+           (!(caps & UCIF_CAP_NORTS) &&
+            (!(caps & UCIF_CAP_PAIRFLOW) || (flow & UCIF_FLOW_CTS)));
 }
 
 AC_U32 AcDcbFlow(const AC_DCB *dcb)
@@ -733,18 +783,30 @@ AC_U32 AcTxPut(const AC_QUEUE *q, const AC_U8 *data, AC_U32 len)
     return n;
 }
 
-AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
+int AcTxFlow(AC_FLOW *flow, AC_U8 *out)
+{
+    if (!flow->FlowPending || (flow->Status & AC_fCtsHold))
+        return 0;
+    *out = flow->FlowChar;
+    flow->FlowPending = 0;
+    return 1;
+}
+
+void AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte)
+{
+    /* A newer flow transition takes precedence over the returned byte. */
+    if (!flow->FlowPending) {
+        flow->FlowChar = byte;
+        flow->FlowPending = 1;
+    }
+}
+
+AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
 {
     AC_U32 n = 0;
 
-    /* A CTS hold stops even the XON/XOFF and TransmitCommChar bytes: they
-       are subject to flow control too. */
     if (max == 0 || (flow->Status & AC_fCtsHold))
         return 0;
-    if (flow->FlowPending) {
-        out[n++] = flow->FlowChar;
-        flow->FlowPending = 0;
-    }
     if ((flow->Status & AC_fTximmed) && n < max) {
         out[n++] = flow->Immediate;
         flow->Status &= ~AC_fTximmed;
@@ -758,6 +820,16 @@ AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
         }
     }
     return n;
+}
+
+AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
+{
+    AC_U32 n;
+
+    if (max == 0)
+        return 0;
+    n = (AC_U32)AcTxFlow(flow, out);
+    return n + AcTxData(q, flow, out + n, max - n);
 }
 
 void AcQueueClear(const AC_QUEUE *q)

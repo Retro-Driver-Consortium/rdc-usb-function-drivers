@@ -28,12 +28,20 @@ KINDS = ("insert", "delete", "replace")
 STRING = re.compile(r'"(\\.|[^"\\])*"')
 
 
+class RangeMap(dict):
+    """Keep the map's location outside the serializable mapping."""
+
+    def __init__(self, values, path):
+        super().__init__(values)
+        self.directory = os.path.dirname(os.path.abspath(path))
+
+
 def map_path(m):
     """The rename map the range map names (rename_map, relative to the
     range map's folder), else the empty one."""
     if not m.get("rename_map"):
         return EMPTY_MAP
-    return os.path.normpath(os.path.join(m.get("_dir", HERE), m["rename_map"]))
+    return os.path.normpath(os.path.join(getattr(m, "directory", HERE), m["rename_map"]))
 
 
 def source_repo(args, m):
@@ -450,8 +458,7 @@ def overlap_errors(plan):
 
 
 def read_plan(map_path, repo=None):
-    m = read_json(map_path)
-    m["_dir"] = os.path.dirname(os.path.abspath(map_path))
+    m = RangeMap(read_json(map_path), map_path)
     sources = {}
     local = m.get("local_sources")
     if local is None and (not repo or not m.get("source_commit")):

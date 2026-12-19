@@ -63,7 +63,7 @@ struct RdcuSrVxPort {
     AC_U32          Magic;
     VP_SLOT        *Slot;
     RDCUSR_PORT    *Core;           /* the core's port of this session */
-    UCIF_FILTERED_RX  Cb;
+    UCIF_FLOW_REQUEUE  Cb;
     AC_DCB          Dcb;
     AC_FLOW         Flow;
     AC_QUEUE        RxQ, TxQ;
@@ -87,6 +87,7 @@ struct RdcuSrVxPort {
     UCIF_OP         Ops[RDCUSR_VX_OPS];
     AC_U32          OpHead, OpCount;
     AC_U32          Kick;
+    AC_U32          FlowSerial;
     AC_U32          CheckNotify;
     AC_U32          EventHandle;
     AC_U32          TimeoutHandle;
@@ -386,16 +387,17 @@ static long UvHandOwed(RDCUSR_VX_PORT *p, AC_U32 closing)
     return 0;
 }
 
-/* The only place that calls the core's entries after PortOpen and before
-   PortClose; a global event, not at interrupt time (question 186). */
+/* The queued entries run in a global event (question 186). The receive
+   callback can hand a newer flow change directly to the core. */
 static void UvEvent(RDCUSR_VX_PORT *p)
 {
-    AC_U32 f, kick, check, handed = 0, owed, empty, full = 0;
+    AC_U32 f, kick, serial, check, handed = 0, owed, empty, full = 0;
     UCIF_OP op;
 
     VP_LOCK(f);
     p->EventHandle = 0;
     kick = p->Kick;
+    serial = p->FlowSerial;
     p->Kick = 0;
     check = p->CheckNotify;
     p->CheckNotify = 0;
@@ -441,7 +443,7 @@ static void UvEvent(RDCUSR_VX_PORT *p)
             kick |= UCK_TX;
         }
         if (kick) {
-            (void)RdcuSrKick(p->Core, kick);
+            (void)RdcuSrKickOrdered(p->Core, kick, serial);
         }
         VpExit(p);
     }
@@ -479,13 +481,22 @@ static unsigned long UvRxFilter(void *ctx, unsigned long run, unsigned char *dat
                                 unsigned long len)
 {
     RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
-    AC_U32 actions = 0, f;
+    AC_U32 actions = 0, f, before, changed, serial = 0;
 
     (void)run;
     VP_LOCK(f);
+    before = p->Flow.Status;
     if (!p->Closing)
         len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
+    changed = (before ^ p->Flow.Status) & AC_fXoffHold;
+    before = p->Flow.Status;
+    if (changed) {
+        serial = ++p->FlowSerial;
+        p->Kick &= ~(UCK_TX_HOLD | UCK_TX_RESUME);
+    }
     VP_UNLOCK(f);
+    if (changed)
+        (void)RdcuSrKickOrdered(p->Core, (before & AC_fXoffHold) ? UCK_TX_HOLD : UCK_TX_RESUME, serial);
     if (actions & AC_RX_KICK_TX)
         UvKick(p, UCK_TX);
     return len;
@@ -523,6 +534,33 @@ static unsigned long UvRxData(void *ctx, unsigned long run, const unsigned char 
     return n;
 }
 
+/* Session callback, with the upper port lock acquired here. */
+static int UvFlowPull(void *ctx, unsigned long run, unsigned char *byte)
+{
+    RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
+    AC_U32 f;
+    int have;
+
+    (void)run;
+    VP_LOCK(f);
+    have = !p->Closing && !p->SysGone && !(p->OpCount || p->SetOwed || p->CtlOwed) &&
+           AcTxFlow(&p->Flow, byte);
+    VP_UNLOCK(f);
+    return have;
+}
+
+/* Session callback, with the upper port lock acquired here. */
+static void UvFlowRequeue(void *ctx, unsigned long run, unsigned char byte)
+{
+    RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
+    AC_U32 f;
+
+    (void)run;
+    VP_LOCK(f);
+    AcTxFlowRequeue(&p->Flow, byte);
+    VP_UNLOCK(f);
+}
+
 static unsigned long UvTxPull(void *ctx, unsigned long run, unsigned char *buf, unsigned long max)
 {
     RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
@@ -537,7 +575,8 @@ static unsigned long UvTxPull(void *ctx, unsigned long run, unsigned char *buf, 
     before = p->Pd.QOutCount;
     /* A chip's data waits behind the settings queued before it. */
     n = ((p->Caps & UCIF_CAP_FLOW) && (p->OpCount || p->SetOwed || p->CtlOwed)) ? 0
-        : AcTxPull(&p->TxQ, &p->Flow, buf, max);
+        : (p->Caps & UCIF_CAP_FLOW_TX) ? AcTxData(&p->TxQ, &p->Flow, buf, max)
+                                      : AcTxPull(&p->TxQ, &p->Flow, buf, max);
     VP_UNLOCK(f);
     if (n && p->TxTrigger != RDCUSR_VX_NOTIFY_OFF && before >= p->TxTrigger) {
         UvNotifyTx(p);
@@ -693,6 +732,10 @@ static int RDCUSR_VXCC PortSetCommState(RDCUSR_VX_PORT *p, AC_DCB *dcb, AC_U32 m
     if (rc) {
         VP_UNLOCK(f);
         return UvFail(p, rc);
+    }
+    if (!AcFlowSupported(p->Caps, AcDcbFlow(&nd))) {
+        VP_UNLOCK(f);
+        return UvFail(p, RDCUSR_VX_IE_DEFAULT);
     }
     p->Dcb = nd;
     if (mask & AC_mBitMask) {
@@ -983,6 +1026,8 @@ static int RDCUSR_VXCC PortGetProperties(RDCUSR_VX_PORT *p, RDCUSR_VX_COMMPROP *
                              RDCUSR_VX_PCF_PARITY_CHECK | RDCUSR_VX_PCF_XONXOFF | RDCUSR_VX_PCF_SETXCHAR |
                              RDCUSR_VX_PCF_TOTALTIMEOUTS | RDCUSR_VX_PCF_INTTIMEOUTS |
                              RDCUSR_VX_PCF_SPECIALCHARS;
+    if (p->Caps & UCIF_CAP_NORTS)
+        cp->dwProvCapabilities &= ~RDCUSR_VX_PCF_RTSCTS;
     cp->dwSettableParams = RDCUSR_VX_SP_PARITY | RDCUSR_VX_SP_BAUD | RDCUSR_VX_SP_DATABITS |
                            RDCUSR_VX_SP_STOPBITS | RDCUSR_VX_SP_HANDSHAKING | RDCUSR_VX_SP_PARITY_CHECK |
                            RDCUSR_VX_SP_RLSD;
@@ -1012,16 +1057,26 @@ static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 i
 
     switch (fn) {
     case RDCUSR_VX_SETXOFF:
-        VP_LOCK(f);
-        p->Flow.Status |= AC_fXoffHold;
-        VP_UNLOCK(f);
-        return UvOk(p);
     case RDCUSR_VX_SETXON:
+    {
+        AC_U32 serial, kick;
+
         VP_LOCK(f);
-        p->Flow.Status &= ~AC_fXoffHold;
+        if (fn == RDCUSR_VX_SETXOFF) {
+            p->Flow.Status |= AC_fXoffHold;
+            kick = UCK_TX_HOLD;
+        } else {
+            p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
+            kick = UCK_TX | UCK_TX_RESUME;
+        }
+        serial = ++p->FlowSerial;
         VP_UNLOCK(f);
-        UvKick(p, UCK_TX);
+        if (VpEnter(p)) {
+            (void)RdcuSrKickOrdered(p->Core, kick, serial);
+            VpExit(p);
+        }
         return UvOk(p);
+    }
     case RDCUSR_VX_SETRTS:
     case RDCUSR_VX_CLRRTS:
     case RDCUSR_VX_SETDTR:
@@ -1389,14 +1444,18 @@ static RDCUSR_VX_PORT *UvNew(VP_SLOT *s)
     AcDefaultDcb(&p->Dcb, p->OwnRxSize);
     p->WireDtr = 1;
     p->WireRts = 1;
-    p->Cb.Base.Size = sizeof(p->Cb);
-    p->Cb.Base.Context = p;
-    p->Cb.Base.RxData = UvRxData;
-    p->Cb.Filter = UvRxFilter;
-    p->Cb.Base.TxPull = UvTxPull;
-    p->Cb.Base.TxDone = UvTxDone;
-    p->Cb.Base.SerialState = UvSerialState;
-    p->Cb.Base.Gone = UvGone;
+    p->Cb.Tx.Rx.Rx.Base.Size = (p->Caps & UCIF_CAP_FLOW_TX) ? sizeof(p->Cb) : sizeof(p->Cb.Tx.Rx.Rx);
+    p->Cb.Tx.Rx.Packet = NULL;
+    p->Cb.Tx.Rx.FilterPacket = NULL;
+    p->Cb.Tx.FlowPull = UvFlowPull;
+    p->Cb.FlowRequeue = UvFlowRequeue;
+    p->Cb.Tx.Rx.Rx.Base.Context = p;
+    p->Cb.Tx.Rx.Rx.Base.RxData = UvRxData;
+    p->Cb.Tx.Rx.Rx.Filter = UvRxFilter;
+    p->Cb.Tx.Rx.Rx.Base.TxPull = UvTxPull;
+    p->Cb.Tx.Rx.Rx.Base.TxDone = UvTxDone;
+    p->Cb.Tx.Rx.Rx.Base.SerialState = UvSerialState;
+    p->Cb.Tx.Rx.Rx.Base.Gone = UvGone;
     return p;
 }
 
@@ -1452,7 +1511,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
             rc = RDCUCL_E_GONE;
             break;
         }
-        rc = RdcuSrOpen(p->Core, &p->Cb.Base);
+        rc = RdcuSrOpen(p->Core, &p->Cb.Tx.Rx.Rx.Base);
         if (rc == 0) {
             VP_LOCK(f);
             s->Session = p;

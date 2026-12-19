@@ -62,6 +62,7 @@ typedef struct UC_XFER {
     ULONG           PacketCount, PacketAt;
     UCHAR           Held;           /* IN: completed, not yet all delivered */
     UCHAR           Drop;           /* IN: purged or closed while being delivered */
+    UCHAR           FlowByte;       /* automatic XON/XOFF transfer */
     UCHAR           Internal;       /* a simulated break byte, outside the upper queue */
     UCHAR           Kept;           /* completed RDCUCL_E_KEPT: never ours again */
     UCHAR           Index;
@@ -81,9 +82,10 @@ struct RdcuSrPort {
     AC_CHIP         Chip;
     ULONG           TxHeaderSize;
     ULONG           Caps;           /* UCIF_CAP_* */
+    UCIF_LIMITS Limits;                  /* capabilities published at attach */
     ULONG           Quirks;
     RDCUCL_PIPE    *InPipe, *OutPipe, *NotifyPipe;
-    ULONG           RxTransfers, RxSize, NotifySize;
+    ULONG           RxTransfers, RxSize, NotifySize, RxPacketStride;
     ULONG           Refs;           /* the instance's and the open session's */
     BOOLEAN         Dead;           /* Detach has let it go: no host, no lock */
     BOOLEAN         KeepMem;        /* a transfer kept: never freed */
@@ -105,6 +107,8 @@ struct RdcuSrPort {
     ULONG           Goings;         /* submits and pipe resets holding pipe handles */
     ULONG           ClosesLeft;     /* closes still queued or running */
     UCIF_CALLBACKS  Cb;
+    int (*FlowPull)(void *, unsigned long, unsigned char *);
+    void (*FlowRequeue)(void *, unsigned long, unsigned char);
     UCIF_RX_FILTER  RxFilter;
     unsigned long (*RxFilterPacket)(void *, unsigned long, unsigned short, unsigned char *, unsigned long);
     long (*RxPacket)(void *, unsigned long, unsigned short, int, const unsigned char *, unsigned long);
@@ -138,6 +142,21 @@ struct RdcuSrPort {
     UCHAR           Note[UC_NOTE_JOIN]; /* a notification's packets joined */
     ULONG           NoteLen;
 
+    int             IoGrant;        /* status gives one RX or TX opportunity */
+    BOOLEAN         TxFlow;
+    UCHAR           TxFlowByte, TxFlowWire;
+    ULONG           TxStaged;       /* bytes waiting for device admission */
+    ULONG           TxEpoch;        /* invalidates an admission in flight */
+    BOOLEAN         TxChecking;
+    BOOLEAN         TxHeld;        /* software XOFF covers a staged pull too */
+    ULONG TxFlowSerial;
+    BOOLEAN         DrivenIo;
+    BOOLEAN         SoftRts;
+    BOOLEAN         RxFlowActive;  /* a one-request receive throttle is in flight */
+    BOOLEAN         RxFlowValue;   /* the last confirmed receive throttle */
+    BOOLEAN         RxFlowTarget;
+    BOOLEAN         RxFlowRetry;
+    ULONG           RxFlowRetryAt;
     BOOLEAN         CtlBusy;        /* a control transfer is running (Work) */
     UCHAR           CtlData[UC_CONTROL_DATA];
     ULONG           CtlLen;         /* IN bytes the last step returned */

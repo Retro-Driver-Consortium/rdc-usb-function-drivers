@@ -10,7 +10,7 @@
 ; The CDC-ACM ids are the boards of usb-wdm-free's boardids.txt with the Uno
 ; and the Pico, as src/class/inf/rdcucdc.inf lists them; the CDC class match
 ; and the manual model are that file's form. The module tables supply the
-; bridge ids (design record 0013, section 17). The CDC board lists are
+; bridge ids (design record 0013, sections 17 and 18). The CDC board lists are
 ; separate because those devices bind through the CDC-ACM protocol.
 ;
 ; The class match names the ACM subclass with each protocol an ACM port
@@ -247,6 +247,36 @@ DriverVer=@DRIVERVER_DATE@,0.1.9.0
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA7B
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA70
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA71
+%Mct%=RDCUSER,USB\VID_0711&PID_0210
+%Mct%=RDCUSER,USB\VID_0711&PID_0230
+%Mct%=RDCUSER,USB\VID_0711&PID_0200
+%Mct%=RDCUSER,USB\VID_050D&PID_0109
+%Belkin%=RDCUSER,USB\VID_050D&PID_0103
+%Belkin%=RDCUSER,USB\VID_056C&PID_8007
+%Belkin%=RDCUSER,USB\VID_0565&PID_0001
+%Belkin%=RDCUSER,USB\VID_0921&PID_1000
+%Belkin%=RDCUSER,USB\VID_0921&PID_1200
+%Belkin%=RDCUSER,USB\VID_050D&PID_1203
+%Ark%=RDCUSER,USB\VID_6547&PID_0232
+%Ark%=RDCUSER,USB\VID_18EC&PID_3118
+%Oti%=RDCUSER,USB\VID_0EA0&PID_6858
+
+%Fintek%=RDCUSER,USB\VID_1934&PID_0706
+%MosChip%=RDCUSER,USB\VID_9710&PID_7715
+%MosChip%=RDCUSER,USB\VID_9710&PID_7720
+%MosChip%=RDCUSER,USB\VID_9710&PID_7820
+%MosChip%=RDCUSER,USB\VID_9710&PID_7840
+%Exar%=RDCUSER,USB\VID_04E2&PID_1400
+%Exar%=RDCUSER,USB\VID_04E2&PID_1401
+%Exar%=RDCUSER,USB\VID_04E2&PID_1402
+%Exar%=RDCUSER,USB\VID_04E2&PID_1403
+%Exar%=RDCUSER,USB\VID_04E2&PID_1410
+%Exar%=RDCUSER,USB\VID_04E2&PID_1411
+%Exar%=RDCUSER,USB\VID_04E2&PID_1412
+%Exar%=RDCUSER,USB\VID_04E2&PID_1414
+%Exar%=RDCUSER,USB\VID_04E2&PID_1420
+%Exar%=RDCUSER,USB\VID_04E2&PID_1422
+%Exar%=RDCUSER,USB\VID_04E2&PID_1424
 %Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_00
 %Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_01
 %Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_02
@@ -301,4 +331,11 @@ Ch9102="WCH CH9102 USB serial (RDC)"
 Ftdi="FTDI USB serial (RDC)"
 Pl2303="Prolific PL2303 USB serial (RDC)"
 Cp210x="Silicon Labs CP210x USB serial (RDC)"
+Mct="MCT U232 USB serial (RDC)"
+Belkin="Belkin and Peracom USB serial (RDC)"
+Ark="ARK3116 USB serial (RDC)"
+Oti="OTi6858 USB serial (RDC)"
+Fintek="Fintek F81232 USB serial (RDC)"
+MosChip="MosChip USB serial (RDC)"
+Exar="Exar USB serial (RDC)"
 Manual="USB serial bridge (manual selection) (RDC)"

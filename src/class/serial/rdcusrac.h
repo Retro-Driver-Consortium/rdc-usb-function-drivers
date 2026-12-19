@@ -49,6 +49,7 @@ typedef unsigned long  AC_UPTR;
 #define AC_Q_CONTROL_LINE_STATE 0x0010
 #define AC_Q_CLEAR_HALT        0x0020
 #define AC_Q_SEND_ZERO_PACKET  0x0040
+#define AC_Q_REQUIRE_UNION     0x0080  /* communication interface and forward Union */
 
 #define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */
 #define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */
@@ -96,6 +97,14 @@ int  AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
  * endpoint, or with `notifyFromFirst` (the PL2303) the first one of
  * interface 0 when it has none. Returns the count or -1 if malformed.
  */
+#define AC_PORT_INTERRUPT_RX   0x01
+#define AC_PORT_REQUIRE_NOTIFY 0x02
+#define AC_PORT_SOFT_RTS       0x04
+#define AC_PORT_SECOND_BULK    0x08
+#define AC_PORT_FIRST_ONLY     0x10
+#define AC_PORT_CDC_UNION      0x20
+int  AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
+                         unsigned flags, AC_FUNC *out, int max);
 int  AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                        AC_FUNC *out, int max);
 
@@ -201,6 +210,7 @@ void   AcDcbToLine(const AC_DCB *dcb, AC_LINE *line);
 long   AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC_U8 stop);
 
 /* The UCOP_FLOW value a DCB asks for (ucif.h UCIF_FLOW_*). */
+int    AcFlowSupported(AC_U32 caps, AC_U32 flow); /* any context */
 AC_U32 AcDcbFlow(const AC_DCB *dcb);
 
 /* Default DCB for a new port: 9600 8N1, DTR and RTS enabled. */
@@ -357,6 +367,9 @@ AC_U32 AcTxPut(const AC_QUEUE *q, const AC_U8 *data, AC_U32 len);
  * TransmitCommChar byte, then the queue unless an XOFF or CTS (a chip's
  * fOutxCtsFlow done in the VxD, design 6.3) holds it.
  */
+int AcTxFlow(AC_FLOW *flow, AC_U8 *out);
+void AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte);
+AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 
 /* Discards a queue's contents. */

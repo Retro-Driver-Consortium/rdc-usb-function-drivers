@@ -28,6 +28,10 @@ typedef struct FakeSrState {
     ULONG           Count;          /* control requests sent, all */
     ULONG           FailAt;         /* the Nth from now STALLs, 0 none */
     BOOLEAN         FailAll;
+    ULONG           FailAgain;      /* requests after the first injected failure */
+    ULONG           DelayAt;        /* requests until a control waits */
+    BOOLEAN         ArkDma;
+    UCHAR           MosSp;
     UCHAR           PartNum;        /* CP210x GET_PARTNUM */
     UCHAR           CommErrors;     /* CP210x GET_COMM_STATUS error word low byte */
     UCHAR           ModemStatus;    /* CP210x GET_MDMSTS */
@@ -39,6 +43,10 @@ typedef struct FakeSrState {
     UCHAR           ChStatus;       /* CH341 register 0706h, the modem lines active low */
     UCHAR           ChProbeTimeouts; /* CH341: so many BREAK register probes (0005h) time out first */
     UCHAR           ChProbeShort;   /* CH341: so many of them answer one byte first */
+    UCHAR           OtiStatus[8];
+    UCHAR           OtiDeny;
+    BOOLEAN         OtiDelayEcho;
+    BOOLEAN         OtiShortCheck, FinShortClock;
     UCHAR           ChDivisorFails; /* CH341: so many divisor writes time out first */
 } FAKE_SR;
 
@@ -52,6 +60,8 @@ void FakeSrFtdiDual(USHORT bcd);
 void FakeSrPl2303(USHORT bcd_usb, USHORT bcd, UCHAR cls);
 void FakeSrCp210x(UCHAR part, UCHAR interfaces);
 void FakeSrCh34x(UCHAR version);
+void FakeSrOti(void);
+void FakeSrMct(void);
 
 /* The derived fake lower edge's hook: a control transfer is being sent. */
 void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length);

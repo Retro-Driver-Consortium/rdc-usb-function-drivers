@@ -81,6 +81,13 @@ $Files = [ordered]@{
     "rdcusrpl.c" = "$Mod\pl2303\rdcusrpl.c"
     "rdcusrcp.c" = "$Mod\cp210x\rdcusrcp.c"
     "rdcusrcx.c" = "$Mod\ch34x\rdcusrcx.c"
+    "rdcusrmt.c" = "$Mod\mct_u232\rdcusrmt.c"
+    "rdcusrbs.c" = "$Mod\belkin_sa\rdcusrbs.c"
+    "rdcusrar.c" = "$Mod\ark3116\rdcusrar.c"
+    "rdcusrot.c" = "$Mod\oti6858\rdcusrot.c"
+    "rdcusrfn.c" = "$Mod\f81232\rdcusrfn.c"
+    "rdcusrmc.c" = "$Mod\moschip\rdcusrmc.c"
+    "rdcusrxr.c" = "$Mod\xr_serial\rdcusrxr.c"
 }
 $CoreFiles = @("rdcusrac.c", "rdcusrch.c")
 $EngineFiles = @("rdcusrpt.c", "rdcusrcl.c")
@@ -134,6 +141,117 @@ $UpperMutants = @(
 )
 
 $Mutants = @(
+    @{ Name = "fintek-short-clock"; File = "rdcusrfn.c"; Rule = "a short clock read succeeds";
+       Edits = @(, @("return FinWrite(s, 0x106, (AC_U8)((in[0] & 0xFC) | clock));${NL}        return AC_STEP_FAIL;",
+                     "return FinWrite(s, 0x106, (AC_U8)((in[0] & 0xFC) | clock));${NL}        return AC_STEP_DONE;")) },
+    @{ Name = "fintek-error-priority"; File = "rdcusrfn.c"; Rule = "one character reports all asserted error bits";
+       Edits = @(, @("    if (errors & 0x10)$NL        errors &= (AC_U8)~0x0C;$NL    else if (errors & 4)$NL        errors &= (AC_U8)~8;$NL", "")) },
+    @{ Name = "fintek-clock"; File = "rdcusrfn.c"; Rule = "the 24 MHz baud clock selects the wrong source";
+       Edits = @(, @("{ 0, 3, 1, 2 }", "{ 0, 3, 1, 0 }")) },
+    @{ Name = "fintek-rx"; File = "rdcusrfn.c"; Rule = "status bytes are delivered instead of received data";
+       Edits = @(, @("buf[count++] = buf[off + i + 1];", "buf[count++] = buf[off + i];")) },
+    @{ Name = "fintek-deferred-status"; File = "rdcusrpt.c"; Rule = "a notification cannot schedule a status read";
+       Edits = @(, @("if (result == AC_NOTIFY_POLL) {$NL                if (UcLive(p)) {$NL                    p->PollDue = TRUE;", "if (result == AC_NOTIFY_POLL) {$NL                if (UcLive(p)) {$NL                    p->PollDue = FALSE;")) },
+    @{ Name = "fintek-status-interrupt"; File = "rdcusrfn.c"; Rule = "a modem status interrupt does not request a poll";
+       Edits = @(, @("return AC_NOTIFY_POLL;", "return 0;")) },
+    @{ Name = "moschip-open-reset"; File = "rdcusrmc.c"; Rule = "MCS78 opens without resetting the bulk pipes";
+       Edits = @(, @("(void)c;$NL    return 1;$NL}", "return c->Channel == 2;$NL}")) },
+    @{ Name = "flow-pull-purge"; File = "rdcusrpt.c"; Rule = "purge loses a flow byte pulled before staging";
+       Edits = @(, @("p->FlowRequeue(cb.Context, run, byte);", "(void)byte;")) },
+    @{ Name = "moschip-clock"; File = "rdcusrmc.c"; Rule = "the selected baud clock is dropped";
+       Edits = @(, @("(clk << 4)", "(clk << 3)")) },
+    @{ Name = "moschip-parallel-pair"; File = "rdcusrmc.c"; Rule = "the MCS7715 selects the parallel endpoint pair";
+       Edits = @(, @("AC_PORT_FIRST_ONLY | AC_PORT_SECOND_BULK", "AC_PORT_FIRST_ONLY")) },
+    @{ Name = "moschip-handshake"; File = "rdcusrmc.c"; Rule = "the lead UART does not receive its handshake select";
+       Edits = @(, @("(AC_U8)(in[0] | 2)", "(AC_U8)(in[0] | 1)")) },
+    @{ Name = "exar-fraction"; File = "rdcusrxr.c"; Rule = "the divisor loses its fractional clock mask";
+       Edits = @(, @("(1536000000UL / lc.Rate) & 31", "(1536000000UL / lc.Rate) & 0")) },
+    @{ Name = "exar-modem-polarity"; File = "rdcusrxr.c"; Rule = "active-low DCD is interpreted backwards";
+       Edits = @(, @("((in[0] & 2) ? 0 : AC_SS_DCD)", "((in[0] & 2) ? AC_SS_DCD : 0)")) },
+    @{ Name = "exar-union"; File = "rdcusrxr.c"; Rule = "the Exar module skips CDC pairing";
+       Edits = @(, @("0, 1, AC_PORT_CDC_UNION, g_Ids", "0, 1, 0, g_Ids")) },
+    @{ Name = "mct-out-limit"; File = "rdcusrmt.c"; Rule = "the U232-P25 is sent more than 16 bytes";
+       Edits = @(, @("c->Pid == 0x0230 ? 16 : 0", "c->Pid == 0x0230 ? 32 : 0")) },
+    @{ Name = "mct-rts-throttle"; File = "rdcusrmt.c"; Rule = "a full receive queue leaves RTS asserted";
+       Edits = @(, @("lines &= (AC_U16)~2;", "lines |= 2;")) },
+    @{ Name = "mct-cts-gate"; File = "rdcusrmt.c"; Rule = "the CTS request ignores flow settings";
+       Edits = @(, @("(AC_U8)((c->Flags & AC_CF_CTSFLOW) != 0)", "(AC_U8)0")) },
+    @{ Name = "belkin-old-rts"; File = "rdcusrbs.c"; Rule = "early firmware is given RTS handshaking";
+       Edits = @(, @("!c->Part && (value & UCIF_FLOW_RTS)", "value & UCIF_FLOW_RTS")) },
+    @{ Name = "ark-irda"; File = "rdcusrar.c"; Rule = "the infrared adapter starts in RS232 mode";
+       Edits = @(, @("c->Pid == 0x3118", "c->Pid == 0x3128")) },
+    @{ Name = "ark-high-rate"; File = "rdcusrar.c"; Rule = "the 921600 baud register extension is dropped";
+       Edits = @(, @("rate == 921600 ? 2", "rate == 921600 ? 0")) },
+    @{ Name = "ark-failed-latch"; File = "rdcusrar.c"; Rule = "a failed latch write lets a divisor byte reach TX";
+       Edits = @(, @("*step >= 2 && *step <= 5", "*step >= 3 && *step <= 5")) },
+    @{ Name = "mct-endpoint-order"; File = "rdcusrac.c"; Rule = "status and receive endpoints are reversed";
+       Edits = @(, @("bi = ni < 0 ? -1 : AcFindEpAfter(a, 3, 1, ni);", "bi = ni; ni = AcFindEpAfter(a, 3, 1, bi);")) },
+    @{ Name = "ark-dma-disable"; File = "rdcusrar.c"; Rule = "the divisor bank is selected after DMA disable failed";
+       Edits = @(, @("!ok && *step == 1", "!ok && *step == 0")) },
+    @{ Name = "ark-normal-restore"; File = "rdcusrar.c"; Rule = "normal LCR failure skips recovery";
+       Edits = @(, @("*step >= 2 && *step <= 5", "*step >= 2 && *step <= 4")) },
+    @{ Name = "ark-recovery-restore"; File = "rdcusrar.c"; Rule = "recovery LCR failure leaves the port live";
+       Edits = @(, @("case 9:$NL        if (!ok)$NL            return AC_STEP_FAIL;", "case 9:$NL        if (!ok)$NL            return AC_STEP_DONE;")) },
+    @{ Name = "ark-stop-port"; File = "rdcusrpt.c"; Rule = "failed LCR recovery leaves the session running";
+       Edits = @(, @("p->Gone = p->GoneOwed = TRUE;", "p->GoneOwed = TRUE;")) },
+    @{ Name = "mct-rts-retry"; File = "rdcusrpt.c"; Rule = "failed RTS is treated as confirmed";
+       Edits = @(, @("p->RxFlowRetry = (BOOLEAN)!p->CtlOk;", "p->RxFlowRetry = FALSE;")) },
+    @{ Name = "uart-stop-width"; File = "rdcusrac.c"; Rule = "the shared selector accepts either stop count at every width";
+       Edits = @(, @("(stop == 1 && bits != 5) || (stop == 2 && bits == 5)", "(stop == 1 && bits == 0) || (stop == 2 && bits == 0)")) },
+    @{ Name = "belkin-rts-cap"; File = "rdcusrbs.c"; Rule = "early firmware accepts receive RTS handshake";
+       Edits = @(, @("(c->Part ? UCIF_CAP_NORTS : 0)", "(c->Part ? 0 : UCIF_CAP_NORTS)")) },
+    @{ Name = "oti-rts-cap"; File = "rdcusrot.c"; Rule = "manual RTS is advertised as receive handshake";
+       Edits = @(, @("UCIF_CAP_CTSNOW | UCIF_CAP_NORTS", "UCIF_CAP_CTSNOW")) },
+    @{ Name = "fintek-rts-cap"; File = "rdcusrfn.c"; Rule = "manual RTS is advertised as receive handshake";
+       Edits = @(, @("return UCIF_CAP_NORTS;", "return 0;")) },
+    @{ Name = "paired-rts-alone"; File = "rdcusrac.c"; Rule = "paired hardware accepts receive RTS alone";
+       Edits = @(, @("(flow & UCIF_FLOW_CTS)))", "(flow & UCIF_FLOW_RTS)))")) },
+    @{ Name = "oti-poll-revokes-grant"; File = "rdcusrpt.c"; Rule = "status from a newer poll cannot revoke a transmit grant";
+       Edits = @(, @("p->DrivenIo && ro.Op == AC_OP_POLL && step == 1", "p->DrivenIo && ro.Op == AC_OP_POLL && step == 2")) },
+    @{ Name = "oti-xoff-staged"; File = "rdcusrpt.c"; Rule = "XOFF leaves a staged packet eligible to send";
+       Edits = @(, @("p->TxHeld = TRUE;$NL        if (p->IoGrant < 0 && !p->TxFlow)", "p->TxHeld = FALSE;$NL        if (p->IoGrant > 0 && !p->TxFlow)")) },
+    @{ Name = "oti-hold-priority"; File = "rdcusrpt.c"; Rule = "an inbound XOFF also holds outgoing flow bytes";
+       Edits = @(, @("p->TxFlow || (p->TxStaged && !p->TxHeld)", "(p->TxFlow || p->TxStaged) && !p->TxHeld")) },
+    @{ Name = "ark-460800"; File = "rdcusrar.c"; Rule = "the 460800 baud extension is dropped";
+       Edits = @(, @("rate == 460800 ? 1 : 0", "rate == 460800 ? 0 : 0")) },
+    @{ Name = "ark-rlsi-msr"; File = "rdcusrar.c"; Rule = "a line interrupt loses the preceding modem bits";
+       Edits = @(, @("AcChipUartState(c->UartMsr, (AC_U8)(id == 6 ? buf[2] : 0))", "AcChipUartState(buf[3], (AC_U8)(id == 6 ? buf[2] : 0))")) },
+    @{ Name = "ark-open-msr"; File = "rdcusrar.c"; Rule = "opening uses the RX register as the modem status";
+       Edits = @(, @("*step == 2 && ok && inLen == 1", "*step == 1 && ok && inLen == 1")) },
+    @{ Name = "oti-echo"; File = "rdcusrot.c"; Rule = "an interrupt with old coding admits output";
+       Edits = @(, @("(c->LinePending & 1) && (buf[0]", "(c->LinePending & 4) && (buf[0]")) },
+    @{ Name = "oti-check-short"; File = "rdcusrot.c"; Rule = "an empty transmit check reply is accepted";
+       Edits = @(, @("return len == 1 && in[0] == 0;", "return len == 0 || (len == 1 && in[0] == 0);")) },
+    @{ Name = "oti-check-failed"; File = "rdcusrpt.c"; Rule = "a failed transmit check admits output";
+       Edits = @(, @("st == RDCUCL_OK && m->TxCheck(&s, count, reply, bytes)", "(st != RDCUCL_OK || m->TxCheck(&s, count, reply, bytes))")) },
+    @{ Name = "oti-purge-staged"; File = "rdcusrpt.c"; Rule = "purge leaves an old pull staged";
+       Edits = @(, @("if (flags & UCK_PURGE_TX) {$NL        if (p->TxStaged)$NL            p->DoneCount++;$NL        p->TxStaged = 0;", "if (flags & UCK_PURGE_TX) {$NL        if (p->TxStaged)$NL            p->DoneCount++;")) },
+    @{ Name = "oti-reset-staged"; File = "rdcusrpt.c"; Rule = "reset leaves an old pull staged";
+       Edits = @(, @("if (p->TxStaged)$NL        p->DoneCount++;$NL    p->TxStaged = 0;", "if (p->TxStaged)$NL        p->DoneCount++;")) },
+    @{ Name = "oti-close-staged"; File = "rdcusrpt.c"; Rule = "close and open leave a prior pull staged";
+       Edits = @(, @("p->DoneCount = p->DoneSent = 0;$NL    p->TxStaged = 0;", "p->DoneCount = p->DoneSent = 0;")) },
+    @{ Name = "oti-pin-dsr"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
+       Edits = @(, @("((pins & 0x08) ? AC_SS_DSR : 0)", "((pins & 0x08) ? 0 : AC_SS_DSR)")) },
+    @{ Name = "oti-pin-ri"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
+       Edits = @(, @("((pins & 0x02) ? AC_SS_RING : 0)", "((pins & 0x02) ? 0 : AC_SS_RING)")) },
+    @{ Name = "oti-pin-dcd"; File = "rdcusrot.c"; Rule = "one modem input is mapped to the wrong signal";
+       Edits = @(, @("((pins & 0x01) ? AC_SS_DCD : 0)", "((pins & 0x01) ? 0 : AC_SS_DCD)")) },
+    @{ Name = "oti-pin-cts"; File = "rdcusrot.c"; Rule = "CTS has inverted polarity";
+       Edits = @(, @("((pins & 0x10) ? 0 : AC_SS_NOCTS)", "((pins & 0x10) ? AC_SS_NOCTS : 0)")) },
+    @{ Name = "mct-open-state"; File = "rdcusrmt.c"; Rule = "the initial modem status is dropped";
+       Edits = @(, @("*state = AcChipUartState(in[0], 0);", "*state = AcChipUartState(0, 0);")) },
+    @{ Name = "oti-open-state"; File = "rdcusrot.c"; Rule = "open ignores modem pins";
+       Edits = @(, @("*state = OtiState(in[6]);$NL        return AC_STEP_STATE;$NL    }$NL    if (c->LinePending", "*state = 0;$NL        return AC_STEP_STATE;$NL    }$NL    if (c->LinePending")) },
+    @{ Name = "mct-coded-rates"; File = "rdcusrmt.c"; Rule = "coded 300 and 4800 have wrong divisors";
+       Edits = @(, @("{ 1, 2, 3, 4, 6, 8, 9, 10, 11, 12 }", "{ 0, 2, 3, 4, 5, 7, 9, 10, 11, 12 }")) },
+    @{ Name = "mct-standard-divisor"; File = "rdcusrmt.c"; Rule = "standard 115200 has the wrong divisor";
+       Edits = @(, @("return 115200 / rate;", "return 115199 / rate;")) },
+    @{ Name = "oti-staged-cts"; File = "rdcusrot.c"; Rule = "staged output ignores CTS going inactive";
+       Edits = @(, @("!(buf[6] & 0x10)", "(buf[6] & 0x10)")) },
+    @{ Name = "oti-denied-tx"; File = "rdcusrot.c"; Rule = "a full transmit buffer is treated as available";
+       Edits = @(, @("len == 1 && in[0] == 0", "len == 1 && in[0] <= 1")) },
+    @{ Name = "oti-rx-grant"; File = "rdcusrpt.c"; Rule = "a read goes ahead without a status grant";
+       Edits = @(, @("(!p->DrivenIo || p->IoGrant > 0)", "(!p->DrivenIo || p->IoGrant >= 0)")) },
     @{ Name = "ftdi-filter-keeps-tail"; File = "rdcusrpt.c"; Rule = "filtered FTDI packets keep stale bytes";
        Edits = @(, @("packet->Bytes = (AC_U16)n;", "(void)n;")) },
     @{ Name = "break-during-pull"; File = "rdcusrpt.c"; Rule = "simulated break starts before the current pull returns";
@@ -173,7 +291,7 @@ $Mutants = @(
     @{ Name = "union-swapped"; File = "rdcusrac.c"; Rule = "a Union that names the pair the wrong way round not followed";
        Edits = @(, @("dataNum = uCtl; haveData = 1;", "haveData = 0;")) },
     @{ Name = "call-mgmt"; File = "rdcusrac.c"; Rule = "Call Management's data interface not followed";
-       Edits = @(, @("        }$NL        if (!haveData && haveCm && cmData != c->If.Number) {$NL            dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;$NL", "")) },
+       Edits = @(, @("        if (!haveData && haveCm && cmData != c->If.Number) {$NL            dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;$NL        }$NL", "")) },
     @{ Name = "vendor-notify"; File = "rdcusrac.c"; Rule = "the first interface's interrupt endpoint not taken for the PL2303";
        Edits = @(@("    AC_U8 firstIntrIf = 0;$NL$NL", "    AC_U8 firstIntrIf = 0;$NL$NL    (void)notifyFromFirst;$NL"),
                  @(("        } else if (notifyFromFirst && firstIntr >= 0) {",
@@ -209,7 +327,7 @@ $Mutants = @(
     @{ Name = "hook-break-no"; File = "rdcusrch.c"; Rule = "a module with no break function taken for a port with no break";
        Edits = @(, @("m->Break != 0 ? m->Break(c) : 1;", "m->Break != 0 ? m->Break(c) : 0;")) },
     @{ Name = "hook-ports-flag"; File = "rdcusrch.c"; Rule = "every bridge's interrupt endpoint taken from the first interface";
-       Edits = @(, @("m != 0 && m->NotifyFromFirst, out, max)", "m != 0, out, max)")) },
+       Edits = @(, @("m != 0 && m->NotifyFromFirst,", "m != 0,")) },
     @{ Name = "cdc-state-bits"; File = "rdcusrch.c"; Rule = "a device's bit 15 taken for CTS off";
        Edits = @(, @("    *state &= 0x007F;", "")) },
     @{ Name = "ftdi-channel"; File = "rdcusrft.c"; Rule = "a multi-port part's channel not sent";
@@ -277,7 +395,7 @@ $Mutants = @(
     @{ Name = "ch341-probe-short"; File = "rdcusrcx.c"; Rule = "a short BREAK probe taken as a full answer";
        Edits = @(, @("        } else if (*step == 2 && ok && inLen >= 2) {", "        } else if (*step == 2 && ok) {")) },
     @{ Name = "ch341-probe-stall-lost"; File = "rdcusrpt.c"; Rule = "the set-up's STALL not told to the module";
-       Edits = @(, @("        p->Chip.Stalled = (AC_U8)(st == RDCUCL_E_STALL);`r`n        if (!ok", "        p->Chip.Stalled = 0;`r`n        if (!ok")) },
+       Edits = @(, @("p->Chip.Stalled = (AC_U8)(step != 0 && st == RDCUCL_E_STALL);", "p->Chip.Stalled = 0;")) },
     @{ Name = "ch341-close-absent"; File = "rdcusrcx.c"; Rule = "the reserved close not handled, a BREAK left on";
        Edits = @(, @("    case AC_OP_CLOSE:", "    case 0x7FFF:")) },
     @{ Name = "ch341-close-break"; File = "rdcusrcx.c"; Rule = "the close's write leaving the BREAK bit as read";
@@ -289,10 +407,9 @@ $Mutants = @(
     @{ Name = "xon-zero"; File = "rdcusrac.c"; Rule = "an XON limit of 0 that never owes the XON";
        Edits = @(, @(" || *q->Count == 0)) {", ")) {")) },
     @{ Name = "walk-table-first"; File = "rdcusrac.c"; Rule = "a full table's useless alternates kept";
-       Edits = @(@("    int n = 0, i, k;$NL$NL", "    int n = 0, i, k;$NL$NL    (void)AcUseful;$NL"),
-                 @("                    if (AcUseful(&alts[i])) {$NL", "                    {$NL")) },
+       Edits = @(, @("if (AcUseful(&alts[i]) ||", "if (AcUseful(&alts[i]) || !AcUseful(&alts[i]) ||")) },
     @{ Name = "walk-iso-endpoints"; File = "rdcusrac.c"; Rule = "isochronous endpoints taking a bulk pair's places";
-       Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {$NL", "            (void)type;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
+       Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&$NL                 AcFindEpAfter(a, type, in, first) < 0))) {$NL", "            (void)first;$NL            (void)second;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
     @{ Name = "run-not-rechecked"; File = "rdcusrpt.c"; Rule = "a run that makes what was owed after its session closed";
        Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)")) },
     @{ Name = "run-beside-run"; File = "rdcusrpt.c"; Rule = "a run begun beside another";
@@ -337,10 +454,9 @@ $Mutants = @(
     @{ Name = "close-loses-line"; File = "rdcusrpt.c"; Rule = "a close that drops the line a full queue held back";
        Edits = @(, @("        UcOweSettings(p, UC_OPS - 3);`r`n", "")) },
     @{ Name = "out-before-config"; File = "rdcusrpt.c"; Rule = "a chip's bytes sent ahead of its settings";
-       Edits = @(@("    BOOLEAN last = FALSE;$NL    RDCUCL_TOKEN t = RdcuClLock(p->Host);$NL$NL", "    BOOLEAN last = FALSE;$NL    RDCUCL_TOKEN t = RdcuClLock(p->Host);$NL$NL    (void)UcConfigPending;$NL"),
-                 @("            !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p)) {$NL", "            !UcXferBusy(&p->Out) && !p->Out.Kept) {$NL")) },
+       Edits = @(, @("!UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p) &&$NL            !p->TxChecking && !p->TxStaged && !p->TxFlow", "!UcXferBusy(&p->Out) && !p->Out.Kept &&$NL            !p->TxChecking && !p->TxStaged && !p->TxFlow")) },
     @{ Name = "in-before-open"; File = "rdcusrpt.c"; Rule = "a chip read before its open has run";
-       Edits = @(, @("if (!p->RxHalted && !p->OpenPending && p->InPipe != NULL) {", "if (!p->RxHalted && p->InPipe != NULL) {")) },
+       Edits = @(, @("!p->RxHalted && !p->OpenPending && p->InPipe != NULL", "!p->RxHalted && p->InPipe != NULL")) },
     @{ Name = "poll-after-close"; File = "rdcusrpt.c"; Rule = "a status poll that outlives its session";
        Edits = @(@("    p->PollDue = FALSE;$NL    p->PollArmed = FALSE;$NL", "(void)p;$NL"),
                  @("    if (p->PollDue && p->OpCount == 0 && p->Open && !p->Closing) {$NL", "    if (p->PollDue && p->OpCount == 0) {$NL"),
