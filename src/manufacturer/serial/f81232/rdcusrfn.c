@@ -76,7 +76,8 @@ static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
     if (!FinClock(rate, &clock, &divisor))
         return AC_STEP_DONE;
     if (*step && !ok) {
-        if (*step >= 3 && *step <= 5) {
+        if (c->UartDlab) {
+            if (*step == 7) return AC_STEP_FAIL;
             *step = 6;
             return FinWrite(s, 0x123, c->UartLcr);
         }
@@ -88,7 +89,9 @@ static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
         if (len == 1)
             return FinWrite(s, 0x106, (AC_U8)((in[0] & 0xFC) | clock));
         break;
-    case 2: return FinWrite(s, 0x123, (AC_U8)(c->UartLcr | 0x80));
+    case 2:
+        c->UartDlab = 1;
+        return FinWrite(s, 0x123, (AC_U8)(c->UartLcr | 0x80));
     case 3: return FinWrite(s, 0x120, (AC_U8)divisor);
     case 4: return FinWrite(s, 0x121, (AC_U8)(divisor >> 8));
     case 5:
@@ -96,6 +99,7 @@ static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
         return FinWrite(s, 0x123, c->UartLcr);
     case 6: Put32(c->PlLine, rate); break;
     }
+    c->UartDlab = 0;
     return AC_STEP_DONE;
 }
 
@@ -106,8 +110,20 @@ static int FinStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                    AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len,
                    AC_SETUP *s, AC_U16 *state)
 {
+    if (c->UartDlab && (op == AC_OP_OPEN || op == AC_OP_CLOSE)) {
+        if (*step == 0) {
+            *step = 8;
+            return FinWrite(s, 0x123, c->UartLcr);
+        }
+        if (*step == 9) {
+            if (!ok) return AC_STEP_FAIL;
+            c->UartDlab = 0;
+            *step = 0;
+        }
+    }
     switch (op) {
     case AC_OP_OPEN:
+        if (*step && *step <= 2 && !ok) return AC_STEP_FAIL;
         if (*step == 0) return FinWrite(s, 0x122, 0x87);
         if (*step == 1) return FinWrite(s, 0x121, 8);
         if (*step == 2) return FinRead(s, 0x126);
@@ -197,8 +213,10 @@ static AC_U32 FinRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *cou
 {
     AC_U8 errors = 0;
     AC_U32 n = FinUnframe(c, buf, len, &errors);
-    if (errors & 2)
+    if (errors & 2) {
         c->LinePending = 1;
+        c->RxPoll = 1;
+    }
     if (errors && max > 0) {
         states[0] = AcChipUartState(c->UartMsr, errors);
         *count = 1;

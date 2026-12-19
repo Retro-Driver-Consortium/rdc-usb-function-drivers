@@ -479,7 +479,8 @@ void AcDcbToLine(const AC_DCB *dcb, AC_LINE *line)
 
 long AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC_U8 stop)
 {
-    if (rate == 0 || rate < l->MinBaud || rate > l->MaxBaud)
+    if (rate == 0 || rate < l->MinBaud || rate > l->MaxBaud ||
+        (rate != l->MinBaud && rate < l->MinOtherBaud))
         return AC_IE_BAUDRATE;
     if (bits > 16 || !(l->DataBits & (1UL << bits)))
         return AC_IE_BYTESIZE;

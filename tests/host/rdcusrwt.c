@@ -784,8 +784,16 @@ long RdcuSrClose(RDCUSR_PORT *port, unsigned long run)
 long RdcuSrKick(RDCUSR_PORT *port, unsigned long flags)
 {
     Entry();
+    if (flags & (UCK_TX_HOLD | UCK_TX_RESUME))
+        FakeOf(port)->Kicks &= ~(UCK_TX_HOLD | UCK_TX_RESUME);
     FakeOf(port)->Kicks |= flags;
     return 0;
+}
+
+long RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial)
+{
+    (void)serial;
+    return RdcuSrKick(port, flags);
 }
 
 long RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op)
@@ -1661,6 +1669,16 @@ static void TestXoffReceive(PDEVICE_OBJECT d)
     hf = saved;
     hf.FlowReplace |= SERIAL_AUTO_TRANSMIT;
     CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &hf, sizeof(hf)) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_XOFF, NULL, 0) == STATUS_SUCCESS);
+    CHECK(f->Filter(f->Cb.Context, 1, &flow[1], 1) == 0);
+    RunDpcs();
+    CHECK(!(f->Kicks & UCK_TX_HOLD));
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_XON, NULL, 0) == STATUS_SUCCESS);
+    CHECK(f->Filter(f->Cb.Context, 1, &flow[0], 1) == 0);
+    RunDpcs();
+    CHECK(f->Kicks & UCK_TX_HOLD);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_XON, NULL, 0) == STATUS_SUCCESS);
+    RunDpcs();
     CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &escape, 1) == STATUS_SUCCESS);
     irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
     RunDpcs();

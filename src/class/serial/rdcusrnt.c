@@ -219,6 +219,7 @@ typedef struct NtPort {
     ULONG               RxStat, TxStat;
     ULONG               FrameStat, OverrunStat, ParityStat;
     ULONG               Kicks;          /* UCK_* owed, made by the DPC */
+    ULONG               FlowSerial;
     ULONG               Gen;            /* the port's binding: raised at each Arrived */
     ULONG               Epoch;          /* the session: raised at each open and close */
     LONG                KickActive;     /* the DPC's kicks admitted and not returned */
@@ -752,7 +753,7 @@ static void NtDpc(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
     NT_PORT *p = (NT_PORT *)Ctx;
     LIST_ENTRY done;
     LARGE_INTEGER t;
-    ULONG due, kicks, gen, epoch;
+    ULONG due, kicks, gen, epoch, serial;
     KIRQL irql;
 
     (void)Dpc;
@@ -766,6 +767,7 @@ static void NtDpc(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
     }
     due = NtServe(p, &done, RdcuClClockMs());
     kicks = p->Kicks;
+    serial = p->FlowSerial;
     p->Kicks = 0;
     gen = p->Gen;
     epoch = p->Epoch;
@@ -778,7 +780,7 @@ static void NtDpc(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
     KeReleaseSpinLock(&p->Lock, irql);
     NtCompleteList(&done);
     if (kicks != 0 && NtEnterKick(p, gen, epoch)) {
-        (void)RdcuSrKick(p->Core, kicks);
+        (void)RdcuSrKickOrdered(p->Core, kicks, serial);
         NtExit(p);
         NtExitKick(p);
     }
@@ -809,7 +811,7 @@ static void NtXoffReceive(NT_PORT *p, ULONG bytes)
 /* The filter runs once even when delivery has to wait for ring space. */
 static unsigned long NtRxFilterSpan(NT_PORT *p, AC_U16 state, UCHAR *data, ULONG len)
 {
-    AC_U32 actions = 0, before, changed;
+    AC_U32 actions = 0, before, changed, serial = 0;
     KIRQL irql;
 
     KeAcquireSpinLock(&p->Lock, &irql);
@@ -822,9 +824,13 @@ static unsigned long NtRxFilterSpan(NT_PORT *p, AC_U16 state, UCHAR *data, ULONG
         p->Kicks |= UCK_TX;
     changed = (before ^ p->Flow.Status) & AC_fXoffHold;
     before = p->Flow.Status;
+    if (changed) {
+        serial = ++p->FlowSerial;
+        p->Kicks &= ~(UCK_TX_HOLD | UCK_TX_RESUME);
+    }
     KeReleaseSpinLock(&p->Lock, irql);
     if (changed)
-        (void)RdcuSrKick(p->Core, (before & AC_fXoffHold) ? UCK_TX_HOLD : UCK_TX_RESUME);
+        (void)RdcuSrKickOrdered(p->Core, (before & AC_fXoffHold) ? UCK_TX_HOLD : UCK_TX_RESUME, serial);
     NtPoke(p);
     return len;
 }
@@ -1306,6 +1312,7 @@ static void NtFresh(NT_PORT *p)
 {
     AC_U32 ev = 0, ce = 0;
 
+    p->FlowSerial = 0;
     AcDefaultDcb(&p->Dcb, RDCUSR_NT_RXRING);
     p->Hf.ControlHandShake = SERIAL_DTR_CONTROL;
     p->Hf.FlowReplace = SERIAL_RTS_CONTROL;
@@ -1776,6 +1783,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_SET_XOFF:
         KeAcquireSpinLock(&p->Lock, &irql);
         p->Flow.Status |= AC_fXoffHold;
+        p->FlowSerial++;
         p->Kicks = (p->Kicks & ~UCK_TX_RESUME) | UCK_TX_HOLD;
         KeReleaseSpinLock(&p->Lock, irql);
         NtPoke(p);
@@ -1783,6 +1791,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_SET_XON:
         KeAcquireSpinLock(&p->Lock, &irql);
         p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
+        p->FlowSerial++;
         p->Kicks = (p->Kicks & ~UCK_TX_HOLD) | UCK_TX | UCK_TX_RESUME;
         KeReleaseSpinLock(&p->Lock, irql);
         NtPoke(p);

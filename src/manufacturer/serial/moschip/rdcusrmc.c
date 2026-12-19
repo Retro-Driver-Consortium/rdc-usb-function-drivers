@@ -25,6 +25,8 @@ static void MosSetup(AC_CHIP *c)
     c->Channel = (AC_U8)(c->Family == AC_FAM_MCS78 ? 1 : 2);
     c->UartLcr = 3;
     UartLimits(&c->Limits, 50, c->Channel == 1 ? 3145728UL : 115200UL, PAR_ALL);
+    if (c->Channel == 2)
+        c->Limits.MinOtherBaud = 76;
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, set_uart_reg and set_reg_sync;
@@ -44,7 +46,7 @@ static int MosRead(AC_SETUP *s, AC_U8 channel, AC_U8 reg)
 }
 
 /* Linux 6.12 drivers/usb/serial/mos7840.c, attach and port_probe, port 1. */
-/* Work, before publication. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int MosInit(AC_CHIP *c, AC_U32 step, int ok, const AC_U8 *in, AC_U32 len, AC_SETUP *s)
 {
     static const AC_U8 regs[] = { 4, 5, 6, 3, 2, 7, 0x3A, 0x3E };
@@ -67,19 +69,28 @@ static int MosInit(AC_CHIP *c, AC_U32 step, int ok, const AC_U8 *in, AC_U32 len,
 static int MosOpen(AC_CHIP *c, AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len, AC_SETUP *s)
 {
     AC_U8 ch = c->Channel;
-    if (*step && !ok)
-        return AC_STEP_DONE;
+    if (*step && !ok) {
+        if (c->UartDlab && *step != 31) {
+            *step = 30;
+            return MosWrite(s, ch, 3, c->UartLcr);
+        }
+        return AC_STEP_FAIL;
+    }
+    if (*step == 31) {
+        c->UartDlab = 0;
+        return AC_STEP_FAIL;
+    }
     if (ch == 1) {
         switch (*step) {
         case 0: return MosRead(s, 0, 0);
         case 1:
-            if (len != 1) return AC_STEP_DONE;
+            if (len != 1) return AC_STEP_FAIL;
             c->UartAux = (AC_U8)(in[0] & 0x7F);
             return MosWrite(s, 0, 0, (AC_U8)(c->UartAux | 0x80));
         case 2: return MosWrite(s, 0, 0, c->UartAux);
         case 3: return MosRead(s, 0, 1);
         case 4:
-            if (len != 1) return AC_STEP_DONE;
+            if (len != 1) return AC_STEP_FAIL;
             c->UartAux = (AC_U8)(in[0] | 0x0C);
             return MosWrite(s, 0, 1, (AC_U8)(c->UartAux | 0x20));
         }
@@ -87,30 +98,58 @@ static int MosOpen(AC_CHIP *c, AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len
         switch (*step) {
         case 0: return MosRead(s, ch, 5);
         case 1:
-            *step = 4;
+            if (len != 1) return AC_STEP_FAIL;
+            /* The 7715 has a parallel port in place of the second UART. */
+            if (c->Family == AC_FAM_MCS7715)
+                *step = 2;
             return MosWrite(s, 0, 1, 2);
+        case 2: return MosWrite(s, 0, 2, 2);
+        case 3: return MosWrite(s, ch, 1, 0);
+        case 4:
+            *step = 5;
+            return MosWrite(s, ch, 2, 0);
+        case 6: return MosWrite(s, ch, 2, 0xCF);
+        case 7:
+            c->UartLcr = 3;
+            return MosWrite(s, ch, 3, c->UartLcr);
+        case 8: return MosWrite(s, ch, 4, 0x0B);
+        /* SP control is shared, even with a UART selector in wValue. */
+        case 9: return MosRead(s, 0, 8);
+        case 10:
+            if (len != 1) return AC_STEP_FAIL;
+            return MosWrite(s, 0, 8, (AC_U8)(in[0] | 1));
+        case 11:
+            c->UartDlab = 1;
+            return MosWrite(s, ch, 3, 0x83);
+        case 12: return MosWrite(s, ch, 0, 12);
+        case 13: return MosWrite(s, ch, 1, 0);
+        case 14: return MosWrite(s, ch, 3, c->UartLcr);
+        case 15:
+            c->UartDlab = 0;
+            return MosWrite(s, ch, 1, 0x0C);
         }
+        return AC_STEP_DONE;
     }
     switch (*step) {
     case 5: return MosWrite(s, ch, 1, 0);
     case 6: return MosWrite(s, ch, 2, 0);
     case 7: return MosWrite(s, ch, 2, 0xCF);
-    case 8: return MosWrite(s, ch, 3, 0x83);
+    case 8:
+        c->UartLcr = 3;
+        c->UartDlab = 1;
+        return MosWrite(s, ch, 3, 0x83);
     case 9: return MosWrite(s, ch, 0, 12);
     case 10: return MosWrite(s, ch, 1, 0);
-    case 11:
-        c->UartLcr = 3;
-        return MosWrite(s, ch, 3, 3);
-    case 12: return MosWrite(s, ch, 4, 8);
-    case 13:
-        if (ch == 1) return MosRead(s, 0, 0);
-        return MosWrite(s, 0, 8, 1);
+    case 11: return MosWrite(s, ch, 3, c->UartLcr);
+    case 12:
+        c->UartDlab = 0;
+        return MosWrite(s, ch, 4, 8);
+    case 13: return MosRead(s, 0, 0);
     case 14:
-        if (ch != 1) return MosWrite(s, ch, 1, 0x0C);
-        if (len != 1) return AC_STEP_DONE;
+        if (len != 1) return AC_STEP_FAIL;
         c->LinePending = (AC_U8)(in[0] & ~0x0C);
         return MosWrite(s, 0, 0, (AC_U8)(in[0] | 0x0C));
-    case 15: if (ch == 1) return MosWrite(s, 0, 0, c->LinePending); break;
+    case 15: return MosWrite(s, 0, 0, c->LinePending);
     case 16: return MosWrite(s, ch, 1, 0x0C);
     case 17: return MosWrite(s, 0, 1, (AC_U8)((c->UartAux & ~0x20) | 0x10));
     }
@@ -132,7 +171,7 @@ static AC_U16 Mos77Divisor(AC_U32 rate)
         if (rates[i] == rate)
             return (AC_U16)(115200 / rate);
     if (rate <= 75)
-        return 12;
+        return 0;
     return (AC_U16)((230400 + rate / 2) / rate);
 }
 
@@ -160,21 +199,26 @@ static int MosLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
         at -= 2;
     } else
         divisor = Mos77Divisor(lc.Rate);
-    if (*step && !ok) {
-        if (at >= 1 && at <= 3) {
-            *step = 8;
-            return MosWrite(s, ch, 3, c->UartLcr);
-        }
+    if (!divisor)
         return AC_STEP_DONE;
+    if (c->UartDlab && *step && !ok) {
+        if (*step == 9)
+            return AC_STEP_FAIL;
+        *step = 8;
+        return MosWrite(s, ch, 3, c->UartLcr);
     }
+    if (*step && !ok)
+        return AC_STEP_DONE;
     switch (at) {
     case 0:
+        c->UartDlab = 1;
         c->UartLcr = (AC_U8)(AcChipUartLcr(&lc) | (c->UartLcr & 0x40));
         return MosWrite(s, ch, 3, (AC_U8)(c->UartLcr | 0x80));
     case 1: return MosWrite(s, ch, 0, (AC_U8)divisor);
     case 2: return MosWrite(s, ch, 1, (AC_U8)(divisor >> 8));
     case 3: return MosWrite(s, ch, 3, c->UartLcr);
     }
+    c->UartDlab = 0;
     return AC_STEP_DONE;
 }
 
@@ -193,6 +237,17 @@ static int MosStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                    AC_SETUP *s, AC_U16 *state)
 {
     AC_U8 ch = c->Channel;
+    if (c->UartDlab && (op == AC_OP_OPEN || op == AC_OP_CLOSE)) {
+        if (*step == 0) {
+            *step = 32;
+            return MosWrite(s, ch, 3, c->UartLcr);
+        }
+        if (*step == 33) {
+            if (!ok) return AC_STEP_FAIL;
+            c->UartDlab = 0;
+            *step = 0;
+        }
+    }
     switch (op) {
     case AC_OP_INIT: return MosInit(c, *step, ok, in, len, s);
     case AC_OP_OPEN: return MosOpen(c, step, ok, in, len, s);
@@ -208,8 +263,11 @@ static int MosStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
             SetFlow(c, value);
             return MosLines(c, s);
         }
-        if (*step == 1 && ch == 2)
-            return MosWrite(s, 0, 8, (AC_U8)(BothFlow(c) ? 2 : 1));
+        /* Disabling flow only needs MCR. Keep the other port's SP bits. */
+        if (*step == 1 && ch == 2 && BothFlow(c) && ok)
+            return MosRead(s, 0, 8);
+        if (*step == 2 && ok && len == 1)
+            return MosWrite(s, 0, 8, (AC_U8)(in[0] | 2));
         break;
     case UCOP_BREAK:
         if (*step == 0) {
@@ -248,15 +306,23 @@ static AC_U32 MosFlow(const AC_CHIP *c)
     return UCIF_CAP_FLOW | UCIF_CAP_CTSNOW | UCIF_CAP_PAIRFLOW;
 }
 
+/* Any context. MCS77 opens with clean bulk endpoints. */
+static int MosResetsPipes(const AC_CHIP *c)
+{
+    return c->Channel == 2;
+}
+
+/* Use the engine's bulk transfer size. The reference driver's 32-byte
+   buffers do not specify an endpoint or device transfer limit. */
 const RDCUSR_MODULE RdcuSrMcs78 = {
     AC_FAM_MCS78, 0, 1, AC_PORT_FIRST_ONLY, g_Ids78, MosSetup, MosStep,
-    0, 0, 0, MosFlow, 0, 0, 0, 0, 0, 0
+    0, 0, 0, MosFlow, MosResetsPipes, 0, 0, 0, 0, 0
 };
 const RDCUSR_MODULE RdcuSrMcs77 = {
     AC_FAM_MCS77, 0, 1, AC_PORT_FIRST_ONLY, g_Ids77, MosSetup, MosStep,
-    0, 0, 0, MosFlow, 0, 0, 0, 0, 0, 0
+    0, 0, 0, MosFlow, MosResetsPipes, 0, 0, 0, 0, 0
 };
 const RDCUSR_MODULE RdcuSrMcs7715 = {
     AC_FAM_MCS7715, 0, 1, AC_PORT_FIRST_ONLY | AC_PORT_SECOND_BULK, g_Ids7715, MosSetup, MosStep,
-    0, 0, 0, MosFlow, 0, 0, 0, 0, 0, 0
+    0, 0, 0, MosFlow, MosResetsPipes, 0, 0, 0, 0, 0
 };

@@ -235,6 +235,16 @@ void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length)
                 FakeLe.ControlInLength = 0;
         }
     }
+    if (FakeSrDevice[8] == 0x10 && FakeSrDevice[9] == 0x97 && setup[4] == 8) {
+        if (setup[0] == 0x40 && setup[1] == 0x0E)
+            FakeSr.MosSp = setup[2];
+        if (setup[0] == 0xC0 && setup[1] == 0x0D)
+            FakeLe.ControlIn[0] = FakeSr.MosSp;
+    }
+    if (setup[0] == 0x40 && setup[1] == 0xFE && setup[4] == 2)
+        FakeSr.ArkDma = (BOOLEAN)((setup[2] & 8) != 0);
+    if (FakeSr.DelayAt && --FakeSr.DelayAt == 0)
+        FakeLe.ControlDelay = 1;
     if (FakeSr.FailAll || (FakeSr.FailAt != 0 && --FakeSr.FailAt == 0)) {
         FakeLe.ControlStatus = RDCUCL_E_STALL;
         FakeSr.FailAt = FakeSr.FailAgain;

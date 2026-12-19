@@ -81,6 +81,7 @@ struct RdcuSrPort {
     AC_CHIP         Chip;
     ULONG           TxHeaderSize;
     ULONG           Caps;           /* UCIF_CAP_* */
+    UCIF_LIMITS Limits;                  /* capabilities published at attach */
     ULONG           Quirks;
     RDCUCL_PIPE    *InPipe, *OutPipe, *NotifyPipe;
     ULONG           RxTransfers, RxSize, NotifySize;
@@ -143,6 +144,7 @@ struct RdcuSrPort {
     ULONG           TxEpoch;        /* invalidates an admission in flight */
     BOOLEAN         TxChecking;
     BOOLEAN         TxHeld;        /* software XOFF covers a staged pull too */
+    ULONG TxFlowSerial;
     BOOLEAN         DrivenIo;
     BOOLEAN         SoftRts;
     BOOLEAN         RxFlowActive;  /* a one-request receive throttle is in flight */

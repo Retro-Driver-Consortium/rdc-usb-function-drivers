@@ -2135,8 +2135,12 @@ static void TestNewBridgeIo(void)
               FakeSr.Log[(n + 1) % FSR_LOG].Data[0] == 11);
         Send(&g_u, payload, sizeof(payload) - 1);
         CHECK(Queued(0x02) == 1);
+        CHECK(FakeSrPipe(0x02)->Head->Length == 16 &&
+              memcmp(FakeSrPipe(0x02)->Head->Buffer, payload, 16) == 0);
         CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 16));
         CHECK(g_u.Sent == 16 && Queued(0x02) == 1);
+        CHECK(FakeSrPipe(0x02)->Head->Length == 1 &&
+              memcmp(FakeSrPipe(0x02)->Head->Buffer, payload + 16, 1) == 0);
         CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
         CHECK(g_u.Sent == sizeof(payload) - 1);
         CheckUartStops(&g_u);
@@ -2175,6 +2179,20 @@ static void TestNewBridgeIo(void)
         CHECK(FakeSr.Count == n + 1 && FakeSrIs(n, 0xC1, 0, sizeof(payload) - 1, 0, 1));
         CHECK(Queued(0x02) == 0 && Queued(0x83) == 1 && g_u.Sent == 0);
         FakeSr.OtiDeny = 0;
+        /* A delayed resume cannot release a later hold or its staged bytes. */
+        WORKCTX();
+        CHECK(RdcuSrKickOrdered(g_u.Port, UCK_TX_HOLD, 2) == 0);
+        CHECK(RdcuSrKickOrdered(g_u.Port, UCK_TX_RESUME, 1) == 0);
+        BACK();
+        CHECK(FakeSrIn(0x83, FakeSr.OtiStatus, 8));
+        Settle();
+        CHECK(Queued(0x02) == 0 && g_u.Port->TxStaged == sizeof(payload) - 1);
+        /* A delayed hold likewise cannot undo a newer release. */
+        WORKCTX();
+        CHECK(RdcuSrKickOrdered(g_u.Port, UCK_TX_RESUME, 4) == 0);
+        CHECK(RdcuSrKickOrdered(g_u.Port, UCK_TX_HOLD, 3) == 0);
+        BACK();
+        CHECK(!g_u.Port->TxHeld);
         g_u.FlowDcb.BitMask = AC_fOutX;
         g_u.FlowDcb.XoffChar = 0x13;
         g_u.FlowDcb.XonChar = 0x11;
@@ -2281,12 +2299,13 @@ static void TestArkLatchFailures(void)
         CHECK(FakeSrIs(n, 0x40, 0xFE, 0, 2, 0));
         m = n + failAt[i];
         if (i == 0) {
-            CHECK(FakeSr.Count == m);
+            CHECK(FakeSr.Count == m + 1 && FakeSrIs(m, 0x40, 0xFE, 8, 2, 0));
         } else {
             CHECK(FakeSrIs(m, 0x40, 0xFE, 3, 3, 0));
             CHECK(FakeSr.Count == m + (i == 1 ? 2 : 1));
         }
         CHECK(g_u.Gone == (i >= 2 ? 1UL : 0UL));
+        CHECK(FakeSr.ArkDma == (i < 2));
         CHECK(Op(&g_u, UCOP_CONTROL, 1) == (i >= 2 ? RDCUCL_E_GONE : 0));
         CHECK(Close(&g_u, 0) == 0);
         End();
@@ -2420,9 +2439,209 @@ static void TestOtiCheckLifetime(void)
     }
 }
 
+static void FamilyDevice(USHORT vid, USHORT pid)
+{
+    if (vid == 0x04E2) FakeSrCdc(2, 0, 16);
+    else if (vid == 0x1934) FakeSrPl2303(0x0200, 0x0100, 0);
+    else FakeSrOti();
+    FakeSrDevice[8] = (UCHAR)vid; FakeSrDevice[9] = (UCHAR)(vid >> 8);
+    FakeSrDevice[10] = (UCHAR)pid; FakeSrDevice[11] = (UCHAR)(pid >> 8);
+}
+
+static void TestFamilyFailures(void)
+{
+    static const struct {
+        USHORT Vid, Pid;
+        UCHAR Open, FailAt, Again;
+    } cases[] = {
+        { 0x1934, 0x0706, 0, 4, 1 },
+        { 0x9710, 0x7840, 0, 4, 1 },
+        { 0x9710, 0x7720, 0, 2, 1 },
+        { 0x9710, 0x7840, 1, 10, 1 },
+        { 0x9710, 0x7720, 1, 13, 1 },
+        { 0x1934, 0x0706, 1, 1, 0 },
+        { 0x1934, 0x0706, 1, 2, 0 },
+        { 0x04E2, 0x1412, 1, 1, 0 },
+        { 0x04E2, 0x1412, 1, 2, 0 },
+        { 0x04E2, 0x1412, 1, 3, 0 },
+        { 0x04E2, 0x1412, 1, 4, 0 },
+        { 0x04E2, 0x1412, 1, 5, 0 },
+        { 0x6547, 0x0232, 0, 6, 0 },
+        { 0x6547, 0x0232, 0, 7, 0 },
+        { 0x6547, 0x0232, 0, 3, 2 },
+        { 0x6547, 0x0232, 0, 1, 1 }
+    };
+    unsigned i;
+    for (i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        UCIF_OP raw;
+        ULONG n;
+        Begin();
+        FamilyDevice(cases[i].Vid, cases[i].Pid);
+        CHECK(Attach() == RDCUCL_OK);
+        if (cases[i].Open) {
+            FakeSr.FailAt = cases[i].FailAt;
+            FakeSr.FailAgain = cases[i].Again;
+        }
+        CHECK(Open(&g_u, 0) == 0);
+        Settle();
+        if (!cases[i].Open) {
+            FakeSr.FailAt = cases[i].FailAt;
+            FakeSr.FailAgain = cases[i].Again;
+            memset(&raw, 0, sizeof(raw));
+            raw.Op = UCOP_LINE_CODING;
+            AcEncodeLineCoding(cases[i].Pid == 0x0706 ? 9600 : 115200, 0, 0, 8, raw.Data);
+            if (cases[i].Vid == 0x6547)
+                AcEncodeLineCoding(460800, 0, 0, 8, raw.Data);
+            WORKCTX();
+            CHECK(RdcuSrControl(g_u.Port, &raw) == 0);
+            BACK();
+            Settle();
+        }
+        n = FakeSr.Count;
+        if (cases[i].Vid == 0x1934 && !cases[i].Open)
+            CHECK(FakeSrIs(n - 1, 0x40, 0xA0, 0x123, 0, 1) &&
+                  FakeSr.Log[(n - 1) % FSR_LOG].Data[0] == 3);
+        if (cases[i].Vid == 0x9710)
+            CHECK(FakeSrIs(n - 1, 0x40, 0x0E, cases[i].Pid == 0x7840 ? 0x103 : 0x203, 3, 0));
+        CHECK(g_u.Gone == 1 && Op(&g_u, UCOP_CONTROL, 1) == RDCUCL_E_GONE);
+        FakeLeCancelWork();
+        CHECK(!g_u.Port->In[0].Busy && !g_u.Port->Out.Busy && !g_u.Port->Notify.Busy);
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        Settle();
+        CHECK(FakeSr.Count == n);
+        End();
+    }
+}
+
+static void FamilySuspendWait(RDCUCL_HOST *host, PVOID ctx)
+{
+    int was = ClFhContext();
+    (void)ctx;
+    host->WaitHook = NULL;
+    ClFhSetContext(CLFH_CTX_WORK);
+    UcPortSuspend(g_u.Port);
+    UcPortQuiet(g_u.Port);
+    ClFhSetContext(was);
+}
+
+static void TestFamilyBankResume(void)
+{
+    static const USHORT ids[][2] = { { 0x1934, 0x0706 }, { 0x9710, 0x7720 }, { 0x9710, 0x7840 } };
+    unsigned i;
+    for (i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
+        UCIF_OP raw;
+        ULONG n;
+        Begin();
+        FamilyDevice(ids[i][0], ids[i][1]);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        memset(&raw, 0, sizeof(raw));
+        raw.Op = UCOP_LINE_CODING;
+        AcEncodeLineCoding(9600, 0, 0, 8, raw.Data);
+        WORKCTX();
+        CHECK(RdcuSrControl(g_u.Port, &raw) == 0);
+        BACK();
+        /* Park the control transfer that selected the divisor register bank. */
+        FakeSr.DelayAt = i == 1 ? 1 : 3;
+        g_h.WaitHook = FamilySuspendWait;
+        Settle();
+        CHECK(g_h.WaitHook == NULL && g_u.Port->Suspended);
+        n = FakeSr.Count;
+        Resume();
+        Settle();
+        if (i == 0)
+            CHECK(FakeSrIs(n, 0x40, 0xA0, 0x123, 0, 1) && FakeSr.Log[n % FSR_LOG].Data[0] == 3);
+        else
+            CHECK(FakeSrIs(n, 0x40, 0x0E, i == 1 ? 0x203 : 0x103, 3, 0));
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+    }
+}
+
+static void TestMosBulk(void)
+{
+    static const char payload[] = "012345678901234567890123456789012";
+    RDCUCL_PIPE *pipe;
+    ULONG n;
+    int i;
+    Begin();
+    FamilyDevice(0x9710, 0x7720);
+    FakeSr.MosSp = 0xA0;
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 2 && FakeSr.MosSp == 0xA1);
+    for (i = 0; i < 3; i++) {
+        CHECK(FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0));
+        Settle();
+    }
+    while (Queued(0x81))
+        CHECK(FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0));
+    Settle();
+    CHECK(g_u.Port->RxHalted && Queued(0x81) == 0);
+    n = FakeLe.PipeResets;
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    FakeLeCancelWork();
+    Settle();
+    CHECK(Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == n + 2 && Queued(0x81) == 8 && FakeSr.MosSp == 0xA1);
+    Send(&g_u, payload, sizeof(payload) - 1);
+    pipe = FakeSrPipe(0x02);
+    CHECK(Queued(0x02) == 1 && pipe->Head->Length == sizeof(payload) - 1 &&
+          memcmp(pipe->Head->Buffer, payload, sizeof(payload) - 1) == 0);
+    CHECK(FakeLeComplete(pipe, RDCUCL_OK, sizeof(payload) - 1));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
+static void TestFamilyReset(void)
+{
+    static const USHORT ids[][2] = { { 0x04E2, 0x1422 }, { 0x9710, 0x7840 }, { 0x18EC, 0x3118 } };
+    unsigned i;
+    for (i = 0; i < sizeof(ids) / sizeof(*ids); i++) {
+        ULONG n, reopen;
+        UCIF_OP raw;
+        Begin();
+        FamilyDevice(ids[i][0], ids[i][1]);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        memset(&raw, 0, sizeof(raw));
+        raw.Op = UCOP_LINE_CODING;
+        AcEncodeLineCoding(19200, 0, 0, 8, raw.Data);
+        WORKCTX();
+        CHECK(RdcuSrControl(g_u.Port, &raw) == 0);
+        BACK();
+        Settle();
+        n = FakeSr.Count;
+        CHECK(DevReset() == RDCUCL_OK);
+        if (i == 0) CHECK(FakeSrIs(n, 0x41, 0, 1, 0x60, 0));
+        if (i == 1) CHECK(FakeSrIs(n, 0xC0, 0x0D, 0, 1, 1));
+        if (i == 2) CHECK(FakeSrIs(n, 0x40, 0xFE, 0, 1, 0));
+        reopen = FakeSr.Count;
+        CHECK(reopen > n && Queued(g_u.Port->Func.BulkIn) == 0);
+        Settle();
+        if (i == 0) {
+            CHECK(FakeSrIs(reopen, 0x41, 0, 1, 0x40, 0));
+            CHECK(FakeSrIs(reopen + 4, 0x21, 0x20, 0, 0, 7) &&
+                  memcmp(FakeSr.Log[(reopen + 4) % FSR_LOG].Data, raw.Data, 7) == 0);
+        }
+        if (i == 1) {
+            CHECK(FakeSrIs(reopen, 0xC0, 0x0D, 0, 0, 1));
+            CHECK(FakeSrIs(reopen + 21, 0x40, 0x0E, 0x106, 0, 0));
+        }
+        if (i == 2) {
+            CHECK(FakeSrIs(reopen, 0xC0, 0xFE, 0, 0, 1));
+            CHECK(FakeSrIs(reopen + 7, 0x40, 0xFE, 156, 0, 0));
+        }
+        CHECK(Queued(g_u.Port->Func.BulkIn) == 8);
+        CHECK(g_u.Gone == 0 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+    }
+}
+
 static void TestFintekNotification(void)
 {
-    static const UCHAR packet[] = { 0x08, 'a', 0, 'b' };
+    static const UCHAR packet[] = { 0x0A, 'a', 0, 'b' };
+    static const UCHAR more[] = { 0, 'c' };
     UCHAR note = 0;
     ULONG before;
 
@@ -2441,6 +2660,10 @@ static void TestFintekNotification(void)
         CHECK(FakeSrIn(0x83, packet, sizeof(packet)));
         Settle();
         CHECK(g_u.RxLen == 2 && g_u.Rx[0] == 'a' && g_u.Rx[1] == 'b');
+        CHECK(FakeSr.Count == before + 3 && FakeSrIs(before + 2, 0xC0, 0xA0, 0x125, 0, 1));
+        CHECK(FakeSrIn(0x83, more, sizeof(more)));
+        Settle();
+        CHECK(g_u.RxLen == 3 && g_u.Rx[2] == 'c');
         CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     } else
         CHECK(0);
@@ -2471,6 +2694,10 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestOtiLineEcho();
     TestOtiCheckLifetime();
     TestFintekNotification();
+    TestFamilyFailures();
+    TestFamilyBankResume();
+    TestMosBulk();
+    TestFamilyReset();
     TestFtdiPacketOrder();
     TestSioTx();
     TestRestrictedBreak();

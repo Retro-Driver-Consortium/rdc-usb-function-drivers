@@ -178,6 +178,8 @@ static RDCUCL_STATUS SrResetRestore(RDCUCL_INST *inst)
     }
     for (i = 0; i < inst->NumPorts && st == RDCUCL_OK; i++)
         st = UcPortOpenPipes(inst->Ports[i]);
+    for (i = 0; i < inst->NumPorts && st == RDCUCL_OK; i++)
+        st = UcPortInit(inst->Ports[i]);
     return st;
 }
 
@@ -256,7 +258,7 @@ long RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *
     d = inst->Info.Device;
     info->Port = p;
     info->Caps = p->Caps;
-    info->Limits = p->Chip.Limits;
+    info->Limits = p->Limits;
     info->Interface = p->Func.CommIf;
     info->Family = (unsigned long)inst->Family;
     info->Vendor = (unsigned long)(d[8] | (d[9] << 8));

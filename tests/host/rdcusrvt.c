@@ -217,6 +217,7 @@ typedef struct {
     int Open, Opens, Closes, BusyLeft, FullAt, SetStates;
     unsigned long CloseRun;
     UCIF_CALLBACKS Cb;
+    UCIF_RX_FILTER Filter;
     AC_DCB LastDcb;
     unsigned long LastMask, Kicks, KickCalls;
     int Ops;
@@ -265,6 +266,7 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
     f->Open = 1;
     f->Opens++;
     f->Cb = *cb;
+    f->Filter = ((const UCIF_FILTERED_RX *)cb)->Filter;
     return 0;
 }
 
@@ -283,9 +285,17 @@ long RdcuSrKick(RDCUSR_PORT *port, unsigned long flags)
 {
     FAKE *f = F(port);
     Entry(port);
+    if (flags & (UCK_TX_HOLD | UCK_TX_RESUME))
+        f->Kicks &= ~(UCK_TX_HOLD | UCK_TX_RESUME);
     f->Kicks |= flags;
     f->KickCalls++;
     return 0;
+}
+
+long RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial)
+{
+    (void)serial;
+    return RdcuSrKick(port, flags);
 }
 
 long RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op)
@@ -672,6 +682,30 @@ static void TestOwedDuringCall(RDCUSR_VX_PORT *p)
     if (f->Ops == ops0 + 2) {
         CHECK(f->Op[ops0].Value == 0 && f->Op[ops0 + 1].Value == 2);
     }
+}
+
+static void TestFlowOrder(RDCUSR_VX_PORT *p)
+{
+    FAKE *f = &g_core[0];
+    AC_DCB d, saved;
+    AC_U8 xon = 0x11, xoff = 0x13;
+
+    CHECK(Fn(p)->GetCommState(p, &saved) == 1);
+    d = saved;
+    d.BitMask |= AC_fOutX;
+    CHECK(Fn(p)->SetCommState(p, &d, AC_mBitMask) == 1);
+    RunEvents();
+    CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXOFF, 0, NULL) == 1);
+    CHECK(f->Filter(f->Cb.Context, 1, &xon, 1) == 0);
+    RunEvents();
+    CHECK(!(f->Kicks & UCK_TX_HOLD));
+    CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXON, 0, NULL) == 1);
+    CHECK(f->Filter(f->Cb.Context, 1, &xoff, 1) == 0);
+    RunEvents();
+    CHECK(f->Kicks & UCK_TX_HOLD);
+    CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXON, 0, NULL) == 1);
+    CHECK(Fn(p)->SetCommState(p, &saved, AC_mBitMask) == 1);
+    RunEvents();
 }
 
 static void TestData(RDCUSR_VX_PORT *p)
@@ -1177,6 +1211,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
         TestLinesInOrder(p);
         TestFullQueue(p);
         TestOwedDuringCall(p);
+        TestFlowOrder(p);
         TestData(p);
         TestNotifyChanged(p);
         TestStall(p);

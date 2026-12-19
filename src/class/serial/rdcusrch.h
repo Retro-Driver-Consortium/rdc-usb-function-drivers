@@ -74,7 +74,7 @@
 #define AC_CP_2102N_20 0x22
 
 /* Operations the SYS adds to the VxD's UCOP_* (ucif.h). */
-#define AC_OP_INIT   0x101   /* FDO start, synchronous, before the ports run */
+#define AC_OP_INIT   0x101   /* synchronous at attach and after device reset */
 #define AC_OP_OPEN   0x102   /* each Attach, at the head of the FIFO */
 #define AC_OP_CLOSE  0x103   /* each Detach, after the DTR drop */
 #define AC_OP_POLL   0x104   /* modem status, every 100 ms while open */
@@ -114,7 +114,7 @@ typedef struct AC_CHIP {
     AC_U16 Pid;
     AC_U16 OutLimit;     /* optional maximum bytes in one OUT transfer */
     AC_U16 UartDivisor;
-    AC_U8  UartLcr, UartMsr, LinePending;
+    AC_U8  UartLcr, UartMsr, LinePending, UartDlab, RxPoll;
     AC_U8  RxThrottled;
     AC_U8  UartAux;     /* a register value kept across setup steps */
     UCIF_LIMITS Limits;
@@ -156,7 +156,7 @@ int    AcChipFindPorts(int family, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, i
 #define AC_STEP_DONE   0     /* the operation is finished */
 #define AC_STEP_SEND   1     /* send *s, then call again with *step + 1 */
 #define AC_STEP_STATE  2     /* ORed in: *state is a new SERIAL_STATE */
-#define AC_STEP_FAIL   4     /* ORed in with DONE, at AC_OP_INIT alone: the part could not be set up, the port is not started */
+#define AC_STEP_FAIL   4     /* terminal failure: the port cannot safely transfer */
 
 /*
  * The step generator. For operation `op` (UCOP_* or AC_OP_*) with `value`

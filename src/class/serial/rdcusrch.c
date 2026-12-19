@@ -60,6 +60,7 @@ void Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_
     l->StopBits = stops;
     l->Parity = par;
     l->Max56Baud = 0;
+    l->MinOtherBaud = 0;
 }
 
 /* Work, before the port is published. */

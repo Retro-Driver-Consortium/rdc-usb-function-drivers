@@ -146,7 +146,7 @@ $Mutants = @(
     @{ Name = "fintek-rx"; File = "rdcusrfn.c"; Rule = "status bytes are delivered instead of received data";
        Edits = @(, @("buf[count++] = buf[off + i + 1];", "buf[count++] = buf[off + i];")) },
     @{ Name = "fintek-deferred-status"; File = "rdcusrpt.c"; Rule = "a notification cannot schedule a status read";
-       Edits = @(, @("if (UcLive(p)) {$NL                    p->PollDue = TRUE;", "if (UcLive(p)) {$NL                    p->PollDue = FALSE;")) },
+       Edits = @(, @("if (result == AC_NOTIFY_POLL) {$NL                if (UcLive(p)) {$NL                    p->PollDue = TRUE;", "if (result == AC_NOTIFY_POLL) {$NL                if (UcLive(p)) {$NL                    p->PollDue = FALSE;")) },
     @{ Name = "fintek-status-interrupt"; File = "rdcusrfn.c"; Rule = "a modem status interrupt does not request a poll";
        Edits = @(, @("return AC_NOTIFY_POLL;", "return 0;")) },
     @{ Name = "moschip-clock"; File = "rdcusrmc.c"; Rule = "the selected baud clock is dropped";
@@ -154,7 +154,7 @@ $Mutants = @(
     @{ Name = "moschip-parallel-pair"; File = "rdcusrmc.c"; Rule = "the MCS7715 selects the parallel endpoint pair";
        Edits = @(, @("AC_PORT_FIRST_ONLY | AC_PORT_SECOND_BULK", "AC_PORT_FIRST_ONLY")) },
     @{ Name = "moschip-handshake"; File = "rdcusrmc.c"; Rule = "the lead UART does not receive its handshake select";
-       Edits = @(, @("BothFlow(c) ? 2 : 1", "BothFlow(c) ? 1 : 2")) },
+       Edits = @(, @("(AC_U8)(in[0] | 2)", "(AC_U8)(in[0] | 1)")) },
     @{ Name = "exar-fraction"; File = "rdcusrxr.c"; Rule = "the divisor loses its fractional clock mask";
        Edits = @(, @("(1536000000UL / lc.Rate) & 31", "(1536000000UL / lc.Rate) & 0")) },
     @{ Name = "exar-modem-polarity"; File = "rdcusrxr.c"; Rule = "active-low DCD is interpreted backwards";
@@ -384,7 +384,7 @@ $Mutants = @(
     @{ Name = "ch341-probe-short"; File = "rdcusrcx.c"; Rule = "a short BREAK probe taken as a full answer";
        Edits = @(, @("        } else if (*step == 2 && ok && inLen >= 2) {", "        } else if (*step == 2 && ok) {")) },
     @{ Name = "ch341-probe-stall-lost"; File = "rdcusrpt.c"; Rule = "the set-up's STALL not told to the module";
-       Edits = @(, @("        p->Chip.Stalled = (AC_U8)(st == RDCUCL_E_STALL);`r`n        if (!ok", "        p->Chip.Stalled = 0;`r`n        if (!ok")) },
+       Edits = @(, @("p->Chip.Stalled = (AC_U8)(step != 0 && st == RDCUCL_E_STALL);", "p->Chip.Stalled = 0;")) },
     @{ Name = "ch341-close-absent"; File = "rdcusrcx.c"; Rule = "the reserved close not handled, a BREAK left on";
        Edits = @(, @("    case AC_OP_CLOSE:", "    case 0x7FFF:")) },
     @{ Name = "ch341-close-break"; File = "rdcusrcx.c"; Rule = "the close's write leaving the BREAK bit as read";

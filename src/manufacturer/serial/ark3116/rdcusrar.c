@@ -26,7 +26,7 @@ static int ArkWrite(AC_SETUP *s, AC_U8 reg, AC_U8 value)
 }
 
 /* Linux 6.12 drivers/usb/serial/ark3116.c, port_probe. */
-/* Work, before publication. */
+/* Work, with exclusive access before publication or the port lock held. */
 static int ArkInit(AC_CHIP *c, AC_U32 step, int ok, AC_SETUP *s)
 {
     static const AC_U8 regs[] = { 1, 2, 8, 4, 11, 12, 13, 10, 3, 0, 1, 3, 14, 9 };
@@ -50,8 +50,12 @@ static int ArkLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok, AC_SETUP
     divisor = (3000000 + rate / 2) / rate;
     /* A failed latch write can leave register 0 mapped to TX. Restore
        LCR without writing a divisor byte to the uncertain register bank. */
-    if (!ok && *step == 1)
-        return AC_STEP_DONE; /* DMA disable failed. Leave the divisor bank alone. */
+    if (!ok && *step == 1) {
+        *step = 9;
+        return ArkWrite(s, 2, 8);
+    }
+    if (!ok && (*step == 6 || *step == 7 || *step == 10))
+        return AC_STEP_FAIL;
     if (!ok && *step >= 2 && *step <= 5) {
         *step = 8;
         return ArkWrite(s, 3, c->UartLcr);
@@ -84,14 +88,14 @@ static int ArkStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
                    const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state)
 {
     static const AC_U8 reads[] = { 0, 6, 5 };
-    /* A resume can interrupt the divisor sequence. Restore LCR before
-       open or close uses registers 0 and 1 again. */
-    if (c->LinePending && (op == AC_OP_OPEN || op == AC_OP_CLOSE)) {
+    /* Resume and reset can interrupt the divisor sequence. Clear DLAB
+       before any path that uses the normal registers 0 and 1. */
+    if (c->LinePending && (op == AC_OP_INIT || op == AC_OP_OPEN || op == AC_OP_CLOSE)) {
         if (*step == 0) {
-            *step = 10;
+            *step = 14;
             return ArkWrite(s, 3, c->UartLcr);
         }
-        if (*step == 11) {
+        if (*step == 15) {
             if (!ok)
                 return AC_STEP_FAIL;
             c->LinePending = 0;
@@ -114,7 +118,8 @@ static int ArkStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
             return AC_STEP_SEND;
         }
         if (*step == 3) return ArkWrite(s, 1, 12);
-        if (*step == 4) return ArkWrite(s, 2, 8);
+        if (*step == 4 && ok) return ArkWrite(s, 2, 8);
+        if (*step >= 4 && !ok) return AC_STEP_FAIL;
         break;
     case AC_OP_CLOSE:
         if (*step == 0) return ArkWrite(s, 2, 0);

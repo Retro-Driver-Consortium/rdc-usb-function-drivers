@@ -29,6 +29,9 @@ typedef struct FakeSrState {
     ULONG           FailAt;         /* the Nth from now STALLs, 0 none */
     BOOLEAN         FailAll;
     ULONG           FailAgain;      /* requests after the first injected failure */
+    ULONG           DelayAt;        /* requests until a control waits */
+    BOOLEAN         ArkDma;
+    UCHAR           MosSp;
     UCHAR           PartNum;        /* CP210x GET_PARTNUM */
     UCHAR           CommErrors;     /* CP210x GET_COMM_STATUS error word low byte */
     UCHAR           ModemStatus;    /* CP210x GET_MDMSTS */

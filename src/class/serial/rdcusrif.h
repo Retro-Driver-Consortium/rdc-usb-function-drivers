@@ -127,6 +127,7 @@ typedef struct UCIF_LIMITS {
     unsigned long StopBits;
     unsigned long Parity;
     unsigned long Max56Baud;
+    unsigned long MinOtherBaud; /* MinBaud itself is also supported */
 } UCIF_LIMITS;
 
 /* A port's block, the core's: valid from RdcuSrPortInfo until Detach, and with
@@ -162,6 +163,8 @@ long RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *
 long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb);
 long RdcuSrClose(RDCUSR_PORT *port, unsigned long run);
 long RdcuSrKick(RDCUSR_PORT *port, unsigned long flags);
+/* A session's ordered flow updates use the upper side's serial number. */
+long RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial);
 long RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op);
 /* The settings the mask names; 0, a status, or AcApplyDcb's and AcCheckLine's
    error (AC_IE_*), nothing changed. */

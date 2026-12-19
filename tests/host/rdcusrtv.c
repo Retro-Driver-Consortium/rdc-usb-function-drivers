@@ -2238,7 +2238,8 @@ static void TestNewFamilies(void)
     CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_SEND &&
           Is(&setup, 0x40, 0xFE, 3, 3, 0));
     step = 1; /* DMA disable failed: never select the divisor bank. */
-    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_DONE);
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          step == 9 && Is(&setup, 0x40, 0xFE, 8, 2, 0));
     step = 5; /* The normal LCR write failed: try restoring LCR again. */
     CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_SEND &&
           step == 8 && Is(&setup, 0x40, 0xFE, 3, 3, 0));
@@ -2333,8 +2334,10 @@ static void TestLaterBridges(void)
     static const NEW_STEP mosOpen[] = {
         { 0xC0, 0x0D, 0x200, 5, 1, { 0 } }, W(0x0E, 2, 1),
         W(0x0E, 0x200, 1), W(0x0E, 0x200, 2), W(0x0E, 0x2CF, 2),
+        W(0x0E, 0x203, 3), W(0x0E, 0x20B, 4),
+        R(0x0D, 8, 1), W(0x0E, 0xA1, 8),
         W(0x0E, 0x283, 3), W(0x0E, 0x20C, 0), W(0x0E, 0x200, 1),
-        W(0x0E, 0x203, 3), W(0x0E, 0x208, 4), W(0x0E, 1, 8), W(0x0E, 0x20C, 1)
+        W(0x0E, 0x203, 3), W(0x0E, 0x20C, 1)
     };
     static const NEW_STEP mos78Init[] = {
         R(0x0D, 1, 1), W(0x0E, 0xAC, 1),
@@ -2363,6 +2366,12 @@ static void TestLaterBridges(void)
         R(0x0D, 0, 1), W(0x0E, 0x80, 0), W(0x0E, 0x183, 3),
         W(0x0E, 0x100, 0), W(0x0E, 0x109, 1), W(0x0E, 0x103, 3)
     };
+    static const NEW_STEP mos76[] = {
+        W(0x0E, 0x283, 3), W(0x0E, 0x2D8, 0), W(0x0E, 0x20B, 1), W(0x0E, 0x203, 3)
+    };
+    static const NEW_STEP mos115199[] = {
+        W(0x0E, 0x283, 3), W(0x0E, 0x202, 0), W(0x0E, 0x200, 1), W(0x0E, 0x203, 3)
+    };
     static const NEW_STEP mos77Fast[] = {
         W(0x0E, 0x283, 3), W(0x0E, 0x201, 0), W(0x0E, 0x200, 1), W(0x0E, 0x203, 3)
     };
@@ -2377,10 +2386,35 @@ static void TestLaterBridges(void)
         W(0x0E, 0x209, 1), W(0x0E, 0x23C, 3)
     };
     static const NEW_STEP mosCtl[] = { W(0x0E, 0x20A, 4) };
-    static const NEW_STEP mosFlow[] = { W(0x0E, 0x22A, 4), W(0x0E, 2, 8) };
+    static const NEW_STEP mosFlow[] = { W(0x0E, 0x22A, 4), R(0x0D, 8, 1), W(0x0E, 0xA2, 8) };
     static const NEW_STEP mosBreak[] = { W(0x0E, 0x27C, 3) };
     static const NEW_STEP mosUnbreak[] = { W(0x0E, 0x23C, 3) };
     static const NEW_STEP mosClose[] = { W(0x0E, 0x200, 4), W(0x0E, 0x200, 1) };
+    static const NEW_STEP xrVInit[] = {
+        W(0, 0, 0x11A), W(0, 0x28, 0x11B), W(0, 0x28, 0x11D)
+    };
+    static const NEW_STEP xr142Init[] = {
+        { 0x41, 0, 1, 0x260, 0, { 0 } }, { 0x41, 0, 0x300, 0x20C, 0, { 0 } },
+        { 0x41, 0, 0x28, 0x20D, 0, { 0 } }, { 0x41, 0, 0x28, 0x20E, 0, { 0 } }
+    };
+    static const NEW_STEP xr141Init[] = {
+        W(0, 1, 0x20D), W(0, 0, 0xE0C), W(0, 0x28, 0xE0D), W(0, 0x28, 0xE0E)
+    };
+    static const NEW_STEP xr228Init[] = {
+        W(5, 1, 0x281), W(5, 0, 0x24C), W(5, 0x28, 0x24D), W(5, 0x28, 0x24E)
+    };
+    static const NEW_STEP xr142Open[] = {
+        { 0x41, 0, 1, 0x240, 0, { 0 } }, { 0x41, 0, 1, 0x243, 0, { 0 } },
+        { 0x41, 0, 3, 0x200, 0, { 0 } }
+    };
+    static const NEW_STEP xr141Open[] = { W(0, 1, 0xE80), W(0, 1, 0xEC0), W(0, 3, 0xE00) };
+    static const NEW_STEP xr228Open[] = { W(5, 1, 0x260), W(5, 1, 0x263), W(5, 3, 0x240) };
+    static const NEW_STEP xr141Cdc[] = {
+        W(0, 0, 0xE00), { 0x21, 0x20, 0, 2, 7, { 0, 0xC2, 1, 0, 2, 2, 7 } }, W(0, 3, 0xE00)
+    };
+    static const NEW_STEP xr228Cdc[] = {
+        W(5, 0, 0x240), { 0x21, 0x20, 0, 2, 7, { 0, 0xC2, 1, 0, 2, 2, 7 } }, W(5, 3, 0x240)
+    };
     static const NEW_STEP xrOpen[] = {
         W(0, 1, 0x41D), W(0, 1, 0x419), W(0, 1, 0x411),
         W(0, 3, 0x103), W(0, 3, 0x411)
@@ -2417,6 +2451,7 @@ static void TestLaterBridges(void)
     static const NEW_STEP xr2280[] = { W(5, 0xFFFF, 0x24A) };
     AC_U8 dev[18], line[8], status = 0xA0, note = 0;
     AC_U8 bytes[] = { 4, 'a', 0, 'b' };
+    AC_U8 multi[] = { 0, 'c', 0, 'd', 0, 'e', 0, 'f', 0 };
     AC_U16 states[2], state;
     AC_U32 step, off;
     AC_CHIP c;
@@ -2440,6 +2475,10 @@ static void TestLaterBridges(void)
           bytes[0] == 'a' && bytes[1] == 'b' && count == 1 &&
           states[0] == (AC_SS_PARITY | AC_SS_DCD | AC_SS_DSR | AC_SS_NOCTS));
     CHECK(AcChipStrip(&c, bytes, 1) == 0);
+    c.InMax = 4;
+    CHECK(AcChipStrip(&c, multi, 6) == 3 && memcmp(multi, "cde", 3) == 0);
+    CHECK(AcChipStrip(&c, multi + 6, 3) == 0);
+    c.InMax = 64;
     Lc7(line, 921600, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, finMid);
     Lc7(line, 2, 2, 2, 7);
@@ -2468,6 +2507,21 @@ static void TestLaterBridges(void)
     VECTOR(AC_OP_CLOSE, 0, 0, mos78Close);
     SETUP(0x9710, 0x7715, 0);
     VECTOR(AC_OP_OPEN, 0, 0, mosOpen);
+    SETUP(0x9710, 0x7720, 0);
+    step = 2;
+    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, &status, 1, &s, &state) == AC_STEP_SEND &&
+          Is(&s, 0x40, 0x0E, 2, 2, 0));
+    CHECK(AcCheckLine(&c.Limits, 50, 8, 0, 0) == 0);
+    CHECK(AcCheckLine(&c.Limits, 51, 8, 0, 0) == AC_IE_BAUDRATE);
+    CHECK(AcCheckLine(&c.Limits, 75, 8, 0, 0) == AC_IE_BAUDRATE);
+    Lc7(line, 51, 0, 0, 8);
+    NewSteps(&c, UCOP_LINE_CODING, 0, line, 0, 0, 0, 0);
+    Lc7(line, 75, 0, 0, 8);
+    NewSteps(&c, UCOP_LINE_CODING, 0, line, 0, 0, 0, 0);
+    Lc7(line, 76, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, mos76);
+    Lc7(line, 115199, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, mos115199);
     Lc7(line, 115200, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, mos77Fast);
     Lc7(line, 9600, 0, 0, 8);
@@ -2488,6 +2542,7 @@ static void TestLaterBridges(void)
     note = 2;
     CHECK(Step(&c, AC_OP_POLL, 0, 0, &step, 1, &note, 1, &s, &state) == AC_STEP_STATE &&
           state == (AC_SS_OVERRUN | AC_SS_DSR | AC_SS_DCD | AC_SS_NOCTS));
+    SETUP(0x9710, 0x7715, 0);
     Cfg(&b, 1); If(&b, 0, 0, 4, 0xFF, 0, 0);
     Ep(&b, 0x81, 2, 64, 0); Ep(&b, 1, 2, 64, 0);
     Ep(&b, 0x82, 2, 64, 0); Ep(&b, 2, 2, 64, 0);
@@ -2496,13 +2551,32 @@ static void TestLaterBridges(void)
           port.BulkIn == 0x82 && port.BulkOut == 2);
 
     SETUP(0x04E2, 0x1412, 2);
+    VECTOR(AC_OP_INIT, 0, 0, xrVInit);
     VECTOR(AC_OP_OPEN, 0, 0, xrOpen);
+    step = 0;
+    CHECK(Step(&c, AC_OP_POLL, 0, 0, &step, 1, 0, 0, &s, &state) == AC_STEP_SEND &&
+          Is(&s, 0xC0, 1, 0, 0x11F, 1));
+    CHECK(AcCheckLine(&c.Limits, 9600, 5, 0, 0) == AC_IE_BYTESIZE);
+    CHECK(AcCheckLine(&c.Limits, 9600, 6, 0, 0) == AC_IE_BYTESIZE);
+    /* Row 21 has different even and odd RX masks. */
+    Lc7(line, 115200, 0, 0, 8);
+    step = 7;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 1, 0, 0, &s, &state) == AC_STEP_SEND &&
+          Is(&s, 0x40, 0, 0x6A, 0x109, 0));
+    Lc7(line, 114924, 0, 0, 8);
+    step = 7;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 1, 0, 0, &s, &state) == AC_STEP_SEND &&
+          Is(&s, 0x40, 0, 0xB6, 0x109, 0));
     Lc7(line, 48000000, 0, 0, 8);
     VECTOR(UCOP_LINE_CODING, 0, line, xrFast);
     Lc7(line, 46, 2, 2, 7);
     VECTOR(UCOP_LINE_CODING, 0, line, xrSlow);
     VECTOR(AC_OP_CLOSE, 0, 0, xrClose);
     SETUP(0x04E2, 0x1422, 2);
+    VECTOR(AC_OP_INIT, 0, 0, xr142Init);
+    VECTOR(AC_OP_OPEN, 0, 0, xr142Open);
+    CHECK(AcCheckLine(&c.Limits, 9600, 5, 0, 0) == 0);
+    CHECK(AcCheckLine(&c.Limits, 9600, 6, 0, 0) == 0);
     Lc7(line, 9600, 0, 0, 5);
     VECTOR(UCOP_LINE_CODING, 0, line, xrCdc);
     VECTOR(UCOP_CONTROL, 1, 0, xrCtl);
@@ -2517,8 +2591,25 @@ static void TestLaterBridges(void)
     CHECK(Step(&c, AC_OP_POLL, 0, 0, &step, 1, bytes, 2, &s, &state) == AC_STEP_STATE &&
           state == (AC_SS_DCD | AC_SS_NOCTS));
     SETUP(0x04E2, 0x1411, 2);
+    VECTOR(AC_OP_INIT, 0, 0, xr141Init);
+    VECTOR(AC_OP_OPEN, 0, 0, xr141Open);
+    Lc7(line, 115200, 2, 2, 7);
+    VECTOR(UCOP_LINE_CODING, 0, line, xr141Cdc);
+    CHECK(AcCheckLine(&c.Limits, 9600, 5, 0, 0) == AC_IE_BYTESIZE);
+    CHECK(AcCheckLine(&c.Limits, 9600, 6, 0, 0) == AC_IE_BYTESIZE);
+    step = 0;
+    CHECK(Step(&c, AC_OP_POLL, 0, 0, &step, 1, 0, 0, &s, &state) == AC_STEP_SEND &&
+          Is(&s, 0xC0, 1, 0, 0xE10, 2));
     VECTOR(UCOP_BREAK, 1, 0, xrB1411);
     SETUP(0x04E2, 0x1403, 2);
+    VECTOR(AC_OP_INIT, 0, 0, xr228Init);
+    VECTOR(AC_OP_OPEN, 0, 0, xr228Open);
+    VECTOR(UCOP_LINE_CODING, 0, line, xr228Cdc);
+    CHECK(AcCheckLine(&c.Limits, 9600, 5, 0, 0) == AC_IE_BYTESIZE);
+    CHECK(AcCheckLine(&c.Limits, 9600, 6, 0, 0) == AC_IE_BYTESIZE);
+    step = 0;
+    CHECK(Step(&c, AC_OP_POLL, 0, 0, &step, 1, 0, 0, &s, &state) == AC_STEP_SEND &&
+          Is(&s, 0xC0, 5, 0, 0x250, 2));
     VECTOR(UCOP_BREAK, 1, 0, xr2280);
     off = 0;
     CHECK(!AcChipNotify(&c, bytes, 2, &off, &state));

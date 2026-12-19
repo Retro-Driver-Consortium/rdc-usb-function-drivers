@@ -217,18 +217,18 @@ static int XrStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
         break;
     case AC_OP_OPEN:
         if (*step && !ok) {
-            if (*step <= 4) {
+            if (*step <= 5) {
                 *step = 5;
                 return XrDisable(c, s, 0);
             }
-            if (*step == 6) return XrDisable(c, s, 1);
-            break;
         }
+        if (*step == 6)
+            return c->Part == XR_V141X ? XrDisable(c, s, 1) : AC_STEP_FAIL;
+        if (*step == 7) return AC_STEP_FAIL;
         if (*step == 0)
             return c->Part == XR_V141X ? XrUm(c, s, 0x1C, 1) : XrWrite(c, s, r->TxReset, 1);
         if (*step == 1)
             return c->Part == XR_V141X ? XrUm(c, s, 0x18, 1) : XrWrite(c, s, r->RxReset, 1);
-        if (*step == 6) return XrDisable(c, s, 1);
         return XrEnable(c, s, *step - 2);
     case AC_OP_CLOSE: return XrDisable(c, s, *step);
     case UCOP_LINE_CODING:

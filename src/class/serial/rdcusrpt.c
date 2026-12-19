@@ -759,6 +759,13 @@ static void UcComplete(RDCUCL_XFER *xfer)
                 for (k = 0; k < ns; k++)
                     UcOweState(p, states[k]);
             }
+            if (p->Chip.RxPoll) {
+                p->Chip.RxPoll = 0;
+                if (UcLive(p)) {
+                    p->PollDue = TRUE;
+                    RdcuClWakeWork(p->Host);
+                }
+            }
             if (x->Length && p->Open && !p->Closing) {
                 x->Offset = 0;
                 x->Filtered = 0;
@@ -948,8 +955,13 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         r = AcChipStep(&p->Chip, ro.Op, ro.Value, data, &step, p->CtlOk, p->CtlData, p->CtlLen,
                        &s, &state);
     if (r & AC_STEP_FAIL) {
-        /* The bridge cannot safely continue with the register bank unknown. */
+        UC_XFER *list[UC_ALL_XFERS];
+        ULONG n;
         p->Gone = p->GoneOwed = TRUE;
+        n = UcCollectBusy(p, list, TRUE);
+        RdcuClUnlock(p->Host, t);
+        UcCancelList(list, n);
+        return FALSE;
     }
     if (p->DrivenIo && ro.Op == AC_OP_POLL && step == 1 && p->IoGrant < 0 &&
         p->CtlOk && RdcuSrModule(p->Chip.Family)->IoReady(&p->Chip, p->CtlData, p->CtlLen) >= 0)
@@ -1289,6 +1301,7 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->LineKnown = p->LineDirty = p->CtlKnown = p->CtlDirty = FALSE;
         p->WireDtr = p->WireRts = 0;
         p->RxFlowValue = p->RxFlowRetry = p->TxHeld = FALSE;
+        p->TxFlowSerial = 0;
         p->WantFlow = p->HwFlow = 0;
         /* After what the previous session left, and before this one's line
            coding. A chip's bulk transfers wait for both. */
@@ -1404,7 +1417,7 @@ long RdcuSrClose(RDCUSR_PORT *p, unsigned long run)
     return RDCUCL_OK;
 }
 
-long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
+static long UcKick(RDCUSR_PORT *p, unsigned long flags, BOOLEAN ordered, ULONG serial)
 {
     UC_XFER *list[UC_ALL_XFERS];
     ULONG n = 0, i;
@@ -1416,6 +1429,12 @@ long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
         long rc = p->Gone ? RDCUCL_E_GONE : RDCUCL_E_PARAM;
         UcLeave(p, t);
         return rc;
+    }
+    if (ordered && (flags & (UCK_TX_HOLD | UCK_TX_RESUME))) {
+        if ((LONG)(serial - p->TxFlowSerial) <= 0)
+            flags &= ~(UCK_TX_HOLD | UCK_TX_RESUME);
+        else
+            p->TxFlowSerial = serial;
     }
     if (flags & UCK_TX_HOLD) {
         p->TxHeld = TRUE;
@@ -1457,6 +1476,16 @@ long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
     return RDCUCL_OK;
 }
 
+long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
+{
+    return UcKick(p, flags, FALSE, 0);
+}
+
+long RdcuSrKickOrdered(RDCUSR_PORT *p, unsigned long flags, unsigned long serial)
+{
+    return UcKick(p, flags, TRUE, serial);
+}
+
 long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
 {
     RDCUCL_TOKEN t;
@@ -1484,7 +1513,7 @@ long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
     } else if (code == UCOP_FLOW && !AcFlowSupported(p->Caps, op->Value)) {
         rc = RDCUCL_E_NOT_SUPPLIED;
     } else if (code == UCOP_LINE_CODING &&
-               (rc = AcCheckLine(&p->Chip.Limits, lc.Rate, lc.Bits, lc.Parity, lc.Stop)) != 0) {
+               (rc = AcCheckLine(&p->Limits, lc.Rate, lc.Bits, lc.Parity, lc.Stop)) != 0) {
         /* Leave the stored settings intact if the bridge cannot use this framing. */
     } else if (!UcSettingsOwed(p) && UcAddOp(p, op->Op, op->Value, op->Data, limit)) {
         if (code == UCOP_LINE_CODING) {
@@ -1537,7 +1566,7 @@ long RdcuSrSetState(RDCUSR_PORT *p, const struct AC_DCB *dcb, unsigned long mask
             now.Rate = nd.BaudRate;
     }
     if (rc == 0) {
-        rc = AcCheckLine(&p->Chip.Limits, now.Rate, now.DataBits, now.Parity, now.StopBits);
+        rc = AcCheckLine(&p->Limits, now.Rate, now.DataBits, now.Parity, now.StopBits);
     }
     if (rc == 0 && (mask & AC_mBitMask) && !AcFlowSupported(p->Caps, AcDcbFlow(&nd)))
         rc = RDCUCL_E_NOT_SUPPLIED;
@@ -1738,13 +1767,20 @@ RDCUCL_STATUS UcPortInit(RDCUSR_PORT *p)
     AC_U16 state;
     UCHAR setup[8], data[AC_SETUP_MAX];
     ULONG step = 0, bytes = 0;
-    RDCUCL_STATUS st;
+    RDCUCL_STATUS st = RDCUCL_OK;
     int ok = 1, r;
+    RDCUCL_TOKEN t;
 
     UcZero(data, sizeof(data));
-    p->Chip.Stalled = 0;
     for (;;) {
+        t = RdcuClLock(p->Host);
+        if (p->Gone) {
+            RdcuClUnlock(p->Host, t);
+            return RDCUCL_OK;
+        }
+        p->Chip.Stalled = (AC_U8)(step != 0 && st == RDCUCL_E_STALL);
         r = AcChipStep(&p->Chip, AC_OP_INIT, 0, NULL, &step, ok, data, bytes, &s, &state);
+        RdcuClUnlock(p->Host, t);
         if (r & AC_STEP_FAIL)
             return RDCUCL_E_FAILED;     /* the module could not set the part up */
         if (!(r & AC_STEP_SEND))
@@ -1763,13 +1799,17 @@ RDCUCL_STATUS UcPortInit(RDCUSR_PORT *p)
         if (st == RDCUCL_E_GONE || st == RDCUCL_E_CANCELLED)
             return st;
         ok = st == RDCUCL_OK;
-        p->Chip.Stalled = (AC_U8)(st == RDCUCL_E_STALL);
         if (!ok || !(s.Type & 0x80))
             bytes = 0;
         step++;
     }
-    p->Caps = ((p->Func.Caps & AC_CAP_BREAK) && AcChipBreak(&p->Chip) ? UCIF_CAP_BREAK : 0) |
-              ((p->Func.Caps & AC_CAP_LINE) ? UCIF_CAP_LINE : 0) | AcChipFlowCaps(&p->Chip);
+    t = RdcuClLock(p->Host);
+    if (!p->Suspended) {
+        p->Caps = ((p->Func.Caps & AC_CAP_BREAK) && AcChipBreak(&p->Chip) ? UCIF_CAP_BREAK : 0) |
+                  ((p->Func.Caps & AC_CAP_LINE) ? UCIF_CAP_LINE : 0) | AcChipFlowCaps(&p->Chip);
+        p->Limits = p->Chip.Limits;
+    }
+    RdcuClUnlock(p->Host, t);
     return RDCUCL_OK;
 }
 

@@ -1639,7 +1639,7 @@
         139
       ],
       "sha1": "10fe4d8635ea3fb8c269881a984fd638fc71dec6",
-      "text": "/* A port's block, the core's: valid from RdcuSrPortInfo until Detach, and with\n   a session open until that session's close. */\ntypedef struct RdcuSrPort RDCUSR_PORT;\nstruct RdcuClInst;\nstruct AC_DCB;\n\n/* Statuses beside the contract's. */\n#define RDCUSR_E_BUSY   (-100L)     /* a session is open, or the last one's close still runs */\n#define RDCUSR_E_FULL   (-101L)     /* the queue is full: the caller keeps the operation */\n\ntypedef struct RDCUSR_PORT_INFO {\n    RDCUSR_PORT  *Port;\n    unsigned long Caps;             /* UCIF_CAP_* */\n    UCIF_LIMITS   Limits;\n    unsigned long Interface;        /* bInterfaceNumber */\n    unsigned long Family;           /* AC_FAM_* */\n    unsigned long Vendor, Product;\n    unsigned long SerialIndex;      /* iSerialNumber, 0 none */\n} RDCUSR_PORT_INFO;\n\n/*\n * The entries (record 0013, sections 5 and 5.1). Context work or deferred, the\n * core's lock not held; a callback may call them. None calls a callback, and\n * none waits but RdcuSrClose given RDCUSR_RUN_NONE (work). An entry begun is\n * waited for by Detach. A host calls Detach only once every entry it let\n * begin has returned, and lets none begin from then until Detach has\n * returned but from inside one of the core's callbacks (section 16.2).\n */\nunsigned long RdcuSrPortCount(struct RdcuClInst *inst);\nlong RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *info);\nlong RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb);\nlong RdcuSrClose(RDCUSR_PORT *port, unsigned long run);\nlong RdcuSrKick(RDCUSR_PORT *port, unsigned long flags);\nlong RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op);\n/* The settings the mask names; 0, a status, or AcApplyDcb's and AcCheckLine's\n   error (AC_IE_*), nothing changed. */\nlong RdcuSrSetState(RDCUSR_PORT *port, const struct AC_DCB *dcb, unsigned long mask);\n",
+      "text": "/* A port's block, the core's: valid from RdcuSrPortInfo until Detach, and with\n   a session open until that session's close. */\ntypedef struct RdcuSrPort RDCUSR_PORT;\nstruct RdcuClInst;\nstruct AC_DCB;\n\n/* Statuses beside the contract's. */\n#define RDCUSR_E_BUSY   (-100L)     /* a session is open, or the last one's close still runs */\n#define RDCUSR_E_FULL   (-101L)     /* the queue is full: the caller keeps the operation */\n\ntypedef struct RDCUSR_PORT_INFO {\n    RDCUSR_PORT  *Port;\n    unsigned long Caps;             /* UCIF_CAP_* */\n    UCIF_LIMITS   Limits;\n    unsigned long Interface;        /* bInterfaceNumber */\n    unsigned long Family;           /* AC_FAM_* */\n    unsigned long Vendor, Product;\n    unsigned long SerialIndex;      /* iSerialNumber, 0 none */\n} RDCUSR_PORT_INFO;\n\n/*\n * The entries (record 0013, sections 5 and 5.1). Context work or deferred, the\n * core's lock not held; a callback may call them. None calls a callback, and\n * none waits but RdcuSrClose given RDCUSR_RUN_NONE (work). An entry begun is\n * waited for by Detach. A host calls Detach only once every entry it let\n * begin has returned, and lets none begin from then until Detach has\n * returned but from inside one of the core's callbacks (section 16.2).\n */\nunsigned long RdcuSrPortCount(struct RdcuClInst *inst);\nlong RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *info);\nlong RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb);\nlong RdcuSrClose(RDCUSR_PORT *port, unsigned long run);\nlong RdcuSrKick(RDCUSR_PORT *port, unsigned long flags);\n/* A session's ordered flow updates use the upper side's serial number. */\nlong RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial);\nlong RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op);\n/* The settings the mask names; 0, a status, or AcApplyDcb's and AcCheckLine's\n   error (AC_IE_*), nothing changed. */\nlong RdcuSrSetState(RDCUSR_PORT *port, const struct AC_DCB *dcb, unsigned long mask);\n",
       "reason": "Record 0013, section 5 (questions 173 and 375): the upper edge's entries."
     },
     {
@@ -1687,7 +1687,7 @@
         128
       ],
       "sha1": "ff16846b6fec16e7ae2c7dd58f68519b1b236957",
-      "text": "#define AC_STEP_FAIL   4     /* ORed in with DONE, at AC_OP_INIT alone: the part could not be set up, the port is not started */",
+      "text": "#define AC_STEP_FAIL   4     /* terminal failure: the port cannot safely transfer */",
       "reason": "Question 211: the step generator's answer that a part could not be set up at its initialization, so the port is not started."
     },
     {
@@ -2214,7 +2214,7 @@
         90
       ],
       "sha1": "991d33d876a9b6621d8fadef618387654bd5d038",
-      "text": "    AC_U16 Pid;\n    AC_U16 OutLimit;     /* optional maximum bytes in one OUT transfer */\n    AC_U16 UartDivisor;\n    AC_U8  UartLcr, UartMsr, LinePending;\n    AC_U8  RxThrottled;\n    AC_U8  UartAux;     /* a register value kept across setup steps */",
+      "text": "    AC_U16 Pid;\n    AC_U16 OutLimit;     /* optional maximum bytes in one OUT transfer */\n    AC_U16 UartDivisor;\n    AC_U8  UartLcr, UartMsr, LinePending, UartDlab, RxPoll;\n    AC_U8  RxThrottled;\n    AC_U8  UartAux;     /* a register value kept across setup steps */",
       "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
     },
     {
@@ -2432,7 +2432,42 @@
       "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
       "text": "/* Work, before the port is published. */\nvoid UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par)\n{\n    Limits(l, lo, hi, DB_5_TO_8, SB_1 | SB_15 | SB_2 | UCIF_STOP_UART, par);\n}",
       "reason": "Share the setup of bridges with the UART stop selector."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        337,
+        337
+      ],
+      "sha1": "9e156c83557f03e8bb72195c6ed3dac212f1a6df",
+      "text": "    if (rate == 0 || rate < l->MinBaud || rate > l->MaxBaud ||\n        (rate != l->MinBaud && rate < l->MinOtherBaud))",
+      "reason": "Support a gap immediately above the lowest baud rate."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        111
+      ],
+      "sha1": "cd6c56c707925b75e5fec33429caff8d4d30f3d3",
+      "text": "    unsigned long MinOtherBaud; /* MinBaud itself is also supported */",
+      "reason": "Carry the lower boundary of the continuous baud range."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        77
+      ],
+      "sha1": "0117fa417841ce599aaabb4a6aa5563784b61187",
+      "text": "    l->MinOtherBaud = 0;",
+      "reason": "Default to a continuous baud range."
     }
-  ],
-  "_dir": "E:\\rdc-usb-wt\\fdserial-families\\scripts\\arrival-serial"
+  ]
 }
