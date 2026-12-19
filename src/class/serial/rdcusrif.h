@@ -69,6 +69,16 @@ typedef struct UCIF_CALLBACKS {
     void (*Gone)(void *ctx, unsigned long run);
 } UCIF_CALLBACKS;
 
+/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).
+   In the same run context as RxData, compact the mutable span in place and
+   return its remaining length. Runs once per span, even behind a full queue. */
+typedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,
+                                       unsigned char *data, unsigned long len);
+typedef struct UCIF_FILTERED_RX {
+    UCIF_CALLBACKS Base;
+    UCIF_RX_FILTER Filter;
+} UCIF_FILTERED_RX;
+
 /* UCIF_TABLE.Caps */
 #define UCIF_CAP_BREAK  0x0001   /* ACM bmCapabilities D2; a chip that sends break */
 #define UCIF_CAP_LINE   0x0002   /* ACM bmCapabilities D1; every chip */

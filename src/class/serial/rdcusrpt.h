@@ -51,6 +51,7 @@ typedef struct UC_XFER {
     UCHAR           Busy;           /* the layer below's, or on its way there */
     UCHAR           Going;          /* on its way: the submit has not returned */
     UCHAR           CancelOwed;     /* cancelled while on its way */
+    UCHAR           Filtered;       /* this held IN span has passed the flow filter */
     UCHAR           Held;           /* IN: completed, not yet all delivered */
     UCHAR           Drop;           /* IN: purged or closed while being delivered */
     UCHAR           Internal;       /* a simulated break byte, outside the upper queue */
@@ -88,6 +89,7 @@ struct RdcuSrPort {
     BOOLEAN         DrainingOut;
     ULONG           DrainAt;
     BOOLEAN         PulseWaiting;
+    BOOLEAN         PulseCancelling;
     ULONG           PulseAt, PulseMs;
     BOOLEAN         RunActive, Pulling;
     ULONG           Run;            /* the token of the run in progress, or of the last */
@@ -95,6 +97,7 @@ struct RdcuSrPort {
     ULONG           Goings;         /* submits and pipe resets holding pipe handles */
     ULONG           ClosesLeft;     /* closes still queued or running */
     UCIF_CALLBACKS  Cb;
+    UCIF_RX_FILTER  RxFilter;
 
     BOOLEAN         RxHalted, TxHalted, NotifyHalted;
     BOOLEAN         HaveLine, HaveControl, HaveFlow;

@@ -380,3 +380,13 @@ Host, red first: the chooser (kept number, taken number, modem and LPT names, st
 - **1465. The switch, Win16 and the DOS box** (section 11.5): (a).
 
 - **1466 to 1468.** The maintainers' answers: the common bridges bind by id on 98 and ME, the extra ids of the supported chips are added, and the families MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar are added (roadmap questions 1466 to 1468).
+
+### Queue and event corrections
+
+The NT and VCOMM sides consume software flow characters from held spans
+as described in record 0013. VCOMM tests inject removal before the
+transmit queue lock. PortWrite and PortTransmitChar check removal while
+holding that lock. NT reports parity through EV_ERR and EV_PERR, while
+framing and overrun report EV_ERR. NT receive statistics count bytes
+admitted to the ring. The NT host vectors check the masks for each
+error and query the counter after EV_RXCHAR and again after reading.

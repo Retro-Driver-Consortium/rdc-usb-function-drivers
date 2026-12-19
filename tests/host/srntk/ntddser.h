@@ -139,6 +139,7 @@ typedef struct {
 #define SERIAL_EV_RLSD              0x0020UL
 #define SERIAL_EV_BREAK             0x0040UL
 #define SERIAL_EV_ERR               0x0080UL
+#define SERIAL_EV_PERR              0x0200UL
 #define SERIAL_EV_RING              0x0100UL
 
 #endif

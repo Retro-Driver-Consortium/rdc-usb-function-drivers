@@ -125,6 +125,7 @@ NT_SAME(SERIAL_EV_CTS, AC_EV_CTS);
 NT_SAME(SERIAL_EV_DSR, AC_EV_DSR);
 NT_SAME(SERIAL_EV_RLSD, AC_EV_RLSD);
 NT_SAME(SERIAL_EV_BREAK, AC_EV_BREAK);
+NT_SAME(SERIAL_EV_PERR, RDCUSR_NT_EV_PERR);
 NT_SAME(SERIAL_EV_ERR, AC_EV_ERR);
 NT_SAME(SERIAL_EV_RING, AC_EV_RING);
 NT_SAME(SERIAL_CTS_STATE, AC_MSR_CTS);
@@ -177,7 +178,7 @@ typedef struct NtPort {
     KEVENT              LeftEv;         /* notification: Left has come */
     ULONG               Caps;
     UCIF_LIMITS         Limits;
-    UCIF_CALLBACKS      Cb;
+    UCIF_FILTERED_RX    Cb;
 
     /* names */
     BOOLEAN             Linked;
@@ -569,7 +570,6 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
         if (n != 0) {
             got += n;
             p->RdLast = now;
-            p->RxStat += n;
             p->Kicks |= UCK_RX;
             NT_DONE(irp) = NT_PTR(got);
         }
@@ -712,6 +712,24 @@ static void NtPoke(NT_PORT *p)
 /* The core's callbacks (rdcusrif.h; record 0013, section 5)          */
 /* ------------------------------------------------------------------ */
 
+static unsigned long NtRxFilter(void *ctx, unsigned long run, unsigned char *data,
+                                unsigned long len)
+{
+    NT_PORT *p = (NT_PORT *)ctx;
+    AC_U32 actions = 0;
+    KIRQL irql;
+
+    (void)run;
+    KeAcquireSpinLock(&p->Lock, &irql);
+    len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
+    if (actions & AC_RX_KICK_TX)
+        p->Kicks |= UCK_TX;
+    KeReleaseSpinLock(&p->Lock, irql);
+    if (actions & AC_RX_KICK_TX)
+        NtPoke(p);
+    return len;
+}
+
 static unsigned long NtRxData(void *ctx, unsigned long run, const unsigned char *data, unsigned long len)
 {
     NT_PORT *p = (NT_PORT *)ctx;
@@ -722,7 +740,8 @@ static unsigned long NtRxData(void *ctx, unsigned long run, const unsigned char 
     KeAcquireSpinLock(&p->Lock, &irql);
     before = p->RxCount;
     threshold = p->RxSize * 4 / 5;
-    n = AcRxPut(&p->RxQ, &p->Dcb, &p->Flow, data, len, &ev, &act);
+    n = AcRxPutFiltered(&p->RxQ, &p->Dcb, &p->Flow, data, len, &ev, &act);
+    p->RxStat += p->RxCount - before;
     ev &= NT_COMMON_EVENTS;
     if (before <= threshold && p->RxCount > threshold) {
         ev |= RDCUSR_NT_EV_RX80FULL;
@@ -814,7 +833,10 @@ static void NtSerialState(void *ctx, unsigned long run, unsigned short state)
     p->OverrunStat += (ce & AC_CE_OVERRUN) != 0;
     p->ParityStat += (ce & AC_CE_RXPARITY) != 0;
     /* The Win16 modem level bits overlap unrelated NT events. */
-    p->Events |= ev & NT_COMMON_EVENTS & p->WaitMask;
+    ev &= NT_COMMON_EVENTS;
+    if (ce & AC_CE_RXPARITY)
+        ev |= RDCUSR_NT_EV_PERR;
+    p->Events |= ev & p->WaitMask;
     NtCtsHold(p);
     KeReleaseSpinLock(&p->Lock, irql);
     NtPoke(p);
@@ -1058,7 +1080,7 @@ static NTSTATUS NtCreate(NT_PORT *p, PIRP Irp)
             rc = RDCUCL_E_GONE;
             break;
         }
-        rc = RdcuSrOpen(p->Core, &p->Cb);
+        rc = RdcuSrOpen(p->Core, &p->Cb.Base);
         if (rc == 0) {
             /* before the admission is let go: a Left after it sees the
                session and keeps the block for this open's close */
@@ -1584,13 +1606,14 @@ static NT_PORT *NtGetDevice(void)
     p->TxNone.Count = &p->TxCount;
     p->TxNone.Get = &p->TxGet;
     p->TxNone.Put = &p->TxPut;
-    p->Cb.Size = sizeof(p->Cb);
-    p->Cb.Context = p;
-    p->Cb.RxData = NtRxData;
-    p->Cb.TxPull = NtTxPull;
-    p->Cb.TxDone = NtTxDone;
-    p->Cb.SerialState = NtSerialState;
-    p->Cb.Gone = NtGone;
+    p->Cb.Base.Size = sizeof(p->Cb);
+    p->Cb.Base.Context = p;
+    p->Cb.Base.RxData = NtRxData;
+    p->Cb.Filter = NtRxFilter;
+    p->Cb.Base.TxPull = NtTxPull;
+    p->Cb.Base.TxDone = NtTxDone;
+    p->Cb.Base.SerialState = NtSerialState;
+    p->Cb.Base.Gone = NtGone;
     p->InUse = TRUE;
     dev->Flags |= DO_BUFFERED_IO;
     dev->Flags &= ~DO_DEVICE_INITIALIZING;

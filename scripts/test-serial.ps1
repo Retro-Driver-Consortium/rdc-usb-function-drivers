@@ -32,11 +32,10 @@
 # A fragment that is not found once fails the run.
 #
 # Then the deliberately broken copies: each mutant below is one file with one
-# rule broken (the first occurrence of each fragment replaced), written under
-# -Out, and the five tests built with it in the file's place; each must build
-# and at least one test must fail (exit not 0). A fragment that is not found
-# fails the run, so that a mutant never silently tests nothing. -NoMutants
-# skips them.
+# rule broken, written under -Out, and the tests built with it in the file's
+# place. Each must build and at least one test must fail. Each fragment must
+# occur exactly once. The MSVC 6.0 leg also runs the upper-side recipes using
+# the test-srnt.ps1 harness. -NoMutants skips the altered copies.
 #
 # Exit 0 when each compile and test had no warning and passed, and every mutant
 # was caught, every way asked for; 1 otherwise.
@@ -120,7 +119,28 @@ $EngineInc = @($Fake, "$Root\tests\host", $Core, "$Root\src\include")
 
 # Each mutant: a name, the file, the rule it breaks, and its edits (fragment, replacement).
 $NL = "`r`n"
+$UpperMutants = @(
+    @{ Name = "gone-before-write-lock"; File = "rdcusrvp.c";
+       Old = "    if (p->SysGone) {$NL        VP_UNLOCK(f);$NL        return UvFail(p, RDCUSR_VX_IE_HARDWARE);$NL    }$NL    w = AcTxPut";
+       New = "    w = AcTxPut" },
+    @{ Name = "gone-before-immediate-lock"; File = "rdcusrvp.c";
+       Old = "    if (p->SysGone) {$NL        VP_UNLOCK(f);$NL        return UvFail(p, RDCUSR_VX_IE_HARDWARE);$NL    }$NL    if (p->Flow.Status & AC_fTximmed)";
+       New = "    if (p->Flow.Status & AC_fTximmed)" },
+    @{ Name = "parity-event-lost"; File = "rdcusrnt.c";
+       Old = "    if (ce & AC_CE_RXPARITY)$NL        ev |= RDCUSR_NT_EV_PERR;$NL"; New = "" },
+    @{ Name = "receive-count-at-read"; File = "rdcusrnt.c";
+       Old = "    p->RxStat += p->RxCount - before;$NL"; New = "" }
+)
+
 $Mutants = @(
+    @{ Name = "flow-hidden-behind-full-head"; File = "rdcusrpt.c"; Rule = "later flow spans blocked by a full head";
+       Edits = @(, @("            if (pos == p->RxCount)$NL", "            if (pos == p->RxCount || pos != 0)$NL")) },
+    @{ Name = "flow-left-in-span"; File = "rdcusrac.c"; Rule = "flow bytes retained after being applied";
+       Edits = @(, @("    return to;$NL}$NL", "    return len;$NL}$NL")) },
+    @{ Name = "break-late-success-no-timer"; File = "rdcusrpt.c"; Rule = "a successful OUT that wins cancellation never restores coding";
+       Edits = @(, @("    if (p->PulseWaiting && (!p->PulseCancelling || !p->Out.Busy)) {", "    if (p->PulseWaiting && !p->PulseCancelling) {")) },
+    @{ Name = "break-restore-before-cancel"; File = "rdcusrpt.c"; Rule = "line coding restored before the OUT cancels";
+       Edits = @(, @("            p->PulseCancelling = TRUE;$NL", "            p->PulseCancelling = TRUE;$NL            p->PulseWaiting = FALSE;$NL")) },
     @{ Name = "walk-past-end"; File = "rdcusrac.c"; Rule = "a descriptor longer than what is left walked";
        Edits = @(, @("if (dlen < 2 || dlen > *total - off)", "if (dlen < 2)")) },
     @{ Name = "rndis-as-acm"; File = "rdcusrac.c"; Rule = "an RNDIS control interface, protocol FF in an RNDIS association, taken as a port";
@@ -183,8 +203,8 @@ $Mutants = @(
        Edits = @(, @("if (n > 2) {", "if (n >= 2) {")) },
     @{ Name = "ftdi-no-room"; File = "rdcusrft.c"; Rule = "with no room for a state, the one before the first written";
        Edits = @(, @("else if (max > 0)", "else")) },
-    @{ Name = "ftdi-divisor"; File = "rdcusrfb.c"; Rule = "the highest rate's special divisor not given";
-       Edits = @(, @("    if (divisor == 1)               /* 1.0 */`r`n        divisor = 0;", "    if (divisor == 1)`r`n        divisor = 1;")) },
+    @{ Name = "ftdi-divisor"; File = "rdcusrfb.c"; Rule = "the BM's highest rate's special divisor not given";
+       Edits = @(, @("    if (divisor == 1)               /* 1.0 */$NL        divisor = 0;$NL    else if (divisor == 0x4001)     /* 1.5 */$NL        divisor = 1;$NL    return divisor;", "    if (divisor == 1)$NL        divisor = 1;$NL    else if (divisor == 0x4001)     /* 1.5 */$NL        divisor = 1;$NL    return divisor;")) },
     @{ Name = "pl2303-rewrite"; File = "rdcusrpl.c"; Rule = "an unchanged line coding written again";
        Edits = @(, @("        if (i == 7)`r`n            return AC_STEP_DONE;", "")) },
     @{ Name = "pl2303-cts"; File = "rdcusrpl.c"; Rule = "CTS read inverted";
@@ -532,11 +552,14 @@ foreach ($c in $Compiler) {
             $applies = $true
             foreach ($e in $mu.Edits) {
                 $at = $text.IndexOf($e[0], [System.StringComparison]::Ordinal)
-                if ($at -lt 0) { $applies = $false; break }
+                if ($at -lt 0 -or $text.IndexOf($e[0], $at + 1, [System.StringComparison]::Ordinal) -ge 0) {
+                    $applies = $false
+                    break
+                }
                 $text = $text.Substring(0, $at) + $e[1] + $text.Substring($at + $e[0].Length)
             }
             if (-not $applies) {
-                Write-Host ("{0} mutant {1}: its fragment is not in {2}" -f $c, $mu.Name, $mu.File)
+                Write-Host ("{0} mutant {1}: its fragment does not occur exactly once in {2}" -f $c, $mu.Name, $mu.File)
                 return "not applied"
             }
             $mdir = Join-Path $dir ("mutant-" + $mu.Name)
@@ -561,6 +584,10 @@ foreach ($c in $Compiler) {
         $env:INCLUDE = $oldInc
         $env:LIB = $oldLib
     }
+}
+if (-not $NoMutants -and $Compiler -contains "msvc6") {
+    & (Join-Path $PSScriptRoot "test-srnt.ps1") -MutantRecipes $UpperMutants -AlterJobs $AltJobs -Out (Join-Path $Out "upper")
+    if ($LASTEXITCODE -ne 0) { $bad = $true }
 }
 if ($bad) { exit 1 }
 exit 0

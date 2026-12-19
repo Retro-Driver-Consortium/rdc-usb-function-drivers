@@ -55,3 +55,14 @@ The test exercised the receive threshold and rejected mask, synthetic modem
 levels, transmit hold and release, error counts and their clearing, and refusal
 of manual line changes under handflow. The unsupported IOCTL responses
 were checked at the request entry.
+
+## Parity waits and receive statistics
+
+On the build host, the baseline `rdcusrwt` failed three new checks.
+Parity completed a combined wait with EV_ERR alone and did not
+complete an EV_PERR-only wait. The receive count was still zero just
+after EV_RXCHAR. With the corrections, framing and overrun reported
+EV_ERR, parity reported both events in a combined wait and completed
+the EV_PERR-only wait, and the receive count was two both before and
+after reading the two bytes. `scripts/test-srnt.ps1 -NoMutants` passed
+2,764 NT checks on each of MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom 2.

@@ -1627,7 +1627,7 @@
         85
       ],
       "sha1": "3741ae9738d69070c1132569bc1759af9455de51",
-      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;",
+      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;\n\n/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).\n   In the same run context as RxData, compact the mutable span in place and\n   return its remaining length. Runs once per span, even behind a full queue. */\ntypedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,\n                                       unsigned char *data, unsigned long len);\ntypedef struct UCIF_FILTERED_RX {\n    UCIF_CALLBACKS Base;\n    UCIF_RX_FILTER Filter;\n} UCIF_FILTERED_RX;",
       "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176)."
     },
     {
@@ -1950,8 +1950,8 @@
         531
       ],
       "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
-      "text": "    if ((dcb->BitMask & AC_fOutX) && used < len) {\n        AC_U32 end = len;\n\n        /* A held data byte must not hide a later change to the transmit hold. */\n        while (end > used) {\n            AC_U8 b = data[--end];\n            if (b == (AC_U8)dcb->XoffChar) {\n                flow->Status |= AC_fXoffHold;\n                break;\n            }\n            if (b == (AC_U8)dcb->XonChar) {\n                if (flow->Status & AC_fXoffHold)\n                    *actions |= AC_RX_KICK_TX;\n                flow->Status &= ~AC_fXoffHold;\n                break;\n            }\n        }\n    }",
-      "reason": "Honor the last in-band flow character even when the receive queue holds earlier data."
+      "text": "    if (outX && used < len) {\n        AC_U32 end = len;\n\n        /* Legacy callers pass a read-only span. */\n        while (end > used) {\n            if (AcRxFlowChar(dcb, flow, data[--end], actions))\n                break;\n        }\n    }",
+      "reason": "Record 0013: keep the flow lookahead for hosts using read-only receive spans."
     },
     {
       "dest": "src/class/serial/rdcusrac.h",
@@ -2048,6 +2048,54 @@
       "sha1": "72650b801193f3a37e4bf38802114dc5feb2935a",
       "text": "        if (*step == 1) {\n            c->Tries = 0;\n            if (ok && inLen >= 1) {\n                AC_U8 b = in[0];\n                st = (AC_U16)(((b & 0x80) ? AC_SS_DCD : 0) | ((b & 0x20) ? AC_SS_DSR : 0) |\n                              ((b & 0x40) ? AC_SS_RING : 0) | ((b & 0x10) ? 0 : AC_SS_NOCTS));\n                c->Tries = (AC_U8)(!(c->Flags & AC_CF_STATE) || st != c->LastState);\n                c->Flags |= AC_CF_STATE;\n                c->LastState = st;\n            }\n            return Send(s, T_VENDOR_IF_IN, 0x10, 0, c->Iface, 19);        /* GET_COMM_STATUS */\n        }\n        if (*step == 2) {\n            /* ulErrors is the first LE32 of the packed communication status. */\n            AC_U32 errors = ok && inLen >= 4 ? Le32(in) : 0;\n            st = (AC_U16)(((errors & 0x01) ? AC_SS_BREAK : 0) |\n                          ((errors & 0x02) ? AC_SS_FRAMING : 0) |\n                          ((errors & 0x0C) ? AC_SS_OVERRUN : 0) |\n                          ((errors & 0x10) ? AC_SS_PARITY : 0));\n            if (st || c->Tries) {\n                *state = (AC_U16)(st | ((c->Flags & AC_CF_STATE) ? c->LastState : AC_SS_NOCTS));",
       "reason": "Read communication errors after modem status and report errors or a modem-state change with the last known modem lines."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        491,
+        492
+      ],
+      "sha1": "b21ab7ab8563b7298ec8ebabba5b9d32a1fa8a20",
+      "text": "static int AcRxFlowChar(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 b, AC_U32 *actions)\n{\n    if (b == (AC_U8)dcb->XoffChar) {\n        flow->Status |= AC_fXoffHold;\n        return 1;\n    }\n    if (b == (AC_U8)dcb->XonChar) {\n        if (flow->Status & AC_fXoffHold)\n            *actions |= AC_RX_KICK_TX;\n        flow->Status &= ~AC_fXoffHold;\n        return 1;\n    }\n    return 0;\n}\n\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions)\n{\n    AC_U32 from, to = 0;\n\n    if (!(dcb->BitMask & AC_fOutX))\n        return len;\n    for (from = 0; from < len; from++) {\n        if (!AcRxFlowChar(dcb, flow, data[from], actions))\n            data[to++] = data[from];\n    }\n    return to;\n}\n\nstatic AC_U32 AcRxPutSpan(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                         const AC_U8 *data, AC_U32 len, AC_U32 *events,\n                         AC_U32 *actions, int outX)",
+      "reason": "Record 0013: share flow handling with the filter that removes XON and XOFF from held receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        502,
+        515
+      ],
+      "sha1": "b875a3be3f8dd720738e7df7f868ec5dc7f67d46",
+      "text": "        if (outX && AcRxFlowChar(dcb, flow, b, actions)) {\n            used++;\n            continue;\n        }",
+      "reason": "Record 0013: use the shared flow handling for an unfiltered receive span."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        542
+      ],
+      "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
+      "text": "AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n               const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)\n{\n    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, (dcb->BitMask & AC_fOutX) != 0);\n}\n\nAC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)\n{\n    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, 0);\n}",
+      "reason": "Record 0013: separate delivery of prefiltered and legacy receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        324
+      ],
+      "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
+      "text": "AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);\n\n/* Remove outgoing software flow characters from a mutable receive span. */\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions);",
+      "reason": "Record 0013: declare the flow filter and the delivery entry for prefiltered spans."
     }
   ]
 }

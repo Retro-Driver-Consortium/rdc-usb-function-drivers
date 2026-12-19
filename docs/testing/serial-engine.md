@@ -71,3 +71,19 @@ Ten altered copies failed their host vectors. They cover the reset
 generation check, an eight-transfer IN halt, notification fragments
 and reset limits, stale modem state, ring preservation, the PL2303TB
 probe and divisor, and a failed CDC break-on.
+
+## Receive flow and restricted CH34x cancellation
+
+On the build host, `scripts/test-serial.ps1 -NoMutants` passed 2,753
+engine checks on MSVC 6.0, Open Watcom 2 and WDK 7.1 amd64, with zero
+build warnings. The baseline failed to release a held write when XON
+arrived behind a full head span. It also reapplied XOFF when that span
+was retried after SET_XON. The corrected run sent the write before a
+read and drained the retained data in order without reapplying XOFF.
+
+The original timeout restored the divisor while cancellation was
+pending. The corrected run held cancellation pending and observed no
+restore until completion. A separate run let the NUL complete
+successfully before cancellation was serviced. This exposed a missed
+timer wake during development. The corrected run restored the divisor
+when the successful NUL's pulse interval expired.

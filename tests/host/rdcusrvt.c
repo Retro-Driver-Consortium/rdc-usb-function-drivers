@@ -127,8 +127,16 @@ void RDCUSR_VXCC RdcuVxRing0ToWin32(void *ring0, void *win32)
     memcpy(win32, &((AC_DCB *)ring0)->BaudRate, 4);
 }
 
+static void (*g_beforeIrqOff)(void);
+
 unsigned long RDCUSR_VXCC RdcuVxIrqOff(void)
 {
+    if (g_beforeIrqOff != NULL) {
+        void (*hook)(void) = g_beforeIrqOff;
+        g_beforeIrqOff = NULL;
+        CHECK(g_irq == 0);
+        hook();
+    }
     g_irq++;
     return 0x200;
 }
@@ -245,8 +253,8 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
 {
     FAKE *f = F(port);
     Entry(port);
-    CHECK(cb->Size >= sizeof(UCIF_CALLBACKS) && cb->RxData && cb->TxPull && cb->TxDone &&
-          cb->SerialState && cb->Gone);
+    CHECK(cb->Size == sizeof(UCIF_FILTERED_RX) && cb->RxData && cb->TxPull && cb->TxDone &&
+          cb->SerialState && cb->Gone && ((const UCIF_FILTERED_RX *)cb)->Filter);
     if (f->BusyLeft > 0) {
         f->BusyLeft--;
         return RDCUSR_E_BUSY;
@@ -950,6 +958,34 @@ static void CallbacksAfterClose(FAKE *f, RDCUSR_VX_PORT *p)
     CHECK(Pending() == 0);
 }
 
+static void GoneBeforeTransmitLock(void)
+{
+    FAKE *f = &g_core[1];
+    f->Cb.Gone(f->Cb.Context, 7);
+}
+
+static void TestGoneBeforeTransmit(void)
+{
+    RDCUSR_VX_PORT *p;
+    unsigned long err;
+    AC_U32 written = 9;
+
+    p = Open("COM4", &err);
+    CHECK(p != NULL);
+    g_beforeIrqOff = GoneBeforeTransmitLock;
+    CHECK(Fn(p)->TransmitChar(p, 'c') == 0 &&
+          Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_HARDWARE);
+    CHECK(Fn(p)->Close(p) == 1);
+
+    p = Open("COM4", &err);
+    CHECK(p != NULL);
+    g_beforeIrqOff = GoneBeforeTransmitLock;
+    CHECK(Fn(p)->Write(p, (AC_U8 *)"b", 1, &written) == 0 && written == 0 &&
+          Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_HARDWARE);
+    CHECK(Pd(p)->QOutCount == 0);
+    CHECK(Fn(p)->Close(p) == 1);
+}
+
 static void TestGoneAndLeaving(void)
 {
     FAKE *f = &g_core[1];
@@ -957,7 +993,7 @@ static void TestGoneAndLeaving(void)
     unsigned long err;
     AC_U32 got = 9;
     AC_U8 rb[4];
-    int adds0, calls0;
+    int adds0, calls0, closes0 = f->Closes;
     unsigned long notes0, tx0;
     RDCUSR_PORT_INFO i2;
 
@@ -1008,13 +1044,13 @@ static void TestGoneAndLeaving(void)
     g_sleeps = 0;
     CHECK(Fn(p)->Close(p) == 1);
     g_sleepHook = NULL;
-    CHECK(g_sleeps == 0 && g_leftAfter == 3 && f->Closes == 1);
+    CHECK(g_sleeps == 0 && g_leftAfter == 3 && f->Closes == closes0);
     CHECK(Open("COM4", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_OPEN);
     CallbacksAfterClose(f, p);
     calls0 = g_frees;
     g_shut[1] = 0;
     RdcuSrVpLeft(&f->Handle);
-    CHECK(f->Closes == 2 && f->CloseRun == RDCUSR_RUN_NONE && !f->Open);
+    CHECK(f->Closes == closes0 + 1 && f->CloseRun == RDCUSR_RUN_NONE && !f->Open);
     CHECK(g_frees == calls0 + 3);
     /* no use of p after Left, which owns its free */
     /* the name stays; with no port behind it an open is refused */
@@ -1148,6 +1184,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
         TestCloseFlush(p);
     }
     TestCts();
+    TestGoneBeforeTransmit();
     TestGoneAndLeaving();
     TestLeftWhileOpen();
     TestCloseBeforeGone();

@@ -29,7 +29,8 @@ param(
     [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [hashtable[]]$MutantRecipes
 )
 
 $ErrorActionPreference = "Stop"
@@ -208,6 +209,10 @@ function Run-Leg {
     return $ok
 }
 
+# test-serial supplies the upper-side recipes for its MSVC 6.0 leg.
+$recipesOnly = $PSBoundParameters.ContainsKey("MutantRecipes")
+if ($recipesOnly) { $Mutants = $MutantRecipes }
+
 $bad = $false
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
@@ -217,6 +222,7 @@ try {
     $env:INCLUDE = "$m\VC98\INCLUDE"
     $env:LIB = "$m\VC98\LIB"
     $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
+    if ($recipesOnly) { $legs = @($legs[0]) }
     foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
 
     if (-not $NoMutants -and -not $bad) {
@@ -257,9 +263,9 @@ try {
         Write-Host "altered copies: $caught of $($Mutants.Count) caught"
     }
 
-    if (-not $env:WATCOM) {
+    if (-not $recipesOnly -and -not $env:WATCOM) {
         Write-Host "ow: NOT RUN (WATCOM)"
-    } else {
+    } elseif (-not $recipesOnly) {
         $bin = Join-Path $env:WATCOM "binnt64"
         if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
         $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"

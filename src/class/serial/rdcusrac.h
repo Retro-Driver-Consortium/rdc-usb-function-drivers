@@ -339,6 +339,13 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
                AC_U32 *actions);
 
 /* PortRead: copies up to `len` bytes out; may owe the device an XON. */
+AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
+                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);
+
+/* Remove outgoing software flow characters from a mutable receive span. */
+AC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,
+                  AC_U32 *actions);
+
 AC_U32 AcRxGet(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
                AC_U8 *out, AC_U32 len, AC_U32 *actions);
 

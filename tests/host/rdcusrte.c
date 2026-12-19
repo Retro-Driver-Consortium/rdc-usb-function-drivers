@@ -108,6 +108,11 @@ typedef struct UP {
     RDCUSR_PORT *Port;
     UCHAR   Rx[16384];
     ULONG   RxLen, RxRoom;
+    AC_QUEUE FlowRx;
+    AC_DCB FlowDcb;
+    AC_FLOW Flow;
+    AC_U32 FlowSize, FlowCount, FlowGet, FlowPut;
+    AC_UPTR FlowAddr;
     UCHAR   Tx[16384];
     ULONG   TxLen, TxAt;
     ULONG   States, Last, Done, Sent, Idle, Gone, RxCalls, Pulls;
@@ -140,6 +145,12 @@ static unsigned long UpRx(void *ctx, unsigned long run, const unsigned char *d, 
     ULONG take = n < u->RxRoom ? n : u->RxRoom;
     In(u, run);
     u->RxCalls++;
+    if (u->FlowSize) {
+        AC_U32 events = 0, actions = 0;
+        take = AcRxPutFiltered(&u->FlowRx, &u->FlowDcb, &u->Flow, d, n, &events, &actions);
+        u->InCall--;
+        return take;
+    }
     memcpy(u->Rx + u->RxLen, d, take);
     u->RxLen += take;
     u->RxRoom -= take;
@@ -155,6 +166,7 @@ static unsigned long UpPull(void *ctx, unsigned long run, unsigned char *b, unsi
     In(u, run);
     u->Pulls++;
     if (n > max) n = max;
+    if (u->Flow.Status & AC_fXoffHold) n = 0;
     memcpy(b, u->Tx + u->TxAt, n);
     u->TxAt += n;
     u->InCall--;
@@ -191,10 +203,23 @@ static void UpGone(void *ctx, unsigned long run)
     u->InCall--;
 }
 
-static long Open(UP *u, ULONG n)
+static unsigned long UpRxFilter(void *ctx, unsigned long run, unsigned char *data, unsigned long len)
+{
+    UP *u = (UP *)ctx;
+    AC_U32 actions = 0;
+    In(u, run);
+    len = AcRxFilter(&u->FlowDcb, &u->Flow, data, len, &actions);
+    if (actions & AC_RX_KICK_TX)
+        CHECK(RdcuSrKick(u->Port, UCK_TX) == 0);
+    u->InCall--;
+    return len;
+}
+
+static long OpenWithFilter(UP *u, ULONG n, UCIF_RX_FILTER filter)
 {
     RDCUSR_PORT_INFO info;
-    UCIF_CALLBACKS cb;
+    UCIF_FILTERED_RX filtered;
+    UCIF_CALLBACKS *cb = &filtered.Base;
     long rc;
 
     memset(u, 0, sizeof(*u));
@@ -202,12 +227,18 @@ static long Open(UP *u, ULONG n)
     WORKCTX();
     if (RdcuSrPortInfo(g_i, n, &info) != RDCUCL_OK) { BACK(); return -1; }
     u->Port = info.Port;
-    cb.Size = sizeof(cb);
-    cb.Context = u;
-    cb.RxData = UpRx; cb.TxPull = UpPull; cb.TxDone = UpDone; cb.SerialState = UpState; cb.Gone = UpGone;
-    rc = RdcuSrOpen(u->Port, &cb);
+    cb->Size = filter != NULL ? sizeof(filtered) : sizeof(*cb);
+    cb->Context = u;
+    cb->RxData = UpRx; cb->TxPull = UpPull; cb->TxDone = UpDone; cb->SerialState = UpState; cb->Gone = UpGone;
+    filtered.Filter = filter;
+    rc = RdcuSrOpen(u->Port, cb);
     BACK();
     return rc;
+}
+
+static long Open(UP *u, ULONG n)
+{
+    return OpenWithFilter(u, n, NULL);
 }
 
 static long Close(UP *u, unsigned long run)
@@ -493,6 +524,49 @@ static void TestCdcQuirks(void)
     FakeSrDevice[8] = 0xE2; FakeSrDevice[9] = 0x04;
     FakeSrDevice[10] = 0x10; FakeSrDevice[11] = 0x14;
     CHECK(Attach() == RDCUCL_E_NOT_SUPPLIED);
+    End();
+}
+
+static void TestHeldFlow(void)
+{
+    AC_U32 actions = 0;
+    UCHAR byte;
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && OpenWithFilter(&g_u, 0, UpRxFilter) == 0);
+    Settle();
+    g_u.FlowAddr = (AC_UPTR)g_u.Rx;
+    g_u.FlowSize = 1;
+    g_u.FlowRx.Addr = &g_u.FlowAddr;
+    g_u.FlowRx.Size = &g_u.FlowSize;
+    g_u.FlowRx.Count = &g_u.FlowCount;
+    g_u.FlowRx.Get = &g_u.FlowGet;
+    g_u.FlowRx.Put = &g_u.FlowPut;
+    AcDefaultDcb(&g_u.FlowDcb, 1);
+    g_u.FlowDcb.BitMask |= AC_fOutX;
+
+    CHECK(FakeSrIn(0x81, "a\x13", 2) && g_u.FlowCount == 1 &&
+          (g_u.Flow.Status & AC_fXoffHold));
+    Send(&g_u, "w", 1);
+    CHECK(Queued(0x02) == 0);
+    CHECK(FakeSrIn(0x81, "b", 1) && Queued(0x81) == 7);
+    CHECK(FakeSrIn(0x81, "\x11", 1));
+    Settle();
+    CHECK(!(g_u.Flow.Status & AC_fXoffHold) && g_u.FlowCount == 1 && Queued(0x81) == 7);
+    CHECK(Queued(0x02) == 1 && FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
+    CHECK(AcRxGet(&g_u.FlowRx, &g_u.FlowDcb, &g_u.Flow, &byte, 1, &actions) == 1 && byte == 'a');
+    CHECK(Kick(&g_u, UCK_RX) == 0);
+    Settle();
+
+    CHECK(FakeSrIn(0x81, "c\x13", 2) && (g_u.Flow.Status & AC_fXoffHold));
+    g_u.Flow.Status &= ~AC_fXoffHold;     /* SET_XON */
+    CHECK(AcRxGet(&g_u.FlowRx, &g_u.FlowDcb, &g_u.Flow, &byte, 1, &actions) == 1 && byte == 'b');
+    CHECK(Kick(&g_u, UCK_RX) == 0);
+    Settle();
+    CHECK(!(g_u.Flow.Status & AC_fXoffHold));
+    CHECK(AcRxGet(&g_u.FlowRx, &g_u.FlowDcb, &g_u.Flow, &byte, 1, &actions) == 1 && byte == 'c');
+    CHECK(Queued(0x81) == 8);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
 }
 
@@ -877,8 +951,25 @@ static void TestRestrictedBreak(void)
     Pass(999);
     CHECK(FakeSr.Count == n + 2 && Queued(0x02) == 1);
     Pass(1);
-    CHECK(FakeLeCancelsPending() == 1 && FakeSrIs(n + 2, 0x40, 0x9A, 0x1312, divisor, 0));
+    CHECK(FakeLeCancelsPending() == 1 && FakeSr.Count == n + 2);
+    Pass(10);
+    CHECK(FakeLeCancelsPending() == 1 && FakeSr.Count == n + 2);
     FakeLeCancelWork();
+    Settle();
+    CHECK(FakeSrIs(n + 2, 0x40, 0x9A, 0x1312, divisor, 0));
+
+    /* The NUL can reach the device before the cancel is serviced. */
+    n = FakeSr.Count;
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    Pass(1000);
+    CHECK(FakeLeCancelsPending() == 1 && FakeSr.Count == n + 2);
+    CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
+    FakeLeCancelWork();
+    Pass(195);
+    CHECK(FakeSr.Count == n + 2);
+    Pass(1);
+    CHECK(FakeSrIs(n + 2, 0x40, 0x9A, 0x1312, divisor, 0));
     CHECK(g_u.Done == 0 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
 }
@@ -1863,6 +1954,7 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestPure();
     TestAttach();
     TestData();
+    TestHeldFlow();
     TestCloseDrain();
     TestCdcQuirks();
     TestHalts();

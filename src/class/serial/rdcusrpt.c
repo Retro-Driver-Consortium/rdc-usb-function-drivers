@@ -460,12 +460,29 @@ static void UcRun(RDCUSR_PORT *p)
             t = RdcuClLock(p->Host);
             continue;
         }
-        if (p->RxCount && !p->RxFull && !p->Suspended) {
-            UC_XFER *x = &p->In[p->RxOrder[p->RxHead]];
-            ULONG kicks = p->RxKicks, left = x->Length - x->Offset, take;
+        if (p->RxCount && !p->Suspended && (!p->RxFull || p->RxFilter)) {
+            ULONG pos = 0, kicks, left, take;
+            UC_XFER *x;
+            BOOLEAN filter;
+
+            /* A full head still lets flow bytes through in completion order. */
+            if (p->RxFull) {
+                while (pos < p->RxCount &&
+                       p->In[p->RxOrder[(p->RxHead + pos) % UC_IN_MAX]].Filtered)
+                    pos++;
+            }
+            if (pos == p->RxCount)
+                goto tx;
+            x = &p->In[p->RxOrder[(p->RxHead + pos) % UC_IN_MAX]];
+            filter = (BOOLEAN)(p->RxFilter != NULL && !x->Filtered);
+            kicks = p->RxKicks;
+            left = x->Length - x->Offset;
             p->RxInUse = x;
             RdcuClUnlock(p->Host, t);
-            take = cb.RxData(cb.Context, run, x->Buffer + x->Offset, left);
+            if (filter)
+                take = p->RxFilter(cb.Context, run, x->Buffer + x->Offset, left);
+            else
+                take = cb.RxData(cb.Context, run, x->Buffer + x->Offset, left);
             t = RdcuClLock(p->Host);
             p->RxInUse = NULL;
             if (x->Drop) {
@@ -476,20 +493,35 @@ static void UcRun(RDCUSR_PORT *p)
             }
             if (take > left)
                 take = left;
-            x->Offset += take;
-            if (x->Offset < x->Length) {
-                if (kicks == p->RxKicks)
-                    p->RxFull = TRUE;   /* the session is full: wait for UCK_RX */
-                continue;
+            if (filter) {
+                x->Length = x->Offset + take;
+                x->Filtered = 1;
+                if (take != 0)
+                    continue;
+            } else {
+                x->Offset += take;
+                if (x->Offset < x->Length) {
+                    if (kicks == p->RxKicks)
+                        p->RxFull = TRUE;   /* the session is full: wait for UCK_RX */
+                    continue;
+                }
             }
             x->Held = 0;
-            p->RxHead = (p->RxHead + 1) % UC_IN_MAX;
+            if (pos == 0) {
+                p->RxHead = (p->RxHead + 1) % UC_IN_MAX;
+            } else {
+                /* A span made entirely of flow bytes can free its transfer now. */
+                for (; pos + 1 < p->RxCount; pos++)
+                    p->RxOrder[(p->RxHead + pos) % UC_IN_MAX] =
+                        p->RxOrder[(p->RxHead + pos + 1) % UC_IN_MAX];
+            }
             p->RxCount--;
             RdcuClUnlock(p->Host, t);
             UcPump(p);
             t = RdcuClLock(p->Host);
             continue;
         }
+tx:
         if (p->TxWant && !p->Suspended && !p->TxHalted && !p->OpenPending && p->OutPipe != NULL &&
             !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p)) {
             ULONG n, capacity = UcTxPayload(p, UC_OUT_SIZE);
@@ -605,6 +637,7 @@ static void UcComplete(RDCUCL_XFER *xfer)
             }
             if (x->Length && p->Open && !p->Closing) {
                 x->Offset = 0;
+                x->Filtered = 0;
                 x->Held = 1;
                 p->RxOrder[(p->RxHead + p->RxCount) % UC_IN_MAX] = x->Index;
                 p->RxCount++;
@@ -689,12 +722,20 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
     if (p->PulseWaiting && !p->ResendPending) {
         if ((LONG)(RdcuClClockMs() - p->PulseAt) < 0)
             goto none;
-        p->PulseWaiting = FALSE;
         if (UcXferBusy(&p->Out)) {
+            /* Keep the slow coding until the NUL can no longer reach the wire. */
+            if (p->PulseCancelling)
+                goto none;
+            p->PulseCancelling = TRUE;
+            if (p->Out.Going) {
+                p->Out.CancelOwed = 1;
+                goto none;
+            }
             RdcuClUnlock(p->Host, t);
             RdcuClXferCancel(&p->Out.X);
             return TRUE;
         }
+        p->PulseWaiting = FALSE;
     }
     if (p->ResendPending) {
         /* The line state again, before the queue, so that operations queued
@@ -770,6 +811,7 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
             UcGo(p, &p->Out, p->OutPipe, 1, 0);
             p->Out.Internal = 1;
             p->PulseWaiting = TRUE;
+            p->PulseCancelling = FALSE;
             p->PulseMs = s.Value;
             p->PulseAt = RdcuClClockMs() + UC_CONTROL_MS;
             RdcuClTimerAt(p->Host, UC_CONTROL_MS);
@@ -934,7 +976,7 @@ void UcPortTick(RDCUSR_PORT *p)
         else
             RdcuClWakeWork(p->Host);
     }
-    if (p->PulseWaiting) {
+    if (p->PulseWaiting && (!p->PulseCancelling || !p->Out.Busy)) {
         LONG left = (LONG)(p->PulseAt - RdcuClClockMs());
         if (left > 0)
             RdcuClTimerAt(p->Host, (ULONG)left);
@@ -1009,6 +1051,8 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
     } else if (!p->Open && !p->RunActive && p->ClosesLeft == 0 && !UcDataBusy(p) &&
                p->OpCount + 1 + UC_OPS_RESERVED <= UC_OPS) {
         p->Cb = *cb;
+        p->RxFilter = cb->Size >= sizeof(UCIF_FILTERED_RX) ?
+                      ((const UCIF_FILTERED_RX *)cb)->Filter : NULL;
         p->Open = TRUE;
         p->Closing = FALSE;
         p->Refs++;

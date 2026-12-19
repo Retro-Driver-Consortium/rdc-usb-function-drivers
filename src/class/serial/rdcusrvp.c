@@ -63,7 +63,7 @@ struct RdcuSrVxPort {
     AC_U32          Magic;
     VP_SLOT        *Slot;
     RDCUSR_PORT    *Core;           /* the core's port of this session */
-    UCIF_CALLBACKS  Cb;
+    UCIF_FILTERED_RX  Cb;
     AC_DCB          Dcb;
     AC_FLOW         Flow;
     AC_QUEUE        RxQ, TxQ;
@@ -475,6 +475,22 @@ void RDCUSR_VXCC RdcuVpTimeout(unsigned long ref)
 /* The core's callbacks (deferred, record 0013, section 5)            */
 /* ------------------------------------------------------------------ */
 
+static unsigned long UvRxFilter(void *ctx, unsigned long run, unsigned char *data,
+                                unsigned long len)
+{
+    RDCUSR_VX_PORT *p = (RDCUSR_VX_PORT *)ctx;
+    AC_U32 actions = 0, f;
+
+    (void)run;
+    VP_LOCK(f);
+    if (!p->Closing)
+        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
+    VP_UNLOCK(f);
+    if (actions & AC_RX_KICK_TX)
+        UvKick(p, UCK_TX);
+    return len;
+}
+
 static unsigned long UvRxData(void *ctx, unsigned long run, const unsigned char *data,
                               unsigned long len)
 {
@@ -487,7 +503,7 @@ static unsigned long UvRxData(void *ctx, unsigned long run, const unsigned char 
         VP_UNLOCK(f);
         return 0;
     }
-    n = AcRxPut(&p->RxQ, &p->Dcb, &p->Flow, data, len, &ev, &act);
+    n = AcRxPutFiltered(&p->RxQ, &p->Dcb, &p->Flow, data, len, &ev, &act);
     if (n < len) {
         p->RxStalled = 1;
     }
@@ -789,6 +805,10 @@ static int RDCUSR_VXCC PortTransmitChar(RDCUSR_VX_PORT *p, AC_U32 ch)
         return UvFail(p, RDCUSR_VX_IE_HARDWARE);
     }
     VP_LOCK(f);
+    if (p->SysGone) {
+        VP_UNLOCK(f);
+        return UvFail(p, RDCUSR_VX_IE_HARDWARE);
+    }
     if (p->Flow.Status & AC_fTximmed) {
         VP_UNLOCK(f);
         return UvFail(p, RDCUSR_VX_IE_TRANSMITCHARFAILED);
@@ -1143,6 +1163,10 @@ static int RDCUSR_VXCC PortWrite(RDCUSR_VX_PORT *p, AC_U8 *buf, AC_U32 n, AC_U32
         return UvFail(p, RDCUSR_VX_IE_INVALIDPARAM);
     }
     VP_LOCK(f);
+    if (p->SysGone) {
+        VP_UNLOCK(f);
+        return UvFail(p, RDCUSR_VX_IE_HARDWARE);
+    }
     w = AcTxPut(&p->TxQ, buf, n);
     VP_UNLOCK(f);
     if (written) {
@@ -1365,13 +1389,14 @@ static RDCUSR_VX_PORT *UvNew(VP_SLOT *s)
     AcDefaultDcb(&p->Dcb, p->OwnRxSize);
     p->WireDtr = 1;
     p->WireRts = 1;
-    p->Cb.Size = sizeof(p->Cb);
-    p->Cb.Context = p;
-    p->Cb.RxData = UvRxData;
-    p->Cb.TxPull = UvTxPull;
-    p->Cb.TxDone = UvTxDone;
-    p->Cb.SerialState = UvSerialState;
-    p->Cb.Gone = UvGone;
+    p->Cb.Base.Size = sizeof(p->Cb);
+    p->Cb.Base.Context = p;
+    p->Cb.Base.RxData = UvRxData;
+    p->Cb.Filter = UvRxFilter;
+    p->Cb.Base.TxPull = UvTxPull;
+    p->Cb.Base.TxDone = UvTxDone;
+    p->Cb.Base.SerialState = UvSerialState;
+    p->Cb.Base.Gone = UvGone;
     return p;
 }
 
@@ -1427,7 +1452,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
             rc = RDCUCL_E_GONE;
             break;
         }
-        rc = RdcuSrOpen(p->Core, &p->Cb);
+        rc = RdcuSrOpen(p->Core, &p->Cb.Base);
         if (rc == 0) {
             VP_LOCK(f);
             s->Session = p;

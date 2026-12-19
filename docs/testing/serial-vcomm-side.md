@@ -59,3 +59,12 @@ The run checked both rate flags, RESETDEV, GETMAXCOM, modem shadow
 detachment, both receive flow limits, and a pending write at unplug. At
 Gone the transmit queue emptied, the error bit was set, and the write
 callback ran while the existing buffered reads could still drain.
+
+## Removal at the transmit queue lock
+
+The build-host test injected Gone as PortWrite and PortTransmitChar
+entered the queue lock. Before correction, each entry reported success
+in its baseline run. With the correction, both returned IE_HARDWARE,
+PortWrite reported zero bytes written, and the transmit queue remained
+empty. `scripts/test-srnt.ps1 -NoMutants` passed 2,225 VCOMM checks on
+each of MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom 2.

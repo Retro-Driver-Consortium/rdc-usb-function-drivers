@@ -746,8 +746,9 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
     if (f->Open) {
         return RDCUSR_E_BUSY;
     }
-    CHECK(cb->Size == sizeof(*cb) && cb->RxData != NULL && cb->TxPull != NULL && cb->TxDone != NULL &&
-          cb->SerialState != NULL && cb->Gone != NULL);
+    CHECK(cb->Size == sizeof(UCIF_FILTERED_RX) && cb->RxData != NULL && cb->TxPull != NULL &&
+          cb->TxDone != NULL && cb->SerialState != NULL && cb->Gone != NULL &&
+          ((const UCIF_FILTERED_RX *)cb)->Filter != NULL);
     f->Cb = *cb;
     f->Open = 1;
     f->Opens++;
@@ -1506,8 +1507,19 @@ static void TestSerialControls(PDEVICE_OBJECT d)
     RunDpcs();
 
     CHECK(Ctl(d, IOCTL_SERIAL_CLEAR_STATS, NULL, 0) == STATUS_SUCCESS);
-    State(0, AC_SS_FRAMING | AC_SS_OVERRUN | AC_SS_PARITY);
+    mask = SERIAL_EV_ERR | SERIAL_EV_PERR;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
+    wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
+    State(0, AC_SS_FRAMING | AC_SS_OVERRUN);
+    CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == SERIAL_EV_ERR);
+    wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
     State(0, AC_SS_PARITY);
+    CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == mask);
+    mask = SERIAL_EV_PERR;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
+    wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
+    State(0, AC_SS_PARITY);
+    CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == mask);
     irp = Ioctl(d, IOCTL_SERIAL_GET_STATS, NULL, 0, sizeof(*stats), &s);
     stats = (SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer;
     CHECK(s == STATUS_SUCCESS && stats->FrameErrorCount == 1 &&
@@ -1517,6 +1529,18 @@ static void TestSerialControls(PDEVICE_OBJECT d)
     stats = (SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer;
     CHECK(s == STATUS_SUCCESS && stats->FrameErrorCount == 0 &&
           stats->SerialOverrunErrorCount == 0 && stats->ParityErrorCount == 0);
+
+    mask = SERIAL_EV_RXCHAR;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
+    wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
+    CHECK(Rx(0, "xy", 2) == 2 && wait->Completed == 1);
+    irp = Ioctl(d, IOCTL_SERIAL_GET_STATS, NULL, 0, sizeof(*stats), &s);
+    CHECK(s == STATUS_SUCCESS && ((SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer)->ReceivedCount == 2);
+    irp = Rw(d, IRP_MJ_READ, 2, NULL, &s);
+    RunDpcs();
+    CHECK(irp->Completed == 1 && irp->IoStatus.Information == 2);
+    irp = Ioctl(d, IOCTL_SERIAL_GET_STATS, NULL, 0, sizeof(*stats), &s);
+    CHECK(s == STATUS_SUCCESS && ((SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer)->ReceivedCount == 2);
 
     CHECK(Ctl(d, IOCTL_SERIAL_SET_XOFF, NULL, 0) == STATUS_SUCCESS);
     wr = Rw(d, IRP_MJ_WRITE, 1, "v", &s);
