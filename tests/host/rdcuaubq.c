@@ -2,12 +2,15 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "rdcuauen.h"
 
 #define RING_SIZE 65536UL
+#define LARGE_RING (1024UL * 1024 + 4)
 #define LEAD (48 * 70 * 4)
 
 static struct {
@@ -15,12 +18,13 @@ static struct {
     u8 Data[RING_SIZE];
     struct winbrmidi Midi;
     struct winbrmidiin Input;
+    u8 Tail[LARGE_RING - RING_SIZE];
 } Producer;
 static struct winbridge Peer, Published;
 static struct adev Output[2], Midi[2];
 static struct adevops AudioOps, MidiOps;
 static u8 Samples[2][RING_SIZE], Sent[160];
-static u32 Position;
+static u32 Position, Mapped;
 static int Present, Maps, Publishes, Starts, Opens, Closes, SentCount, InputRead, Busy;
 static unsigned Checks, Failures;
 
@@ -35,10 +39,11 @@ static void Check(int ok, const char *what, unsigned line)
 #define CK(x) Check((x) != 0, #x, __LINE__)
 
 static struct winbridge *FindPeer(void) { return Present ? &Peer : NULL; }
-static struct winring *MapRing(struct winbridge *p)
+static struct winring *MapRing(struct winbridge *p, u32 *mapped)
 {
     CK(p == &Peer);
     Maps++;
+    *mapped = Mapped;
     return &Producer.Ring;
 }
 static void Publish(struct winbridge *p) { Published = *p; Publishes++; }
@@ -89,13 +94,14 @@ static void Fresh(int bridge)
     Position = 0;
     Maps = Publishes = Starts = Opens = Closes = SentCount = InputRead = Busy = 0;
     Present = 1;
+    Mapped = sizeof(Producer.Ring) + RING_SIZE + sizeof(Producer.Midi) + sizeof(Producer.Input);
     host.ring = OrdinaryRing;
     host.lat = 70;
     host.nosynth = 1;
     if (bridge) host.magic = 0x12345678UL;
-    host.bridge_peer = bridge ? FindPeer : NULL;
+    host.bridge_peer = bridge == 2 ? NULL : FindPeer;
     host.bridge_ring = MapRing;
-    host.bridge_publish = Publish;
+    host.bridge_publish = bridge ? Publish : NULL;
     aeng_init(&host);
 
     AudioOps.start = Start;
@@ -255,6 +261,119 @@ static void Queues(void)
     aeng_shutdown();
 }
 
+static void RefuseMapping(u32 size, u32 mapped, const char *what)
+{
+    Fresh(1);
+    Peer.size = Producer.Ring.size = size;
+    Mapped = mapped;
+    aeng_poll();
+    Check(!Starts && !Published.state && !Published.beat, what, __LINE__);
+    aeng_shutdown();
+}
+
+static void Mapping(void)
+{
+    u32 header = sizeof(Producer.Ring);
+    u32 pcm = header + RING_SIZE;
+    u32 output = pcm + sizeof(Producer.Midi);
+    RefuseMapping(RING_SIZE, 0, "zero mapped extent");
+    RefuseMapping(RING_SIZE, header - 1, "truncated ring header");
+    RefuseMapping(RING_SIZE, pcm - 1, "truncated PCM region");
+    RefuseMapping(RING_SIZE + 4, pcm, "equal claims exceed the mapping");
+    RefuseMapping(LARGE_RING, header + LARGE_RING, "PCM exceeds the supported bound");
+    RefuseMapping(0, header, "zero PCM size");
+
+    Fresh(1);
+    Producer.Ring.rsv[0] = WINBR_MIDI;
+    Producer.Midi.magic = WINBR_MIDI;
+    Producer.Midi.wr = 1;
+    Producer.Midi.rsv = WINBR_MIDIIN;
+    Producer.Input.magic = WINBR_MIDIIN;
+    Mapped = output - 1;
+    aeng_poll();
+    CK(aeng_busy(&Output[0], 0) && !SentCount && !Opens);
+    Mapped = output + sizeof(Producer.Input) - 1;
+    aeng_poll();
+    CK(SentCount == 1 && !Opens && !InputRead);
+    Mapped++;
+    aeng_poll();
+    CK(Opens == 1 && InputRead == 6);
+    aeng_shutdown();
+    CK(Closes == Opens && Opens == 1);
+}
+
+static void Cursors(void)
+{
+    Fresh(1);
+    Peer.rate = 48000;
+    Producer.Ring.rd = RING_SIZE - 1;
+    Producer.Ring.wr = Producer.Ring.rd + 64;
+    aeng_poll();
+    Position = 512 * 4;
+    aeng_poll();
+    CK(Producer.Ring.rd == RING_SIZE - 1);
+    aeng_shutdown();
+
+    Fresh(1);
+    Peer.rate = 48000;
+    Producer.Ring.wr = RING_SIZE * 3;
+    aeng_poll();
+    Position = 512 * 4;
+    aeng_poll();
+    CK(Producer.Ring.wr - Producer.Ring.rd <= RING_SIZE);
+    aeng_shutdown();
+}
+
+static void QueueCounters(void)
+{
+    unsigned i;
+    u32 start = 0xFFFFFFFEUL;
+    Fresh(1);
+    Producer.Ring.rsv[0] = WINBR_MIDI;
+    Producer.Midi.magic = WINBR_MIDI;
+    Producer.Midi.rsv = WINBR_MIDIIN;
+    Producer.Input.magic = WINBR_MIDIIN;
+    Producer.Midi.rd = Producer.Input.rd = start;
+    Producer.Midi.wr = start + WINBR_MQ + 1;
+    Producer.Input.wr = Producer.Midi.wr;
+    aeng_poll();
+    CK(!SentCount && Producer.Midi.rd == start);
+    CK(!InputRead && Producer.Input.wr == start + WINBR_MQ + 1);
+    Producer.Midi.wr = start + 6;
+    Producer.Input.wr = start;
+    for (i = 0; i < 6; i++)
+        Producer.Midi.q[(start + i) % WINBR_MQ] = (u8)(0x70 + i);
+    aeng_poll();
+    CK(SentCount == 6 && Producer.Midi.rd == 4);
+    CK(InputRead == 6 && Producer.Input.wr == 4);
+    for (i = 0; i < 6; i++) {
+        CK(Sent[i] == 0x70 + i);
+        CK(Producer.Input.q[(start + i) % WINBR_MQ] == 0x80 + i);
+    }
+    aeng_shutdown();
+}
+
+static void MissingPeerFault(int sig)
+{
+    (void)sig;
+    exit(3);
+}
+
+static void MissingPeer(void)
+{
+    Fresh(2);
+    if (signal(SIGSEGV, MissingPeerFault) == SIG_ERR) {
+        CK(0);
+        return;
+    }
+    puts("rdcuaubq: polling without a peer callback");
+    fflush(stdout);
+    aeng_poll();
+    CK(!Publishes && !Maps && !Starts);
+    aeng_shutdown();
+    CK(!Publishes && !Maps);
+}
+
 static void Disabled(void)
 {
     u32 id = 0;
@@ -268,8 +387,13 @@ static void Disabled(void)
     CK(!Publishes && !Maps);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "missing-peer") == 0) {
+        MissingPeer();
+        return Failures ? 1 : 0;
+    }
+    if (argc != 1) return 2;
     CK(sizeof(struct winbridge) == 32);
     CK(sizeof(struct winbrmidi) == 512 && sizeof(struct winbrmidiin) == 512);
     CK(offsetof(struct winbridge, state) == 26 && offsetof(struct winbridge, beat) == 28);
@@ -281,6 +405,9 @@ int main(void)
     Restart();
     Refusals();
     Queues();
+    Mapping();
+    Cursors();
+    QueueCounters();
     Disabled();
     printf("rdcuaubq: %u checks, %u failures\n", Checks, Failures);
     return Failures ? 1 : 0;

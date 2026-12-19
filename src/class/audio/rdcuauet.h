@@ -109,11 +109,11 @@ struct aehost {
     u8 nosynth;                     /* no synthesizer (WINUSB 1.4-pre's /NOSYNTH) */
     u32 magic;                      /* 0 keeps WINRING_MAGIC */
     /* A bridge needs all three calls. Peer returns the current producer or NULL.
-       Ring maps its header, data and advertised queues. A returned ring stays
-       mapped until the next peer lookup or shutdown, including between polls.
+       Ring maps the producer memory and reports its verified extent. The mapping
+       stays valid until the next peer lookup or shutdown, including between polls.
        Publish exposes the consumer block, which lives in the engine. */
     struct winbridge *(*bridge_peer)(void);
-    struct winring *(*bridge_ring)(struct winbridge *peer);
+    WINBR_MAP_RING bridge_ring;
     void (*bridge_publish)(struct winbridge *consumer);
 };
 

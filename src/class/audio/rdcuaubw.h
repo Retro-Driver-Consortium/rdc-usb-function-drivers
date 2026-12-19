@@ -2,6 +2,15 @@
 #ifndef RDCUAUBW_H
 #define RDCUAUBW_H
 
+/* Maximum supported PCM data bytes (record 0105, section 9). */
+#define WINBR_PCM_MAX   (1024UL * 1024)
+
+struct winring;
+struct winbridge;
+/* Mapped receives the actual byte extent starting at the returned header.
+   Leave it zero when no mapping is available. */
+typedef struct winring *(*WINBR_MAP_RING)(struct winbridge *peer, unsigned long *mapped);
+
 #pragma pack(push, 1)
 #define WINBR_MAGIC     0x47524257UL    /* 'WBRG' */
 struct winbridge {

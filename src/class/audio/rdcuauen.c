@@ -30,7 +30,7 @@ struct astream {
     u32 lastfill;                   /* device byte count where the stream's data ends */
     struct rsmp rs;
     struct winring *direct;         /* mapped ring of an internal stream */
-    u32 bridge_size;                /* checked mapping length for a bridge stream */
+    u32 bridge_size;                /* validated PCM bytes for a bridge stream */
     u8 rt;                          /* produced in real time: never limits how far ahead we mix */
     u8 volctl;                      /* MX_* that scales it */
     u8 ds;                          /* DirectSound: DS_PRIMARY, DS_SECONDARY */
@@ -317,17 +317,21 @@ void aeng_flush_dma(void *p, u32 n)
 /* reads up to n frames from the ring without taking them */
 static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
 {
-    u32 avail = (r->wr - r->rd) / s->fsz, off, i, bs = s->bits / 8;
+    u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;
+    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;
     u8 *d = s->data ? s->data : (u8 *)r + 32;
+    if (s->bridge_size && (rd & 3)) return 0;
+    if (s->bridge_size && pending > size) pending = size;
+    avail = pending / s->fsz;
     if ((u32)n > avail) n = (int)avail;
-    off = r->rd % r->size;
+    off = rd % size;
     for (i = 0; i < (u32)n; i++) {
         u8 *f = d + off;
         s16 l = dec1(f, s->bits, s->flt);
         dst[i * 2] = l;
         dst[i * 2 + 1] = (s16)(s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l);
         off += s->fsz;
-        if (off >= r->size) off = 0;
+        if (off >= size) off = 0;
     }
     return n;
 }
@@ -351,6 +355,12 @@ static void render(struct adev *a, struct astream *s, struct winring *r, int fra
     u32 wl = a->vol[s->volctl] & 0xFFFF, wr = a->vol[s->volctl] >> 16;
     s32 gl = (s32)(((u64)s->vl * (wl + 1)) >> 16), gr = (s32)(((u64)s->vr * (wr + 1)) >> 16);
     int got = 0;
+    if (s->bridge_size) {
+        u32 rd = r->rd, wr = r->wr;
+        /* The producer may have overwritten the oldest unread frames. */
+        if (!(rd & 3) && wr - rd > s->bridge_size)
+            r->rd = (wr & ~3UL) - s->bridge_size;
+    }
     if (s->ds == DS_PRIMARY || s->loop) {
         /* always full, like the DMA buffer of a card; the counters stay far from wrapping
            (the offsets in the buffer are counter % size) */
@@ -450,7 +460,9 @@ static u32 stream_limit(struct adev *a)
         if (!s->used || !s->running || s->dir || s->dev != a->index || s->rt || s->ds) continue;
         r = ringp(s);
         if (!r) continue;
-        in = (r->wr - r->rd) / s->fsz;
+        in = r->wr - r->rd;
+        if (s->bridge_size && in > s->bridge_size) in = s->bridge_size;
+        in /= s->fsz;
         outf = s->rs.pass ? in : (u32)(((u64)in << 16) / s->rs.step);
         outf = outf > 2 ? outf - 2 : 0;
         if (outf < lim) lim = outf;
@@ -717,17 +729,17 @@ static void brc_shutdown(void)
 
 /* Bound each pass by the queue contents seen at entry. A busy MIDI
    device leaves the unaccepted bytes for the next pass. */
-static void brc_midi(struct winring *r, struct adev *a, struct adev *mi)
+static void brc_midi(struct winring *r, u32 size, u32 tail, struct adev *a, struct adev *mi)
 {
     struct winbrmidi *q;
     struct winbrmidiin *iq;
     u8 b[64];
     u32 n, pending;
-    if (!r || r->rsv[0] != WINBR_MIDI) {
+    if (!r || tail < sizeof(*q) || r->rsv[0] != WINBR_MIDI) {
         brc_in_close();
         return;
     }
-    q = (struct winbrmidi *)((u8 *)(r + 1) + r->size);
+    q = (struct winbrmidi *)((u8 *)(r + 1) + size);
     if (q->magic != WINBR_MIDI) {
         brc_in_close();
         return;
@@ -741,7 +753,7 @@ static void brc_midi(struct winring *r, struct adev *a, struct adev *mi)
         pending -= chunk;
     }
 
-    if (q->rsv != WINBR_MIDIIN) {
+    if (tail - sizeof(*q) < sizeof(*iq) || q->rsv != WINBR_MIDIIN) {
         brc_in_close();
         return;
     }
@@ -763,7 +775,7 @@ static void brc_midi(struct winring *r, struct adev *a, struct adev *mi)
     }
 }
 
-static void brc_play(struct winbridge *p, struct winring *r, int d)
+static void brc_play(struct winbridge *p, struct winring *r, u32 size, int d)
 {
     struct astream *s;
     int i;
@@ -773,7 +785,7 @@ static void brc_play(struct winbridge *p, struct winring *r, int d)
     }
     if (brc_sid >= 0 && (p != brc_peer || p->seq != brc_seq ||
                         streams[brc_sid].dev != d || streams[brc_sid].direct != r ||
-                        streams[brc_sid].bridge_size != r->size ||
+                        streams[brc_sid].bridge_size != size ||
                         !streams[brc_sid].running))
         brc_close();
     if (brc_sid < 0) {
@@ -782,7 +794,7 @@ static void brc_play(struct winbridge *p, struct winring *r, int d)
         s = &streams[i];
         aeng_set(s, 0, sizeof(*s));
         s->direct = r;
-        s->bridge_size = r->size;
+        s->bridge_size = size;
         s->dev = (u8)d;
         s->rate = p->rate;
         s->bits = 16;
@@ -810,6 +822,7 @@ static void brc_poll(void)
 {
     struct winbridge *p;
     struct winring *r = NULL;
+    u32 size = 0, mapped = 0, tail = 0;
     struct adev *mo = NULL, *mi = NULL;
     int i, n = 0, d = -1;
     if (!brc_enabled()) return;
@@ -824,12 +837,19 @@ static void brc_poll(void)
         }
     brc_own.outs = (u8)(MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0));
     p = host.bridge_peer();
-    if (br_peer_ok(p) && p->size && !(p->size & 3) && (p->phys || p->lin)) {
-        r = host.bridge_ring(p);
-        if (r && (r->magic != WINRING_MAGIC || r->size != p->size)) r = NULL;
+    if (br_peer_ok(p) && (p->phys || p->lin)) {
+        size = p->size;
+        if (size && !(size & 3) && size <= WINBR_PCM_MAX) {
+            r = host.bridge_ring(p, &mapped);
+            if (!r || mapped < sizeof(*r) || size > mapped - sizeof(*r) ||
+                r->magic != WINRING_MAGIC || r->size != size)
+                r = NULL;
+            else
+                tail = mapped - sizeof(*r) - size;
+        }
     }
-    brc_midi(r, mo, mi);
-    brc_play(p, r, d);
+    brc_midi(r, size, tail, mo, mi);
+    brc_play(p, r, size, d);
     host.bridge_publish(&brc_own);
 }
 

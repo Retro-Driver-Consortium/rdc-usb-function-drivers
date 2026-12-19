@@ -1387,7 +1387,7 @@
     "        return r && r->magic == WINRING_MAGIC && r->size == s->bridge_size ? r : NULL;",
     "    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return NULL;"
    ],
-   "reason": "Accept the host ring magic with the WINUSB default (record 0105). The bridge always uses the producer wire magic. Check the mapped length for timer service between polls."
+   "reason": "Accept the host ring magic with the WINUSB default (record 0105). The bridge always uses the producer wire magic. Recheck the ring header size against the validated PCM size during timer service between polls."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1469,11 +1469,20 @@
    "sha1": "8fa5ed60ac6e47b00b4bea4e8c5641824f42a111",
    "dest": "src/class/audio/rdcuaubw.h",
    "kind": "replace",
-   "reason": "Keep the wire layout packed and leave the producer lookup and platform identity to the host.",
+   "reason": "Keep the wire layout packed and leave the producer lookup and platform identity to the host. Declare the verified mapping callback and PCM limit beside the wire layout (record 0105, section 9).",
    "text": [
     "/* USBWIN 1.3 sound bridge wire layout (record 0105, section 9). */",
     "#ifndef RDCUAUBW_H",
     "#define RDCUAUBW_H",
+    "",
+    "/* Maximum supported PCM data bytes (record 0105, section 9). */",
+    "#define WINBR_PCM_MAX   (1024UL * 1024)",
+    "",
+    "struct winring;",
+    "struct winbridge;",
+    "/* Mapped receives the actual byte extent starting at the returned header.",
+    "   Leave it zero when no mapping is available. */",
+    "typedef struct winring *(*WINBR_MAP_RING)(struct winbridge *peer, unsigned long *mapped);",
     "",
     "#pragma pack(push, 1)"
    ]
@@ -1507,7 +1516,7 @@
    "reason": "Distinguish the producer ring format from the host-specific format of other streams.",
    "text": [
     "    struct winring *direct;         /* mapped ring of an internal stream */",
-    "    u32 bridge_size;                /* checked mapping length for a bridge stream */"
+    "    u32 bridge_size;                /* validated PCM bytes for a bridge stream */"
    ]
   },
   {
@@ -1576,17 +1585,17 @@
     "",
     "/* Bound each pass by the queue contents seen at entry. A busy MIDI",
     "   device leaves the unaccepted bytes for the next pass. */",
-    "static void brc_midi(struct winring *r, struct adev *a, struct adev *mi)",
+    "static void brc_midi(struct winring *r, u32 size, u32 tail, struct adev *a, struct adev *mi)",
     "{",
     "    struct winbrmidi *q;",
     "    struct winbrmidiin *iq;",
     "    u8 b[64];",
     "    u32 n, pending;",
-    "    if (!r || r->rsv[0] != WINBR_MIDI) {",
+    "    if (!r || tail < sizeof(*q) || r->rsv[0] != WINBR_MIDI) {",
     "        brc_in_close();",
     "        return;",
     "    }",
-    "    q = (struct winbrmidi *)((u8 *)(r + 1) + r->size);",
+    "    q = (struct winbrmidi *)((u8 *)(r + 1) + size);",
     "    if (q->magic != WINBR_MIDI) {",
     "        brc_in_close();",
     "        return;",
@@ -1600,7 +1609,7 @@
     "        pending -= chunk;",
     "    }",
     "",
-    "    if (q->rsv != WINBR_MIDIIN) {",
+    "    if (tail - sizeof(*q) < sizeof(*iq) || q->rsv != WINBR_MIDIIN) {",
     "        brc_in_close();",
     "        return;",
     "    }",
@@ -1634,7 +1643,7 @@
    "kind": "replace",
    "reason": "Validate the host mapping and usable output on each poll. Rebuild the in-place stream on peer, sequence, ring or output changes, and publish the report after servicing the bridge.",
    "text": [
-    "static void brc_play(struct winbridge *p, struct winring *r, int d)",
+    "static void brc_play(struct winbridge *p, struct winring *r, u32 size, int d)",
     "{",
     "    struct astream *s;",
     "    int i;",
@@ -1644,7 +1653,7 @@
     "    }",
     "    if (brc_sid >= 0 && (p != brc_peer || p->seq != brc_seq ||",
     "                        streams[brc_sid].dev != d || streams[brc_sid].direct != r ||",
-    "                        streams[brc_sid].bridge_size != r->size ||",
+    "                        streams[brc_sid].bridge_size != size ||",
     "                        !streams[brc_sid].running))",
     "        brc_close();",
     "    if (brc_sid < 0) {",
@@ -1653,7 +1662,7 @@
     "        s = &streams[i];",
     "        aeng_set(s, 0, sizeof(*s));",
     "        s->direct = r;",
-    "        s->bridge_size = r->size;",
+    "        s->bridge_size = size;",
     "        s->dev = (u8)d;",
     "        s->rate = p->rate;",
     "        s->bits = 16;",
@@ -1681,6 +1690,7 @@
     "{",
     "    struct winbridge *p;",
     "    struct winring *r = NULL;",
+    "    u32 size = 0, mapped = 0, tail = 0;",
     "    struct adev *mo = NULL, *mi = NULL;",
     "    int i, n = 0, d = -1;",
     "    if (!brc_enabled()) return;",
@@ -1695,16 +1705,94 @@
     "        }",
     "    brc_own.outs = (u8)(MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0));",
     "    p = host.bridge_peer();",
-    "    if (br_peer_ok(p) && p->size && !(p->size & 3) && (p->phys || p->lin)) {",
-    "        r = host.bridge_ring(p);",
-    "        if (r && (r->magic != WINRING_MAGIC || r->size != p->size)) r = NULL;",
+    "    if (br_peer_ok(p) && (p->phys || p->lin)) {",
+    "        size = p->size;",
+    "        if (size && !(size & 3) && size <= WINBR_PCM_MAX) {",
+    "            r = host.bridge_ring(p, &mapped);",
+    "            if (!r || mapped < sizeof(*r) || size > mapped - sizeof(*r) ||",
+    "                r->magic != WINRING_MAGIC || r->size != size)",
+    "                r = NULL;",
+    "            else",
+    "                tail = mapped - sizeof(*r) - size;",
+    "        }",
     "    }",
-    "    brc_midi(r, mo, mi);",
-    "    brc_play(p, r, d);",
+    "    brc_midi(r, size, tail, mo, mi);",
+    "    brc_play(p, r, size, d);",
     "    host.bridge_publish(&brc_own);",
     "}",
     ""
    ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    378,
+    381
+   ],
+   "sha1": "e604ae2515ea6ba5f5c2cfa20c0fc929e2cb0d1b",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;",
+    "    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;",
+    "    u8 *d = s->data ? s->data : (u8 *)r + 32;",
+    "    if (s->bridge_size && (rd & 3)) return 0;",
+    "    if (s->bridge_size && pending > size) pending = size;",
+    "    avail = pending / s->fsz;",
+    "    if ((u32)n > avail) n = (int)avail;",
+    "    off = rd % size;"
+   ],
+   "reason": "Reject misaligned bridge cursors and cap the available frames using the validated PCM size (record 0105, section 9)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    388,
+    388
+   ],
+   "sha1": "ae76080cedc84e8171985e24a8120f5ecee243ed",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        if (off >= size) off = 0;"
+   ],
+   "reason": "Wrap the offset at the validated PCM size for a bridge stream (record 0105, section 9)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    412,
+    412
+   ],
+   "sha1": "c44275c155d792461d4fd42e42bcba229709ada3",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (s->bridge_size) {",
+    "        u32 rd = r->rd, wr = r->wr;",
+    "        /* The producer may have overwritten the oldest unread frames. */",
+    "        if (!(rd & 3) && wr - rd > s->bridge_size)",
+    "            r->rd = (wr & ~3UL) - s->bridge_size;",
+    "    }",
+    "    if (s->ds == DS_PRIMARY || s->loop) {"
+   ],
+   "reason": "Skip overwritten PCM before mixing when the bridge producer outruns the consumer (record 0105, section 9)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    506,
+    506
+   ],
+   "sha1": "976df7d5693ca82eb5b71210096aecc24bd180cf",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        in = r->wr - r->rd;",
+    "        if (s->bridge_size && in > s->bridge_size) in = s->bridge_size;",
+    "        in /= s->fsz;"
+   ],
+   "reason": "Cap the reported bridge playback backlog at the validated PCM extent when estimating available output frames (record 0105, section 9)."
   }
  ]
 }
