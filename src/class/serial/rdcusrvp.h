@@ -25,7 +25,7 @@
 
 /* The registry hand-over (record 0038, section 11.2). */
 #define RDCUSR_VX_ENTRY_MAGIC   0x45565352UL /* 'RSVE' */
-#define RDCUSR_VX_ENTRY_VERSION 2UL
+#define RDCUSR_VX_ENTRY_VERSION 3UL
 #define RDCUSR_VX_ENTRY_KEY     "RdcUsbSerial"
 #define RDCUSR_VX_ENTRY_BACKUP  "Software\\Retro Driver Consortium\\RdcUsbSerial"
 #define RDCUSR_VX_ENTRY_VALUE   "DriverControl"
@@ -33,8 +33,8 @@
 
 typedef struct RDCUSR_VX_ENTRY {
     AC_U32 Magic, Version, Size;
-    AC_U32 DriverControl, ImageBase, ImageLength, BootTag;
-    AC_U32 CodeRva, CodeLength, IdentityRva;
+    AC_U32 DriverControl, IdentityAddress, BootTag;
+    AC_U8 CodeProbe[32];
 } RDCUSR_VX_ENTRY;
 
 /* Stable diagnostic numbers. A, B and C are the operands of the refusal.
@@ -48,45 +48,20 @@ enum {
     RDCUSR_VP_MAGIC = 2,
     RDCUSR_VP_VERSION = 3,
     RDCUSR_VP_TAG = 4,
-    RDCUSR_VP_IMAGE_BASE = 5,
-    RDCUSR_VP_IMAGE_LENGTH = 6,
-    RDCUSR_VP_IMAGE_WRAP = 7,
     RDCUSR_VP_CONTROL_RANGE = 8,
-    RDCUSR_VP_IDENTITY_BASE = 9,
-    RDCUSR_VP_BYTE_RANGE = 10,
+    RDCUSR_VP_IDENTITY_RANGE = 9,
     RDCUSR_VP_PAGE = 11,
-    RDCUSR_VP_MZ = 12,
-    RDCUSR_VP_PE = 13,
-    RDCUSR_VP_MACHINE = 14,
-    RDCUSR_VP_OPTIONAL_MAGIC = 15,
-    RDCUSR_VP_IMAGE_SIZE = 16,
-    RDCUSR_VP_HEADERS_SIZE = 17,
-    RDCUSR_VP_OPTIONAL_RANGE = 18,
-    RDCUSR_VP_SECTION_COUNT = 19,
-    RDCUSR_VP_SECTION_FLAGS = 20,
-    RDCUSR_VP_NO_CODE = 21,
-    RDCUSR_VP_CODE_RVA = 22,
-    RDCUSR_VP_CODE_LENGTH = 23,
     RDCUSR_VP_IDENTITY_MAGIC = 24,
     RDCUSR_VP_IDENTITY_CONTROL = 25,
-    RDCUSR_VP_FIND_PAGE = 26,
-    RDCUSR_VP_FIND_HEADER = 27,
-    RDCUSR_VP_FIND_RANGE = 28
+    RDCUSR_VP_CODE_PROBE = 29
 };
 
-int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
-                      AC_U32 length, AC_U32 tag, RDCUSR_VX_WHY *why);
-int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag, RDCUSR_VX_WHY *why);
 typedef int (RDCUSR_VXCC *RDCUSR_VX_PAGE_QUERY)(unsigned long page);
-/* Synchronous at VCOMM Begin; range outputs are written only on success. */
-int RdcuVpFindImage(AC_U32 control, AC_U32 hintBase, AC_U32 hintLength,
-                    RDCUSR_VX_PAGE_QUERY present, AC_U32 *base, AC_U32 *length,
-                    RDCUSR_VX_WHY *why);
-/* Refusal diagnostics at VCOMM Begin. A zero count means no lowest page. */
-AC_U32 RdcuVpPresentRun(AC_U32 control, RDCUSR_VX_PAGE_QUERY present, AC_U32 *lowest);
-int RdcuVpPageHex(AC_U32 page, RDCUSR_VX_PAGE_QUERY present, char hex[33]);
-int RDCUSR_VXCC RdcuVpPrepareImage(RDCUSR_VX_ENTRY *entry, AC_U32 identity, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
-int RdcuVpCheckImage(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
+/* Synchronous at Begin and at stub initialization. */
+int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag,
+                     RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
+int RDCUSR_VXCC RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 identity,
+                      AC_U32 tag, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
 
 /* WDM error log, callable by the int 20h wrapper. */
 void RDCUSR_VXCC RdcuVwLogRefusal(const char *stage, const RDCUSR_VX_WHY *why);

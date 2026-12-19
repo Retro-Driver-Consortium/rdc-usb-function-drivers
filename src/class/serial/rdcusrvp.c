@@ -1493,199 +1493,55 @@ static int VpRefuse(RDCUSR_VX_WHY *why, AC_U32 reason, AC_U32 a, AC_U32 b, AC_U3
     return 0;
 }
 
-/* Offsets and flags are from the PE32 headers in the WDK's ntimage.h.
-   Check the linear pages before reading any bytes from a published image. */
-static const AC_U8 *VpImageBytes(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
-                                AC_U32 offset, AC_U32 length, RDCUSR_VX_WHY *why)
-{
-    AC_U32 address, page, last;
+#define VP_KERNEL_BASE 0xc0000000UL
+#define VP_IDENTITY_BYTES 8UL
 
-    if (offset >= entry->ImageLength || length > entry->ImageLength - offset) {
-        VpRefuse(why, RDCUSR_VP_BYTE_RANGE, offset, length, entry->ImageLength);
-        return 0;
-    }
-    address = entry->ImageBase + offset;
-    last = (address + length - 1) >> 12;
-    for (page = address >> 12; page <= last; page++) {
-        if (!present(page)) {
-            VpRefuse(why, RDCUSR_VP_PAGE, page, offset, length);
-            return 0;
-        }
-    }
-    return (const AC_U8 *)(AC_UPTR)address;
-}
-
-static AC_U32 VpPeWord(const AC_U8 *p)
-{
-    return (AC_U32)p[0] | ((AC_U32)p[1] << 8);
-}
-
-static AC_U32 VpPeDword(const AC_U8 *p)
-{
-    return VpPeWord(p) | (VpPeWord(p + 2) << 16);
-}
-
-/* Probe only bytes below the known code address. Even a decoy's e_lfanew
-   may cross a page, so use the same checked reads as the stub validation. */
-static int VpProbeImage(AC_U32 base, AC_U32 control, RDCUSR_VX_PAGE_QUERY present, AC_U32 *size)
-{
-    RDCUSR_VX_ENTRY probe;
-    const AC_U8 *p;
-    AC_U32 pe, optional;
-
-    probe.ImageBase = base;
-    probe.ImageLength = control - base;
-    p = VpImageBytes(&probe, present, 0, 64, 0);
-    if (!p || VpPeWord(p) != 0x5a4d)
-        return 0;
-    pe = VpPeDword(p + 60);
-    if (pe < 64)
-        return 0;
-    p = VpImageBytes(&probe, present, pe, 24 + 64, 0);
-    if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c ||
-        VpPeWord(p + 24) != 0x10b)
-        return 0;
-    optional = VpPeWord(p + 20);
-    if (optional < 64 || optional > probe.ImageLength - pe - 24)
-        return 0;
-    *size = VpPeDword(p + 24 + 56);
-    return 1;
-}
-
-#define VP_IMAGE_SCAN_PAGES 4096UL /* 16 MB of 4 KB pages */
-
-int RdcuVpFindImage(AC_U32 control, AC_U32 hintBase, AC_U32 hintLength,
-                    RDCUSR_VX_PAGE_QUERY present, AC_U32 *base, AC_U32 *length,
-                    RDCUSR_VX_WHY *why)
-{
-    AC_U32 first = control >> 12;
-    AC_U32 page = first, candidate, size, shortBase = 0, shortSize = 0;
-
-    if (why)
-        why->Reason = 0;
-    if (!present(first))
-        return VpRefuse(why, RDCUSR_VP_FIND_PAGE, first, control, 0);
-    if (hintBase && (hintBase & 0xfffUL) == 0 && hintBase <= control &&
-        control - hintBase < hintLength && hintLength - 1 <= 0xffffffffUL - hintBase &&
-        VpProbeImage(hintBase, control, present, &size) && size == hintLength) {
-        *base = hintBase;
-        *length = size;
-        return 1;
-    }
-
-    for (; page && first - page < VP_IMAGE_SCAN_PAGES; page--) {
-        if (!present(page))
-            break;
-        candidate = page << 12;
-        if (VpProbeImage(candidate, control, present, &size)) {
-            if (control - candidate < size && size - 1 <= 0xffffffffUL - candidate) {
-                *base = candidate;
-                *length = size;
-                return 1;
-            }
-            if (!shortBase) {
-                shortBase = candidate;
-                shortSize = size;
-            }
-        }
-    }
-    if (shortBase)
-        return VpRefuse(why, RDCUSR_VP_FIND_RANGE, shortBase, shortSize, control);
-    if (page && first - page < VP_IMAGE_SCAN_PAGES)
-        return VpRefuse(why, RDCUSR_VP_FIND_PAGE, page, control, 0);
-    return VpRefuse(why, RDCUSR_VP_FIND_HEADER, control, first, first - page);
-}
-
-#ifndef RDCUSR_ENTRY_ONLY
-AC_U32 RdcuVpPresentRun(AC_U32 control, RDCUSR_VX_PAGE_QUERY present, AC_U32 *lowest)
-{
-    AC_U32 first = control >> 12;
-    AC_U32 page = first;
-
-    for (; page && first - page < VP_IMAGE_SCAN_PAGES && present(page); page--)
-        *lowest = page;
-    return first - page;
-}
-
-int RdcuVpPageHex(AC_U32 page, RDCUSR_VX_PAGE_QUERY present, char hex[33])
-{
-    static const char digits[] = "0123456789abcdef";
-    const AC_U8 *bytes;
-    unsigned int i;
-    AC_U8 value;
-
-    if (!present(page))
-        return 0;
-    bytes = (const AC_U8 *)(AC_UPTR)(page << 12);
-    for (i = 0; i < 16; i++) {
-        value = bytes[i];
-        hex[2 * i] = digits[value >> 4];
-        hex[2 * i + 1] = digits[value & 15];
-    }
-    hex[32] = 0;
-    return 1;
-}
+/* Host fixtures map synthetic ring-0 addresses to ordinary test buffers. */
+#ifdef RDCUSR_VX_HOST
+extern const AC_U8 *RdcuVpHostBytes(AC_U32 address);
+#define VP_BYTES(address) RdcuVpHostBytes(address)
+#else
+#define VP_BYTES(address) ((const AC_U8 *)(AC_UPTR)(address))
 #endif
 
-static int VpImageCode(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
-                       AC_U32 *codeRva, AC_U32 *codeLength, RDCUSR_VX_WHY *why)
+static int VpPages(AC_U32 address, AC_U32 bytes, RDCUSR_VX_PAGE_QUERY present,
+                   RDCUSR_VX_WHY *why)
 {
-    const AC_U8 *p;
-    AC_U32 pe, optional, sections, count, size, headers, rva, length, control;
-    AC_U32 flags;
+    AC_U32 page, last = (address + bytes - 1) >> 12;
 
-    p = VpImageBytes(entry, present, 0, 64, why);
-    if (!p)
-        return 0;
-    if (VpPeWord(p) != 0x5a4d)
-        return VpRefuse(why, RDCUSR_VP_MZ, VpPeWord(p), 0x5a4d, 0);
-    pe = VpPeDword(p + 60);
-    p = VpImageBytes(entry, present, pe, 24 + 64, why);
-    if (!p)
-        return 0;
-    if (VpPeDword(p) != 0x4550)
-        return VpRefuse(why, RDCUSR_VP_PE, VpPeDword(p), 0x4550, pe);
-    if (VpPeWord(p + 4) != 0x14c)
-        return VpRefuse(why, RDCUSR_VP_MACHINE, VpPeWord(p + 4), 0x14c, pe);
-    count = VpPeWord(p + 6);
-    optional = VpPeWord(p + 20);
-    size = VpPeDword(p + 24 + 56);
-    headers = VpPeDword(p + 24 + 60);
-    if (VpPeWord(p + 24) != 0x10b)
-        return VpRefuse(why, RDCUSR_VP_OPTIONAL_MAGIC, VpPeWord(p + 24), 0x10b, pe);
-    if (size > entry->ImageLength)
-        return VpRefuse(why, RDCUSR_VP_IMAGE_SIZE, size, entry->ImageLength, entry->ImageBase);
-    if (headers > size)
-        return VpRefuse(why, RDCUSR_VP_HEADERS_SIZE, headers, size, pe);
-    if (optional < 64 || pe + 24 > headers || optional > headers - (pe + 24))
-        return VpRefuse(why, RDCUSR_VP_OPTIONAL_RANGE, optional, pe + 24, headers);
-    sections = pe + 24 + optional;
-    if (!count || count > (headers - sections) / 40)
-        return VpRefuse(why, RDCUSR_VP_SECTION_COUNT, count, sections, headers);
-
-    control = entry->DriverControl - entry->ImageBase;
-    for (; count; count--, sections += 40) {
-        p = VpImageBytes(entry, present, sections, 40, why);
-        if (!p)
-            return 0;
-        length = VpPeDword(p + 8);
-        rva = VpPeDword(p + 12);
-        flags = VpPeDword(p + 36);
-        if (rva >= headers && rva < size && length <= size - rva &&
-            control >= rva && control - rva < length) {
-            /* IMAGE_SCN_MEM_EXECUTE and IMAGE_SCN_CNT_CODE. */
-            if ((flags & 0x20000020UL) != 0x20000020UL)
-                return VpRefuse(why, RDCUSR_VP_SECTION_FLAGS, flags, rva, control);
-            *codeRva = rva;
-            *codeLength = length;
-            return 1;
-        }
+    for (page = address >> 12; page <= last; page++) {
+        if (!present(page))
+            return VpRefuse(why, RDCUSR_VP_PAGE, page, address, bytes);
     }
-    return VpRefuse(why, RDCUSR_VP_NO_CODE, control, headers, size);
+    return 1;
 }
 
-int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag, RDCUSR_VX_WHY *why)
+static int VpEntryPages(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
+                        RDCUSR_VX_WHY *why)
 {
+    AC_U32 control = entry->DriverControl, identity = entry->IdentityAddress;
+    AC_U32 bytes = sizeof(entry->CodeProbe);
+
+    if (control < VP_KERNEL_BASE || control > 0xffffffffUL - (bytes - 1))
+        return VpRefuse(why, RDCUSR_VP_CONTROL_RANGE, control, bytes, VP_KERNEL_BASE);
+    if (identity < VP_KERNEL_BASE || identity > 0xffffffffUL - (VP_IDENTITY_BYTES - 1))
+        return VpRefuse(why, RDCUSR_VP_IDENTITY_RANGE, identity, VP_IDENTITY_BYTES, VP_KERNEL_BASE);
+    return VpPages(control, bytes, present, why) &&
+           VpPages(identity, VP_IDENTITY_BYTES, present, why);
+}
+
+static AC_U32 VpIdentityWord(const AC_U8 *bytes)
+{
+    return (AC_U32)bytes[0] | ((AC_U32)bytes[1] << 8) |
+           ((AC_U32)bytes[2] << 16) | ((AC_U32)bytes[3] << 24);
+}
+
+int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag,
+                     RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why)
+{
+    const AC_U8 *identity, *code;
+    AC_U32 value, i;
+
     if (why)
         why->Reason = 0;
     if (bytes != sizeof(*entry))
@@ -1696,72 +1552,48 @@ int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag, RDC
         return VpRefuse(why, RDCUSR_VP_MAGIC, entry->Magic, RDCUSR_VX_ENTRY_MAGIC, 0);
     if (entry->Version != RDCUSR_VX_ENTRY_VERSION)
         return VpRefuse(why, RDCUSR_VP_VERSION, entry->Version, RDCUSR_VX_ENTRY_VERSION, 0);
+    if (!VpEntryPages(entry, present, why))
+        return 0;
+
+    identity = VP_BYTES(entry->IdentityAddress);
+    value = VpIdentityWord(identity);
+    if (value != RDCUSR_VX_ENTRY_MAGIC)
+        return VpRefuse(why, RDCUSR_VP_IDENTITY_MAGIC, value, RDCUSR_VX_ENTRY_MAGIC, entry->IdentityAddress);
+    value = VpIdentityWord(identity + 4);
+    if (value != entry->DriverControl)
+        return VpRefuse(why, RDCUSR_VP_IDENTITY_CONTROL, value, entry->DriverControl, entry->IdentityAddress);
+
+    code = VP_BYTES(entry->DriverControl);
+    for (i = 0; i < sizeof(entry->CodeProbe); i++) {
+        if (code[i] != entry->CodeProbe[i])
+            return VpRefuse(why, RDCUSR_VP_CODE_PROBE, i, code[i], entry->CodeProbe[i]);
+    }
     if (entry->BootTag != tag)
         return VpRefuse(why, RDCUSR_VP_TAG, entry->BootTag, tag, 0);
-    if (entry->ImageBase == 0)
-        return VpRefuse(why, RDCUSR_VP_IMAGE_BASE, entry->ImageBase, entry->ImageLength, entry->DriverControl);
-    if (entry->ImageLength == 0)
-        return VpRefuse(why, RDCUSR_VP_IMAGE_LENGTH, entry->ImageBase, entry->ImageLength, entry->DriverControl);
-    if (entry->ImageLength - 1 > 0xffffffffUL - entry->ImageBase)
-        return VpRefuse(why, RDCUSR_VP_IMAGE_WRAP, entry->ImageBase, entry->ImageLength, entry->DriverControl);
-    if (entry->DriverControl < entry->ImageBase ||
-        entry->DriverControl - entry->ImageBase >= entry->ImageLength)
-        return VpRefuse(why, RDCUSR_VP_CONTROL_RANGE, entry->ImageBase, entry->ImageLength, entry->DriverControl);
-    return 1;
-}
-
-int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
-                      AC_U32 length, AC_U32 tag, RDCUSR_VX_WHY *why)
-{
-    entry->Magic = RDCUSR_VX_ENTRY_MAGIC;
-    entry->Version = RDCUSR_VX_ENTRY_VERSION;
-    entry->Size = sizeof(*entry);
-    entry->DriverControl = control;
-    entry->ImageBase = base;
-    entry->ImageLength = length;
-    entry->BootTag = tag;
-    entry->CodeRva = 0;
-    entry->CodeLength = 0;
-    entry->IdentityRva = 0;
-    return RdcuVpCheckEntry(entry, sizeof(*entry), tag, why);
-}
-
-int RDCUSR_VXCC RdcuVpPrepareImage(RDCUSR_VX_ENTRY *entry, AC_U32 identity, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why)
-{
-    if (!RdcuVpCheckEntry(entry, sizeof(*entry), entry->BootTag, why))
-        return 0;
-    if (identity < entry->ImageBase)
-        return VpRefuse(why, RDCUSR_VP_IDENTITY_BASE, identity, entry->ImageBase, entry->ImageLength);
-    entry->IdentityRva = identity - entry->ImageBase;
-    return VpImageCode(entry, present, &entry->CodeRva, &entry->CodeLength, why);
-}
-
-int RdcuVpCheckImage(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why)
-{
-    const AC_U8 *identity;
-    AC_U32 rva, length, control;
-
-    if (!RdcuVpCheckEntry(entry, sizeof(*entry), entry->BootTag, why))
-        return 0;
-    control = entry->DriverControl - entry->ImageBase;
-    if (!VpImageBytes(entry, present, control, 1, why) ||
-        !VpImageCode(entry, present, &rva, &length, why))
-        return 0;
-    if (entry->CodeRva != rva)
-        return VpRefuse(why, RDCUSR_VP_CODE_RVA, entry->CodeRva, rva, control);
-    if (entry->CodeLength != length)
-        return VpRefuse(why, RDCUSR_VP_CODE_LENGTH, entry->CodeLength, length, control);
-    identity = VpImageBytes(entry, present, entry->IdentityRva, 8, why);
-    if (!identity)
-        return 0;
-    if (VpPeDword(identity) != RDCUSR_VX_ENTRY_MAGIC)
-        return VpRefuse(why, RDCUSR_VP_IDENTITY_MAGIC, VpPeDword(identity), RDCUSR_VX_ENTRY_MAGIC, entry->IdentityRva);
-    if (VpPeDword(identity + 4) != entry->DriverControl)
-        return VpRefuse(why, RDCUSR_VP_IDENTITY_CONTROL, VpPeDword(identity + 4), entry->DriverControl, entry->IdentityRva);
     return 1;
 }
 
 #ifndef RDCUSR_ENTRY_ONLY
+int RDCUSR_VXCC RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 identity,
+                      AC_U32 tag, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why)
+{
+    const AC_U8 *code;
+    AC_U32 i;
+
+    entry->Magic = RDCUSR_VX_ENTRY_MAGIC;
+    entry->Version = RDCUSR_VX_ENTRY_VERSION;
+    entry->Size = sizeof(*entry);
+    entry->DriverControl = control;
+    entry->IdentityAddress = identity;
+    entry->BootTag = tag;
+    if (!VpEntryPages(entry, present, why))
+        return 0;
+    code = VP_BYTES(control);
+    for (i = 0; i < sizeof(entry->CodeProbe); i++)
+        entry->CodeProbe[i] = code[i];
+    return RdcuVpCheckEntry(entry, sizeof(*entry), tag, present, why);
+}
+
 static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port);
 
 /* VCOMM.H and the port-driver documentation place the name at opposite

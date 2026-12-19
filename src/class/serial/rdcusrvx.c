@@ -338,12 +338,14 @@ unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long in
    two immutable values when HKEY_DYN_DATA refuses ordinary writes. */
 static RDCUSR_VX_ENTRY VxEntry;
 
-/* The relocated callback ties the registry record to this loaded image. */
-static const struct {
+/* The relocated callback ties the registry record to this loaded image.
+   Keep the symbol visible in the link map for the resident section check. */
+const struct {
     AC_U32 Magic;
     void (RDCUSR_VXCC *Control)(unsigned long, unsigned long, unsigned long,
                                unsigned long, unsigned long, unsigned long);
 } VxIdentity = { RDCUSR_VX_ENTRY_MAGIC, RdcuVpDriverControl };
+typedef char VxIdentitySize[sizeof(VxIdentity) == 8 ? 1 : -1];
 
 static VMMREGRET RDCUSR_VXCC VxQueryEntry(PVOID context, PVALCONTEXT values, DWORD count,
                                           PVOID data, DWORD *bytes, DWORD reserved)
@@ -390,33 +392,27 @@ void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
     }
 }
 
-unsigned long RDCUSR_VXCC RdcuVxIdentityAddress(void)
-{
-    return (unsigned long)&VxIdentity;
-}
-
-int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
+int RDCUSR_VXCC RdcuVxPublishEntry(void)
 {
     VMMHKEY key;
     RDCUSR_VX_WHY why;
     DWORD result;
     const char *step = "RegCreateKey";
 
-    VxEntry = *entry;
-    if (!RdcuVpPrepareImage(&VxEntry, (AC_U32)&VxIdentity, VxPagePresent, &why)) {
-        RdcuVwLogRefusal("PrepareImage", &why);
+    if (!RdcuVpFormatEntry(&VxEntry, (AC_U32)RdcuVpDriverControl, (AC_U32)&VxIdentity,
+                           RdcuVxSystemTime(), VxPagePresent, &why)) {
+        RdcuVwLogRefusal("FormatEntry", &why);
         return 0;
     }
-    entry = &VxEntry;
     result = VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key);
     if (result == ERROR_SUCCESS) {
         step = "RegSetValueEx " RDCUSR_VX_BOOT_VALUE;
         result = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
-                                   (PBYTE)&entry->BootTag, sizeof(entry->BootTag));
+                                   (PBYTE)&VxEntry.BootTag, sizeof(VxEntry.BootTag));
         if (result == ERROR_SUCCESS) {
             step = "RegSetValueEx " RDCUSR_VX_ENTRY_VALUE;
             result = VMM_RegSetValueEx(key, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
-                                       (PBYTE)entry, sizeof(*entry));
+                                       (PBYTE)&VxEntry, sizeof(VxEntry));
         }
         (void)VMM_RegCloseKey(key);
     }

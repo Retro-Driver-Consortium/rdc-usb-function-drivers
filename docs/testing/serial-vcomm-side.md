@@ -267,18 +267,17 @@ The fake kernel reproduced a blocking core close after a reported child's
 REMOVE, an open child's acceptance of QUERY_STOP, new opens after STOP,
 a duplicate claim through an edited COM number, a suffixed child after
 parent restart, and a stale mapping left behind with oversized data.
-The stub model accepted a callback when its image was absent and when
-the image headers or code location were invalid. The INF check rejected
-the old header.
+The stub model accepted a callback when its image was absent. The INF
+check rejected the old INF header.
 
 The host tests pass for a closed child's QUERY_REMOVE, an active
 session's REMOVE and deferred close, child START, and final detach.
 They also cover the QUERY_STOP veto, reopening after START, reclaim of
 the same PDO and COM number before the child's final REMOVE, edits
 conflicting with SERIALCOMM or a modem or unplugged adapter, and
-name-only cleanup of stale mappings. Stub tests reject missing pages,
-invalid MZ and PE signatures, a mismatched image identification and a
-callback in a data section. The upper-side suite passed 134 NT, 2339
+name-only cleanup of stale mappings. The stub tests in that run covered absent callback pages and mismatched
+image identification. Question 1469 supersedes the callback validation
+used in that run. The upper-side suite passed 134 NT, 2339
 VCOMM and 6344 front-end checks per compiler leg. All 141 altered copies
 were caught, and the INF check caught an altered header.
 
@@ -288,20 +287,25 @@ _CopyPageTable. The x86 and amd64 serial images and the VxD built and
 passed their import or service checks. The new checks were exercised
 on the build host.
 
-## Finding the running image at Begin (task 9.5)
+## Hand-over without a resident header (task 9.5, question 1469)
 
-A single Windows 98 SE diagnostic reading supplied for this task showed
-FormatEntry refusing a zero image base and length with DriverControl at
-ff0520fd. The front-end host regression zeroed the two driver-object
-fields before DriverEntry. The original front end did not publish the
-VCOMM hand-over on any of the three build legs.
+Supplied Windows 98 SE and ME emulator logs showed zero `DriverStart`,
+`DriverSize` and `DriverSection`. No PE header was found below the callback.
+The loader retains the sections, so their flags and the image size are
+unavailable to the hand-over. The previous stub could not register the
+callback, and opening COM3 returned error 2.
 
-The fixed front end published the loaded executable's base and PE
-SizeOfImage with both fields zero. The buffer tests checked hint
-preference and fallback, a missing page, the 16 MB limit, a short image,
-a decoy header, and PE header validation including a header that crosses
-a page boundary. The host suite passed 134 NT, 2457 VCOMM and 7397
-front-end checks on each of the three build legs. All 166 altered copies
-were caught, including the 11 for image discovery. The x86 and amd64
-images and the VxD built, and their import and service checks passed.
-The fix awaits a Windows 98 SE or ME reading.
+The host regression for a headerless image failed before the change on all
+three compiler legs. The front-end fixture starts with all three fields zero,
+checks the named device before publication, and feeds the resulting entry
+through the stub. The pure tests check entry version, size and magic, address
+bounds before page queries, absent probe and identity pages including spans
+across a page boundary, identity magic and relocated callback, changed probe
+bytes, an address reused by a different image, and a mismatched BootTag.
+
+The corrected host run passed 134 NT, 2394 VCOMM and 7406 front-end checks
+with zero failures on each of the three compiler legs. All 154 altered
+copies were caught. The serial core host suite also passed. The serial
+build produced the x86 and amd64 drivers and the VxD, passed the import
+and service checks, and placed `RdcuVpDriverControl` in `.text` and
+`VxIdentity` in `.rdata`. The corrected build has no guest reading.

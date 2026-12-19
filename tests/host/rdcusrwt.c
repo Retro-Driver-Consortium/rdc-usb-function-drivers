@@ -32,6 +32,7 @@
 #include "rdcusrnp.h"
 #include "rdcusrch.h"
 #include "rdcusrvp.h"
+#include "rdcusrpd.h"
 
 static int g_fail, g_checks;
 
@@ -689,22 +690,55 @@ ULONG RdcuClClockMs(void) { return g_now; }
 /* VMM and VCOMM, for the VCOMM side                                  */
 /* ------------------------------------------------------------------ */
 
-__declspec(dllimport) void * __stdcall GetModuleHandleA(const char *name);
+#define WT_CONTROL  0xc0001000UL
+#define WT_IDENTITY 0xc0002000UL
 
-static AC_U32 g_exeBase, g_exeLength;
-static int g_findingImage;
+static AC_U8 g_controlBytes[32];
+static AC_U32 g_identityWords[2] = { RDCUSR_VX_ENTRY_MAGIC, WT_CONTROL };
+static RDCUSR_VX_ENTRY g_published;
+static int g_haveEntry;
+
+const AC_U8 *RdcuVpHostBytes(AC_U32 address)
+{
+    CHECK(address == WT_CONTROL || address == WT_IDENTITY);
+    return address == WT_CONTROL ? g_controlBytes : (const AC_U8 *)g_identityWords;
+}
+
+AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
+{
+    return g_haveEntry && root == RDCUSR_PD_DYN_DATA && !strcmp(path, RDCUSR_VX_ENTRY_KEY);
+}
+
+int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
+{
+    CHECK(key == 1);
+    if (!strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes == sizeof(AC_U32)) {
+        *kind = RDCUSR_PD_DWORD;
+        memcpy(data, &g_now, *bytes);
+        return 1;
+    }
+    if (!strcmp(name, RDCUSR_VX_ENTRY_VALUE) && *bytes == sizeof(g_published)) {
+        *kind = RDCUSR_PD_BINARY;
+        memcpy(data, &g_published, *bytes);
+        return 1;
+    }
+    return 0;
+}
+
+void RdcuPdRegClose(AC_U32 key) { CHECK(key == 1); }
+void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why) { (void)why; CHECK(0); }
+
 static int g_vxPublishes, g_vxAdds, g_vxIrq, g_vxKeys, g_vxScans;
 static char g_vxName[24][8];
 static const char *g_vxNamePointer[24];
 
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block) { free((void *)block); }
-unsigned long RDCUSR_VXCC RdcuVxIdentityAddress(void) { return 0; }
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void) { return g_now; }
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {
-    if (g_findingImage)
-        return page >= (g_exeBase >> 12) && page <= ((g_exeBase + g_exeLength - 1) >> 12);
+    if (page >= 0xc0000UL)
+        return page == (WT_CONTROL >> 12) || page == (WT_IDENTITY >> 12);
     return 1;
 }
 unsigned long RDCUSR_VXCC RdcuVxScheduleEvent(unsigned long ref) { (void)ref; return 1; }
@@ -743,15 +777,21 @@ void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
     g_legacyEntry = 0;
 }
 
-int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
+int RDCUSR_VXCC RdcuVxPublishEntry(void)
 {
+    PDEVICE_OBJECT keep = g_ndevs ? g_devs[g_ndevs - 1] : NULL;
+    RDCUSR_VX_WHY why;
+
     CHECK(g_vxIrq == 0 && g_vxPublishes == 0);
     Check(!g_legacyEntry, __FILE__, __LINE__, "Begin removes the legacy callback before volatile publication");
-    CHECK(RdcuVpCheckEntry(entry, sizeof(*entry), g_now, 0));
-    CHECK(entry->DriverControl == (AC_U32)RdcuVpDriverControl);
-    CHECK(entry->ImageBase == g_exeBase && entry->ImageLength == g_exeLength);
+    CHECK(keep && WIs(keep->Name, "\\Device\\RdcuSerialVcomm") &&
+          !(keep->Flags & DO_DEVICE_INITIALIZING));
+    memcpy(g_controlBytes, (const void *)(AC_U32)RdcuVpDriverControl, sizeof(g_controlBytes));
+    g_haveEntry = RdcuVpFormatEntry(&g_published, WT_CONTROL, WT_IDENTITY,
+                                    g_now, RdcuVxPagePresent, &why);
+    CHECK(g_haveEntry);
     g_vxPublishes++;
-    return 1;
+    return g_haveEntry;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path)
@@ -1295,16 +1335,7 @@ static void StartDriver(int vmm, int nt)
     g_vmm = vmm;
     g_nt = nt;
     g_image = NULL;
-    if (vmm) {
-        const AC_U8 *image = (const AC_U8 *)GetModuleHandleA(NULL);
-        AC_U32 pe;
-        memcpy(&pe, image + 0x3c, sizeof(pe));
-        memcpy(&g_exeLength, image + pe + 24 + 56, sizeof(g_exeLength));
-        g_exeBase = (AC_U32)image;
-    }
-    g_findingImage = vmm;
     CHECK(DriverEntry(&g_drv, &path) == STATUS_SUCCESS);
-    g_findingImage = 0;
     CHECK(g_image == (PVOID)&g_drv);
 }
 
@@ -1884,6 +1915,8 @@ static void TestSides(void)
     CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
           L"RDCUSER\\PORT\\012AB", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
     StartDriver(1, 0);
+    CHECK(!g_drv.DriverStart && !g_drv.DriverSize && !g_drv.DriverSection);
+    CHECK(RdcuPdLoadEntry() == WT_CONTROL);
     Check(ValueOf("RDCUSER\\PORT\\012AB") != NULL, __FILE__, __LINE__,
           "Begin preserves a foreign value with a short hex name");
     if (ValueOf("RDCUSER\\PORT\\012AB"))

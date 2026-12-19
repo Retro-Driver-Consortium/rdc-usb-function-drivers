@@ -32,8 +32,10 @@ static int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data
 {
     DWORD actualKind, actualBytes = *bytes;
 
-    if (VMM_RegQueryValueEx(key, (char *)name, 0, &actualKind,
-                            (PBYTE)data, &actualBytes) != ERROR_SUCCESS)
+    DWORD result = VMM_RegQueryValueEx(key, (char *)name, 0, &actualKind,
+                                       (PBYTE)data, &actualBytes);
+
+    if (result != ERROR_SUCCESS && (result != ERROR_MORE_DATA || actualBytes <= *bytes))
         return 0;
     *kind = actualKind;
     *bytes = actualBytes;
@@ -84,19 +86,19 @@ AC_U32 RdcuPdLoadEntry(void)
 {
     RDCUSR_VX_ENTRY entry;
     RDCUSR_VX_WHY why;
-    AC_U32 tag, key;
+    AC_U32 tag, key, kind, bytes = sizeof(entry);
     int have;
 
     key = RdcuPdRegOpen(RDCUSR_PD_DYN_DATA, RDCUSR_VX_ENTRY_KEY);
     if (!key)
         return 0;
     have = PdRead(key, RDCUSR_VX_BOOT_VALUE, RDCUSR_PD_DWORD, &tag, sizeof(tag)) &&
-           PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry));
+           RdcuPdRegQuery(key, RDCUSR_VX_ENTRY_VALUE, &kind, &entry, &bytes) &&
+           kind == RDCUSR_PD_BINARY;
     RdcuPdRegClose(key);
     if (!have)
         return 0;
-    if (!RdcuVpCheckEntry(&entry, sizeof(entry), tag, &why) ||
-        !RdcuVpCheckImage(&entry, VxPagePresent, &why)) {
+    if (!RdcuVpCheckEntry(&entry, bytes, tag, VxPagePresent, &why)) {
         RdcuPdLogRefusal(&why);
         return 0;
     }

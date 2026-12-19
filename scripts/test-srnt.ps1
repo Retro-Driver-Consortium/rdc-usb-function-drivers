@@ -55,7 +55,7 @@ $Units = @{ "rdcusrnp.c" = $Serial; "rdcusrac.c" = $Serial; "rdcusrwd.c" = $Seri
 $Tests = @(
     @{ Name = "rdcusrtn"; Src = (Join-Path $Root "tests\host\rdcusrtn.c"); Units = @("rdcusrnp.c", "rdcusrac.c") },
     @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c", "rdcusrpd.c") },
-    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c") }
+    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c", "rdcusrpd.c") }
 )
 
 $m = $env:RDCU_MSVC6
@@ -64,62 +64,39 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
-    @{ Name = "image-scan-bypassed"; File = "rdcusrvp.c";
-       Old = "for (; page && first - page < VP_IMAGE_SCAN_PAGES; page--)";
-       New = "for (; page == first; page--)";
-       Expected = "zero loader fields find the page-aligned image" },
-    @{ Name = "image-hint-ignored"; File = "rdcusrvp.c";
-       Old = "&& size == hintLength) {";
-       New = "&& size == 0 && hintLength == 0) {";
-       Expected = "valid loader fields are preferred over a nearer header" },
-    @{ Name = "image-hint-length-unchecked"; File = "rdcusrvp.c";
-       Old = "&& size == hintLength) {";
-       New = "&& size != 0) {";
-       Expected = "loader size disagreeing with the header falls back to the walk" },
-    @{ Name = "image-scan-crosses-gap"; File = "rdcusrvp.c";
-       Old = "        if (!present(page))`r`n            break;";
-       New = "        if (!present(page))`r`n            continue;";
-       Expected = "walk stops at an absent page above a valid header" },
-    @{ Name = "image-scan-end-inclusive"; File = "rdcusrvp.c";
-       Old = "if (control - candidate < size &&";
-       New = "if (control - candidate <= size &&";
-       Expected = "walk skips a decoy whose image ends at the callback" },
-    @{ Name = "image-scan-limit-extended"; File = "rdcusrvp.c";
-       Old = "#define VP_IMAGE_SCAN_PAGES 4096UL";
-       New = "#define VP_IMAGE_SCAN_PAGES 4097UL";
-       Expected = "walk ends at the 16 MB limit without a header" },
-    @{ Name = "image-scan-signature-unchecked"; File = "rdcusrvp.c";
-       Old = "if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c ||";
-       New = "if (!p || VpPeWord(p + 4) != 0x14c ||";
-       Expected = "walk requires a PE signature" },
-    @{ Name = "image-scan-machine-unchecked"; File = "rdcusrvp.c";
-       Old = "if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c ||";
-       New = "if (!p || VpPeDword(p) != 0x4550 ||";
-       Expected = "walk requires an x86 machine" },
-    @{ Name = "image-scan-magic-unchecked"; File = "rdcusrvp.c";
-       Old = "        VpPeWord(p + 24) != 0x10b)`r`n        return 0;";
-       New = "        VpPeWord(p + 24) == 0)`r`n        return 0;";
-       Expected = "walk requires PE32 optional magic" },
-    @{ Name = "image-scan-optional-short"; File = "rdcusrvp.c";
-       Old = "if (optional < 64 || optional > probe.ImageLength - pe - 24)";
-       New = "if (optional > probe.ImageLength - pe - 24)";
-       Expected = "walk rejects a short optional header" },
-    @{ Name = "image-scan-range-reason"; File = "rdcusrvp.c";
-       Old = "VpRefuse(why, RDCUSR_VP_FIND_RANGE, shortBase, shortSize, control)";
-       New = "VpRefuse(why, RDCUSR_VP_FIND_HEADER, shortBase, shortSize, control)";
-       Expected = "why->Reason == reason" },
-    @{ Name = "image-refusal-wrong-reason"; File = "rdcusrvp.c";
-       Old = "VpRefuse(why, RDCUSR_VP_MZ, VpPeWord(p), 0x5a4d, 0)";
-       New = "VpRefuse(why, RDCUSR_VP_PE, VpPeWord(p), 0x5a4d, 0)";
-       Expected = "why->Reason == reason" },
-    @{ Name = "image-refusal-wrong-page"; File = "rdcusrvp.c";
-       Old = "VpRefuse(why, RDCUSR_VP_PAGE, page, offset, length)";
-       New = "VpRefuse(why, RDCUSR_VP_PAGE, last + 1, offset, length)";
-       Expected = "why->A == a && why->B == b && why->C == c" },
+    @{ Name = "vx-control-low"; File = "rdcusrvp.c";
+       Old = "control < VP_KERNEL_BASE || control >"; New = "control >" },
+    @{ Name = "vx-control-wrap"; File = "rdcusrvp.c";
+       Old = " || control > 0xffffffffUL - (bytes - 1)"; New = "" },
+    @{ Name = "vx-control-last-byte"; File = "rdcusrvp.c";
+       Old = "control > 0xffffffffUL - (bytes - 1)"; New = "control >= 0xffffffffUL - (bytes - 1)" },
+    @{ Name = "vx-identity-low"; File = "rdcusrvp.c";
+       Old = "identity < VP_KERNEL_BASE || identity >"; New = "identity >" },
+    @{ Name = "vx-identity-wrap"; File = "rdcusrvp.c";
+       Old = " || identity > 0xffffffffUL - (VP_IDENTITY_BYTES - 1)"; New = "" },
+    @{ Name = "vx-control-first-page-only"; File = "rdcusrvp.c";
+       Old = "return VpPages(control, bytes, present, why)"; New = "return VpPages(control, 1, present, why)" },
+    @{ Name = "vx-identity-first-page-only"; File = "rdcusrvp.c";
+       Old = "VpPages(identity, VP_IDENTITY_BYTES, present, why)"; New = "VpPages(identity, 1, present, why)" },
+    @{ Name = "vx-absent-page-accepted"; File = "rdcusrvp.c";
+       Old = "        if (!present(page))"; New = "        if (!present(page) && page == 0)" },
+    @{ Name = "vx-page-refusal-operand"; File = "rdcusrvp.c";
+       Old = "RDCUSR_VP_PAGE, page, address, bytes"; New = "RDCUSR_VP_PAGE, last + 1, address, bytes" },
+    @{ Name = "vx-identity-magic-unchecked"; File = "rdcusrvp.c";
+       Old = "if (value != RDCUSR_VX_ENTRY_MAGIC)"; New = "if (value == 0xffffffffUL)" },
+    @{ Name = "vx-identity-control-bit-ignored"; File = "rdcusrvp.c";
+       Old = "if (value != entry->DriverControl)"; New = "if ((value & ~1UL) != (entry->DriverControl & ~1UL))" },
+    @{ Name = "vx-probe-last-byte-unchecked"; File = "rdcusrvp.c";
+       Old = "i < sizeof(entry->CodeProbe); i++) {"; New = "i < sizeof(entry->CodeProbe) - 1; i++) {" },
+    @{ Name = "vx-publisher-skips-validation"; File = "rdcusrvp.c";
+       Old = "return RdcuVpCheckEntry(entry, sizeof(*entry), tag, present, why);"; New = "return 1;" },
+    @{ Name = "vx-stub-accepts-previous-tag"; File = "rdcusrpd.c";
+       Old = "RdcuVpCheckEntry(&entry, bytes, tag, VxPagePresent, &why)";
+       New = "RdcuVpCheckEntry(&entry, bytes, tag - 1, VxPagePresent, &why)" },
     @{ Name = "stub-does-not-report-refusal"; File = "rdcusrpd.c";
        Old = "        RdcuPdLogRefusal(&why);";
        New = "        (void)why;";
-       Expected = "why->Reason == reason" },
+       Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_ENTRY_SIZE" },
     @{ Name = "serial-child-retired-instance-stays-reserved"; File = "rdcusrvw.c";
        Old = "        if (other->Removed || !other->Parent) {";
        New = "        if (other->Removed) {";
@@ -132,18 +109,6 @@ $Mutants = @(
        Old = "            child->Removed = TRUE;";
        New = "            child->Removed = FALSE;";
        Expected = "final parent REMOVE deletes the already removed child" },
-    @{ Name = "stub-accepts-nonexecutable-code"; File = "rdcusrvp.c";
-       Old = "            if ((flags & 0x20000020UL) != 0x20000020UL)";
-       New = "            if ((flags & 0x20UL) == 0)";
-       Expected = "code section must be executable" },
-    @{ Name = "stub-ignores-published-code-range"; File = "rdcusrvp.c";
-       Old = "    if (entry->CodeRva != rva)";
-       New = "    if (rva == 0)";
-       Expected = "published code RVA must match" },
-    @{ Name = "stub-ignores-low-identity-bit"; File = "rdcusrvp.c";
-       Old = "VpPeDword(identity + 4) != entry->DriverControl";
-       New = "(VpPeDword(identity + 4) & ~1UL) != (entry->DriverControl & ~1UL)";
-       Expected = "image identity must match the entire callback" },
     @{ Name = "serial-child-initialises-during-query-remove"; File = "rdcusrvp.c";
        Old = "s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove &&";
        New = "s && s->Admit == VP_ADMIT_OPEN &&";
@@ -188,26 +153,6 @@ $Mutants = @(
        Old = "        bytes = 0;`r`n        result = RdcuVxRegEnumValue(key, i, name, NULL, &bytes);";
        New = "        char data[RDCUSR_VX_KEY_BYTES];`r`n        bytes = sizeof(data);`r`n        result = RdcuVxRegEnumValue(key, i, name, data, &bytes);";
        Expected = "Begin clears a stale child mapping with oversized data" },
-    @{ Name = "stub-accepts-absent-callback"; File = "rdcusrvp.c";
-       Old = "    if (!VpImageBytes(entry, present, control, 1, why) ||";
-       New = "    if (";
-       Expected = "absent callback page" },
-    @{ Name = "stub-accepts-image-data"; File = "rdcusrvp.c";
-       Old = "            if ((flags & 0x20000020UL) != 0x20000020UL)";
-       New = "            if (flags == 0)";
-       Expected = "executable data is not a code section" },
-    @{ Name = "stub-accepts-bad-mz"; File = "rdcusrvp.c";
-       Old = "    if (VpPeWord(p) != 0x5a4d)";
-       New = "    if (VpPeWord(p) == 0xffff)";
-       Expected = "bad MZ" },
-    @{ Name = "stub-accepts-bad-pe"; File = "rdcusrvp.c";
-       Old = "    if (VpPeDword(p) != 0x4550)";
-       New = "    if (VpPeDword(p) == 0xffffffffUL)";
-       Expected = "bad PE signature" },
-    @{ Name = "stub-accepts-wrong-image"; File = "rdcusrvp.c";
-       Old = "    if (VpPeDword(identity) != RDCUSR_VX_ENTRY_MAGIC)";
-       New = "    if (VpPeDword(identity) == 0xffffffffUL)";
-       Expected = "bad image identification" },
     @{ Name = "serial-child-not-invalidated"; File = "rdcusrvw.c";
        Old = "    VwUnlock();`r`n    IoInvalidateDeviceRelations(Pdo, BusRelations);"; New = "    VwUnlock();`r`n    (void)Pdo;";
        Expected = "VCOMM start creates a child before BusRelations" },
@@ -260,10 +205,6 @@ $Mutants = @(
        Old = "    RdcuPdRegClose(key);";
        New = "    RdcuPdRegClose(key); if (have) { key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_BACKUP); if (key) { have = PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry)); RdcuPdRegClose(key); } }";
        Expected = "a valid volatile entry never reads the persistent key" },
-    @{ Name = "stub-accepts-previous-tag"; File = "rdcusrpd.c";
-       Old = "    if (!RdcuVpCheckEntry(&entry, sizeof(entry), tag, &why) ||";
-       New = "    if ((!RdcuVpCheckEntry(&entry, sizeof(entry), tag, &why) && !RdcuVpCheckEntry(&entry, sizeof(entry), tag - 1, &why)) ||";
-       Expected = "mismatched tag" },
     @{ Name = "serial-begin-leaves-legacy-entry"; File = "rdcusrvw.c";
        Old = "    RdcuVxClearEntryBackup();"; New = "";
        Expected = "Begin removes the legacy callback before volatile publication" },
@@ -357,7 +298,6 @@ $Mutants = @(
     @{ Name = "vx-entry-length-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Size != sizeof(*entry))"; New = "if (entry->Size == 0xffffffffUL)" },
     @{ Name = "vx-entry-bytes-unchecked"; File = "rdcusrvp.c"; Old = "    if (bytes != sizeof(*entry))"; New = "    if (bytes == 0)" },
     @{ Name = "v-owner"; File = "rdcusrvp.c"; Old = " && (owner == 0 || owner == s)"; New = ""; Expected = "an occupied number cannot be adopted" },
-    @{ Name = "v-boottag"; File = "rdcusrvp.c"; Old = "entry->BootTag != tag"; New = "entry->BootTag != (tag | entry->BootTag)"; Expected = "!RdcuVpCheckEntry(&entry, sizeof(entry), 122, 0)" },
     @{ Name = "serial-child-own-enum-name"; File = "rdcusrvw.c";
        Old = "AcNotePortName(&scan->Choice, scan->Data, bytes, own);";
        New = "AcNotePortName(&scan->Choice, scan->Data, bytes, own && depth != 0);";
@@ -367,9 +307,6 @@ $Mutants = @(
        New = "        owner = UvSlotOf(number); if (s && !s->Devnode) s = owner;";
        Expected = "swapped first name cannot bind a different child" },
     @{ Name = "vx-entry-tag-unchecked"; File = "rdcusrvp.c"; Old = "    if (entry->BootTag != tag)"; New = "    tag = entry->BootTag;`r`n    if (entry->BootTag != tag)" },
-    @{ Name = "vx-entry-end-inclusive"; File = "rdcusrvp.c"; Old = "entry->DriverControl - entry->ImageBase >= entry->ImageLength"; New = "entry->DriverControl - entry->ImageBase > entry->ImageLength" },
-    @{ Name = "vx-entry-base-unchecked"; File = "rdcusrvp.c"; Old = "entry->DriverControl < entry->ImageBase ||"; New = "entry->DriverControl > entry->ImageBase ||" },
-    @{ Name = "vx-entry-range-wrap"; File = "rdcusrvp.c"; Old = "entry->ImageLength - 1 > 0xffffffffUL - entry->ImageBase"; New = "entry->ImageLength == 0" },
     @{ Name = "vx-enum-skipped"; File = "rdcusrvw.c"; Old = "VwEnumPorts(&scan, key, 3, 1);"; New = "VwEnumPorts(&scan, key, 0, 0);" },
     @{ Name = "vx-serialcomm-skipped"; File = "rdcusrvw.c"; Old = "if (bytes <= sizeof(scan.Data))"; New = "if (bytes == 0)" },
     @{ Name = "owed-overtaken"; File = "rdcusrvp.c"; Old = "if (p->OpCount < RDCUSR_VX_OPS && !p->SetOwed && !p->CtlOwed) {"; New = "if (p->OpCount < RDCUSR_VX_OPS) {" },
@@ -432,9 +369,9 @@ function Build-One {
     # the test's kernel before any kit's
     $incs = @($KFake, $Serial, $Adapt, $Common, $Inc)
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -d_X86_=1 @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -d_X86_=1 -dRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 /DRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 /DRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
     if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
         (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {

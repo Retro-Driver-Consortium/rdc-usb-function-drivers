@@ -143,6 +143,29 @@ function Check-Headers([string]$Exe, [string[]]$Pre, [string]$Sys, [string[]]$Wa
     foreach ($w in $Want) { if ($headers -notmatch $w) { throw "${Sys}: its headers do not read $w" } }
 }
 
+function Check-HandoverSections([string]$Map) {
+    # The 9x loader keeps the callback and its identity for the whole boot.
+    # Resolve both map symbols to their sections by segment and offset.
+    $lines = Get-Content -LiteralPath $Map
+    foreach ($name in @('_RdcuVpDriverControl', '_VxIdentity')) {
+        $symbol = @($lines | Select-String -Pattern ('^\s*([0-9a-f]+):([0-9a-f]+)\s+' + [regex]::Escape($name) + '\s'))
+        if ($symbol.Count -ne 1) { throw "${Map}: missing or ambiguous hand-over symbol $name" }
+        $segment, $offset = $symbol[0].Matches[0].Groups[1].Value, [Convert]::ToUInt32($symbol[0].Matches[0].Groups[2].Value, 16)
+        $section = @(foreach ($line in $lines) {
+            if ($line -match "^\s*${segment}:([0-9a-f]+)\s+([0-9a-f]+)H\s+(\S+)\s+(CODE|DATA)\s*$") {
+                $first = [Convert]::ToUInt32($Matches[1], 16)
+                $length = [Convert]::ToUInt32($Matches[2], 16)
+                if ($offset -ge $first -and $offset -lt ($first + $length)) { $Matches[3] }
+            }
+        })
+        $allowed = if ($name -eq '_VxIdentity') { '^\.(rdata|data)$' } else { '^\.text$' }
+        if ($section.Count -ne 1 -or $section[0] -notmatch $allowed) {
+            throw "${Map}: $name must be in a resident section, found '$section'"
+        }
+        Write-Host "$name is in $section"
+    }
+}
+
 function Declared-98([string]$Vc, [string]$List) {
     # The Windows 98 DDK's own import libraries: what NTKERN and HAL declare
     # for Windows 98 (a declaration; the export lists are the check); its
@@ -293,6 +316,7 @@ try {
         "/ALIGN:0x20", "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
         "/MACHINE:IX86", "/RELEASE", "/MAP:$Dir86\$Image.map", "/OUT:$Dir86\$Image.sys") + $objs + @("$Dir86\$Image.res") + @("$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib")))
     Check-Headers "$vc\DUMPBIN.EXE" @() "$Dir86\$Image.sys" @("(?m)^\s*14C machine", "(?m)^\s*4\.00 subsystem version", "(?m)^\s*1 subsystem \(Native\)")
+    Check-HandoverSections "$Dir86\$Image.map"
     Declared-98 $vc "$Root\scripts\imports\$Image.imports"
     Surface "$Root\scripts\imports\$Image.imports"
 

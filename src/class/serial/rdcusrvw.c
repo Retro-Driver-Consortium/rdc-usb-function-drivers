@@ -70,49 +70,10 @@ void RDCUSR_VXCC RdcuVwLogRegistry(const char *step, AC_U32 result)
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path);
 
-static void VwLogPage(const char *role, AC_U32 page)
-{
-    char hex[33];
-
-    if (RdcuVpPageHex(page, RdcuVxPagePresent, hex))
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: %s page %08lx %s\n", role, page << 12, hex);
-    else
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: %s page %08lx absent\n", role, page << 12);
-}
-
-static void VwDumpFindImage(PDRIVER_OBJECT driver, AC_U32 control)
-{
-    AC_U32 entry = (AC_U32)DriverEntry;
-    AC_U32 lowest = 0, count, page;
-
-    RdcuClUtLog(RDCUCL_UT_ERR,
-                "rdcusrvw: Flags=%08lx DriverStart=%08lx DriverSize=%08lx DriverSection=%08lx "
-                "DriverInit=%08lx DriverUnload=%08lx DriverExtension=%08lx\n",
-                driver->Flags, (AC_U32)driver->DriverStart, driver->DriverSize,
-                (AC_U32)driver->DriverSection, (AC_U32)driver->DriverInit,
-                (AC_U32)driver->DriverUnload, (AC_U32)driver->DriverExtension);
-    RdcuClUtLog(RDCUCL_UT_ERR,
-                "rdcusrvw: DriverEntry=%08lx RdcuVpDriverControl=%08lx identity=%08lx\n",
-                entry, control, RdcuVxIdentityAddress());
-    count = RdcuVpPresentRun(control, RdcuVxPagePresent, &lowest);
-    RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: lowest=%08lx present pages=%lu\n", lowest << 12, count);
-    if (count)
-        VwLogPage("lowest", lowest);
-    VwLogPage("DriverEntry", entry >> 12);
-    VwLogPage("DriverControl", control >> 12);
-    for (page = (lowest + 15UL) & ~15UL; count && page <= (control >> 12); page += 16)
-        VwLogPage("64 KB aligned", page);
-}
-
 static long VwBegin(void *Driver)
 {
     PDRIVER_OBJECT driver = (PDRIVER_OBJECT)Driver;
-    RDCUSR_VX_ENTRY entry;
-    RDCUSR_VX_WHY why;
-    AC_U32 control = (AC_U32)RdcuVpDriverControl;
-    AC_U32 base, length;
     UNICODE_STRING name;
-    int published;
     NTSTATUS s;
 
     name.Buffer = VwKeepName;
@@ -128,17 +89,7 @@ static long VwBegin(void *Driver)
     VwClearMap();
     RdcuVxClearEntryBackup();
     VwKeep->Flags &= ~DO_DEVICE_INITIALIZING;
-    published = RdcuVpFindImage(control, (AC_U32)driver->DriverStart, driver->DriverSize,
-                                RdcuVxPagePresent, &base, &length, &why);
-    if (!published) {
-        RdcuVwLogRefusal("FindImage", &why);
-        VwDumpFindImage(driver, control);
-    } else if (!RdcuVpFormatEntry(&entry, control, base, length, RdcuVxSystemTime(), &why)) {
-        RdcuVwLogRefusal("FormatEntry", &why);
-        published = 0;
-    } else
-        published = RdcuVxPublishEntry(&entry);
-    if (!published)
+    if (!RdcuVxPublishEntry())
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: VCOMM hand-over was not published\n");
     return 0;
 }
