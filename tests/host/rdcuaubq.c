@@ -10,7 +10,8 @@
 #include "rdcuauen.h"
 
 #define RING_SIZE 65536UL
-#define LARGE_RING (2 * WINBR_PCM_MAX)
+#define LIMIT_RING 1048576UL
+#define LARGE_RING (2 * LIMIT_RING)
 #define LEAD (48 * 70 * 4)
 
 static struct {
@@ -291,14 +292,14 @@ static void Mapping(void)
     RefuseMapping(2 * RING_SIZE, pcm, "equal claims exceed the mapping");
     RefuseMapping(20, header + 20, "PCM size is not a power of two");
     RefuseMapping(LARGE_RING, header + LARGE_RING, "PCM exceeds the supported bound");
-    RefuseMapping(WINBR_PCM_MAX + 4, header + WINBR_PCM_MAX + 4,
+    RefuseMapping(LIMIT_RING + 4, header + LIMIT_RING + 4,
                   "PCM exceeds 1 MiB by four bytes");
     RefuseMapping(0, header, "zero PCM size");
     RefuseMapping(2, header + 2, "PCM cannot hold one stereo frame");
 
     Fresh(1);
-    Peer.size = Producer.Ring.size = WINBR_PCM_MAX;
-    Mapped = header + WINBR_PCM_MAX;
+    Peer.size = Producer.Ring.size = LIMIT_RING;
+    Mapped = header + LIMIT_RING;
     aeng_poll();
     Check(Starts == 1 && Published.state && Published.beat == 1,
           "exactly 1 MiB of mapped PCM is accepted", __LINE__);
