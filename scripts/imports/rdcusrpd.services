@@ -1,0 +1,5 @@
+# Exact inline dynalinks in rdcusrpd.vxd.
+00010148 vmm!_RegOpenKey
+00010149 vmm!_RegCloseKey
+00010151 vmm!_RegQueryValueEx
+002B0001 vcomm!_VCOMM_Register_Port_Driver

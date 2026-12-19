@@ -256,15 +256,18 @@ DriverVer=@DRIVERVER_DATE@,0.1.9.0
 %Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_06
 %Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_FE
 %Manual%=RDCUSER,RDCUSER\MANUAL_SERIAL
+%Port%=RDCUSER.Port,RDCUSER\PORT
 
 [SourceDisksNames]
 1=%Disk%,,,
 
 [SourceDisksFiles]
 rdcuser.sys=1
+rdcusrpd.vxd=1
 
 [DestinationDirs]
 RDCUSER.Copy=10,system32\drivers
+RDCUSER.Port.Copy=11
 
 [RDCUSER]
 CopyFiles=RDCUSER.Copy
@@ -284,7 +287,24 @@ HKR,,RdcUsbSerialRxTransfers,0x00000003,08,00,00,00
 HKR,,RdcUsbSerialRxSize,0x00000003,00,10,00,00
 HKR,,RdcUsbSerialVcomm,0x00000003,01,00,00,00
 
+[RDCUSER.Port]
+CopyFiles=RDCUSER.Port.Copy
+AddReg=RDCUSER.Port.AddReg
+
+[RDCUSER.Port.Copy]
+rdcusrpd.vxd
+
+[RDCUSER.Port.AddReg]
+HKR,,DevLoader,,*vcomm
+HKR,,PortDriver,,rdcusrpd.vxd
+HKR,,PortSubClass,1,01
+HKR,,ConfigDialog,,serialui.dll
+HKR,,EnumPropPages,,"serialui.dll,EnumPropPages"
+HKR,,Contention,,*vcd
+HKR,,DCB,3,1C,00,00,00,80,25,00,00,11,10,00,00,00,00,00,01,00,01,08,00,00,11,13,00,00,00,00,00
+
 [Strings]
+Port="USB Serial Port (RDC)"
 Provider="Retro Driver Consortium"
 Disk="Retro Driver Consortium drivers"
 Uno="Arduino Uno R3 (USB serial) (RDC)"

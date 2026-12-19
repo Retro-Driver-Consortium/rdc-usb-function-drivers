@@ -42,7 +42,7 @@
 # scripts\imports\rdcuser.amd64.imports.
 #
 # What it makes, in -Out (default out\srfe-wdm): x86\rdcuser.sys and
-# amd64\rdcuser.sys with their maps and build logs. Exit 0 when both are
+# amd64\rdcuser.sys and x86\rdcusrpd.vxd, with maps and build logs. Exit 0 when all are
 # built and every check passed; 1 otherwise.
 #
 # -CoreDir is accepted so that callers that still pass it are not refused;
@@ -180,6 +180,72 @@ function Surface([string]$List) {
     }
 }
 
+function Check-Vxd([string]$Path) {
+    $d = [IO.File]::ReadAllBytes($Path)
+    $h = [BitConverter]::ToInt32($d, 0x3c)
+    $u32 = { param($at) [BitConverter]::ToUInt32($d, $at) }
+    if ($d[0] -ne 0x4d -or $d[1] -ne 0x5a -or
+        $d[$h] -ne 0x4c -or $d[$h + 1] -ne 0x45 -or (& $u32 ($h + 0x74)) -ne 0) {
+        throw "rdcusrpd.vxd: expected an LE image with inline services only"
+    }
+    $objects = $h + (& $u32 ($h + 0x40))
+    $count = & $u32 ($h + 0x44)
+    $pages = $h + (& $u32 ($h + 0x48))
+    $pageSize = & $u32 ($h + 0x28)
+    $data = & $u32 ($h + 0x80)
+    # Ordinal 1 is the DDB, and the module flags identify a dynamic VxD.
+    $entry = $h + (& $u32 ($h + 0x5c))
+    if (((& $u32 ($h + 0x10)) -band 0x38000) -ne 0x38000 -or
+        $d[$entry] -ne 1 -or $d[$entry + 1] -ne 3) {
+        throw "rdcusrpd.vxd: expected a dynamic VxD with a 32-bit DDB export"
+    }
+    $ddbObj = $objects + 24 * ([BitConverter]::ToUInt16($d, $entry + 2) - 1)
+    $ddbOffset = & $u32 ($entry + 5)
+    $page = $pages + 4 * ((& $u32 ($ddbObj + 12)) - 1 + [Math]::Floor($ddbOffset / $pageSize))
+    $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
+    $ddb = $data + ($number - 1) * $pageSize + $ddbOffset % $pageSize
+    if (((& $u32 ($ddbObj + 8)) -band 2) -eq 0 -or
+        [Text.Encoding]::ASCII.GetString($d, $ddb + 12, 8) -cne "RDCUSRPD" -or
+        [BitConverter]::ToUInt16($d, $ddb + 6) -ne 0 -or
+        (& $u32 ($ddb + 48)) -ne 0 -or (& $u32 ($ddb + 52)) -ne 0) {
+        throw "rdcusrpd.vxd: expected the RDCUSRPD DDB with no device id or services"
+    }
+
+    $services = @{}
+    for ($n = 0; $n -lt $count; $n++) {
+        $obj = $objects + 24 * $n
+        if (((& $u32 ($obj + 8)) -band 4) -eq 0) { continue }
+        $first = & $u32 ($obj + 12)
+        $length = & $u32 $obj
+        $code = New-Object byte[] $length
+        for ($offset = 0; $offset -lt $length; $offset += $pageSize) {
+            $page = $pages + 4 * ($first - 1 + $offset / $pageSize)
+            $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
+            $src = $data + ($number - 1) * $pageSize
+            [Array]::Copy($d, $src, $code, $offset, [Math]::Min($pageSize, $length - $offset))
+        }
+        for ($offset = 0; $offset -lt $length - 1; $offset++) {
+            if ($code[$offset] -ne 0xcd -or $code[$offset + 1] -ne 0x20) { continue }
+            $id = [BitConverter]::ToUInt32($code, $offset + 2)
+            $services[("{0:X8}" -f $id)] = $true
+            $offset += 5
+        }
+    }
+    $lists = Join-Path $PSScriptRoot "imports"
+    $allow = @(Get-Content -LiteralPath "$lists\rdcusrpd.services" | Where-Object { $_ -match '^[0-9A-F]{8} ' })
+    $want = @($allow | ForEach-Object { ($_ -split ' ', 2)[0] })
+    if (Compare-Object @($services.Keys | Sort-Object) @($want | Sort-Object)) {
+        throw "rdcusrpd.vxd: service ids differ from rdcusrpd.services"
+    }
+    foreach ($edition in @("first", "second")) {
+        $floor = Get-Content -LiteralPath "$lists\win98-$edition.vxd-exports"
+        foreach ($name in $allow) {
+            if ($name -cnotin $floor) { throw "rdcusrpd.vxd: Windows 98 $edition has no $name" }
+        }
+    }
+    Write-Host "OK: LE services match the stub's list and both Windows 98 floors"
+}
+
 $Dir86 = Start-Dir "x86"
 try {
     foreach ($k in @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { [Environment]::SetEnvironmentVariable($k, $null) }
@@ -205,6 +271,32 @@ try {
     $o = "$Dir86\rdcusrvx.obj"
     [void](Run "$vc\CL.EXE" ($cfvx + @("/Fo$o", $SourceVx)))
     $objs += $o
+    $stub = "$Dir86\rdcusrpd"
+    $vxdKit = "$Ddk98\all\BINS_DDK"
+    foreach ($dll in @("MSPDB50.DLL", "MSDIS109.DLL")) {
+        Copy-Item -LiteralPath "$vxdKit\BIN_$dll" -Destination "$Dir86\$dll" -Force
+    }
+    $env:PATH = "$Dir86;$env:PATH"
+    # The publisher's translation unit also contains the port engine.
+    # Compile its system-header-free validator alone so the VxD has no
+    # engine or port state and both images use the same function body.
+    $validator = [regex]::Matches([IO.File]::ReadAllText("$Serial\rdcusrvp.c"),
+        '(?ms)^int RdcuVpCheckEntry\([^{}]+\)\s*\{.*?^\}')
+    if ($validator.Count -ne 1) { throw "rdcusrvp.c: expected one RdcuVpCheckEntry definition" }
+    $entryUnit = "$Dir86\rdcusrpe.c"
+    [IO.File]::WriteAllText($entryUnit,
+        ('#include "rdcusrvp.h"' + [Environment]::NewLine + $validator[0].Value + [Environment]::NewLine),
+        [Text.Encoding]::ASCII)
+    [void](Run "$vc\CL.EXE" ($cfvx + @("/Fo$Dir86\rdcusrpe.obj", $entryUnit)))
+    [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSRPD_VXD", "/Fo$stub.obj", "$Serial\rdcusrpd.c")))
+    [void](Run "$vxdKit\BIN_LINK.EXE" @("/nologo", "/VXD", "/NODEFAULTLIB",
+        "/OPT:REF", "/DEF:$Serial\rdcusrpd.def", "/MAP:$stub.map", "/OUT:$stub.vxd",
+        "$stub.obj", "$Dir86\rdcusrpe.obj"))
+    Check-Vxd "$stub.vxd"
+    Write-Host ("  x86\rdcusrpd.vxd {0} bytes, SHA-256 {1}" -f
+        (Get-Item -LiteralPath "$stub.vxd").Length,
+        (Get-FileHash -Algorithm SHA256 -LiteralPath "$stub.vxd").Hash.ToLowerInvariant())
+
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Serial\$Image.rc"))
     [void](Run "$vc\LINK.EXE" (@("/nologo", "/DRIVER", "/SUBSYSTEM:NATIVE,4.00", "/ENTRY:DriverEntry@8", "/BASE:0x10000",
         "/ALIGN:0x20", "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
