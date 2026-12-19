@@ -643,7 +643,7 @@ $steps = @(
     @{ Name = "host suite: uac1 (test set)"; Run = (Script-Step "test-uac1.ps1" @("-WdmFreeDir", $WdmFreeDir)) },
     @{ Name = "host suite: audio"; Run = (Script-Step "test-audio.ps1" @("-WdmFreeDir", $WdmFreeDir)) },
     @{ Name = "host suite: the audio stream engine"; Run = (Script-Step "test-aues.ps1" @()) },
-    @{ Name = "host suite: the audio class table and DOS host bridges"; Run = (Script-Step "test-aucore.ps1" @()) },
+    @{ Name = "host suite: the audio core's class table"; Run = (Script-Step "test-aucore.ps1" @()) },
     @{ Name = "host suite: the audio function table"; Run = (Script-Step "test-aufn.ps1" @()) },
     @{ Name = "host suite: the audio front end's pure part"; Run = (Script-Step "test-aufe.ps1" @()) },
     @{ Name = "host suite: the audio front end's glue"; Run = (Script-Step "test-aufw.ps1" @()) },
