@@ -1323,6 +1323,104 @@ static void CheckWhy(const RDCUSR_VX_WHY *why, AC_U32 reason, AC_U32 a, AC_U32 b
     CHECK(why->A == a && why->B == b && why->C == c);
 }
 
+static AC_U8 g_scanImage[0x1002000];
+static AC_U32 g_scanFirst, g_scanLast, g_scanGap;
+
+static int RDCUSR_VXCC ScanPage(unsigned long page)
+{
+    return page >= g_scanFirst && page <= g_scanLast && page != g_scanGap;
+}
+
+static void ScanHeader(AC_U8 *image, AC_U32 pe, AC_U32 size)
+{
+    StubWord(image, 0, 0x5a4d);
+    StubDword(image, 60, pe);
+    StubDword(image, pe, 0x4550);
+    StubWord(image, pe + 4, 0x14c);
+    StubWord(image, pe + 20, 0xe0);
+    StubWord(image, pe + 24, 0x10b);
+    StubDword(image, pe + 24 + 56, size);
+}
+
+static void TestFindImage(void)
+{
+    AC_U32 base = ((AC_U32)g_scanImage + 0xfffUL) & ~0xfffUL;
+    AC_U32 control = base + 0x3370;
+    AC_U8 *image = (AC_U8 *)base;
+    AC_U32 found = 0, length = 0;
+    RDCUSR_VX_WHY why = { 0, 0, 0, 0 };
+
+    g_scanFirst = base >> 12;
+    g_scanLast = g_scanFirst + 4;
+    ScanHeader(image, 0x80, 0x5000);
+    Check(RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why) &&
+          found == base && length == 0x5000 && !why.Reason, __FILE__, __LINE__,
+          "zero loader fields find the page-aligned image");
+
+    ScanHeader(image + 0x2000, 0x80, 0x3000);
+    Check(RdcuVpFindImage(control, base, 0x5000, ScanPage, &found, &length, &why) &&
+          found == base && length == 0x5000, __FILE__, __LINE__,
+          "valid loader fields are preferred over a nearer header");
+    Check(RdcuVpFindImage(control, base, 0x3000, ScanPage, &found, &length, &why) &&
+          found == base + 0x2000 && length == 0x3000, __FILE__, __LINE__,
+          "loader range excluding the callback falls back to the walk");
+    Check(RdcuVpFindImage(control, base, 0x6000, ScanPage, &found, &length, &why) &&
+          found == base + 0x2000 && length == 0x3000, __FILE__, __LINE__,
+          "loader size disagreeing with the header falls back to the walk");
+
+    StubDword(image + 0x2000, 0x80 + 24 + 56, 0x1370);
+    Check(RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why) &&
+          found == base && length == 0x5000, __FILE__, __LINE__,
+          "walk skips a decoy whose image ends at the callback");
+    g_scanGap = g_scanFirst + 3;
+    CHECK(!RdcuVpFindImage(control, base, 0x5000, ScanPage, &found, &length, &why));
+    CheckWhy(&why, RDCUSR_VP_FIND_PAGE, g_scanGap, control, 0);
+    g_scanGap = g_scanFirst + 2;
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk stops at an absent page above a valid header");
+    CheckWhy(&why, RDCUSR_VP_FIND_PAGE, g_scanGap, control, 0);
+    g_scanGap = 0;
+
+    StubDword(image, 0x80 + 24 + 56, 0x3370);
+    StubWord(image + 0x2000, 0, 0);
+    CHECK(!RdcuVpFindImage(control, base, 0x5000, ScanPage, &found, &length, &why));
+    CheckWhy(&why, RDCUSR_VP_FIND_RANGE, base, 0x3370, control);
+
+    /* A PE header may straddle a page boundary. */
+    ScanHeader(image, 0xfe0, 0x5000);
+    Check(RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why) &&
+          found == base && length == 0x5000, __FILE__, __LINE__,
+          "walk reads a PE header across present pages");
+
+    StubDword(image, 0xfe0, 0);
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk requires a PE signature");
+    ScanHeader(image, 0x80, 0x5000);
+    StubWord(image, 0x84, 0x8664);
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk requires an x86 machine");
+    StubWord(image, 0x84, 0x14c);
+    StubWord(image, 0x98, 0x20b);
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk requires PE32 optional magic");
+    StubWord(image, 0x98, 0x10b);
+    StubWord(image, 0x94, 56);
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk rejects a short optional header");
+    StubWord(image, 0x94, 0xe0);
+    StubDword(image, 60, 0xffffffffUL);
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk rejects an out-of-range PE offset");
+    CheckWhy(&why, RDCUSR_VP_FIND_PAGE, g_scanFirst - 1, control, 0);
+
+    ScanHeader(image, 0x80, 0x1002000);
+    control = base + 0x1000070;
+    g_scanLast = control >> 12;
+    Check(!RdcuVpFindImage(control, 0, 0, ScanPage, &found, &length, &why),
+          __FILE__, __LINE__, "walk ends at the 16 MB limit without a header");
+    CheckWhy(&why, RDCUSR_VP_FIND_HEADER, control, g_scanLast, 4096);
+}
+
 static void TestImageRefusals(AC_U8 *image, AC_U32 base, AC_U32 control)
 {
     RDCUSR_VX_ENTRY entry;
@@ -1563,6 +1661,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
     }
     TestDecide();
     TestEntry();
+    TestFindImage();
     TestStubEntry();
     TestArrive();
     TestOpen(&p);

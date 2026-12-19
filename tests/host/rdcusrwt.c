@@ -689,6 +689,10 @@ ULONG RdcuClClockMs(void) { return g_now; }
 /* VMM and VCOMM, for the VCOMM side                                  */
 /* ------------------------------------------------------------------ */
 
+__declspec(dllimport) void * __stdcall GetModuleHandleA(const char *name);
+
+static AC_U32 g_exeBase, g_exeLength;
+static int g_findingImage;
 static int g_vxPublishes, g_vxAdds, g_vxIrq, g_vxKeys, g_vxScans;
 static char g_vxName[24][8];
 static const char *g_vxNamePointer[24];
@@ -696,7 +700,12 @@ static const char *g_vxNamePointer[24];
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block) { free((void *)block); }
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void) { return g_now; }
-int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page) { (void)page; return 1; }
+int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
+{
+    if (g_findingImage)
+        return page >= (g_exeBase >> 12) && page <= ((g_exeBase + g_exeLength - 1) >> 12);
+    return 1;
+}
 unsigned long RDCUSR_VXCC RdcuVxScheduleEvent(unsigned long ref) { (void)ref; return 1; }
 void RDCUSR_VXCC RdcuVxCancelEvent(unsigned long handle) { (void)handle; }
 unsigned long RDCUSR_VXCC RdcuVxSetTimeout(unsigned long ms, unsigned long ref) { (void)ms; (void)ref; return 1; }
@@ -739,7 +748,7 @@ int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
     Check(!g_legacyEntry, __FILE__, __LINE__, "Begin removes the legacy callback before volatile publication");
     CHECK(RdcuVpCheckEntry(entry, sizeof(*entry), g_now, 0));
     CHECK(entry->DriverControl == (AC_U32)RdcuVpDriverControl);
-    CHECK(entry->ImageBase == ((AC_U32)RdcuVpDriverControl & ~0xfffUL) && entry->ImageLength == 0x1000);
+    CHECK(entry->ImageBase == g_exeBase && entry->ImageLength == g_exeLength);
     g_vxPublishes++;
     return 1;
 }
@@ -1285,9 +1294,16 @@ static void StartDriver(int vmm, int nt)
     g_vmm = vmm;
     g_nt = nt;
     g_image = NULL;
-    g_drv.DriverStart = (void *)((AC_U32)RdcuVpDriverControl & ~0xfffUL);
-    g_drv.DriverSize = 0x1000;
+    if (vmm) {
+        const AC_U8 *image = (const AC_U8 *)GetModuleHandleA(NULL);
+        AC_U32 pe;
+        memcpy(&pe, image + 0x3c, sizeof(pe));
+        memcpy(&g_exeLength, image + pe + 24 + 56, sizeof(g_exeLength));
+        g_exeBase = (AC_U32)image;
+    }
+    g_findingImage = vmm;
     CHECK(DriverEntry(&g_drv, &path) == STATUS_SUCCESS);
+    g_findingImage = 0;
     CHECK(g_image == (PVOID)&g_drv);
 }
 

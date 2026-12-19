@@ -64,6 +64,50 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "image-scan-bypassed"; File = "rdcusrvp.c";
+       Old = "for (; page && first - page < VP_IMAGE_SCAN_PAGES; page--)";
+       New = "for (; page == first; page--)";
+       Expected = "zero loader fields find the page-aligned image" },
+    @{ Name = "image-hint-ignored"; File = "rdcusrvp.c";
+       Old = "&& size == hintLength) {";
+       New = "&& size == 0 && hintLength == 0) {";
+       Expected = "valid loader fields are preferred over a nearer header" },
+    @{ Name = "image-hint-length-unchecked"; File = "rdcusrvp.c";
+       Old = "&& size == hintLength) {";
+       New = "&& size != 0) {";
+       Expected = "loader size disagreeing with the header falls back to the walk" },
+    @{ Name = "image-scan-crosses-gap"; File = "rdcusrvp.c";
+       Old = "        if (!present(page))`r`n            break;";
+       New = "        if (!present(page))`r`n            continue;";
+       Expected = "walk stops at an absent page above a valid header" },
+    @{ Name = "image-scan-end-inclusive"; File = "rdcusrvp.c";
+       Old = "if (control - candidate < size &&";
+       New = "if (control - candidate <= size &&";
+       Expected = "walk skips a decoy whose image ends at the callback" },
+    @{ Name = "image-scan-limit-extended"; File = "rdcusrvp.c";
+       Old = "#define VP_IMAGE_SCAN_PAGES 4096UL";
+       New = "#define VP_IMAGE_SCAN_PAGES 4097UL";
+       Expected = "walk ends at the 16 MB limit without a header" },
+    @{ Name = "image-scan-signature-unchecked"; File = "rdcusrvp.c";
+       Old = "if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c ||";
+       New = "if (!p || VpPeWord(p + 4) != 0x14c ||";
+       Expected = "walk requires a PE signature" },
+    @{ Name = "image-scan-machine-unchecked"; File = "rdcusrvp.c";
+       Old = "if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c ||";
+       New = "if (!p || VpPeDword(p) != 0x4550 ||";
+       Expected = "walk requires an x86 machine" },
+    @{ Name = "image-scan-magic-unchecked"; File = "rdcusrvp.c";
+       Old = "        VpPeWord(p + 24) != 0x10b)`r`n        return 0;";
+       New = "        VpPeWord(p + 24) == 0)`r`n        return 0;";
+       Expected = "walk requires PE32 optional magic" },
+    @{ Name = "image-scan-optional-short"; File = "rdcusrvp.c";
+       Old = "if (optional < 64 || optional > probe.ImageLength - pe - 24)";
+       New = "if (optional > probe.ImageLength - pe - 24)";
+       Expected = "walk rejects a short optional header" },
+    @{ Name = "image-scan-range-reason"; File = "rdcusrvp.c";
+       Old = "VpRefuse(why, RDCUSR_VP_FIND_RANGE, shortBase, shortSize, control)";
+       New = "VpRefuse(why, RDCUSR_VP_FIND_HEADER, shortBase, shortSize, control)";
+       Expected = "why->Reason == reason" },
     @{ Name = "image-refusal-wrong-reason"; File = "rdcusrvp.c";
        Old = "VpRefuse(why, RDCUSR_VP_MZ, VpPeWord(p), 0x5a4d, 0)";
        New = "VpRefuse(why, RDCUSR_VP_PE, VpPeWord(p), 0x5a4d, 0)";

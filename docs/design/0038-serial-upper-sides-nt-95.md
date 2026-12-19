@@ -363,6 +363,23 @@ depends on arrival order when the bus cannot distinguish adapters.
 
 Primary (d), main's ruling on the review: the image's int 20h part publishes {magic, version, size, `DriverControl` address} as a value under `HKEY_DYN_DATA` (volatile; written at `Begin` through VMM's registry services, removed at the pin's end only if the image is ever released, which it is not) and the stub reads it with VMM's `_RegQueryValueEx` at `Sys_Dynamic_Device_Init`. One path on 95, 98 and ME, the same call sites; no NTKERN service, no claim on NTKERN's VxD id, and nothing asked of rdc-winwdm for the hand-over. Ring 3 can write the same key, but on 9x ring 3 can already load any VxD, so the value adds no capability; the stub checks magic, version and size. The image publishes its base, size, the callback's executable code section and the location of its identification record. Before registration the stub checks the needed pages through VMM, checks the MZ and PE headers and the callback's section, and matches the image's identification record and relocated callback. The entry and the separate BootTag value carry a placeholder from VMM's Get_System_Time at Begin. The stub requires exact equality between the tags. That time is elapsed milliseconds and can repeat on different boots. No later step may rely on this placeholder as a boot identity or use it to establish that an HKLM entry belongs to the current boot.
 
+On Windows 98 and ME, the NTKERN driver object can have zero DriverStart and
+DriverSize fields. The VCOMM side uses the driver object's range if it contains
+DriverControl and its page-aligned base has a valid PE32 x86 header whose
+SizeOfImage agrees with the range. Otherwise it walks down from the callback's
+page, with a 16 MB limit, stopping at an absent page. It checks page presence
+through the same VMM service used by the stub before reading headers, and it
+skips headers whose SizeOfImage does not contain DriverControl. The published
+length comes from SizeOfImage. If the search fails, the diagnostic identifies
+an absent page, a missing header, or a header that did not cover the callback.
+An out-of-range header takes precedence if the walk also reaches an absent page.
+The stub's executable section and identity checks still apply.
+
+Host tests cover the driver-object hint, the fallback with zero or inconsistent
+fields, absent pages, decoy and out-of-range headers, malformed headers, and the
+search limit. The front-end host test starts VCOMM with zero fields and checks
+the published range against its loaded executable.
+
 The image deletes any legacy HKLM callback value at Begin. Publication and lookup use only HKEY_DYN_DATA. A persistent fallback is a possible future design that would require a real boot identity. For V4, on each guest, read whether ordinary writes to HKEY_DYN_DATA work and whether the dynamic provider is needed. Query HKEY_DYN_DATA\RdcUsbSerial from ring 3, for example by browsing its values in Regedit, and observe whether VMM invokes the provider's pi_R3 handlers at ring 0. The provider currently gives VMM its ring-0 routines in those fields. V6 holds by construction: the child devnodes exist only while the image runs, so VCOMM cannot load the stub for them before the image is up.
 Recorded alternative (a): the image's named device `\Device\RdcuSerialVcomm` answers one `DeviceIoControl` with the same four items, opened by the stub through NTKERN's file services as `usbcomv.c` reached `USBCOM.SYS`. It would need the control device to answer requests (today `WdOther` refuses everything and the side's `Request` is NULL, so `VwKeep` would need a handler: create, cleanup and close succeed, one buffered IOCTL, everything else refused) and, on 95, `_NtKernCreateFile`, `_NtKernDeviceIoControl` and `_NtKernClose` under NTKERN's id from `WINWDM.386`, which risks components that look for NTKERN. Not taken. (The earlier fallback in which the image loads the stub itself does not work: VCOMM's later load of an already-loaded module does not run the init, and a registration outside a VCOMM load gets only the devnode-0 call.)
 

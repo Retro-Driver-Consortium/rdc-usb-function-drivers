@@ -68,13 +68,20 @@ enum {
     RDCUSR_VP_CODE_RVA = 22,
     RDCUSR_VP_CODE_LENGTH = 23,
     RDCUSR_VP_IDENTITY_MAGIC = 24,
-    RDCUSR_VP_IDENTITY_CONTROL = 25
+    RDCUSR_VP_IDENTITY_CONTROL = 25,
+    RDCUSR_VP_FIND_PAGE = 26,
+    RDCUSR_VP_FIND_HEADER = 27,
+    RDCUSR_VP_FIND_RANGE = 28
 };
 
 int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
                       AC_U32 length, AC_U32 tag, RDCUSR_VX_WHY *why);
 int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag, RDCUSR_VX_WHY *why);
 typedef int (RDCUSR_VXCC *RDCUSR_VX_PAGE_QUERY)(unsigned long page);
+/* Synchronous at VCOMM Begin; range outputs are written only on success. */
+int RdcuVpFindImage(AC_U32 control, AC_U32 hintBase, AC_U32 hintLength,
+                    RDCUSR_VX_PAGE_QUERY present, AC_U32 *base, AC_U32 *length,
+                    RDCUSR_VX_WHY *why);
 int RDCUSR_VXCC RdcuVpPrepareImage(RDCUSR_VX_ENTRY *entry, AC_U32 identity, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
 int RdcuVpCheckImage(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
 

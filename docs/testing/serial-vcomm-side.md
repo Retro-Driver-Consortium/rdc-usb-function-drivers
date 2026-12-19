@@ -287,3 +287,21 @@ table has a fixup to code. The Windows 98 DDK names that slot
 _CopyPageTable. The x86 and amd64 serial images and the VxD built and
 passed their import or service checks. The new checks were exercised
 on the build host.
+
+## Finding the running image at Begin (task 9.5)
+
+A single Windows 98 SE diagnostic reading supplied for this task showed
+FormatEntry refusing a zero image base and length with DriverControl at
+ff0520fd. The front-end host regression zeroed the two driver-object
+fields before DriverEntry. The original front end did not publish the
+VCOMM hand-over on any of the three build legs.
+
+The fixed front end published the loaded executable's base and PE
+SizeOfImage with both fields zero. The buffer tests checked hint
+preference and fallback, a missing page, the 16 MB limit, a short image,
+a decoy header, and PE header validation including a header that crosses
+a page boundary. The host suite passed 134 NT, 2457 VCOMM and 7397
+front-end checks on each of the three build legs. All 166 altered copies
+were caught, including the 11 for image discovery. The x86 and amd64
+images and the VxD built, and their import and service checks passed.
+The fix awaits a Windows 98 SE or ME reading.

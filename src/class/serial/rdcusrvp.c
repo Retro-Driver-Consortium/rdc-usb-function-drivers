@@ -1525,6 +1525,77 @@ static AC_U32 VpPeDword(const AC_U8 *p)
     return VpPeWord(p) | (VpPeWord(p + 2) << 16);
 }
 
+/* Probe only bytes below the known code address. Even a decoy's e_lfanew
+   may cross a page, so use the same checked reads as the stub validation. */
+static int VpProbeImage(AC_U32 base, AC_U32 control, RDCUSR_VX_PAGE_QUERY present, AC_U32 *size)
+{
+    RDCUSR_VX_ENTRY probe;
+    const AC_U8 *p;
+    AC_U32 pe, optional;
+
+    probe.ImageBase = base;
+    probe.ImageLength = control - base;
+    p = VpImageBytes(&probe, present, 0, 64, 0);
+    if (!p || VpPeWord(p) != 0x5a4d)
+        return 0;
+    pe = VpPeDword(p + 60);
+    if (pe < 64)
+        return 0;
+    p = VpImageBytes(&probe, present, pe, 24 + 64, 0);
+    if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c ||
+        VpPeWord(p + 24) != 0x10b)
+        return 0;
+    optional = VpPeWord(p + 20);
+    if (optional < 64 || optional > probe.ImageLength - pe - 24)
+        return 0;
+    *size = VpPeDword(p + 24 + 56);
+    return 1;
+}
+
+#define VP_IMAGE_SCAN_PAGES 4096UL /* 16 MB of 4 KB pages */
+
+int RdcuVpFindImage(AC_U32 control, AC_U32 hintBase, AC_U32 hintLength,
+                    RDCUSR_VX_PAGE_QUERY present, AC_U32 *base, AC_U32 *length,
+                    RDCUSR_VX_WHY *why)
+{
+    AC_U32 first = control >> 12;
+    AC_U32 page = first, candidate, size, shortBase = 0, shortSize = 0;
+
+    if (why)
+        why->Reason = 0;
+    if (!present(first))
+        return VpRefuse(why, RDCUSR_VP_FIND_PAGE, first, control, 0);
+    if (hintBase && (hintBase & 0xfffUL) == 0 && hintBase <= control &&
+        control - hintBase < hintLength && hintLength - 1 <= 0xffffffffUL - hintBase &&
+        VpProbeImage(hintBase, control, present, &size) && size == hintLength) {
+        *base = hintBase;
+        *length = size;
+        return 1;
+    }
+
+    for (; page && first - page < VP_IMAGE_SCAN_PAGES; page--) {
+        if (!present(page))
+            break;
+        candidate = page << 12;
+        if (VpProbeImage(candidate, control, present, &size)) {
+            if (control - candidate < size && size - 1 <= 0xffffffffUL - candidate) {
+                *base = candidate;
+                *length = size;
+                return 1;
+            }
+            if (!shortBase) {
+                shortBase = candidate;
+                shortSize = size;
+            }
+        }
+    }
+    if (shortBase)
+        return VpRefuse(why, RDCUSR_VP_FIND_RANGE, shortBase, shortSize, control);
+    if (page && first - page < VP_IMAGE_SCAN_PAGES)
+        return VpRefuse(why, RDCUSR_VP_FIND_PAGE, page, control, 0);
+    return VpRefuse(why, RDCUSR_VP_FIND_HEADER, control, first, first - page);
+}
+
 static int VpImageCode(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
                        AC_U32 *codeRva, AC_U32 *codeLength, RDCUSR_VX_WHY *why)
 {

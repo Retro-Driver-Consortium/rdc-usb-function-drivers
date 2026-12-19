@@ -73,6 +73,8 @@ static long VwBegin(void *Driver)
     PDRIVER_OBJECT driver = (PDRIVER_OBJECT)Driver;
     RDCUSR_VX_ENTRY entry;
     RDCUSR_VX_WHY why;
+    AC_U32 control = (AC_U32)RdcuVpDriverControl;
+    AC_U32 base, length;
     UNICODE_STRING name;
     int published;
     NTSTATUS s;
@@ -90,11 +92,14 @@ static long VwBegin(void *Driver)
     VwClearMap();
     RdcuVxClearEntryBackup();
     VwKeep->Flags &= ~DO_DEVICE_INITIALIZING;
-    published = RdcuVpFormatEntry(&entry, (AC_U32)RdcuVpDriverControl, (AC_U32)driver->DriverStart,
-                                  driver->DriverSize, RdcuVxSystemTime(), &why);
+    published = RdcuVpFindImage(control, (AC_U32)driver->DriverStart, driver->DriverSize,
+                                RdcuVxPagePresent, &base, &length, &why);
     if (!published)
+        RdcuVwLogRefusal("FindImage", &why);
+    else if (!RdcuVpFormatEntry(&entry, control, base, length, RdcuVxSystemTime(), &why)) {
         RdcuVwLogRefusal("FormatEntry", &why);
-    else
+        published = 0;
+    } else
         published = RdcuVxPublishEntry(&entry);
     if (!published)
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvw: VCOMM hand-over was not published\n");
