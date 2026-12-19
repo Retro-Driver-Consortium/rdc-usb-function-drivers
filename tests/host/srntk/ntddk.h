@@ -145,7 +145,12 @@ typedef enum { BusRelations, EjectionRelations, PowerRelations, RemovalRelations
 typedef enum { BusQueryDeviceID, BusQueryHardwareIDs, BusQueryCompatibleIDs,
                BusQueryInstanceID } BUS_QUERY_ID_TYPE;
 typedef enum { DeviceTextDescription, DeviceTextLocationInformation } DEVICE_TEXT_TYPE;
-typedef enum { DevicePropertyLocationInformation } DEVICE_REGISTRY_PROPERTY;
+typedef enum { DevicePropertyLocationInformation, DevicePropertyBusNumber,
+               DevicePropertyAddress, DevicePropertyEnumeratorName } DEVICE_REGISTRY_PROPERTY;
+#define PASSIVE_LEVEL 0
+KIRQL KeGetCurrentIrql(void);
+#define IRP_MN_WAIT_WAKE 0
+#define IRP_MN_SET_POWER 2
 enum { PowerDeviceUnspecified };
 enum { PowerSystemUnspecified };
 

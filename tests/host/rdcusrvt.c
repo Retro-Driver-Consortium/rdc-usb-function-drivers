@@ -228,6 +228,24 @@ static FAKE g_core[NFAKE];
 static int g_shut[NFAKE];               /* the test's view: Leaving begun, Left not come */
 static int g_violations;
 
+void *RdcuSrVwControlChild(unsigned long devnode, RDCUSR_PORT **port)
+{
+    if (devnode == 0)
+        devnode = 0x1234;
+    if (devnode < 0x1234 || devnode > 0x1235)
+        return NULL;
+    *port = &g_core[devnode - 0x1234].Handle;
+    return *port;
+}
+
+int RdcuSrVwRename(void *child, unsigned long number)
+{
+    CHECK(child != NULL && number != 0 && g_irq == 0);
+    return 1;
+}
+
+void RdcuSrVwControlDone(void) { }
+
 static FAKE *F(RDCUSR_PORT *p) { return &g_core[p->Index]; }
 
 /* Run inside RdcuSrControl when the fake has taken g_hookAt operations:
@@ -510,6 +528,7 @@ static void TestArrive(void)
 {
     RDCUSR_PORT_INFO i0 = Info(0, UCIF_CAP_LINE | UCIF_CAP_BREAK);
     RDCUSR_PORT_INFO i1 = Info(1, UCIF_CAP_LINE | UCIF_CAP_FLOW | UCIF_CAP_CTSNOW);
+    RDCUSR_PORT_INFO i2 = Info(2, UCIF_CAP_LINE);
     unsigned long err;
     int bound;
 
@@ -542,6 +561,8 @@ static void TestArrive(void)
     CHECK(g_adds == 4 && g_addRef == 0x22 && strcmp(g_addName[3], "COM9") == 0);
     CHECK(g_addPointer[3] != edited && strcmp(g_addPointer[0], "COM3") == 0);
     CHECK(strcmp(RdcuSrVpName(0, &bound), "COM9") == 0 && bound);
+    CHECK(Arrive(&i2, 9) == 10);
+    RdcuSrVpLeft(i2.Port);
     CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x99, (unsigned long)first, 0, 0);
     CHECK(g_adds == 5 && strcmp(RdcuSrVpName(1, &bound), "COM3") == 0 && bound);
@@ -1227,37 +1248,85 @@ static void TestOpenWhileLeaving(void)
     CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
 }
 
+static RDCUSR_VX_ENTRY g_volatileEntry, g_persistentEntry;
+static AC_U32 g_entryBytes, g_entryKind, g_tag;
+static int g_dynamic, g_registryHandles, g_persistentReads;
+
+AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
+{
+    if (root == RDCUSR_PD_DYN_DATA && g_dynamic && !strcmp(path, RDCUSR_VX_ENTRY_KEY)) {
+        g_registryHandles++;
+        return 1;
+    }
+    if (root == RDCUSR_VX_HKLM && !strcmp(path, RDCUSR_VX_ENTRY_BACKUP)) {
+        g_persistentReads++;
+        g_registryHandles++;
+        return 2;
+    }
+    return 0;
+}
+
+int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
+{
+    if (key == 1 && !strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes >= sizeof(g_tag)) {
+        *(AC_U32 *)data = g_tag;
+        *kind = RDCUSR_PD_DWORD;
+        *bytes = sizeof(g_tag);
+        return 1;
+    }
+    if (strcmp(name, RDCUSR_VX_ENTRY_VALUE) || (key == 1 && !g_entryBytes))
+        return 0;
+    if (key == 2) {
+        memcpy(data, &g_persistentEntry, sizeof(g_persistentEntry));
+        *kind = RDCUSR_PD_BINARY;
+        *bytes = sizeof(g_persistentEntry);
+    } else {
+        memcpy(data, &g_volatileEntry, g_entryBytes);
+        *kind = g_entryKind;
+        *bytes = g_entryBytes;
+    }
+    return 1;
+}
+
+void RdcuPdRegClose(AC_U32 key)
+{
+    CHECK((key == 1 || key == 2) && g_registryHandles > 0);
+    g_registryHandles--;
+}
+
 static void TestStubEntry(void)
 {
-    RDCUSR_VX_ENTRY entry;
-    RDCUSR_VX_ENTRY other;
-    AC_U32 tag = 123;
+    g_tag = 123;
+    CHECK(RdcuVpFormatEntry(&g_persistentEntry, 0x1000, 0x1000, 0x200, g_tag));
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_dynamic = 1;
+    CHECK(RdcuPdLoadEntry() == 0 && g_persistentReads == 0);
+    CHECK(RdcuVpFormatEntry(&g_volatileEntry, 0x1100, 0x1000, 0x200, g_tag));
+    g_entryKind = RDCUSR_PD_BINARY;
+    g_entryBytes = sizeof(g_volatileEntry);
+    CHECK(RdcuPdLoadEntry() == 0x1100);
+    g_tag++;
+    CHECK(RdcuPdLoadEntry() == 0 /* mismatched tag */);
+    g_tag--;
 
-    CHECK(RdcuVpFormatEntry(&entry, 0x1100, 0x1000, 0x200, tag));
-    CHECK(RdcuPdEntry(0, 0, 0, tag) == 0);
-    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0x1100);
-    CHECK(RdcuPdEntry(&entry, 0, sizeof(entry), tag) == 0x1100);
-    CHECK(RdcuPdEntry(&entry, 0, sizeof(entry), tag + 1) == 0);
-    CHECK(RdcuPdEntry(&entry, 0, sizeof(entry), 0) == 0);
-    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag + 1) == 0);
-    CHECK(RdcuPdEntry(&entry, &entry, sizeof(entry) - 1, tag) == 0);
-    CHECK(RdcuVpFormatEntry(&other, 0x1100, 0x1000, 0x200, tag));
-    entry.DriverControl = 0x1000;
-    CHECK(RdcuPdEntry(&entry, &other, sizeof(other), tag) == 0x1100);
-    CHECK(RdcuPdEntry(&entry, &other, sizeof(other) - 1, tag) == 0);
-    other.Magic = 0;
-    CHECK(RdcuPdEntry(&entry, &other, sizeof(other), tag) == 0);
-    entry.Magic = 0;
-    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
-    entry.Magic = RDCUSR_VX_ENTRY_MAGIC;
-    entry.Version++;
-    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
-    entry.Version = RDCUSR_VX_ENTRY_VERSION;
-    entry.Size--;
-    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
-    entry.Size = sizeof(entry);
-    entry.DriverControl = 0x1200;
-    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
+    g_entryBytes--;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_entryBytes++;
+    g_entryKind = RDCUSR_PD_DWORD;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_entryKind = RDCUSR_PD_BINARY;
+    g_volatileEntry.Magic = 0;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_volatileEntry.Magic = RDCUSR_VX_ENTRY_MAGIC;
+    g_volatileEntry.Version++;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_volatileEntry.Version = RDCUSR_VX_ENTRY_VERSION;
+    g_volatileEntry.Size--;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_volatileEntry.Size = sizeof(g_volatileEntry);
+    g_volatileEntry.DriverControl = 0x1200;
+    CHECK(RdcuPdLoadEntry() == 0);
+    CHECK(g_registryHandles == 0 && g_persistentReads == 0);
 }
 
 #include "rdcunopt.h"

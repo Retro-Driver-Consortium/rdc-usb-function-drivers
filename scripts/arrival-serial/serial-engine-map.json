@@ -1069,7 +1069,7 @@
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
    "destination": "RdcuVpDriverControl",
-   "note": "The first callback binds by the number reserved and written by the child PDO. Later callbacks find the slot by devnode and may adopt only an unclaimed number (record 0038, sections 11.1 and 11.4)."
+   "note": "CONFIGMG identifies the child for each callback. The first callback also requires the reserved number. A later callback from the bound devnode may adopt an unclaimed number and update the registry (record 0038, sections 11.1 and 11.4)."
   },
   {
    "file": "usbcomv.c",

@@ -107,13 +107,11 @@ example by browsing its values in Regedit, and observe whether VMM
 invokes the provider's pi_R3 handlers in ring 0. The provider supplies
 ring-0 routines in those fields.
 
-The image clears the HKLM backup at Begin and writes it when volatile
-publication fails. If the boot-tag value could not be written to
-HKEY_DYN_DATA, the image reports the hand-over unavailable. The tag
-from Get_System_Time at Begin is a placeholder. The elapsed time can
-repeat across boots. No later step may rely on it as a boot identity.
-V4 must settle a real boot identity before persistent entries can be
-trusted.
+The image clears the legacy HKLM callback value at Begin. Its
+publisher and the stub use only HKEY_DYN_DATA. The tag from
+Get_System_Time at Begin checks the volatile values against each
+other. It can repeat across boots. A persistent fallback would
+require a real boot identity in a future design.
 The step 1 tests supplied the kept number and own registry values to
 the pure chooser.
 
@@ -227,3 +225,38 @@ caught all 125 core copies and its four upper-side copies. The x86
 and amd64 images and the port-driver VxD built. The x86 imports and
 VxD services passed the Windows 98 first edition and Second Edition
 checks, and the amd64 imports matched their list.
+
+## Child lifetime, COM identity and package contents
+
+The regressions failed on the original code. A child REMOVE deleted a
+PDO that BusRelations should still report. WAIT_WAKE succeeded. A
+first callback for a devnode whose COM5 had been edited to COM6 added
+the other child's port. A matching persistent entry supplied a callback
+when the volatile entry was absent. An adopted edit left the old
+FriendlyName and SERIALCOMM value. Serial-less parents with equal
+location text collided, both across bus numbers and with identical
+reported properties. The aggregate collector omitted the stub from
+both the x86 image tree and its manifest.
+
+The corrected host tests repeat removal and start of the same live
+PDO, delete missing children after surprise removal or parent removal,
+and refuse WAIT_WAKE. They distinguish the two bus numbers and give
+colliding children separate instance ids and SERIALCOMM values. They
+refuse the edited first callback and unidentified devnodes, check the
+two registry values after a later edit, and reserve the adopted number
+against another allocation. The loader tests exercise the stub's
+registry reads, including refusal of a matching persistent value.
+Begin clears the legacy value before attempting volatile publication.
+
+The unaltered upper-side suite passed 134 NT, 2325 VCOMM and 5934
+front-end checks per compiler leg, and caught all 130 altered copies.
+The serial suite caught all 125 core and 4 upper-side altered copies.
+The x86 and amd64 SYS images and the VxD built, and the applicable
+import and service checks passed.
+The aggregate self-test passed 11 cases, including rejection of a
+package missing the stub named by CopyFiles. A serial-only run of the
+collector with the built files staged both INFs, the SYS and the VxD
+with size and SHA-256 rows. The candidate 98 and ME and NT x86
+packages passed their CopyFiles and hash checks. The published release
+predates the port-driver stub. Guest behavior for these changes
+remains unread.

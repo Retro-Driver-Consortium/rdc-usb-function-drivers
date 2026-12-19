@@ -41,9 +41,9 @@
 # scripts\imports\winwdm-surface.exports; the amd64 imports against
 # scripts\imports\rdcuser.amd64.imports.
 #
-# What it makes, in -Out (default out\srfe-wdm): x86\rdcuser.sys and
-# amd64\rdcuser.sys and x86\rdcusrpd.vxd, with maps and build logs. Exit 0 when all are
-# built and every check passed; 1 otherwise.
+# What it makes, in -Out (default out\srfe-wdm): rdcuser.sys for x86 and
+# amd64, and rdcusrpd.vxd and both serial INFs for x86. The build leaves
+# maps and logs. Exit 0 when all files and checks passed; 1 otherwise.
 #
 # -CoreDir is accepted so that callers that still pass it are not refused;
 # nothing of it is read (record 0051).
@@ -336,5 +336,10 @@ if ($LASTEXITCODE -ne 0) { Fail "the import check failed" }
 if ($LASTEXITCODE -ne 0) { Fail "the amd64 import check failed" }
 foreach ($p in @("$Dir86\$Image.sys", "$Dir64\$Image.sys")) {
     Write-Host ("  {0} {1} bytes, SHA-256 {2}" -f $p.Substring($Out.Length + 1), (Get-Item -LiteralPath $p).Length, (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant())
+}
+# This package is x86. The NT INF offers the x86 manual model.
+. (Join-Path $PSScriptRoot "driverver.ps1")
+foreach ($inf in @("rdcuser9.inf", "rdcuser2.inf")) {
+    Copy-InfStamped (Join-Path $Serial $inf) (Join-Path $Dir86 $inf)
 }
 exit 0

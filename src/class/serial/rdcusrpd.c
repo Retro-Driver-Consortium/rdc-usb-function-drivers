@@ -6,16 +6,6 @@
  */
 #include "rdcusrpd.h"
 
-AC_U32 RdcuPdEntry(const RDCUSR_VX_ENTRY *backup, const RDCUSR_VX_ENTRY *primary,
-                   AC_U32 bytes, AC_U32 tag)
-{
-    const RDCUSR_VX_ENTRY *entry = primary ? primary : backup;
-
-    if (entry == 0 || !RdcuVpCheckEntry(entry, bytes, tag))
-        return 0;
-    return entry->DriverControl;
-}
-
 #ifdef RDCUSRPD_VXD
 #include <basedef.h>
 #include <vmm.h>
@@ -26,45 +16,66 @@ void PdControl(void);
 Declare_Virtual_Device("RDCUSRPD", RDCUSRPD, PdControl, UNDEFINED_DEVICE_ID,
                        UNDEFINED_INIT_ORDER, 0, 0, 0)
 
-/* A malformed value cannot be treated as missing and replaced by HKLM. */
-static LONG PdRead(VMMHKEY key, char *name, DWORD kind, void *data, DWORD bytes)
-{
-    DWORD actualKind;
-    DWORD actualBytes = bytes;
-    LONG result = VMM_RegQueryValueEx(key, name, 0, &actualKind, (PBYTE)data, &actualBytes);
+typedef char PdRegistryConstants[
+    RDCUSR_PD_DYN_DATA == HKEY_DYN_DATA &&
+    RDCUSR_PD_BINARY == REG_BINARY && RDCUSR_PD_DWORD == REG_DWORD ? 1 : -1];
 
-    if (result == ERROR_SUCCESS && (actualKind != kind || actualBytes != bytes))
-        return ERROR_CANTREAD;
-    return result;
-}
-
-static int PdInit(void)
+static AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
 {
     VMMHKEY key;
+
+    return VMM_RegOpenKey(root, (char *)path, &key) == ERROR_SUCCESS ? key : 0;
+}
+
+static int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
+{
+    DWORD actualKind, actualBytes = *bytes;
+
+    if (VMM_RegQueryValueEx(key, (char *)name, 0, &actualKind,
+                            (PBYTE)data, &actualBytes) != ERROR_SUCCESS)
+        return 0;
+    *kind = actualKind;
+    *bytes = actualBytes;
+    return 1;
+}
+
+static void RdcuPdRegClose(AC_U32 key)
+{
+    (void)VMM_RegCloseKey(key);
+}
+#endif
+
+static int PdRead(AC_U32 key, const char *name, AC_U32 kind, void *data, AC_U32 bytes)
+{
+    AC_U32 actualKind, actualBytes = bytes;
+
+    return RdcuPdRegQuery(key, name, &actualKind, data, &actualBytes) &&
+           actualKind == kind && actualBytes == bytes;
+}
+
+AC_U32 RdcuPdLoadEntry(void)
+{
     RDCUSR_VX_ENTRY entry;
-    AC_U32 tag, control;
-    LONG result;
+    AC_U32 tag, key;
+    int have;
+
+    key = RdcuPdRegOpen(RDCUSR_PD_DYN_DATA, RDCUSR_VX_ENTRY_KEY);
+    if (!key)
+        return 0;
+    have = PdRead(key, RDCUSR_VX_BOOT_VALUE, RDCUSR_PD_DWORD, &tag, sizeof(tag)) &&
+           PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry));
+    RdcuPdRegClose(key);
+    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag))
+        return 0;
+    return entry.DriverControl;
+}
+
+#ifdef RDCUSRPD_VXD
+static int PdInit(void)
+{
+    AC_U32 control = RdcuPdLoadEntry();
     ULONG savedStack, registered;
 
-    if (VMM_RegOpenKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key) != ERROR_SUCCESS)
-        return 0;
-    result = PdRead(key, RDCUSR_VX_BOOT_VALUE, REG_DWORD, &tag, sizeof(tag));
-    if (result != ERROR_SUCCESS) {
-        (void)VMM_RegCloseKey(key);
-        return 0;
-    }
-
-    result = PdRead(key, RDCUSR_VX_ENTRY_VALUE, REG_BINARY, &entry, sizeof(entry));
-    (void)VMM_RegCloseKey(key);
-    if (result == ERROR_FILE_NOT_FOUND) {
-        if (VMM_RegOpenKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_BACKUP, &key) != ERROR_SUCCESS)
-            return 0;
-        result = PdRead(key, RDCUSR_VX_ENTRY_VALUE, REG_BINARY, &entry, sizeof(entry));
-        (void)VMM_RegCloseKey(key);
-        control = result == ERROR_SUCCESS ? RdcuPdEntry(&entry, 0, sizeof(entry), tag) : 0;
-    } else {
-        control = result == ERROR_SUCCESS ? RdcuPdEntry(0, &entry, sizeof(entry), tag) : 0;
-    }
     if (control == 0)
         return 0;
 

@@ -47,6 +47,8 @@ typedef struct VP_SLOT {
     RDCUSR_VX_PORT *Session;        /* from PortOpen's success to PortClose */
     AC_U32          Opening;        /* a PortOpen under way */
     AC_U32          CloseDeferred;  /* VCOMM closed; Left owns the cleanup */
+    AC_U32          Stopped;
+    AC_U32          Renaming;
     AC_U32          QueryRemove;    /* a successful query prevents a new open */
 } VP_SLOT;
 
@@ -1415,7 +1417,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
         why = VpNames[i][0] ? RDCUSR_VX_IE_HARDWARE : RDCUSR_VX_IE_BADID;
     } else if (s->Session || s->Opening) {
         why = RDCUSR_VX_IE_OPEN;
-    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove) {
+    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove || s->Stopped || s->Renaming) {
         why = RDCUSR_VX_IE_HARDWARE;
     } else {
         s->Opening = 1;
@@ -1499,15 +1501,19 @@ int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
     return RdcuVpCheckEntry(entry, sizeof(*entry), tag);
 }
 
+static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port);
+
 /* VCOMM.H and the port-driver documentation place the name at opposite
    ends of the last three arguments. Check each candidate before reading
-   it. The PDO reserves its written name before VCOMM can start the
-   port. The first callback binds by that name, later ones by devnode. */
+   it. Returning without Add_Port gives VCOMM error 2. */
 void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, unsigned long ref,
                                      unsigned long a, unsigned long b, unsigned long c)
 {
-    VP_SLOT *s = 0, *owner;
-    AC_U32 f, i, number;
+    VP_SLOT *s, *owner;
+    RDCUSR_PORT *port;
+    void *child;
+    AC_U32 f, number;
+    int allowed, rename;
     char *name = 0;
 
     (void)b;
@@ -1519,25 +1525,39 @@ void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, un
     if (!number)
         return;
 
-    VP_LOCK(f);
-    owner = UvSlotOf(number);
-    for (i = 0; i < RDCUSR_VX_NAMES; i++) {
-        if (VpSlots[i].Devnode == devnode) {
-            s = &VpSlots[i];
-            break;
-        }
-    }
-    if (s == 0 && owner && owner->Devnode == 0)
-        s = owner;
-    if (s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove && (owner == 0 || owner == s)) {
-        s->Number = number;
-        s->Devnode = devnode;
-        name = VpNames[number];
-        if (!name[0])
-            (void)AcFormatPortName(number, name);
-    }
-    VP_UNLOCK(f);
+    child = RdcuSrVwControlChild(devnode, &port);
+    if (child) {
+        VP_LOCK(f);
+        s = VpSlotOfCore(port);
+        owner = UvSlotOf(number);
+        allowed = s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove && !s->Stopped &&
+                  (s->Devnode == devnode || (s->Devnode == 0 && owner == s)) && (owner == 0 || owner == s);
+        rename = allowed && s->Number != number;
+        if (rename && (s->Session || s->Opening))
+            allowed = rename = 0;
+        if (rename)
+            s->Renaming = 1;
+        VP_UNLOCK(f);
 
+        if (rename)
+            allowed = RdcuSrVwRename(child, number);
+        VP_LOCK(f);
+        if (rename)
+            s->Renaming = 0;
+        if (allowed) {
+            s->Number = number;
+            s->Devnode = devnode;
+            name = VpNames[number];
+            if (!name[0])
+                (void)AcFormatPortName(number, name);
+        }
+        VP_UNLOCK(f);
+        RdcuSrVwControlDone();
+    }
+
+    if (!name) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvp: refusing COM%lu for devnode %lx\n", number, devnode);
+    }
     if (name && RdcuVxAddPort(ref, name)) {
         VP_LOCK(f);
         if (number > VpMaxAdded)
@@ -1607,6 +1627,7 @@ AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choic
         s->Lim = info->Limits;
         s->Calls = 0;
         s->QueryRemove = 1;
+        s->Stopped = 0;
         s->Admit = VP_ADMIT_OPEN;
     }
     VP_UNLOCK(f);
@@ -1642,6 +1663,34 @@ int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query)
     }
     VP_UNLOCK(f);
     return allowed;
+}
+
+void RdcuSrVpChildStopped(RDCUSR_PORT *port)
+{
+    AC_U32 f;
+    VP_SLOT *s;
+
+    VP_LOCK(f);
+    s = VpSlotOfCore(port);
+    if (s) {
+        s->Stopped = 1;
+        s->Devnode = 0;
+    }
+    VP_UNLOCK(f);
+}
+
+void RdcuSrVpChildStarted(RDCUSR_PORT *port)
+{
+    AC_U32 f;
+    VP_SLOT *s;
+
+    VP_LOCK(f);
+    s = VpSlotOfCore(port);
+    if (s) {
+        s->Stopped = 0;
+        s->QueryRemove = 0;
+    }
+    VP_UNLOCK(f);
 }
 
 void RdcuSrVpChildGone(RDCUSR_PORT *port)

@@ -7,9 +7,17 @@
 
 #include "rdcusrvp.h"
 
-/* Pure. A null primary means absent. A present but invalid primary
-   must fail even if a persistent copy is available. */
-AC_U32 RdcuPdEntry(const RDCUSR_VX_ENTRY *backup, const RDCUSR_VX_ENTRY *primary,
-                   AC_U32 bytes, AC_U32 tag);
+#define RDCUSR_PD_DYN_DATA 0x80000006UL
+#define RDCUSR_PD_BINARY   3
+#define RDCUSR_PD_DWORD    4
+
+AC_U32 RdcuPdLoadEntry(void);
+
+#ifndef RDCUSRPD_VXD
+/* The host test supplies the registry calls beneath the loader. */
+AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path);
+int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes);
+void RdcuPdRegClose(AC_U32 key);
+#endif
 
 #endif

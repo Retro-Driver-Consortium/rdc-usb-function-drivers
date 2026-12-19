@@ -390,15 +390,20 @@ static PVALUE VxValues[] = {
     { RDCUSR_VX_BOOT_VALUE, sizeof(VxEntry.BootTag), &VxEntry.BootTag, REG_DWORD }
 };
 
+void RDCUSR_VXCC RdcuVxClearEntryBackup(void)
+{
+    VMMHKEY key;
+
+    if (VMM_RegOpenKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_BACKUP, &key) == ERROR_SUCCESS) {
+        (void)VMM_RegDeleteValue(key, RDCUSR_VX_ENTRY_VALUE);
+        (void)VMM_RegCloseKey(key);
+    }
+}
+
 int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
 {
-    VMMHKEY key, backup = 0;
-    DWORD tag = ERROR_CANTWRITE, result = ERROR_CANTWRITE;
-
-    if (VMM_RegCreateKey(HKEY_LOCAL_MACHINE, RDCUSR_VX_ENTRY_BACKUP, &backup) == ERROR_SUCCESS)
-        (void)VMM_RegDeleteValue(backup, RDCUSR_VX_ENTRY_VALUE);
-    else
-        backup = 0;
+    VMMHKEY key;
+    DWORD tag, result = ERROR_CANTWRITE;
 
     if (VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key) == ERROR_SUCCESS) {
         tag = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
@@ -416,17 +421,26 @@ int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
             (void)VMM_RegCloseKey(key);
         }
     }
-    if (backup) {
-        /* The persistent copy is usable only with an independently
-           verified current-boot tag. Prefer the volatile tag if written. */
-        if (result != ERROR_SUCCESS &&
-            VMM_RegSetValueEx(backup, RDCUSR_VX_ENTRY_VALUE, 0, REG_BINARY,
-                              (PBYTE)entry, sizeof(*entry)) == ERROR_SUCCESS &&
-            tag == ERROR_SUCCESS)
-            result = ERROR_SUCCESS;
-        (void)VMM_RegCloseKey(backup);
-    }
     return result == ERROR_SUCCESS;
+}
+
+/* CONFIGMG.H puts Get_Device_ID at service 7 of CONFIGMG (device 33h). */
+#define ___CONFIGMG_Get_Device_ID ((CONFIGMG_DEVICE_ID << 16) | 7)
+
+int RDCUSR_VXCC RdcuVxDeviceId(unsigned long devnode, char *id)
+{
+    DWORD r, keep, capacity = RDCUSR_VX_DEVICE_ID_BYTES;
+
+    _asm mov keep, esp
+    _asm push 0
+    _asm push capacity
+    _asm push id
+    _asm push devnode
+    VxDCall(_CONFIGMG_Get_Device_ID)
+    _asm mov esp, keep
+    _asm mov r, eax
+    id[capacity - 1] = 0;
+    return r == 0;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)

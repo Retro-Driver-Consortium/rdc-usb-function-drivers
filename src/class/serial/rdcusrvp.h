@@ -277,6 +277,11 @@ void RdcuSrVpLeaving(RDCUSR_PORT *port);
    session. Parent Leaving still drains admitted calls before Detach. */
 int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query);
 void RdcuSrVpChildGone(RDCUSR_PORT *port);
+void RdcuSrVpChildStarted(RDCUSR_PORT *port);
+void RdcuSrVpChildStopped(RDCUSR_PORT *port);
+void *RdcuSrVwControlChild(unsigned long devnode, RDCUSR_PORT **port);
+int RdcuSrVwRename(void *child, unsigned long number);
+void RdcuSrVwControlDone(void);
 /* The core detached: the name stays with VCOMM, with no port behind it;
    a close deferred before detach goes on. Passive. */
 void RdcuSrVpLeft(RDCUSR_PORT *port);

@@ -4,7 +4,7 @@
 
 Task 9.5 step 1 implements the image's COM number chooser, per-devnode
 VCOMM add and registry hand-over. The build-host readings and the
-remaining V4 fallback question are in
+remaining V4 volatile publication readings are in
 [serial-vcomm-side.md](../testing/serial-vcomm-side.md#task-95-step-1).
 
 **Roadmap:** tasks 9.1 and 9.2 (the front end and the upper sides record 0013, section 16.5, left out of the engine's slice); rdc-usb-windows's tasks 17.1 and 25.6, which read the serial drivers on rdc-winwdm's two loaders, and which the maintainers put into the first release.
@@ -337,12 +337,13 @@ interface number in hexadecimal. It identifies the port on the adapter
 even when the USB bus splits its functions into separate FDOs, each
 with a port at local index zero. The core's port identity has no
 location field. For a serial-less adapter the front end uses the
-parent's location property,
-or its bus instance id when that property is unavailable. The RDC bus
-uses the root port and hub route in its serial-less instance id. The
-stability and uniqueness of the location supplied by each 9x loader,
-including across controllers, remain guest questions. An adapter for
-which neither identity can be read has no Ports child.
+parent's location, bus number, address, enumerator and bus instance id
+when available from the USB stack. WDM 1.0 gives this function driver
+no direct controller object in that path. The image reserves each
+instance id until its PDO is deleted and appends an eight-digit
+hexadecimal suffix to a colliding identity. The SERIALCOMM value name
+uses the resulting instance id. An adapter with no readable location,
+bus number, address or bus instance has no Ports child.
 
 **What was wrong in section 10.** Section 10 adds each port to VCOMM from the image itself (`_VCOMM_Add_Port` with the reference data of the one `DC_Initialize` call made for devnode 0, record 0013, section 7.1, unknown 1). The reading behind it found that VCOMM calls nothing of the image for a child devnode of class Ports that has no `PortDriver`. The result is what `docs/using/serial-ports.md` admits: the number is not coordinated with the system's other COM ports (a port can be given a number the computer already has), is not kept for an adapter, the port has no `PortName`, `FriendlyName` or `SERIALCOMM` entry, and programs that enumerate ports through Device Manager, `serialui.dll`'s pages or the registry do not see it. Record 0013, section 7 (from `usbcom.c` 266-446) called for those entries and section 10.3 left them out. Nothing of the child devnode was ever made in the image (record 0013, section 7.1, "not made").
 
@@ -353,14 +354,14 @@ which neither identity can be read has no Ports child.
 ### 11.1 The parts
 
 - **`rdcusrpd.vxd`** (name accepted by the maintainers, the names-to-avoid check made: no collision): a dynamic VxD with no device id (no services; no entry in the VxD id registry), no engine, queue, port function or state. Its form: C with a naked control procedure, as `usbcomv.c` is, compiled with the 98 DDK's VxD tools as `rdcusrvx.c` is, so no new assembly and no assembly design record; it answers `W32_DEVICEIOCONTROL` load tests as `usbcomv.c` does. At `Sys_Dynamic_Device_Init` it reads the image's entry (11.2) and calls `_VCOMM_Register_Port_Driver` with it; it answers failure (carry set) when the entry is absent or its magic or version is wrong, so a load not made for a port of the image (for example `CreateFile("\\.\RDCUSRPD.VXD")` with the image absent) fails cleanly. `Sys_Dynamic_Device_Exit` is refused, as `usbcomv.c` 1419-1432 does, because VCOMM keeps pointers across the call and a reload at another address faulted VCOMM on 98 SE; whether accepting it is safe, since nothing VCOMM keeps points into the stub (the names and the code are the image's), is read in a guest (V7) and the refusal stands until then.
-- **The image** (`rdcuser.sys`) keeps everything else, in one place: the core, `DriverControl`, `PortOpen` and the port functions (`rdcusrvp.c`, `rdcusrvx.c`). The registration with devnode 0's reference data and its once-only add (section 10.3) go. `DriverControl` ignores a call for devnode 0 (a load not by VCOMM registers outside its load and gets no per-devnode call; `usbcomv.c` 1373-1379; the image keeps nothing from it), takes the name from either argument order (`usbcomv.c` 1359-1366), and for every `DC_Initialize` with a devnode calls `_VCOMM_Add_Port(reference data, PortOpen, name)`, with no interrupt-off lock held. The name is the image's own stable copy, one buffer for each name for the image's life, never VCOMM's argument (VCOMM keeps the pointer). A `PortName` that differs from the side's choice (a user edited it) is adopted for that port. N opens of a port are N adds with the same pointer (question 184 is amended to this: a name is added at each initialisation VCOMM makes; it is no longer "added once for the life of the system").
+- **The image** (`rdcuser.sys`) keeps everything else, in one place: the core, `DriverControl`, `PortOpen` and the port functions (`rdcusrvp.c`, `rdcusrvx.c`). The registration with devnode 0's reference data and its once-only add (section 10.3) go. `DriverControl` ignores a call for devnode 0 (a load not by VCOMM registers outside its load and gets no per-devnode call; `usbcomv.c` 1373-1379; the image keeps nothing from it), takes the name from either argument order (`usbcomv.c` 1359-1366), and for each `DC_Initialize` that passes the devnode and number checks in 11.4 calls `_VCOMM_Add_Port(reference data, PortOpen, name)`, with no interrupt-off lock held. The name is the image's own stable copy, one buffer for each name for the image's life, never VCOMM's argument (VCOMM keeps the pointer). A `PortName` that differs from the side's choice (a user edited it) is adopted for that port. N opens of a port are N adds with the same pointer (question 184 is amended to this: a name is added at each initialisation VCOMM makes; it is no longer "added once for the life of the system").
 - **The Ports-class child devnode, a PDO of the front end** (11.4).
 
 ### 11.2 How the VxD reaches the image (question 1463)
 
 Primary (d), main's ruling on the review: the image's int 20h part publishes {magic, version, size, `DriverControl` address} as a value under `HKEY_DYN_DATA` (volatile; written at `Begin` through VMM's registry services, removed at the pin's end only if the image is ever released, which it is not) and the stub reads it with VMM's `_RegQueryValueEx` at `Sys_Dynamic_Device_Init`. One path on 95, 98 and ME, the same call sites; no NTKERN service, no claim on NTKERN's VxD id, and nothing asked of rdc-winwdm for the hand-over. Ring 3 can write the same key, but on 9x ring 3 can already load any VxD, so the value adds no capability; the stub checks magic, version and size and that the address lies in the image's range (the image publishes its base and length with it). The entry and the separate BootTag value carry a placeholder from VMM's Get_System_Time at Begin. The stub requires exact equality between the tags. That time is elapsed milliseconds and can repeat on different boots. No later step may rely on this placeholder as a boot identity or use it to establish that an HKLM entry belongs to the current boot.
 
-V4 must settle a real boot identity before persistent entries can be trusted. On each guest, read whether ordinary writes to HKEY_DYN_DATA work and whether the dynamic provider is needed. Query HKEY_DYN_DATA\RdcUsbSerial from ring 3, for example by browsing its values in Regedit, and observe whether VMM invokes the provider's pi_R3 handlers at ring 0. The provider currently gives VMM its ring-0 routines in those fields. V6 holds by construction: the child devnodes exist only while the image runs, so VCOMM cannot load the stub for them before the image is up.
+The image deletes any legacy HKLM callback value at Begin. Publication and lookup use only HKEY_DYN_DATA. A persistent fallback is a possible future design that would require a real boot identity. For V4, on each guest, read whether ordinary writes to HKEY_DYN_DATA work and whether the dynamic provider is needed. Query HKEY_DYN_DATA\RdcUsbSerial from ring 3, for example by browsing its values in Regedit, and observe whether VMM invokes the provider's pi_R3 handlers at ring 0. The provider currently gives VMM its ring-0 routines in those fields. V6 holds by construction: the child devnodes exist only while the image runs, so VCOMM cannot load the stub for them before the image is up.
 Recorded alternative (a): the image's named device `\Device\RdcuSerialVcomm` answers one `DeviceIoControl` with the same four items, opened by the stub through NTKERN's file services as `usbcomv.c` reached `USBCOM.SYS`. It would need the control device to answer requests (today `WdOther` refuses everything and the side's `Request` is NULL, so `VwKeep` would need a handler: create, cleanup and close succeed, one buffered IOCTL, everything else refused) and, on 95, `_NtKernCreateFile`, `_NtKernDeviceIoControl` and `_NtKernClose` under NTKERN's id from `WINWDM.386`, which risks components that look for NTKERN. Not taken. (The earlier fallback in which the image loads the stub itself does not work: VCOMM's later load of an already-loaded module does not run the init, and a registration outside a VCOMM load gets only the devnode-0 call.)
 
 **Question 1463.** (d) as above; (a) the named device; (b) the image loads the stub. **Recommended: (d)**: one loader-independent path with nothing asked of another repository.
@@ -372,8 +373,8 @@ Recorded alternative (a): the image's named device `\Device\RdcuSerialVcomm` ans
 ### 11.4 The child devnode, names and numbers (question 1464)
 
 **The child PDO** (front end, `rdcusrwd.c`; model: `tests/vcomm-probe/rdcuvpw.c`, which made one for the probe). One PDO per port the side serves. `BusRelations` on the parent's FDO answers the list; each PDO is made at the port's arrival and reported with `IoInvalidateDeviceRelations`.
-- Ids: device id `RDCUSER\PORT` (accepted), hardware id the same, compatible none. The instance id is made unique by the image itself, with `UniqueID` TRUE, so that it depends on neither loader qualifying a shared id (read only for `WINWDM.386`, rdc-winwdm record 0004, and not for NTKERN on 98 and ME): a hash of the port's serial number (`iSerialNumber`, from the core's port identity, `RdcuSrPortInfo`) when the device has one, else of the parent's location (the hub path and port, from the core) with the vendor and product ids, in both cases followed by the port's index on the adapter (two digits). What "kept for the adapter" means follows: an adapter with a serial number keeps its number on any port; one without keeps it while it stays on the same port. Two identical adapters without serial numbers on different ports get different children. Host test: two identical serial-less adapters at once (two children, two numbers), the same adapter again on the same port (the same child) and on another port with and without a serial number. Guest legs on 98 SE and ME: two identical adapters at once, then a replug on the same port and on another port. The user-document draft says the same. `QUERY_CAPABILITIES`: Removable, SurpriseRemovalOK, no wake. `QUERY_DEVICE_TEXT`: the port's `FriendlyName`.
-- Dispatch: the PDO completes its own PnP and power IRPs (never passes them down); `START`, `QUERY_REMOVE`, `REMOVE` and `SURPRISE_REMOVAL` are handled; a power IRP is completed with success. A request that is not one of these completes with `STATUS_NOT_SUPPORTED` or the status it carried.
+- Ids: device id `RDCUSER\PORT` (accepted), hardware id the same, compatible none. The instance id is made unique by the image itself, with `UniqueID` TRUE, so that it depends on neither loader qualifying a shared id (read only for `WINWDM.386`, rdc-winwdm record 0004, and not for NTKERN on 98 and ME): a hash of the port's serial number (`iSerialNumber`, from the core's port identity, `RdcuSrPortInfo`) when the device has one, else of the parent's available bus and location properties and bus instance id with the vendor and product ids. In both cases the communication interface contributes two hex digits, followed by a collision suffix when needed. What "kept for the adapter" means follows: an adapter with a serial number keeps its number on any port; one without keeps it while the bus still reports the same identity properties. Existing serial-less installations may enumerate again under the expanded identity. A collision suffix keeps concurrent PDOs distinct and depends on their enumeration order. Host test: two identical serial-less adapters at once (two children, two numbers), the same adapter again on the same port (the same child) and on another port with and without a serial number. Guest legs on 98 SE and ME: two identical adapters at once, then a replug on the same port and on another port. The user-document draft says the same. `QUERY_CAPABILITIES`: Removable, SurpriseRemovalOK, no wake. `QUERY_DEVICE_TEXT`: the port's `FriendlyName`.
+- Dispatch: the PDO completes its own PnP and power IRPs (never passes them down); `START`, `QUERY_REMOVE`, `REMOVE` and `SURPRISE_REMOVAL` are handled; the PDO returns STATUS_NOT_SUPPORTED for WAIT_WAKE and completes the other power requests with success. REMOVE keeps a present PDO and closes its admission until START. Once the parent stops reporting the child, REMOVE deletes it. A request that is not one of these completes with `STATUS_NOT_SUPPORTED` or the status it carried.
 - Order: arrival, `IoInvalidateDeviceRelations`, the child enumerated, `PortName` and `FriendlyName` written into its hardware key at the child's enumeration before its start (the order the probe read), VCOMM starts it as devloader. Removal: the children go first, then the parent's `Leaving`.
 - **Removal with a port open.** An orderly removal (Device Manager, eject) may be vetoed by VCOMM at the child's query-remove while the port is open, which vetoes the parent's. On a surprise removal the child is removed before the parent's `Leaving` and VCOMM may call `PortClose` from CONFIGMG's thread while the admission is still open, so the close must be safe in either order: the deferred close of section 10.10 is extended to "the child removed first", and the PDO's removal does not wait for the session. Host tests: child removed before `Leaving` with a session open; `PortClose` before `Leaving`; the removal vetoed while open.
 
@@ -383,9 +384,15 @@ Recorded alternative (a): the image's named device `\Device\RdcuSerialVcomm` ans
 The scan counts the matching `Enum\RDCUSER\PORT\<instance>` key and
 the matching `SERIALCOMM` value as the child's own claims. The kept number
 comes from that child's hardware key. The slot is reserved while the PDO
-writes the chosen name. The first `DC_Initialize` binds the reserved slot
-by that name and records VCOMM's devnode id. Later calls can match that
-id for an edited name only when no other slot owns the requested number.
+writes the chosen name. CONFIGMG's Get_Device_ID identifies the child
+from the devnode on each callback. The first DC_Initialize must also
+match the slot's reserved name. The callback returns without Add_Port
+and logs the refusal if it cannot identify the child or the first name
+does not match. VCOMM reports that as error 2. A later callback for the
+bound devnode may adopt an unclaimed edited name once its session is
+closed. The side verifies PortName in the hardware key, updates
+FriendlyName and SERIALCOMM, and then moves the in-memory reservation
+before Add_Port.
 
 The side's own `SERIALCOMM` values are named so that they identify this side's port (the value name carries the child's instance), are excluded when the kept number is tested, and the stale ones are cleared at `Begin`. Whether VCOMM writes a `SERIALCOMM` value itself for a port loaded through `PortDriver`, before the side writes its own, is read in a guest (L5; the side writes none if VCOMM does). A number stays reserved for an adapter that is not present, as Windows does; the user document says so.
 The pure chooser (`AcChoosePort`) gains the list of numbers in use; the registry reads are the front end's and are tested over the test kernel's fake registry: the kept number, a number taken by another, a modem's `PortName`, an `LPT` name, a stale own value, two arrivals together.
@@ -413,6 +420,9 @@ are written. The VxD build compiles the publisher's existing
 `RdcuVpCheckEntry` definition as a separate translation unit through
 `rdcusrvp.h`, so the stub links only that validator from the publisher.
 The build-host results are in `docs/testing/serial-vcomm-side.md`.
+The serial build stages both x86 INFs with the SYS and VxD. The
+aggregate build records the VxD's size and hash and checks every
+CopyFiles source of both serial INFs in the staged image tree.
 The loader, registry publication and opens remain guest readings.
 
 

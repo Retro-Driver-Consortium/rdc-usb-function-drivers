@@ -29,7 +29,8 @@
 
 #define VW_TAG        0x77767253UL
 #define VW_CHILD      0x50647253UL
-#define VW_ID_CHARS   19
+#define VW_ID_BASE    18
+#define VW_ID_CHARS   (VW_ID_BASE + 9)
 #define VW_MAP_PREFIX "RDCUSER\\PORT\\"
 #define VW_MAP_PATH   "HARDWARE\\DEVICEMAP\\SERIALCOMM"
 
@@ -72,6 +73,7 @@ static long VwBegin(void *Driver)
     }
     KeInitializeEvent(&VwNumberLock, SynchronizationEvent, TRUE);
     VwClearMap();
+    RdcuVxClearEntryBackup();
     VwKeep->Flags &= ~DO_DEVICE_INITIALIZING;
     if (!RdcuVpFormatEntry(&entry, (AC_U32)RdcuVpDriverControl, (AC_U32)driver->DriverStart,
                           driver->DriverSize, RdcuVxSystemTime()) || !RdcuVxPublishEntry(&entry)) {
@@ -132,12 +134,12 @@ static BOOLEAN VwOwnMap(const char *name)
         if (VwUpper(*name++) != *prefix++)
             return FALSE;
     }
-    for (i = 0; i < VW_ID_CHARS - 1; i++) {
+    for (i = 0; *name && i < VW_ID_CHARS - 1; i++) {
         ch = VwUpper(*name++);
         if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F')))
             return FALSE;
     }
-    return (BOOLEAN)(*name == 0);
+    return (BOOLEAN)(*name == 0 && (i == VW_ID_BASE || i == VW_ID_CHARS - 1));
 }
 
 static void VwClearMap(void)
@@ -155,8 +157,9 @@ static void VwClearMap(void)
         if (result != 0 && result != RDCUSR_VX_MORE_DATA)
             break;
         if (result == 0 && VwOwnMap(name)) {
-            for (n = 0; n < sizeof(wide) / sizeof(wide[0]); n++)
+            for (n = 0; name[n]; n++)
                 wide[n] = (WCHAR)(UCHAR)name[n];
+            wide[n] = 0;
             if (NT_SUCCESS(RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", wide)))
                 continue;
         }
@@ -228,17 +231,32 @@ static NTSTATUS VwWrite(HANDLE key, const WCHAR *name, WCHAR *value)
     return ZwSetValueKey(key, &n, 0, REG_SZ, value, v.MaximumLength);
 }
 
-/* The hardware key belongs to the PnP manager. Retry on enumeration
-   requests until it exists, and require its names before accepting START. */
-static NTSTATUS VwNameChild(VW_CHILD_DEV *child)
+static ULONG VwFormatNames(ULONG number, WCHAR *com, WCHAR *friendly)
 {
     static const WCHAR label[] = L"USB Serial Port (RDC) (";
+    char ascii[AC_COM_NAME_BYTES];
+    ULONG i, len = AcFormatPortName(number, ascii);
+    ULONG labelLen = sizeof(label) / sizeof(label[0]) - 1;
+
+    for (i = 0; i < labelLen; i++)
+        friendly[i] = label[i];
+    for (i = 0; i <= len; i++) {
+        com[i] = (WCHAR)(UCHAR)ascii[i];
+        friendly[labelLen + i] = com[i];
+    }
+    friendly[labelLen + len] = ')';
+    friendly[labelLen + len + 1] = 0;
+    return (len + 1) * sizeof(WCHAR);
+}
+
+/* Retry at enumeration until PnP has made the hardware key. */
+static NTSTATUS VwNameChild(VW_CHILD_DEV *child)
+{
     VW_PORT_SCAN scan;
     AC_PORT_CHOICE empty = { { 0 }, { 0 }, 0, 0 };
     HANDLE hardware;
     WCHAR com[AC_COM_NAME_BYTES];
-    char ascii[AC_COM_NAME_BYTES];
-    unsigned long key, i, bytes, result, number, len, labelLen;
+    unsigned long key, i, bytes, result, number;
     NTSTATUS status;
 
     if (child->Named)
@@ -274,22 +292,13 @@ static NTSTATUS VwNameChild(VW_CHILD_DEV *child)
     number = RdcuSrVpReserve(&child->Info, &scan.Choice);
     status = STATUS_INSUFFICIENT_RESOURCES;
     if (number) {
-        len = AcFormatPortName(number, ascii);
-        labelLen = sizeof(label) / sizeof(label[0]) - 1;
-        for (i = 0; i < labelLen; i++)
-            child->Friendly[i] = label[i];
-        for (i = 0; i <= len; i++) {
-            com[i] = (WCHAR)(UCHAR)ascii[i];
-            child->Friendly[labelLen + i] = com[i];
-        }
-        child->Friendly[labelLen + len] = ')';
-        child->Friendly[labelLen + len + 1] = 0;
+        bytes = VwFormatNames(number, com, child->Friendly);
         status = VwWrite(hardware, L"PortName", com);
         if (NT_SUCCESS(status))
             status = VwWrite(hardware, L"FriendlyName", child->Friendly);
         if (NT_SUCCESS(status))
             status = RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
-                                           child->MapName, REG_SZ, com, (len + 1) * sizeof(WCHAR));
+                                           child->MapName, REG_SZ, com, bytes);
         if (NT_SUCCESS(status)) {
             child->Named = TRUE;
             (void)RdcuSrVpQueryRemove(child->Info.Port, 0);
@@ -299,6 +308,62 @@ static NTSTATUS VwNameChild(VW_CHILD_DEV *child)
     }
     (void)ZwClose(hardware);
     return status;
+}
+
+/* Keep the child and its number reservation across registry changes. */
+void *RdcuSrVwControlChild(unsigned long devnode, RDCUSR_PORT **port)
+{
+    char id[RDCUSR_VX_DEVICE_ID_BYTES];
+    VW_CHILD_DEV *child;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !RdcuVxDeviceId(devnode, id))
+        return NULL;
+    VwLock();
+    for (child = VwChildren; child; child = child->Next) {
+        if (child->Parent && child->Named && VwSameInstance(id, child->MapName)) {
+            *port = child->Info.Port;
+            return child;
+        }
+    }
+    VwUnlock();
+    return NULL;
+}
+
+int RdcuSrVwRename(void *opaque, unsigned long number)
+{
+    VW_CHILD_DEV *child = (VW_CHILD_DEV *)opaque;
+    HANDLE hardware;
+    WCHAR com[AC_COM_NAME_BYTES], friendly[48];
+    ULONG i, bytes;
+    NTSTATUS status;
+
+    status = IoOpenDeviceRegistryKey(child->Self, PLUGPLAY_REGKEY_DEVICE,
+                                     KEY_READ | KEY_SET_VALUE, &hardware);
+    if (!NT_SUCCESS(status))
+        return 0;
+    status = STATUS_UNSUCCESSFUL;
+    if (VwKept(hardware) == number) {
+        bytes = VwFormatNames(number, com, friendly);
+        status = VwWrite(hardware, L"FriendlyName", friendly);
+        if (NT_SUCCESS(status)) {
+            status = RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+                                           child->MapName, REG_SZ, com, bytes);
+            if (!NT_SUCCESS(status))
+                (void)VwWrite(hardware, L"FriendlyName", child->Friendly);
+        }
+        if (NT_SUCCESS(status)) {
+            for (i = 0; friendly[i]; i++)
+                child->Friendly[i] = friendly[i];
+            child->Friendly[i] = 0;
+        }
+    }
+    (void)ZwClose(hardware);
+    return NT_SUCCESS(status);
+}
+
+void RdcuSrVwControlDone(void)
+{
+    VwUnlock();
 }
 
 /* USB 2.0 sections 9.3 and 9.6.7: GET_DESCRIPTOR(String), with the
@@ -359,48 +424,69 @@ static WCHAR *VwParentInstance(PDEVICE_OBJECT lower)
     return text;
 }
 
+static void VwHash(ULONG *first, ULONG *second, const void *data, ULONG bytes)
+{
+    const UCHAR *p = (const UCHAR *)data;
+
+    while (bytes--) {
+        *first = (*first ^ *p) * 16777619UL;
+        *second = *second * 33UL ^ *p++;
+    }
+}
+
 static BOOLEAN VwIdentity(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, RDCUCL_DEV *dev,
                            const RDCUSR_PORT_INFO *info, WCHAR *id)
 {
     static const WCHAR hex[] = L"0123456789ABCDEF";
+    static const DEVICE_REGISTRY_PROPERTY properties[] = {
+        DevicePropertyBusNumber, DevicePropertyAddress,
+        DevicePropertyEnumeratorName, DevicePropertyLocationInformation
+    };
     union {
-        WCHAR Location[128];
+        WCHAR Text[128];
         UCHAR String[256];
+        ULONG Number;
     } data;
-    WCHAR *instance = NULL;
-    const UCHAR *bytes;
+    WCHAR *instance;
     ULONG n, i, first = 2166136261UL, second = 5381;
+    BOOLEAN located = FALSE;
 
     if (info->SerialIndex) {
         n = VwString(dev, info->SerialIndex, data.String);
         if (!n)
             return FALSE;
-        bytes = data.String + 2;
+        VwHash(&first, &second, data.String + 2, n);
     } else {
-        if (!NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyLocationInformation,
-                                            sizeof(data.Location), data.Location, &n)) ||
-            n <= sizeof(WCHAR) || n > sizeof(data.Location) || n % sizeof(WCHAR) ||
-            !data.Location[0] || data.Location[n / sizeof(WCHAR) - 1] != 0) {
-            instance = VwParentInstance(lower);
-            if (!instance)
-                return FALSE;
-            for (n = 0; n < sizeof(data.Location) / sizeof(WCHAR) && instance[n]; n++) {
-            }
-            if (!n || n == sizeof(data.Location) / sizeof(WCHAR)) {
-                ExFreePool(instance);
-                return FALSE;
-            }
-            bytes = (const UCHAR *)instance;
-            n *= sizeof(WCHAR);
-        } else {
-            bytes = data.String;
-            n -= sizeof(WCHAR);
-        }
         first ^= (info->Vendor << 16) | info->Product;
-    }
-    for (i = 0; i < n; i++) {
-        first = (first ^ bytes[i]) * 16777619UL;
-        second = second * 33UL ^ bytes[i];
+        for (i = 0; i < sizeof(properties) / sizeof(properties[0]); i++) {
+            if (!NT_SUCCESS(IoGetDeviceProperty(parent, properties[i], sizeof(data), &data, &n)))
+                continue;
+            if (i < 2) {
+                if (n != sizeof(data.Number) || data.Number == (ULONG)-1)
+                    continue;
+            } else {
+                if (n <= sizeof(WCHAR) || n > sizeof(data.Text) || n % sizeof(WCHAR) ||
+                    !data.Text[0] || data.Text[n / sizeof(WCHAR) - 1] != 0)
+                    continue;
+            }
+            VwHash(&first, &second, &i, sizeof(i));
+            VwHash(&first, &second, &data, n);
+            if (properties[i] != DevicePropertyEnumeratorName)
+                located = TRUE;
+        }
+        instance = VwParentInstance(lower);
+        if (instance) {
+            for (n = 0; n < sizeof(data.Text) / sizeof(WCHAR) && instance[n]; n++) {
+            }
+            if (n && n < sizeof(data.Text) / sizeof(WCHAR)) {
+                VwHash(&first, &second, &i, sizeof(i));
+                VwHash(&first, &second, instance, n * sizeof(WCHAR));
+                located = TRUE;
+            }
+            ExFreePool(instance);
+        }
+        if (!located)
+            return FALSE;
     }
     for (i = 0; i < 8; i++) {
         id[7 - i] = hex[first & 15];
@@ -412,9 +498,7 @@ static BOOLEAN VwIdentity(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, RDCUCL_DE
        Its communication interface identifies the port on the adapter. */
     id[16] = hex[(info->Interface >> 4) & 15];
     id[17] = hex[info->Interface & 15];
-    id[18] = 0;
-    if (instance)
-        ExFreePool(instance);
+    id[VW_ID_BASE] = 0;
     return TRUE;
 }
 
@@ -424,7 +508,10 @@ void RdcuSrVwArrived(void *Fe, PDEVICE_OBJECT Fdo, PDEVICE_OBJECT Pdo,
 {
     static const WCHAR prefix[] = L"RDCUSER\\PORT\\";
     WCHAR instance[VW_ID_CHARS];
-    VW_CHILD_DEV *child, **tail;
+    static const WCHAR hex[] = L"0123456789ABCDEF";
+    VW_CHILD_DEV *child, *other, **tail;
+    ULONG suffix = 0;
+    const WCHAR *a, *b;
     PDEVICE_OBJECT device;
     ULONG i;
 
@@ -443,12 +530,25 @@ void RdcuSrVwArrived(void *Fe, PDEVICE_OBJECT Fdo, PDEVICE_OBJECT Pdo,
     child->MinPort = MinPort;
     for (i = 0; i < sizeof(prefix) / sizeof(prefix[0]) - 1; i++)
         child->MapName[i] = prefix[i];
-    for (i = 0; i < VW_ID_CHARS; i++) {
+    VwLock();
+    other = VwChildren;
+    while (other) {
+        for (a = instance, b = other->Instance; *a && *a == *b; a++, b++) {
+        }
+        if (*a == *b) {
+            ULONG value = ++suffix;
+            for (i = VW_ID_CHARS - 1; i > VW_ID_BASE; value >>= 4)
+                instance[--i] = hex[value & 15];
+            instance[VW_ID_CHARS - 1] = 0;
+            other = VwChildren;
+        } else {
+            other = other->Next;
+        }
+    }
+    for (i = 0; instance[i]; i++) {
         child->Instance[i] = instance[i];
         child->MapName[sizeof(prefix) / sizeof(prefix[0]) - 1 + i] = instance[i];
     }
-
-    VwLock();
     for (tail = &VwChildren; *tail; tail = &(*tail)->Next) {
     }
     *tail = child;
@@ -464,14 +564,15 @@ static void VwRetire(VW_CHILD_DEV **link)
 {
     VW_CHILD_DEV *child = *link;
 
-    *link = child->Next;
     child->Parent = NULL;
     if (child->Named) {
         RdcuSrVpChildGone(child->Info.Port);
         (void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", child->MapName);
     }
-    if (!child->Reported)
+    if (!child->Reported) {
+        *link = child->Next;
         IoDeleteDevice(child->Self);
+    }
 }
 
 void RdcuSrVwGone(void *Fe, PDEVICE_OBJECT Pdo)
@@ -483,7 +584,10 @@ void RdcuSrVwGone(void *Fe, PDEVICE_OBJECT Pdo)
     link = &VwChildren;
     while (*link) {
         if ((*link)->Parent == Fe) {
+            BOOLEAN reported = (*link)->Reported;
             VwRetire(link);
+            if (reported)
+                link = &(*link)->Next;
             changed = TRUE;
         } else {
             link = &(*link)->Next;
@@ -549,7 +653,7 @@ static NTSTATUS VwText(PIRP irp, const WCHAR *text, ULONG extra)
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl)
+static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOLEAN *remove)
 {
     static const WCHAR deviceId[] = L"RDCUSER\\PORT";
     PDEVICE_CAPABILITIES caps;
@@ -614,15 +718,32 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl)
         break;
     case IRP_MN_START_DEVICE:
         status = named;
+        if (NT_SUCCESS(status))
+            RdcuSrVpChildStarted(child->Info.Port);
         break;
     case IRP_MN_QUERY_REMOVE_DEVICE:
     case IRP_MN_CANCEL_REMOVE_DEVICE:
         status = !child->Parent || RdcuSrVpQueryRemove(child->Info.Port,
                   sl->MinorFunction == IRP_MN_QUERY_REMOVE_DEVICE) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
         break;
-    case IRP_MN_SURPRISE_REMOVAL:
     case IRP_MN_REMOVE_DEVICE:
+        if (child->Parent) {
+            RdcuSrVpChildStopped(child->Info.Port);
+            status = STATUS_SUCCESS;
+            break;
+        }
+        /* A missing child stays on the list until PnP gives up its PDO. */
         for (link = &VwChildren; *link; link = &(*link)->Next) {
+            if (*link == child) {
+                *link = child->Next;
+                *remove = TRUE;
+                break;
+            }
+        }
+        status = STATUS_SUCCESS;
+        break;
+    case IRP_MN_SURPRISE_REMOVAL:
+        for (link = &VwChildren; child->Parent && *link; link = &(*link)->Next) {
             if (*link == child) {
                 child->Reported = TRUE;
                 VwRetire(link);
@@ -656,10 +777,10 @@ static int VwRequest(void *Device, void *Request, long *Status)
         return 0;
     if (sl->MajorFunction == IRP_MJ_POWER) {
         PoStartNextPowerIrp(irp);
-        status = STATUS_SUCCESS;
+        status = device != VwKeep && sl->MinorFunction == IRP_MN_WAIT_WAKE ?
+                 STATUS_NOT_SUPPORTED : STATUS_SUCCESS;
     } else if (device != VwKeep && sl->MajorFunction == IRP_MJ_PNP) {
-        remove = (BOOLEAN)(sl->MinorFunction == IRP_MN_REMOVE_DEVICE);
-        status = VwPnp(child, irp, sl);
+        status = VwPnp(child, irp, sl, &remove);
     } else {
         status = STATUS_INVALID_DEVICE_REQUEST;
     }
