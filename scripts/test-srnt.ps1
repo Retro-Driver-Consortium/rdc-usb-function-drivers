@@ -142,7 +142,10 @@ $Mutants = @(
     @{ Name = "vx-add-foreign-pointer"; File = "rdcusrvp.c"; Old = "RdcuVxAddPort(ref, name)"; New = "RdcuVxAddPort(ref, (char *)(a >= 0x10000UL ? a : c))" },
     @{ Name = "vx-init-zero-devnode"; File = "rdcusrvp.c"; Old = "fn != RDCUSR_VX_DC_INITIALIZE || devnode == 0"; New = "fn != RDCUSR_VX_DC_INITIALIZE" },
     @{ Name = "vx-init-wrong-function"; File = "rdcusrvp.c"; Old = "fn != RDCUSR_VX_DC_INITIALIZE || devnode == 0"; New = "(void)fn, devnode == 0" },
-    @{ Name = "vx-init-one-order"; File = "rdcusrvp.c"; Old = "    if (!number && c >= 0x10000UL)"; New = "    if (!number && c == 0x10000UL)" },
+    @{ Name = "vcomm-unchecked-name-page"; File = "rdcusrvp.c";
+       Old = "if (address < 0x10000UL || !RdcuVxPagePresent(page))";
+       New = "if (address < 0x10000UL)" },
+    @{ Name = "vx-init-one-order"; File = "rdcusrvp.c"; Old = "    if (!number)`r`n        number = VpControlNumber(c);"; New = "    if (!number && c == 0x10000UL)`r`n        number = VpControlNumber(c);" },
     @{ Name = "vx-edited-name-ignored"; File = "rdcusrvp.c"; Old = "        s->Number = number;"; New = "        number = s->Number;" },
     @{ Name = "vx-session-number-reused"; File = "rdcusrvp.c"; Old = "if (s->Core == 0 && s->Session == 0 && !s->Opening"; New = "if (s->Core == 0 && !s->Opening" },
     @{ Name = "vx-entry-magic-unchecked"; File = "rdcusrvp.c"; Old = "entry->Magic == RDCUSR_VX_ENTRY_MAGIC && "; New = "" },

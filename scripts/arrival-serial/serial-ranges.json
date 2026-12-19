@@ -2106,8 +2106,8 @@
         640
       ],
       "sha1": "28cf47d2a3b27c86e2e5a264954f0831a3fce8b8",
-      "text": "    if (len < 4)\n        return 0;\n    if ((s[0] | 0x20) != 'c' || (s[1] | 0x20) != 'o' || (s[2] | 0x20) != 'm')\n        return 0;\n    for (i = 3; i < len; i++) {\n        if (s[i] < '0' || s[i] > '9')\n            return 0;\n        n = n * 10 + (AC_U32)(s[i] - '0');\n        if (n > AC_COM_MAX)\n            return 0;\n    }\n    return n;",
-      "reason": "Record 0038, section 11.4: accept only decimal COM numbers in range, including a leading zero."
+      "text": "    if (len < 5)\n        return 0;\n    if ((s[0] | 0x20) != 'c' || (s[1] | 0x20) != 'o' || (s[2] | 0x20) != 'm')\n        return 0;\n    if (len > AC_COM_NAME_BYTES)\n        len = AC_COM_NAME_BYTES;\n    for (i = 3; i < len; i++) {\n        if (s[i] == 0)\n            return n;\n        if (s[i] < '0' || s[i] > '9')\n            return 0;\n        n = n * 10 + (AC_U32)(s[i] - '0');\n        if (n > AC_COM_MAX)\n            return 0;\n    }\n    return 0;",
+      "reason": "Record 0038, section 11.4: accept only decimal COM numbers in range, including a leading zero. Require a NUL within the name bound and the available bytes."
     },
     {
       "dest": "src/class/serial/rdcusrac.c",
@@ -2130,8 +2130,8 @@
         358
       ],
       "sha1": "0f1b78b1c4cac04ed972976be17d33671617435d",
-      "text": "typedef struct AC_PORT_CHOICE {\n    AC_U8 Foreign[32];    /* names held by other ports */\n    AC_U8 Own[32];        /* this child's hardware key and SERIALCOMM values */\n    AC_U32 Kept;\n    AC_U32 Minimum;\n} AC_PORT_CHOICE;\n\n/* Records a COM name of known ownership. Other names are ignored. */\nvoid AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own);\n\n/* Keeps Kept if free of foreign claims, else finds the first free number\n   at or above Minimum. Returns 0 if the range is exhausted. */\nAC_U32 AcChoosePort(const AC_PORT_CHOICE *choice);",
-      "reason": "Record 0038, section 11.4: declare the port-number chooser input and the name collector."
+      "text": "#define AC_COM_NAME_BYTES 8\n\ntypedef struct AC_PORT_CHOICE {\n    AC_U8 Foreign[32];    /* names held by other ports */\n    AC_U8 Own[32];        /* this child's hardware key and SERIALCOMM values */\n    AC_U32 Kept;\n    AC_U32 Minimum;\n} AC_PORT_CHOICE;\n\n/* Records a COM name of known ownership. Other names are ignored. */\nvoid AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own);\n\n/* Keeps Kept if free of foreign claims, else finds the first free number\n   at or above Minimum. Returns 0 if the range is exhausted. */\nAC_U32 AcChoosePort(const AC_PORT_CHOICE *choice);",
+      "reason": "Record 0038, section 11.4: declare the port-number chooser input and the name collector. Record the shared name bound."
     }
   ]
 }

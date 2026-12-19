@@ -781,18 +781,22 @@ AC_U32 AcParsePortName(const char *s, AC_U32 len)
 {
     AC_U32 i, n = 0;
 
-    if (len < 4)
+    if (len < 5)
         return 0;
     if ((s[0] | 0x20) != 'c' || (s[1] | 0x20) != 'o' || (s[2] | 0x20) != 'm')
         return 0;
+    if (len > AC_COM_NAME_BYTES)
+        len = AC_COM_NAME_BYTES;
     for (i = 3; i < len; i++) {
+        if (s[i] == 0)
+            return n;
         if (s[i] < '0' || s[i] > '9')
             return 0;
         n = n * 10 + (AC_U32)(s[i] - '0');
         if (n > AC_COM_MAX)
             return 0;
     }
-    return n;
+    return 0;
 }
 
 AC_U32 AcFormatPortName(AC_U32 n, char *out)

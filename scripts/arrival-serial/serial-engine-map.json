@@ -1047,14 +1047,14 @@
    "file": "usbcomv.c",
    "function": "UvStrLen",
    "class": "left out",
-   "reason": "DriverControl reads no port name: the side names its ports itself (question 181)"
+   "reason": "DriverControl and the chooser share AcParsePortName, which reads a bounded name after the caller establishes its readable span (record 0038)."
   },
   {
    "file": "usbcomv.c",
    "function": "UvNameEq",
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
-   "destination": "VpNumberOf"
+   "destination": "VpControlNumber"
   },
   {
    "file": "usbcomv.c",

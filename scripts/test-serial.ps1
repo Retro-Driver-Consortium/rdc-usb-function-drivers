@@ -149,7 +149,7 @@ $Mutants = @(
     @{ Name = "ftdi-unmarked-overrun"; File = "rdcusrpt.c"; Rule = "a synthetic receive overrun looks like packet status";
        Edits = @(, @("state |= UCIF_SS_RX_LOST;", "state |= 0;")) },
     @{ Name = "com-leading-zero"; File = "rdcusrac.c"; Rule = "a COM name with a leading zero discarded";
-       Edits = @(, @("    if (len < 4)$NL        return 0;$NL    if ((s[0]", "    if (len < 4 || s[3] == '0')$NL        return 0;$NL    if ((s[0]")) },
+       Edits = @(, @("    if (len < 5)$NL        return 0;$NL    if ((s[0]", "    if (len < 5 || s[3] == '0')$NL        return 0;$NL    if ((s[0]")) },
     @{ Name = "com-kept-own-collision"; File = "rdcusrac.c"; Rule = "the child's own registry value blocks its kept number";
        Edits = @(, @("!(choice->Foreign[n >> 3] & (1u << (n & 7)))", "!((choice->Foreign[n >> 3] | choice->Own[n >> 3]) & (1u << (n & 7)))")) },
     @{ Name = "com-kept-foreign-collision"; File = "rdcusrac.c"; Rule = "the kept number overrides a foreign claim";
@@ -369,6 +369,10 @@ $Mutants = @(
        Edits = @(, @("        if (ns == RDCUCL_E_KEPT) p->NotifyResets = UC_RESET_TRIES;", "")) },
     @{ Name = "notify-success-keeps-retries"; File = "rdcusrpt.c"; Rule = "successful notification leaves the previous failure count";
        Edits = @(, @("        if (ok) {`r`n            p->NotifyResets = 0;`r`n            UcNotifyJoin", "        if (ok) {`r`n            UcNotifyJoin")) },
+    @{ Name = "com-name-without-nul"; File = "rdcusrac.c"; Rule = "a COM name is accepted without a terminator";
+       Edits = @(, @("    return 0;`r`n}`r`n`r`nAC_U32 AcFormatPortName", "    return n;`r`n}`r`n`r`nAC_U32 AcFormatPortName")) },
+    @{ Name = "com-name-unbounded"; File = "rdcusrac.c"; Rule = "a COM name is accepted past its length bound";
+       Edits = @(, @("    if (len > AC_COM_NAME_BYTES)`r`n        len = AC_COM_NAME_BYTES;", "")) },
     @{ Name = "notify-halt-loses-lines"; File = "rdcusrpt.c"; Rule = "notifications exhausted by stalls lose the last modem lines";
        Edits = @(, @("    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweOverrun(p);", "    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweState(p, AC_SS_OVERRUN);")) },
     @{ Name = "last-lines-drop-ring"; File = "rdcusrpt.c"; Rule = "the last modem lines lose ring";

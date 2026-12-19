@@ -402,3 +402,16 @@ Cleanup closes admission to reads, writes, waits and XOFF counters under
 the lock that drains the queues. The next open restores admission.
 Synthetic receive overruns are marked so the NT side can insert them
 even for bridges that normally report status at packet boundaries.
+
+### VCOMM name handling
+
+The VCOMM chooser and callback use the same bounded, terminated COM
+name parser. The name holds one to four decimal digits and denotes
+COM1 through COM255. DriverControl checks the candidate's readable
+pages before reading the name in either argument order. VCOMM's edited
+names and the stable copies handed back to it follow the same path
+as before.
+
+Host checks cover names outside the parser's bound, a missing NUL and
+both callback orders with a full-width sentinel. Altered copies check
+the name length, the terminator and the candidate page check.

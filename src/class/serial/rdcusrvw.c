@@ -62,12 +62,8 @@ typedef struct VW_PORT_SCAN {
 
 static void VwNotePort(VW_PORT_SCAN *scan, unsigned long bytes)
 {
-    /* Registry strings may have a trailing NUL or no terminator. */
-    if (bytes && bytes <= sizeof(scan->Data)) {
-        if (scan->Data[bytes - 1] == 0)
-            bytes--;
+    if (bytes <= sizeof(scan->Data))
         AcNotePortName(&scan->Choice, scan->Data, bytes, 0);
-    }
 }
 
 /* Win9x devnodes are Enum\\enumerator\\device\\instance. The instance's

@@ -662,12 +662,17 @@ static void TestPortNames(void)
     AC_PORT_CHOICE choice;
     char s[8];
 
-    CHECK(AcParsePortName("COM3", 4) == 3 && AcParsePortName("com255", 6) == 255);
-    CHECK(AcParsePortName("Com12", 5) == 12);
-    CHECK(AcParsePortName("COM0", 4) == 0 && AcParsePortName("COM03", 5) == 3);
-    CHECK(AcParsePortName("COM256", 6) == 0 && AcParsePortName("LPT1", 4) == 0);
-    CHECK(AcParsePortName("COM", 3) == 0 && AcParsePortName("COM1x", 5) == 0);
-    CHECK(AcParsePortName("COM1000", 7) == 0);
+    CHECK(AcParsePortName("COM3", 5) == 3 && AcParsePortName("com255", 7) == 255);
+    CHECK(AcParsePortName("Com12", 6) == 12);
+    CHECK(AcParsePortName("COM0", 5) == 0 && AcParsePortName("COM03", 6) == 3);
+    CHECK(AcParsePortName("COM256", 7) == 0 && AcParsePortName("LPT1", 5) == 0);
+    CHECK(AcParsePortName("COM", 4) == 0 && AcParsePortName("COM1x", 6) == 0);
+    CHECK(AcParsePortName("COM1000", 8) == 0);
+    CHECK(AcParsePortName("COM0001", 8) == 1);
+    CHECK(AcParsePortName("COM00001", 9) == 0);
+    CHECK(AcParsePortName("COM000012", 10) == 0);
+    CHECK(AcParsePortName("COM3", 4) == 0);
+    CHECK(AcParsePortName("COM+3", 6) == 0);
     CHECK(AcFormatPortName(3, s) == 4 && strcmp(s, "COM3") == 0);
     CHECK(AcFormatPortName(42, s) == 5 && strcmp(s, "COM42") == 0);
     CHECK(AcFormatPortName(255, s) == 6 && strcmp(s, "COM255") == 0);
@@ -675,19 +680,19 @@ static void TestPortNames(void)
 
     memset(&choice, 0, sizeof(choice));
     choice.Minimum = 3;
-    AcNotePortName(&choice, "COM3", 4, 0);     /* modem hardware key */
-    AcNotePortName(&choice, "LPT4", 4, 0);
+    AcNotePortName(&choice, "COM3", 5, 0);     /* modem hardware key */
+    AcNotePortName(&choice, "LPT4", 5, 0);
     CHECK(AcChoosePort(&choice) == 4);
-    AcNotePortName(&choice, "COM4", 4, 0);     /* first arrival reserved it */
+    AcNotePortName(&choice, "COM4", 5, 0);     /* first arrival reserved it */
     CHECK(AcChoosePort(&choice) == 5);
     choice.Kept = 2;                          /* kept below the minimum */
-    AcNotePortName(&choice, "COM2", 4, 1);     /* stale value of this child */
+    AcNotePortName(&choice, "COM2", 5, 1);     /* stale value of this child */
     CHECK(AcChoosePort(&choice) == 2);
     choice.Kept = 3;
-    AcNotePortName(&choice, "COM3", 4, 1);     /* own value and foreign claim */
+    AcNotePortName(&choice, "COM3", 5, 1);     /* own value and foreign claim */
     CHECK(AcChoosePort(&choice) == 5);
     choice.Kept = 300;
-    AcNotePortName(&choice, "COM5", 4, 1);
+    AcNotePortName(&choice, "COM5", 5, 1);
     CHECK(AcChoosePort(&choice) == 6);
     memset(choice.Foreign, 0xff, sizeof(choice.Foreign));
     CHECK(AcChoosePort(&choice) == 0);

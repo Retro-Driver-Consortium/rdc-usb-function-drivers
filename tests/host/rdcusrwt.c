@@ -577,6 +577,7 @@ static char g_vxName[8][8];
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block) { free((void *)block); }
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void) { return g_now; }
+int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page) { (void)page; return 1; }
 unsigned long RDCUSR_VXCC RdcuVxScheduleEvent(unsigned long ref) { (void)ref; return 1; }
 void RDCUSR_VXCC RdcuVxCancelEvent(unsigned long handle) { (void)handle; }
 unsigned long RDCUSR_VXCC RdcuVxSetTimeout(unsigned long ms, unsigned long ref) { (void)ms; (void)ref; return 1; }

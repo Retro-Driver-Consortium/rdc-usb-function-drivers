@@ -39,6 +39,8 @@ unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes);
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block);
 /* Get_System_Time, in ms. Any time. */
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void);
+/* VMM linear page number. Reports whether the page is present. */
+int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page);
 /* Schedule_Global_Event: RdcuVpEvent(ref) is called once, outside
    interrupt time; the handle, or 0. Any time. */
 unsigned long RDCUSR_VXCC RdcuVxScheduleEvent(unsigned long ref);

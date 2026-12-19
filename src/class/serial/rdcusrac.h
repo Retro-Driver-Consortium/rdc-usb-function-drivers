@@ -369,11 +369,14 @@ int    AcQueuePeek(const AC_QUEUE *q, AC_U8 *ch);
 
 #define AC_COM_MAX 255
 
-/* Parses "COMn" (case-insensitive, n = 1..255, decimal digits only). 0 = not. */
+/* Parses COMn within len bytes, including the required NUL. Case insensitive,
+   one to four decimal digits, n = 1..255. Returns 0 for an invalid name. */
 AC_U32 AcParsePortName(const char *name, AC_U32 len);
 
 /* Formats "COMn" into out (at least 7 bytes); returns the length. */
 AC_U32 AcFormatPortName(AC_U32 n, char *out);
+
+#define AC_COM_NAME_BYTES 8
 
 typedef struct AC_PORT_CHOICE {
     AC_U8 Foreign[32];    /* names held by other ports */

@@ -87,7 +87,7 @@ struct RdcuSrVxPort {
 
 static VP_SLOT VpSlots[RDCUSR_VX_NAMES];
 /* VCOMM retains these addresses even after a port leaves or is renamed. */
-static char VpNames[AC_COM_MAX + 1][8];
+static char VpNames[AC_COM_MAX + 1][AC_COM_NAME_BYTES];
 static AC_U32 VpMaxAdded;
 static AC_U32 VpMaxScanned;
 
@@ -1310,13 +1310,17 @@ const RDCUSR_VX_FUNCS RdcuSrVxFuncs = {
 
 /* VCOMM passes a NUL-terminated name. Bound the read to the size of
    a name in the image's table. */
-static AC_U32 VpNumberOf(const char *name)
+static AC_U32 VpControlNumber(unsigned long address)
 {
-    AC_U32 len = 0;
+    unsigned long page = address >> 12;
+    AC_U32 bytes = 0x1000UL - (address & 0xFFFUL);
 
-    while (len < sizeof(VpNames[0]) && name[len])
-        len++;
-    return AcParsePortName(name, len);
+    if (address < 0x10000UL || !RdcuVxPagePresent(page))
+        return 0;
+    if (bytes >= AC_COM_NAME_BYTES ||
+        (page < 0xFFFFFUL && RdcuVxPagePresent(page + 1)))
+        bytes = AC_COM_NAME_BYTES;
+    return AcParsePortName((const char *)address, bytes);
 }
 
 static VP_SLOT *UvSlotOf(AC_U32 number)
@@ -1403,7 +1407,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
     long rc = RDCUCL_E_GONE, why = 0;
 
     (void)vm;
-    i = name ? VpNumberOf(name) : 0;
+    i = name ? AcParsePortName(name, AC_COM_NAME_BYTES) : 0;
     VP_LOCK(f);
     s = UvSlotOf(i);
     if (s == 0) {
@@ -1495,8 +1499,8 @@ int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
 }
 
 /* VCOMM.H and the port-driver documentation place the name at opposite
-   ends of the last three arguments. An I/O base or IRQ fits in 16 bits,
-   as in the VCOMM probe. Devnode identifies the port even after a rename. */
+   ends of the last three arguments. Check each candidate before reading
+   it. Devnode identifies the port even after a rename. */
 void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, unsigned long ref,
                                      unsigned long a, unsigned long b, unsigned long c)
 {
@@ -1507,9 +1511,9 @@ void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, un
     (void)b;
     if (fn != RDCUSR_VX_DC_INITIALIZE || devnode == 0)
         return;
-    number = a >= 0x10000UL ? VpNumberOf((const char *)a) : 0;
-    if (!number && c >= 0x10000UL)
-        number = VpNumberOf((const char *)c);
+    number = VpControlNumber(a);
+    if (!number)
+        number = VpControlNumber(c);
     if (!number)
         return;
 
