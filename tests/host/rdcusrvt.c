@@ -696,6 +696,7 @@ static void TestFlowOrder(RDCUSR_VX_PORT *p)
     CHECK(Fn(p)->SetCommState(p, &d, AC_mBitMask) == 1);
     RunEvents();
     CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXOFF, 0, NULL) == 1);
+    CHECK(f->Kicks & UCK_TX_HOLD);
     CHECK(f->Filter(f->Cb.Context, 1, &xon, 1) == 0);
     RunEvents();
     CHECK(!(f->Kicks & UCK_TX_HOLD));

@@ -84,7 +84,7 @@ struct RdcuSrPort {
     UCIF_LIMITS Limits;                  /* capabilities published at attach */
     ULONG           Quirks;
     RDCUCL_PIPE    *InPipe, *OutPipe, *NotifyPipe;
-    ULONG           RxTransfers, RxSize, NotifySize;
+    ULONG           RxTransfers, RxSize, NotifySize, RxPacketStride;
     ULONG           Refs;           /* the instance's and the open session's */
     BOOLEAN         Dead;           /* Detach has let it go: no host, no lock */
     BOOLEAN         KeepMem;        /* a transfer kept: never freed */

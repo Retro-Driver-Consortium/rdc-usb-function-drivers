@@ -136,22 +136,24 @@ static int MosOpen(AC_CHIP *c, AC_U32 *step, int ok, const AC_U8 *in, AC_U32 len
     case 7: return MosWrite(s, ch, 2, 0xCF);
     case 8:
         c->UartLcr = 3;
+        return MosWrite(s, ch, 3, c->UartLcr);
+    case 9: return MosWrite(s, ch, 4, 0x0B);
+    case 10:
         c->UartDlab = 1;
-        return MosWrite(s, ch, 3, 0x83);
-    case 9: return MosWrite(s, ch, 0, 12);
-    case 10: return MosWrite(s, ch, 1, 0);
-    case 11: return MosWrite(s, ch, 3, c->UartLcr);
-    case 12:
-        c->UartDlab = 0;
-        return MosWrite(s, ch, 4, 8);
-    case 13: return MosRead(s, 0, 0);
+        return MosWrite(s, ch, 3, (AC_U8)(c->UartLcr | 0x80));
+    case 11: return MosWrite(s, ch, 0, 12);
+    case 12: return MosWrite(s, ch, 1, 0);
+    case 13: return MosWrite(s, ch, 3, c->UartLcr);
     case 14:
+        c->UartDlab = 0;
+        return MosRead(s, 0, 0);
+    case 15:
         if (len != 1) return AC_STEP_FAIL;
         c->LinePending = (AC_U8)(in[0] & ~0x0C);
         return MosWrite(s, 0, 0, (AC_U8)(in[0] | 0x0C));
-    case 15: return MosWrite(s, 0, 0, c->LinePending);
-    case 16: return MosWrite(s, ch, 1, 0x0C);
-    case 17: return MosWrite(s, 0, 1, (AC_U8)((c->UartAux & ~0x20) | 0x10));
+    case 16: return MosWrite(s, 0, 0, c->LinePending);
+    case 17: return MosWrite(s, ch, 1, 0x0C);
+    case 18: return MosWrite(s, 0, 1, (AC_U8)((c->UartAux & ~0x20) | 0x10));
     }
     return AC_STEP_DONE;
 }
@@ -194,21 +196,24 @@ static int MosLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
         while (clk + 1 < sizeof(clocks) / sizeof(*clocks) && lc.Rate > clocks[clk])
             clk++;
         if (at == 1)
-            return ok && len == 1 ? MosWrite(s, 0, 0, (AC_U8)((in[0] & 0x8F) | (clk << 4))) : AC_STEP_DONE;
+            return ok && len == 1 ? MosWrite(s, 0, 0, (AC_U8)((in[0] & 0x8F) | (clk << 4))) : AC_STEP_FAIL;
         divisor = (AC_U16)(clocks[clk] / (lc.Rate ? lc.Rate : 9600));
         at -= 2;
     } else
         divisor = Mos77Divisor(lc.Rate);
     if (!divisor)
         return AC_STEP_DONE;
+    if (*step == 9) {
+        if (ok)
+            c->UartDlab = 0;
+        return AC_STEP_FAIL;
+    }
     if (c->UartDlab && *step && !ok) {
-        if (*step == 9)
-            return AC_STEP_FAIL;
         *step = 8;
         return MosWrite(s, ch, 3, c->UartLcr);
     }
     if (*step && !ok)
-        return AC_STEP_DONE;
+        return AC_STEP_FAIL;
     switch (at) {
     case 0:
         c->UartDlab = 1;

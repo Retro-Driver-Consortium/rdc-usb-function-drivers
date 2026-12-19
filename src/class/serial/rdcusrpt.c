@@ -441,7 +441,7 @@ static void UcFilterPackets(UC_XFER *x, const UCIF_CALLBACKS *cb, ULONG run)
 
     for (i = 0; i < x->PacketCount; i++) {
         UC_RX_PACKET *packet = &x->Packets[i];
-        PUCHAR data = x->Buffer + i * p->Chip.InMax;
+        PUCHAR data = x->Buffer + i * p->RxPacketStride;
         ULONG n;
 
         if (p->RxFilterPacket != NULL && packet->HasState)
@@ -531,7 +531,7 @@ static void UcRun(RDCUSR_PORT *p)
             left = x->Length - x->Offset;
             if (x->PacketCount) {
                 packet = &x->Packets[x->PacketAt];
-                data += x->PacketAt * p->Chip.InMax;
+                data += x->PacketAt * p->RxPacketStride;
                 left = packet->Bytes - x->Offset;
             }
             p->RxInUse = x;
@@ -735,21 +735,38 @@ static void UcComplete(RDCUCL_XFER *xfer)
             } else if (p->RxPacket != NULL) {
                 ULONG off;
                 for (off = 0; off < x->Length; off += p->Chip.InMax) {
-                    ULONG n = x->Length - off;
-                    int ns;
-                    UC_RX_PACKET *packet = &x->Packets[x->PacketCount++];
+                    ULONG at, n = x->Length - off;
 
                     if (n > p->Chip.InMax)
                         n = p->Chip.InMax;
-                    packet->Bytes = (AC_U16)AcChipRx(&p->Chip, x->Buffer + off, n,
-                                                    &packet->State, &ns, 1);
-                    packet->HasState = (BOOLEAN)(ns != 0);
-                    packet->Reported = FALSE;
-                    if (ns) {
-                        p->AwaitStatus = FALSE;
-                        UcOweState(p, packet->State);
+                    /* Fintek frames each character, but a malformed USB
+                       packet with an unpaired byte is dropped in full. */
+                    if (p->Chip.Family == AC_FAM_FINTEK && (n & 1))
+                        continue;
+                    for (at = 0; at < n; at += p->RxPacketStride) {
+                        int ns;
+                        ULONG span = n - at;
+                        PUCHAR slot = x->Buffer + x->PacketCount * p->RxPacketStride;
+                        PUCHAR source = x->Buffer + off + at;
+                        UC_RX_PACKET *packet = &x->Packets[x->PacketCount++];
+
+                        if (span > p->RxPacketStride)
+                            span = p->RxPacketStride;
+                        if (slot != source) {
+                            slot[0] = source[0];
+                            slot[1] = source[1];
+                        }
+                        packet->Bytes = (AC_U16)AcChipRx(&p->Chip, slot, span, &packet->State, &ns, 1);
+                        packet->HasState = (BOOLEAN)(ns != 0);
+                        packet->Reported = FALSE;
+                        if (ns) {
+                            p->AwaitStatus = FALSE;
+                            UcOweState(p, packet->State);
+                        }
                     }
                 }
+                if (!x->PacketCount)
+                    x->Length = 0;
             } else {
                 AC_U16 states[UC_STATES];
                 int ns, k;
@@ -1282,7 +1299,7 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->Cb = *cb;
         p->RxFilter = cb->Size >= sizeof(UCIF_FILTERED_RX) ?
                       ((const UCIF_FILTERED_RX *)cb)->Filter : NULL;
-        p->RxPacket = p->Chip.Family == AC_FAM_FTDI && cb->Size >= sizeof(UCIF_PACKET_RX) ?
+        p->RxPacket = p->RxPacketStride && cb->Size >= sizeof(UCIF_PACKET_RX) ?
                       ((const UCIF_PACKET_RX *)cb)->Packet : NULL;
         p->RxFilterPacket = p->RxPacket != NULL ? ((const UCIF_PACKET_RX *)cb)->FilterPacket : NULL;
         p->Open = TRUE;
@@ -1441,6 +1458,10 @@ static long UcKick(RDCUSR_PORT *p, unsigned long flags, BOOLEAN ordered, ULONG s
         if (p->IoGrant < 0)
             p->IoGrant = 0;
     }
+    /* A hold followed by a release during the control wait still
+       invalidates the reply, even if the release was published first. */
+    if (p->TxChecking && (flags & (UCK_TX_HOLD | UCK_TX_RESUME)))
+        p->TxEpoch++;
     if (flags & UCK_TX_RESUME)
         p->TxHeld = FALSE;
     if (flags & (UCK_TX | UCK_TX_RESUME))
@@ -1613,7 +1634,7 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
 {
     RDCUSR_PORT *p;
     PUCHAR at;
-    ULONG i, room, packetSlots = 0;
+    ULONG i, room, packetSlots = 0, packetStride = 0;
     const RDCUSR_MODULE *m = RdcuSrModule(inst->Family);
     UC_RX_PACKET *packets;
 
@@ -1627,8 +1648,12 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
         rx_size -= rx_size % f->InMax;
     if (rx_size == 0)
         rx_size = f->InMax;
-    if (inst->Family == AC_FAM_FTDI && f->InMax != 0)
-        packetSlots = rx_size / f->InMax;
+    if (inst->Family == AC_FAM_FTDI)
+        packetStride = f->InMax;
+    else if (inst->Family == AC_FAM_FINTEK)
+        packetStride = 2;
+    if (packetStride)
+        packetSlots = rx_size / packetStride;
     room = (sizeof(RDCUSR_PORT) + 15) & ~15UL;
     p = (RDCUSR_PORT *)RdcuClMemAlloc(room + rx_transfers * ((rx_size + 15) & ~15UL) + UC_OUT_SIZE +
                                       UC_NOTIFY_SIZE + rx_transfers * packetSlots * sizeof(*packets));
@@ -1643,6 +1668,7 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
     p->CtlOk = TRUE;
     p->RxTransfers = rx_transfers;
     p->RxSize = rx_size;
+    p->RxPacketStride = packetStride;
     p->NotifySize = (f->NotifyMax && f->NotifyMax <= UC_NOTIFY_SIZE) ? f->NotifyMax : UC_NOTIFY_SIZE;
     at = (PUCHAR)p + room;
     for (i = 0; i < rx_transfers; i++)

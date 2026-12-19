@@ -214,7 +214,7 @@ typedef struct NtPort {
     ULONG               XoffLeft, XoffTimeout, XoffStart;
     UCHAR               XoffPhase, XoffIndex;
     UCHAR               Escape;
-    BOOLEAN             PacketStatus;
+    BOOLEAN             PacketStatus, CharacterStatus;
     AC_U16              PacketState;
     ULONG               RxStat, TxStat;
     ULONG               FrameStat, OverrunStat, ParityStat;
@@ -817,7 +817,8 @@ static unsigned long NtRxFilterSpan(NT_PORT *p, AC_U16 state, UCHAR *data, ULONG
     KeAcquireSpinLock(&p->Lock, &irql);
     before = p->Flow.Status;
     /* An errored byte will be quoted as data, even if it equals XON or XOFF. */
-    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))
+    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING |
+                                    (p->CharacterStatus ? AC_SS_BREAK : 0))))
         len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
     NtXoffReceive(p, len);
     if (actions & AC_RX_KICK_TX)
@@ -986,7 +987,7 @@ static long NtRxPacket(void *ctx, unsigned long run, unsigned short state,
         AC_U16 separate = (AC_U16)(state & AC_SS_OVERRUN);
         if (len == 0)
             separate |= errors;
-        if (NtInsertStatus(p, (BOOLEAN)((changes & NT_MODEM_EVENTS) != 0),
+        if (NtInsertStatus(p, (BOOLEAN)(!p->CharacterStatus && (changes & NT_MODEM_EVENTS) != 0),
                            msr, separate, NULL, 0, &ev) < 0) {
             KeReleaseSpinLock(&p->Lock, irql);
             return -1;
@@ -1000,7 +1001,7 @@ static long NtRxPacket(void *ctx, unsigned long run, unsigned short state,
            to the final NUL of the packet (ftdi_process_packet). */
         while (n < len) {
             AC_U16 error = errors;
-            if (n + 1 != len || data[n] != 0)
+            if (!p->CharacterStatus && (n + 1 != len || data[n] != 0))
                 error &= (AC_U16)~AC_SS_BREAK;
             if (error == 0) {
                 if (NtRxPayload(p, data + n, 1, &ev) == 0)
@@ -1109,9 +1110,13 @@ static void NtSerialState(void *ctx, unsigned long run, unsigned short state)
     p->Msr = AcStateToMsr((AC_U16)p->State, state, &ev, &ce);
     if (!p->PacketStatus || (state & UCIF_SS_RX_LOST)) {
         AC_U32 before = p->RxCount;
-        /* The packet callback owns modem and line status from FTDI frames. */
+        /* FTDI packet callbacks own modem and line insertion. Fintek
+           character callbacks own line insertion; modem status is separate. */
+        AC_U16 insert = (AC_U16)(p->PacketStatus ? AC_SS_OVERRUN : state);
+        if (p->CharacterStatus && !(state & UCIF_SS_RX_LOST))
+            insert = 0;
         if (NtInsertStatus(p, (BOOLEAN)(!p->PacketStatus && (ev & NT_MODEM_EVENTS)),
-                           p->Msr, (AC_U16)(p->PacketStatus ? AC_SS_OVERRUN : state), NULL, 0, &ev) < 0) {
+                           p->Msr, insert, NULL, 0, &ev) < 0) {
             p->Errors |= AC_CE_RXOVER;
             ev |= AC_EV_ERR;
         }
@@ -1781,21 +1786,29 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         *(ULONG *)buf = 0;
         return NtDone(Irp, STATUS_SUCCESS, sizeof(ULONG));
     case IOCTL_SERIAL_SET_XOFF:
-        KeAcquireSpinLock(&p->Lock, &irql);
-        p->Flow.Status |= AC_fXoffHold;
-        p->FlowSerial++;
-        p->Kicks = (p->Kicks & ~UCK_TX_RESUME) | UCK_TX_HOLD;
-        KeReleaseSpinLock(&p->Lock, irql);
-        NtPoke(p);
-        return NtDone(Irp, STATUS_SUCCESS, 0);
     case IOCTL_SERIAL_SET_XON:
+    {
+        ULONG gen, epoch, serial, kick;
+
         KeAcquireSpinLock(&p->Lock, &irql);
-        p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
-        p->FlowSerial++;
-        p->Kicks = (p->Kicks & ~UCK_TX_HOLD) | UCK_TX | UCK_TX_RESUME;
+        if (code == IOCTL_SERIAL_SET_XOFF) {
+            p->Flow.Status |= AC_fXoffHold;
+            kick = UCK_TX_HOLD;
+        } else {
+            p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
+            kick = UCK_TX | UCK_TX_RESUME;
+        }
+        serial = ++p->FlowSerial;
+        gen = p->Gen;
+        epoch = p->Epoch;
         KeReleaseSpinLock(&p->Lock, irql);
-        NtPoke(p);
+        if (NtEnterKick(p, gen, epoch)) {
+            (void)RdcuSrKickOrdered(p->Core, kick, serial);
+            NtExit(p);
+            NtExitKick(p);
+        }
         return NtDone(Irp, STATUS_SUCCESS, 0);
+    }
     case IOCTL_SERIAL_LSRMST_INSERT:
     {
         NTSTATUS s = STATUS_SUCCESS;
@@ -2041,6 +2054,7 @@ static void NtArrived(void *Fe, const RDCUSR_PORT_INFO *Info, unsigned long MinP
     p->Kicks = 0;
     p->Caps = Info->Caps;
     p->PacketStatus = (BOOLEAN)(Info->Family == AC_FAM_FTDI);
+    p->CharacterStatus = (BOOLEAN)(Info->Family == AC_FAM_FINTEK);
     p->Limits = Info->Limits;
     p->Admit = NT_ADMIT_OPEN;
     p->Active = 0;

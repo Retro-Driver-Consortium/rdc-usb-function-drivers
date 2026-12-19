@@ -54,8 +54,13 @@ static int ArkLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok, AC_SETUP
         *step = 9;
         return ArkWrite(s, 2, 8);
     }
-    if (!ok && (*step == 6 || *step == 7 || *step == 10))
+    /* Restoring the bank and DMA does not undo partial line settings. */
+    if (*step == 10 || (!ok && *step == 7))
         return AC_STEP_FAIL;
+    if (!ok && *step == 6) {
+        *step = 9;
+        return ArkWrite(s, 2, 8);
+    }
     if (!ok && *step >= 2 && *step <= 5) {
         *step = 8;
         return ArkWrite(s, 3, c->UartLcr);

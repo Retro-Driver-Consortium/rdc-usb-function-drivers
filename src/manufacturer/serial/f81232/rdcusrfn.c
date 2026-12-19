@@ -75,13 +75,17 @@ static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
     rate = FinRate(c, lc.Rate);
     if (!FinClock(rate, &clock, &divisor))
         return AC_STEP_DONE;
+    if (*step == 7) {
+        if (ok)
+            c->UartDlab = 0;
+        return AC_STEP_FAIL;
+    }
     if (*step && !ok) {
         if (c->UartDlab) {
-            if (*step == 7) return AC_STEP_FAIL;
             *step = 6;
             return FinWrite(s, 0x123, c->UartLcr);
         }
-        return AC_STEP_DONE;
+        return AC_STEP_FAIL;
     }
     switch (*step) {
     case 0: return FinRead(s, 0x106);
@@ -139,12 +143,16 @@ static int FinStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                 result = AC_STEP_STATE;
             }
             if (c->LinePending) {
+                /* Move the pending overrun into this read. New input can
+                   queue another overrun while the control is in flight. */
                 c->LinePending = 0;
                 *step = 3;
                 return result | FinRead(s, 0x125);
             }
             return result;
         }
+        if (*step == 4 && (!ok || len != 1))
+            c->LinePending = 1; /* retry on the next periodic poll */
         break;
     case UCOP_LINE_CODING:
         return FinLine(c, data, step, ok, in, len, s);

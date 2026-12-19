@@ -631,6 +631,7 @@ typedef struct {
     UCIF_OP Op[64];
 } FAKE_PORT;
 static FAKE_PORT g_port[NPORTS];
+static ULONG g_firstFamily = AC_FAM_FTDI;
 static ULONG g_nports = NPORTS;
 
 static const RDCUCL_SETTING g_Settings[] = {
@@ -738,7 +739,7 @@ long RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *
     info->Limits.StopBits = 0x05;
     info->Limits.Parity = 0x07;
     info->Interface = n;
-    info->Family = n == 0 ? AC_FAM_FTDI : AC_FAM_CDC;
+    info->Family = n == 0 ? g_firstFamily : AC_FAM_CDC;
     return 0;
 }
 
@@ -1670,6 +1671,7 @@ static void TestXoffReceive(PDEVICE_OBJECT d)
     hf.FlowReplace |= SERIAL_AUTO_TRANSMIT;
     CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &hf, sizeof(hf)) == STATUS_SUCCESS);
     CHECK(Ctl(d, IOCTL_SERIAL_SET_XOFF, NULL, 0) == STATUS_SUCCESS);
+    CHECK(f->Kicks & UCK_TX_HOLD);
     CHECK(f->Filter(f->Cb.Context, 1, &flow[1], 1) == 0);
     RunDpcs();
     CHECK(!(f->Kicks & UCK_TX_HOLD));
@@ -1941,6 +1943,36 @@ static void TestCleanupAdmission(PDEVICE_OBJECT d)
     CHECK(Simple(d, IRP_MJ_CREATE) == STATUS_SUCCESS);
 }
 
+static void TestFintekInsert(PDEVICE_OBJECT d)
+{
+    static const UCHAR expected[] = { 'a', 0x7E, 1, 5, 'b', 'c',
+                                      0x7E, 1, 9, 'd', 0x7E, 1, 0x11, 'e' };
+    static const AC_U16 errors[] = { AC_SS_PARITY, AC_SS_FRAMING, AC_SS_BREAK };
+    static const UCHAR data[] = { 'b', 'd', 'e' };
+    FAKE_PORT *f = &g_port[0];
+    UCHAR escape = 0x7E;
+    NTSTATUS status;
+    PIRP read;
+    unsigned i;
+
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &escape, sizeof(escape)) == STATUS_SUCCESS);
+    CHECK(f->Packet != NULL);
+    if (f->Packet == NULL)
+        return;
+    for (i = 0; i < sizeof(data); i++)
+        State(0, errors[i]);
+    CHECK(Rx(0, "a", 1) == 1);
+    for (i = 0; i < sizeof(data); i++) {
+        CHECK(f->Packet(f->Cb.Context, 1, errors[i], 1, &data[i], 1) == 1);
+        if (i == 0)
+            CHECK(Rx(0, "c", 1) == 1);
+    }
+    read = Rw(d, IRP_MJ_READ, sizeof(expected), NULL, &status);
+    RunDpcs();
+    CHECK(read->Completed == 1 && read->IoStatus.Information == sizeof(expected) &&
+          memcmp(read->AssociatedIrp.SystemBuffer, expected, sizeof(expected)) == 0);
+}
+
 static void TestRemoval(PDEVICE_OBJECT d0, PDEVICE_OBJECT d1)
 {
     NTSTATUS s;
@@ -1996,10 +2028,12 @@ static void TestRemoval(PDEVICE_OBJECT d0, PDEVICE_OBJECT d1)
     ndevs = g_ndevs;
     g_port[0].Gone = g_port[1].Gone = 0;
     g_minPortStored = 0;
+    g_firstFamily = AC_FAM_FINTEK;
     CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
     CHECK(g_ndevs == ndevs);
     CHECK(DevOfLink("COM3") != NULL && DevOfLink("COM4") != NULL);
     CHECK(Simple(DevOfLink("COM3"), IRP_MJ_CREATE) == STATUS_SUCCESS);
+    TestFintekInsert(DevOfLink("COM3"));
     CHECK(Simple(DevOfLink("COM3"), IRP_MJ_CLOSE) == STATUS_SUCCESS);
     CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
     CHECK(g_fdo->Deleted == 1);

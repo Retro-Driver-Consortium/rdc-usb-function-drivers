@@ -1029,21 +1029,26 @@ static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 i
 
     switch (fn) {
     case RDCUSR_VX_SETXOFF:
-        VP_LOCK(f);
-        p->Flow.Status |= AC_fXoffHold;
-        p->FlowSerial++;
-        p->Kick = (p->Kick & ~UCK_TX_RESUME) | UCK_TX_HOLD;
-        VP_UNLOCK(f);
-        UvSchedule(p);
-        return UvOk(p);
     case RDCUSR_VX_SETXON:
+    {
+        AC_U32 serial, kick;
+
         VP_LOCK(f);
-        p->Flow.Status &= ~AC_fXoffHold;
-        p->FlowSerial++;
-        p->Kick = (p->Kick & ~UCK_TX_HOLD) | UCK_TX | UCK_TX_RESUME;
+        if (fn == RDCUSR_VX_SETXOFF) {
+            p->Flow.Status |= AC_fXoffHold;
+            kick = UCK_TX_HOLD;
+        } else {
+            p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
+            kick = UCK_TX | UCK_TX_RESUME;
+        }
+        serial = ++p->FlowSerial;
         VP_UNLOCK(f);
-        UvSchedule(p);
+        if (VpEnter(p)) {
+            (void)RdcuSrKickOrdered(p->Core, kick, serial);
+            VpExit(p);
+        }
         return UvOk(p);
+    }
     case RDCUSR_VX_SETRTS:
     case RDCUSR_VX_CLRRTS:
     case RDCUSR_VX_SETDTR:

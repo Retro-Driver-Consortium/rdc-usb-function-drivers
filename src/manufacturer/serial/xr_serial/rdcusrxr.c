@@ -175,10 +175,23 @@ static int XrConfigure(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
     AC_U32 disable = c->Part == XR_V141X ? 2 : 1;
     AC_U32 end = disable + (op == UCOP_FLOW ? 2 : (c->Part == XR_V141X ? 8 : 1));
     AC_U32 at;
+    AC_U32 enable = c->Part == XR_V141X ? 3 : 1;
+    AC_U32 recovery = end + enable + 1;
+
+    /* A failed re-enable cannot be hidden by subsequent writes. After a
+       settings failure, re-enable if possible but retire the partial session. */
+    if (*step && !ok) {
+        if (*step > end)
+            return AC_STEP_FAIL;
+        *step = recovery;
+    }
+    if (*step >= recovery) {
+        if (*step == recovery + enable)
+            return AC_STEP_FAIL;
+        return XrEnable(c, s, *step - recovery);
+    }
     if (*step < disable)
         return XrDisable(c, s, *step);
-    if (!ok && *step < end)
-        *step = end;
     if (*step >= end)
         return XrEnable(c, s, *step - end);
     at = *step - disable;
