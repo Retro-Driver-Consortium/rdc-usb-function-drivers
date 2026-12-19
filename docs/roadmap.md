@@ -1755,13 +1755,19 @@ Superseded by question 1343. The answer above is kept as history.
 1461. **Statuses and counts** (record 0112, section 6.5). (a) No change of the slot interface; DOS translates the collapsed statuses as they are and its CD packet gives the slot's count on every mapping after dispatch; (b) a reason field on the request and a gone or kept flag in `SCSI_SLOT_INFO`. **Recommended: (a)**: (b) changes structures rdc-usb-windows's NT side also builds. **Decided under the maintainers' standing instruction**: the recommended option taken, pending an independent review, not a pick of the maintainers: (a).
 
 
-1462. **A port driver VxD for the serial VCOMM side** (record 0038, section 11; task 9.5). (a) A small dynamic VxD named by each port's Ports-class devnode, the port functions in the image, the devnode-0 registration removed; (b) keep the direct add. **Recommended: (a)**: the system's own route; the numbers cannot be coordinated and the ports cannot be seen by the system otherwise. **Decided under the maintainers' standing instruction**: the recommended option taken, pending an independent review: (a).
+1462. **A port driver VxD for the serial VCOMM side** (record 0038, section 11; task 9.5). (a) A small dynamic VxD named by each port's Ports-class devnode, the port functions in the image, the devnode-0 registration removed; (b) keep the direct add. **Recommended: (a)**: the system's own route; the numbers cannot be coordinated and the ports cannot be seen by the system otherwise. **Decided under the maintainers' standing instruction**: the recommended option taken, pending an independent review: (a). The file name `rdcusrpd.vxd` and the Ports entry's hardware id `RDCUSER\PORT` are accepted (maintainers: "Accept drafts (Recommended)"), the names-to-avoid check made: no collision.
 
 1463. **How the VxD reaches the image** (record 0038, section 11.2; task 9.5). (a) The image's named device answers one control request with the address of its `DriverControl`, opened through NTKERN's file services; (b) the image loads the VxD; (c) a copy of the port functions in the VxD. **Recommended: (a)**. **Decided under the maintainers' standing instruction**, pending an independent review: (a).
 
 1464. **Serial port names and numbers on 95, 98 and ME** (record 0038, section 11.4; task 9.5). (a) Chosen against `SERIALCOMM` and the Ports devnodes' `PortName`, kept for the adapter, written to `PortName`, `FriendlyName` and `SERIALCOMM`; (b) by the side alone. **Recommended: (a)**. **Decided under the maintainers' standing instruction**, pending an independent review: (a).
 
 1465. **The switch, Win16 and the DOS box for the serial VCOMM side** (record 0038, section 11.5; task 9.5). (a) The switch kept, Win16 by the same port driver, the DOS box's UART access a limit; (b) also a virtual UART. **Recommended: (a)**. **Decided under the maintainers' standing instruction**, pending an independent review: (a).
+
+1466. **Binding the common bridges by id on 98 and ME** (`rdcuser9.inf`; task 9.5 and the serial shortcomings). (a) FTDI 6001 and 6010 and CP210x EA60 bind by id; (b) manual selection only, as now. **Answered by the maintainers** (maintainers: "Bind by id (Recommended)"): (a).
+
+1467. **More ids for the chips already supported** (serial shortcomings 3.1 and 3.2). (a) The FT232R alternative id, FT4232HA, FT8U100AX with its SIO part, the rebadged PL2303 ids and the further CP210x ids, in the module tables and the INFs; (b) none. **Answered by the maintainers** (maintainers: "Add all (Recommended)"): (a).
+
+1468. **New USB serial families** (serial shortcomings 3.4). (a) MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar, as modules of the serial core; the families that need a firmware download (Keyspan, TI 3410, Digi) not done; (b) fewer. **Answered by the maintainers** (maintainers: "Include MosChip/Exar now" and the list above): (a).
 
 ## Superseded
 

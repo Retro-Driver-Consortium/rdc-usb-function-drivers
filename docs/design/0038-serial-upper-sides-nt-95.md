@@ -355,3 +355,4 @@ Host, red first: the chooser against a list in use and a kept number; the front 
 - **1463. How the VxD reaches the image** (section 11.2): (a).
 - **1464. Names and numbers** (section 11.4): (a).
 - **1465. The switch, Win16 and the DOS box** (section 11.5): (a).
+- **1466 to 1468.** The maintainers' answers: the common bridges bind by id on 98 and ME, the extra ids of the supported chips are added, and the families MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar are added (roadmap questions 1466 to 1468).
