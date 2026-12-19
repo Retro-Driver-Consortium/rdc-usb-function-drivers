@@ -71,7 +71,7 @@ def sections(path):
     check(data.count(b"\r\n") == data.count(b"\n") == data.count(b"\r"),
           "%s: not CRLF" % path)
     check(all(b < 0x80 for b in data), "%s: not ASCII" % path)
-    check(all(b >= 0x20 or b in (9, 10, 13) for b in data),
+    check(all(0x20 <= b < 0x7F or b in (9, 10, 13) for b in data),
           "%s: a control byte" % path)
     out, cur = {}, None
     for raw in data.decode("ascii", "replace").split("\r\n"):

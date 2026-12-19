@@ -168,13 +168,14 @@ static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
 {
     AC_U32 i;
 
-    if (op == AC_OP_CLOSE) {
-        /* Cleanup may have been unable to queue a break end or a line drop.
-           The engine only queues UCOP_BREAK for a CDC port with ACM D2. */
+    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {
+        /* Cleanup can miss the break end. If it fails at close, the
+           next open must try again so break does not outlive its session. */
         if (*step == 0 && (c->Flags & AC_CF_BREAK))
             return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);
-        if (*step <= 1) {
+        if (*step == 1 && ok)
             c->Flags &= (AC_U8)~AC_CF_BREAK;
+        if (op == AC_OP_CLOSE && *step <= 1) {
             *step = 1;
             return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
         }

@@ -1855,7 +1855,7 @@
         518
       ],
       "sha1": "f51df67595be4f836af22f7a833ebc98ae27bb91",
-      "text": "            if (!ok || inLen < 1)\n                c->Part = AC_PL_G;\n            else if (c->BcdDevice == 0x0300)\n                c->Part = AC_PL_TA;\n            else if (c->BcdDevice == 0x0500)\n                c->Part = AC_PL_TB;\n            else\n                c->Part = AC_PL_HX;",
+      "text": "            /* G does not answer 0x8080, so a failed probe selects its\n               request set and skips the legacy initialization. */\n            if (!ok || inLen < 1)\n                c->Part = AC_PL_G;\n            else if (c->BcdDevice == 0x0300)\n                c->Part = AC_PL_TA;\n            else if (c->BcdDevice == 0x0500)\n                c->Part = AC_PL_TB;\n            else\n                c->Part = AC_PL_HX;",
       "reason": "Record 0013, section 17: Use HX for an unrecognised revision that answers the legacy probe."
     },
     {
@@ -1891,7 +1891,7 @@
         379
       ],
       "sha1": "bda04a4703d0e4c228a5508a85747c834636c6b7",
-      "text": "\n    if (op == AC_OP_CLOSE) {\n        /* Cleanup may have been unable to queue a break end or a line drop.\n           The engine only queues UCOP_BREAK for a CDC port with ACM D2. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step <= 1) {\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
+      "text": "\n    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {\n        /* Cleanup can miss the break end. If it fails at close, the\n           next open must try again so break does not outlive its session. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step == 1 && ok)\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n        if (op == AC_OP_CLOSE && *step <= 1) {\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
       "reason": "Track completed break requests and clear an active break before dropping DTR and RTS on close."
     },
     {

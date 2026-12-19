@@ -78,7 +78,7 @@
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
    "destination": "UcResets",
-   "note": "in Work; RdcuClPipeReset ends what is on the pipe"
+   "note": "in Work; the reset drains the pipe while its handle is pinned against a device reset"
   },
   {
    "file": "ucio.c",

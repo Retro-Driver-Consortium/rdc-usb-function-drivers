@@ -154,6 +154,8 @@ static int StepPl(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
                 return PlRead(c, s, 0x8080);      /* Earlier parts answer it, the G series does not. */
             *step = 1;
         } else if (*step == 1 && c->Part == AC_PL_PROBE) {
+            /* G does not answer 0x8080, so a failed probe selects its
+               request set and skips the legacy initialization. */
             if (!ok || inLen < 1)
                 c->Part = AC_PL_G;
             else if (c->BcdDevice == 0x0300)

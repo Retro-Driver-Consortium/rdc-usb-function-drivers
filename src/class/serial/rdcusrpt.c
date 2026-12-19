@@ -219,6 +219,15 @@ static BOOLEAN UcSettingsOwed(RDCUSR_PORT *p)
 
 /* ---- submitting ------------------------------------------------------------ */
 
+/* A reset can succeed without the pipe having recovered. Lock held. */
+static void UcRxHalt(RDCUSR_PORT *p)
+{
+    if (!p->RxHalted && p->RxResets >= UC_RESET_TRIES)
+        UcOweState(p, (AC_U16)(p->LastLines | AC_SS_OVERRUN));
+    p->RxHalted = TRUE;
+    RdcuClWakeWork(p->Host);
+}
+
 /* A halted notification can leave half a packet sequence behind. Lock held. */
 static void UcNotifyHalt(RDCUSR_PORT *p)
 {
@@ -253,12 +262,10 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
             p->TxHalted = TRUE;         /* its bytes are lost: no more are pulled until a reset */
             RdcuClWakeWork(p->Host);
         } else if (st != RDCUCL_E_REFUSED && st != RDCUCL_E_BUSY) {
-            if (x->Kind == UC_X_IN) {
-                p->RxHalted = TRUE;
-                RdcuClWakeWork(p->Host);
-            } else {
+            if (x->Kind == UC_X_IN)
+                UcRxHalt(p);
+            else
                 UcNotifyHalt(p);
-            }
         }
         if (x->Kind == UC_X_OUT) {
             p->DoneCount++;             /* nothing in flight, nothing sent */
@@ -547,8 +554,7 @@ static void UcComplete(RDCUCL_XFER *xfer)
             }
             p->RxResets = 0;
         } else if (!quiet) {
-            p->RxHalted = TRUE;
-            RdcuClWakeWork(p->Host);
+            UcRxHalt(p);
         }
         break;
     case UC_X_OUT:
@@ -723,19 +729,29 @@ static void UcResets(RDCUSR_PORT *p)
     RDCUCL_STATUS rs = RDCUCL_OK, ts = RDCUCL_OK, ns = RDCUCL_OK;
     BOOLEAN again = FALSE;
     RDCUCL_TOKEN t = RdcuClLock(p->Host);
+    ULONG gen = p->OpenGen;
 
     if (!p->Suspended && !p->Gone && p->Open && !p->Closing) {
         if (p->RxHalted && p->RxResets < UC_RESET_TRIES) rx = p->InPipe;
         if (p->TxHalted && p->TxResets < UC_RESET_TRIES) tx = p->OutPipe;
         if (p->NotifyHalted && p->NotifyResets < UC_RESET_TRIES) notify = p->NotifyPipe;
     }
-    RdcuClUnlock(p->Host, t);
-    if (rx == NULL && tx == NULL && notify == NULL)
+    if (rx == NULL && tx == NULL && notify == NULL) {
+        RdcuClUnlock(p->Host, t);
         return;
+    }
+    /* ResetBegin waits for calls that still hold pipe handles. */
+    p->Goings++;
+    RdcuClUnlock(p->Host, t);
     if (rx != NULL) rs = RdcuClPipeReset(rx);
     if (tx != NULL) ts = RdcuClPipeReset(tx);
     if (notify != NULL) ns = RdcuClPipeReset(notify);
     t = RdcuClLock(p->Host);
+    p->Goings--;
+    if (p->Suspended || p->Gone || !p->Open || p->Closing || gen != p->OpenGen) {
+        RdcuClUnlock(p->Host, t);
+        return;
+    }
     if (rx != NULL) {
         p->RxResets++;
         if (rs == RDCUCL_E_KEPT) p->RxResets = UC_RESET_TRIES;
@@ -1316,10 +1332,9 @@ void UcPortSuspend(RDCUSR_PORT *p)
     RdcuClUnlock(p->Host, t);
 }
 
-/* After UcPortSuspend: waits until no submit prepared before it is still on
-   its way, so that none is accepted after the pipes are cancelled or the
-   device reset has closed them. On one processor there is nothing to wait
-   for; elsewhere a submit never waits. */
+/* After UcPortSuspend: waits for submits and pipe resets that could
+   still reach pipes about to be drained or closed. The device reset
+   gate refuses these calls while ResetBegin waits. */
 void UcPortSettle(RDCUSR_PORT *p)
 {
     for (;;) {

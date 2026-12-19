@@ -771,16 +771,6 @@ static void TestFtdiRevisions(void)
         CHECK(Is(&s, 0x40, 3, 0xC068, 0x0202, 0));
     }
 
-    Dev(d, 0x0403, 0x6010, 0x0200, 0x9900, 0, 64, 0);
-    for (i = 0; i < 3; i++) {
-        AC_U8 iface = (AC_U8)(i == 2 ? 1 : 0);
-        AcChipSetup(&c, AC_FAM_FTDI, d, iface, 64);
-        c.InterfaceCount = (AC_U8)(i == 0 ? 1 : 2);
-        step = 0;
-        CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &state) == AC_STEP_DONE);
-        CHECK(c.Channel == i && c.Limits.MaxBaud == 3000000);
-    }
-
     Dev(d, 0x0403, 0x8372, 0x0110, 0x0100, 0, 8, 0);
     AcChipSetup(&c, AC_FAM_FTDI, d, 0, 64);
     CHECK(c.Channel == 0 && c.Limits.MinBaud == 300 && c.Limits.MaxBaud == 115200);
@@ -1024,7 +1014,7 @@ static void TestPl2303Revisions(void)
         step = 0;
         CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, NULL, 0, &s, &state) == AC_STEP_SEND);
         CHECK(Is(&s, 0xC0, 1, 0x8080, 0, 1));
-        step = 1;
+        step++;
         if (i == 0) {
             CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 0, NULL, 0, &s, &state) == AC_STEP_DONE);
             CHECK(c.Part == AC_PL_G && c.Limits.MaxBaud == 12000000);
@@ -1032,6 +1022,9 @@ static void TestPl2303Revisions(void)
             CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, &answer, 1, &s, &state) == AC_STEP_SEND);
             CHECK(c.Part == AC_PL_HX && c.Limits.MaxBaud == 6000000);
             CHECK(Is(&s, 0xC0, 1, 0x8484, 0, 1));
+            step++;
+            CHECK(Step(&c, AC_OP_INIT, 0, NULL, &step, 1, &answer, 1, &s, &state) == AC_STEP_SEND);
+            CHECK(Is(&s, 0x40, 1, 0x0404, 0, 0));
         }
     }
 }

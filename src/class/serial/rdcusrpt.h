@@ -83,7 +83,7 @@ struct RdcuSrPort {
     BOOLEAN         RunActive;
     ULONG           Run;            /* the token of the run in progress, or of the last */
     ULONG           Calls;          /* entries in progress, waited for by Detach */
-    ULONG           Goings;         /* submits in progress, waited for by Detach */
+    ULONG           Goings;         /* submits and pipe resets holding pipe handles */
     ULONG           ClosesLeft;     /* closes still queued or running */
     UCIF_CALLBACKS  Cb;
 

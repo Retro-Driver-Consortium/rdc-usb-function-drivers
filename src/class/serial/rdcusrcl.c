@@ -149,8 +149,8 @@ static void SrDeferred(RDCUCL_INST *inst)
         UcPortTick(inst->Ports[i]);
 }
 
-/* Every port suspended first, then no submit prepared before left on its way:
-   one held past the reset would name a pipe the reset has closed. */
+/* Suspend every port before waiting for calls with a pipe handle so
+   that none can still name a pipe when the device reset closes it. */
 static void SrResetBegin(RDCUCL_INST *inst)
 {
     ULONG i;

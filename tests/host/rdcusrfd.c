@@ -89,6 +89,15 @@ void FakeSrFtdi(USHORT bcd)
     Ep(0x02, 2, 64, 0);
 }
 
+void FakeSrFtdiDual(USHORT bcd)
+{
+    FakeSrFtdi(bcd);
+    FakeSrDevice[10] = 0x10;
+    If(1, 0, 2, 0xFF, 0xFF);
+    Ep(0x82, 2, 64, 0);
+    Ep(0x03, 2, 64, 0);
+}
+
 void FakeSrPl2303(USHORT bcd_usb, USHORT bcd, UCHAR cls)
 {
     Dev(0x067B, 0x2303, bcd_usb, bcd, cls);

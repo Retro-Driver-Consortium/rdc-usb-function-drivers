@@ -47,6 +47,7 @@ extern FAKE_SR FakeSr;
    interfaces given to the core (FakeLe.IfMask); after FakeLeReset. */
 void FakeSrCdc(ULONG functions, UCHAR data_alt, USHORT notify_max);
 void FakeSrFtdi(USHORT bcd);
+void FakeSrFtdiDual(USHORT bcd);
 void FakeSrPl2303(USHORT bcd_usb, USHORT bcd, UCHAR cls);
 void FakeSrCp210x(UCHAR part, UCHAR interfaces);
 void FakeSrCh34x(UCHAR version);

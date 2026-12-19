@@ -363,6 +363,23 @@ static void TestAttach(void)
     CHECK(Attach() == RDCUCL_OK && FakeSr.Count == 0);
     CHECK(RdcuSrPortInfo(g_i, 0, &info) == RDCUCL_OK && info.Family == AC_FAM_FTDI && (info.Caps & UCIF_CAP_PAIRFLOW));
     End();
+    /* Channel 1 is interface A on an unrecognized dual-interface part.
+       The configuration describes two interfaces even though only A is assigned. */
+    for (k = 0; k < 3; k++) {
+        Begin();
+        if (k == 0)
+            FakeSrFtdi(0x9900);
+        else {
+            FakeSrFtdiDual(0x9900);
+            FakeLe.IfMask = 1UL << (k - 1);
+        }
+        CHECK(Attach() == RDCUCL_OK && RdcuSrPortCount(g_i) == 1);
+        CHECK(Open(&g_u, 0) == 0);
+        Settle();
+        CHECK(FakeSrIs(0, 0x40, 0, 0, k, 0));
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+    }
     Begin(); FakeSrPl2303(0x0110, 0x0300, 0);
     CHECK(Attach() == RDCUCL_OK && FakeSr.Count == 11 && FakeSrIs(10, 0x40, 1, 2, 0x44, 0));
     End();
@@ -491,6 +508,7 @@ static void TestHaltState(ULONG endpoint)
 
 static void TestHalts(void)
 {
+    static const UCHAR dsr[10] = { 0xA1, 0x20, 0, 0, 0, 0, 2, 0, AC_SS_DSR, 0 };
     int k;
 
     Begin(); FakeSrCdc(1, 0, 16);
@@ -500,14 +518,16 @@ static void TestHalts(void)
     Settle();
     CHECK(FakeLe.PipeResets == 1 && Queued(0x81) == 8 && g_u.States == 0);
     FakeSrIn(0x81, "ok", 2);
+    CHECK(FakeSrIn(0x83, dsr, sizeof(dsr)) && g_u.States == 1);
     for (k = 0; k < 3; k++) {
         FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0);
         Settle();
-        CHECK(Queued(0x81) == 8);
+        CHECK(Queued(0x81) == 8 && g_u.States == 1);
     }
     FakeLeComplete(FakeSrPipe(0x81), RDCUCL_E_STALL, 0);
     Settle();
     CHECK(FakeLe.PipeResets == 4 && Queued(0x81) < 8);      /* three without a byte: left halted */
+    CHECK(g_u.States == 2 && g_u.Last == (AC_SS_DSR | AC_SS_OVERRUN));
     Send(&g_u, "out", 3);
     CHECK(Queued(0x02) == 1);                               /* the other way still runs */
     FakeLeComplete(FakeSrPipe(0x02), RDCUCL_E_STALL, 0);
@@ -597,6 +617,24 @@ static void TestOps(void)
     Settle();
     n = FakeSr.Count;
     CHECK(FakeSrIs(n - 2, 0x21, 0x23, 0, 0, 0) && FakeSrIs(n - 1, 0x21, 0x22, 0, 0, 0));
+    End();
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    n = FakeSr.Count;
+    FakeSr.FailAt = 2;
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    FakeLeCancelWork();
+    Settle();
+    CHECK(FakeSr.FailAt == 0 && FakeSrIs(n + 1, 0x21, 0x23, 0, 0, 0) &&
+          FakeSrIs(n + 2, 0x21, 0x22, 0, 0, 0));
+    n = FakeSr.Count;
+    CHECK(Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeSr.Count == n + 1 && FakeSrIs(n, 0x21, 0x23, 0, 0, 0));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
 
     /* Break only where it can be sent; a failed request does not stop the queue. */
@@ -947,6 +985,61 @@ static void GoingReturns(void)
         g_going_phase = FakeLe.ResetPhase;
         g_u.Port->Goings--;
     }
+}
+
+static void PipeResetUnlocked(void)
+{
+    ClFhAfterUnlock = 0;
+    /* ResetBegin must wait before it can let the lower edge close the pipes. */
+    CHECK(g_u.Port->Goings != 0);
+}
+
+static void PeerResetBegins(void)
+{
+    PipeResetUnlocked();
+    FakeLe.ResetPhase = FAKE_RESET_BEGIN;
+    /* The peer has suspended the port and is waiting for the pin. */
+    UcPortSuspend(g_u.Port);
+}
+
+static void TestPipeResetPin(void)
+{
+    static const UCHAR endpoints[] = { 0x81, 0x02, 0x83 };
+    ULONG k, nb;
+
+    for (k = 0; k < sizeof(endpoints); k++) {
+        Begin(); FakeSrCdc(1, 0, 16);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        if (endpoints[k] == 0x02)
+            Send(&g_u, "out", 3);
+        CHECK(FakeLeComplete(FakeSrPipe(endpoints[k]), RDCUCL_E_STALL, 0));
+        ClFhEnter(&g_h, CLFH_ENT_WORK);
+        ClFhAfterUnlock = PipeResetUnlocked;
+        CHECK(RdcuSrClass.Work(g_i, &nb) == RDCUCL_WORK_IDLE);
+        ClFhLeave(&g_h, CLFH_ENT_WORK);
+        CHECK(ClFhAfterUnlock == 0 && g_u.Port->Goings == 0 && FakeLe.PipeResets == 1);
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+    }
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLeComplete(FakeSrPipe(0x83), RDCUCL_E_STALL, 0));
+    ClFhEnter(&g_h, CLFH_ENT_WORK);
+    ClFhAfterUnlock = PeerResetBegins;
+    CHECK(RdcuSrClass.Work(g_i, &nb) == RDCUCL_WORK_IDLE);
+    ClFhLeave(&g_h, CLFH_ENT_WORK);
+    CHECK(g_u.Port->Goings == 0 && g_u.Port->NotifyResets == 0 && FakeLe.PipeResets == 0);
+    FakeLe.ResetPhase = FAKE_RESET_NONE;
+    CHECK(DevReset() == RDCUCL_OK);
+    Settle();
+    CHECK(Queued(0x83) == 1 && FakeLeComplete(FakeSrPipe(0x83), RDCUCL_E_STALL, 0));
+    Settle();
+    CHECK(g_u.Port->NotifyResets == 1 && FakeLe.PipeResets == 1 && Queued(0x83) == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
 }
 
 static void TestSleep(void)
@@ -1523,6 +1616,7 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestOps();
     TestNotify();
     TestChips();
+    TestPipeResetPin();
     TestSleep();
     TestSessions();
     TestDetach();
