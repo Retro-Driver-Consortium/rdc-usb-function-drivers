@@ -761,7 +761,6 @@ static void TestChipIds(void)
     CHECK(AcChipFamily(0x10C4, 0xEA7A) == AC_FAM_CP210X);
     CHECK(AcChipFamily(0x10C4, 0xEA7B) == AC_FAM_CP210X);
     CHECK(AcChipFamily(0x10C4, 0xEA80) == AC_FAM_CDC);
-    CHECK(AcChipFamily(0x10C4, 0x80A9) == AC_FAM_CP210X);
     CHECK(AcChipFamily(0x1A86, 0x7523) == AC_FAM_CH341);
     CHECK(AcChipFamily(0x1A86, 0x5523) == AC_FAM_CH341);
     CHECK(AcChipFamily(0x4348, 0x5523) == AC_FAM_CH341);
@@ -831,6 +830,18 @@ static void TestFtdi(void)
     CHECK(AcFtdi2232hDivisor(115200, 120000000) == 0x2C068);   /* 104.125, 12 MHz */
     CHECK(AcFtdi2232hDivisor(12000000, 120000000) == 0x20000);
     CHECK(AcFtdi232amDivisor(9600, 48000000) == 0x4138);       /* .5 is 0x4000 on the AM */
+
+    /* SIO and AM have no latency timer. */
+    Dev(d, 0x0403, 0x8372, 0x0110, 0x0100, 0, 64, 0);
+    AcChipSetup(&c, AC_FAM_FTDI, d, 0, 64);
+    step = 1;
+    CHECK(c.Part == AC_FT_SIO &&
+          Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);
+    Dev(d, 0x0403, 0x6001, 0x0110, 0x0200, 0, 64, 0);
+    AcChipSetup(&c, AC_FAM_FTDI, d, 0, 64);
+    step = 1;
+    CHECK(c.Part == AC_FT_AM &&
+          Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);
 
     /* FT-X, one port: channel 1. */
     Dev(d, 0x0403, 0x6015, 0x0200, 0x1000, 0, 64, 3);
@@ -1167,9 +1178,11 @@ static void TestPl2303(void)
     step = 1;
     Step(&c, UCOP_FLOW, UCIF_FLOW_CTS, NULL, &step, 1, in, 1, &s, &st);
     CHECK(Is(&s, 0x40, 0x01, 0, 0x01, 0));
-    step = 1;                                        /* a failed read writes nothing */
+    step = 1;                                        /* a failed read writes once */
     CHECK(Step(&c, UCOP_FLOW, UCIF_FLOW_CTS, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_SEND &&
           Is(&s, 0x21, 0x22, 2, 0, 0));
+    step++;
+    CHECK(Step(&c, UCOP_FLOW, UCIF_FLOW_CTS, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);
     step = 0;
     Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st);
     CHECK(Is(&s, 0x21, 0x23, 0, 0, 0));
@@ -1443,6 +1456,14 @@ static void TestCp210x(void)
     CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_SEND);
     step = 2;
     CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 3, &s, &st) == AC_STEP_DONE);
+
+    step = 1;
+    Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 1, &s, &st);
+    memset(in, 0, sizeof(in));
+    in[0] = 0x08;
+    step = 2;
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 19, &s, &st) == AC_STEP_STATE &&
+          (st & AC_SS_OVERRUN));
 
     /* CP2108: the AN205 table below 1 Mbit/s. */
     Dev(d, 0x10C4, 0xEA71, 0x0200, 0x0100, 0, 64, 0);
@@ -1750,6 +1771,14 @@ static void TestCh341(void)
     in[0] = 0x31; in[1] = 0;
     r = Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);
     CHECK(r == AC_STEP_SEND && c.Part == 0x31 && Is(&s, 0xC0, 0x95, 0x0005, 0, 2));
+
+    /* A failed NUL write still restores the working divisor. */
+    c.Flags |= AC_CF_CHLIMIT;
+    Lc7(lc, 110, 0, 0, 8);
+    step = 2;
+    r = Step(&c, UCOP_BREAK, 0xFFFF, lc, &step, 0, NULL, 0, &s, &st);
+    CHECK(r == AC_STEP_SEND && step == 3 &&
+          Is(&s, 0x40, 0x9A, 0x1312, (AC_U16)(AcCh341DivisorLimited(110) | 0x80), 0));
 
     /* Only a STALL of the BREAK read marks a restricted part. One that fails
        otherwise (a timeout) or comes back short is read again, three times in

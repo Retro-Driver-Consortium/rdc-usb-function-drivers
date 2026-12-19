@@ -30,6 +30,7 @@
 #include "rdcuplat.h"
 #include "rdcusrwd.h"
 #include "rdcusrnp.h"
+#include "rdcusrch.h"
 #include "rdcusrvp.h"
 
 static int g_fail, g_checks;
@@ -613,6 +614,8 @@ typedef struct {
     ULONG Caps;
     int Open, Opens, Closes, BusyLeft, FullLeft, Gone, ClosedAfterDetach;
     UCIF_CALLBACKS Cb;
+    UCIF_RX_FILTER Filter;
+    long (*Packet)(void *, unsigned long, unsigned short, int, const unsigned char *, unsigned long);
     AC_DCB LastDcb;
     unsigned long LastMask;
     int SetStates;
@@ -729,6 +732,7 @@ long RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *
     info->Limits.StopBits = 0x05;
     info->Limits.Parity = 0x07;
     info->Interface = n;
+    info->Family = n == 0 ? AC_FAM_FTDI : AC_FAM_CDC;
     return 0;
 }
 
@@ -746,10 +750,12 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
     if (f->Open) {
         return RDCUSR_E_BUSY;
     }
-    CHECK(cb->Size == sizeof(UCIF_FILTERED_RX) && cb->RxData != NULL && cb->TxPull != NULL &&
+    CHECK(cb->Size >= sizeof(UCIF_FILTERED_RX) && cb->RxData != NULL && cb->TxPull != NULL &&
           cb->TxDone != NULL && cb->SerialState != NULL && cb->Gone != NULL &&
           ((const UCIF_FILTERED_RX *)cb)->Filter != NULL);
     f->Cb = *cb;
+    f->Filter = ((const UCIF_FILTERED_RX *)cb)->Filter;
+    f->Packet = cb->Size >= sizeof(UCIF_PACKET_RX) ? ((const UCIF_PACKET_RX *)cb)->Packet : NULL;
     f->Open = 1;
     f->Opens++;
     return 0;
@@ -1481,6 +1487,257 @@ static void TestMisc(PDEVICE_OBJECT d)
     CHECK(s == STATUS_SUCCESS && ((SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer)->TransmittedCount > 0);
 }
 
+static unsigned long RxCounted(unsigned char ch)
+{
+    FAKE_PORT *f = &g_port[0];
+
+    CHECK(f->Filter(f->Cb.Context, 1, &ch, 1) == 1);
+    return Rx(0, (const char *)&ch, 1);
+}
+
+static void TestXoffCounter(PDEVICE_OBJECT d)
+{
+    SERIAL_XOFF_COUNTER xc = { 50, 2, 0x13 };
+    ULONG purge = SERIAL_PURGE_RXCLEAR;
+    NTSTATUS s;
+    PIRP irp, wr, next;
+    unsigned char tx[4];
+    PDRIVER_CANCEL cancel;
+
+    CHECK(Ctl(d, IOCTL_SERIAL_XOFF_COUNTER, NULL, 0) == STATUS_BUFFER_TOO_SMALL);
+    wr = Rw(d, IRP_MJ_WRITE, 1, "w", &s);
+    RunDpcs();
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_PENDING && !irp->Completed);
+    xc.XoffChar = 0x14;
+    next = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_PENDING && !next->Completed);
+    xc.XoffChar = 0x13;
+    CHECK(RxCounted('a') == 1 && RxCounted('b') == 1 && !irp->Completed);
+    CHECK(Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 'w');
+    Sent(0, 1);
+    CHECK(wr->Completed && !irp->Completed);
+    CHECK(Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 0x13);
+    Sent(0, 1);
+    CHECK(irp->Completed && irp->IoStatus.Status == STATUS_SERIAL_MORE_WRITES);
+    CHECK(Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 0x14);
+    Sent(0, 1);
+    CHECK(RxCounted('c') == 1 && !next->Completed);
+    CHECK(RxCounted('d') == 1 && next->Completed == 1 &&
+          next->IoStatus.Status == STATUS_SUCCESS && next->IoStatus.Information == 0);
+
+    tx[0] = 'i';
+    CHECK(Ctl(d, IOCTL_SERIAL_IMMEDIATE_CHAR, tx, 1) == STATUS_SUCCESS);
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    RunDpcs();
+    CHECK(s == STATUS_PENDING && Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 'i');
+    Sent(0, 1);
+    CHECK(Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 0x13);
+    Sent(0, 1);
+    Advance(49);
+    CHECK(!irp->Completed);
+    Advance(1);
+    CHECK(irp->Completed == 1 && irp->IoStatus.Status == STATUS_SERIAL_COUNTER_TIMEOUT);
+
+    {
+        ULONG now = g_now;
+
+        g_now = 0;
+        xc.Timeout = 0xFFFFFFFFUL;
+        irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+        RunDpcs();
+        RunDpcs();
+    CHECK(s == STATUS_PENDING && Pull(0, tx, sizeof(tx)) == 1);
+        Sent(0, 1);
+        Advance(0x7FFFFFFFUL);
+        CHECK(!irp->Completed);
+        Advance(0x7FFFFFFFUL);
+        CHECK(!irp->Completed);
+        Advance(1);
+        CHECK(irp->Completed == 1 && irp->IoStatus.Status == STATUS_SERIAL_COUNTER_TIMEOUT);
+        if (!irp->Completed) {
+            cancel = TakeCancel(irp);
+            if (cancel)
+                CallCancel(cancel, d, irp);
+        }
+        g_now = now;
+    }
+
+    xc.Timeout = 0;
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    RunDpcs();
+    CHECK(s == STATUS_PENDING && Pull(0, tx, sizeof(tx)) == 1);
+    Sent(0, 1);
+    Advance(100);
+    CHECK(!irp->Completed);
+    wr = Rw(d, IRP_MJ_WRITE, 1, "w", &s);
+    RunDpcs();
+    CHECK(irp->Completed == 1 && irp->IoStatus.Status == STATUS_SERIAL_MORE_WRITES);
+    CHECK(Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 'w');
+    Sent(0, 1);
+    CHECK(wr->Completed == 1);
+
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_PENDING);
+    RunDpcs();
+    wr = Rw(d, IRP_MJ_WRITE, 1, "w", &s);
+    RunDpcs();
+    CHECK(!irp->Completed && Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 0x13);
+    g_port[0].Kicks = 0;
+    cancel = TakeCancel(wr);
+    CHECK(cancel != NULL);
+    if (cancel)
+        CallCancel(cancel, d, wr);
+    RunDpcs();
+    CHECK(wr->Completed && wr->IoStatus.Status == STATUS_CANCELLED);
+    CHECK(!(g_port[0].Kicks & UCK_PURGE_TX));
+    Sent(0, 1);
+    CHECK(RxCounted('e') == 1 && !irp->Completed);
+    CHECK(RxCounted('f') == 1 && irp->Completed &&
+          irp->IoStatus.Status == STATUS_SUCCESS);
+
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    RunDpcs();
+    CHECK(s == STATUS_PENDING && Pull(0, tx, sizeof(tx)) == 1);
+    Sent(0, 1);
+    purge = SERIAL_PURGE_TXABORT;
+    CHECK(Ctl(d, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)) == STATUS_SUCCESS);
+    CHECK(irp->Completed && irp->IoStatus.Status == STATUS_CANCELLED);
+    if (!irp->Completed) {
+        cancel = TakeCancel(irp);
+        if (cancel)
+            CallCancel(cancel, d, irp);
+    }
+    purge = SERIAL_PURGE_RXCLEAR;
+
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_PENDING);
+    cancel = TakeCancel(irp);
+    CHECK(cancel != NULL);
+    if (cancel)
+        CallCancel(cancel, d, irp);
+    RunDpcs();
+    CHECK(irp->Completed == 1 && irp->IoStatus.Status == STATUS_CANCELLED);
+    CHECK(Pull(0, tx, sizeof(tx)) == 0);
+    CHECK(Ctl(d, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)) == STATUS_SUCCESS);
+}
+
+static void TestXoffReceive(PDEVICE_OBJECT d)
+{
+    SERIAL_XOFF_COUNTER xc = { 0, 5, 0x13 };
+    SERIAL_HANDFLOW hf, saved;
+    UCHAR flow[] = { 0x13, 0x11 }, tx, escape = 0x7E;
+    ULONG purge = SERIAL_PURGE_RXCLEAR;
+    NTSTATUS s;
+    PIRP irp;
+    FAKE_PORT *f = &g_port[0];
+
+    irp = Ioctl(d, IOCTL_SERIAL_GET_HANDFLOW, NULL, 0, sizeof(saved), &s);
+    CHECK(s == STATUS_SUCCESS);
+    memcpy(&saved, irp->AssociatedIrp.SystemBuffer, sizeof(saved));
+    hf = saved;
+    hf.FlowReplace |= SERIAL_AUTO_TRANSMIT;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &hf, sizeof(hf)) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &escape, 1) == STATUS_SUCCESS);
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    RunDpcs();
+    CHECK(s == STATUS_PENDING && Pull(0, &tx, 1) == 1);
+    Sent(0, 1);
+    CHECK(f->Filter(f->Cb.Context, 1, flow, sizeof(flow)) == 0);
+    RunDpcs();
+    CHECK(!irp->Completed);
+    State(0, AC_SS_OVERRUN | UCIF_SS_RX_LOST);
+    CHECK(!irp->Completed); /* three inserted status bytes */
+    CHECK(RxCounted(escape) == 1 && irp->Completed &&
+          irp->IoStatus.Status == STATUS_SUCCESS); /* two escaped bytes */
+    escape = 0;
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &escape, 1) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &saved, sizeof(saved)) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)) == STATUS_SUCCESS);
+}
+
+static void TestInsert(PDEVICE_OBJECT d, PDEVICE_OBJECT plain)
+{
+    static const unsigned char expected[] = { 'a', 0x7E, 3, 0x32,
+                                              0x7E, 2, 4, 0x7E, 3, 0x70, 0x7E, 0, 'b' };
+    UCHAR ch = 0x7E;
+    NTSTATUS s;
+    PIRP irp;
+
+    CHECK(Simple(plain, IRP_MJ_CREATE) == STATUS_SUCCESS);
+    State(1, 0);
+    CHECK(Ctl(plain, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == STATUS_SUCCESS);
+    CHECK(Rx(1, "a", 1) == 1);
+    State(1, AC_SS_DSR);
+    State(1, AC_SS_DSR | AC_SS_PARITY);
+    State(1, AC_SS_DSR | AC_SS_RING);
+    CHECK(Rx(1, "~b", 2) == 2);
+    irp = Rw(plain, IRP_MJ_READ, sizeof(expected), NULL, &s);
+    RunDpcs();
+    CHECK(irp->Completed == 1 && irp->IoStatus.Information == sizeof(expected) &&
+          memcmp(irp->AssociatedIrp.SystemBuffer, expected, sizeof(expected)) == 0);
+    CHECK(Simple(plain, IRP_MJ_CLEANUP) == STATUS_SUCCESS);
+    CHECK(Simple(plain, IRP_MJ_CLOSE) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == STATUS_SUCCESS);
+    {
+        SERIAL_CHARS chars = { 0, 0, 0, 0, 0x7E, 0x13 };
+        CHECK(Ctl(d, IOCTL_SERIAL_SET_CHARS, &chars, sizeof(chars)) == STATUS_INVALID_PARAMETER);
+        chars.XonChar = 0x11;
+        chars.XoffChar = ch;
+        CHECK(Ctl(d, IOCTL_SERIAL_SET_CHARS, &chars, sizeof(chars)) == STATUS_INVALID_PARAMETER);
+    }
+
+    {
+        static const unsigned char packet[] = { 0x7E, 3, 0x32, 0x7E, 1, 5, 'x',
+                                                0x7E, 1, 5, 'y',
+                                                0x7E, 3, 0x12, 'z', 'q',
+                                                0x7E, 1, 0x11, 0 };
+        FAKE_PORT *f = &g_port[0];
+
+        CHECK(f->Packet != NULL);
+        if (f->Packet != NULL) {
+            State(0, AC_SS_DSR | AC_SS_PARITY);
+            State(0, 0);
+            CHECK(f->Packet(f->Cb.Context, 1, AC_SS_DSR | AC_SS_PARITY, 1,
+                            (const unsigned char *)"xy", 2) == 2);
+            CHECK(f->Packet(f->Cb.Context, 1, 0, 1, (const unsigned char *)"z", 1) == 1);
+            CHECK(f->Packet(f->Cb.Context, 1, AC_SS_BREAK, 1,
+                            (const unsigned char *)"q", 1) == 1);
+            CHECK(f->Packet(f->Cb.Context, 1, AC_SS_BREAK, 1,
+                            (const unsigned char *)"", 1) == 1);
+            irp = Rw(d, IRP_MJ_READ, sizeof(packet), NULL, &s);
+            RunDpcs();
+            CHECK(irp->Completed == 1 && irp->IoStatus.Information == sizeof(packet) &&
+                  memcmp(irp->AssociatedIrp.SystemBuffer, packet, sizeof(packet)) == 0);
+            if (!irp->Completed) {
+                PDRIVER_CANCEL cancel = TakeCancel(irp);
+                if (cancel)
+                    CallCancel(cancel, d, irp);
+            }
+            {
+                ULONG purge = SERIAL_PURGE_RXCLEAR;
+                CHECK(Ctl(d, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)) == STATUS_SUCCESS);
+            }
+        }
+    }
+    {
+        static const unsigned char overrun[] = { 0x7E, 2, 2 };
+
+        State(0, AC_SS_OVERRUN | UCIF_SS_RX_LOST);
+        irp = Rw(d, IRP_MJ_READ, sizeof(overrun), NULL, &s);
+        RunDpcs();
+        CHECK(irp->Completed == 1 && irp->IoStatus.Information == sizeof(overrun) &&
+              memcmp(irp->AssociatedIrp.SystemBuffer, overrun, sizeof(overrun)) == 0);
+        if (!irp->Completed) {
+            PDRIVER_CANCEL cancel = TakeCancel(irp);
+            if (cancel)
+                CallCancel(cancel, d, irp);
+        }
+    }
+    ch = 0;
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == STATUS_SUCCESS);
+}
+
 static void TestSerialControls(PDEVICE_OBJECT d)
 {
     static char data[RDCUSR_NT_RXRING];
@@ -1490,7 +1747,7 @@ static void TestSerialControls(PDEVICE_OBJECT d)
     PIRP wait, irp, wr;
     ULONG mask = 0x1C00UL, invalid = 0x2000UL, purge = SERIAL_PURGE_RXCLEAR;
     ULONG pulled, threshold = RDCUSR_NT_RXRING * 4 / 5;
-    unsigned char ch = 0x7E, tx[8];
+    unsigned char tx[8];
 
     CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
     wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
@@ -1503,6 +1760,8 @@ static void TestSerialControls(PDEVICE_OBJECT d)
     CHECK(Rx(0, data, threshold) == threshold && wait->Completed == 0);
     CHECK(Rx(0, data, 1) == 1 && wait->Completed == 1 &&
           *(ULONG *)wait->AssociatedIrp.SystemBuffer == 0x0400UL);
+    wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
+    CHECK(Rx(0, data, 1) == 1 && wait->Completed == 0);
     CHECK(Ctl(d, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)) == STATUS_SUCCESS);
     RunDpcs();
 
@@ -1514,12 +1773,12 @@ static void TestSerialControls(PDEVICE_OBJECT d)
     CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == SERIAL_EV_ERR);
     wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
     State(0, AC_SS_PARITY);
-    CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == mask);
+    CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == SERIAL_EV_ERR);
     mask = SERIAL_EV_PERR;
     CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
     wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
     State(0, AC_SS_PARITY);
-    CHECK(wait->Completed == 1 && *(ULONG *)wait->AssociatedIrp.SystemBuffer == mask);
+    CHECK(wait->Completed == 0);
     irp = Ioctl(d, IOCTL_SERIAL_GET_STATS, NULL, 0, sizeof(*stats), &s);
     stats = (SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer;
     CHECK(s == STATUS_SUCCESS && stats->FrameErrorCount == 1 &&
@@ -1560,10 +1819,6 @@ static void TestSerialControls(PDEVICE_OBJECT d)
         Sent(0, 1);
     }
     CHECK(wr->Completed == 1 && wr->IoStatus.Status == STATUS_SUCCESS);
-    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == (NTSTATUS)0xC00000BBUL);
-    ch = 0;
-    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == STATUS_SUCCESS);
-    CHECK(Ctl(d, IOCTL_SERIAL_XOFF_COUNTER, NULL, 0) == (NTSTATUS)0xC00000BBUL);
 
     memset(&hf, 0, sizeof(hf));
     hf.ControlHandShake = SERIAL_DTR_HANDSHAKE;
@@ -1601,10 +1856,39 @@ static void CloseDuringDetach(void)
     g_waithook = NULL;
 }
 
+static void TestCleanupAdmission(PDEVICE_OBJECT d)
+{
+    SERIAL_XOFF_COUNTER xc = { 0, 1, 0x13 };
+    ULONG mask = SERIAL_EV_RXCHAR;
+    NTSTATUS s;
+    PIRP irp;
+
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
+    CHECK(Simple(d, IRP_MJ_CLEANUP) == STATUS_SUCCESS);
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_CANCELLED && irp->Completed == 1);
+    irp = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(mask), &s);
+    CHECK(s == STATUS_CANCELLED && irp->Completed == 1);
+    irp = Rw(d, IRP_MJ_READ, 1, NULL, &s);
+    CHECK(s == STATUS_CANCELLED && irp->Completed == 1);
+    irp = Rw(d, IRP_MJ_WRITE, 1, "w", &s);
+    CHECK(s == STATUS_CANCELLED && irp->Completed == 1);
+    CHECK(Simple(d, IRP_MJ_CLEANUP) == STATUS_SUCCESS);
+    CHECK(Simple(d, IRP_MJ_CLOSE) == STATUS_SUCCESS);
+    CHECK(Simple(d, IRP_MJ_CREATE) == STATUS_SUCCESS);
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_PENDING && !irp->Completed);
+    CHECK(Simple(d, IRP_MJ_CLEANUP) == STATUS_SUCCESS);
+    CHECK(irp->Completed == 1 && irp->IoStatus.Status == STATUS_CANCELLED);
+    CHECK(Simple(d, IRP_MJ_CLOSE) == STATUS_SUCCESS);
+    CHECK(Simple(d, IRP_MJ_CREATE) == STATUS_SUCCESS);
+}
+
 static void TestRemoval(PDEVICE_OBJECT d0, PDEVICE_OBJECT d1)
 {
     NTSTATUS s;
-    PIRP r, wt;
+    PIRP r, wt, xoff;
+    SERIAL_XOFF_COUNTER xc = { 0, 1, 0x13 };
     ULONG m;
     int ndevs;
 
@@ -1615,6 +1899,8 @@ static void TestRemoval(PDEVICE_OBJECT d0, PDEVICE_OBJECT d1)
     CHECK(Ctl(d0, IOCTL_SERIAL_SET_WAIT_MASK, &m, sizeof(m)) == STATUS_SUCCESS);
     r = Rw(d0, IRP_MJ_READ, 4, NULL, &s);
     wt = Ioctl(d0, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
+    xoff = Ioctl(d0, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    CHECK(s == STATUS_PENDING);
     RunDpcs();
     CHECK(Simple(d1, IRP_MJ_CREATE) == STATUS_SUCCESS);
     g_heldPort = &g_port[1].Handle;
@@ -1625,6 +1911,7 @@ static void TestRemoval(PDEVICE_OBJECT d0, PDEVICE_OBJECT d1)
     CHECK(g_stops == 1);
     CHECK(r->Completed == 1 && r->IoStatus.Status == STATUS_NO_SUCH_DEVICE);
     CHECK(wt->Completed == 1 && wt->IoStatus.Status == STATUS_NO_SUCH_DEVICE);
+    CHECK(xoff->Completed == 1 && xoff->IoStatus.Status == STATUS_NO_SUCH_DEVICE);
     /* the names were gone before Gone ended the waiting requests */
     CHECK(g_namesAtGone == 0);
     /* port 1's close waited for Left and then closed, after the detach */
@@ -1685,6 +1972,10 @@ RDCU_TEST_MAIN_VOID(rdcusrwtBody)
         TestCancel(d0);
         TestMisc(d0);
         TestSerialControls(d0);
+        TestXoffCounter(d0);
+        TestXoffReceive(d0);
+        TestInsert(d0, d1);
+        TestCleanupAdmission(d0);
         TestRemoval(d0, d1);
     }
     CHECK(g_violations == 0);

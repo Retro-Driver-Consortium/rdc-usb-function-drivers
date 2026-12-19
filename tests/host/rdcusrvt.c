@@ -878,7 +878,7 @@ static void TestProps(RDCUSR_VX_PORT *p)
     AC_U8 shadow = 0;
 
     CHECK(Fn(p)->EscapeFunction(p, 7, 0, NULL) == 1);
-    CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 4);
+    CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 3);
     CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_CTS, &shadow) == 1);
     CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
     CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_DSR, NULL) == 1);

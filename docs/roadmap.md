@@ -1767,6 +1767,11 @@ Superseded by question 1343. The answer above is kept as history.
 
 1467. **More ids for the chips already supported** (serial shortcomings 3.1 and 3.2). (a) The 8U232AM alternate id, FTDI HP parts, FT4232HA, FT8U100AX with its SIO part, the rebadged PL2303 ids and the further CP210x ids, in the module tables and the INFs. EA80 is left out because it is the CP2110 HID-to-UART bridge; (b) none. **Answered by the maintainers** (maintainers: "Add all (Recommended)"): (a).
 
+The 10C4:80A9 binding is removed. Its only source was USBWIN 1.3's
+`serchip.h` (`sc_ids`), a snapshot of an id list without a primary
+source for this entry. Linux 6.12, Linux master and FreeBSD omit the id
+from their CP210x tables.
+
 1468. **New USB serial families** (serial shortcomings 3.4). (a) MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar, as modules of the serial core; the families that need a firmware download (Keyspan, TI 3410, Digi) not done; (b) fewer. **Answered by the maintainers** (maintainers: "Include MosChip/Exar now" and the list above): (a).
 
 ## Superseded

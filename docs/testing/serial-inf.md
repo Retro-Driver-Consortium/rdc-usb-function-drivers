@@ -23,7 +23,7 @@ Four further runs on copies hold the split: the tree as committed exits 0, and t
 
 ## Additional bridge bindings
 
-The current build-host check passed with 35 bridge ids and 173 board ids
+The current build-host check passed with 34 bridge ids and 173 board ids
 in `rdcuser9.inf`, plus the class and manual models. The bridge count
 includes the six FTDI HP factory ids and excludes the CP2110 HID bridge.
 All bridge ids are INF-marked. Both model sections of `rdcuser2.inf`

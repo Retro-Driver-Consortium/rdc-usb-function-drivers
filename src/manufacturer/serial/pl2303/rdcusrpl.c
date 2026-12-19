@@ -217,7 +217,11 @@ static int StepPl(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
             v = (AC_U8)((v & ~mask) | ((BothFlow(c) ? on : off) & mask));
             return PlWrite(c, s, (AC_U16)(c->Part == AC_PL_G ? 0x0A : 0), v);
         }
-        if (*step == 1 || (*step == 2 && !BothFlow(c)))
+        if (*step == 1) {
+            *step = 2;                      /* the fallback already writes the lines */
+            return Send(s, T_CLASS_IF_OUT, 0x22, LineBits(c), 0, 0);
+        }
+        if (*step == 2 && !BothFlow(c))
             return Send(s, T_CLASS_IF_OUT, 0x22, LineBits(c), 0, 0);
         return AC_STEP_DONE;
     case AC_OP_OPEN:

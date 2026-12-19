@@ -126,13 +126,28 @@ $UpperMutants = @(
     @{ Name = "gone-before-immediate-lock"; File = "rdcusrvp.c";
        Old = "    if (p->SysGone) {$NL        VP_UNLOCK(f);$NL        return UvFail(p, RDCUSR_VX_IE_HARDWARE);$NL    }$NL    if (p->Flow.Status & AC_fTximmed)";
        New = "    if (p->Flow.Status & AC_fTximmed)" },
-    @{ Name = "parity-event-lost"; File = "rdcusrnt.c";
-       Old = "    if (ce & AC_CE_RXPARITY)$NL        ev |= RDCUSR_NT_EV_PERR;$NL"; New = "" },
+    @{ Name = "parity-printer-event"; File = "rdcusrnt.c";
+       Old = "    /* The Win16 modem level bits overlap unrelated NT events. */$NL    ev &= NT_COMMON_EVENTS;";
+       New = "    ev &= NT_COMMON_EVENTS;$NL    if (ce & AC_CE_RXPARITY)$NL        ev |= RDCUSR_NT_EV_PERR;" },
     @{ Name = "receive-count-at-read"; File = "rdcusrnt.c";
-       Old = "    p->RxStat += p->RxCount - before;$NL"; New = "" }
+       Old = "        p->RxStat += p->RxCount - before;$NL"; New = "        (void)before;$NL" }
 )
 
 $Mutants = @(
+    @{ Name = "ftdi-filter-keeps-tail"; File = "rdcusrpt.c"; Rule = "filtered FTDI packets keep stale bytes";
+       Edits = @(, @("packet->Bytes = (AC_U16)n;", "(void)n;")) },
+    @{ Name = "break-during-pull"; File = "rdcusrpt.c"; Rule = "simulated break starts before the current pull returns";
+       Edits = @(, @("UcXferBusy(&p->Out) || p->Pulling))", "UcXferBusy(&p->Out)))")) },
+    @{ Name = "owed-raw-rate"; File = "rdcusrpt.c"; Rule = "a raw line rate is interpreted as an encoded baud constant";
+       Edits = @(, @("        if (p->RawBaud)$NL            line.Rate = p->Dcb.BaudRate;$NL", "")) },
+    @{ Name = "resume-timed-break"; File = "rdcusrpt.c"; Rule = "a timed CDC break is replayed after resume";
+       Edits = @(, @("                    p->SentBreak.Value = 0;$NL", "                    p->SentBreak.Value = 0xFFFF;$NL")) },
+    @{ Name = "no-restore-on-failed-break-write"; File = "rdcusrcx.c"; Rule = "a failed NUL write skips restoring the line";
+       Edits = @(, @("            if (*step < 3)$NL                *step = 3;", "            if (*step == 2 && !ok)$NL                return AC_STEP_DONE;$NL            if (*step < 3)$NL                *step = 3;")) },
+    @{ Name = "cp210x-queue-overrun-lost"; File = "rdcusrcp.c"; Rule = "the queue overrun flag is ignored";
+       Edits = @(, @("(errors & 0x0C)", "(errors & 0x04)")) },
+    @{ Name = "ftdi-unmarked-overrun"; File = "rdcusrpt.c"; Rule = "a synthetic receive overrun looks like packet status";
+       Edits = @(, @("state |= UCIF_SS_RX_LOST;", "state |= 0;")) },
     @{ Name = "flow-hidden-behind-full-head"; File = "rdcusrpt.c"; Rule = "later flow spans blocked by a full head";
        Edits = @(, @("            if (pos == p->RxCount)$NL", "            if (pos == p->RxCount || pos != 0)$NL")) },
     @{ Name = "flow-left-in-span"; File = "rdcusrac.c"; Rule = "flow bytes retained after being applied";
@@ -346,7 +361,7 @@ $Mutants = @(
     @{ Name = "notify-success-keeps-retries"; File = "rdcusrpt.c"; Rule = "successful notification leaves the previous failure count";
        Edits = @(, @("        if (ok) {`r`n            p->NotifyResets = 0;`r`n            UcNotifyJoin", "        if (ok) {`r`n            UcNotifyJoin")) },
     @{ Name = "notify-halt-loses-lines"; File = "rdcusrpt.c"; Rule = "notifications exhausted by stalls lose the last modem lines";
-       Edits = @(, @("    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweState(p, (AC_U16)(p->LastLines | AC_SS_OVERRUN));", "    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweState(p, AC_SS_OVERRUN);")) },
+       Edits = @(, @("    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweOverrun(p);", "    if (p->NotifyResets >= UC_RESET_TRIES)`r`n        UcOweState(p, AC_SS_OVERRUN);")) },
     @{ Name = "last-lines-drop-ring"; File = "rdcusrpt.c"; Rule = "the last modem lines lose ring";
        Edits = @(, @("AC_SS_DCD | AC_SS_DSR | AC_SS_RING | AC_SS_NOCTS", "AC_SS_DCD | AC_SS_DSR | AC_SS_NOCTS")) },
     @{ Name = "pl2303-tb-probe-as-hx"; File = "rdcusrpl.c"; Rule = "a successful TB probe selects the HX part";

@@ -409,6 +409,10 @@ The 9x INF uses the same model strings. The NT INF retains the manual model
 and the CDC board lists retain their CDC ids. The CP2110 at 10C4:EA80
 uses HID to reach its UART and is left for the HID driver. The CP210x
 table in Linux 6.12 drivers/usb/serial/cp210x.c also omits it.
+The 10C4:80A9 binding is removed. Its only source was USBWIN 1.3's
+`serchip.h` (`sc_ids`), a snapshot of an id list without a primary
+source for this entry. Linux 6.12, Linux master and FreeBSD omit the id
+from their CP210x tables.
 
 The FT8U100AX uses the SIO part below bcdDevice 0200h. Its SET_BAUD_RATE
 value has ten fixed codes from 300 to 115200 baud, with an intermediate
@@ -417,6 +421,8 @@ request using the next supported rate, as in USBWIN 1.3's serchip.h
 HP and FT4232HA revisions use the high-speed divisor and interface channel.
 Linux 6.12 drivers/usb/serial/ftdi_sio_ids.h lists the six HP factory ids
 6040h through 6045h and identifies 6006h as the 8U232AM alternate id.
+The SIO and FT232AM skip the open-time latency timer request, as in
+write_latency_timer in Linux 6.12 drivers/usb/serial/ftdi_sio.c.
 
 On SIO, every bulk OUT packet begins with a byte holding the payload size
 in bits 7:2 and bit 0 set (Linux 6.12 drivers/usb/serial/ftdi_sio.c,

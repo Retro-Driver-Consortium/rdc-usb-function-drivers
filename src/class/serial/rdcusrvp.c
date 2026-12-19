@@ -1062,7 +1062,7 @@ static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 i
                 }
             }
             VP_UNLOCK(f);
-            *out = value;
+            *out = value ? value - 1 : 0; /* Win16 COM id */
         }
         return UvOk(p);
     case RDCUSR_VX_GETCOMBASEIRQ:

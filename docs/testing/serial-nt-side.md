@@ -58,11 +58,39 @@ were checked at the request entry.
 
 ## Parity waits and receive statistics
 
-On the build host, the baseline `rdcusrwt` failed three new checks.
-Parity completed a combined wait with EV_ERR alone and did not
-complete an EV_PERR-only wait. The receive count was still zero just
-after EV_RXCHAR. With the corrections, framing and overrun reported
-EV_ERR, parity reported both events in a combined wait and completed
-the EV_PERR-only wait, and the receive count was two both before and
-after reading the two bytes. `scripts/test-srnt.ps1 -NoMutants` passed
-2,764 NT checks on each of MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom 2.
+The host waits combine EV_ERR with EV_PERR, then wait for EV_PERR
+alone. Framing, overrun and parity satisfy EV_ERR. Parity leaves the
+printer-error-only wait pending. A receive above the 80 percent mark
+does not signal a second RX80FULL until the ring crosses it again.
+The receive statistics count the two payload bytes both before and
+after the read consumes them.
+
+## XOFF count and status insertion
+
+The host sends an earlier write before the XOFF byte, queues a second
+counter and checks a counter behind a pending immediate character. It
+checks countdown after transmit completion, finite timeouts including
+the maximum value, a zero timeout, interruption by a later write,
+cancellation, transmit abort and removal. It cancels a separate write
+while the XOFF transfer is in flight and checks that the byte is sent.
+The receive count skips consumed XON and XOFF bytes and includes
+inserted status and quoted escape bytes. Cleanup closes admission to
+reads, writes, waits and counters until the next open.
+
+The receive vectors check modem changes, line errors and a quoted escape
+byte. FTDI status follows the packet boundary, and parity and framing
+carry their affected data bytes. A BREAK quotes a final NUL. The host
+also checks synthetic overruns and rejects SET_CHARS when either flow
+character equals the escape byte. CDC status comes from separate
+notifications and takes effect in the stream as of arrival. The core host
+test carries two FTDI packets in one transfer, holds delivery partway
+through the first packet, then checks its compacted length and the
+position of the second packet's status and a standalone status packet.
+
+The NT host suite passed 134 helper, 2,225 VCOMM and 3,832 driver
+checks in each of its three configurations. Its altered-copy run
+caught all 91 copies, including the break on a nonzero packet tail,
+the counter left pending on transmit abort and flow characters
+equal to the escape byte. The serial core host suite passed 2,805
+engine checks in each of its three configurations. The copy that
+keeps the unfiltered FTDI packet length failed three checks.

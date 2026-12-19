@@ -33,6 +33,7 @@
 #include "rdcuclut.h"
 #include "rdcusrwd.h"
 #include "rdcusrnp.h"
+#include "rdcusrch.h"
 
 #if !defined(_X86_)
 #error the NT side is built into the x86 image alone (record 0038, question 708)
@@ -147,6 +148,10 @@ NT_SAME(SERIAL_DCD_STATE, AC_MSR_DCD);
 #define NT_STEP_MS      10              /* a wait's step: the open's and a full queue's */
 #define NT_OPEN_STEPS   200             /* two seconds (record 0038, section 5.4) */
 #define NT_CTL_STEPS    100             /* one second */
+#define NT_MODEM_EVENTS (AC_EV_CTS | AC_EV_DSR | AC_EV_RLSD | AC_EV_RING | AC_EV_RingTe)
+#define NT_XOFF_QUEUED 1
+#define NT_XOFF_PULLED 2
+#define NT_XOFF_COUNTING 3
 #define NT_TIMER_MIN_MS 10              /* the timer's resolution (section 5.3) */
 
 #define NT_ADMIT_NONE   0               /* no port, or the port has left */
@@ -170,6 +175,7 @@ typedef struct NtPort {
     RDCUSR_PORT        *Core;
     BOOLEAN             InUse;          /* a port's device, from Arrived to the end of its last session */
     BOOLEAN             Open;           /* a handle open */
+    BOOLEAN             Cleaned;        /* the open file no longer admits pending I/O */
     BOOLEAN             Session;        /* a session of the core open */
     BOOLEAN             Gone;           /* the core's Gone came */
     ULONG               Admit;
@@ -178,7 +184,7 @@ typedef struct NtPort {
     KEVENT              LeftEv;         /* notification: Left has come */
     ULONG               Caps;
     UCIF_LIMITS         Limits;
-    UCIF_FILTERED_RX    Cb;
+    UCIF_PACKET_RX      Cb;
 
     /* names */
     BOOLEAN             Linked;
@@ -204,6 +210,12 @@ typedef struct NtPort {
     ULONG               Errors;         /* AC_CE_* not yet read */
     ULONG               WaitMask, Events;
     PIRP                WaitIrp;
+    PIRP                XoffIrp;
+    ULONG               XoffLeft, XoffTimeout, XoffStart;
+    UCHAR               XoffPhase, XoffIndex;
+    UCHAR               Escape;
+    BOOLEAN             PacketStatus;
+    AC_U16              PacketState;
     ULONG               RxStat, TxStat;
     ULONG               FrameStat, OverrunStat, ParityStat;
     ULONG               Kicks;          /* UCK_* owed, made by the DPC */
@@ -432,6 +444,47 @@ static void NtWriteOff(NT_PORT *p, PIRP Irp)
     }
 }
 
+/* Port lock held. A pulled byte may already be on the wire. */
+static void NtClearXoff(NT_PORT *p)
+{
+    p->XoffIrp = NULL;
+    p->XoffPhase = 0;
+}
+
+static void NtEndXoff(NT_PORT *p, NTSTATUS s, LIST_ENTRY *Done)
+{
+    PIRP irp = p->XoffIrp;
+
+    if (irp == NULL || !NtTake(irp))
+        return;
+    NtClearXoff(p);
+    irp->IoStatus.Status = s;
+    irp->IoStatus.Information = 0;
+    InsertTailList(Done, &irp->Tail.Overlay.ListEntry);
+}
+
+/* Port lock held. Sample at least once per half clock cycle, so the
+   longest legal timeout can cross the millisecond clock's wrap. */
+static ULONG NtXoffDue(NT_PORT *p, ULONG now, LIST_ENTRY *Done)
+{
+    ULONG elapsed;
+
+    if (p->XoffPhase == NT_XOFF_COUNTING && p->XoffLeft == 0) {
+        NtEndXoff(p, STATUS_SUCCESS, Done);
+        return RDCUSR_NT_MAXULONG;
+    }
+    if (p->XoffPhase != NT_XOFF_COUNTING || p->XoffTimeout == 0)
+        return RDCUSR_NT_MAXULONG;
+    elapsed = (now - p->XoffStart) & 0xFFFFFFFFUL;
+    if (elapsed >= p->XoffTimeout) {
+        NtEndXoff(p, STATUS_SERIAL_COUNTER_TIMEOUT, Done);
+        return RDCUSR_NT_MAXULONG;
+    }
+    p->XoffStart = now;
+    p->XoffTimeout -= elapsed;
+    return p->XoffTimeout > 0x7FFFFFFFUL ? 0x7FFFFFFFUL : p->XoffTimeout;
+}
+
 static VOID NtCancel(PDEVICE_OBJECT Dev, PIRP Irp)
 {
     NT_PORT *p = (NT_PORT *)Dev->DeviceExtension;
@@ -442,6 +495,8 @@ static VOID NtCancel(PDEVICE_OBJECT Dev, PIRP Irp)
     KeAcquireSpinLock(&p->Lock, &irql);
     if (p->WaitIrp == Irp) {
         p->WaitIrp = NULL;
+    } else if (p->XoffIrp == Irp) {
+        NtClearXoff(p);
     } else {
         /* still on its list: no ender took it (NtTake) */
         RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
@@ -522,6 +577,7 @@ static void NtEndAll(NT_PORT *p, NTSTATUS s, LIST_ENTRY *Done)
     NtEndList(p, &p->ReadQ, s, Done);
     NtEndList(p, &p->WriteQ, s, Done);
     NtEndWait(p, 0, s, Done);
+    NtEndXoff(p, s, Done);
 }
 
 /* ------------------------------------------------------------------ */
@@ -596,10 +652,32 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
 
     while (!IsListEmpty(&p->WriteQ)) {
         PIRP irp = CONTAINING_RECORD(p->WriteQ.Flink, IRP, Tail.Overlay.ListEntry);
-        ULONG len = IoGetCurrentIrpStackLocation(irp)->Parameters.Write.Length;
+        PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(irp);
+        ULONG len;
         ULONG sent;
         NTSTATUS s;
 
+        if (p->XoffPhase == NT_XOFF_COUNTING) {
+            (void)NtXoffDue(p, now, Done);
+            NtEndXoff(p, STATUS_SERIAL_MORE_WRITES, Done);
+        }
+        /* A counter owns transmission until its byte is credited. */
+        if (p->XoffIrp != NULL)
+            break;
+        if (sl->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
+            const SERIAL_XOFF_COUNTER *xc =
+                (const SERIAL_XOFF_COUNTER *)irp->AssociatedIrp.SystemBuffer;
+
+            if (p->PullOut || (p->Flow.Status & AC_fTximmed))
+                break;
+            RemoveEntryList(&irp->Tail.Overlay.ListEntry);
+            p->XoffIrp = irp;
+            p->XoffLeft = (ULONG)xc->Counter;
+            p->XoffTimeout = xc->Timeout;
+            p->XoffPhase = NT_XOFF_QUEUED;
+            break;
+        }
+        len = sl->Parameters.Write.Length;
         if (p->WrHead != irp) {
             if (p->PullOut) {
                 break;                  /* an orphaned pull is still on its way */
@@ -643,7 +721,13 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
         }
     }
 
-    if (p->Flow.FlowPending || (p->Flow.Status & AC_fTximmed)) {
+    if (due != RDCUSR_NT_MAXULONG && due < NT_TIMER_MIN_MS)
+        due = NT_TIMER_MIN_MS;
+    d = NtXoffDue(p, now, Done);
+    if (d < due)
+        due = d;
+    if (p->Flow.FlowPending || (p->Flow.Status & AC_fTximmed) ||
+        p->XoffPhase == NT_XOFF_QUEUED) {
         p->Kicks |= UCK_TX;
     }
     if ((p->Events & p->WaitMask) != 0) {
@@ -686,9 +770,6 @@ static void NtDpc(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2)
     gen = p->Gen;
     epoch = p->Epoch;
     if (due != RDCUSR_NT_MAXULONG && p->Admit == NT_ADMIT_OPEN) {
-        if (due < NT_TIMER_MIN_MS) {
-            due = NT_TIMER_MIN_MS;
-        }
         t.QuadPart = -(LONGLONG)due * 10000;
         (void)KeSetTimer(&p->Timer, t, &p->Dpc);
     } else if (due == RDCUSR_NT_MAXULONG) {
@@ -712,47 +793,217 @@ static void NtPoke(NT_PORT *p)
 /* The core's callbacks (rdcusrif.h; record 0013, section 5)          */
 /* ------------------------------------------------------------------ */
 
-static unsigned long NtRxFilter(void *ctx, unsigned long run, unsigned char *data,
-                                unsigned long len)
+/* Port lock held. The DPC owns counter completion and timer changes. */
+static void NtXoffReceive(NT_PORT *p, ULONG bytes)
 {
-    NT_PORT *p = (NT_PORT *)ctx;
+    if (p->XoffPhase == NT_XOFF_COUNTING &&
+        (p->XoffTimeout == 0 ||
+         ((RdcuClClockMs() - p->XoffStart) & 0xFFFFFFFFUL) < p->XoffTimeout)) {
+        if (bytes >= p->XoffLeft)
+            p->XoffLeft = 0;
+        else
+            p->XoffLeft -= bytes;
+    }
+}
+
+/* The filter runs once even when delivery has to wait for ring space. */
+static unsigned long NtRxFilterSpan(NT_PORT *p, AC_U16 state, UCHAR *data, ULONG len)
+{
     AC_U32 actions = 0;
     KIRQL irql;
 
-    (void)run;
     KeAcquireSpinLock(&p->Lock, &irql);
-    len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
+    /* An errored byte will be quoted as data, even if it equals XON or XOFF. */
+    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))
+        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);
+    NtXoffReceive(p, len);
     if (actions & AC_RX_KICK_TX)
         p->Kicks |= UCK_TX;
     KeReleaseSpinLock(&p->Lock, irql);
-    if (actions & AC_RX_KICK_TX)
-        NtPoke(p);
+    NtPoke(p);
     return len;
+}
+
+static unsigned long NtRxFilter(void *ctx, unsigned long run, unsigned char *data,
+                                unsigned long len)
+{
+    (void)run;
+    return NtRxFilterSpan((NT_PORT *)ctx, 0, data, len);
+}
+
+static unsigned long NtFilterPacket(void *ctx, unsigned long run, unsigned short state,
+                                    unsigned char *data, unsigned long len)
+{
+    (void)run;
+    return NtRxFilterSpan((NT_PORT *)ctx, state, data, len);
+}
+
+/* Port lock held. Keep escape records intact across wrap and backpressure. */
+static void NtRxEvents(NT_PORT *p, AC_U32 before, AC_U32 ev)
+{
+    AC_U32 threshold = p->RxSize * 4 / 5;
+
+    if (before <= threshold && p->RxCount > threshold) {
+        ev |= RDCUSR_NT_EV_RX80FULL;
+    }
+    p->Events |= ev & p->WaitMask;
+}
+
+static void NtRxRaw(NT_PORT *p, const UCHAR *data, AC_U32 len, AC_U32 *ev)
+{
+    (void)AcTxPut(&p->RxQ, data, len);
+    *ev |= AC_EV_RXCHAR;
+    if ((p->Dcb.BitMask & AC_fInX) && !(p->Flow.Status & AC_fXoffSent) &&
+        p->RxSize - p->RxCount < p->Dcb.XoffLim) {
+        p->Flow.FlowChar = (UCHAR)p->Dcb.XoffChar;
+        p->Flow.FlowPending = 1;
+        p->Flow.Status |= AC_fXoffSent;
+        p->Kicks |= UCK_TX;
+    }
+}
+
+static AC_U32 NtRxPayload(NT_PORT *p, const UCHAR *data, AC_U32 len, AC_U32 *ev)
+{
+    AC_U32 act = 0, n = 0;
+
+    while (n < len) {
+        AC_U32 before = p->RxCount;
+        AC_U32 span = len - n;
+        AC_U32 used;
+
+        if (p->Escape != 0) {
+            const UCHAR *start = data + n;
+            for (span = 0; n + span < len && start[span] != p->Escape; span++)
+                ;
+            if (span == 0) {
+                UCHAR escaped[2];
+                if (p->RxSize - p->RxCount < sizeof(escaped))
+                    break;
+                escaped[0] = p->Escape;
+                escaped[1] = SERIAL_LSRMST_ESCAPE;
+                NtRxRaw(p, escaped, sizeof(escaped), ev);
+                NtXoffReceive(p, 1); /* the original byte was counted by the filter */
+                if (p->Escape == (UCHAR)p->Dcb.EvtChar1)
+                    *ev |= AC_EV_RXFLAG;
+                p->RxStat++;
+                n++;
+                continue;
+            }
+        }
+        used = AcRxPutFiltered(&p->RxQ, &p->Dcb, &p->Flow, data + n, span, ev, &act);
+        p->RxStat += p->RxCount - before;
+        n += used;
+        if (used < span)
+            break;
+    }
+    if (act & AC_RX_KICK_TX)
+        p->Kicks |= UCK_TX;
+    return n;
 }
 
 static unsigned long NtRxData(void *ctx, unsigned long run, const unsigned char *data, unsigned long len)
 {
     NT_PORT *p = (NT_PORT *)ctx;
-    AC_U32 ev = 0, act = 0, n, before, threshold;
+    AC_U32 ev = 0, n, before;
     KIRQL irql;
 
     (void)run;
     KeAcquireSpinLock(&p->Lock, &irql);
     before = p->RxCount;
-    threshold = p->RxSize * 4 / 5;
-    n = AcRxPutFiltered(&p->RxQ, &p->Dcb, &p->Flow, data, len, &ev, &act);
-    p->RxStat += p->RxCount - before;
-    ev &= NT_COMMON_EVENTS;
-    if (before <= threshold && p->RxCount > threshold) {
-        ev |= RDCUSR_NT_EV_RX80FULL;
-    }
-    p->Events |= ev & p->WaitMask;
-    if (act & AC_RX_KICK_TX) {
-        p->Kicks |= UCK_TX;
-    }
+    n = NtRxPayload(p, data, len, &ev);
+    NtRxEvents(p, before, ev & NT_COMMON_EVENTS);
     KeReleaseSpinLock(&p->Lock, irql);
     NtPoke(p);
     return n;
+}
+
+/* 16550 LSR bits (serial sample, isr.c). Packet status is placed at the
+   start of its payload. Standalone notifications have no associated byte. */
+static int NtInsertStatus(NT_PORT *p, BOOLEAN modem, UCHAR msr, AC_U16 state,
+                          const UCHAR *data, AC_U32 len, AC_U32 *ev)
+{
+    UCHAR seq[7], lsr = 0;
+    AC_U32 n = 0;
+
+    if (p->Escape == 0)
+        return 0;
+    if (modem) {
+        seq[n++] = p->Escape;
+        seq[n++] = SERIAL_LSRMST_MST;
+        seq[n++] = msr;
+    }
+    if (state & AC_SS_OVERRUN) lsr |= 0x02;
+    if (state & AC_SS_PARITY)  lsr |= 0x04;
+    if (state & AC_SS_FRAMING) lsr |= 0x08;
+    if (state & AC_SS_BREAK)   lsr |= 0x10;
+    if (lsr != 0) {
+        seq[n++] = p->Escape;
+        seq[n++] = (UCHAR)(len ? SERIAL_LSRMST_LSR_DATA : SERIAL_LSRMST_LSR_NODATA);
+        seq[n++] = (UCHAR)(lsr | (len ? 1 : 0));
+        if (len)
+            seq[n++] = *data;
+    }
+    if (p->RxSize - p->RxCount < n)
+        return -1;
+    if (n != 0) {
+        NtRxRaw(p, seq, n, ev);
+        NtXoffReceive(p, n - (len && lsr != 0));
+    }
+    if (len && lsr != 0) {
+        if (*data == (UCHAR)p->Dcb.EvtChar1)
+            *ev |= AC_EV_RXFLAG;
+        p->RxStat++;
+        return 1;
+    }
+    return 0;
+}
+
+static long NtRxPacket(void *ctx, unsigned long run, unsigned short state,
+                       int first, const unsigned char *data, unsigned long len)
+{
+    NT_PORT *p = (NT_PORT *)ctx;
+    AC_U32 ev = 0, before, n = 0;
+    AC_U16 errors = (AC_U16)(state & (AC_SS_PARITY | AC_SS_FRAMING | AC_SS_BREAK));
+    KIRQL irql;
+
+    (void)run;
+    KeAcquireSpinLock(&p->Lock, &irql);
+    before = p->RxCount;
+    if (first) {
+        AC_U32 changes = 0, ce = 0;
+        UCHAR msr = AcStateToMsr(p->PacketState, state, &changes, &ce);
+        AC_U16 separate = (AC_U16)(state & AC_SS_OVERRUN);
+        if (len == 0)
+            separate |= errors;
+        if (NtInsertStatus(p, (BOOLEAN)((changes & NT_MODEM_EVENTS) != 0),
+                           msr, separate, NULL, 0, &ev) < 0) {
+            KeReleaseSpinLock(&p->Lock, irql);
+            return -1;
+        }
+        p->PacketState = state;
+    }
+    if (p->Escape == 0 || errors == 0) {
+        n = NtRxPayload(p, data, len, &ev);
+    } else {
+        /* The FTDI reports parity and framing by packet. BREAK belongs
+           to the final NUL of the packet (ftdi_process_packet). */
+        while (n < len) {
+            AC_U16 error = errors;
+            if (n + 1 != len || data[n] != 0)
+                error &= (AC_U16)~AC_SS_BREAK;
+            if (error == 0) {
+                if (NtRxPayload(p, data + n, 1, &ev) == 0)
+                    break;
+            } else if (NtInsertStatus(p, FALSE, 0, error, data + n, 1, &ev) < 0) {
+                break;
+            }
+            n++;
+        }
+    }
+    NtRxEvents(p, before, ev & NT_COMMON_EVENTS);
+    KeReleaseSpinLock(&p->Lock, irql);
+    NtPoke(p);
+    return (long)n;
 }
 
 static unsigned long NtTxPull(void *ctx, unsigned long run, unsigned char *buf, unsigned long max)
@@ -769,6 +1020,14 @@ static unsigned long NtTxPull(void *ctx, unsigned long run, unsigned char *buf, 
         return 0;
     }
     prefix = AcTxPull(&p->TxNone, &p->Flow, buf, max);
+    if (p->XoffPhase == NT_XOFF_QUEUED && prefix < max) {
+        const SERIAL_XOFF_COUNTER *xc =
+            (const SERIAL_XOFF_COUNTER *)p->XoffIrp->AssociatedIrp.SystemBuffer;
+
+        p->XoffIndex = (UCHAR)prefix;
+        buf[prefix++] = xc->XoffChar;
+        p->XoffPhase = NT_XOFF_PULLED;
+    }
     w = p->WrHead;
     if (w != NULL && !(p->Flow.Status & (AC_fXoffHold | AC_fCtsHold))) {
         len = IoGetCurrentIrpStackLocation(w)->Parameters.Write.Length;
@@ -796,10 +1055,20 @@ static void NtTxDone(void *ctx, unsigned long run, unsigned long sent, unsigned 
     NT_PORT *p = (NT_PORT *)ctx;
     ULONG credit;
     KIRQL irql;
+    LIST_ENTRY done;
 
     (void)run;
     (void)idle;
+    InitializeListHead(&done);
     KeAcquireSpinLock(&p->Lock, &irql);
+    if (p->XoffPhase == NT_XOFF_PULLED) {
+        if (sent <= p->XoffIndex)
+            NtEndXoff(p, STATUS_IO_DEVICE_ERROR, &done);
+        else {
+            p->XoffStart = RdcuClClockMs();
+            p->XoffPhase = NT_XOFF_COUNTING;
+        }
+    }
     if (p->PullOut) {
         credit = RdcuSrNtTxCredit(p->PullPrefix, p->PullData, sent);
         if (!p->PullOrphan && p->PullIrp != NULL && p->PullIrp == p->WrHead) {
@@ -814,6 +1083,7 @@ static void NtTxDone(void *ctx, unsigned long run, unsigned long sent, unsigned 
         p->PullIrp = NULL;
     }
     KeReleaseSpinLock(&p->Lock, irql);
+    NtCompleteList(&done);
     NtPoke(p);
 }
 
@@ -826,7 +1096,17 @@ static void NtSerialState(void *ctx, unsigned long run, unsigned short state)
     (void)run;
     KeAcquireSpinLock(&p->Lock, &irql);
     p->Msr = AcStateToMsr((AC_U16)p->State, state, &ev, &ce);
-    p->State = state;
+    if (!p->PacketStatus || (state & UCIF_SS_RX_LOST)) {
+        AC_U32 before = p->RxCount;
+        /* The packet callback owns modem and line status from FTDI frames. */
+        if (NtInsertStatus(p, (BOOLEAN)(!p->PacketStatus && (ev & NT_MODEM_EVENTS)),
+                           p->Msr, (AC_U16)(p->PacketStatus ? AC_SS_OVERRUN : state), NULL, 0, &ev) < 0) {
+            p->Errors |= AC_CE_RXOVER;
+            ev |= AC_EV_ERR;
+        }
+        NtRxEvents(p, before, 0);
+    }
+    p->State = state & ~UCIF_SS_RX_LOST;
     p->CtsKnown = TRUE;
     p->Errors |= ce;
     p->FrameStat += (ce & AC_CE_FRAME) != 0;
@@ -834,8 +1114,6 @@ static void NtSerialState(void *ctx, unsigned long run, unsigned short state)
     p->ParityStat += (ce & AC_CE_RXPARITY) != 0;
     /* The Win16 modem level bits overlap unrelated NT events. */
     ev &= NT_COMMON_EVENTS;
-    if (ce & AC_CE_RXPARITY)
-        ev |= RDCUSR_NT_EV_PERR;
     p->Events |= ev & p->WaitMask;
     NtCtsHold(p);
     KeReleaseSpinLock(&p->Lock, irql);
@@ -894,10 +1172,12 @@ static NTSTATUS NtSet(NT_PORT *p, ULONG what, const void *in)
     long rc = 0;
     NTSTATUS s;
     KIRQL irql;
+    UCHAR escape;
 
     (void)KeWaitForSingleObject(&p->CtlGate, Executive, KernelMode, FALSE, NULL);
     KeAcquireSpinLock(&p->Lock, &irql);
     cand = p->Dcb;
+    escape = p->Escape;
     KeReleaseSpinLock(&p->Lock, irql);
     switch (what) {
     case NT_SET_BAUD:
@@ -908,9 +1188,13 @@ static NTSTATUS NtSet(NT_PORT *p, ULONG what, const void *in)
         break;
     case NT_SET_CHARS:
         rc = RdcuSrNtSetChars(&cand, &mask, (const RDCUSR_NT_CHARS *)in);
+        if (escape && (escape == cand.XonChar || escape == cand.XoffChar))
+            rc = AC_IE_DEFAULT;
         break;
     case NT_SET_FLOW:
         rc = RdcuSrNtSetHandflow(&cand, &mask, (const RDCUSR_NT_HANDFLOW *)in);
+        if (escape && (((const RDCUSR_NT_HANDFLOW *)in)->FlowReplace & SERIAL_ERROR_CHAR))
+            rc = AC_IE_DEFAULT;
         break;
     default:
         mask = AC_mBaudRate | AC_mBitMask | AC_mXonLim | AC_mXoffLim | AC_mByteSize | AC_mParity | AC_mStopBits |
@@ -1026,6 +1310,8 @@ static void NtFresh(NT_PORT *p)
     NtZero(&p->To, sizeof(p->To));
     NtZero(&p->Flow, sizeof(p->Flow));
     p->Break = FALSE;
+    p->Escape = 0;
+    p->PacketState = 0;
     p->CtsKnown = FALSE;
     p->State = 0;
     /* the lines of a SERIAL_STATE of 0 until the core gives one: CTS on
@@ -1037,6 +1323,7 @@ static void NtFresh(NT_PORT *p)
     p->Kicks = 0;
     p->Epoch++;
     p->KickOpen = FALSE;
+    p->Cleaned = FALSE;
     p->Gone = FALSE;
     AcQueueClear(&p->RxQ);
     p->RdHead = NULL;
@@ -1080,7 +1367,7 @@ static NTSTATUS NtCreate(NT_PORT *p, PIRP Irp)
             rc = RDCUCL_E_GONE;
             break;
         }
-        rc = RdcuSrOpen(p->Core, &p->Cb.Base);
+        rc = RdcuSrOpen(p->Core, &p->Cb.Rx.Base);
         if (rc == 0) {
             /* before the admission is let go: a Left after it sees the
                session and keeps the block for this open's close */
@@ -1122,6 +1409,7 @@ static NTSTATUS NtCleanup(NT_PORT *p, PIRP Irp)
 
     InitializeListHead(&done);
     KeAcquireSpinLock(&p->Lock, &irql);
+    p->Cleaned = TRUE;
     NtEndAll(p, STATUS_CANCELLED, &done);
     KeReleaseSpinLock(&p->Lock, irql);
     NtCompleteList(&done);
@@ -1193,6 +1481,7 @@ static NTSTATUS NtReadWrite(NT_PORT *p, PIRP Irp, BOOLEAN rd)
     PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(Irp);
     ULONG len = rd ? sl->Parameters.Read.Length : sl->Parameters.Write.Length;
     KIRQL irql;
+    BOOLEAN queued;
 
     if (len == 0) {
         return NtDone(Irp, STATUS_SUCCESS, 0);
@@ -1205,12 +1494,14 @@ static NTSTATUS NtReadWrite(NT_PORT *p, PIRP Irp, BOOLEAN rd)
         KeReleaseSpinLock(&p->Lock, irql);
         return NtDone(Irp, STATUS_NO_SUCH_DEVICE, 0);
     }
-    if (!NtQueue(Irp, rd ? &p->ReadQ : &p->WriteQ)) {
+    if (p->Cleaned) {
         KeReleaseSpinLock(&p->Lock, irql);
-        (void)NtDone(Irp, STATUS_CANCELLED, 0);
-        return STATUS_PENDING;
+        return NtDone(Irp, STATUS_CANCELLED, 0);
     }
+    queued = NtQueue(Irp, rd ? &p->ReadQ : &p->WriteQ);
     KeReleaseSpinLock(&p->Lock, irql);
+    if (!queued)
+        (void)NtDone(Irp, STATUS_CANCELLED, 0);
     NtPoke(p);
     return STATUS_PENDING;
 }
@@ -1361,8 +1652,10 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         st->AmountInInQueue = p->RxCount;
         for (e = p->WriteQ.Flink; e != &p->WriteQ; e = e->Flink) {
             PIRP w = CONTAINING_RECORD(e, IRP, Tail.Overlay.ListEntry);
-            st->AmountInOutQueue += IoGetCurrentIrpStackLocation(w)->Parameters.Write.Length -
-                                    (w == p->WrHead ? NT_ULONG(NT_DONE(w)) : 0);
+            PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(w);
+            st->AmountInOutQueue += sl->MajorFunction == IRP_MJ_DEVICE_CONTROL ? 1 :
+                                   sl->Parameters.Write.Length -
+                                   (w == p->WrHead ? NT_ULONG(NT_DONE(w)) : 0);
         }
         st->EofReceived = (UCHAR)((p->Flow.Status & AC_fEof) != 0);
         st->WaitForImmediate = (UCHAR)((p->Flow.Status & AC_fTximmed) != 0);
@@ -1392,6 +1685,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         }
         if (v & SERIAL_PURGE_TXABORT) {
             NtEndList(p, &p->WriteQ, STATUS_CANCELLED, &done);
+            NtEndXoff(p, STATUS_CANCELLED, &done);
             p->Kicks |= UCK_PURGE_TX;
         }
         if (v & SERIAL_PURGE_RXCLEAR) {
@@ -1425,6 +1719,10 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_WAIT_ON_MASK:
         NEED_OUT(sizeof(ULONG));
         KeAcquireSpinLock(&p->Lock, &irql);
+        if (p->Cleaned) {
+            KeReleaseSpinLock(&p->Lock, irql);
+            return NtDone(Irp, STATUS_CANCELLED, 0);
+        }
         if (p->WaitIrp != NULL || p->WaitMask == 0 || p->Gone) {
             KeReleaseSpinLock(&p->Lock, irql);
             return NtDone(Irp, p->Gone ? STATUS_NO_SUCH_DEVICE : STATUS_INVALID_PARAMETER, 0);
@@ -1481,10 +1779,50 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         NtPoke(p);
         return NtDone(Irp, STATUS_SUCCESS, 0);
     case IOCTL_SERIAL_LSRMST_INSERT:
+    {
+        NTSTATUS s = STATUS_SUCCESS;
+
         NEED_IN(sizeof(UCHAR));
-        return NtDone(Irp, *(UCHAR *)buf == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED, 0);
+        (void)KeWaitForSingleObject(&p->CtlGate, Executive, KernelMode, FALSE, NULL);
+        KeAcquireSpinLock(&p->Lock, &irql);
+        v = *(UCHAR *)buf;
+        if (p->Gone)
+            s = STATUS_NO_SUCH_DEVICE;
+        else if (v && (v == p->Chars.XonChar || v == p->Chars.XoffChar ||
+                       (p->Hf.FlowReplace & SERIAL_ERROR_CHAR)))
+            s = STATUS_INVALID_PARAMETER;
+        else
+            p->Escape = (UCHAR)v;
+        KeReleaseSpinLock(&p->Lock, irql);
+        KeSetEvent(&p->CtlGate, IO_NO_INCREMENT, FALSE);
+        return NtDone(Irp, s, 0);
+    }
     case IOCTL_SERIAL_XOFF_COUNTER:
-        return NtDone(Irp, STATUS_NOT_SUPPORTED, 0);
+    {
+        const SERIAL_XOFF_COUNTER *xc = (const SERIAL_XOFF_COUNTER *)buf;
+        NTSTATUS s;
+
+        NEED_IN(sizeof(*xc));
+        if (xc->Counter <= 0)
+            return NtDone(Irp, STATUS_INVALID_PARAMETER, 0);
+        NT_DONE(Irp) = NT_PTR(0);
+        KeAcquireSpinLock(&p->Lock, &irql);
+        if (p->Cleaned) {
+            KeReleaseSpinLock(&p->Lock, irql);
+            return NtDone(Irp, STATUS_CANCELLED, 0);
+        }
+        if (!p->Session || p->Gone || p->Admit != NT_ADMIT_OPEN)
+            s = STATUS_NO_SUCH_DEVICE;
+        else
+            s = NtQueue(Irp, &p->WriteQ) ? STATUS_PENDING : STATUS_CANCELLED;
+        KeReleaseSpinLock(&p->Lock, irql);
+        if (s == STATUS_PENDING) {
+            NtPoke(p);
+            return s;
+        }
+        (void)NtDone(Irp, s, 0);
+        return s == STATUS_CANCELLED ? STATUS_PENDING : s;
+    }
     case IOCTL_SERIAL_SET_QUEUE_SIZE:
     case IOCTL_SERIAL_RESET_DEVICE:
     case IOCTL_SERIAL_SET_FIFO_CONTROL:
@@ -1606,14 +1944,16 @@ static NT_PORT *NtGetDevice(void)
     p->TxNone.Count = &p->TxCount;
     p->TxNone.Get = &p->TxGet;
     p->TxNone.Put = &p->TxPut;
-    p->Cb.Base.Size = sizeof(p->Cb);
-    p->Cb.Base.Context = p;
-    p->Cb.Base.RxData = NtRxData;
-    p->Cb.Filter = NtRxFilter;
-    p->Cb.Base.TxPull = NtTxPull;
-    p->Cb.Base.TxDone = NtTxDone;
-    p->Cb.Base.SerialState = NtSerialState;
-    p->Cb.Base.Gone = NtGone;
+    p->Cb.Rx.Base.Size = sizeof(p->Cb);
+    p->Cb.Rx.Base.Context = p;
+    p->Cb.Rx.Base.RxData = NtRxData;
+    p->Cb.Rx.Filter = NtRxFilter;
+    p->Cb.Packet = NtRxPacket;
+    p->Cb.FilterPacket = NtFilterPacket;
+    p->Cb.Rx.Base.TxPull = NtTxPull;
+    p->Cb.Rx.Base.TxDone = NtTxDone;
+    p->Cb.Rx.Base.SerialState = NtSerialState;
+    p->Cb.Rx.Base.Gone = NtGone;
     p->InUse = TRUE;
     dev->Flags |= DO_BUFFERED_IO;
     dev->Flags &= ~DO_DEVICE_INITIALIZING;
@@ -1682,6 +2022,7 @@ static void NtArrived(void *Fe, const RDCUSR_PORT_INFO *Info, unsigned long MinP
     p->Gen++;
     p->Kicks = 0;
     p->Caps = Info->Caps;
+    p->PacketStatus = (BOOLEAN)(Info->Family == AC_FAM_FTDI);
     p->Limits = Info->Limits;
     p->Admit = NT_ADMIT_OPEN;
     p->Active = 0;

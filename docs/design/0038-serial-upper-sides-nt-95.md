@@ -138,7 +138,8 @@ The `IOCTL_SERIAL_*` requests of WINUSB 1.4's `NtSerialIoctl` (994-1213), with t
 - Wait masks accept bits 0 through 12. Only the common core event bits pass through. The NT receive ring reports `RX80FULL` when it crosses 80 percent occupancy.
 - Manual DTR changes are refused during DTR handshake, and manual RTS changes during RTS handshake or transmit toggle. The checks share the settings gate. Receive flow limits cannot exceed the ring.
 - `SET_XOFF` holds transmit data, and `SET_XON` releases the hold and kicks transmit. `GET_STATS` and `CLEAR_STATS` include framing, serial overrun and parity reports.
-- `XOFF_COUNTER` returns `STATUS_NOT_SUPPORTED`. The core's immediate byte facility has no request-specific send acknowledgement or receive countdown tied to that send. Nonzero `LSRMST_INSERT` also returns `STATUS_NOT_SUPPORTED` because the core delivers payload and line status separately, without byte-level status or ordering. A zero escape character succeeds.
+- `XOFF_COUNTER` queues in write order and sends the selected character in its own transfer, which may also carry an owed flow character. It waits for a pending immediate character. Once the OUT completion credits the byte, the request counts receive bytes after software-flow filtering and includes inserted LSRMST bytes. Cancelling a separate write does not cancel its transfer. The count reaching zero completes with `STATUS_SUCCESS`, a nonzero timeout expiring completes with `STATUS_SERIAL_COUNTER_TIMEOUT`, and the request completes with `STATUS_SERIAL_MORE_WRITES` when the next write or counter reaches the head. It follows the other pended requests on cancel, transmit abort, cleanup and Gone.
+- `LSRMST_INSERT` uses its nonzero byte to mark modem and line status and to quote the same byte in ordinary data. A zero byte disables insertion. The records enter the receive ring under the port lock. FTDI status keeps its place at the packet boundary even if several packets arrive together or the ring fills. The packet's parity and framing apply to its data, a break belongs to the final NUL, and overrun has no associated byte. CDC and the other bridges' separate notifications enter the stream as of arrival because their status has no associated data offset.
 - `RESET_DEVICE`, `SET_FIFO_CONTROL` and `CONFIG_SIZE` as WINUSB 1.4. Any other code returns `STATUS_INVALID_PARAMETER`.
 
 **Question 714.** (a) As above; (b) WINUSB 1.4's set as it stands; (c) only the requests HyperTerminal and Terminal send. **Recommended: (a)**: the port's limits are the core's to check, and the handflow mapping is the one the settings form already carries; which requests a program sends is not read on NT 3.1 to 4.0 here.
@@ -240,7 +241,8 @@ The waits of `PortOpen` and `Leaving` are `KeDelayExecutionThread` of 10 ms. `Po
 
 The VCOMM side refuses receive flow limits above the current queue size, reports
 57600 and 115200 when the bridge supports them, and answers `RESETDEV` with
-success and `GETMAXCOM` with the highest COM number it has registered. The modem
+success and `GETMAXCOM` with the zero-based id of the highest COM name
+registered by this side. The system-wide maximum waits for task 9.5. The modem
 status shadow can be detached with a null pointer. The mask supplied by the
 caller is kept in `PortData.dwClientEventMask` for event delivery.
 
@@ -386,7 +388,12 @@ Host, red first: the chooser (kept number, taken number, modem and LPT names, st
 The NT and VCOMM sides consume software flow characters from held spans
 as described in record 0013. VCOMM tests inject removal before the
 transmit queue lock. PortWrite and PortTransmitChar check removal while
-holding that lock. NT reports parity through EV_ERR and EV_PERR, while
-framing and overrun report EV_ERR. NT receive statistics count bytes
-admitted to the ring. The NT host vectors check the masks for each
-error and query the counter after EV_RXCHAR and again after reading.
+holding that lock. NT reports parity, framing and overrun through EV_ERR.
+NT receive statistics count bytes admitted to the ring. The NT host
+vectors check the masks for each error and query the counter after
+EV_RXCHAR and again after reading.
+
+Cleanup closes admission to reads, writes, waits and XOFF counters under
+the lock that drains the queues. The next open restores admission.
+Synthetic receive overruns are marked so the NT side can insert them
+even for bridges that normally report status at packet boundaries.

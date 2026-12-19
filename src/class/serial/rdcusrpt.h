@@ -42,6 +42,12 @@
 #define UC_STATUS_TICKS 2        /* FTDI: whole poll periods after the opens with no status
                                     report before bulk OUT goes anyway */
 
+typedef struct UC_RX_PACKET {
+    AC_U16 Bytes;
+    AC_U16 State;
+    BOOLEAN HasState, Reported;
+} UC_RX_PACKET;
+
 typedef struct UC_XFER {
     RDCUCL_XFER     X;
     RDCUSR_PORT    *Port;
@@ -52,6 +58,8 @@ typedef struct UC_XFER {
     UCHAR           Going;          /* on its way: the submit has not returned */
     UCHAR           CancelOwed;     /* cancelled while on its way */
     UCHAR           Filtered;       /* this held IN span has passed the flow filter */
+    UC_RX_PACKET   *Packets;
+    ULONG           PacketCount, PacketAt;
     UCHAR           Held;           /* IN: completed, not yet all delivered */
     UCHAR           Drop;           /* IN: purged or closed while being delivered */
     UCHAR           Internal;       /* a simulated break byte, outside the upper queue */
@@ -98,6 +106,8 @@ struct RdcuSrPort {
     ULONG           ClosesLeft;     /* closes still queued or running */
     UCIF_CALLBACKS  Cb;
     UCIF_RX_FILTER  RxFilter;
+    unsigned long (*RxFilterPacket)(void *, unsigned long, unsigned short, unsigned char *, unsigned long);
+    long (*RxPacket)(void *, unsigned long, unsigned short, int, const unsigned char *, unsigned long);
 
     BOOLEAN         RxHalted, TxHalted, NotifyHalted;
     BOOLEAN         HaveLine, HaveControl, HaveFlow;

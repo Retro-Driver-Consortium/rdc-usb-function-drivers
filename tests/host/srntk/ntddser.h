@@ -64,6 +64,19 @@ typedef struct {
           ParityErrorCount;
 } SERIALPERF_STATS;
 
+typedef struct {
+    ULONG Timeout;
+    LONG Counter;
+    UCHAR XoffChar;
+} SERIAL_XOFF_COUNTER;
+
+#define SERIAL_LSRMST_ESCAPE     0
+#define SERIAL_LSRMST_LSR_DATA   1
+#define SERIAL_LSRMST_LSR_NODATA 2
+#define SERIAL_LSRMST_MST        3
+#define STATUS_SERIAL_MORE_WRITES ((NTSTATUS)0x40000008L)
+#define STATUS_SERIAL_COUNTER_TIMEOUT ((NTSTATUS)0x4000000CL)
+
 #define STOP_BIT_1                  RDCUSR_NT_STOP_BIT_1
 #define STOP_BITS_2                 RDCUSR_NT_STOP_BITS_2
 #define SPACE_PARITY                RDCUSR_NT_SPACE_PARITY

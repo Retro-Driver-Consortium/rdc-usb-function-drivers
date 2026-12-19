@@ -211,7 +211,7 @@ def common(root, boards):
                 continue
             i = "USB\\VID_%s&PID_%s" % (r.group(1).upper(), r.group(2).upper())
             (manual_ids if "manual only" in line else inf_ids).add(i)
-    check(len(inf_ids) == 35, "%d INF-marked bridge ids, not 35" % len(inf_ids))
+    check(len(inf_ids) == 34, "%d INF-marked bridge ids, not 34" % len(inf_ids))
     check(not manual_ids, "%d manual-only bridge ids, expected none" % len(manual_ids))
     check(not (inf_ids & manual_ids), "an id is both INF and manual only")
 

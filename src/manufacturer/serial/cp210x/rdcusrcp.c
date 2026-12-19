@@ -24,7 +24,6 @@ static const AC_ID g_Ids[] = {
     { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */
-    { 0x10C4, 0x80A9, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0, 0, 0 }
 };
 
