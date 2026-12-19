@@ -73,12 +73,24 @@ $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, the file it alters (rdcuaucl.c
 # unless File gives another), and its edits (fragment, replacement).
 $Mutants = @(
-    @{ Name = "playback-counter-modulo"; Rule = "playback loses its ring offset at counter wrap"; File = "rdcuauen.c"; Test = "rdcuaubq";
+    @{ Name = "playback-running-offset"; Rule = "a running offset disagrees with the shared counter at rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "playback preserves exact PCM through counter wrap";
-       Edits = @(, @("    avail = pending / s->fsz;", "    off = r->rd % size;$NL    avail = pending / s->fsz;")) },
-    @{ Name = "capture-counter-modulo"; Rule = "capture loses its ring offset at counter wrap"; File = "rdcuauen.c"; Test = "rdcuaubq";
-       Assertion = "capture preserves exact PCM through counter wrap";
-       Edits = @(, @("            d = (u8 *)r + 32 + off;", "            off = wr % r->size;$NL            d = (u8 *)r + 32 + off;")) },
+       Edits = @( @("avail, i, bs", "avail, i, running, bs"),
+                  @("    for (i = 0; i < (u32)n; i++) {", "    running = rd % size;$NL    for (i = 0; i < (u32)n; i++) {"),
+                  @("u32 off = rd % size, tail = size - off;", "u32 off = running, tail = size - off;"),
+                  @("        rd += s->fsz;", "        running = (running + s->fsz) % size;") ) },
+    @{ Name = "playback-no-split"; Rule = "a frame is read past the physical ring end"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "playback preserves exact PCM through counter wrap";
+       Edits = @(, @("u32 off = rd % size, tail = size - off;", "u32 off = rd % size, tail = s->fsz;")) },
+    @{ Name = "capture-no-split"; Rule = "a frame is written past the physical ring end"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Wave.After[i] == 0xA5";
+       Edits = @(, @("u32 off = wr % size, tail = size - off;", "u32 off = wr % size, tail = s->fsz;")) },
+    @{ Name = "padding-no-split"; Rule = "a silence frame is written past the physical ring end"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Wave.After[i] == 0xA5";
+       Edits = @(, @("u32 off = wr % r->size, tail = r->size - off;", "u32 off = wr % r->size, tail = s->fsz;")) },
+    @{ Name = "open-leaves-gone"; Rule = "a reopened ring stays marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.flags == RF_OVERRUN";
+       Edits = @(, @("    r->flags &= ~RF_GONE;", "")) },
     @{ Name = "start-ignores-gone-device"; Rule = "start accepts a device marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "start refuses a removed device with playback capability";
        Edits = @(, @("if (s->removed || !a || a->gone || !AE_HAS(a, s->dir) ||", "if (s->removed || !a || !AE_HAS(a, s->dir) ||")) },

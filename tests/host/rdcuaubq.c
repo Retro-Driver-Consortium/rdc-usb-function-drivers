@@ -21,6 +21,14 @@ static struct {
     struct winbrmidiin Input;
     u8 Tail[LARGE_RING - RING_SIZE];
 } Producer;
+#define WAVE_SIZE 61440UL
+#define GUARD_SIZE 32
+static struct {
+    u8 Before[GUARD_SIZE];
+    struct winring Ring;
+    u8 Data[WAVE_SIZE];
+    u8 After[GUARD_SIZE];
+} Wave;
 static struct winbridge Peer, Published;
 static struct adev Output[2], Midi[2];
 static struct adevops AudioOps, MidiOps;
@@ -48,7 +56,11 @@ static struct winring *MapRing(struct winbridge *p, u32 *mapped)
     return &Producer.Ring;
 }
 static void Publish(struct winbridge *p) { Published = *p; Publishes++; }
-static struct winring *OrdinaryRing(u32 at) { return at == 1 ? &Producer.Ring : NULL; }
+static struct winring *OrdinaryRing(u32 at)
+{
+    if (at == 2) return &Wave.Ring;
+    return at == 1 ? &Producer.Ring : NULL;
+}
 
 static int Start(struct adev *a, int dir)
 {
@@ -404,65 +416,135 @@ static void PcmRollover(u32 first)
     aeng_shutdown();
 }
 
-/* Seven frames make the ring size a non-divisor of 2^32 in all three formats. */
+static void WaveInit(u32 start)
+{
+    memset(&Wave, 0xA5, sizeof(Wave));
+    memset(&Wave.Ring, 0, sizeof(Wave.Ring));
+    Wave.Ring.magic = WINRING_MAGIC;
+    Wave.Ring.size = WAVE_SIZE;
+    Wave.Ring.rd = Wave.Ring.wr = start;
+    Wave.Ring.rsv[1] = 0xA5A5A5A5UL;
+}
+
+static void WaveGuards(void)
+{
+    u32 i;
+    for (i = 0; i < GUARD_SIZE; i++) {
+        CK(Wave.Before[i] == 0xA5);
+        CK(Wave.After[i] == 0xA5);
+    }
+    CK(Wave.Ring.rsv[1] == 0xA5A5A5A5UL);
+}
+
+/* The program locates each frame from the shared 32-bit counter. */
+static void WaveFrame(u32 count, u8 *pcm, u32 frame, int write)
+{
+    u32 i, off = count % WAVE_SIZE;
+    for (i = 0; i < frame; i++) {
+        u8 *byte = &Wave.Data[(off + i) % WAVE_SIZE];
+        if (write) *byte = pcm[i];
+        else pcm[i] = *byte;
+    }
+}
+
+static void WaveSamples(u32 i, u32 bs, u32 ch, s16 *samples, u8 *pcm)
+{
+    memset(pcm, 0, bs * ch);
+    samples[0] = (s16)(0x1234 + i);
+    samples[1] = ch == 2 ? (s16)(0x6543 - i) : samples[0];
+    pcm[bs - 2] = (u8)samples[0];
+    pcm[bs - 1] = (u8)(samples[0] >> 8);
+    if (ch == 2) {
+        pcm[bs * 2 - 2] = (u8)samples[1];
+        pcm[bs * 2 - 1] = (u8)(samples[1] >> 8);
+    }
+}
+
 static void StreamRollover(u32 bits, u32 ch, int dir)
 {
-    static const s16 left[] = { 0x1234, 0x2345, 0x3456, 0x4567, 0x5678, 0x6789 };
-    static const s16 right[] = { 0x1357, 0x2468, 0x3579, 0x468A, 0x579B, 0x68AC };
-    struct winring *r = &Producer.Ring;
-    u32 bs = bits / 8, frame = bs * ch, start = 0UL - (4 + frame);
-    u32 i, id = 0;
+    struct winring *r = &Wave.Ring;
     struct adev *a = &Output[0];
+    u32 bs = bits / 8, frame = bs * ch, total = WAVE_SIZE / frame + 8;
+    /* Start on a physical frame boundary. The counter wraps in the first
+       batch, shifting the 3- and 6-byte frames before they reach the tail. */
+    u32 start = 0UL - (16384 % frame + 2 * frame);
+    u32 done = 0, id = 0, split = 0;
 
     Fresh(0);
-    r->size = frame * 7;
-    r->rd = r->wr = start;
+    WaveInit(start);
     if (dir) {
         a->caps |= WINAC_IN;
         a->in = a->out;
     }
-    CK(aeng_open(0, dir, 1, 48000, bits, ch, 0, &id) == WINE_OK);
+    CK(aeng_open(0, dir, 2, 48000, bits, ch, 0, &id) == WINE_OK);
     CK(aeng_ctl(id, AC_START, 0) == WINE_OK);
-    for (i = 0; i < sizeof(left) / sizeof(left[0]); i++) {
-        u32 off = ((i + 6) % 7) * frame;
-        u8 pcm[6] = { 0, 0, 0, 0, 0, 0 };
-        int reset = i == 5;
-        if (reset) {
-            r->rd = r->wr = 1;
-            start = 1 - i * frame;
-            off = frame;
-        }
-        pcm[bs - 2] = (u8)left[i];
-        pcm[bs - 1] = (u8)(left[i] >> 8);
-        if (ch == 2) {
-            pcm[frame - 2] = (u8)right[i];
-            pcm[frame - 1] = (u8)(right[i] >> 8);
-        }
-        if (dir) {
+    while (done < total) {
+        u32 i, n = total - done;
+        if (n > 256) n = 256;
+        for (i = done; i < done + n; i++) {
             s16 samples[2];
-            samples[0] = left[i];
-            samples[1] = ch == 2 ? right[i] : left[i];
-            memcpy(Samples[0] + i * 4, samples, sizeof(samples));
-            Position = (i + 1) * 4;
-            aeng_poll();
-            Check(!memcmp(Producer.Data + off, pcm, frame),
-                  reset ? "capture resynchronises to the next frame"
-                        : "capture preserves exact PCM through counter wrap", __LINE__);
-            CK(r->wr == start + (i + 1) * frame && r->pos == r->wr);
-            r->rd = r->wr;
-        } else {
-            s16 samples[2];
-            memcpy(Producer.Data + off, pcm, frame);
-            r->wr = start + (i + 1) * frame;
-            Position = LEAD - LEAD / 3 + (i + 1) * 4;
-            aeng_poll();
-            memcpy(samples, Samples[0] + LEAD + i * 4, sizeof(samples));
-            Check(samples[0] == left[i] && samples[1] == (ch == 2 ? right[i] : left[i]),
-                  reset ? "playback resynchronises to the next frame"
-                        : "playback preserves exact PCM through counter wrap", __LINE__);
-            CK(r->rd == r->wr);
+            u8 pcm[6];
+            WaveSamples(i, bs, ch, samples, pcm);
+            if (dir) {
+                memcpy(Samples[0] + (i * 4) % RING_SIZE, samples, sizeof(samples));
+            } else {
+                WaveFrame(r->wr, pcm, frame, 1);
+                r->wr += frame;
+            }
         }
+        Position = ((done + n) * 4 + (dir ? 0 : LEAD - LEAD / 3)) % RING_SIZE;
+        aeng_poll();
+        for (i = done; i < done + n; i++) {
+            s16 samples[2], got[2];
+            u8 pcm[6], bytes[6];
+            u32 count = start + i * frame;
+            if (WAVE_SIZE - count % WAVE_SIZE < frame) split++;
+            WaveSamples(i, bs, ch, samples, pcm);
+            if (dir) {
+                WaveFrame(r->rd, bytes, frame, 0);
+                Check(!memcmp(bytes, pcm, frame),
+                      "capture preserves exact PCM through counter wrap", __LINE__);
+                r->rd += frame;
+            } else {
+                memcpy(got, Samples[0] + (LEAD + i * 4) % RING_SIZE, sizeof(got));
+                Check(got[0] == samples[0] && got[1] == samples[1],
+                      "playback preserves exact PCM through counter wrap", __LINE__);
+            }
+        }
+        done += n;
+        CK(r->rd == start + done * frame && r->wr == r->rd);
+        if (dir) CK(r->pos == r->wr);
+        WaveGuards();
     }
+    CK(split == (frame == 4 ? 0UL : 1UL));
+    aeng_shutdown();
+}
+
+static void PadAt(u32 start)
+{
+    struct ahw *out = &Output[0].out;
+    u32 i, off = start % WAVE_SIZE, end = start + 960 * 4;
+    int id;
+    Fresh(0);
+    WaveInit(start);
+    id = aeng_rt_open(&Wave.Ring, 48000, MX_WAVE);
+    CK(id >= 0);
+    aeng_rt_run(id, 1);
+    aeng_rt_run(id, 0);
+    Wave.Ring.rd = Wave.Ring.wr = start;
+    memset(Wave.Data, 0xA5, sizeof(Wave.Data));
+    out->fill = 0;
+    Position = 4;
+    aeng_poll();
+    CK(Wave.Ring.rd == start && Wave.Ring.wr == end);
+    for (i = start; i != end; i += 4) {
+        u8 pcm[4];
+        WaveFrame(i, pcm, sizeof(pcm), 0);
+        CK(!pcm[0] && !pcm[1] && !pcm[2] && !pcm[3]);
+    }
+    CK(Wave.Data[(off + WAVE_SIZE - 1) % WAVE_SIZE] == 0xA5);
+    CK(Wave.Data[((end - 4) % WAVE_SIZE + 4) % WAVE_SIZE] == 0xA5);
+    WaveGuards();
     aeng_shutdown();
 }
 
@@ -485,13 +567,18 @@ static void RemovedStream(void)
     CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV);
     CK(!a->out.running && Starts == 1);
     CK(adev_register(a) == 0);
-    Producer.Ring.flags = 0;
+    Producer.Ring.flags &= ~RF_GONE;
     Check(aeng_ctl(id, AC_START, 0) == WINE_NODEV,
           "start refuses a stale handle after re-registration", __LINE__);
     CK(!a->out.running && Starts == 1);
     CK(aeng_ctl(id, AC_CLOSE, 0) == WINE_OK);
     CK(aeng_ctl(id, AC_START, 0) == WINE_BADFN);
     CK(!aeng_busy(a, 0));
+    Producer.Ring.flags = RF_GONE | RF_OVERRUN;
+    CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK);
+    CK(Producer.Ring.flags == RF_OVERRUN);
+    CK(aeng_ctl(id, AC_START, 0) == WINE_OK);
+    CK(aeng_ctl(id, AC_CLOSE, 0) == WINE_OK);
     aeng_shutdown();
 }
 
@@ -587,6 +674,8 @@ int main(int argc, char **argv)
     StreamRollover(24, 2, 1);
     StreamRollover(16, 2, 1);
     StreamRollover(24, 1, 1);
+    PadAt(WAVE_SIZE - 2);
+    PadAt(0xFFFFFFFEUL);
     RemovedStream();
     QueueCounters();
     Disabled();

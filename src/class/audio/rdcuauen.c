@@ -9,6 +9,8 @@ static int sb_on(void)
     return 0;
 }
 
+#define MAXCHANNELS 8
+#define MAXFRAME    (MAXCHANNELS * 4) /* up to 32 bits per sample */
 #define MAXSTREAM   32
 #define CHUNK       256             /* output frames per mixing step */
 #define MAXIN       (CHUNK * 4 + 8) /* input frames for one step (down to 1/4) */
@@ -22,14 +24,9 @@ struct rsmp {
     u8 pass;                        /* same rate: copy */
 };
 
-struct ring_cursor {
-    u32 count, off, size;
-};
-
 struct astream {
     u8 used, dir, running, dev;
     u8 removed;                     /* this handle has outlived its device */
-    struct ring_cursor rd, wr;
     u32 ring;                       /* winring, seg:off in the system VM */
     u32 rate, bits, ch, flt, fsz;
     u32 vl, vr;                     /* 0..65536 */
@@ -170,26 +167,11 @@ static struct winring *ringp(struct astream *s)
     return r;
 }
 
-static u32 ring_offset(struct ring_cursor *c, u32 count, u32 size, u32 frame)
+/* Store a frame whose first tail bytes fit before the physical wrap. */
+static void ring_split_write(u8 *data, u32 off, const u8 *frame, u32 n, u32 tail)
 {
-    if (c->size != size || c->count != count) {
-        u32 off = count % size;
-        /* A program rewrote the counter. Resynchronise to the next frame
-           boundary at or after that offset, wrapping at the end of the ring. */
-        off += (frame - off % frame) % frame;
-        c->off = off == size ? 0 : off;
-        c->count = count;
-        c->size = size;
-    }
-    return c->off;
-}
-
-static u32 ring_advance(struct ring_cursor *c, u32 n)
-{
-    u32 tail = c->size - c->off;
-    c->off = n < tail ? c->off + n : (n - tail) % c->size;
-    c->count += n;
-    return c->count;
+    aeng_copy(data + off, frame, tail);
+    aeng_copy(data, frame + tail, n - tail);
 }
 
 /* ---------------------------------------------------------------- resampler */
@@ -348,27 +330,32 @@ void aeng_flush_dma(void *p, u32 n)
 static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
 {
     u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;
-    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;
+    u32 pending = r->wr - rd, avail, i, bs = s->bits / 8;
     u8 *d = s->data ? s->data : (u8 *)r + 32;
     if (s->bridge_size && (rd & 3)) return 0;
-    off = ring_offset(&s->rd, rd, size, s->fsz);
     if (pending > size) {
         u32 skip = pending - size;
         /* A partially overwritten frame is no longer safe to decode. */
         skip += (s->fsz - skip % s->fsz) % s->fsz;
-        r->rd = ring_advance(&s->rd, skip);
+        r->rd = rd += skip;
         pending -= skip;
-        off = s->rd.off;
     }
     avail = pending / s->fsz;
     if ((u32)n > avail) n = (int)avail;
     for (i = 0; i < (u32)n; i++) {
-        u8 *f = d + off;
-        s16 l = dec1(f, s->bits, s->flt);
+        /* Use the shared 32-bit counter even when it wraps within this batch. */
+        u32 off = rd % size, tail = size - off;
+        u8 frame[MAXFRAME], *f = d + off;
+        s16 l;
+        if (tail < s->fsz) {
+            aeng_copy(frame, f, tail);
+            aeng_copy(frame + tail, d, s->fsz - tail);
+            f = frame;
+        }
+        l = dec1(f, s->bits, s->flt);
         dst[i * 2] = l;
         dst[i * 2 + 1] = (s16)(s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l);
-        off += s->fsz;
-        if (off >= size) off = 0;
+        rd += s->fsz;
     }
     return n;
 }
@@ -378,7 +365,7 @@ static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
    the buffer ago */
 static void ds_taken(struct astream *s, struct winring *r, u32 n)
 {
-    u32 off = s->rd.off, k;
+    u32 off = r->rd % r->size, k;
     while (n) {
         k = MIN(n, r->size - off);
         aeng_set(s->data + off, s->bits == 8 ? 0x80 : 0, k);
@@ -413,7 +400,7 @@ static void render(struct adev *a, struct astream *s, struct winring *r, int fra
         if (used) {
             u32 n = (u32)used * s->fsz;
             if (s->ds == DS_PRIMARY) ds_taken(s, r, n);
-            r->rd = ring_advance(&s->rd, n);
+            r->rd += n;
         }
         for (i = 0; i < prod; i++) {
             acc[(got + i) * 2] += (tout[i * 2] * gl) >> 16;
@@ -536,7 +523,8 @@ static void rt_pad(struct adev *a, u32 ms)
     for (i = 0; i < MAXSTREAM; i++) {
         struct astream *s = &streams[i];
         struct winring *r;
-        u32 n, off, wr, pending;
+        u32 n, wr, pending;
+        u8 *data;
         if (!s->used || s->removed || !s->rt || s->dev != a->index) continue;
         r = ringp(s);
         if (!r) continue;
@@ -545,14 +533,20 @@ static void rt_pad(struct adev *a, u32 ms)
         if (pending >= r->size) continue;
         n = MIN(s->rate * ms / 1000 * s->fsz, r->size - pending);
         n -= n % s->fsz;
-        off = ring_offset(&s->wr, wr, r->size, s->fsz);
+        data = (u8 *)r + 32;
         while (n) {
-            u32 k = MIN(r->size - off, n);
-            aeng_set((u8 *)r + 32 + off, 0, k);
-            r->wr = ring_advance(&s->wr, k);
-            off = s->wr.off;
-            n -= k;
+            u32 off = wr % r->size, tail = r->size - off;
+            if (tail < s->fsz) {
+                u8 frame[MAXFRAME];
+                aeng_set(frame, 0, s->fsz);
+                ring_split_write(data, off, frame, s->fsz, tail);
+            } else {
+                aeng_set(data + off, 0, s->fsz);
+            }
+            wr += s->fsz;
+            n -= s->fsz;
         }
+        r->wr = wr;
     }
 }
 
@@ -607,17 +601,18 @@ static void out_service(struct adev *a)
 static void capture(struct astream *s, struct winring *r, const s16 *in, int n)
 {
     u32 bs = s->bits / 8, wr = r->wr, size = r->size;
-    u32 off = ring_offset(&s->wr, wr, size, s->fsz);
+    u8 *data = (u8 *)r + 32;
     while (n > 0) {
         int used, prod, i;
         prod = rs_run(&s->rs, in, n, tout, CHUNK * 4, &used);
         for (i = 0; i < prod; i++) {
-            u8 *d;
+            u32 off = wr % size, tail = size - off;
+            u8 frame[MAXFRAME], *d;
             if (wr - r->rd > size - s->fsz) {
                 r->flags |= RF_OVERRUN;
                 break;
             }
-            d = (u8 *)r + 32 + off;
+            d = tail < s->fsz ? frame : data + off;
             if (s->ch == 1) {
                 enc1(d, (s16)(((s32)tout[i * 2] + tout[i * 2 + 1]) / 2), s->bits, s->flt);
             } else {
@@ -626,8 +621,9 @@ static void capture(struct astream *s, struct winring *r, const s16 *in, int n)
                 enc1(d + bs, tout[i * 2 + 1], s->bits, s->flt);
                 for (c = 2; c < s->ch; c++) enc1(d + c * bs, 0, s->bits, s->flt);
             }
-            wr = ring_advance(&s->wr, s->fsz);
-            off = s->wr.off;
+            if (tail < s->fsz)
+                ring_split_write(data, off, frame, s->fsz, tail);
+            wr += s->fsz;
             r->pos = r->wr = wr;
         }
         if (!used && !prod) break;
@@ -1120,7 +1116,6 @@ int aeng_ds_format(int id, u32 rate, u32 bits, u32 ch)
     s->bits = bits;
     s->ch = ch;
     s->fsz = bits / 8 * ch;
-    s->rd.size = 0;
     rs_init(&s->rs, rate, a->out.rate);
     return 0;
 }
@@ -1342,7 +1337,7 @@ int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u
     if (!a || a->gone) return WINE_NODEV;
     if (!AE_HAS(a, dir)) return WINE_NODEV;
     if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || (flt && bits != 32)) return WINE_BADFN;
-    if (!ch || ch > 8 || rate < 2000 || rate > 384000) return WINE_BADFN;
+    if (!ch || ch > MAXCHANNELS || rate < 2000 || rate > 384000) return WINE_BADFN;
     for (i = 0; i < MAXSTREAM; i++)
         if (!streams[i].used) {
             s = &streams[i];
@@ -1360,6 +1355,7 @@ int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u
     s->fsz = bits / 8 * ch;
     r = ringp(s);
     if (!r) return WINE_BADFN;
+    r->flags &= ~RF_GONE;
     s->vl = s->vr = 0x10000UL;
     s->volctl = MX_WAVE;
     if (dir) rs_init(&s->rs, a->in.rate, rate);
@@ -1395,7 +1391,6 @@ int aeng_ctl(u32 n, u32 op, u32 arg)
         break;
     case AC_RESET:
         s->running = 0;
-        s->rd.size = s->wr.size = 0;
         if (r) {
             if (s->dir) r->wr = r->rd;
             else r->rd = r->wr;

@@ -183,7 +183,7 @@ $AudioMutants = @(
     @("eng-idle", "rdcuauen.c", "rdcuaute", "else if (aeng_ms() - h->idle > 2000) hw_stop(a, dir);", "else if (aeng_ms() - h->idle > 1999) hw_stop(a, dir);"),
     @("eng-underrun", "rdcuauen.c", "rdcuaute", "if (r->wr == r->rd && s->lastfill && !s->rt) r->flags |= RF_UNDERRUN;", ""),
     @("eng-float", "rdcuauen.c", "rdcuaute", "else v = (s32)(m >> (135 - e));", "else v = (s32)(m >> (134 - e));"),
-    @("eng-rate", "rdcuauen.c", "rdcuaute", "if (!ch || ch > 8 || rate < 2000 || rate > 384000) return WINE_BADFN;", "if (!ch || ch > 8 || rate < 1000 || rate > 384000) return WINE_BADFN;"),
+    @("eng-rate", "rdcuauen.c", "rdcuaute", "if (!ch || ch > MAXCHANNELS || rate < 2000 || rate > 384000) return WINE_BADFN;", "if (!ch || ch > MAXCHANNELS || rate < 1000 || rate > 384000) return WINE_BADFN;"),
     @("eng-att", "rdcuauen.c", "rdcuaute", "60206UL", "60000UL"),
     # rdcuausy: the synthesizer as it arrived (task 7.4)
     @("syn-pan", "rdcuausy.c", "rdcuauts", "v->gr = MIN(g, g * c->pan / 90);", "v->gr = g;"),

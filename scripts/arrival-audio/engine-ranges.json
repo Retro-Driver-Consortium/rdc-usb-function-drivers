@@ -556,12 +556,13 @@
    ],
    "sha1": "81647cb63e530e8a0e4b82cc3a8eae31254c0f59",
    "text": [
-    "        u32 n, off, wr, pending;",
+    "        u32 n, wr, pending;",
+    "        u8 *data;",
     "        if (!s->used || s->removed || !s->rt || s->dev != a->index) continue;",
     "        r = ringp(s);",
     "        if (!r) continue;"
    ],
-   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation. Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Skip retired streams and track the shared padding counter (record 0105, section 10)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1393,7 +1394,7 @@
     "    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) ||",
     "        !r->size || r->size % s->fsz) return NULL;"
    ],
-   "reason": "Accept the host ring magic with the WINUSB default (record 0105). The bridge always uses the producer wire magic. Recheck the ring header size against the validated PCM size during timer service between polls. Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
+   "reason": "Accept the host ring magic with the WINUSB default (record 0105). The bridge always uses the producer wire magic. Recheck the ring header size against the validated PCM size during timer service between polls. Require an integral number of wave frames in the ring (record 0105, section 10)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1747,36 +1748,34 @@
    "sha1": "e604ae2515ea6ba5f5c2cfa20c0fc929e2cb0d1b",
    "text": [
     "    u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;",
-    "    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;",
+    "    u32 pending = r->wr - rd, avail, i, bs = s->bits / 8;",
     "    u8 *d = s->data ? s->data : (u8 *)r + 32;",
     "    if (s->bridge_size && (rd & 3)) return 0;",
-    "    off = ring_offset(&s->rd, rd, size, s->fsz);",
     "    if (pending > size) {",
     "        u32 skip = pending - size;",
     "        /* A partially overwritten frame is no longer safe to decode. */",
     "        skip += (s->fsz - skip % s->fsz) % s->fsz;",
-    "        r->rd = ring_advance(&s->rd, skip);",
+    "        r->rd = rd += skip;",
     "        pending -= skip;",
-    "        off = s->rd.off;",
     "    }",
     "    avail = pending / s->fsz;",
     "    if ((u32)n > avail) n = (int)avail;"
    ],
-   "reason": "Reject misaligned bridge cursors, skip to the first complete retained frame after an overrun, and decode only complete frames (record 0105, section 9). Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
+   "reason": "Keep the validated bridge size and recover from an overrun by skipping whole frames (record 0105, section 10)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
-    388,
+    387,
     388
    ],
-   "sha1": "ae76080cedc84e8171985e24a8120f5ecee243ed",
+   "sha1": "fe6b94e81103ba9b18c5f1b6ecf25dfd5e89f56b",
    "dest": "src/class/audio/rdcuauen.c",
    "kind": "replace",
    "text": [
-    "        if (off >= size) off = 0;"
+    "        rd += s->fsz;"
    ],
-   "reason": "Wrap the offset at the validated PCM size for a bridge stream (record 0105, section 9)."
+   "reason": "Advance the playback counter by one frame (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -1800,34 +1799,15 @@
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
    "lines": [
-    20,
-    20
-   ],
-   "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-   "text": [
-    "",
-    "struct ring_cursor {",
-    "    u32 count, off, size;",
-    "};",
-    ""
-   ],
-   "reason": "Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
-  },
-  {
-   "dest": "src/class/audio/rdcuauen.c",
-   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
-   "kind": "replace",
-   "lines": [
     22,
     22
    ],
    "sha1": "2d8e3b35bcdc66dbf6d27e86b1fc191fcf6c5d8c",
    "text": [
     "    u8 used, dir, running, dev;",
-    "    u8 removed;                     /* this handle has outlived its device */",
-    "    struct ring_cursor rd, wr;"
+    "    u8 removed;                     /* this handle has outlived its device */"
    ],
-   "reason": "Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
+   "reason": "Track whether a handle has outlived its device (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -1842,28 +1822,13 @@
     "    return r;",
     "}",
     "",
-    "static u32 ring_offset(struct ring_cursor *c, u32 count, u32 size, u32 frame)",
+    "/* Store a frame whose first tail bytes fit before the physical wrap. */",
+    "static void ring_split_write(u8 *data, u32 off, const u8 *frame, u32 n, u32 tail)",
     "{",
-    "    if (c->size != size || c->count != count) {",
-    "        u32 off = count % size;",
-    "        /* A program rewrote the counter. Resynchronise to the next frame",
-    "           boundary at or after that offset, wrapping at the end of the ring. */",
-    "        off += (frame - off % frame) % frame;",
-    "        c->off = off == size ? 0 : off;",
-    "        c->count = count;",
-    "        c->size = size;",
-    "    }",
-    "    return c->off;",
-    "}",
-    "",
-    "static u32 ring_advance(struct ring_cursor *c, u32 n)",
-    "{",
-    "    u32 tail = c->size - c->off;",
-    "    c->off = n < tail ? c->off + n : (n - tail) % c->size;",
-    "    c->count += n;",
-    "    return c->count;"
+    "    aeng_copy(data + off, frame, tail);",
+    "    aeng_copy(data, frame + tail, n - tail);"
    ],
-   "reason": "Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
+   "reason": "Copy a split frame to the tail and the beginning of the ring (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -1885,20 +1850,6 @@
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
    "lines": [
-    398,
-    398
-   ],
-   "sha1": "b797d293d702a9bdd856d781d49c45f0bb52db4a",
-   "text": [
-    "    u32 off = s->rd.off, k;"
-   ],
-   "reason": "Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
-  },
-  {
-   "dest": "src/class/audio/rdcuauen.c",
-   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
-   "kind": "replace",
-   "lines": [
     430,
     431
    ],
@@ -1907,10 +1858,10 @@
     "        if (used) {",
     "            u32 n = (u32)used * s->fsz;",
     "            if (s->ds == DS_PRIMARY) ds_taken(s, r, n);",
-    "            r->rd = ring_advance(&s->rd, n);",
+    "            r->rd += n;",
     "        }"
    ],
-   "reason": "Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
+   "reason": "Advance playback by the number of frames consumed (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -1932,31 +1883,18 @@
    "kind": "replace",
    "lines": [
     547,
-    548
+    549
    ],
-   "sha1": "ba2fc71b0653868a5282a324b35ec267df0fe347",
+   "sha1": "e4e03593c300e3c786f51dc4d4c21333b6a94415",
    "text": [
     "        wr = r->wr;",
     "        pending = wr - r->rd;",
     "        if (pending >= r->size) continue;",
-    "        n = MIN(s->rate * ms / 1000 * s->fsz, r->size - pending);"
-   ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
-  },
-  {
-   "dest": "src/class/audio/rdcuauen.c",
-   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
-   "kind": "replace",
-   "lines": [
-    549,
-    549
-   ],
-   "sha1": "12089e9fb616c46b0657b3172f2b49652e74d33c",
-   "text": [
+    "        n = MIN(s->rate * ms / 1000 * s->fsz, r->size - pending);",
     "        n -= n % s->fsz;",
-    "        off = ring_offset(&s->wr, wr, r->size, s->fsz);"
+    "        data = (u8 *)r + 32;"
    ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Limit padding to complete frames that fit the free space (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -1964,28 +1902,24 @@
    "kind": "replace",
    "lines": [
     551,
-    553
+    557
    ],
-   "sha1": "989900687484cdfbc8da81b17d0881265d8855fc",
+   "sha1": "a7cc9839e5db93fa028fe65b051610ada8abf593",
    "text": [
-    "            u32 k = MIN(r->size - off, n);"
+    "            u32 off = wr % r->size, tail = r->size - off;",
+    "            if (tail < s->fsz) {",
+    "                u8 frame[MAXFRAME];",
+    "                aeng_set(frame, 0, s->fsz);",
+    "                ring_split_write(data, off, frame, s->fsz, tail);",
+    "            } else {",
+    "                aeng_set(data + off, 0, s->fsz);",
+    "            }",
+    "            wr += s->fsz;",
+    "            n -= s->fsz;",
+    "        }",
+    "        r->wr = wr;"
    ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
-  },
-  {
-   "dest": "src/class/audio/rdcuauen.c",
-   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
-   "kind": "replace",
-   "lines": [
-    555,
-    555
-   ],
-   "sha1": "91d74bcda5779fc83f03b12249de3d9f9edf0bbb",
-   "text": [
-    "            r->wr = ring_advance(&s->wr, k);",
-    "            off = s->wr.off;"
-   ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Pad whole frames by shared counter modulo size, splitting writes at the physical ring end (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -1998,23 +1932,25 @@
    "sha1": "d92494bf7cce5981e4c963e1369e7ecf2dd8f51b",
    "text": [
     "    u32 bs = s->bits / 8, wr = r->wr, size = r->size;",
-    "    u32 off = ring_offset(&s->wr, wr, size, s->fsz);"
+    "    u8 *data = (u8 *)r + 32;"
    ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Keep capture state at the shared write counter (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
    "lines": [
-    619,
+    618,
     619
    ],
-   "sha1": "8cd70442b71052334f51683bbb5945acb6bb46d8",
+   "sha1": "a9e28033f6a896253cdb80e956b038cf8621a23f",
    "text": [
+    "            u32 off = wr % size, tail = size - off;",
+    "            u8 frame[MAXFRAME], *d;",
     "            if (wr - r->rd > size - s->fsz) {"
    ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Locate each capture frame from the shared counter and check remaining space (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -2026,9 +1962,9 @@
    ],
    "sha1": "732632f193029190e7babf9efa3ee73a4070d07b",
    "text": [
-    "            d = (u8 *)r + 32 + off;"
+    "            d = tail < s->fsz ? frame : data + off;"
    ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Encode a split capture frame in temporary storage (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -2040,11 +1976,12 @@
    ],
    "sha1": "96b2cf14b63d2b455fc08701ff5ad478bcb224ba",
    "text": [
-    "            wr = ring_advance(&s->wr, s->fsz);",
-    "            off = s->wr.off;",
+    "            if (tail < s->fsz)",
+    "                ring_split_write(data, off, frame, s->fsz, tail);",
+    "            wr += s->fsz;",
     "            r->pos = r->wr = wr;"
    ],
-   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+   "reason": "Copy split capture bytes before advancing the shared counter (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -2066,44 +2003,68 @@
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
    "lines": [
-    938,
-    938
-   ],
-   "sha1": "e7a929194a8a7c92dac32fdd02a2e202c340e87f",
-   "text": [
-    "    s->fsz = bits / 8 * ch;",
-    "    s->rd.size = 0;"
-   ],
-   "reason": "Record 0105, section 10: Validate the ring for its frame size and resynchronise on a format change."
-  },
-  {
-   "dest": "src/class/audio/rdcuauen.c",
-   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
-   "kind": "replace",
-   "lines": [
     1181,
     1181
    ],
    "sha1": "6e9b1bc5d10ab7c8d5f45413dd92e233bb21e37d",
    "text": [
-    "    if (!r) return WINE_BADFN;"
+    "    if (!r) return WINE_BADFN;",
+    "    r->flags &= ~RF_GONE;"
    ],
-   "reason": "Record 0105, section 10: Validate the ring for its frame size and resynchronise on a format change."
+   "reason": "Validate the ring and clear its removal flag on open (record 0105, section 10)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
    "lines": [
-    1213,
-    1213
+    8,
+    8
    ],
-   "sha1": "51180bd6b11f302f82b25ae541b8c3d90ac8d762",
+   "sha1": "090a7704c1e7461aedc97a7f8a0c3985df4753f3",
    "text": [
-    "        s->running = 0;",
-    "        s->rd.size = s->wr.size = 0;"
+    "#define MAXCHANNELS 8",
+    "#define MAXFRAME    (MAXCHANNELS * 4) /* up to 32 bits per sample */",
+    "#define MAXSTREAM   32"
    ],
-   "reason": "Record 0105, section 10: Resynchronise the PCM offsets on reset."
+   "reason": "Size the split-frame buffer for the largest wave format (record 0105, section 10)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    383,
+    384
+   ],
+   "sha1": "c42c4e09c03d9e6ff10e28c568c671ea06e3b8c0",
+   "text": [
+    "        /* Use the shared 32-bit counter even when it wraps within this batch. */",
+    "        u32 off = rd % size, tail = size - off;",
+    "        u8 frame[MAXFRAME], *f = d + off;",
+    "        s16 l;",
+    "        if (tail < s->fsz) {",
+    "            aeng_copy(frame, f, tail);",
+    "            aeng_copy(frame + tail, d, s->fsz - tail);",
+    "            f = frame;",
+    "        }",
+    "        l = dec1(f, s->bits, s->flt);"
+   ],
+   "reason": "Compute the offset from the shared counter and gather a split playback frame (record 0105, section 10)."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1164,
+    1164
+   ],
+   "sha1": "c2b737fbca56a3394f9d8add5bea51f36e89ca5b",
+   "text": [
+    "    if (!ch || ch > MAXCHANNELS || rate < 2000 || rate > 384000) return WINE_BADFN;"
+   ],
+   "reason": "Validate the channel count against the maximum used to size a frame (record 0105, section 10)."
   }
  ]
 }
