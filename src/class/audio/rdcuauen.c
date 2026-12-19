@@ -746,7 +746,10 @@ static void brc_midi(struct winring *r, u32 size, u32 tail, struct adev *a, stru
     while (pending && pending <= WINBR_MQ) {
         u32 chunk = MIN(pending, (u32)sizeof(b));
         for (n = 0; n < chunk; n++) b[n] = q->q[(q->rd + n) % WINBR_MQ];
-        if (a && a->ops->midi(a, b, (int)chunk) != 0) break;
+        /* 1: busy, wait and offer the same bytes again; any other nonzero
+           answer (2: the output is gone) drops the chunk, as with no output,
+           so the producer's queue never stalls */
+        if (a && a->ops->midi(a, b, (int)chunk) == 1) break;
         q->rd += chunk;
         pending -= chunk;
     }

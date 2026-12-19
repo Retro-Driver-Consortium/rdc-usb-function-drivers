@@ -115,9 +115,12 @@ $Mutants = @(
     @{ Name = "sound-midi-reordered"; Rule = "MIDI output bytes are taken in reverse within each chunk"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Sent[i] == (u8)i";
        Edits = @(, @("(q->rd + n) % WINBR_MQ", "(q->rd + chunk - 1 - n) % WINBR_MQ")) },
+    @{ Name = "sound-midi-stall-on-gone"; Rule = "a gone MIDI output stalls the producer's queue"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "a MIDI output that answers gone does not stall the queue";
+       Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) == 1) break;", "if (a && a->ops->midi(a, b, (int)chunk) != 0) break;")) },
     @{ Name = "sound-midi-drop-busy"; Rule = "busy MIDI output loses the queued bytes"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "!SentCount && Producer.Midi.rd == WINBR_MQ - 4";
-       Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) != 0) break;", "if (a) a->ops->midi(a, b, (int)chunk);")) },
+       Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) == 1) break;", "if (a) a->ops->midi(a, b, (int)chunk);")) },
     @{ Name = "sound-midi-unrequested"; Rule = "MIDI input is opened without a MIDN request"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "MIDI input without MIDN stays closed";
        Edits = @(, @(" || q->rsv != WINBR_MIDIIN", "")) },

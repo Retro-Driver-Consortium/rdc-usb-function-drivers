@@ -62,7 +62,7 @@ static u32 Pos(struct adev *a, int dir) { (void)a; (void)dir; return Position; }
 static int Send(struct adev *a, const u8 *bytes, int count)
 {
     CK(a == &Midi[0]);
-    if (Busy) return 1;
+    if (Busy) return Busy;
     CK(count > 0 && count <= (int)sizeof(Sent) - SentCount);
     if (count <= 0 || count > (int)sizeof(Sent) - SentCount) return 2;
     memcpy(Sent + SentCount, bytes, (size_t)count);
@@ -228,6 +228,22 @@ static void Refusals(void)
 static void Queues(void)
 {
     unsigned i;
+    Fresh(1);
+    Producer.Ring.rsv[0] = WINBR_MIDI;
+    Producer.Midi.magic = WINBR_MIDI;
+    Producer.Midi.rd = 0;
+    Producer.Midi.wr = 20;
+    Busy = 2;
+    aeng_poll();
+    Check(!SentCount && Producer.Midi.rd == 20,
+          "a MIDI output that answers gone does not stall the queue", __LINE__);
+    Busy = 0;
+    Producer.Midi.wr = 23;
+    Producer.Midi.q[20] = 0x90; Producer.Midi.q[21] = 0x40; Producer.Midi.q[22] = 0x7f;
+    aeng_poll();
+    Check(SentCount == 3 && Producer.Midi.rd == 23,
+          "bytes after a gone answer are delivered when the output works", __LINE__);
+    aeng_shutdown();
     Fresh(1);
     Producer.Ring.rsv[0] = WINBR_MIDI;
     Producer.Midi.magic = WINBR_MIDI;
