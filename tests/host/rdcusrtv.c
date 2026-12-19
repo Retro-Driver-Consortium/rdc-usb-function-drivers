@@ -2024,6 +2024,215 @@ static void TestCtsBits(void)
     }
 }
 
+typedef struct NEW_STEP {
+    AC_U8 Type, Request;
+    AC_U16 Value, Index, Length;
+    AC_U8 Data[8];
+} NEW_STEP;
+
+#define W(req, value, index) { 0x40, req, value, index, 0, { 0 } }
+#define R(req, index, size) { 0xC0, req, 0, index, size, { 0 } }
+
+static void NewSteps(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *line,
+                     const NEW_STEP *v, unsigned count, const AC_U8 *in, unsigned inLen)
+{
+    AC_U32 step = 0;
+    AC_SETUP s;
+    AC_U16 state;
+    unsigned i;
+    int r;
+
+    for (i = 0; i < count; i++, step++) {
+        r = Step(c, op, value, line, &step, 1, in, inLen, &s, &state);
+        CHECK(r & AC_STEP_SEND);
+        CHECK(Is(&s, v[i].Type, v[i].Request, v[i].Value, v[i].Index, v[i].Length));
+        if (!(v[i].Type & 0x80))
+            CHECK(memcmp(s.Data, v[i].Data, v[i].Length) == 0);
+    }
+    r = Step(c, op, value, line, &step, 1, in, inLen, &s, &state);
+    CHECK(!(r & (AC_STEP_SEND | AC_STEP_FAIL)));
+}
+
+static void TestNewFamilies(void)
+{
+    static const AC_U16 ids[][3] = {
+        { 0x0711, 0x0210, 5 }, { 0x0711, 0x0230, 5 }, { 0x0711, 0x0200, 5 }, { 0x050D, 0x0109, 5 },
+        { 0x050D, 0x0103, 6 }, { 0x056C, 0x8007, 6 }, { 0x0565, 0x0001, 6 },
+        { 0x0921, 0x1000, 6 }, { 0x0921, 0x1200, 6 }, { 0x050D, 0x1203, 6 },
+        { 0x6547, 0x0232, 7 }, { 0x18EC, 0x3118, 7 }, { 0x0EA0, 0x6858, 8 }
+    };
+    static const NEW_STEP mctOpen[] = {
+        { 0x40, 10, 0, 0, 1, { 11 } }, { 0x40, 7, 0, 0, 1, { 3 } }, R(2, 0, 1)
+    };
+    static const NEW_STEP mctLine[] = {
+        { 0x40, 5, 0, 0, 4, { 0x80, 1 } }, { 0x40, 11, 0, 0, 1, { 0 } },
+        { 0x40, 12, 0, 0, 1, { 0 } }, { 0x40, 7, 0, 0, 1, { 0x1E } }
+    };
+    static const NEW_STEP mctCode[] = {
+        { 0x40, 5, 0, 0, 4, { 12 } }, { 0x40, 11, 0, 0, 1, { 0 } },
+        { 0x40, 12, 0, 0, 1, { 0 } }, { 0x40, 7, 0, 0, 1, { 3 } }
+    };
+    static const NEW_STEP mctDefault[] = {
+        { 0x40, 5, 0, 0, 4, { 12 } }, { 0x40, 11, 0, 0, 1, { 0 } },
+        { 0x40, 12, 0, 0, 1, { 0 } }, { 0x40, 7, 0, 0, 1, { 3 } }
+    };
+    static const NEW_STEP mctBreak[] = { { 0x40, 7, 0, 0, 1, { 0x5E } } };
+    static const NEW_STEP mctUnbreak[] = { { 0x40, 7, 0, 0, 1, { 0x1E } } };
+    static const NEW_STEP mctFlow[] = {
+        { 0x40, 5, 0, 0, 4, { 0x80, 1 } }, { 0x40, 11, 0, 0, 1, { 0 } },
+        { 0x40, 12, 0, 0, 1, { 1 } }
+    };
+    static const NEW_STEP mctCtl[] = { { 0x40, 10, 0, 0, 1, { 9 } } };
+    static const NEW_STEP mctClose[] = { { 0x40, 7, 0, 0, 1, { 0x1E } } };
+    static const NEW_STEP belLine[] = { W(0, 24, 0), W(3, 1, 0), W(2, 2, 0), W(1, 1, 0) };
+    static const NEW_STEP belFast[] = { W(0, 1, 0), W(3, 0, 0), W(2, 3, 0), W(1, 0, 0) };
+    static const NEW_STEP belSlow[] = { W(0, 57600, 0), W(3, 2, 0), W(2, 0, 0), W(1, 0, 0) };
+    static const NEW_STEP belCtl[] = { W(10, 1, 0), W(11, 0, 0) };
+    static const NEW_STEP belFlow[] = { W(16, 1, 0) };
+    static const NEW_STEP belNewFlow[] = { W(16, 17, 0) };
+    static const NEW_STEP belBreak[] = { W(12, 1, 0) };
+    static const NEW_STEP belUnbreak[] = { W(12, 0, 0) };
+    static const NEW_STEP arkInit[] = {
+        W(0xFE, 0, 1), W(0xFE, 0, 2), W(0xFE, 0, 8), W(0xFE, 0, 4),
+        W(0xFE, 1, 11), W(0xFE, 0, 12), W(0xFE, 0x41, 13), W(0xFE, 1, 10),
+        W(0xFE, 0x80, 3), W(0xFE, 0x39, 0), W(0xFE, 1, 1), W(0xFE, 3, 3),
+        W(0xFE, 0, 14), W(0xFE, 0, 9)
+    };
+    static const NEW_STEP arkOpen[] = {
+        R(0xFE, 0, 1), R(0xFE, 6, 1), R(0xFE, 5, 1), W(0xFE, 12, 1), W(0xFE, 8, 2)
+    };
+    static const NEW_STEP arkFast[] = {
+        W(0xFE, 0, 2), W(0xFE, 0x83, 3), W(0xFE, 3, 0), W(0xFE, 0, 1),
+        W(0xFE, 3, 3), W(0xFE, 2, 14), W(0xFE, 8, 2)
+    };
+    static const NEW_STEP arkMax[] = {
+        W(0xFE, 0, 2), W(0xFE, 0x83, 3), W(0xFE, 1, 0), W(0xFE, 0, 1),
+        W(0xFE, 3, 3), W(0xFE, 0, 14), W(0xFE, 8, 2)
+    };
+    static const NEW_STEP arkSlow[] = {
+        W(0xFE, 0, 2), W(0xFE, 0xBC, 3), W(0xFE, 0x40, 0), W(0xFE, 0x9C, 1),
+        W(0xFE, 0x3C, 3), W(0xFE, 0, 14), W(0xFE, 8, 2)
+    };
+    static const NEW_STEP arkCtl[] = { W(0xFE, 2, 4) };
+    static const NEW_STEP arkFlow[] = { W(0xFE, 3, 8) };
+    static const NEW_STEP arkBreak[] = { W(0xFE, 0x7C, 3) };
+    static const NEW_STEP arkUnbreak[] = { W(0xFE, 0x3C, 3) };
+    static const NEW_STEP arkClose[] = { W(0xFE, 0, 2), W(0xFE, 0, 1), W(0xFE, 0x3C, 3) };
+    static const NEW_STEP otiOpen[] = { R(1, 0, 8) };
+    static const NEW_STEP otiLine[] = {
+        R(1, 0, 8), { 0x40, 0, 0, 0, 8, { 2, 0, 0x58, 0x43, 0x4C, 9, 0x0A, 0 } }
+    };
+    static const NEW_STEP otiMid[] = {
+        R(1, 0, 8), { 0x40, 0, 0, 0, 8, { 52, 0, 3, 0x43, 0x4C, 9, 0x0A, 0 } }
+    };
+    static const NEW_STEP otiSlow[] = {
+        R(1, 0, 8), { 0x40, 0, 0, 0, 8, { 0xC1, 0xFE, 0, 0x43, 0x4C, 9, 0x0A, 0 } }
+    };
+    static const NEW_STEP otiCtl[] = {
+        R(1, 0, 8), { 0x40, 0, 0, 0, 8, { 0xC1, 0xFE, 0, 0x43, 0x48, 9, 0x0A, 0 } }
+    };
+    static const NEW_STEP otiClose[] = {
+        R(1, 0, 8), { 0x40, 0, 0, 0, 8, { 0xC1, 0xFE, 0, 0x43, 0x40, 9, 0x0A, 0 } }
+    };
+    AC_CHIP c;
+    AC_U8 dev[18], line[8], msr = 0xB0, mct[] = { 0xA0, 0x08 };
+    AC_U8 bel[] = { 0, 0, 0x02, 0x50 }, ark[] = { 0xE8, 0, 0, 0x90 };
+    AC_U8 oti[] = { 0x9C, 0, 3, 0x43, 0x4C, 9, 0x0A, 0 };
+    AC_U32 off, step;
+    AC_U16 state;
+    AC_SETUP setup;
+    unsigned i;
+    B b;
+    AC_FUNC port;
+#define VECTOR(op, value, data, v, buf, len) NewSteps(&c, op, value, data, v, sizeof(v) / sizeof(*(v)), buf, len)
+#define SETUP(vid, pid, rev) Dev(dev, vid, pid, 0x0110, rev, 0, 8, 0); AcChipSetup(&c, AcChipFamily(vid, pid), dev, 0, 64)
+    for (i = 0; i < sizeof(ids) / sizeof(*ids); i++)
+        CHECK(AcChipFamily(ids[i][0], ids[i][1]) == ids[i][2]);
+
+    SETUP(0x0711, 0x0210, 0x0102);
+    VECTOR(AC_OP_OPEN, 0, 0, mctOpen, &msr, 1);
+    Lc7(line, 50000, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, mctDefault, 0, 0);
+    Lc7(line, 300, 2, 2, 7);
+    VECTOR(UCOP_LINE_CODING, 0, line, mctLine, 0, 0);
+    VECTOR(UCOP_CONTROL, 1, 0, mctCtl, 0, 0);
+    VECTOR(UCOP_FLOW, 1, 0, mctFlow, 0, 0);
+    VECTOR(UCOP_BREAK, 1, 0, mctBreak, 0, 0);
+    VECTOR(UCOP_BREAK, 0, 0, mctUnbreak, 0, 0);
+    VECTOR(AC_OP_CLOSE, 0, 0, mctClose, 0, 0);
+    CHECK(AcChipRate(&c, 50000) == 9600);
+    off = 0;
+    CHECK(AcChipNotify(&c, mct, 2, &off, &state) && state == (AC_SS_NOCTS | 0x13));
+    SETUP(0x0711, 0x0230, 0x0102);
+    Lc7(line, 115200, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, mctCode, 0, 0);
+    Cfg(&b, 1); If(&b, 0, 0, 3, 0, 0, 0);
+    Ep(&b, 0x81, 3, 64, 2); Ep(&b, 1, 2, 32, 0); Ep(&b, 0x83, 3, 2, 2);
+    Fix(&b);
+    CHECK(AcChipFindPorts(c.Family, b.b, b.n, &port, 1) == 1 &&
+          port.BulkIn == 0x81 && port.NotifyEp == 0x83);
+
+    SETUP(0x050D, 0x0103, 0x0206);
+    NewSteps(&c, AC_OP_OPEN, 0, 0, 0, 0, 0, 0);
+    Lc7(line, 9600, 2, 2, 7);
+    VECTOR(UCOP_LINE_CODING, 0, line, belLine, 0, 0);
+    Lc7(line, 230400, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, belFast, 0, 0);
+    Lc7(line, 4, 0, 1, 5);
+    VECTOR(UCOP_LINE_CODING, 0, line, belSlow, 0, 0);
+    VECTOR(UCOP_CONTROL, 1, 0, belCtl, 0, 0);
+    VECTOR(UCOP_FLOW, 3, 0, belFlow, 0, 0);
+    VECTOR(UCOP_BREAK, 1, 0, belBreak, 0, 0);
+    VECTOR(UCOP_BREAK, 0, 0, belUnbreak, 0, 0);
+    VECTOR(AC_OP_CLOSE, 0, 0, belUnbreak, 0, 0);
+    off = 0;
+    CHECK(!AcChipNotify(&c, bel, 3, &off, &state));
+    off = 0;
+    CHECK(AcChipNotify(&c, bel, 4, &off, &state) && state == 0x48);
+    SETUP(0x050D, 0x0103, 0x0207);
+    VECTOR(UCOP_FLOW, 3, 0, belNewFlow, 0, 0);
+
+    SETUP(0x18EC, 0x3118, 0x0100);
+    VECTOR(AC_OP_INIT, 0, 0, arkInit, 0, 0);
+    VECTOR(AC_OP_OPEN, 0, 0, arkOpen, &msr, 1);
+    Lc7(line, 921600, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, arkFast, 0, 0);
+    Lc7(line, 3000000, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, arkMax, 0, 0);
+    step = 2;
+    CHECK(Step(&c, UCOP_LINE_CODING, 0, line, &step, 0, 0, 0, &setup, &state) == AC_STEP_SEND &&
+          Is(&setup, 0x40, 0xFE, 3, 3, 0));
+    Lc7(line, 75, 1, 4, 5);
+    VECTOR(UCOP_LINE_CODING, 0, line, arkSlow, 0, 0);
+    VECTOR(UCOP_CONTROL, 2, 0, arkCtl, 0, 0);
+    VECTOR(UCOP_FLOW, 3, 0, arkFlow, 0, 0);
+    VECTOR(UCOP_BREAK, 1, 0, arkBreak, 0, 0);
+    VECTOR(UCOP_BREAK, 0, 0, arkUnbreak, 0, 0);
+    VECTOR(AC_OP_CLOSE, 0, 0, arkClose, 0, 0);
+    off = 0;
+    CHECK(AcChipNotify(&c, ark, 4, &off, &state) && state == 1);
+
+    SETUP(0x0EA0, 0x6858, 0x0100);
+    CHECK(AcChipPolls(&c) && !AcChipBreak(&c));
+    VECTOR(AC_OP_OPEN, 0, 0, otiOpen, oti, 8);
+    VECTOR(AC_OP_POLL, 0, 0, otiOpen, oti, 8);
+    Lc7(line, 115200, 0, 0, 8);
+    VECTOR(UCOP_LINE_CODING, 0, line, otiMid, oti, 8);
+    Lc7(line, 3000000, 1, 2, 5);
+    VECTOR(UCOP_LINE_CODING, 0, line, otiLine, oti, 8);
+    Lc7(line, 92, 0, 0, 5);
+    VECTOR(UCOP_LINE_CODING, 0, line, otiSlow, oti, 8);
+    VECTOR(UCOP_CONTROL, 1, 0, otiCtl, oti, 8);
+    VECTOR(AC_OP_CLOSE, 0, 0, otiClose, oti, 8);
+    off = 0;
+    CHECK(AcChipNotify(&c, oti, 8, &off, &state) && state == 1);
+#undef VECTOR
+#undef SETUP
+}
+#undef W
+#undef R
+
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcusrtvBody)
 {
@@ -2035,6 +2244,7 @@ RDCU_TEST_MAIN_VOID(rdcusrtvBody)
     TestQueues();
     TestPortNames();
     TestChipIds();
+    TestNewFamilies();
     TestFtdi();
     TestFtdiRevisions();
     TestPl2303();

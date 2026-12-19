@@ -96,6 +96,11 @@ int  AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
  * endpoint, or with `notifyFromFirst` (the PL2303) the first one of
  * interface 0 when it has none. Returns the count or -1 if malformed.
  */
+#define AC_PORT_INTERRUPT_RX   0x01
+#define AC_PORT_REQUIRE_NOTIFY 0x02
+#define AC_PORT_SOFT_RTS       0x04
+int  AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
+                         unsigned flags, AC_FUNC *out, int max);
 int  AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                        AC_FUNC *out, int max);
 

@@ -32,6 +32,11 @@
 #define AC_FAM_CP210X  3
 #define AC_FAM_CH341   4     /* the CH340 and CH341, written here (question 211) */
 
+#define AC_FAM_MCT     5
+#define AC_FAM_BELKIN  6
+#define AC_FAM_ARK     7
+#define AC_FAM_OTI     8
+
 /* Parts (AC_CHIP.Part) */
 #define AC_FT_AM     1
 #define AC_FT_BM     2
@@ -67,7 +72,8 @@
 #define AC_OP_INIT   0x101   /* FDO start, synchronous, before the ports run */
 #define AC_OP_OPEN   0x102   /* each Attach, at the head of the FIFO */
 #define AC_OP_CLOSE  0x103   /* each Detach, after the DTR drop */
-#define AC_OP_POLL   0x104   /* CP210x modem status, every 100 ms while open */
+#define AC_OP_POLL   0x104   /* modem status, every 100 ms while open */
+#define AC_OP_RX_FLOW 0x105  /* Value: host receive is backed up */
 
 /* AC_CHIP.Flags */
 #define AC_CF_CTSFLOW 0x01   /* UCOP_FLOW bit 0: transmit held by CTS */
@@ -100,6 +106,11 @@ typedef struct AC_CHIP {
     AC_U16 LastState;    /* the state last reported (FTDI, CP210x) */
     AC_U8  PlLine[7];    /* PL2303: the line coding the part has */
     AC_U8  PlNext[7];    /* PL2303: the one being sent */
+    AC_U16 Pid;
+    AC_U16 OutLimit;     /* optional maximum bytes in one OUT transfer */
+    AC_U16 UartDivisor;
+    AC_U8  UartLcr, UartMsr, LinePending;
+    AC_U8  RxThrottled;
     UCIF_LIMITS Limits;
 } AC_CHIP;
 

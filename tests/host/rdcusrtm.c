@@ -1,6 +1,6 @@
 /*
  * rdcusrtm.c - the list of modules of the test program rdcusrtv (rdcusrmd.h;
- * design record 0013, sections 3 and 15): the four bridges.
+ * design record 0013, sections 3 and 15): the bridge modules.
  *
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
@@ -11,4 +11,12 @@ extern const RDCUSR_MODULE RdcuSrPl2303;
 extern const RDCUSR_MODULE RdcuSrCp210x;
 extern const RDCUSR_MODULE RdcuSrCh34x;
 
-const RDCUSR_MODULE *const RdcuSrModules[] = { &RdcuSrFtdi, &RdcuSrPl2303, &RdcuSrCp210x, &RdcuSrCh34x, 0 };
+extern const RDCUSR_MODULE RdcuSrMct;
+extern const RDCUSR_MODULE RdcuSrBelkin;
+extern const RDCUSR_MODULE RdcuSrArk;
+extern const RDCUSR_MODULE RdcuSrOti;
+
+const RDCUSR_MODULE *const RdcuSrModules[] = {
+    &RdcuSrFtdi, &RdcuSrPl2303, &RdcuSrCp210x, &RdcuSrCh34x,
+    &RdcuSrMct, &RdcuSrBelkin, &RdcuSrArk, &RdcuSrOti, 0
+};

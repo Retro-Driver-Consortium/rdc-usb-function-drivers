@@ -55,6 +55,8 @@ void   SetLines(AC_CHIP *c, AC_U32 value);
 AC_U16 LineBits(const AC_CHIP *c);
 void   SetFlow(AC_CHIP *c, AC_U32 value);
 int    BothFlow(const AC_CHIP *c);
+AC_U8  AcChipUartLcr(const AC_LC *lc);             /* 8250 layout; any context */
+AC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr);      /* 8250 layout; any context */
 
 /* One module: a constant table. A member that may be 0 says so. Every function
    is pure: any context, no lock, the port's state being its caller's. */
@@ -62,7 +64,7 @@ typedef struct RDCUSR_MODULE {
     AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */
     AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */
     AC_U8        Polls;             /* AC_OP_POLL while the port is open */
-    AC_U8        Pad;
+    AC_U8        PortFlags;         /* AC_PORT_* endpoint requirements */
     const AC_ID *Ids;               /* ends with a row of zeros */
     /* The part and the limits, after AcChipSetup's common part. */
     void   (*Setup)(AC_CHIP *c);
@@ -81,6 +83,11 @@ typedef struct RDCUSR_MODULE {
     /* Fixed header bytes per OUT packet. A null buffer queries the size;
        a non-null buffer receives the header for count payload bytes. 0: unframed. */
     AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);
+    /* Optional status-driven I/O. IoReady returns received bytes available,
+       -1 for a transmit opportunity, or zero. TxCheck builds an admission
+       read when in is null and otherwise interprets its reply. */
+    int (*IoReady)(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len);
+    int (*TxCheck)(AC_SETUP *s, AC_U32 count, const AC_U8 *in, AC_U32 len);
 } RDCUSR_MODULE;
 
 /* The modules a binary is built with, ended by 0: defined by that binary. A

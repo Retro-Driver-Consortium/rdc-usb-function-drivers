@@ -43,6 +43,7 @@ static AC_U16 AcLe16(const AC_U8 *p) { return (AC_U16)(p[0] | (p[1] << 8)); }
 
 static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in);
 static int AcHasBulkPair(const AC_ALT *a);
+static int AcFindEpAfter(const AC_ALT *a, AC_U8 xferType, int in, int prev);
 
 /* Whether the whole configuration walks: its length in *total, or -1. */
 static int AcCheck(const AC_U8 *cfg, AC_U32 len, AC_U32 *total)
@@ -87,7 +88,7 @@ static int AcUseful(const AC_ALT *a)
    in give up their places, and past a table of useful ones the rest is left
    out. Of an alternate's endpoints the first usable one of each type and
    direction that a port uses is kept. */
-static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)
+static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max, unsigned flags)
 {
     AC_U32 total, off;
     AC_ALT *a = 0;
@@ -102,7 +103,9 @@ static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)
             a = 0;
             if (n >= max) {
                 for (i = 0, k = 0; i < n; i++)
-                    if (AcUseful(&alts[i])) {
+                    if (AcUseful(&alts[i]) || ((flags & AC_PORT_INTERRUPT_RX) &&
+                        AcFindEp(&alts[i], 2, 0) >= 0 &&
+                        AcFindEpAfter(&alts[i], 3, 1, AcFindEp(&alts[i], 3, 1)) >= 0)) {
                         if (k != i)
                             alts[k] = alts[i];
                         k++;
@@ -124,8 +127,11 @@ static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)
         } else if (cfg[off + 1] == AC_DT_ENDPOINT && a != 0) {
             AC_U8 type = (AC_U8)(cfg[off + 3] & 3);
             AC_U16 mp = (AC_U16)(AcLe16(cfg + off + 4) & 0x07FF);
+            int first = AcFindEp(a, type, cfg[off + 2] & 0x80);
             if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&
-                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {
+                (first < 0 || ((flags & AC_PORT_INTERRUPT_RX) &&
+                 type == 3 && (cfg[off + 2] & 0x80) &&
+                 a->EpAddr[first] != cfg[off + 2] && AcFindEpAfter(a, 3, 1, first) < 0))) {
                 a->EpAddr[a->NumEps] = cfg[off + 2];
                 a->EpAttr[a->NumEps] = cfg[off + 3];
                 a->EpMax[a->NumEps] = mp;
@@ -163,8 +169,13 @@ int AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max)
 /* Index of the first endpoint of `a` with this type/direction, or -1. */
 static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in)
 {
+    return AcFindEpAfter(a, xferType, in, -1);
+}
+
+static int AcFindEpAfter(const AC_ALT *a, AC_U8 xferType, int in, int prev)
+{
     int i;
-    for (i = 0; i < a->NumEps; i++) {
+    for (i = prev + 1; i < a->NumEps; i++) {
         if ((a->EpAttr[i] & 3) == xferType &&
             ((a->EpAddr[i] & 0x80) != 0) == (in != 0) &&
             a->EpMax[i] != 0)
@@ -231,11 +242,17 @@ static int AcRndisIad(const AC_U8 *cfg, AC_U8 number)
 int AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                       AC_FUNC *out, int max)
 {
+    return AcFindVendorPortsEx(cfg, len, notifyFromFirst, 0, out, max);
+}
+
+int AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
+                        unsigned flags, AC_FUNC *out, int max)
+{
     AC_ALT alts[AC_MAX_ALTS];
     int nalts, i, n = 0, firstIntr = -1, k;
     AC_U8 firstIntrIf = 0;
 
-    nalts = AcScan(cfg, len, alts, AC_MAX_ALTS);
+    nalts = AcScan(cfg, len, alts, AC_MAX_ALTS, flags);
     if (nalts < 0)
         return -1;
     for (i = 0; i < nalts; i++) {
@@ -249,11 +266,18 @@ int AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
         const AC_ALT *a = &alts[i];
         AC_FUNC *f = &out[n];
         int bi, bo, ni;
-        if (a->If.Alt != 0 || !AcHasBulkPair(a) || AcClaimed(out, n, a->If.Number))
+        if (a->If.Alt != 0 || AcClaimed(out, n, a->If.Number))
             continue;
         bi = AcFindEp(a, 2, 1);
         bo = AcFindEp(a, 2, 0);
         ni = AcFindEp(a, 3, 1);
+        if (flags & AC_PORT_INTERRUPT_RX) {
+            bi = ni;
+            ni = AcFindEpAfter(a, 3, 1, bi);
+        }
+        if (bi < 0 || bo < 0 ||
+            (ni < 0 && (flags & (AC_PORT_INTERRUPT_RX | AC_PORT_REQUIRE_NOTIFY))))
+            continue;
         f->CommIf = f->DataIf = a->If.Number;
         f->CommAlt = f->DataAlt = 0;
         f->BulkIn = a->EpAddr[bi];
@@ -285,7 +309,7 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
     AC_ALT alts[AC_MAX_ALTS];
     int n, i, found = 0;
 
-    n = AcScan(cfg, len, alts, AC_MAX_ALTS);
+    n = AcScan(cfg, len, alts, AC_MAX_ALTS, 0);
     if (n < 0)
         return -1;
     if (quirks & AC_Q_IGNORE_DEVICE)

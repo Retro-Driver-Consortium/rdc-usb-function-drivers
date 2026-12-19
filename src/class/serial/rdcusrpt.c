@@ -177,6 +177,9 @@ static void UcForget(RDCUSR_PORT *p)
     p->StHead = p->StCount = 0;
     p->LastLines = 0;
     p->DoneCount = p->DoneSent = 0;
+    p->TxStaged = 0;
+    p->IoGrant = 0;
+    p->TxEpoch++;
     p->TxWant = FALSE;
     p->RxFull = FALSE;
     p->RxHead = p->RxCount = 0;
@@ -305,7 +308,9 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
     /* Last: Detach, waiting for it, goes on after this unlock. */
     t = RdcuClLock(p->Host);
     p->Goings--;
-    if (x->Kind == UC_X_OUT && (p->DrainingOut || p->OpCount))
+    if ((x->Kind == UC_X_OUT && (p->DrainingOut || p->OpCount)) ||
+        (p->DrivenIo && !x->Busy && ((x->Kind == UC_X_NOTIFY && p->TxStaged && p->IoGrant < 0) ||
+                                    (x->Kind == UC_X_IN && p->OpCount))))
         RdcuClWakeWork(p->Host);
     RdcuClUnlock(p->Host, t);
     return again;
@@ -381,14 +386,17 @@ static void UcPump(RDCUSR_PORT *p)
     UC_XFER *go[UC_ALL_XFERS];
     ULONG n, i;
     RDCUCL_TOKEN t;
-    BOOLEAN again;
+    BOOLEAN again, idle;
 
     do {
         n = 0;
         again = FALSE;
         t = RdcuClLock(p->Host);
         if (UcLive(p)) {
-            if (!p->RxHalted && !p->OpenPending && p->InPipe != NULL) {
+            idle = (BOOLEAN)(!p->DrivenIo ||
+                   (!p->TxChecking && !p->CtlBusy && !UcXferBusy(&p->Out) && !UcXferBusy(&p->In[0])));
+            if (idle && (!p->DrivenIo || p->IoGrant > 0) &&
+                !p->RxHalted && !p->OpenPending && p->InPipe != NULL) {
                 ULONG limit = (p->Quirks & AC_Q_SINGLE_RX_URB) ? 1 : p->RxTransfers;
                 for (i = 0; i < limit; i++) {
                     UC_XFER *x = &p->In[i];
@@ -397,9 +405,18 @@ static void UcPump(RDCUSR_PORT *p)
                     x->Gen = p->RxGen;
                     UcGo(p, x, p->InPipe, p->RxSize, RDCUCL_XF_SHORT_OK);
                     go[n++] = x;
+                    if (p->DrivenIo) {
+                        p->IoGrant = 0;
+                        idle = FALSE;
+                        break;
+                    }
                 }
             }
-            if (p->NotifyPipe != NULL && !p->NotifyHalted && !p->Notify.Busy &&
+            if (idle && p->IoGrant > 0)
+                p->IoGrant = 0;
+            if (idle && (!p->DrivenIo || ((p->IoGrant == 0 || (p->IoGrant < 0 && !p->TxStaged)) &&
+                                          !p->OpenPending)) &&
+                p->NotifyPipe != NULL && !p->NotifyHalted && !p->Notify.Busy &&
                 !p->Notify.Going && !p->Notify.Kept) {
                 /* One packet a transfer: a longer one would wait for a short
                    packet that never comes when a notification fills its
@@ -550,8 +567,11 @@ static void UcRun(RDCUSR_PORT *p)
                     packet->Reported = TRUE;
                 x->Offset += take;
                 if (take < left || packetResult < 0) {
-                    if (kicks == p->RxKicks)
+                    if (kicks == p->RxKicks && !p->RxFull) {
                         p->RxFull = TRUE;   /* the session is full: wait for UCK_RX */
+                        if (p->SoftRts)
+                            RdcuClWakeWork(p->Host);
+                    }
                     continue;
                 }
                 if (packet != NULL && ++x->PacketAt < x->PacketCount) {
@@ -576,8 +596,13 @@ static void UcRun(RDCUSR_PORT *p)
         }
 tx:
         if (p->TxWant && !p->Suspended && !p->TxHalted && !p->OpenPending && p->OutPipe != NULL &&
-            !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p)) {
-            ULONG n, capacity = UcTxPayload(p, UC_OUT_SIZE);
+            !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p) &&
+            !p->TxChecking && !p->TxStaged) {
+            ULONG n, epoch = p->TxEpoch, capacity = UcTxPayload(p, UC_OUT_SIZE);
+            if (p->Chip.OutLimit && capacity > p->Chip.OutLimit)
+                capacity = p->Chip.OutLimit;
+            if (p->DrivenIo && capacity > p->Func.OutMax)
+                capacity = p->Func.OutMax;
             p->TxWant = FALSE;
             p->Pulling = TRUE;
             RdcuClUnlock(p->Host, t);
@@ -592,9 +617,14 @@ tx:
                 n = capacity;
             if (p->Closing || p->Gone)
                 break;
-            if (p->Suspended) {
-                /* Went to sleep while pulling: nothing sent, said so. */
+            if (p->Suspended || epoch != p->TxEpoch) {
+                /* The pull crossed a suspend or purge; nothing reached the wire. */
                 p->DoneCount++;
+                continue;
+            }
+            if (p->DrivenIo) {
+                p->TxStaged = n;
+                RdcuClWakeWork(p->Host);
                 continue;
             }
             UcGo(p, &p->Out, p->OutPipe, UcTxFrame(p, n),
@@ -624,6 +654,16 @@ static void UcNotifyJoin(RDCUSR_PORT *p, const UCHAR *buf, ULONG len, BOOLEAN sh
     ULONG off, i;
 
     if (p->Chip.Family != AC_FAM_CDC) {
+        if (p->DrivenIo) {
+            const RDCUSR_MODULE *m = RdcuSrModule(p->Chip.Family);
+            if (!UcLive(p) || p->OpenPending)
+                return;
+            if (!p->TxChecking && !UcXferBusy(&p->Out) && !UcXferBusy(&p->In[0])) {
+                p->IoGrant = m->IoReady(&p->Chip, buf, len);
+                if (p->IoGrant < 0 && p->TxStaged)
+                    RdcuClWakeWork(p->Host);
+            }
+        }
         off = 0;
         while (AcChipNotify(&p->Chip, buf, len, &off, &state))
             UcOweState(p, state);
@@ -747,7 +787,8 @@ static void UcComplete(RDCUCL_XFER *xfer)
         }
         break;
     }
-    if (p->ClosesLeft || (x->Kind == UC_X_OUT && p->OpCount))
+    if (p->ClosesLeft || (x->Kind == UC_X_OUT && p->OpCount) ||
+        (p->DrivenIo && x->Kind == UC_X_IN && p->OpCount))
         RdcuClWakeWork(p->Host);
     RdcuClUnlock(p->Host, t);
     UcRun(p);
@@ -814,6 +855,7 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
            while asleep are newer and win. An operation half done when the
            device slept starts again. */
         p->ResendPending = FALSE;
+        p->RxFlowActive = p->RxFlowValue = FALSE;
         p->PulseWaiting = FALSE;
         if (p->Open && !p->Closing) {
             p->RestoreGen = p->OpenGen;
@@ -836,7 +878,11 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         p->CurRestore = p->RestoreMask & (~p->RestoreMask + 1);     /* the lowest */
         p->RestoreMask &= ~p->CurRestore;
     }
-    if (p->CurRestore) {
+    if (p->RxFlowActive) {
+        UcZero(&ro, sizeof(ro));
+        ro.Op = AC_OP_RX_FLOW;
+        ro.Value = p->RxFlowValue;
+    } else if (p->CurRestore) {
         UcZero(&ro, sizeof(ro));
         if (p->CurRestore == UC_RS_OPEN) { ro.Op = AC_OP_OPEN; ro.Value = p->RestoreGen; }
         else if (p->CurRestore == UC_RS_LINE) ro = p->SentLine;
@@ -848,10 +894,22 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         if ((ro.Op & UCOP_F_CLOSING) && !p->ClosesLeft)
             goto none;
         ro.Op &= ~UCOP_F_CLOSING;
+    } else if (p->SoftRts && UcLive(p) && p->RxFull != p->RxFlowValue) {
+        p->RxFlowActive = TRUE;
+        p->RxFlowValue = p->RxFull;
+        UcZero(&ro, sizeof(ro));
+        ro.Op = AC_OP_RX_FLOW;
+        ro.Value = p->RxFlowValue;
     } else {
         goto none;
     }
 
+    if (p->DrivenIo) {
+        if (UcLive(p) && (UcXferBusy(&p->Out) || UcXferBusy(&p->In[0])))
+            goto none;
+        if (ro.Op != AC_OP_POLL && p->IoGrant < 0)
+            p->IoGrant = 0;
+    }
     step = p->OpStep;
     data = ro.Data;
     if (ro.Op == UCOP_BREAK && UcSimulatesBreak(p)) {
@@ -935,7 +993,9 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         if (--p->OpensLeft == 0)
             p->OpenPending = FALSE;
     }
-    if (p->CurRestore) {
+    if (p->RxFlowActive) {
+        p->RxFlowActive = FALSE;
+    } else if (p->CurRestore) {
         p->CurRestore = 0;
     } else {
         /* Remembered for a resume if its last transfer worked. */
@@ -1027,11 +1087,60 @@ static void UcResets(RDCUSR_PORT *p)
     RdcuClUnlock(p->Host, t);
 }
 
+/* A staged packet stays owned by the engine until the device admits it.
+   Work context. A fresh interrupt, rather than a tight retry, follows a denial. */
+static void UcAdmitTx(RDCUSR_PORT *p)
+{
+    const RDCUSR_MODULE *m;
+    AC_SETUP s;
+    UCHAR setup[8], reply[AC_SETUP_MAX];
+    ULONG bytes = 0, epoch;
+    RDCUCL_STATUS st;
+    RDCUCL_TOKEN t = RdcuClLock(p->Host);
+
+    if (!p->DrivenIo || !p->TxStaged || p->IoGrant >= 0 || !UcLive(p) ||
+        p->OpenPending || p->TxHalted || UcConfigPending(p) ||
+        UcXferBusy(&p->Notify) || UcXferBusy(&p->In[0]) || UcXferBusy(&p->Out)) {
+        RdcuClUnlock(p->Host, t);
+        return;
+    }
+    m = RdcuSrModule(p->Chip.Family);
+    m->TxCheck(&s, p->TxStaged, NULL, 0);
+    epoch = p->TxEpoch;
+    p->IoGrant = 0;
+    p->TxChecking = TRUE;
+    RdcuClUnlock(p->Host, t);
+    setup[0] = s.Type;
+    setup[1] = s.Request;
+    setup[2] = (UCHAR)s.Value;
+    setup[3] = (UCHAR)(s.Value >> 8);
+    setup[4] = (UCHAR)s.Index;
+    setup[5] = (UCHAR)(s.Index >> 8);
+    setup[6] = (UCHAR)s.Length;
+    setup[7] = 0;
+    st = RdcuClDevControl(p->Inst->Dev, setup, reply, s.Length, UC_CONTROL_MS, &bytes);
+
+    t = RdcuClLock(p->Host);
+    p->TxChecking = FALSE;
+    if (st == RDCUCL_E_GONE)
+        p->Gone = TRUE;
+    if (st == RDCUCL_OK && m->TxCheck(&s, p->TxStaged, reply, bytes) &&
+        UcLive(p) && p->TxStaged && epoch == p->TxEpoch && !UcConfigPending(p)) {
+        UcGo(p, &p->Out, p->OutPipe, UcTxFrame(p, p->TxStaged), 0);
+        p->TxStaged = 0;
+        RdcuClUnlock(p->Host, t);
+        (void)UcSubmit(p, &p->Out);
+        return;
+    }
+    RdcuClUnlock(p->Host, t);
+}
+
 void UcPortWork(RDCUSR_PORT *p)
 {
     UcResets(p);
     while (UcStep(p))
         ;
+    UcAdmitTx(p);
     UcRun(p);
     UcPump(p);
 }
@@ -1143,6 +1252,7 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->RawBaud = FALSE;
         p->LineKnown = p->LineDirty = p->CtlKnown = p->CtlDirty = FALSE;
         p->WireDtr = p->WireRts = 0;
+        p->RxFlowValue = FALSE;
         p->WantFlow = p->HwFlow = 0;
         /* After what the previous session left, and before this one's line
            coding. A chip's bulk transfers wait for both. */
@@ -1277,6 +1387,8 @@ long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
         p->RxFull = FALSE;
         p->RxKicks++;
     }
+    if (p->SoftRts && (flags & (UCK_RX | UCK_PURGE_RX)))
+        RdcuClWakeWork(p->Host);
     if (flags & UCK_PURGE_RX) {
         for (i = 0; i < p->RxTransfers; i++) {
             if (&p->In[i] == p->RxInUse)
@@ -1287,8 +1399,13 @@ long RdcuSrKick(RDCUSR_PORT *p, unsigned long flags)
         p->RxHead = p->RxCount = 0;
         p->RxFull = FALSE;
     }
-    if (flags & UCK_PURGE_TX)
+    if (flags & UCK_PURGE_TX) {
+        if (p->TxStaged)
+            p->DoneCount++;
+        p->TxStaged = 0;
+        p->TxEpoch++;
         UcCollect(&p->Out, list, &n);
+    }
     RdcuClTimerAt(p->Host, 0);          /* the callbacks are the deferred entry's to make */
     RdcuClUnlock(p->Host, t);
     UcCancelList(list, n);
@@ -1421,9 +1538,14 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
     RDCUSR_PORT *p;
     PUCHAR at;
     ULONG i, room, packetSlots = 0;
+    const RDCUSR_MODULE *m = RdcuSrModule(inst->Family);
     UC_RX_PACKET *packets;
 
     *out = NULL;
+    if (m != NULL && (m->IoReady != NULL || (m->PortFlags & AC_PORT_INTERRUPT_RX))) {
+        rx_transfers = 1;
+        rx_size = f->InMax;
+    }
     /* A bulk IN transfer is whole packets: the FTDI's framing is by them. */
     if (f->InMax)
         rx_size -= rx_size % f->InMax;
@@ -1455,11 +1577,10 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
     for (i = 0; i < rx_transfers && packetSlots != 0; i++)
         p->In[i].Packets = packets + i * packetSlots;
     AcChipSetup(&p->Chip, inst->Family, inst->Info.Device, f->CommIf, f->InMax);
-    {
-        const RDCUSR_MODULE *m = RdcuSrModule(p->Chip.Family);
-        if (m != NULL && m->TxFrame != NULL)
-            p->TxHeaderSize = m->TxFrame(&p->Chip, NULL, 0);
-    }
+    if (m != NULL && m->TxFrame != NULL)
+        p->TxHeaderSize = m->TxFrame(&p->Chip, NULL, 0);
+    p->DrivenIo = (BOOLEAN)(m != NULL && m->IoReady != NULL && m->TxCheck != NULL);
+    p->SoftRts = (BOOLEAN)(m != NULL && (m->PortFlags & AC_PORT_SOFT_RTS) != 0);
     if (p->TxHeaderSize != 0 && f->OutMax <= p->TxHeaderSize) {
         RdcuClMemFree(p);
         return RDCUCL_E_PARAM;
@@ -1512,8 +1633,9 @@ RDCUCL_STATUS UcPortOpenPipes(RDCUSR_PORT *p)
 {
     RDCUCL_INST *inst = p->Inst;
     const AC_FUNC *f = &p->Func;
+    const RDCUSR_MODULE *m = RdcuSrModule(p->Chip.Family);
     const UCHAR *ep;
-    RDCUCL_STATUS st = RDCUCL_OK;
+    RDCUCL_STATUS st = RDCUCL_OK, notifyStatus;
 
     if (f->CommAlt != 0 && f->CommIf != f->DataIf)
         st = RdcuClIfSelect(inst->Dev, f->CommIf, f->CommAlt);
@@ -1531,8 +1653,12 @@ RDCUCL_STATUS UcPortOpenPipes(RDCUSR_PORT *p)
         ep = UcFindEp(inst, f->CommIf, f->CommAlt, f->NotifyEp, FALSE);
         if (ep == NULL)
             ep = UcFindEp(inst, 0, 0, f->NotifyEp, TRUE);
-        if (UcOpenOne(p, ep, 1, p->NotifySize, &p->NotifyPipe) != RDCUCL_OK)
+        notifyStatus = UcOpenOne(p, ep, 1, p->NotifySize, &p->NotifyPipe);
+        if (notifyStatus != RDCUCL_OK) {
             p->NotifyPipe = NULL;
+            if (m != NULL && (m->PortFlags & (AC_PORT_REQUIRE_NOTIFY | AC_PORT_INTERRUPT_RX)))
+                st = notifyStatus;
+        }
     }
     if (st != RDCUCL_OK)
         (void)UcPortClosePipes(p);
@@ -1665,6 +1791,11 @@ void UcPortSuspend(RDCUSR_PORT *p)
 {
     RDCUCL_TOKEN t = RdcuClLock(p->Host);
     p->Suspended = TRUE;
+    if (p->TxStaged)
+        p->DoneCount++;
+    p->TxStaged = 0;
+    p->TxEpoch++;
+    p->IoGrant = 0;
     p->RxGen++;
     p->NoteLen = 0;
     UcCancelPoll(p);

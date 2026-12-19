@@ -76,6 +76,7 @@ void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 i
     c->MaxPacket0 = dev[7];
     c->SerialIndex = dev[16];
     c->BcdUsb = Le16(dev + 2);
+    c->Pid = Le16(dev + 10);
     c->BcdDevice = Le16(dev + 12);
     c->Flags = AC_CF_DTR | AC_CF_RTS;
     c->FtData = 8;                              /* 8N1 */
@@ -89,7 +90,8 @@ void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 i
 int AcChipFindPorts(int family, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max)
 {
     const RDCUSR_MODULE *m = RdcuSrModule(family);
-    return AcFindVendorPorts(cfg, len, m != 0 && m->NotifyFromFirst, out, max);
+    return AcFindVendorPortsEx(cfg, len, m != 0 && m->NotifyFromFirst,
+                              m != 0 ? m->PortFlags : 0, out, max);
 }
 
 int AcChipPolls(const AC_CHIP *c)
@@ -226,6 +228,26 @@ int AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
     if (m != 0)
         return m->Step(c, op, value, data, step, ok, in, inLen, s, state);
     return StepCdc(c, op, value, data, step, ok, s);
+}
+
+/* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */
+AC_U8 AcChipUartLcr(const AC_LC *lc)
+{
+    static const AC_U8 parity[] = { 0, 0x08, 0x18, 0x28, 0x38 };
+    return (AC_U8)(((lc->Bits - 5) & 3) | (lc->Stop ? 4 : 0) |
+                   (lc->Parity < sizeof(parity) ? parity[lc->Parity] : 0));
+}
+
+/* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */
+AC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr)
+{
+    AC_U16 state = (AC_U16)(((msr & 0x80) ? AC_SS_DCD : 0) | ((msr & 0x20) ? AC_SS_DSR : 0) |
+                           ((msr & 0x40) ? AC_SS_RING : 0) | ((msr & 0x10) ? 0 : AC_SS_NOCTS));
+    if (lsr & 0x02) state |= AC_SS_OVERRUN;
+    if (lsr & 0x04) state |= AC_SS_PARITY;
+    if (lsr & 0x08) state |= AC_SS_FRAMING;
+    if (lsr & 0x10) state |= AC_SS_BREAK;
+    return state;
 }
 
 /* ---- status ----------------------------------------------------------------- */

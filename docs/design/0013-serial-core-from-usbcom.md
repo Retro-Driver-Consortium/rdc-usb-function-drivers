@@ -499,3 +499,34 @@ an asynchronous cancellation completion. The host holds cancellation
 pending and checks the control request order. It also completes the NUL
 before the cancel is serviced and checks that normal coding resumes
 after the pulse.
+
+## 18. MCT U232, Belkin and Peracom, ARK3116 and OTi6858
+
+Question 1468 adds these bridges as serial core modules. The Windows front
+end uses the same port interface. The Windows 98 and ME INF binds them by ID.
+
+| Module | IDs | Interface source |
+|---|---|---|
+| MCT U232 | 0711:0210, 0711:0230, 0711:0200, 050D:0109 | Linux 6.12 drivers/usb/serial/mct_u232.c and mct_u232.h |
+| Belkin and Peracom | 050D:0103, 056C:8007, 0565:0001, 0921:1000, 0921:1200, 050D:1203 | Linux 6.12 drivers/usb/serial/belkin_sa.c and belkin_sa.h |
+| ARK3116 | 6547:0232, 18EC:3118 | Linux 6.12 drivers/usb/serial/ark3116.c |
+| OTi6858 | 0EA0:6858 | Linux 6.12 drivers/usb/serial/oti6858.c |
+
+MCT uses the first interrupt IN endpoint for data and the second for
+status. The port finder can require this layout. A module can impose an OUT
+transfer limit below the endpoint maximum, as the U232-P25 requires.
+Its CTS gate follows the baud request and the engine can ask the module to
+change RTS as receive backpressure starts and ends.
+
+OTi6858 advertises receive readiness through a status packet. The engine
+can consume one receive grant per status and stage one transmit packet
+while a module checks device buffer space by a control request. A denial
+holds the staged bytes for a later status. OTi6858 uses active-low modem
+inputs as documented by the pin definitions. It retains the requested line
+settings across polls and waits for the device to report them before granting
+a write. Close, purge and suspend discard the staged transfer through the
+same session rules as the other transfers.
+
+Host vectors check the request sequences, rate encodings, revision and
+endpoint selection, handshake settings and status parsing. The front-end
+build checks the imports of the resulting image.

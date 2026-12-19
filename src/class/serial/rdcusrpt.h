@@ -138,6 +138,14 @@ struct RdcuSrPort {
     UCHAR           Note[UC_NOTE_JOIN]; /* a notification's packets joined */
     ULONG           NoteLen;
 
+    int             IoGrant;        /* status gives one RX or TX opportunity */
+    ULONG           TxStaged;       /* bytes waiting for device admission */
+    ULONG           TxEpoch;        /* invalidates an admission in flight */
+    BOOLEAN         TxChecking;
+    BOOLEAN         DrivenIo;
+    BOOLEAN         SoftRts;
+    BOOLEAN         RxFlowActive;  /* a one-request receive throttle is in flight */
+    BOOLEAN         RxFlowValue;   /* the value most recently handed to the module */
     BOOLEAN         CtlBusy;        /* a control transfer is running (Work) */
     UCHAR           CtlData[UC_CONTROL_DATA];
     ULONG           CtlLen;         /* IN bytes the last step returned */
