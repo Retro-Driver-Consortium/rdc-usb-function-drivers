@@ -277,17 +277,8 @@ try {
         Copy-Item -LiteralPath "$vxdKit\BIN_$dll" -Destination "$Dir86\$dll" -Force
     }
     $env:PATH = "$Dir86;$env:PATH"
-    # The publisher's translation unit also contains the port engine.
-    # Compile its system-header-free validator alone so the VxD has no
-    # engine or port state and both images use the same function body.
-    $validator = [regex]::Matches([IO.File]::ReadAllText("$Serial\rdcusrvp.c"),
-        '(?ms)^int RdcuVpCheckEntry\([^{}]+\)\s*\{.*?^\}')
-    if ($validator.Count -ne 1) { throw "rdcusrvp.c: expected one RdcuVpCheckEntry definition" }
-    $entryUnit = "$Dir86\rdcusrpe.c"
-    [IO.File]::WriteAllText($entryUnit,
-        ('#include "rdcusrvp.h"' + [Environment]::NewLine + $validator[0].Value + [Environment]::NewLine),
-        [Text.Encoding]::ASCII)
-    [void](Run "$vc\CL.EXE" ($cfvx + @("/Fo$Dir86\rdcusrpe.obj", $entryUnit)))
+    # Link the publisher's pure validator without the port engine.
+    [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSR_ENTRY_ONLY", "/Fo$Dir86\rdcusrpe.obj", "$Serial\rdcusrvp.c")))
     [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSRPD_VXD", "/Fo$stub.obj", "$Serial\rdcusrpd.c")))
     [void](Run "$vxdKit\BIN_LINK.EXE" @("/nologo", "/VXD", "/NODEFAULTLIB",
         "/OPT:REF", "/DEF:$Serial\rdcusrpd.def", "/MAP:$stub.map", "/OUT:$stub.vxd",

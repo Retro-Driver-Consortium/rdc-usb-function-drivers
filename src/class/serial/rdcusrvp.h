@@ -25,7 +25,7 @@
 
 /* The registry hand-over (record 0038, section 11.2). */
 #define RDCUSR_VX_ENTRY_MAGIC   0x45565352UL /* 'RSVE' */
-#define RDCUSR_VX_ENTRY_VERSION 1UL
+#define RDCUSR_VX_ENTRY_VERSION 2UL
 #define RDCUSR_VX_ENTRY_KEY     "RdcUsbSerial"
 #define RDCUSR_VX_ENTRY_BACKUP  "Software\\Retro Driver Consortium\\RdcUsbSerial"
 #define RDCUSR_VX_ENTRY_VALUE   "DriverControl"
@@ -34,11 +34,15 @@
 typedef struct RDCUSR_VX_ENTRY {
     AC_U32 Magic, Version, Size;
     AC_U32 DriverControl, ImageBase, ImageLength, BootTag;
+    AC_U32 CodeRva, CodeLength, IdentityRva;
 } RDCUSR_VX_ENTRY;
 
 int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
                       AC_U32 length, AC_U32 tag);
 int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag);
+typedef int (RDCUSR_VXCC *RDCUSR_VX_PAGE_QUERY)(unsigned long page);
+int RDCUSR_VXCC RdcuVpPrepareImage(RDCUSR_VX_ENTRY *entry, AC_U32 identity, RDCUSR_VX_PAGE_QUERY present);
+int RdcuVpCheckImage(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present);
 
 /* ---- The side's sizes ------------------------------------------------ */
 
@@ -275,10 +279,10 @@ void RdcuSrVpLeaving(RDCUSR_PORT *port);
 
 /* Query/cancel removal and child disappearance. Neither waits for a
    session. Parent Leaving still drains admitted calls before Detach. */
-int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query);
+int RdcuSrVpQueryPnp(RDCUSR_PORT *port, int stop, int query);
 void RdcuSrVpChildGone(RDCUSR_PORT *port);
 void RdcuSrVpChildStarted(RDCUSR_PORT *port);
-void RdcuSrVpChildStopped(RDCUSR_PORT *port);
+void RdcuSrVpChildStopped(RDCUSR_PORT *port, int removing);
 void *RdcuSrVwControlChild(unsigned long devnode, RDCUSR_PORT **port);
 int RdcuSrVwRename(void *child, unsigned long number);
 void RdcuSrVwControlDone(void);

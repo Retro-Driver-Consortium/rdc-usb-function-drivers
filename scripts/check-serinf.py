@@ -257,6 +257,11 @@ def strings_defined(s, path):
                 check(key in st, "%s: [%s] uses %%%s%% with no [Strings] entry" % (path, name, key))
 
 
+def documents_child(text, child_id):
+    header = text.split("[Version]", 1)[0]
+    return any(child_id in line for line in header.splitlines() if line.startswith(";"))
+
+
 def inf9(path, inf_ids, manual_ids, cdc_ids):
     s = sections(path)
     for name in ("Version", "Manufacturer", "Models", "SourceDisksNames",
@@ -272,6 +277,9 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
               "%s: ClassGuid" % path)
     check(s.get("Manufacturer") == ["%Provider%=Models"], "%s: Manufacturer" % path)
     child_model = r"%Port%=RDCUSER.Port,RDCUSER\PORT"
+    child_id = child_model.split(",")[1]
+    check(documents_child(read(path).decode("ascii"), child_id),
+          "%s: header must identify the child model" % path)
     usb_models = [line for line in s.get("Models", []) if line != child_model]
     check(s.get("Models", []).count(child_model) == 1, "%s: child model" % path)
     if "Models" in s:
@@ -467,8 +475,16 @@ def selftest():
     del fails[:]
     split_bad, split_cases = split_selftest()
     bad += split_bad
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    child_id = r"RDCUSER\PORT"
+    serial_inf = read(os.path.join(root, "src", "class", "serial", "rdcuser9.inf")).decode("ascii")
+    header, body = serial_inf.split("[Version]", 1)
+    if header.count(child_id) != 1 or documents_child(
+            header.replace(child_id, "the USB adapter", 1) + "[Version]" + body, child_id):
+        print("FAIL selftest: an altered header must fail to document the child model")
+        bad += 1
     print("check-serinf self-test: %d cases, %d failures"
-          % (len(cases) + split_cases, bad))
+          % (len(cases) + split_cases + 1, bad))
     return 1 if bad else 0
 
 

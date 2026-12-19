@@ -99,9 +99,11 @@ void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle)
     g_toCancels++;
 }
 
+static AC_U32 g_absentPage;
+
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {
-    return page != 0xFFFFFUL;
+    return page > 1 && page != 0xFFFFFUL && page != g_absentPage;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)
@@ -492,7 +494,7 @@ static AC_U32 Arrive(const RDCUSR_PORT_INFO *info, AC_U32 minimum)
     AcNotePortName(&choice, "COM12", 6, 0);
     number = RdcuSrVpReserve(info, &choice);
     if (number)
-        (void)RdcuSrVpQueryRemove(info->Port, 0);
+        (void)RdcuSrVpQueryPnp(info->Port, 0, 0);
     return number;
 }
 
@@ -502,7 +504,7 @@ static void TestEntry(void)
 
     CHECK(RdcuVpFormatEntry(&entry, 0x1000, 0x1000, 0x200, 123));
     CHECK(entry.Magic == RDCUSR_VX_ENTRY_MAGIC && entry.Version == RDCUSR_VX_ENTRY_VERSION);
-    CHECK(entry.Size == 28 && entry.DriverControl == 0x1000 && entry.ImageBase == 0x1000);
+    CHECK(entry.Size == 40 && entry.DriverControl == 0x1000 && entry.ImageBase == 0x1000);
     CHECK(entry.ImageLength == 0x200 && entry.BootTag == 123);
     CHECK(RdcuVpCheckEntry(&entry, sizeof(entry), 123));
     CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry) - 1, 123));
@@ -1294,19 +1296,58 @@ void RdcuPdRegClose(AC_U32 key)
     g_registryHandles--;
 }
 
+static AC_U8 g_stubImage[0x4000];
+
+static void StubWord(AC_U8 *image, AC_U32 offset, AC_U32 value)
+{
+    image[offset] = (AC_U8)value;
+    image[offset + 1] = (AC_U8)(value >> 8);
+}
+
+static void StubDword(AC_U8 *image, AC_U32 offset, AC_U32 value)
+{
+    StubWord(image, offset, value);
+    StubWord(image, offset + 2, value >> 16);
+}
+
 static void TestStubEntry(void)
 {
+    AC_U32 base = ((AC_U32)g_stubImage + 0xfffUL) & ~0xfffUL;
+    AC_U32 control = base + 0x1000;
+    AC_U8 *image = (AC_U8 *)base;
+
+    StubWord(image, 0, 0x5a4d);
+    StubDword(image, 0x3c, 0x80);
+    StubDword(image, 0x80, 0x4550);
+    StubWord(image, 0x84, 0x14c);
+    StubWord(image, 0x86, 2);
+    StubWord(image, 0x94, 0xe0);
+    StubWord(image, 0x98, 0x10b);
+    StubDword(image, 0xd0, 0x3000);
+    StubDword(image, 0xd4, 0x400);
+    StubDword(image, 0x180, 0x200);
+    StubDword(image, 0x184, 0x1000);
+    StubDword(image, 0x19c, 0x60000020);
+    StubDword(image, 0x1a8, 0x200);
+    StubDword(image, 0x1ac, 0x2000);
+    StubDword(image, 0x1c4, 0x40000040);
+    StubDword(image, 0x2010, RDCUSR_VX_ENTRY_MAGIC);
+    StubDword(image, 0x2014, control);
     g_tag = 123;
     CHECK(RdcuVpFormatEntry(&g_persistentEntry, 0x1000, 0x1000, 0x200, g_tag));
     CHECK(RdcuPdLoadEntry() == 0);
     g_dynamic = 1;
-    CHECK(RdcuPdLoadEntry() == 0 && g_persistentReads == 0);
-    CHECK(RdcuVpFormatEntry(&g_volatileEntry, 0x1100, 0x1000, 0x200, g_tag));
+    Check(RdcuPdLoadEntry() == 0 && g_persistentReads == 0, __FILE__, __LINE__,
+          "a missing volatile entry never reads the persistent key");
+    CHECK(RdcuVpFormatEntry(&g_volatileEntry, control, base, 0x3000, g_tag));
+    CHECK(RdcuVpPrepareImage(&g_volatileEntry, base + 0x2010, RdcuVxPagePresent));
+    CHECK(g_volatileEntry.CodeRva == 0x1000 && g_volatileEntry.CodeLength == 0x200);
     g_entryKind = RDCUSR_PD_BINARY;
     g_entryBytes = sizeof(g_volatileEntry);
-    CHECK(RdcuPdLoadEntry() == 0x1100);
+    Check(RdcuPdLoadEntry() == control && g_persistentReads == 0, __FILE__, __LINE__,
+          "a valid volatile entry never reads the persistent key");
     g_tag++;
-    CHECK(RdcuPdLoadEntry() == 0 /* mismatched tag */);
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "mismatched tag");
     g_tag--;
 
     g_entryBytes--;
@@ -1324,7 +1365,25 @@ static void TestStubEntry(void)
     g_volatileEntry.Size--;
     CHECK(RdcuPdLoadEntry() == 0);
     g_volatileEntry.Size = sizeof(g_volatileEntry);
-    g_volatileEntry.DriverControl = 0x1200;
+    g_absentPage = control >> 12;
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "absent callback page");
+    g_absentPage = base >> 12;
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "absent image header page");
+    g_absentPage = 0;
+    StubWord(image, 0, 0);
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "bad MZ");
+    StubWord(image, 0, 0x5a4d);
+    StubDword(image, 0x80, 0);
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "bad PE signature");
+    StubDword(image, 0x80, 0x4550);
+    StubDword(image, 0x2010, 0);
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "bad image identification");
+    StubDword(image, 0x2010, RDCUSR_VX_ENTRY_MAGIC);
+    g_volatileEntry.DriverControl = base + 0x2000;
+    g_volatileEntry.CodeRva = 0x2000;
+    StubDword(image, 0x2014, g_volatileEntry.DriverControl);
+    Check(RdcuPdLoadEntry() == 0, __FILE__, __LINE__, "callback in image data");
+    g_volatileEntry.DriverControl = base + 0x3000;
     CHECK(RdcuPdLoadEntry() == 0);
     CHECK(g_registryHandles == 0 && g_persistentReads == 0);
 }

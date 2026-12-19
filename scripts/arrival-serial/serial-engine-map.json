@@ -1069,13 +1069,13 @@
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
    "destination": "RdcuVpDriverControl",
-   "note": "CONFIGMG identifies the child for each callback. The first callback also requires the reserved number. A later callback from the bound devnode may adopt an unclaimed number and update the registry (record 0038, sections 11.1 and 11.4)."
+   "note": "CONFIGMG identifies the child for each callback. The first callback also requires the reserved number. A later callback from the bound devnode may adopt a number clear of SERIALCOMM, all devnode PortNames and held names, then update the registry (record 0038, sections 11.1 and 11.4)."
   },
   {
    "file": "usbcomv.c",
    "function": "UvDynamicInit",
    "class": "left out",
-   "reason": "the image publishes DriverControl at Begin and the separate port driver owns dynamic initialisation (record 0038, sections 11.1 and 11.2)"
+   "reason": "the image publishes DriverControl and its code section at Begin. The separate port driver checks the loaded image and callback page before registration (record 0038, sections 11.1 and 11.2)"
   },
   {
    "file": "usbcomv.c",

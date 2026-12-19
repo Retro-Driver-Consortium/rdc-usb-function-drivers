@@ -260,3 +260,30 @@ with size and SHA-256 rows. The candidate 98 and ME and NT x86
 packages passed their CopyFiles and hash checks. The published release
 predates the port-driver stub. Guest behavior for these changes
 remains unread.
+
+## Child stop, restart and callback validation
+
+The fake kernel reproduced a blocking core close after a reported child's
+REMOVE, an open child's acceptance of QUERY_STOP, new opens after STOP,
+a duplicate claim through an edited COM number, a suffixed child after
+parent restart, and a stale mapping left behind with oversized data.
+The stub model accepted a callback when its image was absent and when
+the image headers or code location were invalid. The INF check rejected
+the old header.
+
+The host tests pass for a closed child's QUERY_REMOVE, an active
+session's REMOVE and deferred close, child START, and final detach.
+They also cover the QUERY_STOP veto, reopening after START, reclaim of
+the same PDO and COM number before the child's final REMOVE, edits
+conflicting with SERIALCOMM or a modem or unplugged adapter, and
+name-only cleanup of stale mappings. Stub tests reject missing pages,
+invalid MZ and PE signatures, a mismatched image identification and a
+callback in a data section. The upper-side suite passed 134 NT, 2339
+VCOMM and 6344 front-end checks per compiler leg. All 141 altered copies
+were caught, and the INF check caught an altered header.
+
+In both retail VMM images listed above, service slot 61h in device 1's
+table has a fixup to code. The Windows 98 DDK names that slot
+_CopyPageTable. The x86 and amd64 serial images and the VxD built and
+passed their import or service checks. The new checks were exercised
+on the build host.

@@ -243,28 +243,11 @@ void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block)
     _asm mov esp, keep
 }
 
-/* VMM.INC and VXDWRAPS.H describe _CopyPageTable's four arguments.
-   Test the present bit before treating an argument as a name pointer. */
+#include "rdcusrvpg.h"
+
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {
-    DWORD pte = 0, ok, keep;
-    DWORD *entry = &pte;
-
-    _asm push ebx
-    _asm push esi
-    _asm push edi
-    _asm mov keep, esp
-    _asm push 0
-    _asm push entry
-    _asm push 1
-    _asm push page
-    VMMCall(_CopyPageTable)
-    _asm mov esp, keep
-    _asm mov ok, eax
-    _asm pop edi
-    _asm pop esi
-    _asm pop ebx
-    return ok != 0 && (pte & 1UL) != 0;
+    return VxPagePresent(page);
 }
 
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void)
@@ -355,6 +338,13 @@ unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long in
    two immutable values when HKEY_DYN_DATA refuses ordinary writes. */
 static RDCUSR_VX_ENTRY VxEntry;
 
+/* The relocated callback ties the registry record to this loaded image. */
+static const struct {
+    AC_U32 Magic;
+    void (RDCUSR_VXCC *Control)(unsigned long, unsigned long, unsigned long,
+                               unsigned long, unsigned long, unsigned long);
+} VxIdentity = { RDCUSR_VX_ENTRY_MAGIC, RdcuVpDriverControl };
+
 static VMMREGRET RDCUSR_VXCC VxQueryEntry(PVOID context, PVALCONTEXT values, DWORD count,
                                           PVOID data, DWORD *bytes, DWORD reserved)
 {
@@ -405,6 +395,10 @@ int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
     VMMHKEY key;
     DWORD tag, result = ERROR_CANTWRITE;
 
+    VxEntry = *entry;
+    if (!RdcuVpPrepareImage(&VxEntry, (AC_U32)&VxIdentity, VxPagePresent))
+        return 0;
+    entry = &VxEntry;
     if (VMM_RegCreateKey(HKEY_DYN_DATA, RDCUSR_VX_ENTRY_KEY, &key) == ERROR_SUCCESS) {
         tag = VMM_RegSetValueEx(key, RDCUSR_VX_BOOT_VALUE, 0, REG_DWORD,
                                 (PBYTE)&entry->BootTag, sizeof(entry->BootTag));
@@ -414,7 +408,6 @@ int RDCUSR_VXCC RdcuVxPublishEntry(const RDCUSR_VX_ENTRY *entry)
         (void)VMM_RegCloseKey(key);
     }
     if (result != ERROR_SUCCESS) {
-        VxEntry = *entry;
         if (VMM_RegCreateDynKey(RDCUSR_VX_ENTRY_KEY, 0, &VxProvider, VxValues,
                               sizeof(VxValues) / sizeof(VxValues[0]), &key) == ERROR_SUCCESS) {
             result = ERROR_SUCCESS;

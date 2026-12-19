@@ -28,6 +28,7 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 #include "rdcusrvp.h"
+#ifndef RDCUSR_ENTRY_ONLY
 #include "rdcuclut.h"
 
 /* The admission of a slot's core entries (record 0038, section 2). */
@@ -49,6 +50,7 @@ typedef struct VP_SLOT {
     AC_U32          CloseDeferred;  /* VCOMM closed; Left owns the cleanup */
     AC_U32          Stopped;
     AC_U32          Renaming;
+    AC_U32          QueryStop;
     AC_U32          QueryRemove;    /* a successful query prevents a new open */
 } VP_SLOT;
 
@@ -1417,7 +1419,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
         why = VpNames[i][0] ? RDCUSR_VX_IE_HARDWARE : RDCUSR_VX_IE_BADID;
     } else if (s->Session || s->Opening) {
         why = RDCUSR_VX_IE_OPEN;
-    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove || s->Stopped || s->Renaming) {
+    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove || s->QueryStop || s->Stopped || s->Renaming) {
         why = RDCUSR_VX_IE_HARDWARE;
     } else {
         s->Opening = 1;
@@ -1478,6 +1480,82 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
 /* Registration and names (questions 181, 183, 184)                   */
 /* ------------------------------------------------------------------ */
 
+#endif
+
+/* Offsets and flags are from the PE32 headers in the WDK's ntimage.h.
+   Check the linear pages before reading any bytes from a published image. */
+static const AC_U8 *VpImageBytes(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
+                                AC_U32 offset, AC_U32 length)
+{
+    AC_U32 address, page, last;
+
+    if (offset >= entry->ImageLength || length > entry->ImageLength - offset)
+        return 0;
+    address = entry->ImageBase + offset;
+    last = (address + length - 1) >> 12;
+    for (page = address >> 12; page <= last; page++) {
+        if (!present(page))
+            return 0;
+    }
+    return (const AC_U8 *)(AC_UPTR)address;
+}
+
+static AC_U32 VpPeWord(const AC_U8 *p)
+{
+    return (AC_U32)p[0] | ((AC_U32)p[1] << 8);
+}
+
+static AC_U32 VpPeDword(const AC_U8 *p)
+{
+    return VpPeWord(p) | (VpPeWord(p + 2) << 16);
+}
+
+static int VpImageCode(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present,
+                       AC_U32 *codeRva, AC_U32 *codeLength)
+{
+    const AC_U8 *p;
+    AC_U32 pe, optional, sections, count, size, headers, rva, length, control;
+    AC_U32 flags;
+
+    p = VpImageBytes(entry, present, 0, 64);
+    if (!p || VpPeWord(p) != 0x5a4d)
+        return 0;
+    pe = VpPeDword(p + 60);
+    p = VpImageBytes(entry, present, pe, 24 + 64);
+    if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c)
+        return 0;
+    count = VpPeWord(p + 6);
+    optional = VpPeWord(p + 20);
+    size = VpPeDword(p + 24 + 56);
+    headers = VpPeDword(p + 24 + 60);
+    if (VpPeWord(p + 24) != 0x10b || size > entry->ImageLength || headers > size ||
+        optional < 64 || pe + 24 > headers || optional > headers - (pe + 24))
+        return 0;
+    sections = pe + 24 + optional;
+    if (!count || count > (headers - sections) / 40)
+        return 0;
+
+    control = entry->DriverControl - entry->ImageBase;
+    for (; count; count--, sections += 40) {
+        p = VpImageBytes(entry, present, sections, 40);
+        if (!p)
+            return 0;
+        length = VpPeDword(p + 8);
+        rva = VpPeDword(p + 12);
+        flags = VpPeDword(p + 36);
+        if (rva >= headers && rva < size && length <= size - rva &&
+            control >= rva && control - rva < length) {
+            /* IMAGE_SCN_MEM_EXECUTE and IMAGE_SCN_CNT_CODE. */
+            if ((flags & 0x20000020UL) != 0x20000020UL)
+                return 0;
+            *codeRva = rva;
+            *codeLength = length;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag)
 {
     return bytes == sizeof(*entry) && entry->Size == sizeof(*entry) &&
@@ -1498,9 +1576,38 @@ int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
     entry->ImageBase = base;
     entry->ImageLength = length;
     entry->BootTag = tag;
+    entry->CodeRva = 0;
+    entry->CodeLength = 0;
+    entry->IdentityRva = 0;
     return RdcuVpCheckEntry(entry, sizeof(*entry), tag);
 }
 
+int RDCUSR_VXCC RdcuVpPrepareImage(RDCUSR_VX_ENTRY *entry, AC_U32 identity, RDCUSR_VX_PAGE_QUERY present)
+{
+    if (!RdcuVpCheckEntry(entry, sizeof(*entry), entry->BootTag) || identity < entry->ImageBase)
+        return 0;
+    entry->IdentityRva = identity - entry->ImageBase;
+    return VpImageCode(entry, present, &entry->CodeRva, &entry->CodeLength);
+}
+
+int RdcuVpCheckImage(const RDCUSR_VX_ENTRY *entry, RDCUSR_VX_PAGE_QUERY present)
+{
+    const AC_U8 *identity;
+    AC_U32 rva, length, control;
+
+    if (!RdcuVpCheckEntry(entry, sizeof(*entry), entry->BootTag))
+        return 0;
+    control = entry->DriverControl - entry->ImageBase;
+    if (!VpImageBytes(entry, present, control, 1) ||
+        !VpImageCode(entry, present, &rva, &length) ||
+        entry->CodeRva != rva || entry->CodeLength != length)
+        return 0;
+    identity = VpImageBytes(entry, present, entry->IdentityRva, 8);
+    return identity && VpPeDword(identity) == RDCUSR_VX_ENTRY_MAGIC &&
+           VpPeDword(identity + 4) == entry->DriverControl;
+}
+
+#ifndef RDCUSR_ENTRY_ONLY
 static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port);
 
 /* VCOMM.H and the port-driver documentation place the name at opposite
@@ -1530,7 +1637,7 @@ void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, un
         VP_LOCK(f);
         s = VpSlotOfCore(port);
         owner = UvSlotOf(number);
-        allowed = s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove && !s->Stopped &&
+        allowed = s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove && !s->QueryStop && !s->Stopped &&
                   (s->Devnode == devnode || (s->Devnode == 0 && owner == s)) && (owner == 0 || owner == s);
         rename = allowed && s->Number != number;
         if (rename && (s->Session || s->Opening))
@@ -1627,6 +1734,7 @@ AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choic
         s->Lim = info->Limits;
         s->Calls = 0;
         s->QueryRemove = 1;
+        s->QueryStop = 0;
         s->Stopped = 0;
         s->Admit = VP_ADMIT_OPEN;
     }
@@ -1648,7 +1756,7 @@ static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port)
     return 0;
 }
 
-int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query)
+int RdcuSrVpQueryPnp(RDCUSR_PORT *port, int stop, int query)
 {
     AC_U32 f;
     VP_SLOT *s;
@@ -1658,14 +1766,18 @@ int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query)
     s = VpSlotOfCore(port);
     if (s != 0) {
         allowed = !query || (!s->Session && !s->Opening);
-        if (allowed)
-            s->QueryRemove = query;
+        if (allowed) {
+            if (stop)
+                s->QueryStop = query;
+            else
+                s->QueryRemove = query;
+        }
     }
     VP_UNLOCK(f);
     return allowed;
 }
 
-void RdcuSrVpChildStopped(RDCUSR_PORT *port)
+void RdcuSrVpChildStopped(RDCUSR_PORT *port, int removing)
 {
     AC_U32 f;
     VP_SLOT *s;
@@ -1675,6 +1787,8 @@ void RdcuSrVpChildStopped(RDCUSR_PORT *port)
     if (s) {
         s->Stopped = 1;
         s->Devnode = 0;
+        if (removing)
+            s->Admit = VP_ADMIT_SHUT;
     }
     VP_UNLOCK(f);
 }
@@ -1689,6 +1803,10 @@ void RdcuSrVpChildStarted(RDCUSR_PORT *port)
     if (s) {
         s->Stopped = 0;
         s->QueryRemove = 0;
+        s->QueryStop = 0;
+        /* A deferred close still belongs to Left after core detach. */
+        if (!s->CloseDeferred)
+            s->Admit = VP_ADMIT_OPEN;
     }
     VP_UNLOCK(f);
 }
@@ -1767,3 +1885,4 @@ const char *RdcuSrVpName(unsigned long n, int *bound)
     }
     return VpNames[VpSlots[n].Number];
 }
+#endif

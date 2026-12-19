@@ -27,8 +27,9 @@
 ; Windows 2000 and XP use rdcuser2.inf; Windows 95 and NT 3.1 to 4.0 are
 ; installed by rdc-winwdm and its installer, with no INF of this repository.
 ;
-; A port's child device of class Ports is made by the driver itself
-; (record 0013, section 7.1), so no section here installs one.
+; The driver creates a child device of class Ports for each port.
+; The RDCUSER\PORT model installs the child with its port driver and
+; VCOMM settings (record 0038, section 11).
 [Version]
 Signature="$CHICAGO$"
 Class=Ports

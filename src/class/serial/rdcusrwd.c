@@ -316,19 +316,21 @@ static NTSTATUS WdBind(WD_DEV *d)
 /* The ports taken from the side, the core detached, the side told, the
    host freed. Nothing when none is bound. Context: the stop or removal
    request, in the system process. */
-static void WdUnbind(WD_DEV *d)
+static void WdUnbind(WD_DEV *d, int stopping)
 {
     RDCUCL_HOST *host = d->Host;
     ULONG i;
 
+#if defined(_X86_)
+    if (d->Side == &RdcuSrVxSide) {
+        RdcuSrVwGone(d, d->Pdo, stopping);
+    }
+#else
+    (void)stopping;
+#endif
     if (host == NULL) {
         return;
     }
-#if defined(_X86_)
-    if (d->Side == &RdcuSrVxSide) {
-        RdcuSrVwGone(d, d->Pdo);
-    }
-#endif
     for (i = 0; i < d->PortCount; i++) {
         d->Side->Leaving(d, d->Ports[i]);
     }
@@ -415,7 +417,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
 
     case IRP_MN_STOP_DEVICE:
     case IRP_MN_SURPRISE_REMOVAL:
-        WdUnbind(d);
+        WdUnbind(d, sl->MinorFunction == IRP_MN_STOP_DEVICE);
         Irp->IoStatus.Status = STATUS_SUCCESS;
         s = WdDown(d, Irp);
         WdRelease(d);
@@ -449,7 +451,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
            detached (98 sends no surprise removal), then the requests in
            flight waited for: this one's hold and the device's own */
         d->Removed = TRUE;
-        WdUnbind(d);
+        WdUnbind(d, 0);
         Irp->IoStatus.Status = STATUS_SUCCESS;
         s = WdDown(d, Irp);
         WdRelease(d);

@@ -64,6 +64,50 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "serial-child-remove-leaves-admission"; File = "rdcusrvp.c";
+       Old = "        if (removing)`r`n            s->Admit = VP_ADMIT_SHUT;";
+       New = "        (void)removing;";
+       Expected = "a reported child REMOVE defers PortClose" },
+    @{ Name = "serial-child-open-stops"; File = "rdcusrvw.c";
+       Old = "                  sl->MinorFunction == IRP_MN_QUERY_STOP_DEVICE) ?";
+       New = "                  sl->MinorFunction == IRP_MN_CANCEL_STOP_DEVICE) ?";
+       Expected = "an open port vetoes child query-stop" },
+    @{ Name = "serial-child-stop-allows-open"; File = "rdcusrvw.c";
+       Old = "            RdcuSrVpChildStopped(child->Info.Port, 0);";
+       New = "            (void)child->Info.Port;";
+       Expected = "child stop prevents opens until start" },
+    @{ Name = "serial-parent-restart-makes-new-child"; File = "rdcusrvw.c";
+       Old = "        if (other->RestartParent != Fe)";
+       New = "        if (other->RestartParent != Fe || !other->Parent)";
+       Expected = "parent restart reclaims its reported child before final REMOVE" },
+    @{ Name = "serial-child-rename-skips-system-claims"; File = "rdcusrvw.c";
+       Old = "    if (choice.Kept == number && AcChoosePort(&choice) == number) {";
+       New = "    if (choice.Kept == number) {";
+       Expected = "an edit cannot take a modem's PortName" },
+    @{ Name = "serial-startup-cleanup-reads-map-data"; File = "rdcusrvw.c";
+       Old = "        bytes = 0;`r`n        result = RdcuVxRegEnumValue(key, i, name, NULL, &bytes);";
+       New = "        char data[RDCUSR_VX_KEY_BYTES];`r`n        bytes = sizeof(data);`r`n        result = RdcuVxRegEnumValue(key, i, name, data, &bytes);";
+       Expected = "Begin clears a stale child mapping with oversized data" },
+    @{ Name = "stub-accepts-absent-callback"; File = "rdcusrvp.c";
+       Old = "    if (!VpImageBytes(entry, present, control, 1) ||";
+       New = "    (void)control;`r`n    if (";
+       Expected = "absent callback page" },
+    @{ Name = "stub-accepts-image-data"; File = "rdcusrvp.c";
+       Old = "            if ((flags & 0x20000020UL) != 0x20000020UL)";
+       New = "            if (flags == 0)";
+       Expected = "callback in image data" },
+    @{ Name = "stub-accepts-bad-mz"; File = "rdcusrvp.c";
+       Old = "    if (!p || VpPeWord(p) != 0x5a4d)";
+       New = "    if (!p)";
+       Expected = "bad MZ" },
+    @{ Name = "stub-accepts-bad-pe"; File = "rdcusrvp.c";
+       Old = "    if (!p || VpPeDword(p) != 0x4550 || VpPeWord(p + 4) != 0x14c)";
+       New = "    if (!p || VpPeWord(p + 4) != 0x14c)";
+       Expected = "bad PE signature" },
+    @{ Name = "stub-accepts-wrong-image"; File = "rdcusrvp.c";
+       Old = "    return identity && VpPeDword(identity) == RDCUSR_VX_ENTRY_MAGIC &&";
+       New = "    return identity &&";
+       Expected = "bad image identification" },
     @{ Name = "serial-child-not-invalidated"; File = "rdcusrvw.c";
        Old = "    VwUnlock();`r`n    IoInvalidateDeviceRelations(Pdo, BusRelations);"; New = "    VwUnlock();`r`n    (void)Pdo;";
        Expected = "VCOMM start creates a child before BusRelations" },
@@ -77,7 +121,7 @@ $Mutants = @(
        Old = "        if (*a == *b) {"; New = "        if (*a == *b && suffix != 0) {";
        Expected = "duplicate identity receives an instance suffix" },
     @{ Name = "serial-child-deleted-on-disable"; File = "rdcusrvw.c";
-       Old = "            RdcuSrVpChildStopped(child->Info.Port);"; New = "            *remove = TRUE; RdcuSrVpChildStopped(child->Info.Port);";
+       Old = "            RdcuSrVpChildStopped(child->Info.Port, 1);"; New = "            *remove = TRUE; RdcuSrVpChildStopped(child->Info.Port, 1);";
        Expected = "remove retains the child while its parent reports it" },
     @{ Name = "serial-child-accepts-wait-wake"; File = "rdcusrvw.c";
        Old = "                 STATUS_NOT_SUPPORTED : STATUS_SUCCESS;"; New = "                 STATUS_SUCCESS : STATUS_SUCCESS;";
@@ -89,7 +133,7 @@ $Mutants = @(
        Old = "id[17] = hex[info->Interface & 15];"; New = "id[17] = hex[0];";
        Expected = "functions of the same adapter keep distinct port indices" },
     @{ Name = "serial-child-forgets-number"; File = "rdcusrvw.c";
-       Old = "scan.Choice.Kept = VwKept(hardware);"; New = "scan.Choice.Kept = VwKept(hardware) & 0;";
+       Old = "    choice.Minimum = child->MinPort;`r`n    choice.Kept = VwKept(hardware);"; New = "    choice.Minimum = child->MinPort;`r`n    choice.Kept = VwKept(hardware) & 0;";
        Expected = "a serial-less replug keeps its hardware key and COM number" },
     @{ Name = "serial-child-names-at-start"; File = "rdcusrvw.c";
        Old = "        named = VwNameChild(child);";
@@ -111,15 +155,15 @@ $Mutants = @(
     @{ Name = "stub-accepts-persistent-entry"; File = "rdcusrpd.c";
        Old = "    RdcuPdRegClose(key);";
        New = "    RdcuPdRegClose(key); if (!have) { key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_BACKUP); if (key) { have = PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry)); RdcuPdRegClose(key); } }";
-       Expected = "RdcuPdLoadEntry() == 0 && g_persistentReads == 0" },
+       Expected = "a missing volatile entry never reads the persistent key" },
     @{ Name = "stub-persistent-overrides-primary"; File = "rdcusrpd.c";
        Old = "    RdcuPdRegClose(key);";
        New = "    RdcuPdRegClose(key); if (have) { key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_BACKUP); if (key) { have = PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry)); RdcuPdRegClose(key); } }";
-       Expected = "RdcuPdLoadEntry() == 0x1100" },
+       Expected = "a valid volatile entry never reads the persistent key" },
     @{ Name = "stub-accepts-previous-tag"; File = "rdcusrpd.c";
-       Old = "    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag))";
-       New = "    if (!have || (!RdcuVpCheckEntry(&entry, sizeof(entry), tag) && !RdcuVpCheckEntry(&entry, sizeof(entry), tag - 1)))";
-       Expected = "RdcuPdLoadEntry() == 0" },
+       Old = "    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag) ||";
+       New = "    if (!have || (!RdcuVpCheckEntry(&entry, sizeof(entry), tag) && !RdcuVpCheckEntry(&entry, sizeof(entry), tag - 1)) ||";
+       Expected = "mismatched tag" },
     @{ Name = "serial-begin-leaves-legacy-entry"; File = "rdcusrvw.c";
        Old = "    RdcuVxClearEntryBackup();"; New = "";
        Expected = "Begin removes the legacy callback before volatile publication" },
@@ -251,7 +295,7 @@ $Mutants = @(
     @{ Name = "raise-unmasked"; File = "rdcusrvp.c"; Old = "    hit = ev & p->Pd.dwClientEventMask;"; New = "    hit = ev;" },
     @{ Name = "stall-no-kick"; File = "rdcusrvp.c"; Old = "    resume = r && p->RxStalled;"; New = "    resume = 0;" },
     @{ Name = "open-refused-busy"; File = "rdcusrvp.c"; Old = "    } else if (s->Session || s->Opening) {"; New = "    } else if (s->Opening) {" },
-    @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove || s->Stopped || s->Renaming) {"; New = "    } else if (s->Core == 0 || s->QueryRemove || s->Stopped || s->Renaming) {" },
+    @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove || s->QueryStop || s->Stopped || s->Renaming) {"; New = "    } else if (s->Core == 0 || s->QueryRemove || s->QueryStop || s->Stopped || s->Renaming) {" },
     @{ Name = "defaults-not-sent"; File = "rdcusrvp.c"; Old = "            (void)RdcuSrSetState(p->Core, &p->Dcb, RDCUSR_VX_SET_ALL);"; New = "            ;" },
     @{ Name = "ctl-owed-lost"; File = "rdcusrvp.c"; Old = "        p->CtlOwed = p->CtlOwed == 0xFFFFFFFFUL ? 1UL : p->CtlOwed + 1;"; New = "        ;" },
     @{ Name = "newer-ctl-cleared"; File = "rdcusrvp.c"; Old = "        if (p->CtlOwed == ctl) {"; New = "        if (ctl != 0) {" },

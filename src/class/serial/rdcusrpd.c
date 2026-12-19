@@ -11,6 +11,7 @@
 #include <vmm.h>
 #include <vmmreg.h>
 #include <vcomm.h>
+#include "rdcusrvpg.h"
 
 void PdControl(void);
 Declare_Virtual_Device("RDCUSRPD", RDCUSRPD, PdControl, UNDEFINED_DEVICE_ID,
@@ -43,6 +44,8 @@ static void RdcuPdRegClose(AC_U32 key)
 {
     (void)VMM_RegCloseKey(key);
 }
+#else
+#define VxPagePresent RdcuVxPagePresent
 #endif
 
 static int PdRead(AC_U32 key, const char *name, AC_U32 kind, void *data, AC_U32 bytes)
@@ -65,7 +68,8 @@ AC_U32 RdcuPdLoadEntry(void)
     have = PdRead(key, RDCUSR_VX_BOOT_VALUE, RDCUSR_PD_DWORD, &tag, sizeof(tag)) &&
            PdRead(key, RDCUSR_VX_ENTRY_VALUE, RDCUSR_PD_BINARY, &entry, sizeof(entry));
     RdcuPdRegClose(key);
-    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag))
+    if (!have || !RdcuVpCheckEntry(&entry, sizeof(entry), tag) ||
+        !RdcuVpCheckImage(&entry, VxPagePresent))
         return 0;
     return entry.DriverControl;
 }
