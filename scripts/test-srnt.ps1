@@ -64,6 +64,50 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "serial-child-retired-instance-stays-reserved"; File = "rdcusrvw.c";
+       Old = "        if (other->Removed || !other->Parent) {";
+       New = "        if (other->Removed) {";
+       Expected = "a retired PDO waiting for REMOVE does not reserve the instance" },
+    @{ Name = "serial-child-ignores-legacy-bus"; File = "rdcusrvw.c";
+       Old = "        if (!located &&";
+       New = "        if (located &&";
+       Expected = "legacy bus identity distinguishes adapters without location" },
+    @{ Name = "serial-child-forgets-early-remove"; File = "rdcusrvw.c";
+       Old = "            child->Removed = TRUE;";
+       New = "            child->Removed = FALSE;";
+       Expected = "final parent REMOVE deletes the already removed child" },
+    @{ Name = "stub-accepts-nonexecutable-code"; File = "rdcusrvp.c";
+       Old = "            if ((flags & 0x20000020UL) != 0x20000020UL)";
+       New = "            if ((flags & 0x20UL) == 0)";
+       Expected = "code section must be executable" },
+    @{ Name = "stub-ignores-published-code-range"; File = "rdcusrvp.c";
+       Old = "        !VpImageCode(entry, present, &rva, &length) ||`r`n        entry->CodeRva != rva || entry->CodeLength != length)";
+       New = "        !VpImageCode(entry, present, &rva, &length))";
+       Expected = "published code RVA must match" },
+    @{ Name = "stub-ignores-low-identity-bit"; File = "rdcusrvp.c";
+       Old = "VpPeDword(identity + 4) == entry->DriverControl";
+       New = "(VpPeDword(identity + 4) & ~1UL) == (entry->DriverControl & ~1UL)";
+       Expected = "image identity must match the entire callback" },
+    @{ Name = "serial-child-initialises-during-query-remove"; File = "rdcusrvp.c";
+       Old = "s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove &&";
+       New = "s && s->Admit == VP_ADMIT_OPEN &&";
+       Expected = "VCOMM cannot initialise during query-remove" },
+    @{ Name = "serial-child-renames-open-session"; File = "rdcusrvp.c";
+       Old = "if (rename && (s->Session || s->Opening))";
+       New = "if (rename && s->Opening)";
+       Expected = "VCOMM cannot rename an open port" },
+    @{ Name = "serial-startup-clears-short-map-name"; File = "rdcusrvw.c";
+       Old = "return (BOOLEAN)(*name == 0 && (i == VW_ID_BASE || i == VW_ID_CHARS - 1));";
+       New = "return (BOOLEAN)(*name == 0);";
+       Expected = "Begin preserves a foreign value with a short hex name" },
+    @{ Name = "serial-child-owns-other-enumerator"; File = "rdcusrvw.c";
+       Old = "VwEqual(scan->Name, branch[depth - 2]));";
+       New = "(VwEqual(scan->Name, branch[depth - 2]) || depth > 1));";
+       Expected = "the same instance name under another enumerator owns its PortName" },
+    @{ Name = "serial-child-rename-ignores-kept-number"; File = "rdcusrvw.c";
+       Old = "    if (choice.Kept == number && AcChoosePort(&choice) == number) {";
+       New = "    if (AcChoosePort(&choice) != 0) {";
+       Expected = "VCOMM rename must match the hardware key's PortName" },
     @{ Name = "serial-child-remove-leaves-admission"; File = "rdcusrvp.c";
        Old = "        if (removing)`r`n            s->Admit = VP_ADMIT_SHUT;";
        New = "        (void)removing;";
@@ -95,7 +139,7 @@ $Mutants = @(
     @{ Name = "stub-accepts-image-data"; File = "rdcusrvp.c";
        Old = "            if ((flags & 0x20000020UL) != 0x20000020UL)";
        New = "            if (flags == 0)";
-       Expected = "callback in image data" },
+       Expected = "executable data is not a code section" },
     @{ Name = "stub-accepts-bad-mz"; File = "rdcusrvp.c";
        Old = "    if (!p || VpPeWord(p) != 0x5a4d)";
        New = "    if (!p)";

@@ -43,6 +43,7 @@ typedef struct VwChild {
     RDCUSR_PORT_INFO Info;
     ULONG MinPort;
     BOOLEAN Reported;
+    BOOLEAN Removed;
     BOOLEAN Named;
     WCHAR Instance[VW_ID_CHARS];
     WCHAR MapName[sizeof(VW_MAP_PREFIX) - 1 + VW_ID_CHARS];
@@ -482,7 +483,7 @@ static BOOLEAN VwIdentity(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, RDCUCL_DE
             }
             VwHash(&first, &second, &i, sizeof(i));
             VwHash(&first, &second, &data, n);
-            if (properties[i] != DevicePropertyEnumeratorName)
+            if (properties[i] == DevicePropertyLocationInformation)
                 located = TRUE;
         }
         instance = VwParentInstance(lower);
@@ -496,8 +497,13 @@ static BOOLEAN VwIdentity(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, RDCUCL_DE
             }
             ExFreePool(instance);
         }
-        if (!located)
-            return FALSE;
+        if (!located &&
+            NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyLegacyBusType, sizeof(data), &data, &n)) &&
+            n == sizeof(data.Number) && data.Number != (ULONG)-1) {
+            i++;
+            VwHash(&first, &second, &i, sizeof(i));
+            VwHash(&first, &second, &data.Number, n);
+        }
     }
     for (i = 0; i < 8; i++) {
         id[7 - i] = hex[first & 15];
@@ -565,6 +571,10 @@ void RdcuSrVwArrived(void *Fe, PDEVICE_OBJECT Fdo, PDEVICE_OBJECT Pdo,
         child->MapName[i] = prefix[i];
     other = VwChildren;
     while (other) {
+        if (other->Removed || !other->Parent) {
+            other = other->Next;
+            continue;
+        }
         for (a = instance, b = other->Instance; *a && *a == *b; a++, b++) {
         }
         if (*a == *b) {
@@ -590,21 +600,22 @@ void RdcuSrVwArrived(void *Fe, PDEVICE_OBJECT Fdo, PDEVICE_OBJECT Pdo,
     IoInvalidateDeviceRelations(Pdo, BusRelations);
 }
 
-/* An unreported PDO can be deleted here. A reported PDO belongs to PnP
-   until REMOVE arrives, so leave its extension available for that IRP. */
-static void VwRetire(VW_CHILD_DEV **link)
+/* A reported PDO belongs to PnP until REMOVE. CONFIGMG can send that
+   IRP first, with no later notification when the parent goes away. */
+static BOOLEAN VwRetire(VW_CHILD_DEV **link, int final)
 {
     VW_CHILD_DEV *child = *link;
 
-    child->Parent = NULL;
-    if (child->Named) {
+    if (child->Parent && child->Named) {
         RdcuSrVpChildGone(child->Info.Port);
         (void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", child->MapName);
     }
-    if (!child->Reported) {
-        *link = child->Next;
-        IoDeleteDevice(child->Self);
-    }
+    child->Parent = NULL;
+    if (child->Reported && !(final && child->Removed))
+        return TRUE;
+    *link = child->Next;
+    IoDeleteDevice(child->Self);
+    return FALSE;
 }
 
 void RdcuSrVwGone(void *Fe, PDEVICE_OBJECT Pdo, int stopping)
@@ -616,17 +627,18 @@ void RdcuSrVwGone(void *Fe, PDEVICE_OBJECT Pdo, int stopping)
     link = &VwChildren;
     while (*link) {
         if ((*link)->Parent == Fe) {
-            BOOLEAN reported = (*link)->Reported;
-            VwRetire(link);
-            if (reported) {
+            if (VwRetire(link, !stopping)) {
                 if (stopping)
                     (*link)->RestartParent = Fe;
                 link = &(*link)->Next;
             }
             changed = TRUE;
         } else {
-            if (!stopping && (*link)->RestartParent == Fe)
+            if (!stopping && (*link)->RestartParent == Fe) {
                 (*link)->RestartParent = NULL;
+                if (!VwRetire(link, 1))
+                    continue;
+            }
             link = &(*link)->Next;
         }
     }
@@ -755,8 +767,10 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
         break;
     case IRP_MN_START_DEVICE:
         status = named;
-        if (NT_SUCCESS(status))
+        if (NT_SUCCESS(status)) {
+            child->Removed = FALSE;
             RdcuSrVpChildStarted(child->Info.Port);
+        }
         break;
     case IRP_MN_QUERY_REMOVE_DEVICE:
     case IRP_MN_CANCEL_REMOVE_DEVICE:
@@ -765,6 +779,7 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
         break;
     case IRP_MN_REMOVE_DEVICE:
         if (child->Parent) {
+            child->Removed = TRUE;
             RdcuSrVpChildStopped(child->Info.Port, 1);
             status = STATUS_SUCCESS;
             break;
@@ -784,7 +799,7 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
         for (link = &VwChildren; child->Parent && *link; link = &(*link)->Next) {
             if (*link == child) {
                 child->Reported = TRUE;
-                VwRetire(link);
+                (void)VwRetire(link, 0);
                 break;
             }
         }

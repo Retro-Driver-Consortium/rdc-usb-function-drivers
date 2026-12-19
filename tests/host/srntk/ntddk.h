@@ -146,7 +146,8 @@ typedef enum { BusQueryDeviceID, BusQueryHardwareIDs, BusQueryCompatibleIDs,
                BusQueryInstanceID } BUS_QUERY_ID_TYPE;
 typedef enum { DeviceTextDescription, DeviceTextLocationInformation } DEVICE_TEXT_TYPE;
 typedef enum { DevicePropertyLocationInformation, DevicePropertyBusNumber,
-               DevicePropertyAddress, DevicePropertyEnumeratorName } DEVICE_REGISTRY_PROPERTY;
+               DevicePropertyAddress, DevicePropertyEnumeratorName,
+               DevicePropertyLegacyBusType } DEVICE_REGISTRY_PROPERTY;
 #define PASSIVE_LEVEL 0
 KIRQL KeGetCurrentIrql(void);
 #define IRP_MN_WAIT_WAKE 0

@@ -366,6 +366,7 @@ void IoDeleteDevice(PDEVICE_OBJECT d) { CHECK(!d->Deleted); d->Deleted = 1; }
 static int g_invalidations;
 static int g_locationPort[2] = { 1, 2 };
 static int g_queryParentId;
+static int g_noLocation, g_legacyBus;
 static ULONG g_bus[2] = { 0, 1 };
 
 void IoInvalidateDeviceRelations(PDEVICE_OBJECT pdo, DEVICE_RELATION_TYPE type)
@@ -385,6 +386,15 @@ NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT pdo, DEVICE_REGISTRY_PROPERTY proper
                              ULONG size, PVOID data, PULONG bytes)
 {
     WCHAR *location = (WCHAR *)data;
+    if (g_noLocation) {
+        if (g_legacyBus && property == DevicePropertyLegacyBusType) {
+            CHECK(size >= sizeof(ULONG));
+            *(ULONG *)data = pdo->Adapter ? 5 : 1;
+            *bytes = sizeof(ULONG);
+            return STATUS_SUCCESS;
+        }
+        return STATUS_NOT_SUPPORTED;
+    }
     if (property == DevicePropertyBusNumber) {
         CHECK(size >= sizeof(ULONG));
         *(ULONG *)data = g_bus[pdo->Adapter];
@@ -521,6 +531,7 @@ typedef struct ChildKey {
 } CHILD_KEY;
 
 static CHILD_KEY g_hw[16];
+static const CHILD_KEY *g_foreignTwin;
 static int g_rwBeforeStart;
 
 NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG index, ULONG type, PVOID data, ULONG bytes)
@@ -747,7 +758,8 @@ unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path)
         key = 3;
     else if (parent == 3 && strcmp(path, "Device") == 0)
         key = 4;
-    else if (parent == 4 && strcmp(path, "Instance") == 0)
+    else if (parent == 4 && (g_foreignTwin ? WIs(g_foreignTwin->Id, path) :
+                             strcmp(path, "Instance") == 0))
         key = 5;
     else if (parent == 2 && strcmp(path, "RDCUSER") == 0)
         key = 6;
@@ -794,7 +806,15 @@ unsigned long RDCUSR_VXCC RdcuVxRegEnumKey(unsigned long key, unsigned long inde
     }
     if (index)
         return 259;
-    strcpy(name, names[key - 2]);
+    if (key == 4 && g_foreignTwin) {
+        unsigned i;
+
+        for (i = 0; g_foreignTwin->Id[i]; i++)
+            name[i] = (char)g_foreignTwin->Id[i];
+        name[i] = 0;
+    } else {
+        strcpy(name, names[key - 2]);
+    }
     return 0;
 }
 
@@ -814,8 +834,8 @@ unsigned long RDCUSR_VXCC RdcuVxRegPortName(unsigned long key, char *data, unsig
         return 0;
     }
     CHECK(key == 5);
-    strcpy(data, "COM4");
-    *bytes = 5;
+    strcpy(data, g_foreignTwin ? "COM40" : "COM4");
+    *bytes = (unsigned long)strlen(data) + 1;
     return 0;
 }
 
@@ -1474,39 +1494,44 @@ static void TestVcommStart(void)
     g_vcommStored = 1;
     g_port[0].Gone = g_port[1].Gone = 0;
     g_locationPort[1] = g_locationPort[0];
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < 4; i++) {
         WCHAR *a, *b;
 
-        g_bus[1] = (ULONG)(1 - i);
+        g_bus[1] = (ULONG)(i == 0);
+        g_noLocation = i >= 2;
+        g_legacyBus = i == 2;
         parent = StartAdapter(&g_pdo);
         second = StartAdapter(&other);
         children = BusChildren(parent);
         more = BusChildren(second);
-        a = ChildId(children->Objects[0], BusQueryInstanceID, STATUS_SUCCESS);
-        b = ChildId(more->Objects[0], BusQueryInstanceID, STATUS_SUCCESS);
-        Check(a && b && !WEq(a, b) && (i ? b[18] != 0 : b[18] == 0), __FILE__, __LINE__,
-              i ? "duplicate identity receives an instance suffix" :
-                  "equal location text on different buses needs no suffix");
-        ExFreePool(a);
-        ExFreePool(b);
-        if (i) {
+        a = children && children->Count ? ChildId(children->Objects[0], BusQueryInstanceID, STATUS_SUCCESS) : NULL;
+        b = more && more->Count ? ChildId(more->Objects[0], BusQueryInstanceID, STATUS_SUCCESS) : NULL;
+        Check(a && b && !WEq(a, b) && (i % 2 ? b[18] != 0 : b[18] == 0), __FILE__, __LINE__,
+              i == 0 ? "equal location text on different buses needs no suffix" :
+              i == 1 ? "duplicate identity receives an instance suffix" :
+              i == 2 ? "legacy bus identity distinguishes adapters without location" :
+                       "identical parents without properties get distinct instances");
+        if (i && a && b) {
             CHILD_KEY *one = EnumerateChild(children->Objects[0]);
             CHILD_KEY *two = EnumerateChild(more->Objects[0]);
 
             Check(one && two && one != two && ChildMap(one) && ChildMap(two) &&
                   !WEq(ChildMap(one), ChildMap(two)), __FILE__, __LINE__,
-                  "duplicate identity has two SERIALCOMM values");
+                  "simultaneous adapters have separate hardware keys and COM numbers");
         }
+        ExFreePool(a);
+        ExFreePool(b);
         CHECK(Send(second, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
         CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
-        while (more->Count)
+        while (more && more->Count)
             DeleteMissingChild(more->Objects[--more->Count]);
-        while (children->Count)
+        while (children && children->Count)
             DeleteMissingChild(children->Objects[--children->Count]);
         ExFreePool(more);
         ExFreePool(children);
     }
     memset(g_hw, 0, sizeof(g_hw));
+    g_noLocation = g_legacyBus = 0;
     g_bus[1] = 1;
     g_locationPort[1] = 2;
     invalidations = g_invalidations;
@@ -1553,6 +1578,15 @@ static void TestVcommStart(void)
     Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
           "an edit cannot take a foreign SERIALCOMM name");
     WSet(kept->Port, edited);
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)"COM41", 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "VCOMM rename must match the hardware key's PortName");
+    g_foreignTwin = kept;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)edited, 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "the same instance name under another enumerator owns its PortName");
+    g_foreignTwin = NULL;
     CHECK(InitChildPort(kept, 11, 0) != NULL);
     Check(ChildMap(kept) && WIs(ChildMap(kept), edited) &&
           WIs(kept->Friendly, "USB Serial Port (RDC) (COM40)"), __FILE__, __LINE__,
@@ -1612,6 +1646,12 @@ static void TestVcommStart(void)
     child = children->Objects[0];
     vp = RdcuVpPortOpen(first, 1, &err);
     CHECK(vp != NULL && g_port[0].Open);
+    WSet(kept->Port, edited);
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)edited, 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "VCOMM cannot rename an open port");
+    WSet(kept->Port, first);
     Check(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_REMOVE_DEVICE)) == STATUS_UNSUCCESSFUL,
           __FILE__, __LINE__, "an open port vetoes child query-remove");
     Check(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_STOP_DEVICE)) == STATUS_UNSUCCESSFUL,
@@ -1634,6 +1674,9 @@ static void TestVcommStart(void)
     CHECK(InitChildPort(kept, 11, 0) == stable);
     CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_REMOVE_DEVICE)) == STATUS_SUCCESS);
     CHECK(RdcuVpPortOpen(first, 1, &err) == NULL);
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)first, 0, 0);
+    Check(g_vxAdds == i, __FILE__, __LINE__, "VCOMM cannot initialise during query-remove");
     CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_CANCEL_REMOVE_DEVICE)) == STATUS_SUCCESS);
 
     vp = RdcuVpPortOpen(first, 1, &err);
@@ -1668,11 +1711,16 @@ static void TestVcommStart(void)
         ExFreePool(more);
     }
     DeleteMissingChild(child);
-    RemoveChild(children->Objects[0]);
+    child = children->Objects[0];
+    child->References--;
     ExFreePool(children);
-    Check(!ChildMap(kept) && !ChildMap(secondPort), __FILE__, __LINE__,
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(!child->Deleted);
+    Check(!ChildMap(secondPort), __FILE__, __LINE__,
           "child removal unpublishes SERIALCOMM while the core session lives");
     CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    Check(child->Deleted && !ChildMap(kept), __FILE__, __LINE__,
+          "final parent REMOVE deletes the already removed serial-less child");
     Check(g_port[0].Closes == closes + 1 && !g_port[0].Open && g_namesAtGone == 0, __FILE__, __LINE__,
           "child removal defers close until the core detaches");
 
@@ -1685,7 +1733,7 @@ static void TestVcommStart(void)
     CHECK(children && children->Count == 1);
     if (!children || children->Count != 1)
         return;
-    Check(EnumerateChild(children->Objects[0]) == kept && WIs(kept->Port, first), __FILE__, __LINE__,
+    Check(EnumerateChild(children->Objects[0]) == kept && WIs(kept->Port, first) && !kept->Id[18], __FILE__, __LINE__,
           "a serial-less replug keeps its hardware key and COM number");
     CHECK(InitChildPort(kept, 14, 1) == stable && stable != NULL);
     vp = RdcuVpPortOpen(first, 1, &err);
@@ -1721,9 +1769,13 @@ static void TestVcommStart(void)
         return;
     serial = EnumerateChild(children->Objects[0]);
     CHECK(serial && serial != kept);
-    RemoveChild(children->Objects[0]);
+    child = children->Objects[0];
+    child->References--;
     ExFreePool(children);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(!child->Deleted);
     CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    Check(child->Deleted, __FILE__, __LINE__, "final parent REMOVE deletes the already removed child");
 
     g_locationPort[0] = 2;
     g_serialIndex[0] = 4;
@@ -1733,7 +1785,7 @@ static void TestVcommStart(void)
     CHECK(children && children->Count == 1);
     if (!children || children->Count != 1)
         return;
-    Check(EnumerateChild(children->Objects[0]) == serial && WIs(serial->Port, "COM9"), __FILE__, __LINE__,
+    Check(EnumerateChild(children->Objects[0]) == serial && WIs(serial->Port, "COM9") && !serial->Id[18], __FILE__, __LINE__,
           "the serial string keeps the number at a new location and descriptor index");
 
     /* A split adapter presents the same serial string to both FDOs.
@@ -1763,7 +1815,21 @@ static void TestVcommStart(void)
     CHECK(children && children->Count == 1);
     if (!children || children->Count != 1)
         return;
-    CHECK(EnumerateChild(children->Objects[0]) != NULL);
+    child = children->Objects[0];
+    kept = EnumerateChild(child);
+    CHECK(kept != NULL);
+    ExFreePool(children);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(!child->Deleted);
+    parent = StartAdapter(&g_pdo);
+    children = BusChildren(parent);
+    CHECK(children && children->Count == 1);
+    if (!children || children->Count != 1)
+        return;
+    Check(EnumerateChild(children->Objects[0]) == kept && kept && !kept->Id[18], __FILE__, __LINE__,
+          "a retired PDO waiting for REMOVE does not reserve the instance");
+    DeleteMissingChild(child);
+    CHECK(kept && ChildMap(kept));
     g_queryParentId = 0;
     RemoveChild(children->Objects[0]);
     ExFreePool(children);
@@ -1798,7 +1864,14 @@ static void TestSides(void)
           L"RDCUSER\\PORT\\0123456789ABCDEF00", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
     CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
           L"OtherPort", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
+    CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+          L"RDCUSER\\PORT\\012AB", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
     StartDriver(1, 0);
+    Check(ValueOf("RDCUSER\\PORT\\012AB") != NULL, __FILE__, __LINE__,
+          "Begin preserves a foreign value with a short hex name");
+    if (ValueOf("RDCUSER\\PORT\\012AB"))
+        CHECK(RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+                                     L"RDCUSER\\PORT\\012AB") == STATUS_SUCCESS);
     Check(!ValueOf("RDCUSER\\PORT\\0123456789ABCDEF00") && ValueOf("OtherPort"), __FILE__, __LINE__,
           "Begin clears stale serial child values and preserves foreign entries");
     Check(!ValueOf("RDCUSER\\PORT\\0123456789ABCDEF01"), __FILE__, __LINE__,
