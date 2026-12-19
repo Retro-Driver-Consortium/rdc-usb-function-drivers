@@ -17,8 +17,14 @@ extern const RDCUSR_MODULE RdcuSrMct;
 extern const RDCUSR_MODULE RdcuSrBelkin;
 extern const RDCUSR_MODULE RdcuSrArk;
 extern const RDCUSR_MODULE RdcuSrOti;
+extern const RDCUSR_MODULE RdcuSrFintek;
+extern const RDCUSR_MODULE RdcuSrMcs78;
+extern const RDCUSR_MODULE RdcuSrMcs77;
+extern const RDCUSR_MODULE RdcuSrMcs7715;
+extern const RDCUSR_MODULE RdcuSrExar;
 
 const RDCUSR_MODULE *const RdcuSrModules[] = {
     &RdcuSrFtdi, &RdcuSrPl2303, &RdcuSrCp210x, &RdcuSrCh34x,
-    &RdcuSrMct, &RdcuSrBelkin, &RdcuSrArk, &RdcuSrOti, 0
+    &RdcuSrMct, &RdcuSrBelkin, &RdcuSrArk, &RdcuSrOti,
+    &RdcuSrFintek, &RdcuSrMcs78, &RdcuSrMcs77, &RdcuSrMcs7715, &RdcuSrExar, 0
 };

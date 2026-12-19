@@ -25,6 +25,9 @@ typedef struct AC_ID { AC_U16 Vid, Pid; AC_U8 Family; } AC_ID;
 #define SB_2         0x04UL      /* DCB StopBits 2 */
 #define PAR_ALL      0x1FUL      /* none, odd, even, mark, space */
 
+#define AC_NOTIFY_STATE 1
+#define AC_NOTIFY_POLL  2
+
 #define T_CLASS_IF_OUT   0x21
 #define T_VENDOR_DEV_OUT 0x40
 #define T_VENDOR_DEV_IN  0xC0
@@ -74,7 +77,7 @@ typedef struct RDCUSR_MODULE {
     /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */
     AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);
     AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);
-    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */
+    /* AcChipNotify returns a state or requests a deferred status poll. */
     int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);
     AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */
     int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */

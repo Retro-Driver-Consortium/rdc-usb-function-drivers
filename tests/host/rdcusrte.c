@@ -543,6 +543,18 @@ static void TestCdcQuirks(void)
     Begin(); FakeSrCdc(1, 0, 16);
     FakeSrDevice[8] = 0xE2; FakeSrDevice[9] = 0x04;
     FakeSrDevice[10] = 0x10; FakeSrDevice[11] = 0x14;
+    FakeSrConfig[9 + 9 + 3] = 0;       /* ACM descriptor capability byte */
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortInfo(g_i, 0, &info) == 0 &&
+          (info.Caps & (UCIF_CAP_LINE | UCIF_CAP_BREAK)) == (UCIF_CAP_LINE | UCIF_CAP_BREAK) &&
+          g_i->NumPorts == 1 &&
+          g_i->Ports[0]->Chip.Family == AC_FAM_EXAR &&
+          (g_i->Ports[0]->Func.Flags & AC_F_UNION) &&
+          g_i->Ports[0]->Func.NotifyEp == 0);
+    End();
+
+    Begin(); FakeSrFtdi(0x0100);
+    FakeSrDevice[8] = 0xE2; FakeSrDevice[9] = 0x04;
+    FakeSrDevice[10] = 0x10; FakeSrDevice[11] = 0x14;
     CHECK(Attach() == RDCUCL_E_NOT_SUPPLIED);
     End();
 }
@@ -2149,6 +2161,33 @@ static void TestNewBridgeIo(void)
     End();
 }
 
+static void TestFintekNotification(void)
+{
+    static const UCHAR packet[] = { 0x08, 'a', 0, 'b' };
+    UCHAR note = 0;
+    ULONG before;
+
+    Begin();
+    /* The same endpoint layout as the three-pipe bridge fixture. */
+    FakeSrPl2303(0x0200, 0x0100, 0);
+    FakeSrDevice[8] = 0x34; FakeSrDevice[9] = 0x19;
+    FakeSrDevice[10] = 0x06; FakeSrDevice[11] = 0x07;
+    if (Attach() == RDCUCL_OK && Open(&g_u, 0) == 0) {
+        Settle();
+        CHECK(Queued(0x81) == 1 && Queued(0x83) == 8);
+        before = FakeSr.Count;
+        CHECK(FakeSrIn(0x81, &note, 1));
+        Settle();
+        CHECK(FakeSr.Count == before + 1 && FakeSrIs(before, 0xC0, 0xA0, 0x126, 0, 1));
+        CHECK(FakeSrIn(0x83, packet, sizeof(packet)));
+        Settle();
+        CHECK(g_u.RxLen == 2 && g_u.Rx[0] == 'a' && g_u.Rx[1] == 'b');
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    } else
+        CHECK(0);
+    End();
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcusrteBody)
 {
@@ -2167,6 +2206,7 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestNotifyHalts();
     TestChips();
     TestNewBridgeIo();
+    TestFintekNotification();
     TestFtdiPacketOrder();
     TestSioTx();
     TestRestrictedBreak();

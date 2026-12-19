@@ -85,6 +85,7 @@ $Sources = @("$Serial\rdcusrwd.c", "$Serial\rdcusrac.c", "$Serial\rdcusrch.c", "
              "$Serial\rdcusrml.c", "$Maker\ftdi\rdcusrft.c", "$Maker\ftdi\rdcusrfb.c", "$Maker\pl2303\rdcusrpl.c",
              "$Maker\cp210x\rdcusrcp.c", "$Maker\ch34x\rdcusrcx.c", "$Common\rdcuclut.c", "$Common\rdcuclsx.c", "$Common\rdcuplat.c",
              "$Maker\mct_u232\rdcusrmt.c", "$Maker\belkin_sa\rdcusrbs.c", "$Maker\ark3116\rdcusrar.c", "$Maker\oti6858\rdcusrot.c",
+             "$Maker\f81232\rdcusrfn.c", "$Maker\moschip\rdcusrmc.c", "$Maker\xr_serial\rdcusrxr.c",
              "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 $Sources86 = $Sources + @("$Serial\rdcusrnt.c", "$Serial\rdcusrnp.c", "$Serial\rdcusrvw.c", "$Serial\rdcusrvp.c")
 # The VCOMM side's int 20h part: VMM and VCOMM call it with the C

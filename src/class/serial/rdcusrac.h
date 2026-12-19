@@ -49,6 +49,7 @@ typedef unsigned long  AC_UPTR;
 #define AC_Q_CONTROL_LINE_STATE 0x0010
 #define AC_Q_CLEAR_HALT        0x0020
 #define AC_Q_SEND_ZERO_PACKET  0x0040
+#define AC_Q_REQUIRE_UNION     0x0080  /* communication interface and forward Union */
 
 #define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */
 #define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */
@@ -99,6 +100,9 @@ int  AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
 #define AC_PORT_INTERRUPT_RX   0x01
 #define AC_PORT_REQUIRE_NOTIFY 0x02
 #define AC_PORT_SOFT_RTS       0x04
+#define AC_PORT_SECOND_BULK    0x08
+#define AC_PORT_FIRST_ONLY     0x10
+#define AC_PORT_CDC_UNION      0x20
 int  AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                          unsigned flags, AC_FUNC *out, int max);
 int  AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,

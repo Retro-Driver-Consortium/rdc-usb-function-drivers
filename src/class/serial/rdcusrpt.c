@@ -665,8 +665,18 @@ static void UcNotifyJoin(RDCUSR_PORT *p, const UCHAR *buf, ULONG len, BOOLEAN sh
             }
         }
         off = 0;
-        while (AcChipNotify(&p->Chip, buf, len, &off, &state))
-            UcOweState(p, state);
+        for (;;) {
+            int result = AcChipNotify(&p->Chip, buf, len, &off, &state);
+            if (!result)
+                break;
+            if (result == AC_NOTIFY_POLL) {
+                if (UcLive(p)) {
+                    p->PollDue = TRUE;
+                    RdcuClWakeWork(p->Host);
+                }
+            } else
+                UcOweState(p, state);
+        }
         return;
     }
     if (len > UC_NOTE_JOIN - p->NoteLen)

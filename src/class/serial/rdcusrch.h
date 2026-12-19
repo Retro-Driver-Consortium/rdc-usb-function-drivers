@@ -36,6 +36,11 @@
 #define AC_FAM_BELKIN  6
 #define AC_FAM_ARK     7
 #define AC_FAM_OTI     8
+#define AC_FAM_FINTEK  9
+#define AC_FAM_MCS78  10
+#define AC_FAM_MCS77  11
+#define AC_FAM_EXAR   12
+#define AC_FAM_MCS7715 13
 
 /* Parts (AC_CHIP.Part) */
 #define AC_FT_AM     1
@@ -111,6 +116,7 @@ typedef struct AC_CHIP {
     AC_U16 UartDivisor;
     AC_U8  UartLcr, UartMsr, LinePending;
     AC_U8  RxThrottled;
+    AC_U8  UartAux;     /* a register value kept across setup steps */
     UCIF_LIMITS Limits;
 } AC_CHIP;
 
@@ -166,11 +172,9 @@ int    AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                   AC_SETUP *s, AC_U16 *state);
 
 /*
- * Receive framing, in place: removes the FTDI status bytes from a bulk IN
- * transfer of `len` bytes and returns the data length left (other families
- * return `len`). Stores, in order, a SERIAL_STATE for each packet whose
- * lines changed or whose data came with a line error, up to `max` (the
- * last one then carries the newest lines), and their count in *nstates.
+ * Strip bridge framing from the receive buffer and return the data length.
+ * The module writes up to max SERIAL_STATE readings in order and returns
+ * their count in *nstates. Unframed ports return len.
  */
 AC_U32 AcChipRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);
 
@@ -179,9 +183,9 @@ AC_U32 AcChipRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates
 AC_U32 AcChipStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);
 
 /*
- * An interrupt IN transfer: CDC's SERIAL_STATE notifications (as
- * AcNextNotify, for c->Iface) or the PL2303's UART state at byte 8.
- * Same iterator contract as AcNextNotify.
+ * Iterate over interrupt IN notifications. A CDC or bridge state advances
+ * off and returns 1 with *state set. A bridge notification that needs a
+ * control read advances off and returns AC_NOTIFY_POLL. Zero ends the walk.
  */
 int    AcChipNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);
 

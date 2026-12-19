@@ -39,7 +39,8 @@ from arrival.candidate_history import candidate_bytes
 
 CLASS_GUID = "{4D36E978-E325-11CE-BFC1-08002BE10318}"
 MODULES = ("ftdi/rdcusrft.c", "pl2303/rdcusrpl.c", "cp210x/rdcusrcp.c",
-           "mct_u232/rdcusrmt.c", "belkin_sa/rdcusrbs.c", "ark3116/rdcusrar.c", "oti6858/rdcusrot.c")
+           "mct_u232/rdcusrmt.c", "belkin_sa/rdcusrbs.c", "ark3116/rdcusrar.c", "oti6858/rdcusrot.c",
+           "f81232/rdcusrfn.c", "moschip/rdcusrmc.c", "xr_serial/rdcusrxr.c")
 MANUAL_ID = "RDCUSER\\MANUAL_SERIAL"
 # The ACM subclass with each protocol an ACM port uses (00, 01 to 06, FE);
 # no line without a protocol, which would reach RNDIS (02/02/FF).
@@ -202,17 +203,17 @@ def common(root, boards):
     for rel in MODULES:
         p = os.path.join(mod, rel.replace("/", os.sep))
         text = read(p).decode("ascii", "replace")
-        m = re.search(r"static const AC_ID g_Ids\[\] = \{(.*?)\};", text, re.S)
-        check(m is not None, "%s: no module table" % p)
+        m = re.findall(r"static const AC_ID g_Ids\d*\[\] = \{(.*?)\};", text, re.S)
+        check(bool(m), "%s: no module table" % p)
         if not m:
             continue
-        for line in m.group(1).split("\n"):
+        for line in "\n".join(m).splitlines():
             r = re.search(r"\{\s*0x([0-9A-Fa-f]{4}),\s*0x([0-9A-Fa-f]{4})\s*,", line)
             if not r:
                 continue
             i = "USB\\VID_%s&PID_%s" % (r.group(1).upper(), r.group(2).upper())
             (manual_ids if "manual only" in line else inf_ids).add(i)
-    check(len(inf_ids) == 47, "%d INF-marked bridge ids, not 47" % len(inf_ids))
+    check(len(inf_ids) == 63, "%d INF-marked bridge ids, not 63" % len(inf_ids))
     check(not manual_ids, "%d manual-only bridge ids, expected none" % len(manual_ids))
     check(not (inf_ids & manual_ids), "an id is both INF and manual only")
 

@@ -30,3 +30,33 @@ for its upper-side checks.
 The x86 image was 89248 bytes and passed the import checks for both
 editions of Windows 98. The amd64 image was 79360 bytes and passed its
 import check. Guest and physical adapters were outside this reading.
+
+## Fintek, MosChip and Exar
+
+Design record 0013, section 19, lists the IDs and interface sources.
+
+| Family | Host vectors |
+|---|---|
+| Fintek F81232 | FIFO and interrupt setup, clock and divisor writes at 2, 921600 and 1500000 baud, unsupported-rate fallback, DTR and RTS, break on and off, close, modem status and bulk line status framing. ID lookup excludes the F81534A UART and global control tables. |
+| MosChip MCS7840 and MCS7820 | Both IDs, port-one initialization, open and close, and clock selection and divisors at 50, 9600 and 3145728 baud. |
+| MosChip MCS7720 and MCS7715 | Both IDs, serial open and close, divisors at 50, 134, 9600 and 115200 baud, line coding, DTR and RTS, paired hardware handshake, break on and off, modem and line reads. The MCS7715 selects the second bulk pair. |
+| Exar | All eleven IDs, FIFO reset and enable order, fractional rates at 46 and 48000000 baud, CDC line coding, vendor request types and register blocks, paired hardware flow, DTR and RTS, break on and off, close, active-low modem status. The fake engine accepts a CDC Union and refuses a vendor interface with only a bulk pair. |
+
+The Fintek engine fixture delivers two bytes from a framed bulk transfer.
+An interrupt triggers a deferred MSR read before the periodic timer.
+
+The fixture-first MSVC 6.0 run with the modules absent failed 101
+assertions. It compiled the vectors and reached the module lookup and
+request assertions. These readings use host fakes. Guest and physical
+adapter readings remain open.
+
+The completed host suite passed 201596 control and pure checks and 2927
+engine checks on each of its three compiler legs. The NT and VCOMM test
+programs passed 134, 2225 and 3924 checks per build.
+
+The serial suite caught 139 of 139 altered copies, including the ten
+Fintek, MosChip and Exar cases. The upper-side suite caught 4 of 4.
+
+The x86 image was 94656 bytes and passed the import checks for both
+editions of Windows 98. The amd64 image was 86528 bytes and passed its
+import check.

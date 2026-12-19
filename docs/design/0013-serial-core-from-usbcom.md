@@ -530,3 +530,34 @@ same session rules as the other transfers.
 Host vectors check the request sequences, rate encodings, revision and
 endpoint selection, handshake settings and status parsing. The front-end
 build checks the imports of the resulting image.
+
+## 19. Fintek F81232, MosChip and Exar
+
+Question 1468 adds these bridges through the existing serial module hook.
+
+| Module | IDs | Interface source |
+|---|---|---|
+| Fintek F81232 | 1934:0706 | Linux 6.12 drivers/usb/serial/f81232.c |
+| MosChip MCS7840 and MCS7820 | 9710:7840, 9710:7820 | Linux 6.12 drivers/usb/serial/mos7840.c |
+| MosChip MCS7720 and MCS7715 | 9710:7720, 9710:7715 | Linux 6.12 drivers/usb/serial/mos7720.c |
+| Exar | 04E2:1400, 04E2:1401, 04E2:1402, 04E2:1403, 04E2:1410, 04E2:1411, 04E2:1412, 04E2:1414, 04E2:1420, 04E2:1422, 04E2:1424 | Linux 6.12 drivers/usb/serial/xr_serial.c |
+
+The F81534A UART and global control IDs are in separate Linux driver
+tables. The F81232 module reads the UART modem register on status
+interrupts and strips the line status byte preceding each received byte.
+A module can request an immediate status poll from its interrupt parser.
+The core schedules the control read on its worker.
+
+The port finder ordinarily makes one bridge port per USB interface.
+MosChip parts place multiple bulk pairs on one interface. These modules
+serve the first serial port only. A port selection flag chooses the
+second pair on the MCS7715 to skip its parallel port. The MCS7720 and
+MCS7715 use the documented divisor path up to 115200 baud. The Linux
+high-rate path marks its own clock programming as incorrect.
+
+Exar reuses CDC Union pairing with its vendor register operations. Its
+register interface supplies line and break capabilities. The
+XR21V141x uses a fractional divisor and clock masks. The other three
+register maps use CDC line coding and vendor UART, FIFO and modem
+control. Port selection, control transfers, status and framing are
+checked on the host.

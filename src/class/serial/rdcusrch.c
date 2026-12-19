@@ -90,6 +90,16 @@ void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 i
 int AcChipFindPorts(int family, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max)
 {
     const RDCUSR_MODULE *m = RdcuSrModule(family);
+    if (m != 0 && (m->PortFlags & AC_PORT_CDC_UNION)) {
+        int i, n = AcFindFunctions(cfg, len, AC_Q_REQUIRE_UNION, out, max);
+        for (i = 0; i < n; i++) {
+            out[i].Caps = AC_CAP_LINE | AC_CAP_BREAK;
+            out[i].NotifyEp = 0;
+            out[i].NotifyMax = 0;
+            out[i].NotifyInterval = 0;
+        }
+        return n;
+    }
     return AcFindVendorPortsEx(cfg, len, m != 0 && m->NotifyFromFirst,
                               m != 0 ? m->PortFlags : 0, out, max);
 }

@@ -85,6 +85,9 @@ $Files = [ordered]@{
     "rdcusrbs.c" = "$Mod\belkin_sa\rdcusrbs.c"
     "rdcusrar.c" = "$Mod\ark3116\rdcusrar.c"
     "rdcusrot.c" = "$Mod\oti6858\rdcusrot.c"
+    "rdcusrfn.c" = "$Mod\f81232\rdcusrfn.c"
+    "rdcusrmc.c" = "$Mod\moschip\rdcusrmc.c"
+    "rdcusrxr.c" = "$Mod\xr_serial\rdcusrxr.c"
 }
 $CoreFiles = @("rdcusrac.c", "rdcusrch.c")
 $EngineFiles = @("rdcusrpt.c", "rdcusrcl.c")
@@ -138,6 +141,26 @@ $UpperMutants = @(
 )
 
 $Mutants = @(
+    @{ Name = "fintek-clock"; File = "rdcusrfn.c"; Rule = "the 24 MHz baud clock selects the wrong source";
+       Edits = @(, @("{ 0, 3, 1, 2 }", "{ 0, 3, 1, 0 }")) },
+    @{ Name = "fintek-rx"; File = "rdcusrfn.c"; Rule = "status bytes are delivered instead of received data";
+       Edits = @(, @("buf[count++] = buf[off + i + 1];", "buf[count++] = buf[off + i];")) },
+    @{ Name = "fintek-deferred-status"; File = "rdcusrpt.c"; Rule = "a notification cannot schedule a status read";
+       Edits = @(, @("if (UcLive(p)) {$NL                    p->PollDue = TRUE;", "if (UcLive(p)) {$NL                    p->PollDue = FALSE;")) },
+    @{ Name = "fintek-status-interrupt"; File = "rdcusrfn.c"; Rule = "a modem status interrupt does not request a poll";
+       Edits = @(, @("return AC_NOTIFY_POLL;", "return 0;")) },
+    @{ Name = "moschip-clock"; File = "rdcusrmc.c"; Rule = "the selected baud clock is dropped";
+       Edits = @(, @("(clk << 4)", "(clk << 3)")) },
+    @{ Name = "moschip-parallel-pair"; File = "rdcusrmc.c"; Rule = "the MCS7715 selects the parallel endpoint pair";
+       Edits = @(, @("AC_PORT_FIRST_ONLY | AC_PORT_SECOND_BULK", "AC_PORT_FIRST_ONLY")) },
+    @{ Name = "moschip-handshake"; File = "rdcusrmc.c"; Rule = "the lead UART does not receive its handshake select";
+       Edits = @(, @("BothFlow(c) ? 2 : 1", "BothFlow(c) ? 1 : 2")) },
+    @{ Name = "exar-fraction"; File = "rdcusrxr.c"; Rule = "the divisor loses its fractional clock mask";
+       Edits = @(, @("(1536000000UL / lc.Rate) & 31", "(1536000000UL / lc.Rate) & 0")) },
+    @{ Name = "exar-modem-polarity"; File = "rdcusrxr.c"; Rule = "active-low DCD is interpreted backwards";
+       Edits = @(, @("((in[0] & 2) ? 0 : AC_SS_DCD)", "((in[0] & 2) ? AC_SS_DCD : 0)")) },
+    @{ Name = "exar-union"; File = "rdcusrxr.c"; Rule = "the Exar module skips CDC pairing";
+       Edits = @(, @("0, 1, AC_PORT_CDC_UNION, g_Ids", "0, 1, 0, g_Ids")) },
     @{ Name = "mct-out-limit"; File = "rdcusrmt.c"; Rule = "the U232-P25 is sent more than 16 bytes";
        Edits = @(, @("c->Pid == 0x0230 ? 16 : 0", "c->Pid == 0x0230 ? 32 : 0")) },
     @{ Name = "mct-rts-throttle"; File = "rdcusrmt.c"; Rule = "a full receive queue leaves RTS asserted";
@@ -197,7 +220,7 @@ $Mutants = @(
     @{ Name = "union-swapped"; File = "rdcusrac.c"; Rule = "a Union that names the pair the wrong way round not followed";
        Edits = @(, @("dataNum = uCtl; haveData = 1;", "haveData = 0;")) },
     @{ Name = "call-mgmt"; File = "rdcusrac.c"; Rule = "Call Management's data interface not followed";
-       Edits = @(, @("        }$NL        if (!haveData && haveCm && cmData != c->If.Number) {$NL            dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;$NL", "")) },
+       Edits = @(, @("        if (!haveData && haveCm && cmData != c->If.Number) {$NL            dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;$NL        }$NL", "")) },
     @{ Name = "vendor-notify"; File = "rdcusrac.c"; Rule = "the first interface's interrupt endpoint not taken for the PL2303";
        Edits = @(@("    AC_U8 firstIntrIf = 0;$NL$NL", "    AC_U8 firstIntrIf = 0;$NL$NL    (void)notifyFromFirst;$NL"),
                  @(("        } else if (notifyFromFirst && firstIntr >= 0) {",
@@ -313,9 +336,9 @@ $Mutants = @(
     @{ Name = "xon-zero"; File = "rdcusrac.c"; Rule = "an XON limit of 0 that never owes the XON";
        Edits = @(, @(" || *q->Count == 0)) {", ")) {")) },
     @{ Name = "walk-table-first"; File = "rdcusrac.c"; Rule = "a full table's useless alternates kept";
-       Edits = @(, @("if (AcUseful(&alts[i]) || ((flags & AC_PORT_INTERRUPT_RX)", "if (AcUseful(&alts[i]) || !AcUseful(&alts[i]) || ((flags & AC_PORT_INTERRUPT_RX)")) },
+       Edits = @(, @("if (AcUseful(&alts[i]) ||", "if (AcUseful(&alts[i]) || !AcUseful(&alts[i]) ||")) },
     @{ Name = "walk-iso-endpoints"; File = "rdcusrac.c"; Rule = "isochronous endpoints taking a bulk pair's places";
-       Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                (first < 0 || ((flags & AC_PORT_INTERRUPT_RX) &&$NL                 type == 3 && (cfg[off + 2] & 0x80) &&$NL                 a->EpAddr[first] != cfg[off + 2] && AcFindEpAfter(a, 3, 1, first) < 0))) {$NL", "            (void)first;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
+       Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&$NL                 AcFindEpAfter(a, type, in, first) < 0))) {$NL", "            (void)first;$NL            (void)second;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
     @{ Name = "run-not-rechecked"; File = "rdcusrpt.c"; Rule = "a run that makes what was owed after its session closed";
        Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)")) },
     @{ Name = "run-beside-run"; File = "rdcusrpt.c"; Rule = "a run begun beside another";

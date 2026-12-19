@@ -26,8 +26,8 @@
 #define AC_CS_ACM        0x02
 #define AC_CS_UNION      0x06
 
-#define AC_MAX_ALTS      32  /* about 1.3 KiB of stack; kernel stacks are small */
-#define AC_MAX_EPS       4
+#define AC_MAX_ALTS      32  /* bound descriptor scanning stack use */
+#define AC_MAX_EPS       5
 
 typedef struct AC_ALT {
     AC_IFACE If;
@@ -86,8 +86,8 @@ static int AcUseful(const AC_ALT *a)
 /* Fills alts[]; returns the count, or -1 if malformed. A configuration of more
    alternates than the table holds is not refused: those no port can be found
    in give up their places, and past a table of useful ones the rest is left
-   out. Of an alternate's endpoints the first usable one of each type and
-   direction that a port uses is kept. */
+   out. Keep the first usable endpoint of each type and direction, plus a
+   second where the selected layout calls for one. */
 static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max, unsigned flags)
 {
     AC_U32 total, off;
@@ -103,7 +103,9 @@ static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max, unsigned 
             a = 0;
             if (n >= max) {
                 for (i = 0, k = 0; i < n; i++)
-                    if (AcUseful(&alts[i]) || ((flags & AC_PORT_INTERRUPT_RX) &&
+                    if (AcUseful(&alts[i]) ||
+                        ((flags & AC_PORT_CDC_UNION) && alts[i].If.Class == 2) ||
+                        ((flags & AC_PORT_INTERRUPT_RX) &&
                         AcFindEp(&alts[i], 2, 0) >= 0 &&
                         AcFindEpAfter(&alts[i], 3, 1, AcFindEp(&alts[i], 3, 1)) >= 0)) {
                         if (k != i)
@@ -127,11 +129,13 @@ static int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max, unsigned 
         } else if (cfg[off + 1] == AC_DT_ENDPOINT && a != 0) {
             AC_U8 type = (AC_U8)(cfg[off + 3] & 3);
             AC_U16 mp = (AC_U16)(AcLe16(cfg + off + 4) & 0x07FF);
-            int first = AcFindEp(a, type, cfg[off + 2] & 0x80);
+            int in = cfg[off + 2] & 0x80;
+            int first = AcFindEp(a, type, in);
+            int second = (type == 2 && (flags & AC_PORT_SECOND_BULK)) ||
+                         (type == 3 && in && (flags & AC_PORT_INTERRUPT_RX));
             if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&
-                (first < 0 || ((flags & AC_PORT_INTERRUPT_RX) &&
-                 type == 3 && (cfg[off + 2] & 0x80) &&
-                 a->EpAddr[first] != cfg[off + 2] && AcFindEpAfter(a, 3, 1, first) < 0))) {
+                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&
+                 AcFindEpAfter(a, type, in, first) < 0))) {
                 a->EpAddr[a->NumEps] = cfg[off + 2];
                 a->EpAttr[a->NumEps] = cfg[off + 3];
                 a->EpMax[a->NumEps] = mp;
@@ -271,6 +275,12 @@ int AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
         bi = AcFindEp(a, 2, 1);
         bo = AcFindEp(a, 2, 0);
         ni = AcFindEp(a, 3, 1);
+        if (flags & AC_PORT_SECOND_BULK) {
+            if (bi < 0 || bo < 0)
+                continue;
+            bi = AcFindEpAfter(a, 2, 1, bi);
+            bo = AcFindEpAfter(a, 2, 0, bo);
+        }
         if (flags & AC_PORT_INTERRUPT_RX) {
             bi = ni;
             ni = AcFindEpAfter(a, 3, 1, bi);
@@ -299,6 +309,8 @@ int AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
         f->Caps = AC_CAP_LINE | AC_CAP_BREAK;
         f->Flags = AC_F_COMBINED;
         n++;
+        if (flags & AC_PORT_FIRST_ONLY)
+            break;
     }
     return n;
 }
@@ -309,7 +321,8 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
     AC_ALT alts[AC_MAX_ALTS];
     int n, i, found = 0;
 
-    n = AcScan(cfg, len, alts, AC_MAX_ALTS, 0);
+    n = AcScan(cfg, len, alts, AC_MAX_ALTS,
+               (quirks & AC_Q_REQUIRE_UNION) ? AC_PORT_CDC_UNION : 0);
     if (n < 0)
         return -1;
     if (quirks & AC_Q_IGNORE_DEVICE)
@@ -322,7 +335,8 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
         int haveUnion = 0, haveCm = 0, haveData = 0, j, k;
         AC_U8 uCtl = 0, uSub = 0, cmData = 0, dataNum = 0;
 
-        if (c->If.Class != 0x02 || c->If.SubClass != 0x02)
+        if (c->If.Class != 0x02 ||
+            (c->If.SubClass != 0x02 && !(quirks & AC_Q_REQUIRE_UNION)))
             continue;
         /* Protocol FF is a vendor's own. RNDIS presents its control
            interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite
@@ -386,6 +400,8 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
                 f.Flags |= AC_F_UNION | AC_F_SWAPPED;
             }
         }
+        if ((quirks & AC_Q_REQUIRE_UNION) && (!haveUnion || uCtl != c->If.Number))
+            continue;
         if (!haveData && haveCm && cmData != c->If.Number) {
             dataNum = cmData; haveData = 1; f.Flags |= AC_F_CALLMGMT;
         }
@@ -406,7 +422,7 @@ int AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
             }
         }
         if (k < 0) {
-            if (!AcHasBulkPair(c))
+            if ((quirks & AC_Q_REQUIRE_UNION) || !AcHasBulkPair(c))
                 continue;           /* no usable data path: not a port */
             k = i;
             f.Flags = (AC_U8)((f.Flags & ~(AC_F_UNION | AC_F_SWAPPED |
