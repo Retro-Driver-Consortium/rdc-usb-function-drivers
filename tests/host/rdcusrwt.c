@@ -250,8 +250,8 @@ static void RunDpcs(void)
     }
 }
 
-/* The clock moved on: the timers due fire their DPCs, which run. */
-static void Advance(ULONG ms)
+/* Queue due timers without running their DPCs. */
+static void AdvanceClock(ULONG ms)
 {
     int i;
     g_now += ms;
@@ -262,6 +262,11 @@ static void Advance(ULONG ms)
             (void)KeInsertQueueDpc(t->Dpc, NULL, NULL);
         }
     }
+}
+
+static void Advance(ULONG ms)
+{
+    AdvanceClock(ms);
     RunDpcs();
 }
 
@@ -616,6 +621,7 @@ typedef struct {
     UCIF_CALLBACKS Cb;
     UCIF_RX_FILTER Filter;
     long (*Packet)(void *, unsigned long, unsigned short, int, const unsigned char *, unsigned long);
+    unsigned long (*FilterPacket)(void *, unsigned long, unsigned short, unsigned char *, unsigned long);
     AC_DCB LastDcb;
     unsigned long LastMask;
     int SetStates;
@@ -756,6 +762,7 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
     f->Cb = *cb;
     f->Filter = ((const UCIF_FILTERED_RX *)cb)->Filter;
     f->Packet = cb->Size >= sizeof(UCIF_PACKET_RX) ? ((const UCIF_PACKET_RX *)cb)->Packet : NULL;
+    f->FilterPacket = cb->Size >= sizeof(UCIF_PACKET_RX) ? ((const UCIF_PACKET_RX *)cb)->FilterPacket : NULL;
     f->Open = 1;
     f->Opens++;
     return 0;
@@ -1563,6 +1570,22 @@ static void TestXoffCounter(PDEVICE_OBJECT d)
         g_now = now;
     }
 
+    xc.Timeout = 50;
+    irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+    RunDpcs();
+    CHECK(s == STATUS_PENDING && Pull(0, tx, sizeof(tx)) == 1 && tx[0] == xc.XoffChar);
+    Sent(0, 1);
+    AdvanceClock(xc.Timeout + 1);
+    CHECK(g_ndpc > 0 && !irp->Completed);
+    /* The queued timeout DPC must win even when enough bytes arrive first. */
+    tx[0] = 'g';
+    tx[1] = 'h';
+    CHECK(g_port[0].Filter(g_port[0].Cb.Context, 1, tx, 2) == 2);
+    CHECK(!irp->Completed);
+    CHECK(Rx(0, (const char *)tx, 2) == 2);
+    Check(irp->Completed == 1 && irp->IoStatus.Status == STATUS_SERIAL_COUNTER_TIMEOUT,
+          __FILE__, __LINE__, "XOFF counter times out despite bytes received before the timeout DPC");
+
     xc.Timeout = 0;
     irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
     RunDpcs();
@@ -1650,6 +1673,22 @@ static void TestXoffReceive(PDEVICE_OBJECT d)
     CHECK(!irp->Completed); /* three inserted status bytes */
     CHECK(RxCounted(escape) == 1 && irp->Completed &&
           irp->IoStatus.Status == STATUS_SUCCESS); /* two escaped bytes */
+    CHECK(f->FilterPacket != NULL && f->Packet != NULL);
+    if (f->FilterPacket != NULL && f->Packet != NULL) {
+        UCHAR data = 'x';
+
+        irp = Ioctl(d, IOCTL_SERIAL_XOFF_COUNTER, &xc, sizeof(xc), 0, &s);
+        RunDpcs();
+        CHECK(s == STATUS_PENDING && Pull(0, &tx, 1) == 1 && tx == xc.XoffChar);
+        Sent(0, 1);
+        CHECK(f->FilterPacket(f->Cb.Context, 1, AC_SS_PARITY, &data, 1) == 1);
+        CHECK(f->Packet(f->Cb.Context, 1, AC_SS_PARITY, 1, &data, 1) == 1);
+        RunDpcs();
+        Check(!irp->Completed, __FILE__, __LINE__,
+              "XOFF counter waits after one errored byte and three inserted status bytes");
+        CHECK(RxCounted('y') == 1 && irp->Completed == 1 &&
+              irp->IoStatus.Status == STATUS_SUCCESS);
+    }
     escape = 0;
     CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &escape, 1) == STATUS_SUCCESS);
     CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &saved, sizeof(saved)) == STATUS_SUCCESS);

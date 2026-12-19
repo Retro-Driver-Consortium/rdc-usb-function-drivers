@@ -125,6 +125,8 @@ $Mutants = @(
     @{ Name = "cts-off-before-state"; File = "rdcusrnt.c"; Old = "    p->Msr = (UCHAR)(AcStateToMsr(0, 0, &ev, &ce) & 0xF0);"; New = "    p->Msr = (UCHAR)(ev & ce);" },
     @{ Name = "gone-settings-taken"; File = "rdcusrnt.c"; Old = "    if (p->Gone && !NtReads(code)) {"; New = "    if (p->Gone && !NtReads(code) && p->Open == 2) {" },
     @{ Name = "lines-from-caller"; File = "rdcusrnt.c"; Old = "value |= RdcuSrNtLines(&p->Dcb) & ~manualLine;"; New = "value |= 3 & ~manualLine;" },
+    @{ Name = "xoff-status-counts-data-twice"; File = "rdcusrnt.c"; Old = "NtXoffReceive(p, n - (len && lsr != 0));"; New = "NtXoffReceive(p, n);"; Expected = "XOFF counter waits after one errored byte and three inserted status bytes" },
+    @{ Name = "xoff-counts-after-timeout"; File = "rdcusrnt.c"; Old = "    if (p->XoffPhase == NT_XOFF_COUNTING &&`r`n        (p->XoffTimeout == 0 ||`r`n         ((RdcuClClockMs() - p->XoffStart) & 0xFFFFFFFFUL) < p->XoffTimeout)) {"; New = "    if (p->XoffPhase == NT_XOFF_COUNTING) {"; Expected = "XOFF counter times out despite bytes received before the timeout DPC" },
     @{ Name = "timeout-not-armed"; File = "rdcusrnt.c"; Old = "        (void)KeSetTimer(&p->Timer, t, &p->Dpc);"; New = "        (void)t;" },
     @{ Name = "txempty-lost"; File = "rdcusrnt.c"; Old = "            p->Events |= AC_EV_TXEMPTY & p->WaitMask;"; New = "            ;" },
     @{ Name = "match-kept"; File = "rdcusrwd.c"; Old = "    WdClass.MatchCount = 0;"; New = "    ;" },
