@@ -467,11 +467,15 @@ static void TestDecide(void)
 static AC_U32 Arrive(const RDCUSR_PORT_INFO *info, AC_U32 minimum)
 {
     AC_PORT_CHOICE choice;
+    AC_U32 number;
 
     memset(&choice, 0, sizeof(choice));
     choice.Minimum = minimum;
     AcNotePortName(&choice, "COM12", 6, 0);
-    return RdcuSrVpArrived(info, &choice, 0);
+    number = RdcuSrVpReserve(info, &choice);
+    if (number)
+        (void)RdcuSrVpQueryRemove(info->Port, 0);
+    return number;
 }
 
 static void TestEntry(void)
@@ -485,6 +489,7 @@ static void TestEntry(void)
     CHECK(RdcuVpCheckEntry(&entry, sizeof(entry), 123));
     CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry) - 1, 123));
     CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), 124));
+    CHECK(!RdcuVpCheckEntry(&entry, sizeof(entry), 122));
     invalid = entry;
     invalid.Magic ^= 1;
     CHECK(!RdcuVpCheckEntry(&invalid, sizeof(invalid), 123));
@@ -525,24 +530,29 @@ static void TestArrive(void)
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x20, (unsigned long)tooLong, 0, 0);
     CHECK(g_adds == 1);
     CHECK(strcmp(RdcuSrVpName(0, &bound), "COM3") == 0 && bound);
-    RdcuSrVpDevnode(i1.Port, 0x1235);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x20, (unsigned long)second, 0, 0);
+    Check(g_adds == 1, __FILE__, __LINE__, "an occupied number cannot be adopted");
+    CHECK(strcmp(RdcuSrVpName(0, &bound), first) == 0 && bound);
+    CHECK(strcmp(RdcuSrVpName(1, &bound), second) == 0 && bound);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x20, (unsigned long)second, 0, 0);
+    CHECK(g_adds == 2 && strcmp(g_addName[1], second) == 0);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x21, 0xFFFFFFFFUL, 4, (unsigned long)again);
-    CHECK(g_adds == 2 && g_addRef == 0x21 && g_addPointer[1] == g_addPointer[0]);
+    CHECK(g_adds == 3 && g_addRef == 0x21 && g_addPointer[2] == g_addPointer[0]);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x22, 0xFFFFFFF0UL, 4, (unsigned long)edited);
-    CHECK(g_adds == 3 && g_addRef == 0x22 && strcmp(g_addName[2], "COM9") == 0);
-    CHECK(g_addPointer[2] != edited && strcmp(g_addPointer[0], "COM3") == 0);
+    CHECK(g_adds == 4 && g_addRef == 0x22 && strcmp(g_addName[3], "COM9") == 0);
+    CHECK(g_addPointer[3] != edited && strcmp(g_addPointer[0], "COM3") == 0);
     CHECK(strcmp(RdcuSrVpName(0, &bound), "COM9") == 0 && bound);
     CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x99, (unsigned long)first, 0, 0);
-    CHECK(g_adds == 4 && strcmp(RdcuSrVpName(1, &bound), "COM3") == 0 && bound);
+    CHECK(g_adds == 5 && strcmp(RdcuSrVpName(1, &bound), "COM3") == 0 && bound);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x99, (unsigned long)second, 0, 0);
-    CHECK(g_adds == 5 && strcmp(RdcuSrVpName(1, &bound), "COM4") == 0 && bound);
+    CHECK(g_adds == 6 && strcmp(RdcuSrVpName(1, &bound), "COM4") == 0 && bound);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x23, (unsigned long)first, 0x3f8, 0xFFFFFFFFUL);
-    CHECK(g_adds == 6 && g_addPointer[5] == g_addPointer[0]);
+    CHECK(g_adds == 7 && g_addPointer[6] == g_addPointer[0]);
     RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x24, 0, 0, (unsigned long)second);
-    CHECK(g_adds == 7 && strcmp(g_addName[6], "COM4") == 0);
+    CHECK(g_adds == 8 && strcmp(g_addName[7], "COM4") == 0);
     RdcuVpDriverControl(1, 0x1235, 0x25, (unsigned long)second, 0, 0);
-    CHECK(g_adds == 7);
+    CHECK(g_adds == 8);
     /* a name the side did not add, and an open by number */
     CHECK(Open("COM99", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_BADID);
     err = 0;

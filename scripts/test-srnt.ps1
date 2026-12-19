@@ -193,6 +193,16 @@ $Mutants = @(
     @{ Name = "vx-entry-version-unchecked"; File = "rdcusrvp.c"; Old = "entry->Version == RDCUSR_VX_ENTRY_VERSION &&"; New = "" },
     @{ Name = "vx-entry-length-unchecked"; File = "rdcusrvp.c"; Old = "entry->Size == sizeof(*entry) &&"; New = "" },
     @{ Name = "vx-entry-bytes-unchecked"; File = "rdcusrvp.c"; Old = "return bytes == sizeof(*entry) &&"; New = "(void)bytes; return" },
+    @{ Name = "v-owner"; File = "rdcusrvp.c"; Old = " && (owner == 0 || owner == s)"; New = ""; Expected = "an occupied number cannot be adopted" },
+    @{ Name = "v-boottag"; File = "rdcusrvp.c"; Old = "entry->BootTag == tag"; New = "entry->BootTag == (tag | entry->BootTag)"; Expected = "!RdcuVpCheckEntry(&entry, sizeof(entry), 122)" },
+    @{ Name = "serial-child-own-enum-name"; File = "rdcusrvw.c";
+       Old = "AcNotePortName(&scan->Choice, scan->Data, bytes, own);";
+       New = "AcNotePortName(&scan->Choice, scan->Data, bytes, own && depth != 0);";
+       Expected = "a serial-less replug keeps its hardware key and COM number" },
+    @{ Name = "serial-child-bind-by-name"; File = "rdcusrvp.c";
+       Old = "if (s == 0 && owner && owner->Devnode == 0)";
+       New = "if (s == 0 && owner && owner->Devnode == devnode)";
+       Expected = "VCOMM adds the name written on this devnode" },
     @{ Name = "vx-entry-tag-unchecked"; File = "rdcusrvp.c"; Old = "    return bytes == sizeof(*entry)"; New = "    tag = entry->BootTag;`r`n    return bytes == sizeof(*entry)" },
     @{ Name = "vx-entry-end-inclusive"; File = "rdcusrvp.c"; Old = "entry->DriverControl - entry->ImageBase < entry->ImageLength"; New = "entry->DriverControl - entry->ImageBase <= entry->ImageLength" },
     @{ Name = "vx-entry-base-unchecked"; File = "rdcusrvp.c"; Old = "entry->DriverControl >= entry->ImageBase &&"; New = "entry->DriverControl <= entry->ImageBase &&" },

@@ -1068,7 +1068,8 @@
    "function": "UvDriverControl",
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
-   "destination": "RdcuVpDriverControl"
+   "destination": "RdcuVpDriverControl",
+   "note": "The first callback binds by the number reserved and written by the child PDO. Later callbacks find the slot by devnode and may adopt only an unclaimed number (record 0038, sections 11.1 and 11.4)."
   },
   {
    "file": "usbcomv.c",

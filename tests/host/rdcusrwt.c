@@ -666,6 +666,7 @@ ULONG RdcuClClockMs(void) { return g_now; }
 
 static int g_vxPublishes, g_vxAdds, g_vxIrq, g_vxKeys, g_vxScans;
 static char g_vxName[8][8];
+static const char *g_vxNamePointer[8];
 
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block) { free((void *)block); }
@@ -816,6 +817,7 @@ unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long in
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)
 {
     CHECK(ref == 0x0C && g_vxAdds < 8 && g_vxIrq == 0);
+    g_vxNamePointer[g_vxAdds] = name;
     strcpy(g_vxName[g_vxAdds++], name);
     return 1;
 }
@@ -1354,6 +1356,27 @@ static void RemoveChild(PDEVICE_OBJECT child)
     CHECK(child->Deleted && g_stops == stops);
 }
 
+/* VCOMM takes the name from the enumerated devnode's hardware key. */
+static const char *InitChildPort(const CHILD_KEY *hw, unsigned long devnode, int nameLast)
+{
+    char name[AC_COM_NAME_BYTES];
+    unsigned i;
+    int adds = g_vxAdds;
+
+    for (i = 0; i < sizeof(name) - 1 && hw->Port[i]; i++)
+        name[i] = (char)hw->Port[i];
+    name[i] = 0;
+    if (nameLast)
+        RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, devnode, 0x0C, 0, 0, (unsigned long)name);
+    else
+        RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, devnode, 0x0C, (unsigned long)name, 0, 0);
+    Check(g_vxAdds == adds + 1, __FILE__, __LINE__, "VCOMM adds the name written on this devnode");
+    if (g_vxAdds != adds + 1)
+        return NULL;
+    CHECK(g_vxNamePointer[adds] != name && strcmp(g_vxName[adds], name) == 0);
+    return g_vxNamePointer[adds];
+}
+
 static void TestVcommStart(void)
 {
     static const ULONG stored[] = { VCOMM_NONE, 0, 2 };
@@ -1362,6 +1385,7 @@ static void TestVcommStart(void)
     PDEVICE_RELATIONS children, more;
     CHILD_KEY *kept, *moved, *secondPort, *serial;
     char first[] = "COM5", next[] = "COM6";
+    const char *stable, *otherName;
     void *vp;
     unsigned long err = 0;
     int i, scans = g_vxScans, invalidations = g_invalidations, closes, sleeps;
@@ -1394,6 +1418,9 @@ static void TestVcommStart(void)
     if (!kept || !secondPort)
         return;
     CHECK(WIs(kept->Port, first) && WIs(secondPort->Port, next));
+    stable = InitChildPort(kept, 11, 1);
+    CHECK(stable && InitChildPort(kept, 11, 0) == stable);
+    CHECK(InitChildPort(secondPort, 12, 0) != NULL);
 
     g_nports = 1;
     second = StartAdapter(&other);
@@ -1404,14 +1431,21 @@ static void TestVcommStart(void)
     moved = EnumerateChild(more->Objects[0]);
     Check(moved && moved != kept && !WEq(moved->Port, kept->Port), __FILE__, __LINE__,
           "simultaneous serial-less adapters get separate instances and COM numbers");
+    if (moved) {
+        otherName = InitChildPort(moved, 13, 0);
+        CHECK(otherName && otherName != stable);
+        if (otherName) {
+            vp = RdcuVpPortOpen((char *)otherName, 1, &err);
+            CHECK(vp != NULL && !g_port[0].Open);
+            if (vp)
+                CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+        }
+    }
     RemoveChild(more->Objects[0]);
     ExFreePool(more);
     CHECK(Send(second, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
 
     child = children->Objects[0];
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, 0, 0, (unsigned long)first);
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 12, 0x0C, (unsigned long)next, 0, 0);
-    CHECK(g_vxAdds == 2 && strcmp(g_vxName[0], first) == 0 && strcmp(g_vxName[1], next) == 0);
     vp = RdcuVpPortOpen(first, 1, &err);
     CHECK(vp != NULL && g_port[0].Open);
     Check(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_REMOVE_DEVICE)) == STATUS_UNSUCCESSFUL,
@@ -1445,6 +1479,7 @@ static void TestVcommStart(void)
     /* A kept number can be below the current minimum. Only the child
        key can tell this replug from an allocation of a fresh number. */
     g_minPortStored = 9;
+    g_port[0].Gone = 0;
     parent = StartAdapter(&g_pdo);
     children = BusChildren(parent);
     CHECK(children && children->Count == 1);
@@ -1452,6 +1487,11 @@ static void TestVcommStart(void)
         return;
     Check(EnumerateChild(children->Objects[0]) == kept && WIs(kept->Port, first), __FILE__, __LINE__,
           "a serial-less replug keeps its hardware key and COM number");
+    CHECK(InitChildPort(kept, 14, 1) == stable && stable != NULL);
+    vp = RdcuVpPortOpen(first, 1, &err);
+    CHECK(vp != NULL && g_port[0].Open);
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
     RemoveChild(children->Objects[0]);
     ExFreePool(children);
     CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);

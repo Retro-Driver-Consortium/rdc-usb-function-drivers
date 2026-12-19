@@ -266,13 +266,9 @@ int RdcuSrVxDecide(int vmm, int nt, int present, unsigned long value);
 
 /* ---- The side's entries (rdcusrvw.c's side table calls them) ---------- */
 
-/* Passive. Returns the chosen number, or 0. The devnode can be
-   supplied at arrival or associated before the child is started. */
-AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
-                       unsigned long devnode);
-/* A PDO's chosen number stays closed until its names have been written. */
+/* Passive. Returns the chosen number, or 0. The slot stays closed
+   until the PDO publishes its name. DriverControl then binds the devnode. */
 AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice);
-void RdcuSrVpDevnode(RDCUSR_PORT *port, unsigned long devnode);
 /* No entry of the port admitted from now; returns once those admitted
    have returned. Passive. */
 void RdcuSrVpLeaving(RDCUSR_PORT *port);

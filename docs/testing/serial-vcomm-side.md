@@ -102,10 +102,18 @@ interfaces.
   `037a1c54bd75d7733facfe005bdd44fb232ed55181c65fa580e57355a8cc5489`.
 
 V4 still needs a guest reading of ordinary HKEY_DYN_DATA writes and the
-dynamic provider. The image clears the HKLM backup at Begin and writes
-it when volatile publication fails. If the boot-tag value could not be
-written to HKEY_DYN_DATA, the image reports the hand-over unavailable.
-The independent VMM boot identity for that case is still unresolved.
+dynamic provider. Query HKEY_DYN_DATA\RdcUsbSerial from ring 3, for
+example by browsing its values in Regedit, and observe whether VMM
+invokes the provider's pi_R3 handlers in ring 0. The provider supplies
+ring-0 routines in those fields.
+
+The image clears the HKLM backup at Begin and writes it when volatile
+publication fails. If the boot-tag value could not be written to
+HKEY_DYN_DATA, the image reports the hand-over unavailable. The tag
+from Get_System_Time at Begin is a placeholder. The elapsed time can
+repeat across boots. No later step may rely on it as a boot identity.
+V4 must settle a real boot identity before persistent entries can be
+trusted.
 The step 1 tests supplied the kept number and own registry values to
 the pure chooser.
 
@@ -196,3 +204,26 @@ The INF check passed. Five altered INFs each failed the check for the
 removed child model, destination, loader, driver or DCB entry.
 Registration through VCOMM, the DIOC result,
 unload refusal and registry provider behavior await a guest reading.
+
+## Child enumeration and VCOMM together
+
+The test kernel enumerated the PDOs with COM3 in SERIALCOMM and COM4
+under Enum already claimed. It read the name written in each child's
+hardware key and passed that name to DC_Initialize in both argument
+orders. VCOMM received one stable pointer for repeated adds of the same
+name. PortOpen reached the first adapter, the second adapter had its own
+number, and the first adapter recovered its number and opened again on
+the same USB port.
+
+The altered copies failed on the corresponding checks when the Enum
+scan counted the child's own claim as foreign, when DriverControl could
+not bind by the published name, when a bound devnode could adopt another
+slot's number, and when the entry validator accepted a tag with a subset
+of the published tag's bits. The unaltered upper-side suite passed
+134 NT, 2302 VCOMM and 5267 front-end checks per compiler leg.
+
+The upper-side run caught all 126 altered copies. The serial-core run
+caught all 125 core copies and its four upper-side copies. The x86
+and amd64 images and the port-driver VxD built. The x86 imports and
+VxD services passed the Windows 98 first edition and Second Edition
+checks, and the amd64 imports matched their list.

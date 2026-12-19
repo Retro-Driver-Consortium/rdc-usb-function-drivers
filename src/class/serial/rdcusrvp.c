@@ -1501,7 +1501,8 @@ int RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 base,
 
 /* VCOMM.H and the port-driver documentation place the name at opposite
    ends of the last three arguments. Check each candidate before reading
-   it. Devnode identifies the port even after a rename. */
+   it. The PDO reserves its written name before VCOMM can start the
+   port. The first callback binds by that name, later ones by devnode. */
 void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, unsigned long ref,
                                      unsigned long a, unsigned long b, unsigned long c)
 {
@@ -1585,8 +1586,7 @@ static VP_SLOT *VpPick(const AC_PORT_CHOICE *choice)
     return spare;
 }
 
-static AC_U32 VpArrive(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
-                       unsigned long devnode, int held)
+AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice)
 {
     VP_SLOT *s;
     AC_U32 f, highest, number = 0;
@@ -1602,29 +1602,17 @@ static AC_U32 VpArrive(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choic
     s = VpPick(choice);
     if (s) {
         number = s->Number;
-        s->Devnode = devnode;
         s->Core = info->Port;
         s->Caps = info->Caps;
         s->Lim = info->Limits;
         s->Calls = 0;
-        s->QueryRemove = held;
+        s->QueryRemove = 1;
         s->Admit = VP_ADMIT_OPEN;
     }
     VP_UNLOCK(f);
     if (!number)
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvp: no name left for a port\n");
     return number;
-}
-
-AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
-                       unsigned long devnode)
-{
-    return VpArrive(info, choice, devnode, 0);
-}
-
-AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice)
-{
-    return VpArrive(info, choice, 0, 1);
 }
 
 static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port)
@@ -1637,18 +1625,6 @@ static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port)
         }
     }
     return 0;
-}
-
-void RdcuSrVpDevnode(RDCUSR_PORT *port, unsigned long devnode)
-{
-    AC_U32 f;
-    VP_SLOT *s;
-
-    VP_LOCK(f);
-    s = VpSlotOfCore(port);
-    if (s && s->Admit == VP_ADMIT_OPEN)
-        s->Devnode = devnode;
-    VP_UNLOCK(f);
 }
 
 int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query)
