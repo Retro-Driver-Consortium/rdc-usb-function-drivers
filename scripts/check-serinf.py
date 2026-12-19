@@ -71,7 +71,7 @@ def sections(path):
     check(data.count(b"\r\n") == data.count(b"\n") == data.count(b"\r"),
           "%s: not CRLF" % path)
     check(all(b < 0x80 for b in data), "%s: not ASCII" % path)
-    check(all(b >= 0x20 or b in (9, 10, 13) for b in data),
+    check(all(0x20 <= b < 0x7F or b in (9, 10, 13) for b in data),
           "%s: a control byte" % path)
     out, cur = {}, None
     for raw in data.decode("ascii", "replace").split("\r\n"):
@@ -211,8 +211,8 @@ def common(root, boards):
                 continue
             i = "USB\\VID_%s&PID_%s" % (r.group(1).upper(), r.group(2).upper())
             (manual_ids if "manual only" in line else inf_ids).add(i)
-    check(len(inf_ids) == 13, "%d INF-marked bridge ids, not 13" % len(inf_ids))
-    check(len(manual_ids) == 3, "%d manual-only bridge ids, not 3" % len(manual_ids))
+    check(len(inf_ids) == 34, "%d INF-marked bridge ids, not 34" % len(inf_ids))
+    check(not manual_ids, "%d manual-only bridge ids, expected none" % len(manual_ids))
     check(not (inf_ids & manual_ids), "an id is both INF and manual only")
 
     single, composite, esp32 = classify_boards(

@@ -9,11 +9,9 @@
 ;
 ; The CDC-ACM ids are the boards of usb-wdm-free's boardids.txt with the Uno
 ; and the Pico, as src/class/inf/rdcucdc.inf lists them; the CDC class match
-; and the manual model are that file's form. The bridges' ids are the rows of
-; src/manufacturer/serial marked INF in the module tables; the rows marked
-; manual only (FTDI 6001 and 6010, CP210x EA60) are reached through the
-; manual model alone, as usbcom's INF did. scripts/check-serinf.ps1 holds
-; the lists of this file and rdcuser2.inf to those files.
+; and the manual model are that file's form. The module tables supply the
+; bridge ids (design record 0013, section 17). The CDC board lists are
+; separate because those devices bind through the CDC-ACM protocol.
 ;
 ; The class match names the ACM subclass with each protocol an ACM port
 ; uses: 00 (none), the AT command sets 01 to 06 and FE, commands named by a
@@ -215,6 +213,17 @@ DriverVer=@DRIVERVER_DATE@,0.1.9.0
 %Espressif%=RDCUSER,USB\VID_303A&PID_8372
 %Espressif%=RDCUSER,USB\VID_303A&PID_8375
 %Espressif%=RDCUSER,USB\VID_303A&PID_8388
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6001
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6010
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6006
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6040
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6041
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6042
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6043
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6044
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6045
+%Ftdi%=RDCUSER,USB\VID_0403&PID_6048
+%Ftdi%=RDCUSER,USB\VID_0403&PID_8372
 %Ftdi%=RDCUSER,USB\VID_0403&PID_6011
 %Ftdi%=RDCUSER,USB\VID_0403&PID_6014
 %Ftdi%=RDCUSER,USB\VID_0403&PID_6015
@@ -226,6 +235,16 @@ DriverVer=@DRIVERVER_DATE@,0.1.9.0
 %Pl2303%=RDCUSER,USB\VID_067B&PID_23D3
 %Pl2303%=RDCUSER,USB\VID_067B&PID_23E3
 %Pl2303%=RDCUSER,USB\VID_067B&PID_23F3
+%Pl2303%=RDCUSER,USB\VID_067B&PID_AAA0
+%Pl2303%=RDCUSER,USB\VID_0557&PID_2008
+%Pl2303%=RDCUSER,USB\VID_04BB&PID_0A03
+%Pl2303%=RDCUSER,USB\VID_0731&PID_0528
+%Pl2303%=RDCUSER,USB\VID_05AD&PID_0FBA
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA60
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA61
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA63
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA7A
+%Cp210x%=RDCUSER,USB\VID_10C4&PID_EA7B
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA70
 %Cp210x%=RDCUSER,USB\VID_10C4&PID_EA71
 %Generic%=RDCUSER,USB\Class_02&SubClass_02&Prot_00

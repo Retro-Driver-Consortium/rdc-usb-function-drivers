@@ -17,9 +17,13 @@
 #include "rdcusrmd.h"
 
 static const AC_ID g_Ids[] = {
-    { 0x10C4, 0xEA60, AC_FAM_CP210X },   /* CP2101 to CP2104, CP2102N (manual only) */
+    { 0x10C4, 0xEA60, AC_FAM_CP210X },   /* CP2101 to CP2104, CP2102N (INF) */
     { 0x10C4, 0xEA70, AC_FAM_CP210X },   /* CP2105 (INF) */
     { 0x10C4, 0xEA71, AC_FAM_CP210X },   /* CP2108 (INF) */
+    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0, 0, 0 }
 };
 
@@ -176,8 +180,11 @@ static int StepCp(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
                 return Send(s, T_VENDOR_IF_OUT, 0x07, (AC_U16)(0x0300 | LineBits(c)), c->Iface, 0);
             return Send(s, T_VENDOR_IF_IN, 0x14, 0, c->Iface, 16);          /* GET_FLOW */
         }
-        if (*step == 1 && (c->Flags & AC_CF_RTSFLOW) && !CpNoFlow(c) && ok && inLen >= 16)
-            return CpSetFlow(c, s, in, 1);
+        if (*step == 1 && (c->Flags & AC_CF_RTSFLOW) && !CpNoFlow(c)) {
+            if (ok && inLen >= 16)
+                return CpSetFlow(c, s, in, 1);
+            return Send(s, T_VENDOR_IF_OUT, 0x07, (AC_U16)(0x0300 | LineBits(c)), c->Iface, 0);
+        }
         return AC_STEP_DONE;
     case UCOP_FLOW:
         if (*step == 0) {
@@ -204,8 +211,11 @@ static int StepCp(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
             }
             return Send(s, T_VENDOR_IF_IN, 0x14, 0, c->Iface, 16);          /* GET_FLOW */
         }
-        if (*step == 1 && ok && inLen >= 16)
-            return CpSetFlow(c, s, in, 0);
+        if (*step == 1) {
+            if (ok && inLen >= 16)
+                return CpSetFlow(c, s, in, 0);
+            return Send(s, T_VENDOR_IF_OUT, 0x07, 0x0300, c->Iface, 0);
+        }
         if (*step <= 2) {
             *step = 2;
             return Send(s, T_VENDOR_IF_OUT, 0x12, 0x000F, c->Iface, 0);   /* PURGE */
@@ -215,14 +225,27 @@ static int StepCp(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
     case AC_OP_POLL:
         if (*step == 0)
             return Send(s, T_VENDOR_IF_IN, 0x08, 0, c->Iface, 1);            /* GET_MDMSTS */
-        if (*step == 1 && ok && inLen >= 1) {
-            AC_U8 b = in[0];
-            st = (AC_U16)(((b & 0x80) ? AC_SS_DCD : 0) | ((b & 0x20) ? AC_SS_DSR : 0) |
-                          ((b & 0x40) ? AC_SS_RING : 0) | ((b & 0x10) ? 0 : AC_SS_NOCTS));
-            if (!(c->Flags & AC_CF_STATE) || st != c->LastState) {
+        if (*step == 1) {
+            c->Tries = 0;
+            if (ok && inLen >= 1) {
+                AC_U8 b = in[0];
+                st = (AC_U16)(((b & 0x80) ? AC_SS_DCD : 0) | ((b & 0x20) ? AC_SS_DSR : 0) |
+                              ((b & 0x40) ? AC_SS_RING : 0) | ((b & 0x10) ? 0 : AC_SS_NOCTS));
+                c->Tries = (AC_U8)(!(c->Flags & AC_CF_STATE) || st != c->LastState);
                 c->Flags |= AC_CF_STATE;
                 c->LastState = st;
-                *state = st;
+            }
+            return Send(s, T_VENDOR_IF_IN, 0x10, 0, c->Iface, 19);        /* GET_COMM_STATUS */
+        }
+        if (*step == 2) {
+            /* ulErrors is the first LE32 of the packed communication status. */
+            AC_U32 errors = ok && inLen >= 4 ? Le32(in) : 0;
+            st = (AC_U16)(((errors & 0x01) ? AC_SS_BREAK : 0) |
+                          ((errors & 0x02) ? AC_SS_FRAMING : 0) |
+                          ((errors & 0x0C) ? AC_SS_OVERRUN : 0) |
+                          ((errors & 0x10) ? AC_SS_PARITY : 0));
+            if (st || c->Tries) {
+                *state = (AC_U16)(st | ((c->Flags & AC_CF_STATE) ? c->LastState : AC_SS_NOCTS));
                 return AC_STEP_DONE | AC_STEP_STATE;
             }
         }
@@ -234,5 +257,5 @@ static int StepCp(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
 
 const RDCUSR_MODULE RdcuSrCp210x = {
     AC_FAM_CP210X, 0, 1, 0, g_Ids,
-    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate
+    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate, 0
 };

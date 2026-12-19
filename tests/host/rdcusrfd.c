@@ -89,6 +89,15 @@ void FakeSrFtdi(USHORT bcd)
     Ep(0x02, 2, 64, 0);
 }
 
+void FakeSrFtdiDual(USHORT bcd)
+{
+    FakeSrFtdi(bcd);
+    FakeSrDevice[10] = 0x10;
+    If(1, 0, 2, 0xFF, 0xFF);
+    Ep(0x82, 2, 64, 0);
+    Ep(0x03, 2, 64, 0);
+}
+
 void FakeSrPl2303(USHORT bcd_usb, USHORT bcd, UCHAR cls)
 {
     Dev(0x067B, 0x2303, bcd_usb, bcd, cls);
@@ -187,6 +196,10 @@ void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length)
     memset(FakeLe.ControlIn, 0, sizeof(FakeLe.ControlIn));
     if (setup[0] == 0xC0 && setup[1] == 0xFF)
         FakeLe.ControlIn[0] = FakeSr.PartNum;
+    if (setup[0] == 0xC1 && setup[1] == 0x10) {
+        FakeLe.ControlIn[0] = FakeSr.CommErrors;
+        FakeSr.CommErrors = 0;
+    }
     if (setup[0] == 0xC1 && setup[1] == 0x08)
         FakeLe.ControlIn[0] = FakeSr.ModemStatus;
     if (FakeSrDevice[8] == 0x86 && FakeSrDevice[9] == 0x1A)

@@ -113,10 +113,10 @@ static void BareSetup(AC_CHIP *c)
 
 static const RDCUSR_MODULE g_Full = {
     FAM_FULL, 1, 1, 0, g_FullIds, FullSetup, AnyStep, FullRx, FullStrip, FullNotify,
-    FullCaps, FullResets, FullBreak, FullRate
+    FullCaps, FullResets, FullBreak, FullRate, 0
 };
 static const RDCUSR_MODULE g_Bare = {
-    FAM_BARE, 0, 0, 0, g_BareIds, BareSetup, AnyStep, 0, 0, 0, 0, 0, 0, 0
+    FAM_BARE, 0, 0, 0, g_BareIds, BareSetup, AnyStep, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
 const RDCUSR_MODULE *const RdcuSrModules[] = { &g_Full, &g_Bare, 0 };
@@ -235,6 +235,8 @@ static void TestCdc(void)
     int n = 9, i;
 
 #ifdef RDCUSRTH_FTDI
+    CHECK(AcChipFamily(0x0403, 0x8372) == AC_FAM_FTDI);
+    CHECK(AcChipFamily(0x067B, 0xAAA0) == AC_FAM_CDC);
     CHECK(AcChipFamily(0x0403, 0x6001) == AC_FAM_FTDI);
 #else
     CHECK(AcChipFamily(0x0403, 0x6001) == AC_FAM_CDC);

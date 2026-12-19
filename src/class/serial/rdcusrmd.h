@@ -78,6 +78,9 @@ typedef struct RDCUSR_MODULE {
     int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */
     int    (*Break)(const AC_CHIP *c);                  /* 0: yes */
     AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */
+    /* Fixed header bytes per OUT packet. A null buffer queries the size;
+       a non-null buffer receives the header for count payload bytes. 0: unframed. */
+    AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);
 } RDCUSR_MODULE;
 
 /* The modules a binary is built with, ended by 0: defined by that binary. A

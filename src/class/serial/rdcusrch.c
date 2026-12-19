@@ -163,10 +163,28 @@ AC_U16 LineBits(const AC_CHIP *c)
     return (AC_U16)(((c->Flags & AC_CF_DTR) ? 1 : 0) | ((c->Flags & AC_CF_RTS) ? 2 : 0));
 }
 
-static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 step, AC_SETUP *s)
+static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,
+                   AC_SETUP *s)
 {
     AC_U32 i;
-    if (step > 0)
+
+    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {
+        /* Cleanup can miss the break end. If it fails at close, the
+           next open must try again so break does not outlive its session. */
+        if (*step == 0 && (c->Flags & AC_CF_BREAK))
+            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);
+        if (*step == 1 && ok)
+            c->Flags &= (AC_U8)~AC_CF_BREAK;
+        if (op == AC_OP_CLOSE && *step <= 1 && !(c->Flags & AC_CF_CDC_NO_CONTROL)) {
+            *step = 1;
+            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
+        }
+    }
+    if (*step == 1 && op == UCOP_BREAK && ok) {
+        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;
+        else c->Flags &= (AC_U8)~AC_CF_BREAK;
+    }
+    if (*step > 0)
         return AC_STEP_DONE;
     switch (op) {
     case UCOP_LINE_CODING:
@@ -175,12 +193,11 @@ static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
             s->Data[i] = data[i];
         return AC_STEP_SEND;
     case UCOP_CONTROL:
+        if (c->Flags & AC_CF_CDC_NO_CONTROL)
+            return AC_STEP_DONE;
         return Send(s, T_CLASS_IF_OUT, 0x22, (AC_U16)(value & 3), c->Iface, 0);
     case UCOP_BREAK:
         return Send(s, T_CLASS_IF_OUT, 0x23, (AC_U16)value, c->Iface, 0);
-    case AC_OP_CLOSE:
-        /* DTR and RTS low again: the VxD's own drop may not have fitted. */
-        return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
     default:
         return AC_STEP_DONE;                 /* FLOW, INIT, OPEN, POLL */
     }
@@ -208,7 +225,7 @@ int AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
         data = zero;
     if (m != 0)
         return m->Step(c, op, value, data, step, ok, in, inLen, s, state);
-    return StepCdc(c, op, value, data, *step, s);
+    return StepCdc(c, op, value, data, step, ok, s);
 }
 
 /* ---- status ----------------------------------------------------------------- */

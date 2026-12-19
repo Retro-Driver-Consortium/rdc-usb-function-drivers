@@ -50,6 +50,9 @@ typedef unsigned long  AC_UPTR;
 #define AC_Q_CLEAR_HALT        0x0020
 #define AC_Q_SEND_ZERO_PACKET  0x0040
 
+#define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */
+#define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */
+
 /* ACM functional descriptor bmCapabilities */
 #define AC_CAP_LINE   0x02    /* D1: line coding, control lines, SERIAL_STATE */
 #define AC_CAP_BREAK  0x04    /* D2: SEND_BREAK */
@@ -209,6 +212,8 @@ void   AcDefaultDcb(AC_DCB *dcb, AC_U32 rxQueueSize);
  * unchanged; otherwise returns 0.
  */
 long   AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask);
+/* The upper side owns the receive queue and supplies its current byte size. */
+long   AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize);
 
 /* ---- SERIAL_STATE (design 6.2, 7.2) -------------------------------- */
 
@@ -334,6 +339,13 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
                AC_U32 *actions);
 
 /* PortRead: copies up to `len` bytes out; may owe the device an XON. */
+AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
+                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);
+
+/* Remove outgoing software flow characters from a mutable receive span. */
+AC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,
+                  AC_U32 *actions);
+
 AC_U32 AcRxGet(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
                AC_U8 *out, AC_U32 len, AC_U32 *actions);
 

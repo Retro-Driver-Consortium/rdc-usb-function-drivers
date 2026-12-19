@@ -69,6 +69,33 @@ typedef struct UCIF_CALLBACKS {
     void (*Gone)(void *ctx, unsigned long run);
 } UCIF_CALLBACKS;
 
+/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).
+   In the same run context as RxData, compact the mutable span in place and
+   return its remaining length. Runs once per span, even behind a full queue. */
+typedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,
+                                       unsigned char *data, unsigned long len);
+typedef struct UCIF_FILTERED_RX {
+    UCIF_CALLBACKS Base;
+    UCIF_RX_FILTER Filter;
+} UCIF_FILTERED_RX;
+
+/* Optional ordered status for bridges that carry it in the data packet.
+   Use Rx.Filter before delivery, as for plain data. Packet returns -1
+   when the initial status record cannot fit yet, or the bytes taken.
+   First is clear on subsequent calls for a partially delivered packet. */
+/* SerialState includes this bit for packet receivers when the core reports
+   a receive overrun of its own. Packet status never includes it. */
+#define UCIF_SS_RX_LOST 0x4000
+
+typedef struct UCIF_PACKET_RX {
+    UCIF_FILTERED_RX Rx;
+    long (*Packet)(void *ctx, unsigned long run, unsigned short state,
+                   int first, const unsigned char *data, unsigned long len);
+    /* Optional filter for a packet with status, in place of Rx.Filter. */
+    unsigned long (*FilterPacket)(void *ctx, unsigned long run, unsigned short state,
+                                  unsigned char *data, unsigned long len);
+} UCIF_PACKET_RX;
+
 /* UCIF_TABLE.Caps */
 #define UCIF_CAP_BREAK  0x0001   /* ACM bmCapabilities D2; a chip that sends break */
 #define UCIF_CAP_LINE   0x0002   /* ACM bmCapabilities D1; every chip */

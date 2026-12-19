@@ -29,6 +29,9 @@
 /* The receive ring's size (WINUSB 1.4's ntserial.c, 29), and the largest
    bulk OUT transfer, the transmit side's queue (record 0013, section 6). */
 #define RDCUSR_NT_RXRING        8192UL
+#define RDCUSR_NT_EV_PERR       0x0200UL
+#define RDCUSR_NT_EV_RX80FULL   0x0400UL
+#define RDCUSR_NT_WAIT_MASK     0x1FFFUL
 #define RDCUSR_NT_TXMAX         4096UL
 
 /* ---- Layouts, as ntddser.h has them --------------------------------- */

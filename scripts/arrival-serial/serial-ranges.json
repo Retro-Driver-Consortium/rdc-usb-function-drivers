@@ -1171,8 +1171,8 @@
         728
       ],
       "sha1": "22fe98ff6be456550380e075607bd54ce8d39147",
-      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, *step, s);",
-      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, step, ok, s);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in. Pass the mutable step and the previous request result to CDC."
     },
     {
       "dest": "src/class/serial/rdcusrch.c",
@@ -1243,7 +1243,7 @@
         355
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        Pad;\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
+      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        Pad;\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n    /* Fixed header bytes per OUT packet. A null buffer queries the size;\n       a non-null buffer receives the header for count payload bytes. 0: unframed. */\n    AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
       "reason": "Record 0013, section 3 (questions 174 and 371): the module's table, the list of a binary's modules, and the helpers the modules reach."
     },
     {
@@ -1267,8 +1267,8 @@
         37
       ],
       "sha1": "e163cc654ce89b9bc45e94b11e2ef591978c3823",
-      "text": "    { 0, 0, 0 }\n};\n",
-      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+      "text": "    { 0x0403, 0x6006, AC_FAM_FTDI },      /* 8U232AM alternate id (INF) */\n    { 0x0403, 0x6040, AC_FAM_FTDI },      /* FT2233HP (INF) */\n    { 0x0403, 0x6041, AC_FAM_FTDI },      /* FT4233HP (INF) */\n    { 0x0403, 0x6042, AC_FAM_FTDI },      /* FT2232HP (INF) */\n    { 0x0403, 0x6043, AC_FAM_FTDI },      /* FT4232HP (INF) */\n    { 0x0403, 0x6044, AC_FAM_FTDI },      /* FT233HP (INF) */\n    { 0x0403, 0x6045, AC_FAM_FTDI },      /* FT232HP (INF) */\n    { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */\n    { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */\n    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the additional FTDI ids."
     },
     {
       "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
@@ -1363,8 +1363,8 @@
         789
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "const RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0\n};",
-      "reason": "Record 0013, section 3 (question 174): the module's table."
+      "text": "/* SIO puts the byte count in every packet so the bridge can strip the header. */\nstatic AC_U32 FtTxFrame(const AC_CHIP *c, AC_U8 *header, AC_U32 count)\n{\n    if (c->Part != AC_FT_SIO)\n        return 0;\n    if (header != 0)\n        *header = (AC_U8)((count << 2) | 1);\n    return 1;\n}\n\nconst RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0, FtTxFrame\n};",
+      "reason": "Record 0013, section 17: Register the FTDI hooks including the SIO transmit header."
     },
     {
       "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
@@ -1387,8 +1387,8 @@
         45
       ],
       "sha1": "f1d68fcfddbb149c856050a5edd302a0aca732cb",
-      "text": "    { 0, 0, 0 }\n};\n",
-      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+      "text": "    { 0x067B, 0xAAA0, AC_FAM_PL2303 },    /* ALDIGA (INF) */\n    { 0x0557, 0x2008, AC_FAM_PL2303 },    /* ATEN UC232A (INF) */\n    { 0x04BB, 0x0A03, AC_FAM_PL2303 },    /* IO-DATA USB-RSAQ2 (INF) */\n    { 0x0731, 0x0528, AC_FAM_PL2303 },    /* Susteen DCU-11 (INF) */\n    { 0x05AD, 0x0FBA, AC_FAM_PL2303 },    /* Y.C. Cable (INF) */\n    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the rebadged PL2303 devices."
     },
     {
       "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
@@ -1495,7 +1495,7 @@
         800
       ],
       "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
-      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0\n};",
+      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0, 0\n};",
       "reason": "Record 0013, section 3 (question 174): the module's table."
     },
     {
@@ -1579,7 +1579,7 @@
         715
       ],
       "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate\n};",
+      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate, 0\n};",
       "reason": "Record 0013, section 3 (question 174): the module's table."
     },
     {
@@ -1627,8 +1627,8 @@
         85
       ],
       "sha1": "3741ae9738d69070c1132569bc1759af9455de51",
-      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;",
-      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176)."
+      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;\n\n/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).\n   In the same run context as RxData, compact the mutable span in place and\n   return its remaining length. Runs once per span, even behind a full queue. */\ntypedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,\n                                       unsigned char *data, unsigned long len);\ntypedef struct UCIF_FILTERED_RX {\n    UCIF_CALLBACKS Base;\n    UCIF_RX_FILTER Filter;\n} UCIF_FILTERED_RX;\n\n/* Optional ordered status for bridges that carry it in the data packet.\n   Use Rx.Filter before delivery, as for plain data. Packet returns -1\n   when the initial status record cannot fit yet, or the bytes taken.\n   First is clear on subsequent calls for a partially delivered packet. */\n/* SerialState includes this bit for packet receivers when the core reports\n   a receive overrun of its own. Packet status never includes it. */\n#define UCIF_SS_RX_LOST 0x4000\n\ntypedef struct UCIF_PACKET_RX {\n    UCIF_FILTERED_RX Rx;\n    long (*Packet)(void *ctx, unsigned long run, unsigned short state,\n                   int first, const unsigned char *data, unsigned long len);\n    /* Optional filter for a packet with status, in place of Rx.Filter. */\n    unsigned long (*FilterPacket)(void *ctx, unsigned long run, unsigned short state,\n                                  unsigned char *data, unsigned long len);\n} UCIF_PACKET_RX;",
+      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176). FTDI packet status can be delivered in receive-stream order (record 0038). Identify a synthetic receive overrun for packet receivers."
     },
     {
       "dest": "src/class/serial/rdcusrif.h",
@@ -1725,6 +1725,377 @@
       "sha1": "2ef0ff6afaa2c3f156980658fbb805153b36b1bc",
       "text": "        /* Protocol FF is a vendor's own. RNDIS presents its control\n           interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite\n           channel); only an RNDIS association tells them apart (design\n           record 0101). Grouped so, it is not a serial port; with no other\n           function the attach is refused. A plain 02/02/FF interface is\n           served: no class line of the INFs names it, so it is here by a\n           user's choice. */\n        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))\n            continue;",
       "reason": "Design record 0101: a control interface of protocol FF that an RNDIS association groups is not a serial port; one with no such association is served."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        36
+      ],
+      "sha1": "5dd35e812faee0ad9e0535440489b3a9fa2f75a3",
+      "text": "#define AC_FT_SIO    9",
+      "reason": "Record 0013, section 17: The SIO uses fixed rate codes."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        80
+      ],
+      "sha1": "d4f3da603702969f1a77748c90ec35cfcae2b024",
+      "text": "    AC_U8  InterfaceCount;",
+      "reason": "Record 0013, section 17: The configuration counts the interfaces of the whole device."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        151
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    if (bcd < 0x0200)\n        return AC_FT_SIO;",
+      "reason": "Record 0013, section 17: Select the SIO part for revisions below 0200h."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        160
+      ],
+      "sha1": "05084d7afe64e7ae2f8a1b695fb01667f20f4d3c",
+      "text": "    /* The HP and HA revisions use the same divisor and channel encoding\n       as the H parts. */\n    case 0x2800: case 0x2900: case 0x3000:\n    case 0x3100: case 0x3200: case 0x3300: case 0x3600:\n        return AC_FT_4232H;",
+      "reason": "Record 0013, section 17: Use high-speed encoding for the HP and HA revisions."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        186,
+        186
+      ],
+      "sha1": "5beb5684a4b162103c9436ae1bf87d3ada45bc2f",
+      "text": "    c->Channel = (AC_U8)((c->Part == AC_FT_AM || c->Part == AC_FT_BM ||\n                          c->Part == AC_FT_R || c->Part == AC_FT_SIO)",
+      "reason": "Record 0013, section 17: The SIO uses channel zero."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        188,
+        188
+      ],
+      "sha1": "58526104b08eaa317111e1193154cf52e8c69f4e",
+      "text": "    Limits(&c->Limits, c->Part == AC_FT_SIO ? 300 : 184,\n           c->Part == AC_FT_SIO ? 115200UL : FtHigh(c) ? 12000000UL : 3000000UL,\n           DB(7) | DB(8), SB_1 | SB_2, PAR_ALL);",
+      "reason": "Record 0013, section 17: The SIO rate codes cover 300 to 115200 baud."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        279
+      ],
+      "sha1": "74799086f6c57dc8521599150904d3d63d9a33a1",
+      "text": "    if (c->Part == AC_FT_SIO) {\n        /* SIO SET_BAUD_RATE takes a fixed code (serchip.h, ft_set_line). */\n        static const AC_U32 rates[] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };\n        AC_U32 code;\n        for (code = 0; rates[code] < rate; code++)\n            ;\n        return code;\n    }",
+      "reason": "Record 0013, section 17: Send the SIO's fixed rate code."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        419
+      ],
+      "sha1": "ba2d99d539bc8ba61f88c46c6b6c81d68101663d",
+      "text": "        /* Only the configuration can distinguish channel A from channel\n           zero on an unrecognised revision's first interface. */\n        if (c->InterfaceCount > 1 && FtPart(c->BcdDevice) == 0)\n            c->Channel = (AC_U8)(1 + c->Iface);",
+      "reason": "Record 0013, section 17: Use interface channels for unrecognised multi-interface chips."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        141
+      ],
+      "sha1": "8854fc267f03047dbd6c49b6325fc4631c5ce303",
+      "text": "        case 0x0905: case 0x1005:",
+      "reason": "Record 0013, section 17: Recognise the two G revisions from their descriptors."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        144,
+        144
+      ],
+      "sha1": "4912dd8d41ccec35496a12c676de481097647e8f",
+      "text": "            return AC_PL_PROBE;",
+      "reason": "Record 0013, section 17: Identify an unrecognised USB 2.0 revision by probing."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        518,
+        518
+      ],
+      "sha1": "f51df67595be4f836af22f7a833ebc98ae27bb91",
+      "text": "            /* G does not answer 0x8080, so a failed probe selects its\n               request set and skips the legacy initialization. */\n            if (!ok || inLen < 1)\n                c->Part = AC_PL_G;\n            else if (c->BcdDevice == 0x0300)\n                c->Part = AC_PL_TA;\n            else if (c->BcdDevice == 0x0500)\n                c->Part = AC_PL_TB;\n            else\n                c->Part = AC_PL_HX;",
+      "reason": "Record 0013, section 17: Use HX for an unrecognised revision that answers the legacy probe."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        49
+      ],
+      "sha1": "0b99674f7ca8cef08d60e9269cf6e5fce2a9fbaf",
+      "text": "    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */",
+      "reason": "Record 0013, section 17: Bind the additional CP210x ids."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        376,
+        376
+      ],
+      "sha1": "e068e7a0a66196da798ec53dfc248695333ad93c",
+      "text": "static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   AC_SETUP *s)",
+      "reason": "Pass the mutable step and the previous request result to the CDC step generator."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        379,
+        379
+      ],
+      "sha1": "bda04a4703d0e4c228a5508a85747c834636c6b7",
+      "text": "\n    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {\n        /* Cleanup can miss the break end. If it fails at close, the\n           next open must try again so break does not outlive its session. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step == 1 && ok)\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n        if (op == AC_OP_CLOSE && *step <= 1 && !(c->Flags & AC_CF_CDC_NO_CONTROL)) {\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
+      "reason": "Track completed break requests and clear an active break before dropping DTR and RTS on close. Skip the line drop for a device that cannot accept it."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "delete",
+      "lines": [
+        391,
+        393
+      ],
+      "sha1": "32c0c1cc7e187e3e65f3682dd8174812968e081d",
+      "reason": "The CDC close sequence handles the line drop before the ordinary step dispatch."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        372,
+        372
+      ],
+      "sha1": "72920447ae9adbc1e304f8583482424f6d3ec900",
+      "text": "long AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize)",
+      "reason": "Accept the receive queue size when applying a DCB."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        373
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    if (((mask & AC_mXonLim) && req->XonLim > rxQueueSize) ||\n        ((mask & AC_mXoffLim) && req->XoffLim > rxQueueSize))\n        return AC_IE_INVALIDPARAM;",
+      "reason": "Reject requested XON or XOFF limits above the receive queue size before changing the DCB."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        405
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "\nlong AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)\n{\n    return AcApplyDcbForQueue(cur, req, mask, 0xFFFFFFFFUL);\n}\n",
+      "reason": "Keep AcApplyDcb for callers that do not supply a queue size."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        531
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "    if (outX && used < len) {\n        AC_U32 end = len;\n\n        /* Legacy callers pass a read-only span. */\n        while (end > used) {\n            if (AcRxFlowChar(dcb, flow, data[--end], actions))\n                break;\n        }\n    }",
+      "reason": "Record 0013: keep the flow lookahead for hosts using read-only receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        41
+      ],
+      "sha1": "adf9afe1b46c67e6ca1c724fa888bb65ad676087",
+      "text": "\n#define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */\n#define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */\n",
+      "reason": "Define the CDC control-line exception and the step for a timed NUL during simulated BREAK."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        199
+      ],
+      "sha1": "72a981cf0ff2d3abe4a2807e760de5787e65534f",
+      "text": "/* The upper side owns the receive queue and supplies its current byte size. */\nlong   AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize);",
+      "reason": "Declare the DCB entry that accepts the receive queue size."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        387
+      ],
+      "sha1": "ee191fe0a0bcae78513d54bd3ef1f7bf2e85938c",
+      "text": "        if (c->Flags & AC_CF_CDC_NO_CONTROL)\n            return AC_STEP_DONE;",
+      "reason": "Suppress SET_CONTROL_LINE_STATE on CDC devices that cannot accept it."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        464,
+        464
+      ],
+      "sha1": "b9e7d86dede9454b6155d64f81a1860d16e3e588",
+      "text": "        if (step == 1 && c->Part != AC_FT_SIO && c->Part != AC_FT_AM)\n            return Send(s, T_VENDOR_DEV_OUT, 9, 4, ch, 0); /* SET_LATENCY_TIMER */\n        if (step != 0) return AC_STEP_DONE;",
+      "reason": "Set a 4 ms latency timer after reset only on FTDI parts that have one."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        572,
+        572
+      ],
+      "sha1": "cacef050156d9a2aa9f197d719542bf9827c64c0",
+      "text": "        if (*step == 1) {\n            *step = 2;                      /* the fallback already writes the lines */\n            return Send(s, T_CLASS_IF_OUT, 0x22, LineBits(c), 0, 0);\n        }\n        if (*step == 2 && !BothFlow(c))",
+      "reason": "Write the modem lines once even when the flow register cannot be read."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        660,
+        661
+      ],
+      "sha1": "41d063ec4f552cfd24ec1a59653c2b386324f578",
+      "text": "        if (*step == 1 && (c->Flags & AC_CF_RTSFLOW) && !CpNoFlow(c)) {\n            if (ok && inLen >= 16)\n                return CpSetFlow(c, s, in, 1);\n            return Send(s, T_VENDOR_IF_OUT, 0x07, (AC_U16)(0x0300 | LineBits(c)), c->Iface, 0);\n        }",
+      "reason": "Fall back to SET_MHS when a control-line change cannot read GET_FLOW."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        688,
+        689
+      ],
+      "sha1": "958bfb8365fba2db69fb482597ef8d81a84ee93d",
+      "text": "        if (*step == 1) {\n            if (ok && inLen >= 16)\n                return CpSetFlow(c, s, in, 0);\n            return Send(s, T_VENDOR_IF_OUT, 0x07, 0x0300, c->Iface, 0);\n        }",
+      "reason": "Fall back to SET_MHS to drop DTR and RTS on close when GET_FLOW cannot be read."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        699,
+        706
+      ],
+      "sha1": "72650b801193f3a37e4bf38802114dc5feb2935a",
+      "text": "        if (*step == 1) {\n            c->Tries = 0;\n            if (ok && inLen >= 1) {\n                AC_U8 b = in[0];\n                st = (AC_U16)(((b & 0x80) ? AC_SS_DCD : 0) | ((b & 0x20) ? AC_SS_DSR : 0) |\n                              ((b & 0x40) ? AC_SS_RING : 0) | ((b & 0x10) ? 0 : AC_SS_NOCTS));\n                c->Tries = (AC_U8)(!(c->Flags & AC_CF_STATE) || st != c->LastState);\n                c->Flags |= AC_CF_STATE;\n                c->LastState = st;\n            }\n            return Send(s, T_VENDOR_IF_IN, 0x10, 0, c->Iface, 19);        /* GET_COMM_STATUS */\n        }\n        if (*step == 2) {\n            /* ulErrors is the first LE32 of the packed communication status. */\n            AC_U32 errors = ok && inLen >= 4 ? Le32(in) : 0;\n            st = (AC_U16)(((errors & 0x01) ? AC_SS_BREAK : 0) |\n                          ((errors & 0x02) ? AC_SS_FRAMING : 0) |\n                          ((errors & 0x0C) ? AC_SS_OVERRUN : 0) |\n                          ((errors & 0x10) ? AC_SS_PARITY : 0));\n            if (st || c->Tries) {\n                *state = (AC_U16)(st | ((c->Flags & AC_CF_STATE) ? c->LastState : AC_SS_NOCTS));",
+      "reason": "Read communication errors after modem status and report errors or a modem-state change with the last known modem lines."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        491,
+        492
+      ],
+      "sha1": "b21ab7ab8563b7298ec8ebabba5b9d32a1fa8a20",
+      "text": "static int AcRxFlowChar(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 b, AC_U32 *actions)\n{\n    if (b == (AC_U8)dcb->XoffChar) {\n        flow->Status |= AC_fXoffHold;\n        return 1;\n    }\n    if (b == (AC_U8)dcb->XonChar) {\n        if (flow->Status & AC_fXoffHold)\n            *actions |= AC_RX_KICK_TX;\n        flow->Status &= ~AC_fXoffHold;\n        return 1;\n    }\n    return 0;\n}\n\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions)\n{\n    AC_U32 from, to = 0;\n\n    if (!(dcb->BitMask & AC_fOutX))\n        return len;\n    for (from = 0; from < len; from++) {\n        if (!AcRxFlowChar(dcb, flow, data[from], actions))\n            data[to++] = data[from];\n    }\n    return to;\n}\n\nstatic AC_U32 AcRxPutSpan(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                         const AC_U8 *data, AC_U32 len, AC_U32 *events,\n                         AC_U32 *actions, int outX)",
+      "reason": "Record 0013: share flow handling with the filter that removes XON and XOFF from held receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        502,
+        515
+      ],
+      "sha1": "b875a3be3f8dd720738e7df7f868ec5dc7f67d46",
+      "text": "        if (outX && AcRxFlowChar(dcb, flow, b, actions)) {\n            used++;\n            continue;\n        }",
+      "reason": "Record 0013: use the shared flow handling for an unfiltered receive span."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        542
+      ],
+      "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
+      "text": "AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n               const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)\n{\n    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, (dcb->BitMask & AC_fOutX) != 0);\n}\n\nAC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)\n{\n    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, 0);\n}",
+      "reason": "Record 0013: separate delivery of prefiltered and legacy receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        324
+      ],
+      "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
+      "text": "AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);\n\n/* Remove outgoing software flow characters from a mutable receive span. */\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions);",
+      "reason": "Record 0013: declare the flow filter and the delivery entry for prefiltered spans."
     }
   ]
 }

@@ -127,8 +127,16 @@ void RDCUSR_VXCC RdcuVxRing0ToWin32(void *ring0, void *win32)
     memcpy(win32, &((AC_DCB *)ring0)->BaudRate, 4);
 }
 
+static void (*g_beforeIrqOff)(void);
+
 unsigned long RDCUSR_VXCC RdcuVxIrqOff(void)
 {
+    if (g_beforeIrqOff != NULL) {
+        void (*hook)(void) = g_beforeIrqOff;
+        g_beforeIrqOff = NULL;
+        CHECK(g_irq == 0);
+        hook();
+    }
     g_irq++;
     return 0x200;
 }
@@ -245,8 +253,8 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
 {
     FAKE *f = F(port);
     Entry(port);
-    CHECK(cb->Size >= sizeof(UCIF_CALLBACKS) && cb->RxData && cb->TxPull && cb->TxDone &&
-          cb->SerialState && cb->Gone);
+    CHECK(cb->Size == sizeof(UCIF_FILTERED_RX) && cb->RxData && cb->TxPull && cb->TxDone &&
+          cb->SerialState && cb->Gone && ((const UCIF_FILTERED_RX *)cb)->Filter);
     if (f->BusyLeft > 0) {
         f->BusyLeft--;
         return RDCUSR_E_BUSY;
@@ -535,6 +543,12 @@ static void TestSettings(RDCUSR_VX_PORT *p)
     CHECK(Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_BAUDRATE && Pending() == 0);
     CHECK(Fn(p)->GetCommState(p, &d) == 1 && d.BaudRate == 19200);
     CHECK(Fn(p)->SetCommState(p, NULL, AC_mBaudRate) == 0);
+    d.XonLim = Pd(p)->QInSize + 1;
+    CHECK(Fn(p)->SetCommState(p, &d, AC_mXonLim) == 0);
+    CHECK(Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_DEFAULT);
+    d.XoffLim = Pd(p)->QInSize + 1;
+    CHECK(Fn(p)->SetCommState(p, &d, AC_mXoffLim) == 0);
+    CHECK(Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_DEFAULT && Pending() == 0);
     /* a Win32 DCB mapped by VCOMM, then set */
     {
         unsigned char w[RDCUSR_VX_W32DCB];
@@ -860,13 +874,25 @@ static void TestCts(void)
 static void TestProps(RDCUSR_VX_PORT *p)
 {
     RDCUSR_VX_COMMPROP cp;
-    AC_U32 e = 9, ms = 0;
+    AC_U32 e = 9, ms = 0, maxCom = 0;
+    AC_U8 shadow = 0;
+
+    CHECK(Fn(p)->EscapeFunction(p, 7, 0, NULL) == 1);
+    CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 3);
+    CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_CTS, &shadow) == 1);
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
+    CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_DSR, NULL) == 1);
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_DSR);
+    shadow = 0xFF;
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 1, AC_SS_DSR);
+    CHECK(shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
 
     CHECK(Fn(p)->GetProperties(p, &cp) == 1);
     CHECK(cp.wPacketLength == sizeof(cp) && cp.dwServiceMask == RDCUSR_VX_SP_SERIALCOMM);
     /* 300 to 115200: BAUD_300 (bit 4) to BAUD_56K (bit 15), not 128K */
     CHECK((cp.dwSettableBaud & 0x10) && (cp.dwSettableBaud & 0x8000) && !(cp.dwSettableBaud & 0x10000) &&
           !(cp.dwSettableBaud & 0x8) && (cp.dwSettableBaud & RDCUSR_VX_BAUD_USER));
+    CHECK((cp.dwSettableBaud & 0x60000UL) == 0x60000UL);
     CHECK(cp.wSettableData == (RDCUSR_VX_DATABITS_7 | RDCUSR_VX_DATABITS_8));
     CHECK(cp.wSettableStopParity == (RDCUSR_VX_STOPBITS_10 | RDCUSR_VX_STOPBITS_20 | RDCUSR_VX_PARITY_NONE |
                                      RDCUSR_VX_PARITY_ODD | RDCUSR_VX_PARITY_EVEN));
@@ -932,6 +958,34 @@ static void CallbacksAfterClose(FAKE *f, RDCUSR_VX_PORT *p)
     CHECK(Pending() == 0);
 }
 
+static void GoneBeforeTransmitLock(void)
+{
+    FAKE *f = &g_core[1];
+    f->Cb.Gone(f->Cb.Context, 7);
+}
+
+static void TestGoneBeforeTransmit(void)
+{
+    RDCUSR_VX_PORT *p;
+    unsigned long err;
+    AC_U32 written = 9;
+
+    p = Open("COM4", &err);
+    CHECK(p != NULL);
+    g_beforeIrqOff = GoneBeforeTransmitLock;
+    CHECK(Fn(p)->TransmitChar(p, 'c') == 0 &&
+          Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_HARDWARE);
+    CHECK(Fn(p)->Close(p) == 1);
+
+    p = Open("COM4", &err);
+    CHECK(p != NULL);
+    g_beforeIrqOff = GoneBeforeTransmitLock;
+    CHECK(Fn(p)->Write(p, (AC_U8 *)"b", 1, &written) == 0 && written == 0 &&
+          Pd(p)->dwLastError == (AC_U32)RDCUSR_VX_IE_HARDWARE);
+    CHECK(Pd(p)->QOutCount == 0);
+    CHECK(Fn(p)->Close(p) == 1);
+}
+
 static void TestGoneAndLeaving(void)
 {
     FAKE *f = &g_core[1];
@@ -939,8 +993,8 @@ static void TestGoneAndLeaving(void)
     unsigned long err;
     AC_U32 got = 9;
     AC_U8 rb[4];
-    int adds0, calls0;
-    unsigned long notes0;
+    int adds0, calls0, closes0 = f->Closes;
+    unsigned long notes0, tx0;
     RDCUSR_PORT_INFO i2;
 
     p = Open("COM4", &err);
@@ -956,6 +1010,8 @@ static void TestGoneAndLeaving(void)
     RunEvents();
     CHECK(Fn(p)->Write(p, (AC_U8 *)"a", 1, &got) == 1);
     CHECK(Pending() == 1);
+    CHECK(Fn(p)->SetWriteCallBack(p, 1, Notify, 0x77) == 1);
+    tx0 = g_txNotes;
     /* the port leaves: no entry admitted, the event does nothing */
     g_shut[1] = 1;
     RdcuSrVpLeaving(&f->Handle);
@@ -967,6 +1023,8 @@ static void TestGoneAndLeaving(void)
     g_lastEvent = 0;
     f->Cb.Gone(f->Cb.Context, 7);
     CHECK(g_lastEvent == (AC_EV_RLSD | AC_EV_ERR));     /* DSR not in the mask */
+    CHECK(Pd(p)->QOutCount == 0 && (Pd(p)->dwCommError & 0x0100UL));
+    CHECK(g_txNotes == tx0 + 1);
     /* the waiting read woken below its trigger; what is left is read, then
        the read fails */
     CHECK(g_rxNotes == notes0 + 1);
@@ -986,13 +1044,13 @@ static void TestGoneAndLeaving(void)
     g_sleeps = 0;
     CHECK(Fn(p)->Close(p) == 1);
     g_sleepHook = NULL;
-    CHECK(g_sleeps == 0 && g_leftAfter == 3 && f->Closes == 1);
+    CHECK(g_sleeps == 0 && g_leftAfter == 3 && f->Closes == closes0);
     CHECK(Open("COM4", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_OPEN);
     CallbacksAfterClose(f, p);
     calls0 = g_frees;
     g_shut[1] = 0;
     RdcuSrVpLeft(&f->Handle);
-    CHECK(f->Closes == 2 && f->CloseRun == RDCUSR_RUN_NONE && !f->Open);
+    CHECK(f->Closes == closes0 + 1 && f->CloseRun == RDCUSR_RUN_NONE && !f->Open);
     CHECK(g_frees == calls0 + 3);
     /* no use of p after Left, which owns its free */
     /* the name stays; with no port behind it an open is refused */
@@ -1126,6 +1184,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
         TestCloseFlush(p);
     }
     TestCts();
+    TestGoneBeforeTransmit();
     TestGoneAndLeaving();
     TestLeftWhileOpen();
     TestCloseBeforeGone();

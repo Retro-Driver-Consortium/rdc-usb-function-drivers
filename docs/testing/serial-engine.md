@@ -33,3 +33,57 @@ Read with gcc, 32-bit, `-std=c89 -pedantic -Wall -Wextra`, no warning: `rdcusrte
 ## Not read
 
 Two processors or threads: a run in progress elsewhere is simulated by its mark, and a submit on its way by its count, so the orders of section 5.1 are read as the code takes them under the lock, not as they race. An entry that reaches the lock after Detach has let its port go (the let-go mark read again under the lock) and the order of what Detach writes as it lets a port go: the suite has one thread, so neither is read, and no altered copy of either is caught. The adapter over rdc-usb-core under this core, and the URB adapter (not written). Any simulator with a driver, guest, device or driver binary.
+
+## Session and bridge corrections
+
+The fake lower edge held a CDC OUT across close. It saw no close control
+request before successful OUT completion. A held OUT was cancelled at
+167 ms for five bytes at 300 baud in 8N1, and the longer case reached the
+one-second cap. The vectors also read a line-coding rejection, a raw coding
+update, break restored after resume, and CDC halt clearing before bulk IN.
+
+The CP210x test passed all communication error bits through the state
+callback with modem state. The pure vectors read the short-control fallback
+writes for CP210x and PL2303, the FTDI four-millisecond latency request,
+and flow characters behind a full receive queue. The restricted CH34x test
+read the NUL on bulk OUT and the later divisor restore. It also exercised
+cancellation and restore when the NUL transfer did not complete.
+
+Before correction, the full-queue vectors failed twice and the engine
+failed six close and CP210x checks. The restricted-break vector failed four
+checks before the pulse was implemented. The final fast runs passed on two
+x86 builds and one amd64 build, each with 200,710 pure checks and 2,231
+engine checks and zero build warnings. These were build-host readings.
+
+## SIO output and reset cases
+
+The fake lower edge received SIO writes of 4, 63, 64 and 200 payload
+bytes in transfers of 5, 64, 66 and 204 bytes. For 200 payload bytes
+the packet sizes were 64, 64, 64 and 12. The upper side received
+payload counts on full completions and on short completions ending
+after the header or inside the payload. The baseline before the fix
+failed the framing and completion checks. The pure baseline failed
+the CP2110 exclusion and six FTDI HP factory id checks.
+
+The fast serial run passed with 200,730 pure checks and 2,709 engine
+checks on each of the three host builds, with zero build warnings.
+Ten altered copies failed their host vectors. They cover the reset
+generation check, an eight-transfer IN halt, notification fragments
+and reset limits, stale modem state, ring preservation, the PL2303TB
+probe and divisor, and a failed CDC break-on.
+
+## Receive flow and restricted CH34x cancellation
+
+On the build host, `scripts/test-serial.ps1 -NoMutants` passed 2,753
+engine checks on MSVC 6.0, Open Watcom 2 and WDK 7.1 amd64, with zero
+build warnings. The baseline failed to release a held write when XON
+arrived behind a full head span. It also reapplied XOFF when that span
+was retried after SET_XON. The corrected run sent the write before a
+read and drained the retained data in order without reapplying XOFF.
+
+The original timeout restored the divisor while cancellation was
+pending. The corrected run held cancellation pending and observed no
+restore until completion. A separate run let the NUL complete
+successfully before cancellation was serviced. This exposed a missed
+timer wake during development. The corrected run restored the divisor
+when the successful NUL's pulse interval expired.

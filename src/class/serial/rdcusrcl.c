@@ -13,8 +13,15 @@
  */
 #include "rdcusrpt.h"
 
-/* Quirks by ids; none is known to be needed. */
+/* CDC ACM device exceptions from the cdc-acm device id table. */
 static const struct { AC_U16 Vid, Pid; ULONG Quirks; } g_Quirks[] = {
+    { 0x0870, 0x0001, AC_Q_NO_UNION_NORMAL },
+    { 0x0ACE, 0x1611, AC_Q_SINGLE_RX_URB },
+    { 0x16D8, 0x6512, AC_Q_CLEAR_HALT },
+    { 0x22B8, 0x7000, AC_Q_NO_CAP_LINE },
+    { 0x04E2, 0x1410, AC_Q_IGNORE_DEVICE },
+    { 0x04E2, 0x1412, AC_Q_IGNORE_DEVICE },
+    { 0x04E2, 0x1414, AC_Q_IGNORE_DEVICE },
     { 0, 0, 0 }
 };
 
@@ -102,6 +109,9 @@ static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interfac
         st = UcPortCreate(inst, inst->NumPorts, &funcs[k], transfers, size, &p);
         if (st != RDCUCL_OK)
             break;
+        /* The full configuration also counts interfaces assigned to other cores. */
+        if (inst->Info.ConfigLength >= 9)
+            p->Chip.InterfaceCount = inst->Info.Config[4];
         inst->Ports[inst->NumPorts++] = p;
         st = UcPortOpenPipes(p);
         if (st == RDCUCL_OK)
@@ -146,8 +156,8 @@ static void SrDeferred(RDCUCL_INST *inst)
         UcPortTick(inst->Ports[i]);
 }
 
-/* Every port suspended first, then no submit prepared before left on its way:
-   one held past the reset would name a pipe the reset has closed. */
+/* Suspend every port before waiting for calls with a pipe handle so
+   that none can still name a pipe when the device reset closes it. */
 static void SrResetBegin(RDCUCL_INST *inst)
 {
     ULONG i;

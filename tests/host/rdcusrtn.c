@@ -267,6 +267,11 @@ static void TestSettings(void)
     h.XonLimit = 0;
     h.XoffLimit = -1;
     CHECK(RdcuSrNtSetHandflow(&d, &mask, &h) == AC_IE_INVALIDPARAM);
+    h.XoffLimit = RDCUSR_NT_RXRING + 1;
+    CHECK(RdcuSrNtSetHandflow(&d, &mask, &h) == AC_IE_INVALIDPARAM);
+    h.XoffLimit = RDCUSR_NT_RXRING;
+    h.XonLimit = RDCUSR_NT_RXRING + 1;
+    CHECK(RdcuSrNtSetHandflow(&d, &mask, &h) == AC_IE_INVALIDPARAM);
     CHECK(mask == 0 && memcmp(&d, &keep, sizeof(d)) == 0);
 
     /* the lines set and read back */

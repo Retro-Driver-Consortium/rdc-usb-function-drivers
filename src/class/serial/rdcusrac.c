@@ -475,8 +475,11 @@ void AcDefaultDcb(AC_DCB *d, AC_U32 rxQueueSize)
     d->XoffChar = 0x13;
 }
 
-long AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)
+long AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize)
 {
+    if (((mask & AC_mXonLim) && req->XonLim > rxQueueSize) ||
+        ((mask & AC_mXoffLim) && req->XoffLim > rxQueueSize))
+        return AC_IE_INVALIDPARAM;
     if (mask & AC_mBaudRate) {
         if (AcMapBaud(req->BaudRate) == 0)
             return AC_IE_BAUDRATE;
@@ -508,6 +511,11 @@ long AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)
     if (mask & AC_mDsrTimeout) cur->DsrTimeout = req->DsrTimeout;
     if (mask & AC_mTxDelay)    cur->TxDelay = req->TxDelay;
     return 0;
+}
+
+long AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)
+{
+    return AcApplyDcbForQueue(cur, req, mask, 0xFFFFFFFFUL);
 }
 
 /* ---- SERIAL_STATE ---------------------------------------------------- */
@@ -594,8 +602,38 @@ static int AcQueueOk(const AC_QUEUE *q)
            *q->Get < *q->Size && *q->Put < *q->Size;
 }
 
-AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
-               const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)
+static int AcRxFlowChar(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 b, AC_U32 *actions)
+{
+    if (b == (AC_U8)dcb->XoffChar) {
+        flow->Status |= AC_fXoffHold;
+        return 1;
+    }
+    if (b == (AC_U8)dcb->XonChar) {
+        if (flow->Status & AC_fXoffHold)
+            *actions |= AC_RX_KICK_TX;
+        flow->Status &= ~AC_fXoffHold;
+        return 1;
+    }
+    return 0;
+}
+
+AC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,
+                  AC_U32 *actions)
+{
+    AC_U32 from, to = 0;
+
+    if (!(dcb->BitMask & AC_fOutX))
+        return len;
+    for (from = 0; from < len; from++) {
+        if (!AcRxFlowChar(dcb, flow, data[from], actions))
+            data[to++] = data[from];
+    }
+    return to;
+}
+
+static AC_U32 AcRxPutSpan(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
+                         const AC_U8 *data, AC_U32 len, AC_U32 *events,
+                         AC_U32 *actions, int outX)
 {
     AC_U8 *base;
     AC_U32 used = 0;
@@ -605,19 +643,9 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
     base = (AC_U8 *)*q->Addr;
     while (used < len) {
         AC_U8 b = data[used];
-        if (dcb->BitMask & AC_fOutX) {
-            if (b == (AC_U8)dcb->XoffChar) {
-                flow->Status |= AC_fXoffHold;
-                used++;
-                continue;
-            }
-            if (b == (AC_U8)dcb->XonChar) {
-                if (flow->Status & AC_fXoffHold)
-                    *actions |= AC_RX_KICK_TX;
-                flow->Status &= ~AC_fXoffHold;
-                used++;
-                continue;
-            }
+        if (outX && AcRxFlowChar(dcb, flow, b, actions)) {
+            used++;
+            continue;
         }
         if ((dcb->BitMask & AC_fNullStrip) && b == 0) {
             used++;
@@ -635,6 +663,15 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
             flow->Status |= AC_fEof;
         used++;
     }
+    if (outX && used < len) {
+        AC_U32 end = len;
+
+        /* Legacy callers pass a read-only span. */
+        while (end > used) {
+            if (AcRxFlowChar(dcb, flow, data[--end], actions))
+                break;
+        }
+    }
     if ((dcb->BitMask & AC_fInX) && !(flow->Status & AC_fXoffSent) &&
         *q->Size - *q->Count < dcb->XoffLim) {
         flow->FlowChar = (AC_U8)dcb->XoffChar;
@@ -643,6 +680,18 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
         *actions |= AC_RX_KICK_TX;
     }
     return used;
+}
+
+AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
+               const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)
+{
+    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, (dcb->BitMask & AC_fOutX) != 0);
+}
+
+AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
+                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)
+{
+    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, 0);
 }
 
 AC_U32 AcRxGet(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,

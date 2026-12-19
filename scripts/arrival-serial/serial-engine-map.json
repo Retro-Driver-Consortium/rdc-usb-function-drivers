@@ -56,7 +56,8 @@
    "function": "UcCollectBusy",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "UcCollectBusy"
+   "destination": "UcCollectBusy",
+   "note": "Close can leave a draining write or timed BREAK pulse in flight; port stop collects OUT as well."
   },
   {
    "file": "ucio.c",
@@ -70,7 +71,8 @@
    "function": "UcPollDpc",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "UcPortTick"
+   "destination": "UcPortTick",
+   "note": "The poll timer queues the module poll; CP210x reads modem status and then communication errors. The serial fake supplies both replies in tests/host/rdcusrfd.c."
   },
   {
    "file": "ucio.c",
@@ -78,7 +80,7 @@
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
    "destination": "UcResets",
-   "note": "in Work; RdcuClPipeReset ends what is on the pipe"
+   "note": "in Work; the reset drains the pipe while its handle is pinned against a device reset"
   },
   {
    "file": "ucio.c",
@@ -110,7 +112,7 @@
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
    "destination": "UcPump",
-   "note": "the operations in UcStep (Work), the OUT and the deliveries in UcRun"
+   "note": "the operations in UcStep (Work), the OUT and the deliveries in UcRun; reserve packet headers before pulling payload and add them through the module hook; the opt-in flow filter can consume bytes in held spans before delivery"
   },
   {
    "file": "ucio.c",
@@ -118,7 +120,7 @@
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
    "destination": "UcComplete",
-   "note": "the zero-length packet is RDCUCL_XF_ZERO_PACKET"
+   "note": "the zero-length packet is RDCUCL_XF_ZERO_PACKET; OUT completion counts payload after subtracting packet headers"
   },
   {
    "file": "ucio.c",
@@ -133,7 +135,8 @@
    "function": "UcDetach",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "RdcuSrClose"
+   "destination": "RdcuSrClose",
+   "note": "Close can wait for a queued write to leave the port or a simulated BREAK pulse to finish, within the engine timer bounds."
   },
   {
    "file": "ucio.c",
@@ -147,7 +150,8 @@
    "function": "UcControl",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "RdcuSrControl"
+   "destination": "RdcuSrControl",
+   "note": "UcStep drives simulated BREAK on restricted CH34x parts: temporary line coding, a timed NUL, then restored coding after the OUT or its cancellation completes."
   },
   {
    "file": "ucio.c",
@@ -281,7 +285,8 @@
    "function": "UcLookupQuirks",
    "class": "core",
    "dest": "src/class/serial/rdcusrcl.c",
-   "destination": "UcLookupQuirks"
+   "destination": "UcLookupQuirks",
+   "note": "The lookup uses the CDC ACM exception table in rdcusrcl.c."
   },
   {
    "file": "usbcom.c",
@@ -881,7 +886,8 @@
    "function": "PortTransmitChar",
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
-   "destination": "PortTransmitChar"
+   "destination": "PortTransmitChar",
+   "note": "check removal under the transmit queue lock"
   },
   {
    "file": "usbcomv.c",
@@ -972,7 +978,8 @@
    "function": "PortWrite",
    "class": "upper side",
    "dest": "src/class/serial/rdcusrvp.c",
-   "destination": "PortWrite"
+   "destination": "PortWrite",
+   "note": "check removal under the transmit queue lock"
   },
   {
    "file": "usbcomv.c",

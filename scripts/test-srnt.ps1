@@ -29,7 +29,8 @@ param(
     [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [hashtable[]]$MutantRecipes
 )
 
 $ErrorActionPreference = "Stop"
@@ -63,6 +64,29 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "cleanup-admits-requests"; File = "rdcusrnt.c";
+       Old = "p->Cleaned = TRUE;"; New = "p->Cleaned = FALSE;" },
+    @{ Name = "xoff-shares-write-pull"; File = "rdcusrnt.c";
+       Old = "if (p->XoffIrp != NULL)`r`n            break;";
+       New = "if (p->XoffIrp != NULL && sl->MajorFunction != IRP_MJ_WRITE)`r`n            break;" },
+    @{ Name = "ftdi-drops-synthetic-overrun"; File = "rdcusrnt.c";
+       Old = "if (!p->PacketStatus || (state & UCIF_SS_RX_LOST))";
+       New = "if (!p->PacketStatus)" },
+    @{ Name = "break-quotes-nonzero-tail"; File = "rdcusrnt.c";
+       Old = "if (n + 1 != len || data[n] != 0)"; New = "if (n + 1 != len)" },
+    @{ Name = "purge-leaves-xoff"; File = "rdcusrnt.c";
+       Old = "            NtEndXoff(p, STATUS_CANCELLED, &done);`r`n"; New = "" },
+    @{ Name = "chars-accept-escape"; File = "rdcusrnt.c";
+       Old = "if (escape && (escape == cand.XonChar || escape == cand.XoffChar))";
+       New = "if (escape && escape == cand.XonChar && escape == cand.XoffChar)" },
+    @{ Name = "xoff-counts-flow"; File = "rdcusrnt.c";
+       Old = "    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))`r`n        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);`r`n    NtXoffReceive(p, len);";
+       New = "    NtXoffReceive(p, len);`r`n    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))`r`n        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);" },
+    @{ Name = "xoff-ignores-insert"; File = "rdcusrnt.c";
+       Old = "        NtXoffReceive(p, n - (len && lsr != 0));`r`n"; New = "" },
+    @{ Name = "rx80-level"; File = "rdcusrnt.c";
+       Old = "if (before <= threshold && p->RxCount > threshold)";
+       New = "if ((void)before, p->RxCount > threshold)" },
     @{ Name = "early-noholds-wait"; File = "rdcusrwd.c"; Old = 'RdcuClAwWaitSignal(&d->NoHolds);';
        New = '(void)KeWaitForSingleObject(&d->NoHolds, Executive, KernelMode, FALSE, NULL);';
        Expected = "early serial removal wait: wait for the last hold before deleting the device" },
@@ -75,7 +99,7 @@ $Mutants = @(
     @{ Name = "now-waits"; File = "rdcusrnp.c"; Old = "    if (plan->Mode == RDCUSR_NT_RD_NOW) {`r`n        return RDCUSR_NT_DONE;"; New = "    if (plan->Mode == 77) {`r`n        return RDCUSR_NT_DONE;" },
     @{ Name = "dtr-mode0-kept"; File = "rdcusrnp.c"; Old = "        bits |= AC_fDTRDisable;"; New = "        ;" },
     @{ Name = "rts-mode0-kept"; File = "rdcusrnp.c"; Old = "        bits |= AC_fRTSDisable;"; New = "        ;" },
-    @{ Name = "both-dtr-taken"; File = "rdcusrnp.c"; Old = "(ctl & RDCUSR_NT_DTR_MASK) == RDCUSR_NT_DTR_MASK || "; New = "" },
+    @{ Name = "both-dtr-taken"; File = "rdcusrnp.c"; Old = "        (ctl & RDCUSR_NT_DTR_MASK) == RDCUSR_NT_DTR_MASK ||`r`n"; New = "" },
     @{ Name = "xon-equals-xoff"; File = "rdcusrnp.c"; Old = "if (chars->XonChar == chars->XoffChar) {"; New = "if (chars->XonChar != chars->XonChar) {" },
     @{ Name = "credit-prefix-ignored"; File = "rdcusrnp.c"; Old = "    if (sent <= prefix) {`r`n        return 0;`r`n    }`r`n    sent -= prefix;`r`n"; New = "    (void)prefix;`r`n" },
     @{ Name = "cts-pairflow"; File = "rdcusrnp.c"; Old = "((caps & UCIF_CAP_PAIRFLOW) && (bitMask & AC_fRTSFlow))"; New = "((caps & UCIF_CAP_PAIRFLOW) && (bitMask & AC_fRTSFlow) && (caps & 0x80000000UL))" },
@@ -100,7 +124,9 @@ $Mutants = @(
     @{ Name = "cts-hold-unset"; File = "rdcusrnt.c"; Old = "        p->Flow.Status |= AC_fCtsHold;"; New = "        ;" },
     @{ Name = "cts-off-before-state"; File = "rdcusrnt.c"; Old = "    p->Msr = (UCHAR)(AcStateToMsr(0, 0, &ev, &ce) & 0xF0);"; New = "    p->Msr = (UCHAR)(ev & ce);" },
     @{ Name = "gone-settings-taken"; File = "rdcusrnt.c"; Old = "    if (p->Gone && !NtReads(code)) {"; New = "    if (p->Gone && !NtReads(code) && p->Open == 2) {" },
-    @{ Name = "lines-from-caller"; File = "rdcusrnt.c"; Old = "        value = (RdcuSrNtLines(&p->Dcb) & keep) | value;"; New = "        value = (3 & keep) | value;" },
+    @{ Name = "lines-from-caller"; File = "rdcusrnt.c"; Old = "value |= RdcuSrNtLines(&p->Dcb) & ~manualLine;"; New = "value |= 3 & ~manualLine;" },
+    @{ Name = "xoff-status-counts-data-twice"; File = "rdcusrnt.c"; Old = "NtXoffReceive(p, n - (len && lsr != 0));"; New = "NtXoffReceive(p, n);"; Expected = "XOFF counter waits after one errored byte and three inserted status bytes" },
+    @{ Name = "xoff-counts-after-timeout"; File = "rdcusrnt.c"; Old = "    if (p->XoffPhase == NT_XOFF_COUNTING &&`r`n        (p->XoffTimeout == 0 ||`r`n         ((RdcuClClockMs() - p->XoffStart) & 0xFFFFFFFFUL) < p->XoffTimeout)) {"; New = "    if (p->XoffPhase == NT_XOFF_COUNTING) {"; Expected = "XOFF counter times out despite bytes received before the timeout DPC" },
     @{ Name = "timeout-not-armed"; File = "rdcusrnt.c"; Old = "        (void)KeSetTimer(&p->Timer, t, &p->Dpc);"; New = "        (void)t;" },
     @{ Name = "txempty-lost"; File = "rdcusrnt.c"; Old = "            p->Events |= AC_EV_TXEMPTY & p->WaitMask;"; New = "            ;" },
     @{ Name = "match-kept"; File = "rdcusrwd.c"; Old = "    WdClass.MatchCount = 0;"; New = "    ;" },
@@ -134,7 +160,7 @@ $Mutants = @(
     @{ Name = "left-skips-free"; File = "rdcusrvp.c"; Old = "        UvFree(p);`r`n        VP_LOCK(f);"; New = "        VP_LOCK(f);" },
     @{ Name = "held-name-reused"; File = "rdcusrvp.c"; Old = "if (s->Core == 0 && s->Session == 0 && !s->Opening"; New = "if (s->Core == 0 && !s->Opening" },
     @{ Name = "txempty-in-flight"; File = "rdcusrvp.c"; Old = "    empty = idle && p->Pd.QOutCount == 0 &&"; New = "    empty = (idle || !idle) && p->Pd.QOutCount == 0 &&" },
-    @{ Name = "raise-unmasked"; File = "rdcusrvp.c"; Old = "    hit = ev & p->EvMask;"; New = "    hit = ev;" },
+    @{ Name = "raise-unmasked"; File = "rdcusrvp.c"; Old = "    hit = ev & p->Pd.dwClientEventMask;"; New = "    hit = ev;" },
     @{ Name = "stall-no-kick"; File = "rdcusrvp.c"; Old = "    resume = r && p->RxStalled;"; New = "    resume = 0;" },
     @{ Name = "open-refused-busy"; File = "rdcusrvp.c"; Old = "    if (s->Session || s->Opening) {"; New = "    if (s->Opening) {" },
     @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0) {"; New = "    } else if (s->Core == 0) {" },
@@ -208,6 +234,10 @@ function Run-Leg {
     return $ok
 }
 
+# test-serial supplies the upper-side recipes for its MSVC 6.0 leg.
+$recipesOnly = $PSBoundParameters.ContainsKey("MutantRecipes")
+if ($recipesOnly) { $Mutants = $MutantRecipes }
+
 $bad = $false
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
@@ -217,6 +247,7 @@ try {
     $env:INCLUDE = "$m\VC98\INCLUDE"
     $env:LIB = "$m\VC98\LIB"
     $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
+    if ($recipesOnly) { $legs = @($legs[0]) }
     foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
 
     if (-not $NoMutants -and -not $bad) {
@@ -257,9 +288,9 @@ try {
         Write-Host "altered copies: $caught of $($Mutants.Count) caught"
     }
 
-    if (-not $env:WATCOM) {
+    if (-not $recipesOnly -and -not $env:WATCOM) {
         Write-Host "ow: NOT RUN (WATCOM)"
-    } else {
+    } elseif (-not $recipesOnly) {
         $bin = Join-Path $env:WATCOM "binnt64"
         if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
         $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
