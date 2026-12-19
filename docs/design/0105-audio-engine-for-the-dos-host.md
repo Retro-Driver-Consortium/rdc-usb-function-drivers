@@ -144,3 +144,40 @@ Each is decided under the maintainers' standing instruction (maintainers: "If ag
 - **1448. How MIDI ports are paired into engine devices** (section 4). (a) The MIDI core's filter pairing, output port n with input port n, as the WDM front end shows them. (b) Pairing by cable number, as WINUSB 1.4-pre's `midi_plan_cables` does for its one endpoint each way. (c) One device a port, unpaired. **Recommended: (a).** It equals (b) for a device with one endpoint each way and its cables numbered from 0 in both directions, which covers the devices read so far (the UM-ONE mk2, the rig's shapes). It keeps one rule across hosts and needs no change of the MIDI core. (c) doubles the devices against the engine's eight. Where a device's input cables differ from its output cables, the pairs differ from WINUSB's. That difference is recorded here, and rdc-usb-dos's question 1031 is answered with it.
 - **1449. A message longer than the queue** (section 4). (a) Refused as `WINE_BADFN`. (b) Taken in pieces. (c) The queue made as large as the longest message a host may send. **Recommended: (a).** A message is taken whole or not at all, as rdc-usb-dos's step S2e asks. 1,024 bytes holds the system exclusive dumps of common devices. A host that needs longer sends them in parts.
 - **1450. A start that fails** (section 3). (a) The direction stopped in the engine without its `Stop`, the start not retried for 1,000 ms. (b) Retried at the engine's next ask. (c) The function detached. **Recommended: (a).** (b) sends a refused start to the device at every pass, and (c) loses its number and settings for a passing refusal. Amended (record 0105, section 3): the engine's direction is no longer stopped; it stays running through the hold, the hold and the retry live in the bridge's work entry, BrStart always answers 0, and the stop reaches the bridge through the engine's idle stop (its BrStop). Reason: with the direction stopped, no stop could reach the bridge after the program closed its stream, so a refusing device was asked again every second until detach.
+
+## 8. Release 1 of rdc-usb-dos: what this repository gives for Phase 8 (amendment)
+
+Asked by rdc-usb-dos's record 0035, section 14 (its steps S2a to S2e). Nothing here changes sections 1 to 7; it lands them on the release line and compares them with USBWIN 1.3, which the maintainers name as the code to speed Phase 8 up.
+
+### 8.1 Landing on the release line
+
+Sections 1 to 7 were built on the line of release 1 (0.1.8.0). They are re-applied here, commit by commit, to 0.2.0.0, with the shared lists (the design index and the roadmap's question list) kept on both sides; no source file conflicted. The host suites `test-aucore` and the quick checks (lists, text, provenance, suite coverage) pass at the landed head. The question numbers 1444 to 1450 stay as written; the questions of this section start at 1469.
+
+### 8.2 What USBWIN 1.3 adds to the audio core: nothing to arrive
+
+USBWIN 1.3's `src/core` files named for Phase 8 were compared with what the audio core carries (record 0017, section 10; `scripts/arrival-audio/engine-files.json`):
+
+| USBWIN 1.3 file | Against the arrival of WINUSB 1.4-pre | Result |
+|---|---|---|
+| `synth.c`, `synthtab.h`, `srctab.h` | SHA-256 | the same bytes as the arrival |
+| `aeng.c`, `audio.h` | the arrival's text, the product name aside | `audio.h` the same; `aeng.c` differs only by insertions in the nine ranges the arrival holds (`HELD.tsv`: the WINAUDIO Sound Blaster emulation and the sound bridge, question 213), in no other line |
+| `uaudio.c` (4,114 lines) | not an arrival: the correspondence model of the glue (question 218) | no new arrival; its behaviours are what record 0017 already merged with usb-wdm-free's `uac1` and `uac2` |
+| `uaquirk.h`, `uavnd.h` | held by question 210 (Linux-derived) | unchanged by this record; question 1469 |
+
+So no file arrives from USBWIN 1.3 for the sound engine, the synthesizer or the stream packing, and no provenance row is added: the comparison is this table (the hashes are those of the arrival manifest). Sound Blaster emulation is WINAUDIO's (its `sbemu.h`, behind `WIN_AUDIO`), held since question 213; Phase 8 of rdc-usb-dos asks for no Sound Blaster emulation, so none is built.
+
+### 8.3 What the DOS host takes from this repository
+
+The folders `src/class/audio` and `src/class/midi` (with the common and include folders it already takes), at a commit that carries sections 1 to 7; the audio class table's attach and detach, the glue's bridge and the MIDI bridge are called by rdc-usb-dos's host as record 0035, section 13.3 (A2b, A3) says. The MIDI pairing and the device limit are as section 4. The engine is driven on the host's worker (rdc-usb-dos question 1030); the host's table sets the queue target, growth and limit (section 2). This repository changes nothing else for those steps; a defect the host's steps show is fixed here, with a test, before the pin moves.
+
+### 8.4 Isochronous on the contract
+
+The class core opens its isochronous pipes through the adapter's contract row (record 0008, section 21; `RdcuPipeIsoInfo` read at the open for the packets a pipe holds) and paces its queue from the completions, with an explicit start frame where the controller has a frame axis. Nothing is added here. Two limits come from rdc-usb-core, not from this core: the xHCI core refuses an isochronous endpoint above one 4,096-byte page of payload (UAC at the usual rates fits; a SuperSpeed endpoint above it is the core's lift, in progress there), and no isochronous reading yet exists in a guest on any controller (rdc-usb-dos's step S2d and its final-round readings).
+
+### 8.5 Tests
+
+The landed suites as they are. New cases come only with a fix a host step needs. Altered copies keep failing as before.
+
+### 8.6 Questions
+
+1469. **USBWIN 1.3's `uavnd.h` stream packers and `uaquirk.h`** (section 8.2; question 210; task 7.8). USBWIN 1.3 carries them as generated from the Linux ALSA USB audio driver, Linux 7.4-rc3, a newer snapshot than the arrival's; the file's own words say they follow that driver. (a) Held as question 210 decided: the device tables as facts where used, the stream packers' bodies out; (b) the packers arrive as GPL-2.0-only files under a recorded exception, if the maintainers allow Linux-derived bodies here; (c) the packers written new from the device's documented layouts. **Recommended: (a)**: a USB audio device's standard classes play without them, the vendor devices they serve (caiaq, line6, usx2y, 6fire, hiface, bcd2000, ua101) are a few families, and the rule on Linux-derived bodies is the maintainers' to change. Not decided here; asked of main.

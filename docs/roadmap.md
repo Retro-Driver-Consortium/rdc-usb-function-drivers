@@ -1791,6 +1791,8 @@ from their CP210x tables.
 
 1469. **Validating the serial VCOMM hand-over without a resident header** (record 0038, section 11.2, amends question 1463; task 9.5). (a) A versioned HKLM entry with the callback address, a 32-byte code probe and a relocated identity record with the Begin boot tag, checked by the image and the stub; (b) linker-ordered image markers; (c) read the driver file at Begin. **Recommended: (a)**. The 9x loader keeps no PE header in memory, so section flags and image size are unavailable. **Answered by the maintainers**: (a), with both address spans checked for wrap and ring-0 addresses before any page query or read.
 
+1470. **USBWIN 1.3's `uavnd.h` stream packers and `uaquirk.h`** (record 0105, section 8.2; question 210; task 7.8). USBWIN 1.3 carries them as generated from the Linux ALSA USB audio driver (a newer snapshot than the arrival's). (a) Held as question 210 decided: device tables as facts where used, the stream packers' bodies out; (b) the packers arrive as GPL-2.0-only files under a recorded exception; (c) the packers written new from the devices' documented layouts. **Recommended: (a)**: standard-class devices play without them and the rule on Linux-derived bodies is the maintainers'. Not decided; asked of main.
+
 ## Superseded
 
 Tasks that will not be carried out in this repository. Each keeps its number, with the reason on its line.
