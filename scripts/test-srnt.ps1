@@ -51,10 +51,10 @@ $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $KFake = Join-Path $Root "tests\host\srntk"
 $Units = @{ "rdcusrnp.c" = $Serial; "rdcusrac.c" = $Serial; "rdcusrwd.c" = $Serial; "rdcusrnt.c" = $Serial; "rdcuclut.c" = $Common;
-           "rdcusrvp.c" = $Serial; "rdcusrvw.c" = $Serial }
+           "rdcusrvp.c" = $Serial; "rdcusrpd.c" = $Serial; "rdcusrvw.c" = $Serial }
 $Tests = @(
     @{ Name = "rdcusrtn"; Src = (Join-Path $Root "tests\host\rdcusrtn.c"); Units = @("rdcusrnp.c", "rdcusrac.c") },
-    @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c") },
+    @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c", "rdcusrpd.c") },
     @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c") }
 )
 
@@ -64,6 +64,47 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "serial-child-not-invalidated"; File = "rdcusrvw.c";
+       Old = "    VwUnlock();`r`n    IoInvalidateDeviceRelations(Pdo, BusRelations);"; New = "    VwUnlock();`r`n    (void)Pdo;";
+       Expected = "VCOMM start creates a child before BusRelations" },
+    @{ Name = "serial-child-shared-id"; File = "rdcusrvw.c";
+       Old = "caps->UniqueID = TRUE;"; New = "caps->UniqueID = FALSE;";
+       Expected = "a serial child qualifies its own instance id" },
+    @{ Name = "serial-child-same-location"; File = "rdcusrvw.c";
+       Old = "            bytes = data.String;"; New = "            bytes = (const UCHAR *)L`"Hub1/1`";";
+       Expected = "simultaneous serial-less adapters get separate instances and COM numbers" },
+    @{ Name = "serial-child-shares-adapter-index"; File = "rdcusrvw.c";
+       Old = "id[17] = hex[info->Interface & 15];"; New = "id[17] = hex[0];";
+       Expected = "functions of the same adapter keep distinct port indices" },
+    @{ Name = "serial-child-forgets-number"; File = "rdcusrvw.c";
+       Old = "scan.Choice.Kept = VwKept(hardware);"; New = "scan.Choice.Kept = VwKept(hardware) & 0;";
+       Expected = "a serial-less replug keeps its hardware key and COM number" },
+    @{ Name = "serial-child-names-at-start"; File = "rdcusrvw.c";
+       Old = "        named = VwNameChild(child);";
+       New = "        named = sl->MinorFunction == IRP_MN_START_DEVICE ? VwNameChild(child) : STATUS_NOT_SUPPORTED;";
+       Expected = "enumeration writes the child's names before START" },
+    @{ Name = "serial-child-open-removes"; File = "rdcusrvp.c";
+       Old = "allowed = !query || (!s->Session && !s->Opening);"; New = "allowed = 1;";
+       Expected = "an open port vetoes child query-remove" },
+    @{ Name = "serial-child-close-before-detach"; File = "rdcusrvw.c";
+       Old = "RdcuSrVpChildGone(child->Info.Port);"; New = "(void)child->Info.Port;";
+       Expected = "child removal defers close until the core detaches" },
+    @{ Name = "serial-child-map-left-live"; File = "rdcusrvw.c";
+       Old = "(void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L`"SERIALCOMM`", child->MapName);";
+       New = "(void)child->MapName;";
+       Expected = "child removal unpublishes SERIALCOMM while the core session lives" },
+    @{ Name = "serial-child-map-stale"; File = "rdcusrvw.c";
+       Old = "if (result == 0 && VwOwnMap(name)) {"; New = "if (result == 0 && VwOwnMap(name) && i == 0) {";
+       Expected = "Begin clears stale serial child values and preserves foreign entries" },
+    @{ Name = "stub-no-persistent-fallback"; File = "rdcusrpd.c";
+       Old = "entry = primary ? primary : backup;"; New = "entry = primary ? primary : (backup ? 0 : backup);";
+       Expected = "RdcuPdEntry(&entry, 0, sizeof(entry), tag) == 0x1100" },
+    @{ Name = "stub-persistent-overrides-primary"; File = "rdcusrpd.c";
+       Old = "entry = primary ? primary : backup;"; New = "entry = backup ? backup : primary;";
+       Expected = "RdcuPdEntry(&entry, &other, sizeof(other), tag) == 0x1100" },
+    @{ Name = "stub-trusts-entry-tag"; File = "rdcusrpd.c";
+       Old = "RdcuVpCheckEntry(entry, bytes, tag)"; New = "RdcuVpCheckEntry(entry, bytes, tag = entry->BootTag)";
+       Expected = "RdcuPdEntry(&entry, 0, sizeof(entry), tag + 1) == 0" },
     @{ Name = "cleanup-admits-requests"; File = "rdcusrnt.c";
        Old = "p->Cleaned = TRUE;"; New = "p->Cleaned = FALSE;" },
     @{ Name = "xoff-shares-write-pull"; File = "rdcusrnt.c";
@@ -135,7 +176,7 @@ $Mutants = @(
     @{ Name = "not-pinned"; File = "rdcusrwd.c"; Old = "            Driver->DriverUnload = NULL;"; New = "            ;" },
     @{ Name = "minport-ignored"; File = "rdcusrwd.c"; Old = "        d->MinPort = v[WD_SET_MINPORT];"; New = "        ;" },
     @{ Name = "no-leaving"; File = "rdcusrwd.c"; Old = "        d->Side->Leaving(d, d->Ports[i]);"; New = "        ;" },
-    @{ Name = "vx-leaving-admits"; File = "rdcusrvp.c"; Old = "    s->Admit = VP_ADMIT_SHUT;"; New = "    s->Admit = VP_ADMIT_OPEN;" },
+    @{ Name = "vx-leaving-admits"; File = "rdcusrvp.c"; Old = "    VP_LOCK(f);`r`n    s->Admit = VP_ADMIT_SHUT;"; New = "    VP_LOCK(f);`r`n    s->Admit = VP_ADMIT_OPEN;" },
     @{ Name = "event-no-gate"; File = "rdcusrvp.c"; Old = "    if (VpEnter(p)) {"; New = "    if (VpEnter(p) || !p->Closing) {" },
     @{ Name = "vx-ignore-repeated-add"; File = "rdcusrvp.c"; Old = "if (name && RdcuVxAddPort(ref, name))"; New = "if (name && number > VpMaxAdded && RdcuVxAddPort(ref, name))" },
     @{ Name = "vx-add-holds-lock"; File = "rdcusrvp.c"; Old = "    VP_UNLOCK(f);`r`n`r`n    if (name && RdcuVxAddPort(ref, name)) {"; New = "    if (name && RdcuVxAddPort(ref, name)) {`r`n        VP_UNLOCK(f);" },
@@ -156,8 +197,8 @@ $Mutants = @(
     @{ Name = "vx-entry-end-inclusive"; File = "rdcusrvp.c"; Old = "entry->DriverControl - entry->ImageBase < entry->ImageLength"; New = "entry->DriverControl - entry->ImageBase <= entry->ImageLength" },
     @{ Name = "vx-entry-base-unchecked"; File = "rdcusrvp.c"; Old = "entry->DriverControl >= entry->ImageBase &&"; New = "entry->DriverControl <= entry->ImageBase &&" },
     @{ Name = "vx-entry-range-wrap"; File = "rdcusrvp.c"; Old = "entry->ImageLength - 1 <= 0xffffffffUL - entry->ImageBase &&"; New = "" },
-    @{ Name = "vx-enum-skipped"; File = "rdcusrvw.c"; Old = "VwEnumPorts(&scan, key, 3);"; New = "VwEnumPorts(&scan, key, 0);" },
-    @{ Name = "vx-serialcomm-skipped"; File = "rdcusrvw.c"; Old = "            VwNotePort(&scan, bytes);`r`n        }"; New = "            (void)bytes;`r`n        }" },
+    @{ Name = "vx-enum-skipped"; File = "rdcusrvw.c"; Old = "VwEnumPorts(&scan, key, 3, 1);"; New = "VwEnumPorts(&scan, key, 0, 0);" },
+    @{ Name = "vx-serialcomm-skipped"; File = "rdcusrvw.c"; Old = "if (bytes <= sizeof(scan.Data))"; New = "if (bytes == 0)" },
     @{ Name = "owed-overtaken"; File = "rdcusrvp.c"; Old = "if (p->OpCount < RDCUSR_VX_OPS && !p->SetOwed && !p->CtlOwed) {"; New = "if (p->OpCount < RDCUSR_VX_OPS) {" },
     @{ Name = "close-not-flagged"; File = "rdcusrvp.c"; Old = "UvHand(p, &op, UCOP_F_CLOSING)"; New = "UvHand(p, &op, 0)" },
     @{ Name = "vx-open-no-wait"; File = "rdcusrvp.c"; Old = "for (i = 0; i < RDCUSR_VX_OPEN_STEPS; i++) {"; New = "for (i = 0; i < 1; i++) {" },
@@ -181,7 +222,7 @@ $Mutants = @(
     @{ Name = "raise-unmasked"; File = "rdcusrvp.c"; Old = "    hit = ev & p->Pd.dwClientEventMask;"; New = "    hit = ev;" },
     @{ Name = "stall-no-kick"; File = "rdcusrvp.c"; Old = "    resume = r && p->RxStalled;"; New = "    resume = 0;" },
     @{ Name = "open-refused-busy"; File = "rdcusrvp.c"; Old = "    } else if (s->Session || s->Opening) {"; New = "    } else if (s->Opening) {" },
-    @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0) {"; New = "    } else if (s->Core == 0) {" },
+    @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove) {"; New = "    } else if (s->Core == 0 || s->QueryRemove) {" },
     @{ Name = "defaults-not-sent"; File = "rdcusrvp.c"; Old = "            (void)RdcuSrSetState(p->Core, &p->Dcb, RDCUSR_VX_SET_ALL);"; New = "            ;" },
     @{ Name = "ctl-owed-lost"; File = "rdcusrvp.c"; Old = "        p->CtlOwed = p->CtlOwed == 0xFFFFFFFFUL ? 1UL : p->CtlOwed + 1;"; New = "        ;" },
     @{ Name = "newer-ctl-cleared"; File = "rdcusrvp.c"; Old = "        if (p->CtlOwed == ctl) {"; New = "        if (ctl != 0) {" },

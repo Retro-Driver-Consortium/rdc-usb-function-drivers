@@ -55,3 +55,7 @@ ntoskrnl.exe!RtlWriteRegistryValue
 ntoskrnl.exe!ZwClose
 ntoskrnl.exe!ZwQueryValueKey
 ntoskrnl.exe!ZwWaitForSingleObject
+ntoskrnl.exe!IoInvalidateDeviceRelations
+ntoskrnl.exe!IoGetDeviceProperty
+ntoskrnl.exe!ObfReferenceObject
+ntoskrnl.exe!ZwSetValueKey

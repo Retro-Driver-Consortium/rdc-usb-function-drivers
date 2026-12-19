@@ -47,6 +47,7 @@ extern const RDCUCL_CLASS RdcuSrClass;
 #define WD_VCOMM        "RdcUsbSerialVcomm" /* the VCOMM side's switch (record 0013, section 7.1) */
 
 typedef struct WdDev {
+    ULONG                   Kind;           /* zero distinguishes the FDO from a VCOMM child */
     PDEVICE_OBJECT          Self;
     PDEVICE_OBJECT          Pdo;
     PDEVICE_OBJECT          Lower;
@@ -300,6 +301,12 @@ static NTSTATUS WdBind(WD_DEV *d)
     for (i = 0; i < n && d->PortCount < RDCUSR_WD_PORTS; i++) {
         if (RdcuSrPortInfo(inst, i, &info) == 0 && info.Port != NULL) {
             d->Ports[d->PortCount++] = info.Port;
+#if defined(_X86_)
+            if (d->Side == &RdcuSrVxSide) {
+                RdcuSrVwArrived(d, d->Self, d->Pdo, d->Lower, RdcuClWhDev(host), &info, d->MinPort);
+                continue;
+            }
+#endif
             d->Side->Arrived(d, &info, d->MinPort);
         }
     }
@@ -317,6 +324,11 @@ static void WdUnbind(WD_DEV *d)
     if (host == NULL) {
         return;
     }
+#if defined(_X86_)
+    if (d->Side == &RdcuSrVxSide) {
+        RdcuSrVwGone(d, d->Pdo);
+    }
+#endif
     for (i = 0; i < d->PortCount; i++) {
         d->Side->Leaving(d, d->Ports[i]);
     }
@@ -408,6 +420,20 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
         s = WdDown(d, Irp);
         WdRelease(d);
         return s;
+
+#if defined(_X86_)
+    case IRP_MN_QUERY_DEVICE_RELATIONS:
+        if (sl->Parameters.QueryDeviceRelations.Type == BusRelations && d->Side == &RdcuSrVxSide) {
+            s = RdcuSrVwRelations(d, Irp);
+            if (!NT_SUCCESS(s)) {
+                WdRelease(d);
+                return WdComplete(Irp, s);
+            }
+        }
+        s = WdDown(d, Irp);
+        WdRelease(d);
+        return s;
+#endif
 
     case IRP_MN_QUERY_STOP_DEVICE:
     case IRP_MN_CANCEL_STOP_DEVICE:

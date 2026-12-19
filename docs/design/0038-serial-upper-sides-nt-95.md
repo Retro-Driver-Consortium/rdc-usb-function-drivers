@@ -320,7 +320,31 @@ Each is a question of `docs/roadmap.md` with the same number, decided under the 
 
 ## 11. A port driver VxD for VCOMM: ports of the system's own kind (questions 1462 to 1465)
 
-**What is wrong now.** Section 10 adds each port to VCOMM from the image itself (`_VCOMM_Add_Port` with the reference data of the one `DC_Initialize` call made for devnode 0, record 0013, section 7.1, unknown 1). The reading behind it found that VCOMM calls nothing of the image for a child devnode of class Ports that has no `PortDriver`. The result is what `docs/using/serial-ports.md` admits: the number is not coordinated with the system's other COM ports (a port can be given a number the computer already has), is not kept for an adapter, the port has no `PortName`, `FriendlyName` or `SERIALCOMM` entry, and programs that enumerate ports through Device Manager, `serialui.dll`'s pages or the registry do not see it. Record 0013, section 7 (from `usbcom.c` 266-446) called for those entries and section 10.3 left them out. Nothing of the child devnode was ever made in the image (record 0013, section 7.1, "not made").
+**Status of step 2a.** The VCOMM front end creates Ports PDOs at arrival,
+reports them through BusRelations and handles their PnP and power
+requests. It reserves each COM number when enumeration makes the child
+hardware key available. The number lock covers the read, choice and
+publication. The INF supplies DevLoader, PortDriver, PortSubClass,
+ConfigDialog, EnumPropPages, Contention and DCB. The image writes
+PortName and FriendlyName and publishes the child's SERIALCOMM value.
+On removal it closes child admission and drops the mapping before the
+parent detaches. An already-open session can close during that interval
+without waiting.
+
+The serial string is fetched over the lower edge using the index from
+RdcuSrPortInfo. The two-digit suffix uses the core's communication
+interface number in hexadecimal. It identifies the port on the adapter
+even when the USB bus splits its functions into separate FDOs, each
+with a port at local index zero. The core's port identity has no
+location field. For a serial-less adapter the front end uses the
+parent's location property,
+or its bus instance id when that property is unavailable. The RDC bus
+uses the root port and hub route in its serial-less instance id. The
+stability and uniqueness of the location supplied by each 9x loader,
+including across controllers, remain guest questions. An adapter for
+which neither identity can be read has no Ports child.
+
+**What was wrong in section 10.** Section 10 adds each port to VCOMM from the image itself (`_VCOMM_Add_Port` with the reference data of the one `DC_Initialize` call made for devnode 0, record 0013, section 7.1, unknown 1). The reading behind it found that VCOMM calls nothing of the image for a child devnode of class Ports that has no `PortDriver`. The result is what `docs/using/serial-ports.md` admits: the number is not coordinated with the system's other COM ports (a port can be given a number the computer already has), is not kept for an adapter, the port has no `PortName`, `FriendlyName` or `SERIALCOMM` entry, and programs that enumerate ports through Device Manager, `serialui.dll`'s pages or the registry do not see it. Record 0013, section 7 (from `usbcom.c` 266-446) called for those entries and section 10.3 left them out. Nothing of the child devnode was ever made in the image (record 0013, section 7.1, "not made").
 
 **The maintainers' answer** (question 1462): a separate stub VxD, `rdcusrpd.vxd`. It revises the answer to question 176 ("One binary (README rule)") for VCOMM alone: "there is no VCOMM port driver of its own beside it" no longer holds, and record 0013's lines that say so, and roadmap task 9.4's condition ("revisit record 0013, question 176"), are read with this answer. All serial logic stays in `rdcuser.sys`; the stub holds no port function, queue or state. The older readings stand as they were written.
 
@@ -374,6 +398,14 @@ The pure chooser (`AcChoosePort`) gains the list of numbers in use; the registry
 ### 11.6 The installation file
 
 `rdcuser9.inf`: a `CopyFiles` of `rdcusrpd.vxd` to the system's VxD folder; the child's model for `RDCUSER\PORT` with the keys of 11.4 (its own section, as the child is not bound to the USB device ids); the existing ids, model and `RdcUsbSerialVcomm` unchanged. `scripts/check-serinf.py` holds the new lines to the code. The stub's build joins `scripts/build-srfe.ps1` (98 DDK) and its import check is its service list: `_VCOMM_Register_Port_Driver` and the registry services, checked against Windows 98 first edition and Second Edition.
+
+**Step 2b status.** The stub, the Ports child model and the service check
+are written. The VxD build compiles the publisher's existing
+`RdcuVpCheckEntry` definition as a separate translation unit through
+`rdcusrvp.h`, so the stub links only that validator from the publisher.
+The build-host results are in `docs/testing/serial-vcomm-side.md`.
+The loader, registry publication and opens remain guest readings.
+
 
 ### 11.7 How it is checked
 

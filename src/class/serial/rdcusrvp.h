@@ -270,12 +270,19 @@ int RdcuSrVxDecide(int vmm, int nt, int present, unsigned long value);
    supplied at arrival or associated before the child is started. */
 AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
                        unsigned long devnode);
+/* A PDO's chosen number stays closed until its names have been written. */
+AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice);
 void RdcuSrVpDevnode(RDCUSR_PORT *port, unsigned long devnode);
 /* No entry of the port admitted from now; returns once those admitted
    have returned. Passive. */
 void RdcuSrVpLeaving(RDCUSR_PORT *port);
+
+/* Query/cancel removal and child disappearance. Neither waits for a
+   session. Parent Leaving still drains admitted calls before Detach. */
+int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query);
+void RdcuSrVpChildGone(RDCUSR_PORT *port);
 /* The core detached: the name stays with VCOMM, with no port behind it;
-   a close held since Leaving goes on. Passive. */
+   a close deferred before detach goes on. Passive. */
 void RdcuSrVpLeft(RDCUSR_PORT *port);
 
 /* A wait of ms, passive, outside interrupt time (rdcusrvw.c). */

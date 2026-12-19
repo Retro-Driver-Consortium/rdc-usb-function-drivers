@@ -33,7 +33,7 @@
 /* The admission of a slot's core entries (record 0038, section 2). */
 #define VP_ADMIT_NONE   0UL     /* no port behind the name */
 #define VP_ADMIT_OPEN   1UL     /* entries admitted */
-#define VP_ADMIT_SHUT   2UL     /* from Leaving to Left */
+#define VP_ADMIT_SHUT   2UL     /* from child removal or Leaving to Left */
 
 /* A binding of a COM number to a port or a draining session. */
 typedef struct VP_SLOT {
@@ -47,6 +47,7 @@ typedef struct VP_SLOT {
     RDCUSR_VX_PORT *Session;        /* from PortOpen's success to PortClose */
     AC_U32          Opening;        /* a PortOpen under way */
     AC_U32          CloseDeferred;  /* VCOMM closed; Left owns the cleanup */
+    AC_U32          QueryRemove;    /* a successful query prevents a new open */
 } VP_SLOT;
 
 struct RdcuSrVxPort {
@@ -1414,7 +1415,7 @@ void *RDCUSR_VXCC RdcuVpPortOpen(char *name, unsigned long vm, unsigned long *er
         why = VpNames[i][0] ? RDCUSR_VX_IE_HARDWARE : RDCUSR_VX_IE_BADID;
     } else if (s->Session || s->Opening) {
         why = RDCUSR_VX_IE_OPEN;
-    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0) {
+    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove) {
         why = RDCUSR_VX_IE_HARDWARE;
     } else {
         s->Opening = 1;
@@ -1527,7 +1528,7 @@ void RDCUSR_VXCC RdcuVpDriverControl(unsigned long fn, unsigned long devnode, un
     }
     if (s == 0 && owner && owner->Devnode == 0)
         s = owner;
-    if (s && s->Admit == VP_ADMIT_OPEN && (owner == 0 || owner == s)) {
+    if (s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove && (owner == 0 || owner == s)) {
         s->Number = number;
         s->Devnode = devnode;
         name = VpNames[number];
@@ -1584,8 +1585,8 @@ static VP_SLOT *VpPick(const AC_PORT_CHOICE *choice)
     return spare;
 }
 
-AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
-                       unsigned long devnode)
+static AC_U32 VpArrive(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
+                       unsigned long devnode, int held)
 {
     VP_SLOT *s;
     AC_U32 f, highest, number = 0;
@@ -1606,12 +1607,24 @@ AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choic
         s->Caps = info->Caps;
         s->Lim = info->Limits;
         s->Calls = 0;
+        s->QueryRemove = held;
         s->Admit = VP_ADMIT_OPEN;
     }
     VP_UNLOCK(f);
     if (!number)
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrvp: no name left for a port\n");
     return number;
+}
+
+AC_U32 RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice,
+                       unsigned long devnode)
+{
+    return VpArrive(info, choice, devnode, 0);
+}
+
+AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice)
+{
+    return VpArrive(info, choice, 0, 1);
 }
 
 static VP_SLOT *VpSlotOfCore(RDCUSR_PORT *port)
@@ -1635,6 +1648,35 @@ void RdcuSrVpDevnode(RDCUSR_PORT *port, unsigned long devnode)
     s = VpSlotOfCore(port);
     if (s && s->Admit == VP_ADMIT_OPEN)
         s->Devnode = devnode;
+    VP_UNLOCK(f);
+}
+
+int RdcuSrVpQueryRemove(RDCUSR_PORT *port, int query)
+{
+    AC_U32 f;
+    VP_SLOT *s;
+    int allowed = 1;
+
+    VP_LOCK(f);
+    s = VpSlotOfCore(port);
+    if (s != 0) {
+        allowed = !query || (!s->Session && !s->Opening);
+        if (allowed)
+            s->QueryRemove = query;
+    }
+    VP_UNLOCK(f);
+    return allowed;
+}
+
+void RdcuSrVpChildGone(RDCUSR_PORT *port)
+{
+    AC_U32 f;
+    VP_SLOT *s;
+
+    VP_LOCK(f);
+    s = VpSlotOfCore(port);
+    if (s != 0)
+        s->Admit = VP_ADMIT_SHUT;
     VP_UNLOCK(f);
 }
 

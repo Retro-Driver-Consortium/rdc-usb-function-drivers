@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include "rdcusrvp.h"
+#include "rdcusrpd.h"
 #include "rdcuclut.h"
 
 static int g_fail, g_checks;
@@ -1217,6 +1217,39 @@ static void TestOpenWhileLeaving(void)
     CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
 }
 
+static void TestStubEntry(void)
+{
+    RDCUSR_VX_ENTRY entry;
+    RDCUSR_VX_ENTRY other;
+    AC_U32 tag = 123;
+
+    CHECK(RdcuVpFormatEntry(&entry, 0x1100, 0x1000, 0x200, tag));
+    CHECK(RdcuPdEntry(0, 0, 0, tag) == 0);
+    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0x1100);
+    CHECK(RdcuPdEntry(&entry, 0, sizeof(entry), tag) == 0x1100);
+    CHECK(RdcuPdEntry(&entry, 0, sizeof(entry), tag + 1) == 0);
+    CHECK(RdcuPdEntry(&entry, 0, sizeof(entry), 0) == 0);
+    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag + 1) == 0);
+    CHECK(RdcuPdEntry(&entry, &entry, sizeof(entry) - 1, tag) == 0);
+    CHECK(RdcuVpFormatEntry(&other, 0x1100, 0x1000, 0x200, tag));
+    entry.DriverControl = 0x1000;
+    CHECK(RdcuPdEntry(&entry, &other, sizeof(other), tag) == 0x1100);
+    CHECK(RdcuPdEntry(&entry, &other, sizeof(other) - 1, tag) == 0);
+    other.Magic = 0;
+    CHECK(RdcuPdEntry(&entry, &other, sizeof(other), tag) == 0);
+    entry.Magic = 0;
+    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
+    entry.Magic = RDCUSR_VX_ENTRY_MAGIC;
+    entry.Version++;
+    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
+    entry.Version = RDCUSR_VX_ENTRY_VERSION;
+    entry.Size--;
+    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
+    entry.Size = sizeof(entry);
+    entry.DriverControl = 0x1200;
+    CHECK(RdcuPdEntry(0, &entry, sizeof(entry), tag) == 0);
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcusrvtBody)
 {
@@ -1228,6 +1261,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
     }
     TestDecide();
     TestEntry();
+    TestStubEntry();
     TestArrive();
     TestOpen(&p);
     if (p != NULL) {

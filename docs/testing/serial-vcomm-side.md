@@ -106,6 +106,93 @@ dynamic provider. The image clears the HKLM backup at Begin and writes
 it when volatile publication fails. If the boot-tag value could not be
 written to HKEY_DYN_DATA, the image reports the hand-over unavailable.
 The independent VMM boot identity for that case is still unresolved.
-The kept number and own registry values were supplied to the pure
-chooser by the tests. The PDO step will supply both from the child's
-hardware key and its SERIALCOMM values.
+The step 1 tests supplied the kept number and own registry values to
+the pure chooser.
+
+## Task 9.5 step 2a
+
+The build-host WDM test first failed on all three compiler legs because
+the VCOMM start had created no child before BusRelations. After the
+change, the test kernel saw the children reported with references and
+verified that the parent's lower stack handled no child request. It
+checked the device and hardware IDs, the absence of a compatible ID,
+the instance IDs, the capabilities, the friendly text and successful
+power completion.
+
+The fake Enum and SERIALCOMM registry held the assignments across
+removal. The test kept a COM number below the current minimum on a
+replug at the same location, distinguished two identical serial-less
+adapters at separate locations and kept the serial-numbered adapter's
+assignment at a different location. It also exercised a parent with
+no location property and a split adapter with the same serial string
+on two functions. The child key had PortName and FriendlyName before
+its START request. The test model verified the instance-named mapping,
+stale value cleanup and preservation of a foreign value.
+
+The open session vetoed QUERY_REMOVE. The model exercised a normal
+close before Leaving and a surprise removal with a session open. In
+the latter case child removal completed, the map entry disappeared
+and PortClose returned before Leaving. The core ran its one close
+after Detach. The installation file owns the loader, driver, property
+page, contention and DCB entries. The image supplies the dynamic names.
+
+The unaltered upper-side suite passed 4,923 WDM front-end checks,
+2,289 VCOMM checks and 134 NT pure-side checks on each of MSVC 6.0
+/Od, MSVC 6.0 /O2 and Open Watcom. All 115 altered copies were caught,
+including the ten PDO recipes. The unaltered serial core suite passed
+on MSVC 6.0, Open Watcom and WDK amd64. The MSVC 6.0 altered serial
+run caught 124 of 124 in the core and four of four in the upper side.
+The serial arrival, roadmap lists, text, provenance, suite inventory
+and INF checks passed.
+
+The x86 and amd64 images linked. The checked-in x86 import list still
+needs IoGetDeviceProperty, IoInvalidateDeviceRelations,
+ObfReferenceObject and ZwSetValueKey. A scratch list with those entries
+passed the checks against both Windows 98 export lists. The amd64
+import check passed. The PDO and registry behavior has host evidence.
+The 9x loader behavior, including the stability and controller scope
+of the parent's location, remains to be read in a guest.
+
+## The VCOMM port driver stub (task 9.5, step 2b)
+
+The red run of `scripts/test-srnt.ps1 -NoMutants` could not build
+`rdcusrvt` because the stub interface was absent. The green run passed
+2,289 checks in that suite on MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom.
+The added vectors cover absent, valid and malformed volatile entries,
+short reads, an address at the exclusive image limit, a different boot
+tag, a matching and a stale persistent entry, and volatile precedence.
+The altered copies that bypass the boot tag comparison, disable the
+persistent fallback or give the persistent entry precedence each failed
+its named assertion. The stub-only altered-copy run caught 3 of 3.
+The full upper-side altered-copy run caught 108 of 113. Five fragments
+from the parallel port and child changes were absent or repeated, and
+the old close-wait altered executable had to be stopped. The serial
+core's MSVC 6.0 run caught 124 of 124 and its upper-side leg caught 4 of 4.
+The unaltered serial core passed on MSVC 6.0, Open Watcom and WDK amd64.
+
+The Windows 98 DDK linker produced a 5,737-byte dynamic LE image
+`rdcusrpd.vxd`, SHA-256
+`97493ed891c4d862f8f1133d24d349935ee72be72ecb733fd84d5a51a11f8f55`.
+The DDB is export ordinal 1, with no device ID or service table.
+The build checked all inline dynalinks against the stub's list and both
+Windows 98 lists. The VxD build passed. The same invocation's x86 SYS
+import check reported four calls outside the SYS list
+(`IoInvalidateDeviceRelations`, `IoGetDeviceProperty`, `ObfReferenceObject`
+and `ZwSetValueKey`) from the child front end being developed alongside it.
+
+The floor lists use the retail Windows 98 first edition and Second
+Edition Setup CAB sets, starting at BASE4.CAB. For each edition, read the `VMM` module in
+`VMM32.VXD` and the standalone `VCOMM.VXD`. Follow the DDB service table
+pointer at offset 48 and its count at offset 52. Each listed slot is
+within the table and has a fixup to code. The public DDK gives the names
+for those VMM and VCOMM ordinals.
+
+| Edition | VMM32.VXD SHA-256 | VCOMM.VXD SHA-256 |
+| --- | --- | --- |
+| First | c243a63ab3e4b4c2ac20a93a3f80715e1f0cdacc24b392d0707dfd39866f7eec | f0c3ee591bca189d2b5fc84d4ff65675adca215d47cdd5a692b201fa831fc484 |
+| Second | c561abaf9510831a309bf587fc9973781277867f817ac4cc8a444450718486ad | 488dc5e0ec77daaa385036911f24ac70449392eeaffb273c12f5b2c33a7e0615 |
+
+The INF check passed. Five altered INFs each failed the check for the
+removed child model, destination, loader, driver or DCB entry.
+Registration through VCOMM, the DIOC result,
+unload refusal and registry provider behavior await a guest reading.
