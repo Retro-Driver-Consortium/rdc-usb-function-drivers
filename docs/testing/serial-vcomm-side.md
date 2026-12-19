@@ -309,3 +309,21 @@ copies were caught. The serial core host suite also passed. The serial
 build produced the x86 and amd64 drivers and the VxD, passed the import
 and service checks, and placed `RdcuVpDriverControl` in `.text` and
 `VxIdentity` in `.rdata`. The corrected build has no guest reading.
+
+## Port driver LE object flags (task 9.5)
+
+The reported Windows 98 SE VXDLDR LoadDevice call returned error 11.
+The stub's prior LE object flags were 2045h, 2043h and 2041h. The
+serial build now uses the checked layout of record 0080. Its map lists
+.text, .data and .rdata in three objects.
+
+On the build host, test-vxd-link.ps1 reproduced acceptance of a stub
+fixture with 2043h on its data object. With the serial check in place,
+the same fixture was refused and the 2047h fixture passed. The serial
+upper-side suite with -NoMutants passed 134 NT, 2394 VCOMM and 7406
+front-end checks on each of three compiler legs.
+
+The serial build passed the service and import checks. The VxD linked
+with zero warnings. Reading its LE object table gave 2045h, 2047h and
+2045h, in that order. Loading this build and opening a port remain
+guest readings.

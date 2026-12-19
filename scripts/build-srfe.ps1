@@ -112,6 +112,7 @@ $Out = (Resolve-Path -LiteralPath $Out).Path
 $old = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
 $script:log = ""
+. (Join-Path $PSScriptRoot "vxd-link.ps1")
 
 function Run([string]$Exe, [string[]]$Arguments) {
     [System.IO.File]::AppendAllText($script:log, "$Exe " + ($Arguments -join " ") + "`r`n")
@@ -212,7 +213,7 @@ function Check-Vxd([string]$Path) {
         throw "rdcusrpd.vxd: expected an LE image with inline services only"
     }
     $objects = $h + (& $u32 ($h + 0x40))
-    $count = & $u32 ($h + 0x44)
+    Assert-VxdObjectFlags $Path $d $objects (& $u32 ($h + 0x44))
     $pages = $h + (& $u32 ($h + 0x48))
     $pageSize = & $u32 ($h + 0x28)
     $data = & $u32 ($h + 0x80)
@@ -234,25 +235,23 @@ function Check-Vxd([string]$Path) {
         throw "rdcusrpd.vxd: expected the RDCUSRPD DDB with no device id or services"
     }
 
+    # Only object 1 holds code. The loader also requires execute permission
+    # on the data and const objects.
     $services = @{}
-    for ($n = 0; $n -lt $count; $n++) {
-        $obj = $objects + 24 * $n
-        if (((& $u32 ($obj + 8)) -band 4) -eq 0) { continue }
-        $first = & $u32 ($obj + 12)
-        $length = & $u32 $obj
-        $code = New-Object byte[] $length
-        for ($offset = 0; $offset -lt $length; $offset += $pageSize) {
-            $page = $pages + 4 * ($first - 1 + $offset / $pageSize)
-            $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
-            $src = $data + ($number - 1) * $pageSize
-            [Array]::Copy($d, $src, $code, $offset, [Math]::Min($pageSize, $length - $offset))
-        }
-        for ($offset = 0; $offset -lt $length - 1; $offset++) {
-            if ($code[$offset] -ne 0xcd -or $code[$offset + 1] -ne 0x20) { continue }
-            $id = [BitConverter]::ToUInt32($code, $offset + 2)
-            $services[("{0:X8}" -f $id)] = $true
-            $offset += 5
-        }
+    $first = & $u32 ($objects + 12)
+    $length = & $u32 $objects
+    $code = New-Object byte[] $length
+    for ($offset = 0; $offset -lt $length; $offset += $pageSize) {
+        $page = $pages + 4 * ($first - 1 + $offset / $pageSize)
+        $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
+        $src = $data + ($number - 1) * $pageSize
+        [Array]::Copy($d, $src, $code, $offset, [Math]::Min($pageSize, $length - $offset))
+    }
+    for ($offset = 0; $offset -lt $length - 1; $offset++) {
+        if ($code[$offset] -ne 0xcd -or $code[$offset + 1] -ne 0x20) { continue }
+        $id = [BitConverter]::ToUInt32($code, $offset + 2)
+        $services[("{0:X8}" -f $id)] = $true
+        $offset += 5
     }
     $lists = Join-Path $PSScriptRoot "imports"
     $allow = @(Get-Content -LiteralPath "$lists\rdcusrpd.services" | Where-Object { $_ -match '^[0-9A-F]{8} ' })
@@ -295,17 +294,11 @@ try {
     [void](Run "$vc\CL.EXE" ($cfvx + @("/Fo$o", $SourceVx)))
     $objs += $o
     $stub = "$Dir86\rdcusrpd"
-    $vxdKit = "$Ddk98\all\BINS_DDK"
-    foreach ($dll in @("MSPDB50.DLL", "MSDIS109.DLL")) {
-        Copy-Item -LiteralPath "$vxdKit\BIN_$dll" -Destination "$Dir86\$dll" -Force
-    }
-    $env:PATH = "$Dir86;$env:PATH"
     # Link the publisher's pure validator without the port engine.
     [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSR_ENTRY_ONLY", "/Fo$Dir86\rdcusrpe.obj", "$Serial\rdcusrvp.c")))
     [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSRPD_VXD", "/Fo$stub.obj", "$Serial\rdcusrpd.c")))
-    [void](Run "$vxdKit\BIN_LINK.EXE" @("/nologo", "/VXD", "/NODEFAULTLIB",
-        "/OPT:REF", "/DEF:$Serial\rdcusrpd.def", "/MAP:$stub.map", "/OUT:$stub.vxd",
-        "$stub.obj", "$Dir86\rdcusrpe.obj"))
+    Link-CheckedVxd "$vc\LINK.EXE" "$stub.vxd" "$stub.map" (
+        @("/OPT:REF", "/DEF:$Serial\rdcusrpd.def", "$stub.obj", "$Dir86\rdcusrpe.obj")) -NoBss
     Check-Vxd "$stub.vxd"
     Write-Host ("  x86\rdcusrpd.vxd {0} bytes, SHA-256 {1}" -f
         (Get-Item -LiteralPath "$stub.vxd").Length,
