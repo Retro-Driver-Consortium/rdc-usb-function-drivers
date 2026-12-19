@@ -518,10 +518,13 @@ static void GoneDevice(int ended)
             st = BridgeAttach(&number);
             CHECK(st == RDCUCL_OK && number == 0);
             CHECK(!Br.Gone && !Br.Glue.Dev.gone && Br.Glue.Dev.caps == caps);
-            for (i = 0; i < 2; i++)
-                CHECK(aeng_ctl(stream[i], AC_START, 0) == WINE_OK);
+            for (i = 0; i < 2; i++) {
+                Rings[i].Header.flags &= ~RF_GONE;
+                CHECK(aeng_ctl(stream[i], AC_START, 0) == WINE_NODEV);
+                CHECK(aeng_ctl(stream[i], AC_CLOSE, 0) == WINE_OK);
+            }
             (void)BridgeWork();
-            CHECK(Br.Dir[0].Running && Br.Dir[1].Running);
+            CHECK(!Br.Dir[0].Running && !Br.Dir[1].Running);
         }
     }
     Finish();

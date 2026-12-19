@@ -52,7 +52,7 @@ static struct winring *OrdinaryRing(u32 at) { return at == 1 ? &Producer.Ring : 
 
 static int Start(struct adev *a, int dir)
 {
-    CK(!dir && a == &Output[0]);
+    CK(a == &Output[0] && (dir == 0 || (a->caps & WINAC_IN)));
     Starts++;
     return 0;
 }
@@ -404,6 +404,97 @@ static void PcmRollover(u32 first)
     aeng_shutdown();
 }
 
+/* Seven frames make the ring size a non-divisor of 2^32 in all three formats. */
+static void StreamRollover(u32 bits, u32 ch, int dir)
+{
+    static const s16 left[] = { 0x1234, 0x2345, 0x3456, 0x4567, 0x5678, 0x6789 };
+    static const s16 right[] = { 0x1357, 0x2468, 0x3579, 0x468A, 0x579B, 0x68AC };
+    struct winring *r = &Producer.Ring;
+    u32 bs = bits / 8, frame = bs * ch, start = 0UL - (4 + frame);
+    u32 i, id = 0;
+    struct adev *a = &Output[0];
+
+    Fresh(0);
+    r->size = frame * 7;
+    r->rd = r->wr = start;
+    if (dir) {
+        a->caps |= WINAC_IN;
+        a->in = a->out;
+    }
+    CK(aeng_open(0, dir, 1, 48000, bits, ch, 0, &id) == WINE_OK);
+    CK(aeng_ctl(id, AC_START, 0) == WINE_OK);
+    for (i = 0; i < sizeof(left) / sizeof(left[0]); i++) {
+        u32 off = ((i + 6) % 7) * frame;
+        u8 pcm[6] = { 0, 0, 0, 0, 0, 0 };
+        int reset = i == 5;
+        if (reset) {
+            r->rd = r->wr = 1;
+            start = 1 - i * frame;
+            off = frame;
+        }
+        pcm[bs - 2] = (u8)left[i];
+        pcm[bs - 1] = (u8)(left[i] >> 8);
+        if (ch == 2) {
+            pcm[frame - 2] = (u8)right[i];
+            pcm[frame - 1] = (u8)(right[i] >> 8);
+        }
+        if (dir) {
+            s16 samples[2];
+            samples[0] = left[i];
+            samples[1] = ch == 2 ? right[i] : left[i];
+            memcpy(Samples[0] + i * 4, samples, sizeof(samples));
+            Position = (i + 1) * 4;
+            aeng_poll();
+            Check(!memcmp(Producer.Data + off, pcm, frame),
+                  reset ? "capture resynchronises to the next frame"
+                        : "capture preserves exact PCM through counter wrap", __LINE__);
+            CK(r->wr == start + (i + 1) * frame && r->pos == r->wr);
+            r->rd = r->wr;
+        } else {
+            s16 samples[2];
+            memcpy(Producer.Data + off, pcm, frame);
+            r->wr = start + (i + 1) * frame;
+            Position = LEAD - LEAD / 3 + (i + 1) * 4;
+            aeng_poll();
+            memcpy(samples, Samples[0] + LEAD + i * 4, sizeof(samples));
+            Check(samples[0] == left[i] && samples[1] == (ch == 2 ? right[i] : left[i]),
+                  reset ? "playback resynchronises to the next frame"
+                        : "playback preserves exact PCM through counter wrap", __LINE__);
+            CK(r->rd == r->wr);
+        }
+    }
+    aeng_shutdown();
+}
+
+static void RemovedStream(void)
+{
+    u32 id = 0;
+    struct adev *a = &Output[0];
+    Fresh(0);
+    CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK);
+    Producer.Ring.flags = RF_GONE;
+    Check(aeng_ctl(id, AC_START, 0) == WINE_NODEV,
+          "start refuses a ring marked gone", __LINE__);
+    Producer.Ring.flags = 0;
+    a->gone = 1;
+    Check(aeng_ctl(id, AC_START, 0) == WINE_NODEV,
+          "start refuses a removed device with playback capability", __LINE__);
+    a->gone = 0;
+    aeng_remove(a);
+    CK(a->gone && (Producer.Ring.flags & RF_GONE));
+    CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV);
+    CK(!a->out.running && Starts == 1);
+    CK(adev_register(a) == 0);
+    Producer.Ring.flags = 0;
+    Check(aeng_ctl(id, AC_START, 0) == WINE_NODEV,
+          "start refuses a stale handle after re-registration", __LINE__);
+    CK(!a->out.running && Starts == 1);
+    CK(aeng_ctl(id, AC_CLOSE, 0) == WINE_OK);
+    CK(aeng_ctl(id, AC_START, 0) == WINE_BADFN);
+    CK(!aeng_busy(a, 0));
+    aeng_shutdown();
+}
+
 static void QueueCounters(void)
 {
     unsigned i;
@@ -490,6 +581,13 @@ int main(int argc, char **argv)
     PartialOverwrite();
     PcmRollover(4);
     PcmRollover(8);
+    StreamRollover(24, 2, 0);
+    StreamRollover(16, 2, 0);
+    StreamRollover(24, 1, 0);
+    StreamRollover(24, 2, 1);
+    StreamRollover(16, 2, 1);
+    StreamRollover(24, 1, 1);
+    RemovedStream();
     QueueCounters();
     Disabled();
     printf("rdcuaubq: %u checks, %u failures\n", Checks, Failures);

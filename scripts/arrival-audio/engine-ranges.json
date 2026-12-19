@@ -551,16 +551,17 @@
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
    "lines": [
-    546,
+    545,
     546
    ],
-   "sha1": "894573f60747515128fffd1ba4d010762f057bc9",
+   "sha1": "81647cb63e530e8a0e4b82cc3a8eae31254c0f59",
    "text": [
-    "        if (!s->used || !s->rt || s->dev != a->index) continue;",
+    "        u32 n, off, wr, pending;",
+    "        if (!s->used || s->removed || !s->rt || s->dev != a->index) continue;",
     "        r = ringp(s);",
     "        if (!r) continue;"
    ],
-   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation."
+   "reason": "Separate the lookup from the condition while preserving short-circuit evaluation. Record 0105, section 10: Track the write offset when padding or capturing PCM."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1009,19 +1010,23 @@
    "reason": "As above (question 473)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     1206,
     1206
    ],
    "sha1": "d0bf9a5fbac9ea851b88c124e30ddadf53325097",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
    "text": [
-    "        if (a && !AE_HAS(a, s->dir)) return WINE_NODEV;",
-    "        if (a && !a->gone) hw_start(a, s->dir);"
+    "        if (s->removed || !a || a->gone || !AE_HAS(a, s->dir) ||",
+    "            (r && (r->flags & RF_GONE))) {",
+    "            s->running = 0;",
+    "            return WINE_NODEV;",
+    "        }",
+    "        hw_start(a, s->dir);"
    ],
-   "reason": "A stream is not started on a direction its device no longer has: a function attached again can come back with one side only, and its stream of the other side stays open (record 0017, section 10.1)."
+   "reason": "A stream is not started on a direction its device no longer has: a function attached again can come back with one side only, and its stream of the other side stays open (record 0017, section 10.1). Record 0105, section 10: Refuse START for a gone device, a gone ring, or a retired handle."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1374,20 +1379,21 @@
    "reason": "The file's name here and its origin; the generator named is WINUSB 1.4-pre's."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     129,
     129
    ],
    "sha1": "873bad53dc8e2fcfaab22c68d802495b51fd3806",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
    "text": [
     "    if (s->bridge_size)",
     "        return r && r->magic == WINRING_MAGIC && r->size == s->bridge_size ? r : NULL;",
-    "    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return NULL;"
+    "    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) ||",
+    "        !r->size || r->size % s->fsz) return NULL;"
    ],
-   "reason": "Accept the host ring magic with the WINUSB default (record 0105). The bridge always uses the producer wire magic. Recheck the ring header size against the validated PCM size during timer service between polls."
+   "reason": "Accept the host ring magic with the WINUSB default (record 0105). The bridge always uses the producer wire magic. Recheck the ring header size against the validated PCM size during timer service between polls. Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1731,29 +1737,32 @@
    ]
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     378,
     381
    ],
    "sha1": "e604ae2515ea6ba5f5c2cfa20c0fc929e2cb0d1b",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
    "text": [
     "    u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;",
-    "    u32 wr = r->wr, pending = wr - rd, avail, off, i, bs = s->bits / 8;",
+    "    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;",
     "    u8 *d = s->data ? s->data : (u8 *)r + 32;",
     "    if (s->bridge_size && (rd & 3)) return 0;",
-    "    if (s->bridge_size && pending > size) {",
+    "    off = ring_offset(&s->rd, rd, size, s->fsz);",
+    "    if (pending > size) {",
+    "        u32 skip = pending - size;",
     "        /* A partially overwritten frame is no longer safe to decode. */",
-    "        r->rd = rd = ((wr - size) + 3) & ~3UL;",
-    "        pending = wr - rd;",
+    "        skip += (s->fsz - skip % s->fsz) % s->fsz;",
+    "        r->rd = ring_advance(&s->rd, skip);",
+    "        pending -= skip;",
+    "        off = s->rd.off;",
     "    }",
     "    avail = pending / s->fsz;",
-    "    if ((u32)n > avail) n = (int)avail;",
-    "    off = rd % size;"
+    "    if ((u32)n > avail) n = (int)avail;"
    ],
-   "reason": "Reject misaligned bridge cursors, skip to the first complete retained frame after an overrun, and decode only complete frames (record 0105, section 9)."
+   "reason": "Reject misaligned bridge cursors, skip to the first complete retained frame after an overrun, and decode only complete frames (record 0105, section 9). Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1770,20 +1779,331 @@
    "reason": "Wrap the offset at the validated PCM size for a bridge stream (record 0105, section 9)."
   },
   {
+   "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
    "lines": [
     506,
     506
    ],
    "sha1": "976df7d5693ca82eb5b71210096aecc24bd180cf",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
    "text": [
     "        in = r->wr - r->rd;",
-    "        if (s->bridge_size && in > s->bridge_size) in = s->bridge_size;",
+    "        size = s->bridge_size ? s->bridge_size : r->size;",
+    "        if (in > size) in = size;",
     "        in /= s->fsz;"
    ],
-   "reason": "Cap the reported bridge playback backlog at the validated PCM extent when estimating available output frames (record 0105, section 9)."
+   "reason": "Cap the reported bridge playback backlog at the validated PCM extent when estimating available output frames (record 0105, section 9). Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    20,
+    20
+   ],
+   "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+   "text": [
+    "",
+    "struct ring_cursor {",
+    "    u32 count, off, size;",
+    "};",
+    ""
+   ],
+   "reason": "Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    22,
+    22
+   ],
+   "sha1": "2d8e3b35bcdc66dbf6d27e86b1fc191fcf6c5d8c",
+   "text": [
+    "    u8 used, dir, running, dev;",
+    "    u8 removed;                     /* this handle has outlived its device */",
+    "    struct ring_cursor rd, wr;"
+   ],
+   "reason": "Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    130,
+    130
+   ],
+   "sha1": "0857b1d1a88787b4bfa64678f27b4ceb5571a85c",
+   "text": [
+    "    return r;",
+    "}",
+    "",
+    "static u32 ring_offset(struct ring_cursor *c, u32 count, u32 size, u32 frame)",
+    "{",
+    "    if (c->size != size || c->count != count) {",
+    "        u32 off = count % size;",
+    "        /* A program rewrote the counter. Resynchronise to the next frame",
+    "           boundary at or after that offset, wrapping at the end of the ring. */",
+    "        off += (frame - off % frame) % frame;",
+    "        c->off = off == size ? 0 : off;",
+    "        c->count = count;",
+    "        c->size = size;",
+    "    }",
+    "    return c->off;",
+    "}",
+    "",
+    "static u32 ring_advance(struct ring_cursor *c, u32 n)",
+    "{",
+    "    u32 tail = c->size - c->off;",
+    "    c->off = n < tail ? c->off + n : (n - tail) % c->size;",
+    "    c->count += n;",
+    "    return c->count;"
+   ],
+   "reason": "Record 0105, section 10: Keep frame-aligned PCM offsets and resynchronise after a counter rewrite."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    342,
+    342
+   ],
+   "sha1": "14eab9f3614d84b0f0776fc8de5ecc35aa0eac3e",
+   "text": [
+    "            streams[i].running = 0;",
+    "            streams[i].removed = 1;"
+   ],
+   "reason": "Record 0105, section 10: Retire stream handles when their device is removed."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    398,
+    398
+   ],
+   "sha1": "b797d293d702a9bdd856d781d49c45f0bb52db4a",
+   "text": [
+    "    u32 off = s->rd.off, k;"
+   ],
+   "reason": "Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    430,
+    431
+   ],
+   "sha1": "fd34f9f220c65d8a85718affad599f1894503f18",
+   "text": [
+    "        if (used) {",
+    "            u32 n = (u32)used * s->fsz;",
+    "            if (s->ds == DS_PRIMARY) ds_taken(s, r, n);",
+    "            r->rd = ring_advance(&s->rd, n);",
+    "        }"
+   ],
+   "reason": "Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    504,
+    504
+   ],
+   "sha1": "d6254e3412508f799e2c75653af45d565ef1021d",
+   "text": [
+    "        u32 in, outf, size;"
+   ],
+   "reason": "Record 0105, section 10: Advance playback by whole frames, including overrun recovery."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    547,
+    548
+   ],
+   "sha1": "ba2fc71b0653868a5282a324b35ec267df0fe347",
+   "text": [
+    "        wr = r->wr;",
+    "        pending = wr - r->rd;",
+    "        if (pending >= r->size) continue;",
+    "        n = MIN(s->rate * ms / 1000 * s->fsz, r->size - pending);"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    549,
+    549
+   ],
+   "sha1": "12089e9fb616c46b0657b3172f2b49652e74d33c",
+   "text": [
+    "        n -= n % s->fsz;",
+    "        off = ring_offset(&s->wr, wr, r->size, s->fsz);"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    551,
+    553
+   ],
+   "sha1": "989900687484cdfbc8da81b17d0881265d8855fc",
+   "text": [
+    "            u32 k = MIN(r->size - off, n);"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    555,
+    555
+   ],
+   "sha1": "91d74bcda5779fc83f03b12249de3d9f9edf0bbb",
+   "text": [
+    "            r->wr = ring_advance(&s->wr, k);",
+    "            off = s->wr.off;"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    613,
+    613
+   ],
+   "sha1": "d92494bf7cce5981e4c963e1369e7ecf2dd8f51b",
+   "text": [
+    "    u32 bs = s->bits / 8, wr = r->wr, size = r->size;",
+    "    u32 off = ring_offset(&s->wr, wr, size, s->fsz);"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    619,
+    619
+   ],
+   "sha1": "8cd70442b71052334f51683bbb5945acb6bb46d8",
+   "text": [
+    "            if (wr - r->rd > size - s->fsz) {"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    623,
+    623
+   ],
+   "sha1": "732632f193029190e7babf9efa3ee73a4070d07b",
+   "text": [
+    "            d = (u8 *)r + 32 + off;"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    632,
+    633
+   ],
+   "sha1": "96b2cf14b63d2b455fc08701ff5ad478bcb224ba",
+   "text": [
+    "            wr = ring_advance(&s->wr, s->fsz);",
+    "            off = s->wr.off;",
+    "            r->pos = r->wr = wr;"
+   ],
+   "reason": "Record 0105, section 10: Track the write offset when padding or capturing PCM."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    672,
+    672
+   ],
+   "sha1": "71400a8939e59d57db80a707328b95ed62ad2adc",
+   "text": [
+    "        if (streams[i].used && !streams[i].removed &&",
+    "            streams[i].dev == a->index && streams[i].dir == dir) return 1;"
+   ],
+   "reason": "Record 0105, section 10: Retired handles no longer keep a device busy."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    938,
+    938
+   ],
+   "sha1": "e7a929194a8a7c92dac32fdd02a2e202c340e87f",
+   "text": [
+    "    s->fsz = bits / 8 * ch;",
+    "    s->rd.size = 0;"
+   ],
+   "reason": "Record 0105, section 10: Validate the ring for its frame size and resynchronise on a format change."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1181,
+    1181
+   ],
+   "sha1": "6e9b1bc5d10ab7c8d5f45413dd92e233bb21e37d",
+   "text": [
+    "    if (!r) return WINE_BADFN;"
+   ],
+   "reason": "Record 0105, section 10: Validate the ring for its frame size and resynchronise on a format change."
+  },
+  {
+   "dest": "src/class/audio/rdcuauen.c",
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "kind": "replace",
+   "lines": [
+    1213,
+    1213
+   ],
+   "sha1": "51180bd6b11f302f82b25ae541b8c3d90ac8d762",
+   "text": [
+    "        s->running = 0;",
+    "        s->rd.size = s->wr.size = 0;"
+   ],
+   "reason": "Record 0105, section 10: Resynchronise the PCM offsets on reset."
   }
  ]
 }

@@ -73,6 +73,21 @@ $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, the file it alters (rdcuaucl.c
 # unless File gives another), and its edits (fragment, replacement).
 $Mutants = @(
+    @{ Name = "playback-counter-modulo"; Rule = "playback loses its ring offset at counter wrap"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "playback preserves exact PCM through counter wrap";
+       Edits = @(, @("    avail = pending / s->fsz;", "    off = r->rd % size;$NL    avail = pending / s->fsz;")) },
+    @{ Name = "capture-counter-modulo"; Rule = "capture loses its ring offset at counter wrap"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "capture preserves exact PCM through counter wrap";
+       Edits = @(, @("            d = (u8 *)r + 32 + off;", "            off = wr % r->size;$NL            d = (u8 *)r + 32 + off;")) },
+    @{ Name = "start-ignores-gone-device"; Rule = "start accepts a device marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "start refuses a removed device with playback capability";
+       Edits = @(, @("if (s->removed || !a || a->gone || !AE_HAS(a, s->dir) ||", "if (s->removed || !a || !AE_HAS(a, s->dir) ||")) },
+    @{ Name = "start-ignores-gone-ring"; Rule = "start accepts a ring marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "start refuses a ring marked gone";
+       Edits = @(, @(" ||${NL}            (r && (r->flags & RF_GONE))", "")) },
+    @{ Name = "start-revives-stale-handle"; Rule = "re-registration revives an old stream"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "start refuses a stale handle after re-registration";
+       Edits = @(, @("if (s->removed || !a || a->gone", "if (!a || a->gone")) },
     @{ Name = "sound-no-peer-check"; Rule = "a peer with the wrong magic is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "!aeng_busy(&Output[0], 0) && !Published.state && Published.beat == 2";
        Edits = @(, @("p && p->magic == WINBR_MAGIC", "p != NULL")) },
@@ -161,10 +176,10 @@ $Mutants = @(
        Edits = @(, @("    if (s->bridge_size && (rd & 3)) return 0;", "")) },
     @{ Name = "sound-excess-pcm"; Rule = "overwritten PCM remains in the reported backlog"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Producer.Ring.wr - Producer.Ring.rd <= RING_SIZE";
-       Edits = @(, @("    if (s->bridge_size && pending > size) {", "    if (s->bridge_size && !pending) {")) },
+       Edits = @(, @("    if (pending > size) {", "    if (!pending) {")) },
     @{ Name = "sound-pcm-recovery-rounds-down"; Rule = "recovery plays a partially overwritten frame"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "first decoded frame survives the one-byte overwrite";
-       Edits = @(, @("((wr - size) + 3) & ~3UL", "(wr - size) & ~3UL")) },
+       Edits = @(, @("skip += (s->fsz - skip % s->fsz) % s->fsz;", "skip -= skip % s->fsz;")) },
     @{ Name = "sound-midi-out-wide-counter"; Rule = "output slot arithmetic fails at 32-bit rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Sent[i] == 0x70 + i";
        Edits = @(, @("(q->rd + n) % WINBR_MQ", "((u64)q->rd + n) % WINBR_MQ")) },

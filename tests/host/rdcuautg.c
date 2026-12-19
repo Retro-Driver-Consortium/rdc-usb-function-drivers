@@ -197,7 +197,8 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
     RdcuAuGlDetach(&G);
     CK(F.Stopped[0] == 1 && F.Stopped[1] == 1 && G.Dev.gone);
     CK(R[2].h.flags & RF_GONE);
-    CK(aeng_ctl(id, AC_START, 0) == WINE_OK && !G.Dev.in.running);   /* nothing plays to it */
+    CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV && !G.Dev.in.running);
+    CK(aeng_ctl(id, AC_CLOSE, 0) == WINE_OK);
     Bus[0] = 1;
     RdcuAuGlFill(&G, Bus, 1);
     CK(Bus[0] == 0);
@@ -270,6 +271,10 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
     CK(RdcuAuGlAttach(&G, &info, &Func) == 0);
     NewRing(1, 0x1000);
     CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK);
+    /* Exercise the direction check while the handle is still live. */
+    G.Dev.caps &= ~WINAC_OUT;
+    CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV);
+    G.Dev.caps |= WINAC_OUT;
     RdcuAuGlDetach(&G);
     info.Rate[0] = 0;                           /* back with its capture side alone */
     CK(RdcuAuGlAttach(&G, &info, &Func) == 0);
