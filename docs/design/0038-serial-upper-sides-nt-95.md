@@ -390,6 +390,14 @@ Recorded alternative (a): the image's named device `\Device\RdcuSerialVcomm` ans
 
 **Question 1463.** (d) as above; (a) the named device; (b) the image loads the stub. **Recommended: (d)**: one loader-independent path with nothing asked of another repository.
 
+The serial stub's ordinal 1 DDB in LE object 2 carries the active DDK's
+`DDK_VERSION` in `DDB_SDK_Version`. The DDK's plain C declaration leaves
+this field zero, and Windows 98 SE's loader rejected the resulting image.
+The stub retains its other descriptor fields, including an empty service
+table. The build checks the field against the kit value used to compile
+the stub. The host fixture accepts the correct version and rejects both
+zero and a different nonzero version.
+
 ### 11.3 The loaders
 
 98 first edition, 98 SE and ME: NTKERN loads the image, VCOMM loads the stub. 95 under `WINWDM.386`: the same, VCOMM being the same component; what `WINWDM.386` must do is the children it already makes for a hosted driver's `BusRelations` (rdc-winwdm record 0004, "Children"): a child whose INF names `DevLoader *vcomm`, started with no function driver. Whether it starts one is not read (V8). If it does not, the request goes to rdc-winwdm's roadmap with that one item and an owner, and 95 stays without ports from this side until it lands; there is no second registration path in the image for 95 (the image does not know its loader). 98 first edition is read in release 2 with the rest of its readings (9.2-R).

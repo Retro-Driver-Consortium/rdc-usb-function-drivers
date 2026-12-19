@@ -14,8 +14,21 @@
 #include "rdcusrvpg.h"
 
 void PdControl(void);
-Declare_Virtual_Device("RDCUSRPD", RDCUSRPD, PdControl, UNDEFINED_DEVICE_ID,
-                       UNDEFINED_INIT_ORDER, 0, 0, 0)
+/* Give the image check the kit value independently of the linked DDB. */
+#define PD_STRING_INNER(value) #value
+#define PD_STRING(value) PD_STRING_INNER(value)
+#pragma message("RDCUSRPD DDK_VERSION=" PD_STRING(DDK_VERSION))
+
+/* The plain declaration leaves the SDK version zero. The table form
+ * counts a null pointer argument as one service. */
+struct VxD_Desc_Block RDCUSRPD_DDB = {
+    0, DDK_VERSION, UNDEFINED_DEVICE_ID,
+    DDK_VERSION >> 8, DDK_VERSION & 0xFF, 0,
+    "RDCUSRPD", UNDEFINED_INIT_ORDER, (ULONG)PdControl,
+    0, 0, 0, 0, 0,                   /* API entries and reference data */
+    0, 0, 0, 0,                      /* service tables and previous DDB */
+    sizeof(struct VxD_Desc_Block), 'Rsv1', 'Rsv2', 'Rsv3'
+};
 
 typedef char PdRegistryConstants[
     RDCUSR_PD_DYN_DATA == HKEY_DYN_DATA &&

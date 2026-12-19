@@ -54,7 +54,7 @@ $check = $ast.Find({
 $checkStub = {
     $buildScripts = Split-Path -Parent $build
     . ([scriptblock]::Create($check.Extent.Text.Replace('$PSScriptRoot', '$buildScripts')))
-    Check-Vxd $image
+    Check-Vxd $image $sdkVersion
 }
 
 # A dynamic serial stub with the DDB in object 2 and one page per object.
@@ -78,7 +78,10 @@ foreach ($i in 0, 1, 2) {
     $stub[($table + 24 * $i + 12)] = $i + 1
     $stub[($pages + 4 * $i + 2)] = $i + 1
 }
-[Text.Encoding]::ASCII.GetBytes("RDCUSRPD").CopyTo($stub, $data + $pageSize + 12)
+$ddb = $data + $pageSize
+$sdkVersion = [uint16]0x040a
+[BitConverter]::GetBytes($sdkVersion).CopyTo($stub, $ddb + 4)
+[Text.Encoding]::ASCII.GetBytes("RDCUSRPD").CopyTo($stub, $ddb + 12)
 $at = $data
 foreach ($id in 0x00010061, 0x000100C2, 0x00010148, 0x00010149, 0x00010151, 0x002B0001) {
     $stub[$at] = 0xcd
@@ -101,6 +104,13 @@ function Run([string]$Exe, [string[]]$Arguments) {
 try {
     [IO.File]::WriteAllBytes($image, $stub)
     & $checkStub
+    $bad = $stub.Clone()
+    foreach ($version in 0, 0x0400) {
+        [BitConverter]::GetBytes([uint16]$version).CopyTo($bad, $ddb + 4)
+        [IO.File]::WriteAllBytes($image, $bad)
+        Reject $checkStub "DDB_SDK_Version"
+    }
+
     $stub[($table + 24 + 8)] = 0x43
     [IO.File]::WriteAllBytes($image, $stub)
     Reject $checkStub "flags for LE object 2"
@@ -139,7 +149,7 @@ try {
     foreach ($file in $image, $lib, $exp) {
         if (Test-Path -LiteralPath $file) { throw "failed link left $file" }
     }
-    Write-Host "VxD link checks: valid layout accepted, seven faults caught"
+    Write-Host "VxD link checks: valid layout accepted, nine faults caught"
 } finally {
     foreach ($file in $image, $map, $lib, $exp) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }

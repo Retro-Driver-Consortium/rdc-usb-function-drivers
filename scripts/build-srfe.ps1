@@ -204,7 +204,7 @@ function Surface([string]$List) {
     }
 }
 
-function Check-Vxd([string]$Path) {
+function Check-Vxd([string]$Path, [uint16]$SdkVersion) {
     $d = [IO.File]::ReadAllBytes($Path)
     $h = [BitConverter]::ToInt32($d, 0x3c)
     $u32 = { param($at) [BitConverter]::ToUInt32($d, $at) }
@@ -223,7 +223,10 @@ function Check-Vxd([string]$Path) {
         $d[$entry] -ne 1 -or $d[$entry + 1] -ne 3) {
         throw "rdcusrpd.vxd: expected a dynamic VxD with a 32-bit DDB export"
     }
-    $ddbObj = $objects + 24 * ([BitConverter]::ToUInt16($d, $entry + 2) - 1)
+    if ([BitConverter]::ToUInt16($d, $entry + 2) -ne 2) {
+        throw "rdcusrpd.vxd: expected the DDB in LE object 2"
+    }
+    $ddbObj = $objects + 24
     $ddbOffset = & $u32 ($entry + 5)
     $page = $pages + 4 * ((& $u32 ($ddbObj + 12)) - 1 + [Math]::Floor($ddbOffset / $pageSize))
     $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
@@ -233,6 +236,12 @@ function Check-Vxd([string]$Path) {
         [BitConverter]::ToUInt16($d, $ddb + 6) -ne 0 -or
         (& $u32 ($ddb + 48)) -ne 0 -or (& $u32 ($ddb + 52)) -ne 0) {
         throw "rdcusrpd.vxd: expected the RDCUSRPD DDB with no device id or services"
+    }
+
+    $actualVersion = [BitConverter]::ToUInt16($d, $ddb + 4)
+    if ($actualVersion -eq 0 -or $actualVersion -ne $SdkVersion) {
+        throw ("rdcusrpd.vxd: DDB_SDK_Version is 0x{0:X4}, expected nonzero kit value 0x{1:X4}" -f
+            $actualVersion, $SdkVersion)
     }
 
     # Only object 1 holds code. The loader also requires execute permission
@@ -296,10 +305,13 @@ try {
     $stub = "$Dir86\rdcusrpd"
     # Link the publisher's pure validator without the port engine.
     [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSR_ENTRY_ONLY", "/Fo$Dir86\rdcusrpe.obj", "$Serial\rdcusrvp.c")))
-    [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSRPD_VXD", "/Fo$stub.obj", "$Serial\rdcusrpd.c")))
+    $stubCompile = Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSRPD_VXD", "/Fo$stub.obj", "$Serial\rdcusrpd.c"))
+    $sdkLine = @($stubCompile -cmatch '^RDCUSRPD DDK_VERSION=0x[0-9A-Fa-f]+$')
+    if ($sdkLine.Count -ne 1) { throw "rdcusrpd.vxd: missing or ambiguous kit DDK_VERSION" }
+    $sdkVersion = [Convert]::ToUInt16(($sdkLine[0] -split '=')[1], 16)
     Link-CheckedVxd "$vc\LINK.EXE" "$stub.vxd" "$stub.map" (
         @("/OPT:REF", "/DEF:$Serial\rdcusrpd.def", "$stub.obj", "$Dir86\rdcusrpe.obj")) -NoBss
-    Check-Vxd "$stub.vxd"
+    Check-Vxd "$stub.vxd" $sdkVersion
     Write-Host ("  x86\rdcusrpd.vxd {0} bytes, SHA-256 {1}" -f
         (Get-Item -LiteralPath "$stub.vxd").Length,
         (Get-FileHash -Algorithm SHA256 -LiteralPath "$stub.vxd").Hash.ToLowerInvariant())
