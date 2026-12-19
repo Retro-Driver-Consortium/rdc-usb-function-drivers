@@ -300,3 +300,58 @@ Each is a question of `docs/roadmap.md` with the same number, decided under the 
 - **734. How the VCOMM side is checked** (section 10.8): (a).
 - **1250. A read waiting at the removal on VCOMM** (section 10.9): (a).
 - **1251. A close while the port leaves on VCOMM** (section 10.10): (a).
+
+## 11. A port driver VxD for VCOMM: ports of the system's own kind (questions 1462 to 1465)
+
+**What is wrong now.** Section 10 adds each port to VCOMM from the image itself (`_VCOMM_Add_Port` with the reference data of the one `DC_Initialize` call made for devnode 0, record 0013, section 7.1, unknown 1). The reading behind it found that VCOMM calls nothing of the image for a child devnode of class Ports that has no `PortDriver`. The result is what `docs/using/serial-ports.md` admits: the number is not coordinated with the system's other COM ports (a port can be given a number the computer already has), is not kept for an adapter, the port has no `PortName`, `FriendlyName` or `SERIALCOMM` entry, and programs that enumerate ports through Device Manager, `serialui.dll`'s pages or the registry do not see it. Record 0013, section 7 (from `usbcom.c` 266-446) called for those entries and section 10.3 left them out.
+
+**What the reference does** (USBWIN 1.3's `ser9x.c`, `usbwcom.asm` and `USBWINP.INF`, read only, facts taken): each device has a devnode of class Ports with `DevLoader *vcomm` and `PortDriver` a small dynamic VxD. The driver writes `PortName` and `FriendlyName` into the devnode's hardware key. VCOMM loads the VxD when a program opens the port; the VxD does one thing at `Sys_Dynamic_Device_Init`: it asks the main driver to call `_VCOMM_Register_Port_Driver` with its `DriverControl`. VCOMM then calls `DriverControl` with `DC_Initialize` for each devnode that names the VxD, with the devnode's `PortName`, and the driver answers `_VCOMM_Add_Port(reference data, PortOpen, name)`. All port functions are in the main driver. WINUSB 1.4-pre's `ser9x.c` is read for comparison; it registers directly from its static VxD, which has the devices.
+
+### 11.1 The parts
+
+- **`rdcusrpd.vxd`** (a draft name; `rdcusrpd`: `rdcu`-family `sr` of the serial files, `pd` port driver; to be checked against rdc-usb-windows's `docs/names-to-avoid.md` before it is built and decided by the maintainers): a dynamic VxD of a few lines, built with the 98 DDK's VxD tools, with no device id (no services, so no entry in the VxD id registry) and no engine, queue, port function or state. Its `Sys_Dynamic_Device_Init` fetches the image's `DriverControl` address (11.2) and passes it to `_VCOMM_Register_Port_Driver`; it answers failure (carry set) when it cannot, so VCOMM drops the port. It is placed in the system's VxD folder by the INF.
+- **The image** (`rdcuser.sys`) keeps everything else, in one place: the core, `DriverControl`, `PortOpen` and the port functions (`rdcusrvp.c`, `rdcusrvx.c`). Nothing is duplicated; the VxD calls `_VCOMM_Register_Port_Driver` on the image's behalf and VCOMM then calls the image's code directly (one flat ring-0 space on 9x, record 0013, section 7.1). The call to `_VCOMM_Add_Port` with devnode 0's reference data and its once-only registration (section 10.3) go; `DriverControl` answers each `DC_Initialize` for a devnode by adding that devnode's name.
+- **The Ports-class child devnode** of question 182 stays and gains `PortDriver` (11.4).
+
+### 11.2 How the VxD reaches the image (question 1463)
+
+(a) The image's named device `\Device\RdcuSerialVcomm` (section 10.2, never deleted, the image's pin) takes one `DeviceIoControl` that returns the address of `DriverControl` and a version; the VxD opens it by name through NTKERN's file services, the way `usbcomv.c` reached `USBCOM.SYS` (its three NTKERN file services, record 0013, section 3 table), and closes it again. Neither side keeps a pointer to the other beyond that call. This is the one shared mechanism for all three systems.
+Unknowns, each read in a guest before the side is called done (V4 to V6): V4, that a dynamic VxD loaded by VCOMM at an open can call those NTKERN services at `Sys_Dynamic_Device_Init`; V5, that VCOMM keeps calling `DriverControl` after the VxD's init returns and that the image stays loaded (question 183's pin); V6, that VCOMM loads the VxD at the first open of the port and not before, so the image is up first. If V4 fails, the fallback is (b): the image loads the VxD itself through VXDLDR when its first port arrives and calls a service of the VxD with the address; this needs a VxD id from the registry (next free after 6D43h). That is not preferred: VCOMM's own load is the system's path, and a second route is a duplicate.
+
+**Question 1463.** (a) As above; (b) the image loads the VxD and hands it the address; (c) the VxD holds a copy of the port functions as USBWIN's does (no: there the main driver is a VxD, here it is a WDM image). **Recommended: (a)**: the system loads the VxD as it does for every port driver, and nothing is duplicated.
+
+### 11.3 The loaders
+
+98 first edition, 98 SE and ME: NTKERN loads the image; VCOMM loads the VxD. 95 under `WINWDM.386`: VCOMM exists on 95 and loads the VxD the same way (same INF key, the Windows 95 DDK's `_VCOMM_Register_Port_Driver`); what is different is the call at 11.2, because `WINWDM.386` is rdc-winwdm's loader and must give the VxD the same file-service entries NTKERN has, or an equivalent service naming the device; this is a request to rdc-winwdm and is not made in this repository (record 0034's table, R1 to R3, is the model). Until it answers, 95 stays as section 10.7 has it (V1 to V3) and gets no child devnode. 98 first edition is read in release 2 with the rest of its readings (9.2-R).
+
+### 11.4 The child devnode, names and numbers (question 1464)
+
+The front end's registry part (`rdcusrwd.c`, the part section 10.3 left out) makes one child devnode of class Ports for each port it serves: `DevLoader *vcomm`, `PortDriver rdcusrpd.vxd`, `PortSubClass 01`, `ConfigDialog serialui.dll`, `EnumPropPages serialui.dll,EnumPropPages`, the hardware key's `PortName` and `FriendlyName`, and `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM` while the port lives. The number is chosen when the child is first made:
+
+1. an adapter that already has a `PortName` in its child's hardware key keeps it, if the number is not now taken by a port that is not its own (kept for the adapter: the child's key is the system's own record per device instance, and an adapter on the same port of the same hub, or with a serial number, comes back to it);
+2. otherwise the lowest number at or above `RdcUsbSerialMinPort` that is neither a value of `SERIALCOMM`, nor the `PortName` of any devnode of class Ports under `Enum`, nor held by a port of this side; written to `PortName` at once.
+
+The pure chooser (`AcChoosePort`) gains the list of numbers in use as an argument and is tested on the host; the registry reads are the front end's and are tested over the test kernel's fake registry. A number that is taken later by another device is that device's affair: the system's own installer reads the same `PortName` values.
+
+**Question 1464.** (a) As above; (b) the number chosen by the side alone as now. **Recommended: (a)**: (b) is the shortcoming this section removes.
+
+### 11.5 The switch, Win16 and the DOS box (question 1465)
+
+- **`RdcUsbSerialVcomm`** stays as the additional switch of question 728: the platform check still gates the side, and the value 1 (written by `rdcuser9.inf`) turns it on; with it off no child devnode is made, so VCOMM never loads the VxD.
+- **Win16 `COMM.DRV`:** VCOMM serves Win32 `CreateFile` and Win16 `OpenComm` through the same port driver, by name; a port registered as above is reached by both. Read in a guest: a 16-bit program's `OpenComm("COMn")`, `ReadComm`, `WriteComm` and `CloseComm`.
+- **A program in a DOS box** that talks to the UART's I/O ports or INT 14h: not served. VCOMM and VCD virtualise an I/O-based port; a port with no I/O range has nothing to virtualise, and a virtual UART in a VxD would be another driver. It is a limit of what the system offers a port with no I/O resources, recorded with that reason in `docs/using/serial-ports.md` (draft, for approval).
+
+**Question 1465.** (a) As above; (b) also a virtual UART for the DOS box. **Recommended: (a)**.
+
+### 11.6 The installation file
+
+`rdcuser9.inf`: a `CopyFiles` of `rdcusrpd.vxd` to the system's VxD folder; the child's `AddReg` as 11.4 in place of the child's present keys; the child's own model for the hardware id the front end gives it (a draft, `RDCUSER\PORT`, to be decided with the names); the existing ids, model and `RdcUsbSerialVcomm` unchanged. `scripts/check-serinf.py` holds the new lines to the code. The VxD's build joins `scripts/build-srfe.ps1` (98 DDK, the toolchain of `rdcusrvx.c`) and its import check is the VxD's service list: `_VCOMM_Register_Port_Driver` and the NTKERN file services, checked against Windows 98 first edition and Second Edition.
+
+### 11.7 How it is checked
+
+Host, red first: the chooser against a list in use and a kept number; the front end's registry part over the test kernel (names, `SERIALCOMM`, a taken number, the same adapter again); `DriverControl` adding one name for each `DC_Initialize` and a repeat adding nothing twice; the existing `rdcusrvt.c` port tests unchanged; the INF check. The VxD: built, imports checked. Guest legs, for main to schedule on box 3: 98 SE and ME at least (98 first edition in release 2, 95 after rdc-winwdm answers): the port in Device Manager's Ports class with its `PortName`; a Win32 `CreateFile` open and a loopback session; a Win16 `OpenComm` open; a second, system port already holding COM3 (QEMU's second serial port), the adapter taking another number; the number kept across a restart and a replug; the removal with the port open (section 10.9, 10.10 unchanged).
+
+- **1462. A port driver VxD, the child devnode's `PortDriver`** (section 11.1): (a) a small dynamic VxD, the port functions in the image, the devnode-0 registration removed; (b) keep section 10's direct add. **Recommended: (a)**: the system's own route, and the coordination and visibility of ports cannot be had otherwise.
+- **1463. How the VxD reaches the image** (section 11.2): (a).
+- **1464. Names and numbers** (section 11.4): (a).
+- **1465. The switch, Win16 and the DOS box** (section 11.5): (a).

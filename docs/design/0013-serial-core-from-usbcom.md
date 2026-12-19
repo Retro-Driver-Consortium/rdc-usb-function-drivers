@@ -198,6 +198,8 @@ The waits are those of the lower edge's work operations (`RdcuClDevControl`, `Rd
 
 **Emulator readings** (`docs/testing/serial-vcomm-probe.md`): on 98 first edition, 98 SE and ME, by name from a Win32 program and on 98 SE from HyperTerminal, with the removal while open; on 2000 and XP as a kernel service with the value absent, 1 and 0, the VCOMM side never entered. Not read: the CDC simulator (with the core's code), Windows 95 under the shim (it loads no WDM driver yet; question 189), NT 4.0 under the shim (its loader refuses the probe for four imports; question 188).
 
+**Amended by record 0038, section 11** (questions 1462 to 1465): the ports are registered through a small port driver VxD named by each port's Ports-class devnode, with the number chosen against the system's own ports, in place of the one registration with devnode 0 read in unknowns 1 and 2 above.
+
 **Windows 3.x** in 386 enhanced mode (Phase 12) and the Win16 `COMM.DRV` path are not designed here.
 
 ## 8. The upper side on DOS

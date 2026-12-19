@@ -99,6 +99,7 @@ Tasks 8.7 and 8.8 are dropped for release 2 by the maintainers and sit in the [s
 Task 9.1 and 9.2 stay in [roadmap.md](roadmap.md).
 
 - [ ] 9.3 An amd64 build of the serial driver for Windows XP x64 and 64-bit Windows Vista and 7 (CH340 and PL2303; the inbox `usbser` covers CDC ACM only), the maintainers' decision for release 2. Owner: this repository, built by rdc-usb-windows (`scripts/build-class.ps1`) into a new `nt-x64` serial folder; depends on rdc-usb-windows's package layout for it.
+- [ ] 9.5 The serial VCOMM side's port driver VxD (maintainers): ports of the system's own kind on Windows 95, 98 and ME, a Ports-class devnode with `PortDriver`, numbers chosen against the system's COM ports and kept for the adapter, `PortName`, `FriendlyName` and `SERIALCOMM` written, Win32 and Win16 opens by name. Design: [record 0038](design/0038-serial-upper-sides-nt-95.md), section 11 (questions 1462 to 1465). Not code yet.
 - [ ] 9.4 Windows 98 SE and ME COMxx: read first, with CH340, PL2303 and CDC ACM, whether rdc-usb-windows's check finds a COMxx name for DOS and Windows 16-bit programs (rdc-usb-windows owns the check; design record 0013 dropped usbcom's VCOMM VxD, question 176). Only if it finds none, add a VCOMM port driver and revisit record 0013, question 176, with the maintainers. Depends on the rdc-usb-windows check.
 
 ## Phase 10 - The NDIS stand-in
