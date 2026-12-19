@@ -200,6 +200,7 @@ struct FakeLeState {
        so that a suite answers each request by its SETUP packet. */
     RDCUCL_STATUS (*ControlAnswer)(const UCHAR *setup, PVOID buffer,
                                    ULONG want, ULONG *bytes);
+    ULONG           OpenSkip;       /* successful opens before OpenStatus is used */
     RDCUCL_STATUS   OpenStatus;     /* the next RdcuClPipeOpen answers this, nothing opened,
                                        if not OK (then OK again) */
     /* When set, run once at the next RdcuClXferSubmit, as it is entered,

@@ -1627,8 +1627,8 @@
         85
       ],
       "sha1": "3741ae9738d69070c1132569bc1759af9455de51",
-      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;\n\n/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).\n   In the same run context as RxData, compact the mutable span in place and\n   return its remaining length. Runs once per span, even behind a full queue. */\ntypedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,\n                                       unsigned char *data, unsigned long len);\ntypedef struct UCIF_FILTERED_RX {\n    UCIF_CALLBACKS Base;\n    UCIF_RX_FILTER Filter;\n} UCIF_FILTERED_RX;\n\n/* Optional ordered status for bridges that carry it in the data packet.\n   Use Rx.Filter before delivery, as for plain data. Packet returns -1\n   when the initial status record cannot fit yet, or the bytes taken.\n   First is clear on subsequent calls for a partially delivered packet. */\n/* SerialState includes this bit for packet receivers when the core reports\n   a receive overrun of its own. Packet status never includes it. */\n#define UCIF_SS_RX_LOST 0x4000\n\ntypedef struct UCIF_PACKET_RX {\n    UCIF_FILTERED_RX Rx;\n    long (*Packet)(void *ctx, unsigned long run, unsigned short state,\n                   int first, const unsigned char *data, unsigned long len);\n    /* Optional filter for a packet with status, in place of Rx.Filter. */\n    unsigned long (*FilterPacket)(void *ctx, unsigned long run, unsigned short state,\n                                  unsigned char *data, unsigned long len);\n} UCIF_PACKET_RX;",
-      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176). FTDI packet status can be delivered in receive-stream order (record 0038). Identify a synthetic receive overrun for packet receivers."
+      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;\n\n/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).\n   In the same run context as RxData, compact the mutable span in place and\n   return its remaining length. Runs once per span, even behind a full queue. */\ntypedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,\n                                       unsigned char *data, unsigned long len);\ntypedef struct UCIF_FILTERED_RX {\n    UCIF_CALLBACKS Base;\n    UCIF_RX_FILTER Filter;\n} UCIF_FILTERED_RX;\n\n/* Optional ordered status for bridges that carry it in the data packet.\n   Use Rx.Filter before delivery, as for plain data. Packet returns -1\n   when the initial status record cannot fit yet, or the bytes taken.\n   First is clear on subsequent calls for a partially delivered packet. */\n/* SerialState includes this bit for packet receivers when the core reports\n   a receive overrun of its own. Packet status never includes it. */\n#define UCIF_SS_RX_LOST 0x4000\n\ntypedef struct UCIF_PACKET_RX {\n    UCIF_FILTERED_RX Rx;\n    long (*Packet)(void *ctx, unsigned long run, unsigned short state,\n                   int first, const unsigned char *data, unsigned long len);\n    /* Optional filter for a packet with status, in place of Rx.Filter. */\n    unsigned long (*FilterPacket)(void *ctx, unsigned long run, unsigned short state,\n                                  unsigned char *data, unsigned long len);\n} UCIF_PACKET_RX;\n\n/* Extended callbacks for one automatic XON/XOFF byte. When the port\n   offers UCIF_CAP_FLOW_TX and FlowPull is present, TxPull leaves automatic\n   flow bytes for FlowPull. There is no separate completion for FlowPull. */\ntypedef struct UCIF_FLOW_TX {\n    UCIF_PACKET_RX Rx;\n    int (*FlowPull)(void *ctx, unsigned long run, unsigned char *byte);\n} UCIF_FLOW_TX;\n",
+      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176). FTDI packet status can be delivered in receive-stream order (record 0038). Identify a synthetic receive overrun for packet receivers. Extend the callbacks for independent flow-byte admission."
     },
     {
       "dest": "src/class/serial/rdcusrif.h",
@@ -2406,8 +2406,8 @@
         93
       ],
       "sha1": "6f5be550f826ccd2f28467210a63b361b14e4c08",
-      "text": "#define UCIF_CAP_NORTS 0x0040   /* no receive RTS handshake */",
-      "reason": "Expose lack of receive RTS handshake."
+      "text": "#define UCIF_CAP_FLOW_TX 0x0080 /* automatic flow bytes have their own admission */\n#define UCIF_CAP_NORTS 0x0040   /* no receive RTS handshake */",
+      "reason": "Expose lack of receive RTS handshake. Advertise independent flow-byte admission to the upper side."
     },
     {
       "dest": "src/class/serial/rdcusrif.h",
@@ -2468,6 +2468,53 @@
       "sha1": "0117fa417841ce599aaabb4a6aa5563784b61187",
       "text": "    l->MinOtherBaud = 0;",
       "reason": "Default to a continuous baud range."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        581,
+        581
+      ],
+      "sha1": "90526ee27405da6260aa1ed3934ba05feb34511e",
+      "text": "int AcTxFlow(AC_FLOW *flow, AC_U8 *out)\n{\n    if (!flow->FlowPending || (flow->Status & AC_fCtsHold))\n        return 0;\n    *out = flow->FlowChar;\n    flow->FlowPending = 0;\n    return 1;\n}\n\nAC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)",
+      "reason": "Allow driven ports to pull an automatic flow byte independently of the application queue."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "delete",
+      "lines": [
+        589,
+        592
+      ],
+      "sha1": "9bd8cbde40fcc8a808a9dad783934b5108c98797",
+      "reason": "Leave automatic flow bytes for the separate pull."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        606
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)\n{\n    AC_U32 n;\n\n    if (max == 0)\n        return 0;\n    n = (AC_U32)AcTxFlow(flow, out);\n    return n + AcTxData(q, flow, out + n, max - n);\n}",
+      "reason": "Keep the combined pull for other ports."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        328
+      ],
+      "sha1": "4777202e120149faeb7c1415d541e5f43ce53562",
+      "text": "int AcTxFlow(AC_FLOW *flow, AC_U8 *out);\nAC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);",
+      "reason": "Declare separate pulls for automatic flow bytes and the rest of the output."
     }
   ]
 }

@@ -521,13 +521,19 @@ is retried while the receive state is unchanged. ARK3116 ends a line change
 if DMA cannot be disabled. It restores the normal register bank on a failed
 divisor sequence, and stops the port if the recovery write fails. Bridges
 with a shared UART stop selector accept 1.5 stop bits with 5 data bits or
-2 stop bits with 6 through 8 data bits.
+2 stop bits with 6 through 8 data bits. ARK3116 and Belkin require the
+interrupt endpoint and a successful pipe open so that modem transitions
+are observable after the initial state.
 
 OTi6858 advertises receive readiness through a status packet. The engine
 can consume one receive grant per status and stage one transmit packet
 while a module checks device buffer space by a control request. A denial
 holds the staged bytes for a later status. A newer poll can revoke the
-transmit grant, and software XOFF holds a staged packet until XON.
+transmit grant, and software XOFF holds staged application data until XON.
+Automatic outgoing XON and XOFF have separate admission for one byte, so
+a local XON can reach a stopped peer while the application packet waits.
+The upper side supplies that byte independently of the outstanding pull
+and still observes the CTS policy.
 OTi6858, Belkin revision 0x0206 and Fintek F81232 do not offer receive RTS
 handshake. A bridge that implements paired hardware flow rejects a request
 for receive RTS handshake alone.
@@ -556,7 +562,10 @@ The F81534A UART and global control IDs are in separate Linux driver
 tables. The F81232 module reads the UART modem register on status
 interrupts and strips the line status byte preceding each received byte.
 A module can request an immediate status poll from its interrupt parser.
-The core schedules the control read on its worker.
+The core schedules the control read on its worker. A clock-register read
+must return one byte before a line change proceeds. A short read fails the
+line operation. Per character, break takes precedence over parity, and
+parity over framing. Overrun is independent.
 
 The port finder ordinarily makes one bridge port per USB interface.
 MosChip parts place multiple bulk pairs on one interface. These modules
@@ -564,6 +573,12 @@ serve the first serial port only. A port selection flag chooses the
 second pair on the MCS7715 to skip its parallel port. The MCS7720 and
 MCS7715 use the documented divisor path up to 115200 baud. The Linux
 high-rate path marks its own clock programming as incorrect.
+OPEN writes SP1 on both parts and SP2 on the MCS7720. The shared Linux
+routine writes both, but its register table identifies SP2 as MCS7720-only.
+Both parts reset the two serial bulk pipes on OPEN. MosChip OUT transfers
+use the shared engine's limit of 4096 bytes. The host sends 33 bytes
+through one transfer. Linux's 32-byte allocation describes its own
+buffering.
 
 Exar reuses CDC Union pairing with its vendor register operations. Its
 register interface supplies line and break capabilities. The

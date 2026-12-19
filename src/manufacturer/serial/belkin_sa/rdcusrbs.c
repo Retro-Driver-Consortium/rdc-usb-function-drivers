@@ -89,6 +89,6 @@ static AC_U32 BelFlow(const AC_CHIP *c)
 }
 
 const RDCUSR_MODULE RdcuSrBelkin = {
-    AC_FAM_BELKIN, 0, 0, 0, g_Ids, BelSetup, BelStep,
+    AC_FAM_BELKIN, 0, 0, AC_PORT_REQUIRE_NOTIFY, g_Ids, BelSetup, BelStep,
     0, 0, BelNotify, BelFlow, 0, 0, BelRate, 0, 0, 0
 };

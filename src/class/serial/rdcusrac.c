@@ -783,18 +783,21 @@ AC_U32 AcTxPut(const AC_QUEUE *q, const AC_U8 *data, AC_U32 len)
     return n;
 }
 
-AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
+int AcTxFlow(AC_FLOW *flow, AC_U8 *out)
+{
+    if (!flow->FlowPending || (flow->Status & AC_fCtsHold))
+        return 0;
+    *out = flow->FlowChar;
+    flow->FlowPending = 0;
+    return 1;
+}
+
+AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
 {
     AC_U32 n = 0;
 
-    /* A CTS hold stops even the XON/XOFF and TransmitCommChar bytes: they
-       are subject to flow control too. */
     if (max == 0 || (flow->Status & AC_fCtsHold))
         return 0;
-    if (flow->FlowPending) {
-        out[n++] = flow->FlowChar;
-        flow->FlowPending = 0;
-    }
     if ((flow->Status & AC_fTximmed) && n < max) {
         out[n++] = flow->Immediate;
         flow->Status &= ~AC_fTximmed;
@@ -808,6 +811,16 @@ AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
         }
     }
     return n;
+}
+
+AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)
+{
+    AC_U32 n;
+
+    if (max == 0)
+        return 0;
+    n = (AC_U32)AcTxFlow(flow, out);
+    return n + AcTxData(q, flow, out + n, max - n);
 }
 
 void AcQueueClear(const AC_QUEUE *q)

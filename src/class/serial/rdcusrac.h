@@ -367,6 +367,8 @@ AC_U32 AcTxPut(const AC_QUEUE *q, const AC_U8 *data, AC_U32 len);
  * TransmitCommChar byte, then the queue unless an XOFF or CTS (a chip's
  * fOutxCtsFlow done in the VxD, design 6.3) holds it.
  */
+int AcTxFlow(AC_FLOW *flow, AC_U8 *out);
+AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 
 /* Discards a queue's contents. */

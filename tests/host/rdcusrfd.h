@@ -46,7 +46,7 @@ typedef struct FakeSrState {
     UCHAR           OtiStatus[8];
     UCHAR           OtiDeny;
     BOOLEAN         OtiDelayEcho;
-    BOOLEAN         OtiShortCheck;
+    BOOLEAN         OtiShortCheck, FinShortClock;
     UCHAR           ChDivisorFails; /* CH341: so many divisor writes time out first */
 } FAKE_SR;
 

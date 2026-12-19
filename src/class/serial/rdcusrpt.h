@@ -62,6 +62,7 @@ typedef struct UC_XFER {
     ULONG           PacketCount, PacketAt;
     UCHAR           Held;           /* IN: completed, not yet all delivered */
     UCHAR           Drop;           /* IN: purged or closed while being delivered */
+    UCHAR           FlowByte;       /* automatic XON/XOFF transfer */
     UCHAR           Internal;       /* a simulated break byte, outside the upper queue */
     UCHAR           Kept;           /* completed RDCUCL_E_KEPT: never ours again */
     UCHAR           Index;
@@ -106,6 +107,7 @@ struct RdcuSrPort {
     ULONG           Goings;         /* submits and pipe resets holding pipe handles */
     ULONG           ClosesLeft;     /* closes still queued or running */
     UCIF_CALLBACKS  Cb;
+    int (*FlowPull)(void *, unsigned long, unsigned char *);
     UCIF_RX_FILTER  RxFilter;
     unsigned long (*RxFilterPacket)(void *, unsigned long, unsigned short, unsigned char *, unsigned long);
     long (*RxPacket)(void *, unsigned long, unsigned short, int, const unsigned char *, unsigned long);
@@ -140,6 +142,8 @@ struct RdcuSrPort {
     ULONG           NoteLen;
 
     int             IoGrant;        /* status gives one RX or TX opportunity */
+    BOOLEAN         TxFlow;
+    UCHAR           TxFlowByte, TxFlowWire;
     ULONG           TxStaged;       /* bytes waiting for device admission */
     ULONG           TxEpoch;        /* invalidates an admission in flight */
     BOOLEAN         TxChecking;

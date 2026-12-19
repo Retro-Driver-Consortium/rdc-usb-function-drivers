@@ -243,6 +243,9 @@ void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length)
     }
     if (setup[0] == 0x40 && setup[1] == 0xFE && setup[4] == 2)
         FakeSr.ArkDma = (BOOLEAN)((setup[2] & 8) != 0);
+    if (FakeSr.FinShortClock && setup[0] == 0xC0 && setup[1] == 0xA0 &&
+        setup[2] == 6 && setup[3] == 1)
+        FakeLe.ControlInLength = 0;
     if (FakeSr.DelayAt && --FakeSr.DelayAt == 0)
         FakeLe.ControlDelay = 1;
     if (FakeSr.FailAll || (FakeSr.FailAt != 0 && --FakeSr.FailAt == 0)) {

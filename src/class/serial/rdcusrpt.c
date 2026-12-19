@@ -178,6 +178,7 @@ static void UcForget(RDCUSR_PORT *p)
     p->LastLines = 0;
     p->DoneCount = p->DoneSent = 0;
     p->TxStaged = 0;
+    p->TxFlow = FALSE;
     p->IoGrant = 0;
     p->TxEpoch++;
     p->TxWant = FALSE;
@@ -261,6 +262,12 @@ static void UcNotifyHalt(RDCUSR_PORT *p)
     RdcuClWakeWork(p->Host);
 }
 
+/* Lock held. Automatic flow bytes can pass a staged application write. */
+static BOOLEAN UcTxReady(const RDCUSR_PORT *p)
+{
+    return (BOOLEAN)(p->TxFlow || (p->TxStaged && !p->TxHeld));
+}
+
 /* Submits x, marked Busy and Going under the lock by the caller, and sees to a
    cancel and to a completion that came before it returned. TRUE: the pump is
    to look again. */
@@ -292,7 +299,7 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
         if (x->Kind == UC_X_OUT) {
             if (x->Internal)
                 p->PulseAt = RdcuClClockMs();
-            else
+            else if (!x->FlowByte || !p->TxStaged)
                 p->DoneCount++;         /* nothing in flight, nothing sent */
             again = TRUE;
         }
@@ -309,7 +316,7 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
     t = RdcuClLock(p->Host);
     p->Goings--;
     if ((x->Kind == UC_X_OUT && (p->DrainingOut || p->OpCount)) ||
-        (p->DrivenIo && !x->Busy && ((x->Kind == UC_X_NOTIFY && p->TxStaged && p->IoGrant < 0) ||
+        (p->DrivenIo && !x->Busy && ((x->Kind == UC_X_NOTIFY && UcTxReady(p) && p->IoGrant < 0) ||
                                     (x->Kind == UC_X_IN && p->OpCount))))
         RdcuClWakeWork(p->Host);
     RdcuClUnlock(p->Host, t);
@@ -371,6 +378,7 @@ static void UcGo(RDCUSR_PORT *p, UC_XFER *x, RDCUCL_PIPE *pipe, ULONG len, ULONG
     x->Going = 1;
     x->CancelOwed = 0;
     x->Internal = 0;
+    x->FlowByte = 0;
     p->Goings++;
 }
 
@@ -414,7 +422,7 @@ static void UcPump(RDCUSR_PORT *p)
             }
             if (idle && p->IoGrant > 0)
                 p->IoGrant = 0;
-            if (idle && (!p->DrivenIo || ((p->IoGrant == 0 || (p->IoGrant < 0 && !p->TxStaged)) &&
+            if (idle && (!p->DrivenIo || ((p->IoGrant == 0 || (p->IoGrant < 0 && !UcTxReady(p))) &&
                                           !p->OpenPending)) &&
                 p->NotifyPipe != NULL && !p->NotifyHalted && !p->Notify.Busy &&
                 !p->Notify.Going && !p->Notify.Kept) {
@@ -597,7 +605,28 @@ static void UcRun(RDCUSR_PORT *p)
 tx:
         if (p->TxWant && !p->Suspended && !p->TxHalted && !p->OpenPending && p->OutPipe != NULL &&
             !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p) &&
-            !p->TxChecking && !p->TxStaged) {
+            !p->TxChecking && !p->TxFlow && p->FlowPull != NULL) {
+            UCHAR byte;
+            ULONG epoch = p->TxEpoch;
+            int have;
+
+            p->Pulling = TRUE;
+            RdcuClUnlock(p->Host, t);
+            have = p->FlowPull(cb.Context, run, &byte);
+            t = RdcuClLock(p->Host);
+            p->Pulling = FALSE;
+            if (!UcLive(p))
+                break;
+            if (have && epoch == p->TxEpoch) {
+                p->TxFlowByte = byte;
+                p->TxFlow = TRUE;
+                RdcuClWakeWork(p->Host);
+                continue;
+            }
+        }
+        if (p->TxWant && !p->Suspended && !p->TxHalted && !p->OpenPending && p->OutPipe != NULL &&
+            !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p) &&
+            !p->TxChecking && !p->TxStaged && !p->TxFlow) {
             ULONG n, epoch = p->TxEpoch, capacity = UcTxPayload(p, UC_OUT_SIZE);
             if (p->Chip.OutLimit && capacity > p->Chip.OutLimit)
                 capacity = p->Chip.OutLimit;
@@ -660,9 +689,9 @@ static void UcNotifyJoin(RDCUSR_PORT *p, const UCHAR *buf, ULONG len, BOOLEAN sh
                 return;
             if (!p->TxChecking && !UcXferBusy(&p->Out) && !UcXferBusy(&p->In[0])) {
                 p->IoGrant = m->IoReady(&p->Chip, buf, len);
-                if (p->TxHeld && p->IoGrant < 0)
+                if (p->TxHeld && !p->TxFlow && p->IoGrant < 0)
                     p->IoGrant = 0;
-                if (p->IoGrant < 0 && p->TxStaged)
+                if (p->IoGrant < 0 && UcTxReady(p))
                     RdcuClWakeWork(p->Host);
             }
         }
@@ -808,7 +837,7 @@ static void UcComplete(RDCUCL_XFER *xfer)
                 p->PulseAt = RdcuClClockMs() + ms;
                 RdcuClTimerAt(p->Host, ms);
             }
-        } else if (p->Open && !p->Closing) {
+        } else if (p->Open && !p->Closing && (!x->FlowByte || !p->TxStaged)) {
             p->DoneCount++;
             p->DoneSent += ok ? UcTxPayload(p, xfer->Actual) : 0;
         }
@@ -1152,18 +1181,21 @@ static void UcAdmitTx(RDCUSR_PORT *p)
     const RDCUSR_MODULE *m;
     AC_SETUP s;
     UCHAR setup[8], reply[AC_SETUP_MAX];
-    ULONG bytes = 0, epoch;
+    ULONG bytes = 0, epoch, count;
+    BOOLEAN flow;
     RDCUCL_STATUS st;
     RDCUCL_TOKEN t = RdcuClLock(p->Host);
 
-    if (!p->DrivenIo || !p->TxStaged || p->IoGrant >= 0 || !UcLive(p) ||
-        p->OpenPending || p->TxHalted || p->TxHeld || UcConfigPending(p) ||
+    if (!p->DrivenIo || !UcTxReady(p) || p->IoGrant >= 0 || !UcLive(p) ||
+        p->OpenPending || p->TxHalted || p->Pulling || UcConfigPending(p) ||
         UcXferBusy(&p->Notify) || UcXferBusy(&p->In[0]) || UcXferBusy(&p->Out)) {
         RdcuClUnlock(p->Host, t);
         return;
     }
     m = RdcuSrModule(p->Chip.Family);
-    m->TxCheck(&s, p->TxStaged, NULL, 0);
+    flow = p->TxFlow;
+    count = flow ? 1 : p->TxStaged;
+    m->TxCheck(&s, count, NULL, 0);
     epoch = p->TxEpoch;
     p->IoGrant = 0;
     p->TxChecking = TRUE;
@@ -1182,10 +1214,18 @@ static void UcAdmitTx(RDCUSR_PORT *p)
     p->TxChecking = FALSE;
     if (st == RDCUCL_E_GONE)
         p->Gone = TRUE;
-    if (st == RDCUCL_OK && m->TxCheck(&s, p->TxStaged, reply, bytes) &&
-        UcLive(p) && p->TxStaged && epoch == p->TxEpoch && !p->TxHeld && !UcConfigPending(p)) {
-        UcGo(p, &p->Out, p->OutPipe, UcTxFrame(p, p->TxStaged), 0);
-        p->TxStaged = 0;
+    if (st == RDCUCL_OK && m->TxCheck(&s, count, reply, bytes) &&
+        UcLive(p) && epoch == p->TxEpoch && (flow || !p->TxHeld) && !UcConfigPending(p)) {
+        if (flow) {
+            UcGo(p, &p->Out, p->OutPipe, 1, 0);
+            p->TxFlowWire = p->TxFlowByte;
+            p->Out.X.Buffer = &p->TxFlowWire;
+            p->Out.FlowByte = 1;
+            p->TxFlow = FALSE;
+        } else {
+            UcGo(p, &p->Out, p->OutPipe, UcTxFrame(p, count), 0);
+            p->TxStaged = 0;
+        }
         RdcuClUnlock(p->Host, t);
         (void)UcSubmit(p, &p->Out);
         return;
@@ -1297,6 +1337,8 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
     } else if (!p->Open && !p->RunActive && p->ClosesLeft == 0 && !UcDataBusy(p) &&
                p->OpCount + 1 + UC_OPS_RESERVED <= UC_OPS) {
         p->Cb = *cb;
+        p->FlowPull = p->DrivenIo && cb->Size >= sizeof(UCIF_FLOW_TX) ?
+                      ((const UCIF_FLOW_TX *)cb)->FlowPull : NULL;
         p->RxFilter = cb->Size >= sizeof(UCIF_FILTERED_RX) ?
                       ((const UCIF_FILTERED_RX *)cb)->Filter : NULL;
         p->RxPacket = p->RxPacketStride && cb->Size >= sizeof(UCIF_PACKET_RX) ?
@@ -1455,7 +1497,7 @@ static long UcKick(RDCUSR_PORT *p, unsigned long flags, BOOLEAN ordered, ULONG s
     }
     if (flags & UCK_TX_HOLD) {
         p->TxHeld = TRUE;
-        if (p->IoGrant < 0)
+        if (p->IoGrant < 0 && !p->TxFlow)
             p->IoGrant = 0;
     }
     /* A hold followed by a release during the control wait still
@@ -1486,6 +1528,7 @@ static long UcKick(RDCUSR_PORT *p, unsigned long flags, BOOLEAN ordered, ULONG s
         if (p->TxStaged)
             p->DoneCount++;
         p->TxStaged = 0;
+        p->TxFlow = FALSE;
         p->TxEpoch++;
         UcCollect(&p->Out, list, &n);
     }
@@ -1832,7 +1875,8 @@ RDCUCL_STATUS UcPortInit(RDCUSR_PORT *p)
     t = RdcuClLock(p->Host);
     if (!p->Suspended) {
         p->Caps = ((p->Func.Caps & AC_CAP_BREAK) && AcChipBreak(&p->Chip) ? UCIF_CAP_BREAK : 0) |
-                  ((p->Func.Caps & AC_CAP_LINE) ? UCIF_CAP_LINE : 0) | AcChipFlowCaps(&p->Chip);
+                  ((p->Func.Caps & AC_CAP_LINE) ? UCIF_CAP_LINE : 0) |
+                  (p->DrivenIo ? UCIF_CAP_FLOW_TX : 0) | AcChipFlowCaps(&p->Chip);
         p->Limits = p->Chip.Limits;
     }
     RdcuClUnlock(p->Host, t);
@@ -1907,6 +1951,7 @@ void UcPortSuspend(RDCUSR_PORT *p)
     if (p->TxStaged)
         p->DoneCount++;
     p->TxStaged = 0;
+    p->TxFlow = FALSE;
     p->TxEpoch++;
     p->IoGrant = 0;
     p->RxGen++;

@@ -292,9 +292,28 @@ long RdcuSrKick(RDCUSR_PORT *port, unsigned long flags)
     return 0;
 }
 
+static unsigned long g_flowSerial, g_pauseFlow, g_flowBefore;
+static unsigned char g_flowReply;
+
 long RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial)
 {
-    (void)serial;
+    FAKE *f = F(port);
+
+    if (g_pauseFlow) {
+        CHECK((flags & (UCK_TX_HOLD | UCK_TX_RESUME)) == g_pauseFlow);
+        g_pauseFlow = 0;
+        g_flowBefore = serial;
+        CHECK(f->Filter(f->Cb.Context, 1, &g_flowReply, 1) == 0);
+        CHECK(g_flowSerial == serial + 1);
+        CHECK(!!(f->Kicks & UCK_TX_HOLD) == (g_flowReply == 0x13));
+    } else if (g_flowBefore) {
+        CHECK(serial == g_flowBefore + 1);
+        CHECK((flags & (UCK_TX_HOLD | UCK_TX_RESUME)) ==
+              (g_flowReply == 0x13 ? (unsigned long)UCK_TX_HOLD : (unsigned long)UCK_TX_RESUME));
+    }
+    if (g_flowBefore && serial <= g_flowSerial)
+        return 0;
+    g_flowSerial = serial;
     return RdcuSrKick(port, flags);
 }
 
@@ -695,15 +714,17 @@ static void TestFlowOrder(RDCUSR_VX_PORT *p)
     d.BitMask |= AC_fOutX;
     CHECK(Fn(p)->SetCommState(p, &d, AC_mBitMask) == 1);
     RunEvents();
+    g_pauseFlow = UCK_TX_HOLD;
+    g_flowReply = xon;
     CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXOFF, 0, NULL) == 1);
-    CHECK(f->Kicks & UCK_TX_HOLD);
-    CHECK(f->Filter(f->Cb.Context, 1, &xon, 1) == 0);
-    RunEvents();
-    CHECK(!(f->Kicks & UCK_TX_HOLD));
-    CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXON, 0, NULL) == 1);
+    CHECK(g_pauseFlow == 0 && g_flowBefore != 0 && !(f->Kicks & UCK_TX_HOLD));
+    g_flowBefore = 0;
     CHECK(f->Filter(f->Cb.Context, 1, &xoff, 1) == 0);
-    RunEvents();
-    CHECK(f->Kicks & UCK_TX_HOLD);
+    g_pauseFlow = UCK_TX_RESUME;
+    g_flowReply = xoff;
+    CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXON, 0, NULL) == 1);
+    CHECK(g_pauseFlow == 0 && g_flowBefore != 0 && (f->Kicks & UCK_TX_HOLD));
+    g_flowBefore = 0;
     CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETXON, 0, NULL) == 1);
     CHECK(Fn(p)->SetCommState(p, &saved, AC_mBitMask) == 1);
     RunEvents();

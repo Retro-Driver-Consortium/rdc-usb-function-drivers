@@ -141,6 +141,11 @@ $UpperMutants = @(
 )
 
 $Mutants = @(
+    @{ Name = "fintek-short-clock"; File = "rdcusrfn.c"; Rule = "a short clock read succeeds";
+       Edits = @(, @("return FinWrite(s, 0x106, (AC_U8)((in[0] & 0xFC) | clock));${NL}        return AC_STEP_FAIL;",
+                     "return FinWrite(s, 0x106, (AC_U8)((in[0] & 0xFC) | clock));${NL}        return AC_STEP_DONE;")) },
+    @{ Name = "fintek-error-priority"; File = "rdcusrfn.c"; Rule = "one character reports all asserted error bits";
+       Edits = @(, @("    if (errors & 0x10)$NL        errors &= (AC_U8)~0x0C;$NL    else if (errors & 4)$NL        errors &= (AC_U8)~8;$NL", "")) },
     @{ Name = "fintek-clock"; File = "rdcusrfn.c"; Rule = "the 24 MHz baud clock selects the wrong source";
        Edits = @(, @("{ 0, 3, 1, 2 }", "{ 0, 3, 1, 0 }")) },
     @{ Name = "fintek-rx"; File = "rdcusrfn.c"; Rule = "status bytes are delivered instead of received data";
@@ -200,7 +205,9 @@ $Mutants = @(
     @{ Name = "oti-poll-revokes-grant"; File = "rdcusrpt.c"; Rule = "status from a newer poll cannot revoke a transmit grant";
        Edits = @(, @("p->DrivenIo && ro.Op == AC_OP_POLL && step == 1", "p->DrivenIo && ro.Op == AC_OP_POLL && step == 2")) },
     @{ Name = "oti-xoff-staged"; File = "rdcusrpt.c"; Rule = "XOFF leaves a staged packet eligible to send";
-       Edits = @(, @("p->TxHeld = TRUE;$NL        if (p->IoGrant < 0)", "p->TxHeld = FALSE;$NL        if (p->IoGrant > 0)")) },
+       Edits = @(, @("p->TxHeld = TRUE;$NL        if (p->IoGrant < 0 && !p->TxFlow)", "p->TxHeld = FALSE;$NL        if (p->IoGrant > 0 && !p->TxFlow)")) },
+    @{ Name = "oti-hold-priority"; File = "rdcusrpt.c"; Rule = "an inbound XOFF also holds outgoing flow bytes";
+       Edits = @(, @("p->TxFlow || (p->TxStaged && !p->TxHeld)", "(p->TxFlow || p->TxStaged) && !p->TxHeld")) },
     @{ Name = "ark-460800"; File = "rdcusrar.c"; Rule = "the 460800 baud extension is dropped";
        Edits = @(, @("rate == 460800 ? 1 : 0", "rate == 460800 ? 0 : 0")) },
     @{ Name = "ark-rlsi-msr"; File = "rdcusrar.c"; Rule = "a line interrupt loses the preceding modem bits";
@@ -212,7 +219,7 @@ $Mutants = @(
     @{ Name = "oti-check-short"; File = "rdcusrot.c"; Rule = "an empty transmit check reply is accepted";
        Edits = @(, @("return len == 1 && in[0] == 0;", "return len == 0 || (len == 1 && in[0] == 0);")) },
     @{ Name = "oti-check-failed"; File = "rdcusrpt.c"; Rule = "a failed transmit check admits output";
-       Edits = @(, @("st == RDCUCL_OK && m->TxCheck(&s, p->TxStaged, reply, bytes)", "(st != RDCUCL_OK || m->TxCheck(&s, p->TxStaged, reply, bytes))")) },
+       Edits = @(, @("st == RDCUCL_OK && m->TxCheck(&s, count, reply, bytes)", "(st != RDCUCL_OK || m->TxCheck(&s, count, reply, bytes))")) },
     @{ Name = "oti-purge-staged"; File = "rdcusrpt.c"; Rule = "purge leaves an old pull staged";
        Edits = @(, @("if (flags & UCK_PURGE_TX) {$NL        if (p->TxStaged)$NL            p->DoneCount++;$NL        p->TxStaged = 0;", "if (flags & UCK_PURGE_TX) {$NL        if (p->TxStaged)$NL            p->DoneCount++;")) },
     @{ Name = "oti-reset-staged"; File = "rdcusrpt.c"; Rule = "reset leaves an old pull staged";
@@ -443,7 +450,7 @@ $Mutants = @(
     @{ Name = "close-loses-line"; File = "rdcusrpt.c"; Rule = "a close that drops the line a full queue held back";
        Edits = @(, @("        UcOweSettings(p, UC_OPS - 3);`r`n", "")) },
     @{ Name = "out-before-config"; File = "rdcusrpt.c"; Rule = "a chip's bytes sent ahead of its settings";
-       Edits = @(, @("!UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p) &&", "!UcXferBusy(&p->Out) && !p->Out.Kept &&")) },
+       Edits = @(, @("!UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p) &&$NL            !p->TxChecking && !p->TxStaged && !p->TxFlow", "!UcXferBusy(&p->Out) && !p->Out.Kept &&$NL            !p->TxChecking && !p->TxStaged && !p->TxFlow")) },
     @{ Name = "in-before-open"; File = "rdcusrpt.c"; Rule = "a chip read before its open has run";
        Edits = @(, @("!p->RxHalted && !p->OpenPending && p->InPipe != NULL", "!p->RxHalted && p->InPipe != NULL")) },
     @{ Name = "poll-after-close"; File = "rdcusrpt.c"; Rule = "a status poll that outlives its session";

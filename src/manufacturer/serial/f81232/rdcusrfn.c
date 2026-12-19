@@ -92,7 +92,7 @@ static int FinLine(AC_CHIP *c, const AC_U8 *data, AC_U32 *step, int ok,
     case 1:
         if (len == 1)
             return FinWrite(s, 0x106, (AC_U8)((in[0] & 0xFC) | clock));
-        break;
+        return AC_STEP_FAIL;
     case 2:
         c->UartDlab = 1;
         return FinWrite(s, 0x123, (AC_U8)(c->UartLcr | 0x80));
@@ -225,6 +225,10 @@ static AC_U32 FinRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *cou
         c->LinePending = 1;
         c->RxPoll = 1;
     }
+    if (errors & 0x10)
+        errors &= (AC_U8)~0x0C;
+    else if (errors & 4)
+        errors &= (AC_U8)~8;
     if (errors && max > 0) {
         states[0] = AcChipUartState(c->UartMsr, errors);
         *count = 1;

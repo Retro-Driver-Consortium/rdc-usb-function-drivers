@@ -179,6 +179,6 @@ static AC_U32 ArkFlow(const AC_CHIP *c)
 }
 
 const RDCUSR_MODULE RdcuSrArk = {
-    AC_FAM_ARK, 0, 0, 0, g_Ids, ArkSetup, ArkStep,
+    AC_FAM_ARK, 0, 0, AC_PORT_REQUIRE_NOTIFY, g_Ids, ArkSetup, ArkStep,
     0, 0, ArkNotify, ArkFlow, 0, 0, 0, 0, 0, 0
 };

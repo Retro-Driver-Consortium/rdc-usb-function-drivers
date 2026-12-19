@@ -2339,6 +2339,14 @@ static void TestLaterBridges(void)
         W(0x0E, 0x283, 3), W(0x0E, 0x20C, 0), W(0x0E, 0x200, 1),
         W(0x0E, 0x203, 3), W(0x0E, 0x20C, 1)
     };
+    static const NEW_STEP mos72Open[] = {
+        { 0xC0, 0x0D, 0x200, 5, 1, { 0 } }, W(0x0E, 2, 1), W(0x0E, 2, 2),
+        W(0x0E, 0x200, 1), W(0x0E, 0x200, 2), W(0x0E, 0x2CF, 2),
+        W(0x0E, 0x203, 3), W(0x0E, 0x20B, 4),
+        R(0x0D, 8, 1), W(0x0E, 0xA1, 8),
+        W(0x0E, 0x283, 3), W(0x0E, 0x20C, 0), W(0x0E, 0x200, 1),
+        W(0x0E, 0x203, 3), W(0x0E, 0x20C, 1)
+    };
     static const NEW_STEP mos78Init[] = {
         R(0x0D, 1, 1), W(0x0E, 0xAC, 1),
         W(0x0E, 1, 4), W(0x0E, 5, 5), W(0x0E, 0x24, 6),
@@ -2510,9 +2518,7 @@ static void TestLaterBridges(void)
     SETUP(0x9710, 0x7715, 0);
     VECTOR(AC_OP_OPEN, 0, 0, mosOpen);
     SETUP(0x9710, 0x7720, 0);
-    step = 2;
-    CHECK(Step(&c, AC_OP_OPEN, 0, 0, &step, 1, &status, 1, &s, &state) == AC_STEP_SEND &&
-          Is(&s, 0x40, 0x0E, 2, 2, 0));
+    VECTOR(AC_OP_OPEN, 0, 0, mos72Open);
     CHECK(AcCheckLine(&c.Limits, 50, 8, 0, 0) == 0);
     CHECK(AcCheckLine(&c.Limits, 51, 8, 0, 0) == AC_IE_BAUDRATE);
     CHECK(AcCheckLine(&c.Limits, 75, 8, 0, 0) == AC_IE_BAUDRATE);

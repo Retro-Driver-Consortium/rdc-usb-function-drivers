@@ -98,6 +98,14 @@ typedef struct UCIF_PACKET_RX {
                                   unsigned char *data, unsigned long len);
 } UCIF_PACKET_RX;
 
+/* Extended callbacks for one automatic XON/XOFF byte. When the port
+   offers UCIF_CAP_FLOW_TX and FlowPull is present, TxPull leaves automatic
+   flow bytes for FlowPull. There is no separate completion for FlowPull. */
+typedef struct UCIF_FLOW_TX {
+    UCIF_PACKET_RX Rx;
+    int (*FlowPull)(void *ctx, unsigned long run, unsigned char *byte);
+} UCIF_FLOW_TX;
+
 /* UCIF_TABLE.Caps */
 #define UCIF_CAP_BREAK  0x0001   /* ACM bmCapabilities D2; a chip that sends break */
 #define UCIF_CAP_LINE   0x0002   /* ACM bmCapabilities D1; every chip */
@@ -106,6 +114,7 @@ typedef struct UCIF_PACKET_RX {
 #define UCIF_CAP_CTSNOW 0x0010   /* the chip reports CTS soon after open, unasked (FTDI, CP210x) */
 #define UCIF_CAP_PAIRFLOW 0x0020 /* one RTS/CTS mode for both directions (FTDI, PL2303) */
 
+#define UCIF_CAP_FLOW_TX 0x0080 /* automatic flow bytes have their own admission */
 #define UCIF_CAP_NORTS 0x0040   /* no receive RTS handshake */
 
 #define UCIF_FLOW_CTS   0x0001   /* UCOP_FLOW: transmit held while CTS is off */

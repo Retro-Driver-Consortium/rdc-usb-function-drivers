@@ -791,9 +791,28 @@ long RdcuSrKick(RDCUSR_PORT *port, unsigned long flags)
     return 0;
 }
 
+static unsigned long g_flowSerial, g_pauseFlow, g_flowBefore;
+static unsigned char g_flowReply;
+
 long RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial)
 {
-    (void)serial;
+    FAKE_PORT *f = FakeOf(port);
+
+    if (g_pauseFlow) {
+        CHECK((flags & (UCK_TX_HOLD | UCK_TX_RESUME)) == g_pauseFlow);
+        g_pauseFlow = 0;
+        g_flowBefore = serial;
+        CHECK(f->Filter(f->Cb.Context, 1, &g_flowReply, 1) == 0);
+        CHECK(g_flowSerial == serial + 1);
+        CHECK(!!(f->Kicks & UCK_TX_HOLD) == (g_flowReply == 0x13));
+    } else if (g_flowBefore) {
+        CHECK(serial == g_flowBefore + 1);
+        CHECK((flags & (UCK_TX_HOLD | UCK_TX_RESUME)) ==
+              (g_flowReply == 0x13 ? (unsigned long)UCK_TX_HOLD : (unsigned long)UCK_TX_RESUME));
+    }
+    if (g_flowBefore && serial <= g_flowSerial)
+        return 0;
+    g_flowSerial = serial;
     return RdcuSrKick(port, flags);
 }
 
@@ -1670,15 +1689,17 @@ static void TestXoffReceive(PDEVICE_OBJECT d)
     hf = saved;
     hf.FlowReplace |= SERIAL_AUTO_TRANSMIT;
     CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &hf, sizeof(hf)) == STATUS_SUCCESS);
+    g_pauseFlow = UCK_TX_HOLD;
+    g_flowReply = flow[1];
     CHECK(Ctl(d, IOCTL_SERIAL_SET_XOFF, NULL, 0) == STATUS_SUCCESS);
-    CHECK(f->Kicks & UCK_TX_HOLD);
-    CHECK(f->Filter(f->Cb.Context, 1, &flow[1], 1) == 0);
-    RunDpcs();
-    CHECK(!(f->Kicks & UCK_TX_HOLD));
-    CHECK(Ctl(d, IOCTL_SERIAL_SET_XON, NULL, 0) == STATUS_SUCCESS);
+    CHECK(g_pauseFlow == 0 && g_flowBefore != 0 && !(f->Kicks & UCK_TX_HOLD));
+    g_flowBefore = 0;
     CHECK(f->Filter(f->Cb.Context, 1, &flow[0], 1) == 0);
-    RunDpcs();
-    CHECK(f->Kicks & UCK_TX_HOLD);
+    g_pauseFlow = UCK_TX_RESUME;
+    g_flowReply = flow[0];
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_XON, NULL, 0) == STATUS_SUCCESS);
+    CHECK(g_pauseFlow == 0 && g_flowBefore != 0 && (f->Kicks & UCK_TX_HOLD));
+    g_flowBefore = 0;
     CHECK(Ctl(d, IOCTL_SERIAL_SET_XON, NULL, 0) == STATUS_SUCCESS);
     RunDpcs();
     CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &escape, 1) == STATUS_SUCCESS);

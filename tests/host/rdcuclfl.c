@@ -809,7 +809,9 @@ RDCUCL_STATUS RdcuClPipeOpen(RDCUCL_DEV *dev, const UCHAR *endpoint,
     if (dev->Gone)
         return RDCUCL_E_GONE;
     type = endpoint[3] & 3;
-    if (FakeLe.OpenStatus != RDCUCL_OK) {
+    if (FakeLe.OpenSkip)
+        FakeLe.OpenSkip--;
+    else if (FakeLe.OpenStatus != RDCUCL_OK) {
         RDCUCL_STATUS refused = FakeLe.OpenStatus;
 
         FakeLe.OpenStatus = RDCUCL_OK;
