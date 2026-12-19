@@ -1793,6 +1793,8 @@ from their CP210x tables.
 
 1470. **USBWIN 1.3's `uavnd.h` stream packers and `uaquirk.h`** (record 0105, section 8.2; question 210; task 7.8). USBWIN 1.3 carries them as generated from the Linux ALSA USB audio driver (a newer snapshot than the arrival's). (a) Held as question 210 decided: device tables as facts where used, the stream packers' bodies out; (b) the packers arrive as GPL-2.0-only files under a recorded exception; (c) the packers written new from the devices' documented layouts. **Recommended: (a)**: standard-class devices play without them and the rule on Linux-derived bodies is the maintainers'. Decided: (a); the files are GPL-2.0-only and do not enter this or-later repository.
 
+1470. **Who the sound bridge answers to** (record 0105, section 9.5; task 7.10). The USB side of USBWIN's sound bridge for a separately installed AUDIOWIN arrives; AUDIOWIN finds it by USBWIN's identity. (a) This project's own ids, the same block layouts, AUDIOWIN learning to look for it; (b) answer as USBWIN does; (c) (a) and, in DOS, the optional WINUSB-interface program carrying the bridge too. **Recommended: (a)**. Asked of the maintainers.
+
 ## Superseded
 
 Tasks that will not be carried out in this repository. Each keeps its number, with the reason on its line.

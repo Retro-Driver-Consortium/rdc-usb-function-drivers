@@ -164,7 +164,7 @@ USBWIN 1.3's `src/core` files named for Phase 8 were compared with what the audi
 | `uaudio.c` (4,114 lines) | not an arrival: the correspondence model of the glue (question 218) | no new arrival; its behaviours are what record 0017 already merged with usb-wdm-free's `uac1` and `uac2` |
 | `uaquirk.h`, `uavnd.h` | held by question 210 (Linux-derived) | unchanged by this record; question 1469 |
 
-So no file arrives from USBWIN 1.3 for the sound engine, the synthesizer or the stream packing, and no provenance row is added: the comparison is this table (the hashes are those of the arrival manifest). Sound Blaster emulation is WINAUDIO's (its `sbemu.h`, behind `WIN_AUDIO`), held since question 213; Phase 8 of rdc-usb-dos asks for no Sound Blaster emulation, so none is built.
+So no file arrives from USBWIN 1.3 for the sound engine, the synthesizer or the stream packing, and no provenance row is added: the comparison is this table (the hashes are those of the arrival manifest). Sound Blaster emulation is WINAUDIO's (its `sbemu.h`, behind `WIN_AUDIO`) and is not built; the USB side of the bridge AUDIOWIN plays through is another matter and arrives (section 9).
 
 ### 8.3 What the DOS host takes from this repository
 
@@ -181,3 +181,27 @@ The landed suites as they are. New cases come only with a fix a host step needs.
 ### 8.6 Questions
 
 1469. **USBWIN 1.3's `uavnd.h` stream packers and `uaquirk.h`** (section 8.2; question 210; task 7.8). USBWIN 1.3 carries them as generated from the Linux ALSA USB audio driver, Linux 7.4-rc3, a newer snapshot than the arrival's; the file's own words say they follow that driver. (a) Held as question 210 decided: the device tables as facts where used, the stream packers' bodies out; (b) the packers arrive as GPL-2.0-only files under a recorded exception, if the maintainers allow Linux-derived bodies here; (c) the packers written new from the device's documented layouts. **Recommended: (a)**: a USB audio device's standard classes play without them, the vendor devices they serve (caiaq, line6, usx2y, 6fire, hiface, bcd2000, ua101) are a few families, and the rule on Linux-derived bodies is the maintainers' to change. Decided: (a); the files are GPL-2.0-only and do not enter this or-later repository.
+
+## 9. The sound bridge for a separately installed AUDIOWIN (amendment; question 1470)
+
+The maintainers' decision: sound matches USBWIN. A user who wants Sound Blaster 16 for DOS programs installs AUDIOWIN (WINAUDIO) separately; this project builds no emulator. USBWIN's USB side offers the bridge AUDIOWIN plays through, so the USB side of the bridge comes here. Section 8.2's statement about the held ranges is corrected accordingly.
+
+### 9.1 What arrives, and what stays out
+
+USBWIN 1.3 is GPL-2.0-or-later by the maintainers' statement, so the consumer half of its bridge may arrive, cited: `usbwin:src/core/aeng.c` lines 1183-1204 (`br_own`, `br_peer_ok` and the bridge constants), 1397-1515 (the consumer: `brc_close`, `brc_in_close`, `brc_midi`, `brc_poll`), and the three small edits in the engine's poll and shutdown (lines 744-749 and 772-778, the non-WIN_AUDIO branches), with `struct winbridge`, `struct winbrmidi` and `struct winbrmidiin` of `usbwin:src/inc/winapi.h` (lines 374-419). It arrives as a candidate with its range map in `scripts/arrival-audio` like the engine did (record 0017, section 4.1): the held-range list shrinks by those ranges, each moved range recorded with its SHA-1. The producer half (lines 1205-1396 and the `WIN_AUDIO` branches: the bridge device, the MPU-401 queue writer, `sb_*`) is AUDIOWIN's own and stays out, with AUDIOWIN's emulator (question 213 stands for them).
+
+### 9.2 What the consumer does, as USBWIN 1.3 has it
+
+The consumer finds the producer's block (`plat_bridge_peer`), checks its magic `WBRG`, and while the producer's state is 1 and a sound output exists, plays the producer's ring (`struct winring` plus data, 16-bit stereo at the producer's rate) as a stream of the first output device with a rate converter, the ring read in place (`direct`), keyed by the producer's `seq`; it reports its outputs (`outs`: the count in bits 6-0, bit 7 for a MIDI output), its state and a `beat` the producer reads. When the ring's `rsv[0]` is `MIDI` it drains the producer's MIDI byte queue into the first MIDI output, and when the queue's `rsv` is `MIDN` it fills the producer's input queue from the first MIDI input (AUDIOWIN's `/USBMIDI` and `/USBMIDIIN`, the MPU-401 at 330h). The default output is the first sound device in the engine's list, as USBWIN's.
+
+### 9.3 The three host calls, and how AUDIOWIN finds the consumer
+
+The consumer takes three calls from its host, USBWIN's `plat_bridge_peer`, `plat_bridge_ring` and `plat_bridge_publish`; here they join `struct aehost` as members (0 for no bridge, which keeps every other host as it is), so the engine knows no platform. How each host finds the other side differs, and in USBWIN it is by USBWIN's own identity: DOS, INT 2Fh `D4h` answering `AL` `FFh`, `BX` `3357h` with `ES:DI` USBWIN's control block (the bridge block at offset 2272 of it, `OPT_USB` in its options word), where AUDIOWIN's multiplex `D5h` links back; Windows 95, 98 and ME, `Get_DDB` of USBWIN.VXD's device id with the block's address after the DDB; Windows 3.x with the DOS drivers, the control blocks the DOS drivers linked. AUDIOWIN has no knowledge of this project's drivers, and answering `D4h`, `3357h` and USBWIN's VxD id as USBWIN would is the identity of another product. Question 1470 asks how it is done.
+
+### 9.4 Tests
+
+The consumer is tested on the host against an emulated stand-in for AUDIOWIN: a test program that builds a producer block and a ring with the layouts above, runs the poll with a fake output and fake MIDI devices, and checks the stream it opens, the rate, `seq` changes, the beat, the MIDI byte flow in both directions, a full input queue, a producer that goes away and one that never comes. Altered copies of each rule. The reading with a real AUDIOWIN install is owed until a copy exists; it is listed among the untested parts of rdc-usb-dos's first release.
+
+### 9.5 Question
+
+1470. **Who the bridge answers to** (section 9.3). (a) The bridge is this project's: the same block layouts, found under this project's own ids (its multiplex id and its VxD device id, which the DOS driver already finds at run time and `6D40h`), so that AUDIOWIN, a separate product of the maintainers, learns to look for this project's driver as one more peer; no answer in USBWIN's name; (b) the driver answers as USBWIN does (`D4h`, `3357h`, USBWIN's device id), so an unchanged AUDIOWIN finds it; (c) (a) on every host and, in DOS only, the optional WINUSB-interface program of rdc-usb-dos's record 0007, section 14 (which answers `D4h` for programs written for WINUSB, by the maintainers' choice and by being loaded), carrying the bridge block as well. **Recommended: (a)**: it keeps each product's identity, and on Windows 95, 98 and ME only (a) can work, since USBWIN's device id cannot be taken; (c) is an addition for DOS if the maintainers want an unchanged AUDIOWIN there, needing a device-driver form of that program since AUDIOWIN.SYS loads at CONFIG.SYS time before an AUTOEXEC program. Not decided; asked of the maintainers.
