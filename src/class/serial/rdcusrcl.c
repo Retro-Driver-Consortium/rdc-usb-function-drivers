@@ -102,6 +102,9 @@ static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interfac
         st = UcPortCreate(inst, inst->NumPorts, &funcs[k], transfers, size, &p);
         if (st != RDCUCL_OK)
             break;
+        /* The full configuration also counts interfaces assigned to other cores. */
+        if (inst->Info.ConfigLength >= 9)
+            p->Chip.InterfaceCount = inst->Info.Config[4];
         inst->Ports[inst->NumPorts++] = p;
         st = UcPortOpenPipes(p);
         if (st == RDCUCL_OK)

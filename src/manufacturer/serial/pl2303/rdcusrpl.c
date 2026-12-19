@@ -24,6 +24,11 @@ static const AC_ID g_Ids[] = {
     { 0x067B, 0x23D3, AC_FAM_PL2303 },   /* GL (INF) */
     { 0x067B, 0x23E3, AC_FAM_PL2303 },   /* GE (INF) */
     { 0x067B, 0x23F3, AC_FAM_PL2303 },   /* GS (INF) */
+    { 0x067B, 0xAAA0, AC_FAM_PL2303 },    /* ALDIGA (INF) */
+    { 0x0557, 0x2008, AC_FAM_PL2303 },    /* ATEN UC232A (INF) */
+    { 0x04BB, 0x0A03, AC_FAM_PL2303 },    /* IO-DATA USB-RSAQ2 (INF) */
+    { 0x0731, 0x0528, AC_FAM_PL2303 },    /* Susteen DCU-11 (INF) */
+    { 0x05AD, 0x0FBA, AC_FAM_PL2303 },    /* Y.C. Cable (INF) */
     { 0, 0, 0 }
 };
 
@@ -48,12 +53,13 @@ static AC_U8 PlPart(const AC_CHIP *c)
             return AC_PL_PROBE;
         case 0x0100: case 0x0105: case 0x0305: case 0x0400: case 0x0405:
         case 0x0505: case 0x0600: case 0x0605: case 0x0700: case 0x0705:
+        case 0x0905: case 0x1005:
             return AC_PL_G;
         default:
-            break;
+            return AC_PL_PROBE;
         }
     }
-    return AC_PL_HX;          /* Linux refuses an unknown part; it is taken as HX here */
+    return AC_PL_HX;
 }
 
 static void PlSetup(AC_CHIP *c)
@@ -145,10 +151,17 @@ static int StepPl(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
     case AC_OP_INIT:
         if (*step == 0) {
             if (c->Part == AC_PL_PROBE)
-                return PlRead(c, s, 0x8080);      /* TA/TB answer it, the G series not */
+                return PlRead(c, s, 0x8080);      /* Earlier parts answer it, the G series does not. */
             *step = 1;
         } else if (*step == 1 && c->Part == AC_PL_PROBE) {
-            c->Part = (AC_U8)(ok && inLen >= 1 ? (c->BcdDevice == 0x0300 ? AC_PL_TA : AC_PL_TB) : AC_PL_G);
+            if (!ok || inLen < 1)
+                c->Part = AC_PL_G;
+            else if (c->BcdDevice == 0x0300)
+                c->Part = AC_PL_TA;
+            else if (c->BcdDevice == 0x0500)
+                c->Part = AC_PL_TB;
+            else
+                c->Part = AC_PL_HX;
             PlLimits(c);
         }
         if (c->Part == AC_PL_G || *step > 11)

@@ -1171,8 +1171,8 @@
         728
       ],
       "sha1": "22fe98ff6be456550380e075607bd54ce8d39147",
-      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, *step, s);",
-      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, step, ok, s);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in. Pass the mutable step and the previous request result to CDC."
     },
     {
       "dest": "src/class/serial/rdcusrch.c",
@@ -1267,8 +1267,8 @@
         37
       ],
       "sha1": "e163cc654ce89b9bc45e94b11e2ef591978c3823",
-      "text": "    { 0, 0, 0 }\n};\n",
-      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+      "text": "    { 0x0403, 0x6006, AC_FAM_FTDI },      /* FT232R alternative id (INF) */\n    { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */\n    { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */\n    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the additional FTDI ids."
     },
     {
       "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
@@ -1387,8 +1387,8 @@
         45
       ],
       "sha1": "f1d68fcfddbb149c856050a5edd302a0aca732cb",
-      "text": "    { 0, 0, 0 }\n};\n",
-      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+      "text": "    { 0x067B, 0xAAA0, AC_FAM_PL2303 },    /* ALDIGA (INF) */\n    { 0x0557, 0x2008, AC_FAM_PL2303 },    /* ATEN UC232A (INF) */\n    { 0x04BB, 0x0A03, AC_FAM_PL2303 },    /* IO-DATA USB-RSAQ2 (INF) */\n    { 0x0731, 0x0528, AC_FAM_PL2303 },    /* Susteen DCU-11 (INF) */\n    { 0x05AD, 0x0FBA, AC_FAM_PL2303 },    /* Y.C. Cable (INF) */\n    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the rebadged PL2303 devices."
     },
     {
       "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
@@ -1725,6 +1725,185 @@
       "sha1": "2ef0ff6afaa2c3f156980658fbb805153b36b1bc",
       "text": "        /* Protocol FF is a vendor's own. RNDIS presents its control\n           interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite\n           channel); only an RNDIS association tells them apart (design\n           record 0101). Grouped so, it is not a serial port; with no other\n           function the attach is refused. A plain 02/02/FF interface is\n           served: no class line of the INFs names it, so it is here by a\n           user's choice. */\n        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))\n            continue;",
       "reason": "Design record 0101: a control interface of protocol FF that an RNDIS association groups is not a serial port; one with no such association is served."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        36
+      ],
+      "sha1": "5dd35e812faee0ad9e0535440489b3a9fa2f75a3",
+      "text": "#define AC_FT_SIO    9",
+      "reason": "Record 0013, section 17: The SIO uses fixed rate codes."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        80
+      ],
+      "sha1": "d4f3da603702969f1a77748c90ec35cfcae2b024",
+      "text": "    AC_U8  InterfaceCount;",
+      "reason": "Record 0013, section 17: The configuration counts the interfaces of the whole device."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        151
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    if (bcd < 0x0200)\n        return AC_FT_SIO;",
+      "reason": "Record 0013, section 17: Select the SIO part for revisions below 0200h."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        160
+      ],
+      "sha1": "05084d7afe64e7ae2f8a1b695fb01667f20f4d3c",
+      "text": "    /* The HP and HA revisions use the same divisor and channel encoding\n       as the H parts. */\n    case 0x2800: case 0x2900: case 0x3000:\n    case 0x3100: case 0x3200: case 0x3300: case 0x3600:\n        return AC_FT_4232H;",
+      "reason": "Record 0013, section 17: Use high-speed encoding for the HP and HA revisions."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        186,
+        186
+      ],
+      "sha1": "5beb5684a4b162103c9436ae1bf87d3ada45bc2f",
+      "text": "    c->Channel = (AC_U8)((c->Part == AC_FT_AM || c->Part == AC_FT_BM ||\n                          c->Part == AC_FT_R || c->Part == AC_FT_SIO)",
+      "reason": "Record 0013, section 17: The SIO uses channel zero."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        188,
+        188
+      ],
+      "sha1": "58526104b08eaa317111e1193154cf52e8c69f4e",
+      "text": "    Limits(&c->Limits, c->Part == AC_FT_SIO ? 300 : 184,\n           c->Part == AC_FT_SIO ? 115200UL : FtHigh(c) ? 12000000UL : 3000000UL,\n           DB(7) | DB(8), SB_1 | SB_2, PAR_ALL);",
+      "reason": "Record 0013, section 17: The SIO rate codes cover 300 to 115200 baud."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        279
+      ],
+      "sha1": "74799086f6c57dc8521599150904d3d63d9a33a1",
+      "text": "    if (c->Part == AC_FT_SIO) {\n        /* SIO SET_BAUD_RATE takes a fixed code (serchip.h, ft_set_line). */\n        static const AC_U32 rates[] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };\n        AC_U32 code;\n        for (code = 0; rates[code] < rate; code++)\n            ;\n        return code;\n    }",
+      "reason": "Record 0013, section 17: Send the SIO's fixed rate code."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        419
+      ],
+      "sha1": "ba2d99d539bc8ba61f88c46c6b6c81d68101663d",
+      "text": "        /* Only the configuration can distinguish channel A from channel\n           zero on an unrecognised revision's first interface. */\n        if (c->InterfaceCount > 1 && FtPart(c->BcdDevice) == 0)\n            c->Channel = (AC_U8)(1 + c->Iface);",
+      "reason": "Record 0013, section 17: Use interface channels for unrecognised multi-interface chips."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        141
+      ],
+      "sha1": "8854fc267f03047dbd6c49b6325fc4631c5ce303",
+      "text": "        case 0x0905: case 0x1005:",
+      "reason": "Record 0013, section 17: Recognise the two G revisions from their descriptors."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        144,
+        144
+      ],
+      "sha1": "4912dd8d41ccec35496a12c676de481097647e8f",
+      "text": "            return AC_PL_PROBE;",
+      "reason": "Record 0013, section 17: Identify an unrecognised USB 2.0 revision by probing."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        518,
+        518
+      ],
+      "sha1": "f51df67595be4f836af22f7a833ebc98ae27bb91",
+      "text": "            if (!ok || inLen < 1)\n                c->Part = AC_PL_G;\n            else if (c->BcdDevice == 0x0300)\n                c->Part = AC_PL_TA;\n            else if (c->BcdDevice == 0x0500)\n                c->Part = AC_PL_TB;\n            else\n                c->Part = AC_PL_HX;",
+      "reason": "Record 0013, section 17: Use HX for an unrecognised revision that answers the legacy probe."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        49
+      ],
+      "sha1": "0b99674f7ca8cef08d60e9269cf6e5fce2a9fbaf",
+      "text": "    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA80, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0x80A9, AC_FAM_CP210X },    /* CP210x (INF) */",
+      "reason": "Record 0013, section 17: Bind the additional CP210x ids."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        376,
+        376
+      ],
+      "sha1": "e068e7a0a66196da798ec53dfc248695333ad93c",
+      "text": "static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   AC_SETUP *s)",
+      "reason": "Pass the mutable step and the previous request result to the CDC step generator."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        379,
+        379
+      ],
+      "sha1": "bda04a4703d0e4c228a5508a85747c834636c6b7",
+      "text": "\n    if (op == AC_OP_CLOSE) {\n        /* Cleanup may have been unable to queue a break end or a line drop.\n           The engine only queues UCOP_BREAK for a CDC port with ACM D2. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step <= 1) {\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
+      "reason": "Track completed break requests and clear an active break before dropping DTR and RTS on close."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "delete",
+      "lines": [
+        391,
+        393
+      ],
+      "sha1": "32c0c1cc7e187e3e65f3682dd8174812968e081d",
+      "reason": "The CDC close sequence handles the line drop before the ordinary step dispatch."
     }
   ]
 }

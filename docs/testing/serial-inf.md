@@ -20,3 +20,12 @@ Sixteen runs on copies of the tree: the tree as committed exits 0, and 15 altere
 Four further runs on copies hold the split: the tree as committed exits 0, and three altered copies each exit 1: `rdcucdc.inf` with an arduino-esp32 board's `&MI_00` binding put back, `rdcucdcm.inf` with its `[Manufacturer]` undecorated and its models in `[Models]`, and `rdcucdcm.inf` with a binding in `[Models.NTx86.5.1]`. The self-test (`--selftest`) runs seventeen cases with 0 failures: the seven `%key%` cases, the split's six classification cases and its four model-section cases.
 
 **What could not be run.** The PowerShell checks could not be run here: `scripts/check-text.ps1` and `scripts/check-lists.ps1` were refused as nested PowerShell runs and were not retried. A Python scan of the bytes `scripts/check-text.ps1` would read found 1,065 files, each ASCII with CRLF and no control byte but TAB, CR and LF, 0 faults. `scripts/arrival-serial/serial_arrival.py self-test` passed (its two lines, 0 failures each), and its `check` could not run: no clone of usb-wdm-free is beside the tree, which the check reads, and no arriving file is changed.
+
+## Additional bridge bindings
+
+The build-host check accepted 30 bridge ids and 173 board ids in
+`rdcuser9.inf`, plus the class and manual models. Both model sections
+of `rdcuser2.inf` accepted the manual model alone. The CDC board split
+passed with the existing board list. An altered copy with
+`USB\VID_0403&PID_8372` removed failed with that id reported missing.
+The files were checked on the build host.

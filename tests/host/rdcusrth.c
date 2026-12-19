@@ -235,6 +235,8 @@ static void TestCdc(void)
     int n = 9, i;
 
 #ifdef RDCUSRTH_FTDI
+    CHECK(AcChipFamily(0x0403, 0x8372) == AC_FAM_FTDI);
+    CHECK(AcChipFamily(0x067B, 0xAAA0) == AC_FAM_CDC);
     CHECK(AcChipFamily(0x0403, 0x6001) == AC_FAM_FTDI);
 #else
     CHECK(AcChipFamily(0x0403, 0x6001) == AC_FAM_CDC);

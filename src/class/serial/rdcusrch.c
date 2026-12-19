@@ -163,10 +163,27 @@ AC_U16 LineBits(const AC_CHIP *c)
     return (AC_U16)(((c->Flags & AC_CF_DTR) ? 1 : 0) | ((c->Flags & AC_CF_RTS) ? 2 : 0));
 }
 
-static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 step, AC_SETUP *s)
+static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,
+                   AC_SETUP *s)
 {
     AC_U32 i;
-    if (step > 0)
+
+    if (op == AC_OP_CLOSE) {
+        /* Cleanup may have been unable to queue a break end or a line drop.
+           The engine only queues UCOP_BREAK for a CDC port with ACM D2. */
+        if (*step == 0 && (c->Flags & AC_CF_BREAK))
+            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);
+        if (*step <= 1) {
+            c->Flags &= (AC_U8)~AC_CF_BREAK;
+            *step = 1;
+            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
+        }
+    }
+    if (*step == 1 && op == UCOP_BREAK && ok) {
+        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;
+        else c->Flags &= (AC_U8)~AC_CF_BREAK;
+    }
+    if (*step > 0)
         return AC_STEP_DONE;
     switch (op) {
     case UCOP_LINE_CODING:
@@ -178,9 +195,6 @@ static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
         return Send(s, T_CLASS_IF_OUT, 0x22, (AC_U16)(value & 3), c->Iface, 0);
     case UCOP_BREAK:
         return Send(s, T_CLASS_IF_OUT, 0x23, (AC_U16)value, c->Iface, 0);
-    case AC_OP_CLOSE:
-        /* DTR and RTS low again: the VxD's own drop may not have fitted. */
-        return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
     default:
         return AC_STEP_DONE;                 /* FLOW, INIT, OPEN, POLL */
     }
@@ -208,7 +222,7 @@ int AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
         data = zero;
     if (m != 0)
         return m->Step(c, op, value, data, step, ok, in, inLen, s, state);
-    return StepCdc(c, op, value, data, *step, s);
+    return StepCdc(c, op, value, data, step, ok, s);
 }
 
 /* ---- status ----------------------------------------------------------------- */

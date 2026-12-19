@@ -17,9 +17,15 @@
 #include "rdcusrmd.h"
 
 static const AC_ID g_Ids[] = {
-    { 0x10C4, 0xEA60, AC_FAM_CP210X },   /* CP2101 to CP2104, CP2102N (manual only) */
+    { 0x10C4, 0xEA60, AC_FAM_CP210X },   /* CP2101 to CP2104, CP2102N (INF) */
     { 0x10C4, 0xEA70, AC_FAM_CP210X },   /* CP2105 (INF) */
     { 0x10C4, 0xEA71, AC_FAM_CP210X },   /* CP2108 (INF) */
+    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0xEA80, AC_FAM_CP210X },    /* CP210x (INF) */
+    { 0x10C4, 0x80A9, AC_FAM_CP210X },    /* CP210x (INF) */
     { 0, 0, 0 }
 };
 

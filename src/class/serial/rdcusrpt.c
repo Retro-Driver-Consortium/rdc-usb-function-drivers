@@ -143,6 +143,7 @@ static void UcOweState(RDCUSR_PORT *p, AC_U16 state)
 {
     if (!p->Open || p->Closing)
         return;
+    p->LastLines = (AC_U16)(state & (AC_SS_DCD | AC_SS_DSR | AC_SS_RING | AC_SS_NOCTS));
     if (p->StCount == UC_STATES) {
         AC_U16 *last = &p->States[(p->StHead + p->StCount - 1) % UC_STATES];
         *last = (AC_U16)(state | (*last & (AC_SS_BREAK | AC_SS_FRAMING | AC_SS_PARITY | AC_SS_OVERRUN)));
@@ -157,6 +158,7 @@ static void UcForget(RDCUSR_PORT *p)
 {
     ULONG i;
     p->StHead = p->StCount = 0;
+    p->LastLines = 0;
     p->DoneCount = p->DoneSent = 0;
     p->TxWant = FALSE;
     p->RxFull = FALSE;
@@ -217,6 +219,17 @@ static BOOLEAN UcSettingsOwed(RDCUSR_PORT *p)
 
 /* ---- submitting ------------------------------------------------------------ */
 
+/* A halted notification can leave half a packet sequence behind. Lock held. */
+static void UcNotifyHalt(RDCUSR_PORT *p)
+{
+    p->NoteLen = 0;
+    p->NotifyHalted = TRUE;
+    if (p->NotifyResets >= UC_RESET_TRIES)
+        UcOweState(p, (AC_U16)(p->LastLines | AC_SS_OVERRUN));
+    /* A refused submit has no completion to deliver an owed state. */
+    RdcuClWakeWork(p->Host);
+}
+
 /* Submits x, marked Busy and Going under the lock by the caller, and sees to a
    cancel and to a completion that came before it returned. TRUE: the pump is
    to look again. */
@@ -240,9 +253,12 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
             p->TxHalted = TRUE;         /* its bytes are lost: no more are pulled until a reset */
             RdcuClWakeWork(p->Host);
         } else if (st != RDCUCL_E_REFUSED && st != RDCUCL_E_BUSY) {
-            if (x->Kind == UC_X_IN) p->RxHalted = TRUE;
-            else p->NotifyHalted = TRUE;
-            RdcuClWakeWork(p->Host);
+            if (x->Kind == UC_X_IN) {
+                p->RxHalted = TRUE;
+                RdcuClWakeWork(p->Host);
+            } else {
+                UcNotifyHalt(p);
+            }
         }
         if (x->Kind == UC_X_OUT) {
             p->DoneCount++;             /* nothing in flight, nothing sent */
@@ -548,11 +564,13 @@ static void UcComplete(RDCUCL_XFER *xfer)
         }
         break;
     default:
-        if (ok)
+        if (ok) {
+            p->NotifyResets = 0;
             UcNotifyJoin(p, x->Buffer, xfer->Actual > p->NotifySize ? p->NotifySize : xfer->Actual,
                          (BOOLEAN)(xfer->Actual < p->NotifySize));
-        else if (!quiet)
-            p->NotifyHalted = TRUE;     /* left idle; data still flows */
+        } else if (!quiet) {
+            UcNotifyHalt(p);
+        }
         break;
     }
     if (p->ClosesLeft)
@@ -701,26 +719,28 @@ none:
    and the session told. RdcuClPipeReset ends what is on the pipe first. */
 static void UcResets(RDCUSR_PORT *p)
 {
-    RDCUCL_PIPE *rx = NULL, *tx = NULL;
-    RDCUCL_STATUS rs = RDCUCL_OK, ts = RDCUCL_OK;
+    RDCUCL_PIPE *rx = NULL, *tx = NULL, *notify = NULL;
+    RDCUCL_STATUS rs = RDCUCL_OK, ts = RDCUCL_OK, ns = RDCUCL_OK;
     BOOLEAN again = FALSE;
     RDCUCL_TOKEN t = RdcuClLock(p->Host);
 
     if (!p->Suspended && !p->Gone && p->Open && !p->Closing) {
         if (p->RxHalted && p->RxResets < UC_RESET_TRIES) rx = p->InPipe;
         if (p->TxHalted && p->TxResets < UC_RESET_TRIES) tx = p->OutPipe;
+        if (p->NotifyHalted && p->NotifyResets < UC_RESET_TRIES) notify = p->NotifyPipe;
     }
     RdcuClUnlock(p->Host, t);
-    if (rx == NULL && tx == NULL)
+    if (rx == NULL && tx == NULL && notify == NULL)
         return;
     if (rx != NULL) rs = RdcuClPipeReset(rx);
     if (tx != NULL) ts = RdcuClPipeReset(tx);
+    if (notify != NULL) ns = RdcuClPipeReset(notify);
     t = RdcuClLock(p->Host);
     if (rx != NULL) {
         p->RxResets++;
         if (rs == RDCUCL_E_KEPT) p->RxResets = UC_RESET_TRIES;
         if (rs == RDCUCL_OK) p->RxHalted = FALSE;
-        else if (p->RxResets >= UC_RESET_TRIES) UcOweState(p, (AC_U16)(p->Chip.LastState | AC_SS_OVERRUN));
+        else if (p->RxResets >= UC_RESET_TRIES) UcOweState(p, (AC_U16)(p->LastLines | AC_SS_OVERRUN));
         else again = TRUE;
     }
     if (tx != NULL) {
@@ -730,6 +750,13 @@ static void UcResets(RDCUSR_PORT *p)
         else if (p->TxResets >= UC_RESET_TRIES) p->DoneCount++;
         else again = TRUE;
         p->TxWant = TRUE;
+    }
+    if (notify != NULL) {
+        p->NotifyResets++;
+        if (ns == RDCUCL_E_KEPT) p->NotifyResets = UC_RESET_TRIES;
+        if (ns == RDCUCL_OK) p->NotifyHalted = FALSE;
+        else if (p->NotifyResets >= UC_RESET_TRIES) UcOweState(p, (AC_U16)(p->LastLines | AC_SS_OVERRUN));
+        else again = TRUE;
     }
     if (again)
         RdcuClWakeWork(p->Host);
@@ -823,7 +850,7 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->Refs++;
         UcForget(p);
         p->RxHalted = p->TxHalted = p->NotifyHalted = FALSE;
-        p->RxResets = p->TxResets = 0;
+        p->RxResets = p->TxResets = p->NotifyResets = 0;
         p->NoteLen = 0;
         p->HaveLine = p->HaveControl = p->HaveFlow = FALSE;
         p->ResendPending = FALSE;
@@ -1327,7 +1354,7 @@ void UcPortResume(RDCUSR_PORT *p)
     if (!p->Gone) {
         p->Suspended = FALSE;
         p->RxHalted = p->TxHalted = p->NotifyHalted = FALSE;
-        p->RxResets = p->TxResets = 0;
+        p->RxResets = p->TxResets = p->NotifyResets = 0;
         if (p->Open && !p->Closing) {
             p->ResendPending = TRUE;
             /* The restore's open: counted once however many resumes come

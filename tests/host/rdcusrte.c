@@ -461,6 +461,34 @@ static void TestData(void)
 
 /* ---- halts ------------------------------------------------------------------------ */
 
+static void TestHaltState(ULONG endpoint)
+{
+    static const UCHAR dsr[10] = { 0xA1, 0x20, 0, 0, 0, 0, 2, 0, AC_SS_DSR, 0 };
+    ULONG nb = 0;
+    int k;
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeSrIn(0x83, dsr, sizeof(dsr)) && g_u.States == 1 && g_u.Last == AC_SS_DSR);
+    CHECK(FakeLeComplete(FakeSrPipe(endpoint), RDCUCL_E_STALL, 0));
+    /* Run one work entry per attempt so each reset sees a one-shot failure. */
+    for (k = 0; k < 3; k++) {
+        CHECK(g_wakes != g_h.Wakes);
+        g_wakes = g_h.Wakes;
+        FakeLe.PipeResetStatus = RDCUCL_E_STALL;
+        ClFhEnter(&g_h, CLFH_ENT_WORK);
+        CHECK(RdcuSrClass.Work(g_i, &nb) == RDCUCL_WORK_IDLE);
+        ClFhLeave(&g_h, CLFH_ENT_WORK);
+        CHECK(FakeLe.PipeResetStatus == RDCUCL_OK);
+    }
+    Settle();
+    CHECK(Queued(endpoint) == 0 && FakeLe.PipeResets == 0);
+    CHECK(g_u.States == 2 && g_u.Last == (AC_SS_DSR | AC_SS_OVERRUN));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
 static void TestHalts(void)
 {
     int k;
@@ -552,6 +580,25 @@ static void TestOps(void)
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
 
+    /* The reserved close must end a break even when cleanup cannot queue it. */
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    n = FakeSr.Count;
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    CHECK(FakeSrIs(n, 0x21, 0x23, 0xFFFF, 0, 0));
+    for (i = 0; Op(&g_u, UCOP_CONTROL, 1) == 0 && i < 100; i++)
+        ;
+    CHECK(i == UC_OPS - UC_OPS_RESERVED);
+    CHECK(Op(&g_u, UCOP_BREAK, 0) == RDCUSR_E_FULL);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    FakeLeCancelWork();
+    Settle();
+    n = FakeSr.Count;
+    CHECK(FakeSrIs(n - 2, 0x21, 0x23, 0, 0, 0) && FakeSrIs(n - 1, 0x21, 0x22, 0, 0, 0));
+    End();
+
     /* Break only where it can be sent; a failed request does not stop the queue. */
     Begin(); FakeSrCp210x(AC_CP_2105, 2);
     CHECK(Attach() == RDCUCL_OK && Open(&g_u, 1) == 0);
@@ -620,9 +667,10 @@ static void TestNotify(void)
     Settle();
     memcpy(two, st, 10); memcpy(two + 10, st, 10); two[18] = 1;
     CHECK(FakeSrIn(0x83, two, 20) && g_u.States == 2 && g_u.Last == 1);
-    FakeLeComplete(FakeSrPipe(0x83), RDCUCL_E_STALL, 0);
+    CHECK(FakeLeComplete(FakeSrPipe(0x83), RDCUCL_E_STALL, 0));
     Settle();
-    CHECK(Queued(0x83) == 0 && Queued(0x81) == 8);          /* left idle; data still flows */
+    CHECK(FakeLe.PipeResets == 1 && Queued(0x83) == 1 && Queued(0x81) == 8);
+    CHECK(FakeSrIn(0x83, st, sizeof(st)) && g_u.States == 3 && g_u.Last == 3);
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
     Begin(); FakeSrPl2303(0x0110, 0x0300, 0);
@@ -1470,6 +1518,8 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestAttach();
     TestData();
     TestHalts();
+    TestHaltState(0x81);
+    TestHaltState(0x83);
     TestOps();
     TestNotify();
     TestChips();

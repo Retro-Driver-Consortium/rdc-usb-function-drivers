@@ -41,6 +41,7 @@
 #define AC_FT_4232H  6
 #define AC_FT_232H   7
 #define AC_FT_X      8
+#define AC_FT_SIO    9
 
 #define AC_PL_H      1
 #define AC_PL_HX     2
@@ -48,7 +49,7 @@
 #define AC_PL_TB     4
 #define AC_PL_HXD    5
 #define AC_PL_G      6
-#define AC_PL_PROBE  7       /* TA/TB or G: decided by the 0x8080 read */
+#define AC_PL_PROBE  7       /* earlier part or G: decided by the 0x8080 read */
 
 /* CP210x: Part is the part number GET_PARTNUM returns (0 = not read).
    CH341: Part is the version READ_VERSION returns (0 = not read). */
@@ -86,6 +87,7 @@ typedef struct AC_CHIP {
     AC_U8  Family;
     AC_U8  Part;
     AC_U8  Iface;        /* bInterfaceNumber of the port (CDC: CommIf) */
+    AC_U8  InterfaceCount; /* bNumInterfaces, supplied before AC_OP_INIT */
     AC_U8  Channel;      /* FTDI wIndex low byte: 0, or 1 + interface */
     AC_U8  Flags;
     AC_U8  Stalled;      /* the previous step's transfer ended in a STALL (set by the core) */

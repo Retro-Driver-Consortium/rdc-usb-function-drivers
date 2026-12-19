@@ -399,6 +399,31 @@ The front end, the VCOMM and NT upper sides, the INFs, `docs/using/` for the set
 - **376. S2 and S4** (16.3). (a) The least change: an empty queue owes the XON; the table compacted, the rest left out; (b) S2 as `<=` with the arrived vectors changed, S4 with a table sized by the descriptor; (c) left. **Recommended: (a)**: no arrived vector moves and the stack stays bounded. **Decided under the maintainers' standing instruction** (Decided): (a), an independent review agreeing.
 - **377. The buffers** (16.2). (a) Ordinary memory in the port's block; (b) `RdcuClDmaAlloc` for each. **Recommended: (a)**: draft 0.2 gives an adapter that needs device addresses the copy, and a transfer carries no device address to use. **Decided under the maintainers' standing instruction** (Decided): (a), an independent review agreeing.
 
+## 17. Additional serial bridge bindings and revisions
+
+Questions 1466 and 1467 record the maintainers' decision to bind the three
+formerly manual ids and the additional bridge ids on Windows 98 and ME.
+The 9x INF uses the same model strings. The NT INF retains the manual model
+and the CDC board lists retain their CDC ids.
+
+The FT8U100AX uses the SIO part below bcdDevice 0200h. Its SET_BAUD_RATE
+value has ten fixed codes from 300 to 115200 baud, with an intermediate
+request using the next supported rate, as in USBWIN 1.3's serchip.h
+(ft_set_line). Its line setting permits seven or eight data bits. The FTDI
+HP and FT4232HA revisions use the high-speed divisor and interface channel.
+For unknown FTDI revisions, a multi-interface configuration selects the
+interface channel and a single-interface configuration uses channel zero.
+
+The PL2303 descriptors with bcdUSB 0200h and bcdDevice 0905h or 1005h
+select the G requests directly. Other unrecognised revisions at bcdUSB
+0200h probe register 8080h before choosing the legacy HX or G requests.
+The same probe still distinguishes TA and TB from G.
+
+The host vectors check the new ids, the SIO baud codes, high-speed
+divisors, interface channels and PL2303 requests for each probe outcome.
+The serial INF check compares the 9x model set against the module tables
+and verifies the NT manual model and CDC board lists.
+
 ## How its counts were taken
 
 Line numbers and blobs are usb-wdm-free's at `8f8ad83`, read with `git rev-parse 8f8ad83:src/serial/usbcom/<file>` and `git show` in a clone. Lines are `wc -l` of each file. The candidate's 11,257 lines are the sum over its 18 source files (`acmcore.c` 739, `acmcore.h` 372, `chipcore.c` 807, `chipcore.h` 188, `ftdibaud.c` 90, `ucif.h` 139, `ucio.c` 1,090, `usbcom.c` 1,321, `usbcom.h` 231, `usbcomv.c` 1,470, `usbcomv.def` 20, `acmhost.c` 1,306, `comtest.c` 1,048, `cdcprobe.c` 266, `acmemu.py` 519, `acmtest.py` 487, `chipemu.py` 818, `chiptest.py` 346); `boardids.txt` (201 lines) is listed apart. Functions are the lines at column 0 that begin a definition (a type or `static`, a name and `(`) whose header does not end in `;`. The dated lines are those matching a four-digit year, a hyphen and two digits, in those files and `boardids.txt`; the copyright notices those matching `Copyright` and the licence lines those matching `GPL-2.0-or-later`, over the 40 files; "audit" and "review" were searched case-insensitively. The `CHECK` sites of `acmhost.c` are the lines matching `CHECK(`. The 40 files of the folder are `git ls-tree` of `src/serial/usbcom` at the commit.
