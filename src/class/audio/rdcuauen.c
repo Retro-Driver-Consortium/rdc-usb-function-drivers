@@ -318,10 +318,14 @@ void aeng_flush_dma(void *p, u32 n)
 static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
 {
     u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;
-    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;
+    u32 wr = r->wr, pending = wr - rd, avail, off, i, bs = s->bits / 8;
     u8 *d = s->data ? s->data : (u8 *)r + 32;
     if (s->bridge_size && (rd & 3)) return 0;
-    if (s->bridge_size && pending > size) pending = size;
+    if (s->bridge_size && pending > size) {
+        /* A partially overwritten frame is no longer safe to decode. */
+        r->rd = rd = ((wr - size) + 3) & ~3UL;
+        pending = wr - rd;
+    }
     avail = pending / s->fsz;
     if ((u32)n > avail) n = (int)avail;
     off = rd % size;
@@ -355,12 +359,6 @@ static void render(struct adev *a, struct astream *s, struct winring *r, int fra
     u32 wl = a->vol[s->volctl] & 0xFFFF, wr = a->vol[s->volctl] >> 16;
     s32 gl = (s32)(((u64)s->vl * (wl + 1)) >> 16), gr = (s32)(((u64)s->vr * (wr + 1)) >> 16);
     int got = 0;
-    if (s->bridge_size) {
-        u32 rd = r->rd, wr = r->wr;
-        /* The producer may have overwritten the oldest unread frames. */
-        if (!(rd & 3) && wr - rd > s->bridge_size)
-            r->rd = (wr & ~3UL) - s->bridge_size;
-    }
     if (s->ds == DS_PRIMARY || s->loop) {
         /* always full, like the DMA buffer of a card; the counters stay far from wrapping
            (the offsets in the buffer are counter % size) */
@@ -839,7 +837,8 @@ static void brc_poll(void)
     p = host.bridge_peer();
     if (br_peer_ok(p) && (p->phys || p->lin)) {
         size = p->size;
-        if (size && !(size & 3) && size <= WINBR_PCM_MAX) {
+        /* The ring size must divide the range of the 32-bit byte cursors. */
+        if (size >= 4 && !(size & (size - 1)) && size <= WINBR_PCM_MAX) {
             r = host.bridge_ring(p, &mapped);
             if (!r || mapped < sizeof(*r) || size > mapped - sizeof(*r) ||
                 r->magic != WINRING_MAGIC || r->size != size)

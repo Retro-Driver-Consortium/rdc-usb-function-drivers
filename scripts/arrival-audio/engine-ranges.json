@@ -1641,7 +1641,7 @@
    "sha1": "be3154f54954d0cba481659dfad9a6165d84f16e",
    "dest": "src/class/audio/rdcuauen.c",
    "kind": "replace",
-   "reason": "Validate the host mapping and usable output on each poll. Rebuild the in-place stream on peer, sequence, ring or output changes, and publish the report after servicing the bridge.",
+   "reason": "Validate the host mapping and usable output on each poll, requiring a power-of-two PCM size for cursor rollover. Rebuild the in-place stream on peer, sequence, ring or output changes, and publish the report after servicing the bridge.",
    "text": [
     "static void brc_play(struct winbridge *p, struct winring *r, u32 size, int d)",
     "{",
@@ -1707,7 +1707,8 @@
     "    p = host.bridge_peer();",
     "    if (br_peer_ok(p) && (p->phys || p->lin)) {",
     "        size = p->size;",
-    "        if (size && !(size & 3) && size <= WINBR_PCM_MAX) {",
+    "        /* The ring size must divide the range of the 32-bit byte cursors. */",
+    "        if (size >= 4 && !(size & (size - 1)) && size <= WINBR_PCM_MAX) {",
     "            r = host.bridge_ring(p, &mapped);",
     "            if (!r || mapped < sizeof(*r) || size > mapped - sizeof(*r) ||",
     "                r->magic != WINRING_MAGIC || r->size != size)",
@@ -1734,15 +1735,19 @@
    "kind": "replace",
    "text": [
     "    u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;",
-    "    u32 pending = r->wr - rd, avail, off, i, bs = s->bits / 8;",
+    "    u32 wr = r->wr, pending = wr - rd, avail, off, i, bs = s->bits / 8;",
     "    u8 *d = s->data ? s->data : (u8 *)r + 32;",
     "    if (s->bridge_size && (rd & 3)) return 0;",
-    "    if (s->bridge_size && pending > size) pending = size;",
+    "    if (s->bridge_size && pending > size) {",
+    "        /* A partially overwritten frame is no longer safe to decode. */",
+    "        r->rd = rd = ((wr - size) + 3) & ~3UL;",
+    "        pending = wr - rd;",
+    "    }",
     "    avail = pending / s->fsz;",
     "    if ((u32)n > avail) n = (int)avail;",
     "    off = rd % size;"
    ],
-   "reason": "Reject misaligned bridge cursors and cap the available frames using the validated PCM size (record 0105, section 9)."
+   "reason": "Reject misaligned bridge cursors, skip to the first complete retained frame after an overrun, and decode only complete frames (record 0105, section 9)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1757,26 +1762,6 @@
     "        if (off >= size) off = 0;"
    ],
    "reason": "Wrap the offset at the validated PCM size for a bridge stream (record 0105, section 9)."
-  },
-  {
-   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
-   "lines": [
-    412,
-    412
-   ],
-   "sha1": "c44275c155d792461d4fd42e42bcba229709ada3",
-   "dest": "src/class/audio/rdcuauen.c",
-   "kind": "replace",
-   "text": [
-    "    if (s->bridge_size) {",
-    "        u32 rd = r->rd, wr = r->wr;",
-    "        /* The producer may have overwritten the oldest unread frames. */",
-    "        if (!(rd & 3) && wr - rd > s->bridge_size)",
-    "            r->rd = (wr & ~3UL) - s->bridge_size;",
-    "    }",
-    "    if (s->ds == DS_PRIMARY || s->loop) {"
-   ],
-   "reason": "Skip overwritten PCM before mixing when the bridge producer outruns the consumer (record 0105, section 9)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",

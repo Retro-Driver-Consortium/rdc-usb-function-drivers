@@ -77,14 +77,14 @@ $Mutants = @(
        Assertion = "!aeng_busy(&Output[0], 0) && !Published.state && Published.beat == 2";
        Edits = @(, @("p && p->magic == WINBR_MAGIC", "p != NULL")) },
     @{ Name = "sound-no-size-check"; Rule = "a mismatched ring size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
-       Assertion = "!Starts && !Published.state && !Published.beat";
+       Assertion = "mismatched ring size";
        Edits = @(, @(" || r->size != size", "")) },
     @{ Name = "sound-tick-bad-size"; Rule = "timer service reads a ring whose size changed"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Producer.Ring.rd == 0";
        Edits = @(, @("r->size == s->bridge_size ? r : NULL", "r->size ? r : NULL")) },
     @{ Name = "sound-no-ring-magic"; Rule = "a ring with the wrong magic is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
-       Assertion = "!Starts && !Published.state && !Published.beat";
-       Edits = @(, @("r->magic != WINRING_MAGIC || r->size != size", "r->size != p->size")) },
+       Assertion = "wrong ring magic";
+       Edits = @(, @("r->magic != WINRING_MAGIC || ", "")) },
     @{ Name = "sound-no-direct-ring"; Rule = "playback does not use the producer ring"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Producer.Ring.rd == Producer.Ring.wr";
        Edits = @(, @("        s->direct = r;${NL}        s->bridge_size = size;", "        s->bridge_size = size;")) },
@@ -119,11 +119,11 @@ $Mutants = @(
        Assertion = "!SentCount && Producer.Midi.rd == WINBR_MQ - 4";
        Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) != 0) break;", "if (a) a->ops->midi(a, b, (int)chunk);")) },
     @{ Name = "sound-midi-unrequested"; Rule = "MIDI input is opened without a MIDN request"; File = "rdcuauen.c"; Test = "rdcuaubq";
-       Assertion = "Opens == 1 && InputRead == 2";
-       Edits = @(, @("q->rsv != WINBR_MIDIIN", "q->rsv == WINBR_MIDIIN")) },
-    @{ Name = "sound-midi-overrun"; Rule = "a full input queue is given one extra byte"; File = "rdcuauen.c"; Test = "rdcuaubq";
-       Assertion = "Opens == 1 && InputRead == 2";
-       Edits = @(, @("MIN(WINBR_MQ - pending, (u32)sizeof(b))", "MIN(WINBR_MQ + 1 - pending, (u32)sizeof(b))")) },
+       Assertion = "MIDI input without MIDN stays closed";
+       Edits = @(, @(" || q->rsv != WINBR_MIDIIN", "")) },
+    @{ Name = "sound-midi-overrun"; Rule = "a full input queue requests a byte from the device"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "full MIDI input queue does not read the device";
+       Edits = @(, @("    pending = iq->wr - iq->rd;", "    pending = iq->wr - iq->rd;$NL    if (pending == WINBR_MQ) mi->ops->midiin(mi, b, 1, 0);")) },
     @{ Name = "sound-no-missing-peer-call-guard"; Rule = "a missing peer callback is called"; File = "rdcuauen.c"; Test = "rdcuaubq"; MissingPeer = $true;
        Edits = @(, @("return host.bridge_peer && host.bridge_ring && host.bridge_publish;", "return host.bridge_ring && host.bridge_publish;")) },
     @{ Name = "sound-no-shutdown-report"; Rule = "shutdown leaves the last consumer report visible"; File = "rdcuauen.c"; Test = "rdcuaubq";
@@ -131,7 +131,13 @@ $Mutants = @(
        Edits = @(, @("if (brc_enabled()) host.bridge_publish(&brc_own);", "")) },
     @{ Name = "sound-zero-pcm"; Rule = "a zero PCM size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "zero PCM size";
-       Edits = @(, @("if (size && !(size & 3)", "if (!(size & 3)")) },
+       Edits = @(, @("if (size >= 4 &&", "if ((!size || size >= 4) &&")) },
+    @{ Name = "sound-non-power-of-two-pcm"; Rule = "a non-power-of-two PCM size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "PCM size is not a power of two";
+       Edits = @(, @("!(size & (size - 1))", "!(size & 3)")) },
+    @{ Name = "sound-exclusive-pcm-bound"; Rule = "exactly 1 MiB of PCM is rejected"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "exactly 1 MiB of mapped PCM is accepted";
+       Edits = @(, @("size <= WINBR_PCM_MAX", "size < WINBR_PCM_MAX")) },
     @{ Name = "sound-no-pcm-bound"; Rule = "a mapped PCM ring beyond the supported size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "PCM exceeds the supported bound";
        Edits = @(, @(" && size <= WINBR_PCM_MAX", "")) },
@@ -152,7 +158,10 @@ $Mutants = @(
        Edits = @(, @("    if (s->bridge_size && (rd & 3)) return 0;", "")) },
     @{ Name = "sound-excess-pcm"; Rule = "overwritten PCM remains in the reported backlog"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Producer.Ring.wr - Producer.Ring.rd <= RING_SIZE";
-       Edits = @(, @("        if (!(rd & 3) && wr - rd > s->bridge_size)","        if (!(rd & 3) && wr == rd && s->bridge_size)")) },
+       Edits = @(, @("    if (s->bridge_size && pending > size) {", "    if (s->bridge_size && !pending) {")) },
+    @{ Name = "sound-pcm-recovery-rounds-down"; Rule = "recovery plays a partially overwritten frame"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "first decoded frame survives the one-byte overwrite";
+       Edits = @(, @("((wr - size) + 3) & ~3UL", "(wr - size) & ~3UL")) },
     @{ Name = "sound-midi-out-wide-counter"; Rule = "output slot arithmetic fails at 32-bit rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "Sent[i] == 0x70 + i";
        Edits = @(, @("(q->rd + n) % WINBR_MQ", "((u64)q->rd + n) % WINBR_MQ")) },

@@ -10,7 +10,7 @@
 #include "rdcuauen.h"
 
 #define RING_SIZE 65536UL
-#define LARGE_RING (1024UL * 1024 + 4)
+#define LARGE_RING (2 * WINBR_PCM_MAX)
 #define LEAD (48 * 70 * 4)
 
 static struct {
@@ -26,7 +26,7 @@ static struct adevops AudioOps, MidiOps;
 static u8 Samples[2][RING_SIZE], Sent[160];
 static u32 Position, Mapped;
 static int Present, Maps, Publishes, Starts, Opens, Closes, SentCount, InputRead, Busy;
-static unsigned Checks, Failures;
+static unsigned Checks, Failures, ReadCalls;
 
 static void Check(int ok, const char *what, unsigned line)
 {
@@ -75,6 +75,7 @@ static int Receive(struct adev *a, u8 *bytes, int max, int cmd)
     CK(a == &Midi[0]);
     if (cmd == 1) { Opens++; return 0; }
     if (cmd == 2) { Closes++; return 0; }
+    ReadCalls++;
     CK(max > 0);
     while (n < max && InputRead < 6)
         bytes[n++] = (u8)(0x80 + InputRead++);
@@ -92,6 +93,7 @@ static void Fresh(int bridge)
     memset(Output, 0, sizeof(Output));
     memset(Midi, 0, sizeof(Midi));
     Position = 0;
+    ReadCalls = 0;
     Maps = Publishes = Starts = Opens = Closes = SentCount = InputRead = Busy = 0;
     Present = 1;
     Mapped = sizeof(Producer.Ring) + RING_SIZE + sizeof(Producer.Midi) + sizeof(Producer.Input);
@@ -176,12 +178,16 @@ static void Refusals(void)
     Fresh(1);
     Producer.Ring.size -= 4;
     aeng_poll();
-    CK(!Starts && !Published.state && !Published.beat);
-    Producer.Ring.size = RING_SIZE;
+    Check(!Starts && !Published.state && !Published.beat, "mismatched ring size", __LINE__);
+    aeng_shutdown();
+
+    Fresh(1);
     Producer.Ring.magic = 0;
     aeng_poll();
-    CK(!Starts && !Published.state && !Published.beat);
-    Producer.Ring.magic = WINRING_MAGIC;
+    Check(!Starts && !Published.state && !Published.beat, "wrong ring magic", __LINE__);
+    aeng_shutdown();
+
+    Fresh(1);
     aeng_poll();
     CK(aeng_busy(&Output[0], 0));
     Peer.state = 0;
@@ -235,16 +241,19 @@ static void Queues(void)
     aeng_poll();
     CK(SentCount == 137 && Producer.Midi.rd == Producer.Midi.wr);
     for (i = 0; i < 137; i++) CK(Sent[i] == (u8)i);
-    CK(!Opens && !InputRead);
-    Producer.Midi.rsv = WINBR_MIDIIN;
     Producer.Input.magic = WINBR_MIDIIN;
+    aeng_poll();
+    Check(!Opens && !ReadCalls, "MIDI input without MIDN stays closed", __LINE__);
+    Producer.Midi.rsv = WINBR_MIDIIN;
     Producer.Input.rd = 2;
     Producer.Input.wr = WINBR_MQ;
     aeng_poll();
     CK(Opens == 1 && InputRead == 2);
     CK(Producer.Input.wr == WINBR_MQ + 2);
     CK(Producer.Input.q[0] == 0x80 && Producer.Input.q[1] == 0x81);
+    ReadCalls = 0;
     aeng_poll();
+    Check(!ReadCalls, "full MIDI input queue does not read the device", __LINE__);
     CK(InputRead == 2 && Producer.Input.wr == WINBR_MQ + 2);
     Producer.Input.rd += 4;
     aeng_poll();
@@ -279,9 +288,21 @@ static void Mapping(void)
     RefuseMapping(RING_SIZE, 0, "zero mapped extent");
     RefuseMapping(RING_SIZE, header - 1, "truncated ring header");
     RefuseMapping(RING_SIZE, pcm - 1, "truncated PCM region");
-    RefuseMapping(RING_SIZE + 4, pcm, "equal claims exceed the mapping");
+    RefuseMapping(2 * RING_SIZE, pcm, "equal claims exceed the mapping");
+    RefuseMapping(20, header + 20, "PCM size is not a power of two");
     RefuseMapping(LARGE_RING, header + LARGE_RING, "PCM exceeds the supported bound");
+    RefuseMapping(WINBR_PCM_MAX + 4, header + WINBR_PCM_MAX + 4,
+                  "PCM exceeds 1 MiB by four bytes");
     RefuseMapping(0, header, "zero PCM size");
+    RefuseMapping(2, header + 2, "PCM cannot hold one stereo frame");
+
+    Fresh(1);
+    Peer.size = Producer.Ring.size = WINBR_PCM_MAX;
+    Mapped = header + WINBR_PCM_MAX;
+    aeng_poll();
+    Check(Starts == 1 && Published.state && Published.beat == 1,
+          "exactly 1 MiB of mapped PCM is accepted", __LINE__);
+    aeng_shutdown();
 
     Fresh(1);
     Producer.Ring.rsv[0] = WINBR_MIDI;
@@ -321,6 +342,48 @@ static void Cursors(void)
     Position = 512 * 4;
     aeng_poll();
     CK(Producer.Ring.wr - Producer.Ring.rd <= RING_SIZE);
+    aeng_shutdown();
+}
+
+static void PartialOverwrite(void)
+{
+    Fresh(1);
+    Peer.rate = 48000;
+    /* Byte zero belongs to the new turn. Frame one is the oldest complete frame. */
+    Producer.Ring.wr = 2 * RING_SIZE + 1;
+    Producer.Data[0] = 0x11;
+    Producer.Data[4] = 0x22;
+    Producer.Data[6] = 0x33;
+    aeng_poll();
+    Position = 4;
+    aeng_poll();
+    Check(Samples[0][LEAD] == 0x22 && Samples[0][LEAD + 2] == 0x33,
+          "first decoded frame survives the one-byte overwrite", __LINE__);
+    CK(Producer.Ring.rd == RING_SIZE + 8);
+    aeng_shutdown();
+}
+
+static void PcmRollover(u32 first)
+{
+    Fresh(1);
+    Peer.rate = 48000;
+    Producer.Ring.rd = 0xFFFFFFFCUL;
+    Producer.Ring.wr = 13;
+    Producer.Data[RING_SIZE - 4] = 0x11;
+    Producer.Data[0] = 0x22;
+    Producer.Data[4] = 0x33;
+    Producer.Data[8] = 0x44;
+    Producer.Data[12] = 0x55;
+    aeng_poll();
+    Position = first;
+    aeng_poll();
+    CK(Producer.Ring.rd == first - 4);
+    Position = LEAD;
+    aeng_poll();
+    CK(Producer.Ring.rd == 12);
+    CK(Samples[0][LEAD] == 0x11 && Samples[0][LEAD + 4] == 0x22);
+    CK(Samples[0][LEAD + 8] == 0x33 && Samples[0][LEAD + 12] == 0x44);
+    CK(Samples[0][LEAD + 16] == 0);
     aeng_shutdown();
 }
 
@@ -407,6 +470,9 @@ int main(int argc, char **argv)
     Queues();
     Mapping();
     Cursors();
+    PartialOverwrite();
+    PcmRollover(4);
+    PcmRollover(8);
     QueueCounters();
     Disabled();
     printf("rdcuaubq: %u checks, %u failures\n", Checks, Failures);
