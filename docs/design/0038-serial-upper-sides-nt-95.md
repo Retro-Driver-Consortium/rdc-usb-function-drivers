@@ -442,7 +442,7 @@ Host, red first: the chooser (kept number, taken number, modem and LPT names, st
 
 ### 11.8 Windows 95 under `WINWDM.386`
 
-The Ports child is read on Windows 95 under `WINWDM.386` only when that host is the parent's loader, and this stays open for release 2. One property of the host matters to the child's name and number: a host that removes the parent without first sending `IRP_MN_REMOVE_DEVICE` to the Ports child it reported would let the next arrival reuse the child's instance id, because the child is then still listed when the identity of the returning adapter is compared. The host must send the child its removal first (the order Windows 98 and ME use), or the parent must retire every reported child in its own final removal, which it does, and so the name and number stay with the adapter either way. A reading on Windows 95 has to check this order.
+This reading stays open for release 2. One property of the host matters to the child's name and number: a host that removes the parent without first sending `IRP_MN_REMOVE_DEVICE` to the Ports child it reported would reuse the child's instance id for the next arrival, so that the returning adapter is compared against a child that is still listed. A reading on Windows 95 has to check the order in which `WINWDM.386` removes the parent and its children.
 
 **Read licence note.** USBWIN 1.3's `ser9x.c` and `usbwcom.asm` state GPL-2.0-only; this record takes facts from them only.
 
