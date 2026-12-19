@@ -13,8 +13,15 @@
  */
 #include "rdcusrpt.h"
 
-/* Quirks by ids; none is known to be needed. */
+/* CDC ACM device exceptions from the cdc-acm device id table. */
 static const struct { AC_U16 Vid, Pid; ULONG Quirks; } g_Quirks[] = {
+    { 0x0870, 0x0001, AC_Q_NO_UNION_NORMAL },
+    { 0x0ACE, 0x1611, AC_Q_SINGLE_RX_URB },
+    { 0x16D8, 0x6512, AC_Q_CLEAR_HALT },
+    { 0x22B8, 0x7000, AC_Q_NO_CAP_LINE },
+    { 0x04E2, 0x1410, AC_Q_IGNORE_DEVICE },
+    { 0x04E2, 0x1412, AC_Q_IGNORE_DEVICE },
+    { 0x04E2, 0x1414, AC_Q_IGNORE_DEVICE },
     { 0, 0, 0 }
 };
 

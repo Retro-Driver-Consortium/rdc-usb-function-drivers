@@ -196,6 +196,10 @@ void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length)
     memset(FakeLe.ControlIn, 0, sizeof(FakeLe.ControlIn));
     if (setup[0] == 0xC0 && setup[1] == 0xFF)
         FakeLe.ControlIn[0] = FakeSr.PartNum;
+    if (setup[0] == 0xC1 && setup[1] == 0x10) {
+        FakeLe.ControlIn[0] = FakeSr.CommErrors;
+        FakeSr.CommErrors = 0;
+    }
     if (setup[0] == 0xC1 && setup[1] == 0x08)
         FakeLe.ControlIn[0] = FakeSr.ModemStatus;
     if (FakeSrDevice[8] == 0x86 && FakeSrDevice[9] == 0x1A)

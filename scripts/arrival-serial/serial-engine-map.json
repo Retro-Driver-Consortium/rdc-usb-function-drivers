@@ -56,7 +56,8 @@
    "function": "UcCollectBusy",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "UcCollectBusy"
+   "destination": "UcCollectBusy",
+   "note": "Close can leave a draining write or timed BREAK pulse in flight; port stop collects OUT as well."
   },
   {
    "file": "ucio.c",
@@ -70,7 +71,8 @@
    "function": "UcPollDpc",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "UcPortTick"
+   "destination": "UcPortTick",
+   "note": "The poll timer queues the module poll; CP210x reads modem status and then communication errors. The serial fake supplies both replies in tests/host/rdcusrfd.c."
   },
   {
    "file": "ucio.c",
@@ -133,7 +135,8 @@
    "function": "UcDetach",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "RdcuSrClose"
+   "destination": "RdcuSrClose",
+   "note": "Close can wait for a queued write to leave the port or a simulated BREAK pulse to finish, within the engine timer bounds."
   },
   {
    "file": "ucio.c",
@@ -147,7 +150,8 @@
    "function": "UcControl",
    "class": "core",
    "dest": "src/class/serial/rdcusrpt.c",
-   "destination": "RdcuSrControl"
+   "destination": "RdcuSrControl",
+   "note": "UcStep drives simulated BREAK on restricted CH34x parts: temporary line coding, a timed NUL, then restored coding."
   },
   {
    "file": "ucio.c",
@@ -281,7 +285,8 @@
    "function": "UcLookupQuirks",
    "class": "core",
    "dest": "src/class/serial/rdcusrcl.c",
-   "destination": "UcLookupQuirks"
+   "destination": "UcLookupQuirks",
+   "note": "The lookup uses the CDC ACM exception table in rdcusrcl.c."
   },
   {
    "file": "usbcom.c",

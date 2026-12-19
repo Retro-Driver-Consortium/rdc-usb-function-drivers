@@ -413,6 +413,89 @@ static void TestAttach(void)
 
 /* ---- data ----------------------------------------------------------------------- */
 
+static void TestCloseDrain(void)
+{
+    static const UCHAR slow[50] = { 0 };
+    ULONG n, k, bound;
+
+    for (k = 0; k < 3; k++) {
+        Begin(); FakeSrCdc(1, 0, 16);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        CHECK(Set(&g_u, 300, AC_fBinary, AC_mBaudRate) == 0);
+        Settle();
+        if (k == 2)
+            Send(&g_u, slow, sizeof(slow));
+        else
+            Send(&g_u, "close", 5);
+        CHECK(Queued(0x02) == 1);
+        n = FakeSr.Count;
+        CHECK(Op(&g_u, UCOP_CONTROL | UCOP_F_CLOSING, 0) == 0);
+        Settle();
+        CHECK(FakeSr.Count == n);
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        FakeLeCancelWork();
+        Pass(10);
+        CHECK(Queued(0x02) == 1 && FakeSr.Count == n);
+        if (k == 0) {
+            CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 5));
+            Settle();
+        } else {
+            bound = k == 1 ? 167 : 1000;
+            Pass(bound - 11);
+            CHECK(Queued(0x02) == 1 && FakeSr.Count == n);
+            Pass(1);
+            CHECK(FakeLeCancelsPending() == 1);
+            FakeLeCancelWork();
+            Settle();
+        }
+        CHECK(Queued(0x02) == 0 && FakeSrIs(n, 0x21, 0x22, 0, 0, 0));
+        End();
+    }
+}
+
+static void TestCdcQuirks(void)
+{
+    RDCUSR_PORT_INFO info;
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    FakeSrDevice[8] = 0xCE; FakeSrDevice[9] = 0x0A;
+    FakeSrDevice[10] = 0x11; FakeSrDevice[11] = 0x16;
+    CHECK(Attach() == RDCUCL_OK);
+    CHECK(Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 0 && Queued(0x81) == 1);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    FakeSrDevice[8] = 0xD8; FakeSrDevice[9] = 0x16;
+    FakeSrDevice[10] = 0x12; FakeSrDevice[11] = 0x65;
+    CHECK(Attach() == RDCUCL_OK);
+    CHECK(Open(&g_u, 0) == 0 && Queued(0x81) == 0);
+    Settle();
+    CHECK(FakeLe.PipeResets == 2 && Queued(0x81) == 8);
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    FakeSrDevice[8] = 0x70; FakeSrDevice[9] = 0x08;
+    FakeSrDevice[10] = 0x01; FakeSrDevice[11] = 0;
+    CHECK(Attach() == RDCUCL_OK && (g_i->Ports[0]->Func.Flags & AC_F_NEXT));
+    End();
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    FakeSrDevice[8] = 0xB8; FakeSrDevice[9] = 0x22;
+    FakeSrDevice[10] = 0; FakeSrDevice[11] = 0x70;
+    CHECK(Attach() == RDCUCL_OK && RdcuSrPortInfo(g_i, 0, &info) == 0 && !(info.Caps & UCIF_CAP_LINE));
+    End();
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    FakeSrDevice[8] = 0xE2; FakeSrDevice[9] = 0x04;
+    FakeSrDevice[10] = 0x10; FakeSrDevice[11] = 0x14;
+    CHECK(Attach() == RDCUCL_E_NOT_SUPPLIED);
+    End();
+}
+
 static void TestData(void)
 {
     UCHAR big[300];
@@ -722,6 +805,43 @@ static void TestNotify(void)
 
 /* ---- the bridges' opens, polls and waits ---------------------------------------------- */
 
+static void TestRestrictedBreak(void)
+{
+    ULONG n, divisor;
+    RDCUCL_XFER *x;
+
+    Begin(); FakeSrCh34x(0x30);
+    FakeSr.ChNoBreak = TRUE;
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    Settle();
+    CHECK(Set(&g_u, 110, AC_fBinary, ALL) == 0);
+    Settle();
+    n = FakeSr.Count;
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    divisor = AcCh341DivisorLimited(46) | 0x80;
+    CHECK(FakeSrIs(n, 0x40, 0x9A, 0x1312, divisor, 0));
+    x = FakeSrPipe(0x02)->Head;
+    CHECK(x != NULL && x->Length == 1 && ((UCHAR *)x->Buffer)[0] == 0);
+    if (x != NULL)
+        CHECK(FakeLeComplete(FakeSrPipe(0x02), RDCUCL_OK, 1));
+    Pass(195);
+    CHECK(FakeSr.Count == n + 2 && g_u.Done == 0);
+    Pass(1);
+    divisor = AcCh341DivisorLimited(110) | 0x80;
+    CHECK(FakeSrIs(n + 2, 0x40, 0x9A, 0x1312, divisor, 0));
+    n = FakeSr.Count;
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    Pass(999);
+    CHECK(FakeSr.Count == n + 2 && Queued(0x02) == 1);
+    Pass(1);
+    CHECK(FakeLeCancelsPending() == 1 && FakeSrIs(n + 2, 0x40, 0x9A, 0x1312, divisor, 0));
+    FakeLeCancelWork();
+    CHECK(g_u.Done == 0 && Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
+}
+
 static void TestChips(void)
 {
     ULONG n, m, k;
@@ -773,8 +893,10 @@ static void TestChips(void)
     Pass(UC_POLL_MS * 2);
     CHECK(g_u.States == 1);
     FakeSr.ModemStatus = 0xB0;
+    FakeSr.CommErrors = 0x1F;
     Pass(UC_POLL_MS + 5);
-    CHECK(g_u.States == 2 && g_u.Last == (AC_SS_DSR | AC_SS_DCD));
+    CHECK(g_u.States == 2 && g_u.Last == (AC_SS_DSR | AC_SS_DCD | AC_SS_BREAK |
+                                         AC_SS_FRAMING | AC_SS_PARITY | AC_SS_OVERRUN));
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     FakeLeCancelWork();
     Settle();
@@ -820,18 +942,12 @@ static void TestChips(void)
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
 
-    /* A restricted CH340, its BREAK register's reads stalled at the attach's
-       probe: a break is taken and nothing sent, and 110 baud is set with no
-       factor (0x9580 with the no-buffer bit), not the 0x2B84 of a part that
-       reads. */
+    /* A restricted CH340 sets 110 baud with no prescaler factor. */
     Begin(); FakeSrCh34x(0x31);
     FakeSr.ChNoBreak = TRUE;
     CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
     Settle();
     n = FakeSr.Count;
-    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
-    Settle();
-    CHECK(FakeSr.Count == n);
     CHECK(Set(&g_u, 110, AC_fBinary, ALL) == 0);
     Settle();
     CHECK(FakeSr.Count > n && FakeSrIs(n, 0x40, 0x9A, 0x1312, 0x9580, 0));
@@ -1045,6 +1161,30 @@ static void TestPipeResetPin(void)
 static void TestSleep(void)
 {
     ULONG n;
+    UCIF_OP raw;
+
+    Begin(); FakeSrCdc(1, 0, 16);
+    CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+    memset(&raw, 0, sizeof(raw));
+    raw.Op = UCOP_LINE_CODING;
+    AcEncodeLineCoding(300, 0, 0, 9, raw.Data);
+    WORKCTX();
+    CHECK(RdcuSrControl(g_u.Port, &raw) == AC_IE_BYTESIZE);
+    AcEncodeLineCoding(300, 2, 1, 7, raw.Data);
+    CHECK(RdcuSrControl(g_u.Port, &raw) == 0);
+    BACK();
+    CHECK(g_u.Port->Dcb.BaudRate == 300 && g_u.Port->Dcb.ByteSize == 7 &&
+          g_u.Port->Dcb.Parity == 1 && g_u.Port->Dcb.StopBits == 2);
+    CHECK(Op(&g_u, UCOP_BREAK, 0xFFFF) == 0);
+    Settle();
+    n = FakeSr.Count;
+    Suspend();
+    Resume();
+    Settle();
+    CHECK(FakeSr.Count == n + 2 && FakeSrIs(n, 0x21, 0x20, 0, 0, 7) &&
+          FakeSrIs(n + 1, 0x21, 0x23, 0xFFFF, 0, 0));
+    CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+    End();
 
     Begin(); FakeSrFtdi(0x0600);
     CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
@@ -1060,9 +1200,9 @@ static void TestSleep(void)
     Resume();                                               /* coalesced */
     CHECK(Queued(0x81) == 0);
     Settle();
-    /* open, data, rate, lines as they were; then the new lines */
-    CHECK(FakeSr.Count == n + 5 && FakeSrIs(n, 0x40, 0, 0, 0, 0) && FakeSrIs(n + 1, 0x40, 4, 8, 0, 0) &&
-          FakeSrIs(n + 3, 0x40, 1, 0x0303, 0, 0) && FakeSrIs(n + 4, 0x40, 1, 0x0301, 0, 0));
+    CHECK(FakeSr.Count == n + 6 && FakeSrIs(n, 0x40, 0, 0, 0, 0) && FakeSrIs(n + 1, 0x40, 9, 4, 0, 0) &&
+          FakeSrIs(n + 2, 0x40, 4, 8, 0, 0) && FakeSrIs(n + 4, 0x40, 1, 0x0303, 0, 0) &&
+          FakeSrIs(n + 5, 0x40, 1, 0x0301, 0, 0));
     CHECK(Queued(0x81) == 8);
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
@@ -1610,12 +1750,15 @@ RDCU_TEST_MAIN_VOID(rdcusrteBody)
     TestPure();
     TestAttach();
     TestData();
+    TestCloseDrain();
+    TestCdcQuirks();
     TestHalts();
     TestHaltState(0x81);
     TestHaltState(0x83);
     TestOps();
     TestNotify();
     TestChips();
+    TestRestrictedBreak();
     TestPipeResetPin();
     TestSleep();
     TestSessions();

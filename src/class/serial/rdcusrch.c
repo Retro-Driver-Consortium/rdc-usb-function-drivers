@@ -175,7 +175,7 @@ static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
             return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);
         if (*step == 1 && ok)
             c->Flags &= (AC_U8)~AC_CF_BREAK;
-        if (op == AC_OP_CLOSE && *step <= 1) {
+        if (op == AC_OP_CLOSE && *step <= 1 && !(c->Flags & AC_CF_CDC_NO_CONTROL)) {
             *step = 1;
             return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
         }
@@ -193,6 +193,8 @@ static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
             s->Data[i] = data[i];
         return AC_STEP_SEND;
     case UCOP_CONTROL:
+        if (c->Flags & AC_CF_CDC_NO_CONTROL)
+            return AC_STEP_DONE;
         return Send(s, T_CLASS_IF_OUT, 0x22, (AC_U16)(value & 3), c->Iface, 0);
     case UCOP_BREAK:
         return Send(s, T_CLASS_IF_OUT, 0x23, (AC_U16)value, c->Iface, 0);

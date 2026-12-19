@@ -1480,6 +1480,81 @@ static void TestMisc(PDEVICE_OBJECT d)
     CHECK(s == STATUS_SUCCESS && ((SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer)->TransmittedCount > 0);
 }
 
+static void TestSerialControls(PDEVICE_OBJECT d)
+{
+    static char data[RDCUSR_NT_RXRING];
+    SERIAL_HANDFLOW hf;
+    SERIALPERF_STATS *stats;
+    NTSTATUS s;
+    PIRP wait, irp, wr;
+    ULONG mask = 0x1C00UL, invalid = 0x2000UL, purge = SERIAL_PURGE_RXCLEAR;
+    ULONG pulled, threshold = RDCUSR_NT_RXRING * 4 / 5;
+    unsigned char ch = 0x7E, tx[8];
+
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &mask, sizeof(mask)) == STATUS_SUCCESS);
+    wait = Ioctl(d, IOCTL_SERIAL_WAIT_ON_MASK, NULL, 0, sizeof(ULONG), &s);
+    CHECK(s == STATUS_PENDING && wait->Completed == 0);
+    State(0, AC_SS_NOCTS | AC_SS_DSR | AC_SS_DCD | AC_SS_RING);
+    CHECK(wait->Completed == 0);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_WAIT_MASK, &invalid, sizeof(invalid)) == STATUS_INVALID_PARAMETER);
+    CHECK(wait->Completed == 0);
+    memset(data, 'z', sizeof(data));
+    CHECK(Rx(0, data, threshold) == threshold && wait->Completed == 0);
+    CHECK(Rx(0, data, 1) == 1 && wait->Completed == 1 &&
+          *(ULONG *)wait->AssociatedIrp.SystemBuffer == 0x0400UL);
+    CHECK(Ctl(d, IOCTL_SERIAL_PURGE, &purge, sizeof(purge)) == STATUS_SUCCESS);
+    RunDpcs();
+
+    CHECK(Ctl(d, IOCTL_SERIAL_CLEAR_STATS, NULL, 0) == STATUS_SUCCESS);
+    State(0, AC_SS_FRAMING | AC_SS_OVERRUN | AC_SS_PARITY);
+    State(0, AC_SS_PARITY);
+    irp = Ioctl(d, IOCTL_SERIAL_GET_STATS, NULL, 0, sizeof(*stats), &s);
+    stats = (SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer;
+    CHECK(s == STATUS_SUCCESS && stats->FrameErrorCount == 1 &&
+          stats->SerialOverrunErrorCount == 1 && stats->ParityErrorCount == 2);
+    CHECK(Ctl(d, IOCTL_SERIAL_CLEAR_STATS, NULL, 0) == STATUS_SUCCESS);
+    irp = Ioctl(d, IOCTL_SERIAL_GET_STATS, NULL, 0, sizeof(*stats), &s);
+    stats = (SERIALPERF_STATS *)irp->AssociatedIrp.SystemBuffer;
+    CHECK(s == STATUS_SUCCESS && stats->FrameErrorCount == 0 &&
+          stats->SerialOverrunErrorCount == 0 && stats->ParityErrorCount == 0);
+
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_XOFF, NULL, 0) == STATUS_SUCCESS);
+    wr = Rw(d, IRP_MJ_WRITE, 1, "v", &s);
+    RunDpcs();
+    pulled = Pull(0, tx, sizeof(tx));
+    CHECK(pulled == 0);
+    if (pulled != 0) {
+        Sent(0, pulled);
+    }
+    CHECK(wr->Completed == 0);
+    g_port[0].Kicks = 0;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_XON, NULL, 0) == STATUS_SUCCESS);
+    RunDpcs();
+    CHECK(g_port[0].Kicks & UCK_TX);
+    if (wr->Completed == 0) {
+        CHECK(Pull(0, tx, sizeof(tx)) == 1 && tx[0] == 'v');
+        Sent(0, 1);
+    }
+    CHECK(wr->Completed == 1 && wr->IoStatus.Status == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == (NTSTATUS)0xC00000BBUL);
+    ch = 0;
+    CHECK(Ctl(d, IOCTL_SERIAL_LSRMST_INSERT, &ch, sizeof(ch)) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_XOFF_COUNTER, NULL, 0) == (NTSTATUS)0xC00000BBUL);
+
+    memset(&hf, 0, sizeof(hf));
+    hf.ControlHandShake = SERIAL_DTR_HANDSHAKE;
+    hf.FlowReplace = SERIAL_RTS_HANDSHAKE;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &hf, sizeof(hf)) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_DTR, NULL, 0) == STATUS_INVALID_PARAMETER);
+    CHECK(Ctl(d, IOCTL_SERIAL_CLR_DTR, NULL, 0) == STATUS_INVALID_PARAMETER);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_RTS, NULL, 0) == STATUS_INVALID_PARAMETER);
+    CHECK(Ctl(d, IOCTL_SERIAL_CLR_RTS, NULL, 0) == STATUS_INVALID_PARAMETER);
+    hf.FlowReplace = SERIAL_TRANSMIT_TOGGLE;
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_HANDFLOW, &hf, sizeof(hf)) == STATUS_SUCCESS);
+    CHECK(Ctl(d, IOCTL_SERIAL_SET_RTS, NULL, 0) == STATUS_INVALID_PARAMETER);
+    CHECK(Ctl(d, IOCTL_SERIAL_CLR_RTS, NULL, 0) == STATUS_INVALID_PARAMETER);
+}
+
 /* A close during the detach: held until Left. */
 static RDCUSR_PORT *g_heldPort;
 static int g_heldLefts;
@@ -1585,6 +1660,7 @@ RDCU_TEST_MAIN_VOID(rdcusrwtBody)
         TestCts(d0);
         TestCancel(d0);
         TestMisc(d0);
+        TestSerialControls(d0);
         TestRemoval(d0, d1);
     }
     CHECK(g_violations == 0);

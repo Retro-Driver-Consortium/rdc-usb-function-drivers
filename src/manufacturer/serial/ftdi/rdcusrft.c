@@ -148,7 +148,8 @@ static int StepFtdi(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U
             return Send(s, T_VENDOR_DEV_OUT, 1, (AC_U16)(0x0300 | LineBits(c)), ch, 0);
         return AC_STEP_DONE;
     case AC_OP_OPEN:
-        if (step > 0) return AC_STEP_DONE;
+        if (step == 1) return Send(s, T_VENDOR_DEV_OUT, 9, 4, ch, 0); /* SET_LATENCY_TIMER */
+        if (step > 1) return AC_STEP_DONE;
         c->Flags &= (AC_U8)~(AC_CF_BREAK | AC_CF_STATE);
         return Send(s, T_VENDOR_DEV_OUT, 0, 0, ch, 0);        /* RESET */
     case AC_OP_CLOSE:

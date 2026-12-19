@@ -17,10 +17,16 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 #include "rdcusrpt.h"
+#include "rdcusrmd.h"
 
 static void UcPump(RDCUSR_PORT *p);
 static void UcRun(RDCUSR_PORT *p);
 static void UcComplete(RDCUCL_XFER *xfer);
+
+static BOOLEAN UcSimulatesBreak(RDCUSR_PORT *p)
+{
+    return (BOOLEAN)(p->Chip.Family == AC_FAM_CH341 && (p->Chip.Flags & AC_CF_CHLIMIT));
+}
 
 static void UcZero(PVOID m, ULONG n)
 {
@@ -120,12 +126,13 @@ static void UcCollect(UC_XFER *x, UC_XFER **list, ULONG *n)
 
 #define UC_ALL_XFERS (UC_IN_MAX + 2)
 
-static ULONG UcCollectBusy(RDCUSR_PORT *p, UC_XFER **list)
+static ULONG UcCollectBusy(RDCUSR_PORT *p, UC_XFER **list, BOOLEAN out)
 {
     ULONG i, n = 0;
     for (i = 0; i < p->RxTransfers; i++)
         UcCollect(&p->In[i], list, &n);
-    UcCollect(&p->Out, list, &n);
+    if (out)
+        UcCollect(&p->Out, list, &n);
     UcCollect(&p->Notify, list, &n);
     return n;
 }
@@ -193,6 +200,8 @@ static void UcOweSettings(RDCUSR_PORT *p, ULONG limit)
         AC_LINE line;
         UCHAR lc[8];
         AcDcbToLine(&p->Dcb, &line);
+        if (p->RawBaud)
+            line.Rate = p->Dcb.BaudRate;
         AcEncodeLineCoding(line.Rate, line.StopBits, line.Parity, line.DataBits, lc);
         if (!UcAddOp(p, UCOP_LINE_CODING, 0, lc, limit))
             return;
@@ -268,7 +277,10 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
                 UcNotifyHalt(p);
         }
         if (x->Kind == UC_X_OUT) {
-            p->DoneCount++;             /* nothing in flight, nothing sent */
+            if (x->Internal)
+                p->PulseAt = RdcuClClockMs();
+            else
+                p->DoneCount++;         /* nothing in flight, nothing sent */
             again = TRUE;
         }
     } else if (x->CancelOwed) {
@@ -283,6 +295,8 @@ static BOOLEAN UcSubmit(RDCUSR_PORT *p, UC_XFER *x)
     /* Last: Detach, waiting for it, goes on after this unlock. */
     t = RdcuClLock(p->Host);
     p->Goings--;
+    if (x->Kind == UC_X_OUT && (p->DrainingOut || p->OpCount))
+        RdcuClWakeWork(p->Host);
     RdcuClUnlock(p->Host, t);
     return again;
 }
@@ -303,6 +317,7 @@ static void UcGo(RDCUSR_PORT *p, UC_XFER *x, RDCUCL_PIPE *pipe, ULONG len, ULONG
     x->Busy = 1;
     x->Going = 1;
     x->CancelOwed = 0;
+    x->Internal = 0;
     p->Goings++;
 }
 
@@ -441,9 +456,13 @@ static void UcRun(RDCUSR_PORT *p)
             !UcXferBusy(&p->Out) && !p->Out.Kept && !UcConfigPending(p)) {
             ULONG n;
             p->TxWant = FALSE;
+            p->Pulling = TRUE;
             RdcuClUnlock(p->Host, t);
             n = cb.TxPull(cb.Context, run, p->Out.Buffer, UC_OUT_SIZE);
             t = RdcuClLock(p->Host);
+            p->Pulling = FALSE;
+            if (UcSimulatesBreak(p) && p->OpCount)
+                RdcuClWakeWork(p->Host);
             if (n == 0)
                 continue;
             if (n > UC_OUT_SIZE)
@@ -564,7 +583,13 @@ static void UcComplete(RDCUCL_XFER *xfer)
             p->TxHalted = TRUE;
             RdcuClWakeWork(p->Host);
         }
-        if (p->Open && !p->Closing) {
+        if (x->Internal) {
+            if (p->PulseWaiting) {
+                ULONG ms = ok && xfer->Actual == 1 ? p->PulseMs : 0;
+                p->PulseAt = RdcuClClockMs() + ms;
+                RdcuClTimerAt(p->Host, ms);
+            }
+        } else if (p->Open && !p->Closing) {
             p->DoneCount++;
             p->DoneSent += ok ? xfer->Actual : 0;
         }
@@ -579,7 +604,7 @@ static void UcComplete(RDCUCL_XFER *xfer)
         }
         break;
     }
-    if (p->ClosesLeft)
+    if (p->ClosesLeft || (x->Kind == UC_X_OUT && p->OpCount))
         RdcuClWakeWork(p->Host);
     RdcuClUnlock(p->Host, t);
     UcRun(p);
@@ -595,7 +620,8 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
     UCIF_OP ro;
     AC_SETUP s;
     AC_U16 state = 0;
-    UCHAR setup[8];
+    UCHAR setup[8], breakLine[7];
+    const UCHAR *data;
     ULONG bytes = 0, step;
     RDCUCL_STATUS st;
     int r;
@@ -607,15 +633,42 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
        one control transfer at a time. */
     if (p->Suspended || p->Gone)
         goto none;
+    if (p->DrainingOut) {
+        if (UcXferBusy(&p->Out)) {
+            if ((LONG)(RdcuClClockMs() - p->DrainAt) < 0)
+                goto none;
+            if (p->Out.Going) {
+                p->Out.CancelOwed = 1;
+                goto none;
+            }
+            p->DrainingOut = FALSE;
+            RdcuClUnlock(p->Host, t);
+            RdcuClXferCancel(&p->Out.X);
+            return TRUE;
+        }
+        p->DrainingOut = FALSE;
+    }
+    if (p->PulseWaiting && !p->ResendPending) {
+        if ((LONG)(RdcuClClockMs() - p->PulseAt) < 0)
+            goto none;
+        p->PulseWaiting = FALSE;
+        if (UcXferBusy(&p->Out)) {
+            RdcuClUnlock(p->Host, t);
+            RdcuClXferCancel(&p->Out.X);
+            return TRUE;
+        }
+    }
     if (p->ResendPending) {
         /* The line state again, before the queue, so that operations queued
            while asleep are newer and win. An operation half done when the
            device slept starts again. */
         p->ResendPending = FALSE;
+        p->PulseWaiting = FALSE;
         if (p->Open && !p->Closing) {
             p->RestoreGen = p->OpenGen;
             p->RestoreMask |= UC_RS_OPEN | (p->HaveLine ? UC_RS_LINE : 0) |
-                              (p->HaveFlow ? UC_RS_FLOW : 0) | (p->HaveControl ? UC_RS_CONTROL : 0);
+                              (p->HaveFlow ? UC_RS_FLOW : 0) | (p->HaveControl ? UC_RS_CONTROL : 0) |
+                              (p->SentBreak.Value ? UC_RS_BREAK : 0);
             p->RestoreMask |= p->CurRestore;
             p->CurRestore = 0;
         }
@@ -637,25 +690,63 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         if (p->CurRestore == UC_RS_OPEN) { ro.Op = AC_OP_OPEN; ro.Value = p->RestoreGen; }
         else if (p->CurRestore == UC_RS_LINE) ro = p->SentLine;
         else if (p->CurRestore == UC_RS_FLOW) ro = p->SentFlow;
-        else ro = p->SentControl;
+        else if (p->CurRestore == UC_RS_CONTROL) ro = p->SentControl;
+        else ro = p->SentBreak;
     } else if (p->OpCount) {
         ro = p->Ops[p->OpHead];
+        if ((ro.Op & UCOP_F_CLOSING) && !p->ClosesLeft)
+            goto none;
+        ro.Op &= ~UCOP_F_CLOSING;
     } else {
         goto none;
     }
 
     step = p->OpStep;
-    if (ro.Op == AC_OP_POLL &&
+    data = ro.Data;
+    if (ro.Op == UCOP_BREAK && UcSimulatesBreak(p)) {
+        if (ro.Value && step == 0 && UcLive(p) && (UcXferBusy(&p->Out) || p->Pulling))
+            goto none;
+        if (p->HaveLine)
+            data = p->SentLine.Data;
+        else {
+            AcEncodeLineCoding(9600, 0, 0, 8, breakLine);
+            data = breakLine;
+        }
+    }
+    if (ro.Op == UCOP_BREAK && UcSimulatesBreak(p) && step == 0 && !UcLive(p))
+        r = AC_STEP_DONE;
+    else if (ro.Op == AC_OP_OPEN && p->CurRestore == UC_RS_OPEN && p->Chip.Family == AC_FAM_CDC)
+        r = AC_STEP_DONE;               /* same session, so opening must not end its break */
+    else if (ro.Op == AC_OP_POLL &&
         (ro.Value != p->OpenGen || (p->OpStep == 0 && (!p->Open || p->Closing))))
         r = AC_STEP_DONE;               /* a previous session's poll: no status */
     else
-        r = AcChipStep(&p->Chip, ro.Op, ro.Value, ro.Data, &step, p->CtlOk, p->CtlData, p->CtlLen,
+        r = AcChipStep(&p->Chip, ro.Op, ro.Value, data, &step, p->CtlOk, p->CtlData, p->CtlLen,
                        &s, &state);
     if (r & AC_STEP_STATE)
         UcOweState(p, state);
+    if (r & AC_STEP_TX_ZERO) {
+        p->OpStep = step + 1;
+        if (!p->Out.Kept && p->OutPipe != NULL) {
+            p->Out.Buffer[0] = 0;
+            UcGo(p, &p->Out, p->OutPipe, 1, 0);
+            p->Out.Internal = 1;
+            p->PulseWaiting = TRUE;
+            p->PulseMs = s.Value;
+            p->PulseAt = RdcuClClockMs() + UC_CONTROL_MS;
+            RdcuClTimerAt(p->Host, UC_CONTROL_MS);
+            RdcuClUnlock(p->Host, t);
+            (void)UcSubmit(p, &p->Out);
+            return TRUE;
+        }
+        RdcuClUnlock(p->Host, t);
+        return TRUE;
+    }
     if (r & AC_STEP_SEND) {
         p->OpStep = step;
-        if (s.Length > AC_SETUP_MAX)
+        if ((s.Type & 0x80) && s.Length > sizeof(p->CtlData))
+            s.Length = sizeof(p->CtlData);
+        if (!(s.Type & 0x80) && s.Length > AC_SETUP_MAX)
             s.Length = AC_SETUP_MAX;
         UcCopy(p->CtlData, s.Data, AC_SETUP_MAX);
         p->CtlLen = 0;
@@ -678,8 +769,8 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
         p->CtlOk = (BOOLEAN)(st == RDCUCL_OK);
         p->Chip.Stalled = (AC_U8)(st == RDCUCL_E_STALL);
         p->CtlLen = (st == RDCUCL_OK && (s.Type & 0x80)) ? bytes : 0;
-        if (p->CtlLen > AC_SETUP_MAX)
-            p->CtlLen = AC_SETUP_MAX;
+        if (p->CtlLen > sizeof(p->CtlData))
+            p->CtlLen = sizeof(p->CtlData);
         p->OpStep++;
         RdcuClUnlock(p->Host, t);
         return TRUE;
@@ -700,6 +791,11 @@ static BOOLEAN UcStep(RDCUSR_PORT *p)
             if (ro.Op == UCOP_LINE_CODING) { p->SentLine = ro; p->HaveLine = TRUE; }
             if (ro.Op == UCOP_CONTROL) { p->SentControl = ro; p->HaveControl = TRUE; }
             if (ro.Op == UCOP_FLOW) { p->SentFlow = ro; p->HaveFlow = TRUE; }
+            if (ro.Op == UCOP_BREAK && !UcSimulatesBreak(p)) {
+                p->SentBreak = ro;
+                if (p->Chip.Family == AC_FAM_CDC && (AC_U16)ro.Value != 0xFFFF)
+                    p->SentBreak.Value = 0;
+            }
         }
         if (ro.Op == AC_OP_CLOSE && p->ClosesLeft)
             p->ClosesLeft--;
@@ -793,6 +889,20 @@ void UcPortTick(RDCUSR_PORT *p)
     RDCUCL_TOKEN t = RdcuClLock(p->Host);
     BOOLEAN due = (BOOLEAN)(p->PollArmed && (LONG)(RdcuClClockMs() - p->PollAt) >= 0);
 
+    if (p->DrainingOut) {
+        LONG left = (LONG)(p->DrainAt - RdcuClClockMs());
+        if (left > 0)
+            RdcuClTimerAt(p->Host, (ULONG)left);
+        else
+            RdcuClWakeWork(p->Host);
+    }
+    if (p->PulseWaiting) {
+        LONG left = (LONG)(p->PulseAt - RdcuClClockMs());
+        if (left > 0)
+            RdcuClTimerAt(p->Host, (ULONG)left);
+        else
+            RdcuClWakeWork(p->Host);
+    }
     if (p->PollArmed && !due)
         RdcuClTimerAt(p->Host, p->PollAt - RdcuClClockMs());    /* another port's run: ours is later */
     if (due) {
@@ -869,8 +979,11 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->RxResets = p->TxResets = p->NotifyResets = 0;
         p->NoteLen = 0;
         p->HaveLine = p->HaveControl = p->HaveFlow = FALSE;
+        p->SentBreak.Value = 0;
+        p->DrainingOut = p->PulseWaiting = FALSE;
         p->ResendPending = FALSE;
         AcDefaultDcb(&p->Dcb, 0);
+        p->RawBaud = FALSE;
         p->LineKnown = p->LineDirty = p->CtlKnown = p->CtlDirty = FALSE;
         p->WireDtr = p->WireRts = 0;
         p->WantFlow = p->HwFlow = 0;
@@ -886,8 +999,8 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
         p->StatusTicks = 0;
         p->RestoreMask = 0;
         p->TxWant = TRUE;
-        if (AcChipResetsPipes(&p->Chip))
-            p->RxHalted = p->TxHalted = TRUE;   /* the PL2303 H: both bulk pipes reset first */
+        if (AcChipResetsPipes(&p->Chip) || (p->Quirks & AC_Q_CLEAR_HALT))
+            p->RxHalted = p->TxHalted = TRUE;
         for (i = 0; i < p->RxTransfers; i++)
             p->In[i].Drop = 0;
         UcArmPoll(p);
@@ -901,6 +1014,29 @@ long RdcuSrOpen(RDCUSR_PORT *p, const UCIF_CALLBACKS *cb)
     }
     UcLeave(p, t);
     return rc;
+}
+
+/* The current wire framing bounds how long the bytes already handed down
+   take to transmit. Half bits account for the 1.5-stop-bit format. Lock held. */
+static ULONG UcDrainMs(RDCUSR_PORT *p)
+{
+    AC_LC lc;
+    ULONG rate, halfBits, scaled, ms;
+
+    if (p->HaveLine) {
+        Lc(p->SentLine.Data, &lc);
+    } else {
+        lc.Rate = 9600;
+        lc.Bits = 8;
+        lc.Stop = lc.Parity = 0;
+    }
+    rate = AcChipRate(&p->Chip, lc.Rate);
+    if (rate == 0)
+        return UC_DRAIN_MS;
+    halfBits = 2UL * (1 + lc.Bits + (lc.Parity != 0)) + 2 + lc.Stop;
+    scaled = p->Out.X.Length * halfBits * 500;
+    ms = scaled / rate + (scaled % rate != 0);
+    return ms > UC_DRAIN_MS ? UC_DRAIN_MS : ms;
 }
 
 long RdcuSrClose(RDCUSR_PORT *p, unsigned long run)
@@ -929,6 +1065,12 @@ long RdcuSrClose(RDCUSR_PORT *p, unsigned long run)
     p->GoneOwed = FALSE;                /* a close wins over a Gone not yet begun */
     UcCancelPoll(p);
     p->RestoreMask = 0;                 /* a closed port needs no restore */
+    if (!mine && !p->Gone && !p->Suspended && !p->Out.Internal && UcXferBusy(&p->Out)) {
+        ULONG ms = UcDrainMs(p);
+        p->DrainingOut = TRUE;
+        p->DrainAt = RdcuClClockMs() + ms;
+        RdcuClTimerAt(p->Host, ms);
+    }
     if (!p->Gone) {
         /* What a full queue held back, the drop of both lines, then the chip's
            close, which drops them again: the places are kept for them. */
@@ -941,7 +1083,7 @@ long RdcuSrClose(RDCUSR_PORT *p, unsigned long run)
         RdcuClWakeWork(p->Host);
     }
     UcForget(p);
-    n = UcCollectBusy(p, list);
+    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));
     if (!p->RunActive)
         last = UcSessionEnd(p);
     RdcuClUnlock(p->Host, t);
@@ -1002,6 +1144,7 @@ long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
 {
     RDCUCL_TOKEN t;
     ULONG code, limit;
+    AC_LC lc;
     long rc = RDCUSR_E_FULL;
 
     if (op == NULL)
@@ -1009,6 +1152,7 @@ long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
     code = op->Op & ~UCOP_F_CLOSING;
     if (code < UCOP_LINE_CODING || code > UCOP_FLOW)
         return RDCUCL_E_PARAM;
+    Lc(op->Data, &lc);
     if (!UcEnter(p, &t))
         return RDCUCL_E_GONE;
     /* A close's flush may use the upper side's share of the places kept, the
@@ -1020,7 +1164,18 @@ long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
         rc = RDCUCL_E_PARAM;
     } else if (code == UCOP_BREAK && !(p->Caps & UCIF_CAP_BREAK)) {
         rc = RDCUCL_OK;                 /* not supported: accepted, not sent */
-    } else if (!UcSettingsOwed(p) && UcAddOp(p, code, op->Value, op->Data, limit)) {
+    } else if (code == UCOP_LINE_CODING &&
+               (rc = AcCheckLine(&p->Chip.Limits, lc.Rate, lc.Bits, lc.Parity, lc.Stop)) != 0) {
+        /* Leave the stored settings intact if the bridge cannot use this framing. */
+    } else if (!UcSettingsOwed(p) && UcAddOp(p, op->Op, op->Value, op->Data, limit)) {
+        if (code == UCOP_LINE_CODING) {
+            p->Dcb.BaudRate = lc.Rate;
+            p->RawBaud = TRUE;
+            p->Dcb.ByteSize = lc.Bits;
+            p->Dcb.Parity = lc.Parity;
+            p->Dcb.StopBits = lc.Stop;
+            p->LineKnown = TRUE;
+        }
         if (code == UCOP_CONTROL) {
             p->WireDtr = (AC_U8)(op->Value & 1);
             p->WireRts = (AC_U8)((op->Value >> 1) & 1);
@@ -1030,6 +1185,8 @@ long RdcuSrControl(RDCUSR_PORT *p, const UCIF_OP *op)
             p->WantFlow = p->HwFlow = op->Value;
         RdcuClWakeWork(p->Host);
         rc = RDCUCL_OK;
+    } else {
+        rc = RDCUSR_E_FULL;
     }
     UcLeave(p, t);
     return rc;
@@ -1055,11 +1212,18 @@ long RdcuSrSetState(RDCUSR_PORT *p, const struct AC_DCB *dcb, unsigned long mask
     rc = AcApplyDcb(&nd, dcb, mask);
     AcDcbToLine(&p->Dcb, &was);
     AcDcbToLine(&nd, &now);
+    if (p->RawBaud) {
+        was.Rate = p->Dcb.BaudRate;
+        if (!(mask & AC_mBaudRate))
+            now.Rate = nd.BaudRate;
+    }
     if (rc == 0) {
         rc = AcCheckLine(&p->Chip.Limits, now.Rate, now.DataBits, now.Parity, now.StopBits);
     }
     if (rc == 0) {
         p->Dcb = nd;
+        if (mask & AC_mBaudRate)
+            p->RawBaud = FALSE;
         if (!p->LineKnown || was.Rate != now.Rate || was.DataBits != now.DataBits ||
             was.Parity != now.Parity || was.StopBits != now.StopBits) {
             p->LineKnown = TRUE;
@@ -1128,6 +1292,8 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
     UcXferInit(p, &p->Out, UC_X_OUT, 0, &at, UC_OUT_SIZE);
     UcXferInit(p, &p->Notify, UC_X_NOTIFY, 0, &at, UC_NOTIFY_SIZE);
     AcChipSetup(&p->Chip, inst->Family, inst->Info.Device, f->CommIf, f->InMax);
+    if (inst->Family == AC_FAM_CDC && (p->Quirks & AC_Q_CONTROL_LINE_STATE))
+        p->Chip.Flags |= AC_CF_CDC_NO_CONTROL;
     *out = p;
     return RDCUCL_OK;
 }
@@ -1281,7 +1447,8 @@ void UcPortStop(RDCUSR_PORT *p)
     p->RestoreMask = 0;
     p->CurRestore = 0;
     UcCancelPoll(p);
-    n = UcCollectBusy(p, list);
+    p->DrainingOut = p->PulseWaiting = FALSE;
+    n = UcCollectBusy(p, list, TRUE);
     RdcuClUnlock(p->Host, t);
     UcCancelList(list, n);
     UcRun(p);

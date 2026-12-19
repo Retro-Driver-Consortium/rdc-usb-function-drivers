@@ -26,6 +26,8 @@
    close and a status poll. */
 #define UC_OPS_RESERVED (UCIF_CLOSE_OPS + 2)
 #define UC_STATES       64       /* states owed to a session */
+#define UC_DRAIN_MS     1000     /* bound even for a stalled UART or a low baud rate */
+#define UC_CONTROL_DATA 19       /* CP210x communication status report */
 #define UC_CONTROL_MS   1000     /* one control transfer */
 
 /* Resume restores the line state outside the queue, in this order, from the
@@ -34,6 +36,7 @@
 #define UC_RS_LINE      0x02
 #define UC_RS_FLOW      0x04
 #define UC_RS_CONTROL   0x08
+#define UC_RS_BREAK     0x10
 #define UC_RESET_TRIES  3        /* pipe resets before a pipe is left halted */
 #define UC_POLL_MS      100      /* CP210x modem status poll while open */
 #define UC_STATUS_TICKS 2        /* FTDI: whole poll periods after the opens with no status
@@ -50,6 +53,7 @@ typedef struct UC_XFER {
     UCHAR           CancelOwed;     /* cancelled while on its way */
     UCHAR           Held;           /* IN: completed, not yet all delivered */
     UCHAR           Drop;           /* IN: purged or closed while being delivered */
+    UCHAR           Internal;       /* a simulated break byte, outside the upper queue */
     UCHAR           Kept;           /* completed RDCUCL_E_KEPT: never ours again */
     UCHAR           Index;
     UCHAR           Kind;           /* UC_X_* */
@@ -80,7 +84,11 @@ struct RdcuSrPort {
     BOOLEAN         Suspended;      /* asleep, or in a device reset */
     BOOLEAN         Open;           /* a session is open (or closing) */
     BOOLEAN         Closing;
-    BOOLEAN         RunActive;
+    BOOLEAN         DrainingOut;
+    ULONG           DrainAt;
+    BOOLEAN         PulseWaiting;
+    ULONG           PulseAt, PulseMs;
+    BOOLEAN         RunActive, Pulling;
     ULONG           Run;            /* the token of the run in progress, or of the last */
     ULONG           Calls;          /* entries in progress, waited for by Detach */
     ULONG           Goings;         /* submits and pipe resets holding pipe handles */
@@ -93,7 +101,7 @@ struct RdcuSrPort {
     BOOLEAN         AwaitStatus;    /* FTDI: no bulk OUT before a fresh status after the open */
     ULONG           RestoreMask;    /* UC_RS_*: restore operations still to run */
     ULONG           CurRestore;     /* the UC_RS_* in progress, 0 if the head is the queue's */
-    UCIF_OP         SentLine, SentControl, SentFlow;
+    UCIF_OP         SentLine, SentControl, SentFlow, SentBreak;
     ULONG           RxResets, TxResets, NotifyResets;
 
     /* Owed to the session. */
@@ -117,7 +125,7 @@ struct RdcuSrPort {
     ULONG           NoteLen;
 
     BOOLEAN         CtlBusy;        /* a control transfer is running (Work) */
-    UCHAR           CtlData[AC_SETUP_MAX];
+    UCHAR           CtlData[UC_CONTROL_DATA];
     ULONG           CtlLen;         /* IN bytes the last step returned */
     BOOLEAN         CtlOk;          /* the last step succeeded */
     BOOLEAN         PollArmed;
@@ -137,6 +145,7 @@ struct RdcuSrPort {
     /* The session's settings and what of them is owed to the queue. */
     AC_DCB          Dcb;
     BOOLEAN         LineKnown, LineDirty, CtlKnown, CtlDirty;
+    BOOLEAN         RawBaud;        /* raw line coding uses literal baud even in the CBR range */
     AC_U8           WireDtr, WireRts;
     ULONG           WantFlow, HwFlow;
 };

@@ -183,7 +183,8 @@ long RdcuSrNtSetHandflow(AC_DCB *dcb, unsigned long *mask, const RDCUSR_NT_HANDF
     unsigned long bits;
 
     if ((ctl & RDCUSR_NT_CONTROL_INVALID) != 0 || (flow & RDCUSR_NT_FLOW_INVALID) != 0 ||
-        (ctl & RDCUSR_NT_DTR_MASK) == RDCUSR_NT_DTR_MASK || hf->XonLimit < 0 || hf->XoffLimit < 0) {
+        (ctl & RDCUSR_NT_DTR_MASK) == RDCUSR_NT_DTR_MASK ||
+        (unsigned long)hf->XonLimit > RDCUSR_NT_RXRING || (unsigned long)hf->XoffLimit > RDCUSR_NT_RXRING) {
         return AC_IE_INVALIDPARAM;
     }
     bits = dcb->BitMask & ~(AC_U32)NP_HF_BITS;

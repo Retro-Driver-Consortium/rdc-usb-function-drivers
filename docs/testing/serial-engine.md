@@ -33,3 +33,24 @@ Read with gcc, 32-bit, `-std=c89 -pedantic -Wall -Wextra`, no warning: `rdcusrte
 ## Not read
 
 Two processors or threads: a run in progress elsewhere is simulated by its mark, and a submit on its way by its count, so the orders of section 5.1 are read as the code takes them under the lock, not as they race. An entry that reaches the lock after Detach has let its port go (the let-go mark read again under the lock) and the order of what Detach writes as it lets a port go: the suite has one thread, so neither is read, and no altered copy of either is caught. The adapter over rdc-usb-core under this core, and the URB adapter (not written). Any simulator with a driver, guest, device or driver binary.
+
+## Session and bridge corrections
+
+The fake lower edge held a CDC OUT across close. It saw no close control
+request before successful OUT completion. A held OUT was cancelled at
+167 ms for five bytes at 300 baud in 8N1, and the longer case reached the
+one-second cap. The vectors also read a line-coding rejection, a raw coding
+update, break restored after resume, and CDC halt clearing before bulk IN.
+
+The CP210x test passed all communication error bits through the state
+callback with modem state. The pure vectors read the short-control fallback
+writes for CP210x and PL2303, the FTDI four-millisecond latency request,
+and flow characters behind a full receive queue. The restricted CH34x test
+read the NUL on bulk OUT and the later divisor restore. It also exercised
+cancellation and restore when the NUL transfer did not complete.
+
+Before correction, the full-queue vectors failed twice and the engine
+failed six close and CP210x checks. The restricted-break vector failed four
+checks before the pulse was implemented. The final fast runs passed on two
+x86 builds and one amd64 build, each with 200,710 pure checks and 2,231
+engine checks and zero build warnings. These were build-host readings.

@@ -46,3 +46,12 @@ Earlier runs: builds with gcc under WSL while writing (`-m32`, C89, `-Wall -Wext
 The order of the names at a removal: the class guest rig's `ser-ftdi` reading on NT 4.0 (on the rig's own branch, single, with an x86 `rdcuser.sys` built before this change, SHA-256 `74b4e7e8ae12b0a528b45771c55d5ee7313fa2b5a9e1ed18bf5fd748b70f5423`, its source commit not recorded beside it) unplugged the adapter with a read pending and found `COM3` still naming `\Device\RdcuSerial0` after the read had ended, the `SERIALCOMM` value gone after the close. The side took the names at `Left`, after the core's `Gone` (record 0038, section 9, "Found by a guest reading"); they are now taken at `Leaving`. The check of the names standing when the fake core gives `Gone` (`rdcusrwt.c`, `g_namesAtGone`) fails on `aff7f10`'s `rdcusrnt.c` with this branch's test (one failure, under gcc in WSL while writing, not kept as a reading) and passes on `f4fc772`; the altered copy `names-at-left` is caught by it. Not read yet in a guest with the change: a rerun of the same reading is a job of the shared guest queue.
 
 **Not read:** any system; two threads at once (a callback on another processor beside a request; the cancel routine and an ender truly at once; a removal landing between the core's open and its record; a DPC of an old port running late after the device was reused, or of an old session after a close and an open; two line changes at once): the test runs one thread, so these rest on the code as written (record 0038, sections 4 and 5.4); the real serial core and WDM host under the side (their own suites, `docs/testing/serial-engine.md` and the URB adapter's); NT 3.1 to 4.0's programs and `serial.sys`'s own behaviour; `WDMHOST.SYS` loading the image. Each is a job of the shared guest queue (NT 4.0 and NT 3.51 with QEMU's FTDI adapter, NT 4.0 with a PL2303 by `chipemu.py`; record 0038, section 7), none read yet in a guest. The text check was not run on this branch.
+
+The upper-side corrections in record 0038 were read on the build host.
+Before the changes, the handflow limit checks failed in `rdcusrtn` and the
+new request checks failed in `rdcusrwt`. After the changes, `rdcusrtn`
+passed 134 checks and `rdcusrwt` passed 2639 checks on each of three builds.
+The test exercised the receive threshold and rejected mask, synthetic modem
+levels, transmit hold and release, error counts and their clearing, and refusal
+of manual line changes under handflow. The unsupported IOCTL responses
+were checked at the request entry.

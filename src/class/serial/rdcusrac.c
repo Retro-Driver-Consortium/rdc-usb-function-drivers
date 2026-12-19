@@ -475,8 +475,11 @@ void AcDefaultDcb(AC_DCB *d, AC_U32 rxQueueSize)
     d->XoffChar = 0x13;
 }
 
-long AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)
+long AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize)
 {
+    if (((mask & AC_mXonLim) && req->XonLim > rxQueueSize) ||
+        ((mask & AC_mXoffLim) && req->XoffLim > rxQueueSize))
+        return AC_IE_INVALIDPARAM;
     if (mask & AC_mBaudRate) {
         if (AcMapBaud(req->BaudRate) == 0)
             return AC_IE_BAUDRATE;
@@ -508,6 +511,11 @@ long AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)
     if (mask & AC_mDsrTimeout) cur->DsrTimeout = req->DsrTimeout;
     if (mask & AC_mTxDelay)    cur->TxDelay = req->TxDelay;
     return 0;
+}
+
+long AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)
+{
+    return AcApplyDcbForQueue(cur, req, mask, 0xFFFFFFFFUL);
 }
 
 /* ---- SERIAL_STATE ---------------------------------------------------- */
@@ -634,6 +642,24 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
         if (!(dcb->BitMask & AC_fBinary) && b == (AC_U8)dcb->EofChar)
             flow->Status |= AC_fEof;
         used++;
+    }
+    if ((dcb->BitMask & AC_fOutX) && used < len) {
+        AC_U32 end = len;
+
+        /* A held data byte must not hide a later change to the transmit hold. */
+        while (end > used) {
+            AC_U8 b = data[--end];
+            if (b == (AC_U8)dcb->XoffChar) {
+                flow->Status |= AC_fXoffHold;
+                break;
+            }
+            if (b == (AC_U8)dcb->XonChar) {
+                if (flow->Status & AC_fXoffHold)
+                    *actions |= AC_RX_KICK_TX;
+                flow->Status &= ~AC_fXoffHold;
+                break;
+            }
+        }
     }
     if ((dcb->BitMask & AC_fInX) && !(flow->Status & AC_fXoffSent) &&
         *q->Size - *q->Count < dcb->XoffLim) {

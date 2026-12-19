@@ -1891,8 +1891,8 @@
         379
       ],
       "sha1": "bda04a4703d0e4c228a5508a85747c834636c6b7",
-      "text": "\n    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {\n        /* Cleanup can miss the break end. If it fails at close, the\n           next open must try again so break does not outlive its session. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step == 1 && ok)\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n        if (op == AC_OP_CLOSE && *step <= 1) {\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
-      "reason": "Track completed break requests and clear an active break before dropping DTR and RTS on close."
+      "text": "\n    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {\n        /* Cleanup can miss the break end. If it fails at close, the\n           next open must try again so break does not outlive its session. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step == 1 && ok)\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n        if (op == AC_OP_CLOSE && *step <= 1 && !(c->Flags & AC_CF_CDC_NO_CONTROL)) {\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
+      "reason": "Track completed break requests and clear an active break before dropping DTR and RTS on close. Skip the line drop for a device that cannot accept it."
     },
     {
       "dest": "src/class/serial/rdcusrch.c",
@@ -1904,6 +1904,150 @@
       ],
       "sha1": "32c0c1cc7e187e3e65f3682dd8174812968e081d",
       "reason": "The CDC close sequence handles the line drop before the ordinary step dispatch."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        372,
+        372
+      ],
+      "sha1": "72920447ae9adbc1e304f8583482424f6d3ec900",
+      "text": "long AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize)",
+      "reason": "Accept the receive queue size when applying a DCB."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        373
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    if (((mask & AC_mXonLim) && req->XonLim > rxQueueSize) ||\n        ((mask & AC_mXoffLim) && req->XoffLim > rxQueueSize))\n        return AC_IE_INVALIDPARAM;",
+      "reason": "Reject requested XON or XOFF limits above the receive queue size before changing the DCB."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        405
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "\nlong AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)\n{\n    return AcApplyDcbForQueue(cur, req, mask, 0xFFFFFFFFUL);\n}\n",
+      "reason": "Keep AcApplyDcb for callers that do not supply a queue size."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        531
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "    if ((dcb->BitMask & AC_fOutX) && used < len) {\n        AC_U32 end = len;\n\n        /* A held data byte must not hide a later change to the transmit hold. */\n        while (end > used) {\n            AC_U8 b = data[--end];\n            if (b == (AC_U8)dcb->XoffChar) {\n                flow->Status |= AC_fXoffHold;\n                break;\n            }\n            if (b == (AC_U8)dcb->XonChar) {\n                if (flow->Status & AC_fXoffHold)\n                    *actions |= AC_RX_KICK_TX;\n                flow->Status &= ~AC_fXoffHold;\n                break;\n            }\n        }\n    }",
+      "reason": "Honor the last in-band flow character even when the receive queue holds earlier data."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        41
+      ],
+      "sha1": "adf9afe1b46c67e6ca1c724fa888bb65ad676087",
+      "text": "\n#define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */\n#define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */\n",
+      "reason": "Define the CDC control-line exception and the step for a timed NUL during simulated BREAK."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        199
+      ],
+      "sha1": "72a981cf0ff2d3abe4a2807e760de5787e65534f",
+      "text": "/* The upper side owns the receive queue and supplies its current byte size. */\nlong   AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize);",
+      "reason": "Declare the DCB entry that accepts the receive queue size."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        387
+      ],
+      "sha1": "ee191fe0a0bcae78513d54bd3ef1f7bf2e85938c",
+      "text": "        if (c->Flags & AC_CF_CDC_NO_CONTROL)\n            return AC_STEP_DONE;",
+      "reason": "Suppress SET_CONTROL_LINE_STATE on CDC devices that cannot accept it."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        464,
+        464
+      ],
+      "sha1": "b9e7d86dede9454b6155d64f81a1860d16e3e588",
+      "text": "        if (step == 1) return Send(s, T_VENDOR_DEV_OUT, 9, 4, ch, 0); /* SET_LATENCY_TIMER */\n        if (step > 1) return AC_STEP_DONE;",
+      "reason": "Set the FTDI latency timer to 4 ms after the open reset."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        572,
+        572
+      ],
+      "sha1": "cacef050156d9a2aa9f197d719542bf9827c64c0",
+      "text": "        if (*step == 1 || (*step == 2 && !BothFlow(c)))",
+      "reason": "Set the modem lines even when the flow register cannot be read."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        660,
+        661
+      ],
+      "sha1": "41d063ec4f552cfd24ec1a59653c2b386324f578",
+      "text": "        if (*step == 1 && (c->Flags & AC_CF_RTSFLOW) && !CpNoFlow(c)) {\n            if (ok && inLen >= 16)\n                return CpSetFlow(c, s, in, 1);\n            return Send(s, T_VENDOR_IF_OUT, 0x07, (AC_U16)(0x0300 | LineBits(c)), c->Iface, 0);\n        }",
+      "reason": "Fall back to SET_MHS when a control-line change cannot read GET_FLOW."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        688,
+        689
+      ],
+      "sha1": "958bfb8365fba2db69fb482597ef8d81a84ee93d",
+      "text": "        if (*step == 1) {\n            if (ok && inLen >= 16)\n                return CpSetFlow(c, s, in, 0);\n            return Send(s, T_VENDOR_IF_OUT, 0x07, 0x0300, c->Iface, 0);\n        }",
+      "reason": "Fall back to SET_MHS to drop DTR and RTS on close when GET_FLOW cannot be read."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        699,
+        706
+      ],
+      "sha1": "72650b801193f3a37e4bf38802114dc5feb2935a",
+      "text": "        if (*step == 1) {\n            c->Tries = 0;\n            if (ok && inLen >= 1) {\n                AC_U8 b = in[0];\n                st = (AC_U16)(((b & 0x80) ? AC_SS_DCD : 0) | ((b & 0x20) ? AC_SS_DSR : 0) |\n                              ((b & 0x40) ? AC_SS_RING : 0) | ((b & 0x10) ? 0 : AC_SS_NOCTS));\n                c->Tries = (AC_U8)(!(c->Flags & AC_CF_STATE) || st != c->LastState);\n                c->Flags |= AC_CF_STATE;\n                c->LastState = st;\n            }\n            return Send(s, T_VENDOR_IF_IN, 0x10, 0, c->Iface, 19);        /* GET_COMM_STATUS */\n        }\n        if (*step == 2) {\n            /* ulErrors is the first LE32 of the packed communication status. */\n            AC_U32 errors = ok && inLen >= 4 ? Le32(in) : 0;\n            st = (AC_U16)(((errors & 0x01) ? AC_SS_BREAK : 0) |\n                          ((errors & 0x02) ? AC_SS_FRAMING : 0) |\n                          ((errors & 0x0C) ? AC_SS_OVERRUN : 0) |\n                          ((errors & 0x10) ? AC_SS_PARITY : 0));\n            if (st || c->Tries) {\n                *state = (AC_U16)(st | ((c->Flags & AC_CF_STATE) ? c->LastState : AC_SS_NOCTS));",
+      "reason": "Read communication errors after modem status and report errors or a modem-state change with the last known modem lines."
     }
   ]
 }

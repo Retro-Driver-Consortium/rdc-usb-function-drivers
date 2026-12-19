@@ -132,6 +132,14 @@ NT_SAME(SERIAL_DSR_STATE, AC_MSR_DSR);
 NT_SAME(SERIAL_RI_STATE, AC_MSR_RI);
 NT_SAME(SERIAL_DCD_STATE, AC_MSR_DCD);
 
+/* The host kernel header supplies only the statuses used by its stubs. */
+#ifndef STATUS_NOT_SUPPORTED
+#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
+#endif
+
+#define NT_COMMON_EVENTS (AC_EV_RXCHAR | AC_EV_RXFLAG | AC_EV_TXEMPTY | AC_EV_CTS | AC_EV_DSR | \
+                          AC_EV_RLSD | AC_EV_BREAK | AC_EV_ERR | AC_EV_RING)
+
 #define NT_TAG          0x746E7352UL    /* 'Rsnt' */
 #define NT_DEVICES_MAX  256             /* \Device\RdcuSerial0 to 255 */
 #define NT_NAME_CHARS   32
@@ -196,6 +204,7 @@ typedef struct NtPort {
     ULONG               WaitMask, Events;
     PIRP                WaitIrp;
     ULONG               RxStat, TxStat;
+    ULONG               FrameStat, OverrunStat, ParityStat;
     ULONG               Kicks;          /* UCK_* owed, made by the DPC */
     ULONG               Gen;            /* the port's binding: raised at each Arrived */
     ULONG               Epoch;          /* the session: raised at each open and close */
@@ -706,12 +715,18 @@ static void NtPoke(NT_PORT *p)
 static unsigned long NtRxData(void *ctx, unsigned long run, const unsigned char *data, unsigned long len)
 {
     NT_PORT *p = (NT_PORT *)ctx;
-    AC_U32 ev = 0, act = 0, n;
+    AC_U32 ev = 0, act = 0, n, before, threshold;
     KIRQL irql;
 
     (void)run;
     KeAcquireSpinLock(&p->Lock, &irql);
+    before = p->RxCount;
+    threshold = p->RxSize * 4 / 5;
     n = AcRxPut(&p->RxQ, &p->Dcb, &p->Flow, data, len, &ev, &act);
+    ev &= NT_COMMON_EVENTS;
+    if (before <= threshold && p->RxCount > threshold) {
+        ev |= RDCUSR_NT_EV_RX80FULL;
+    }
     p->Events |= ev & p->WaitMask;
     if (act & AC_RX_KICK_TX) {
         p->Kicks |= UCK_TX;
@@ -795,7 +810,11 @@ static void NtSerialState(void *ctx, unsigned long run, unsigned short state)
     p->State = state;
     p->CtsKnown = TRUE;
     p->Errors |= ce;
-    p->Events |= ev & p->WaitMask;
+    p->FrameStat += (ce & AC_CE_FRAME) != 0;
+    p->OverrunStat += (ce & AC_CE_OVERRUN) != 0;
+    p->ParityStat += (ce & AC_CE_RXPARITY) != 0;
+    /* The Win16 modem level bits overlap unrelated NT events. */
+    p->Events |= ev & NT_COMMON_EVENTS & p->WaitMask;
     NtCtsHold(p);
     KeReleaseSpinLock(&p->Lock, irql);
     NtPoke(p);
@@ -902,10 +921,9 @@ static NTSTATUS NtSet(NT_PORT *p, ULONG what, const void *in)
 }
 
 /* One control operation, in call order: a full queue waited out with the
-   gate held. For UCOP_CONTROL the lines are the port's now, ANDed with keep
-   and ORed with value, worked out under the gate, so that two line changes
-   do not each start from the same lines. PASSIVE_LEVEL. */
-static NTSTATUS NtControl(NT_PORT *p, ULONG op, ULONG value, ULONG keep)
+   gate held. A single-line change checks the current handflow under the
+   same gate and keeps the other line at its current level. PASSIVE_LEVEL. */
+static NTSTATUS NtControl(NT_PORT *p, ULONG op, ULONG value, ULONG manualLine)
 {
     UCIF_OP o;
     long rc = RDCUSR_E_FULL;
@@ -916,8 +934,20 @@ static NTSTATUS NtControl(NT_PORT *p, ULONG op, ULONG value, ULONG keep)
     o.Op = op;
     (void)KeWaitForSingleObject(&p->CtlGate, Executive, KernelMode, FALSE, NULL);
     if (op == UCOP_CONTROL) {
+        ULONG rts;
+
         KeAcquireSpinLock(&p->Lock, &irql);
-        value = (RdcuSrNtLines(&p->Dcb) & keep) | value;
+        rts = p->Hf.FlowReplace & SERIAL_RTS_MASK;
+
+        if ((manualLine == SERIAL_DTR_STATE && (p->Hf.ControlHandShake & SERIAL_DTR_MASK) == SERIAL_DTR_HANDSHAKE) ||
+            (manualLine == SERIAL_RTS_STATE && (rts == SERIAL_RTS_HANDSHAKE || rts == SERIAL_TRANSMIT_TOGGLE))) {
+            KeReleaseSpinLock(&p->Lock, irql);
+            (void)KeSetEvent(&p->CtlGate, IO_NO_INCREMENT, FALSE);
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (manualLine) {
+            value |= RdcuSrNtLines(&p->Dcb) & ~manualLine;
+        }
         KeReleaseSpinLock(&p->Lock, irql);
     }
     o.Value = value;
@@ -1268,15 +1298,15 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_SET_RTS:
     case IOCTL_SERIAL_CLR_RTS:
         if (code == IOCTL_SERIAL_SET_DTR) {
-            return NtDone(Irp, NtControl(p, UCOP_CONTROL, 1, 3), 0);
+            return NtDone(Irp, NtControl(p, UCOP_CONTROL, SERIAL_DTR_STATE, SERIAL_DTR_STATE), 0);
         }
         if (code == IOCTL_SERIAL_CLR_DTR) {
-            return NtDone(Irp, NtControl(p, UCOP_CONTROL, 0, 2), 0);
+            return NtDone(Irp, NtControl(p, UCOP_CONTROL, 0, SERIAL_DTR_STATE), 0);
         }
         if (code == IOCTL_SERIAL_SET_RTS) {
-            return NtDone(Irp, NtControl(p, UCOP_CONTROL, 2, 3), 0);
+            return NtDone(Irp, NtControl(p, UCOP_CONTROL, SERIAL_RTS_STATE, SERIAL_RTS_STATE), 0);
         }
-        return NtDone(Irp, NtControl(p, UCOP_CONTROL, 0, 1), 0);
+        return NtDone(Irp, NtControl(p, UCOP_CONTROL, 0, SERIAL_RTS_STATE), 0);
     case IOCTL_SERIAL_SET_MODEM_CONTROL:
         NEED_IN(sizeof(ULONG));
         return NtDone(Irp, NtControl(p, UCOP_CONTROL, *(ULONG *)buf & 3, 0), 0);
@@ -1358,10 +1388,14 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         return NtDone(Irp, STATUS_SUCCESS, sizeof(ULONG));
     case IOCTL_SERIAL_SET_WAIT_MASK:
         NEED_IN(sizeof(ULONG));
+        v = *(ULONG *)buf;
+        if (v & ~RDCUSR_NT_WAIT_MASK) {
+            return NtDone(Irp, STATUS_INVALID_PARAMETER, 0);
+        }
         InitializeListHead(&done);
         KeAcquireSpinLock(&p->Lock, &irql);
         NtEndWait(p, 0, STATUS_SUCCESS, &done);
-        p->WaitMask = *(ULONG *)buf;
+        p->WaitMask = v;
         p->Events = 0;
         KeReleaseSpinLock(&p->Lock, irql);
         NtCompleteList(&done);
@@ -1393,6 +1427,9 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         KeAcquireSpinLock(&p->Lock, &irql);
         ps->ReceivedCount = p->RxStat;
         ps->TransmittedCount = p->TxStat;
+        ps->FrameErrorCount = p->FrameStat;
+        ps->SerialOverrunErrorCount = p->OverrunStat;
+        ps->ParityErrorCount = p->ParityStat;
         KeReleaseSpinLock(&p->Lock, irql);
         return NtDone(Irp, STATUS_SUCCESS, sizeof(SERIALPERF_STATS));
     }
@@ -1400,19 +1437,35 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         KeAcquireSpinLock(&p->Lock, &irql);
         p->RxStat = 0;
         p->TxStat = 0;
+        p->FrameStat = 0;
+        p->OverrunStat = 0;
+        p->ParityStat = 0;
         KeReleaseSpinLock(&p->Lock, irql);
         return NtDone(Irp, STATUS_SUCCESS, 0);
     case IOCTL_SERIAL_CONFIG_SIZE:
         NEED_OUT(sizeof(ULONG));
         *(ULONG *)buf = 0;
         return NtDone(Irp, STATUS_SUCCESS, sizeof(ULONG));
-    case IOCTL_SERIAL_SET_QUEUE_SIZE:
     case IOCTL_SERIAL_SET_XOFF:
+        KeAcquireSpinLock(&p->Lock, &irql);
+        p->Flow.Status |= AC_fXoffHold;
+        KeReleaseSpinLock(&p->Lock, irql);
+        return NtDone(Irp, STATUS_SUCCESS, 0);
     case IOCTL_SERIAL_SET_XON:
+        KeAcquireSpinLock(&p->Lock, &irql);
+        p->Flow.Status &= ~(AC_U32)AC_fXoffHold;
+        p->Kicks |= UCK_TX;
+        KeReleaseSpinLock(&p->Lock, irql);
+        NtPoke(p);
+        return NtDone(Irp, STATUS_SUCCESS, 0);
+    case IOCTL_SERIAL_LSRMST_INSERT:
+        NEED_IN(sizeof(UCHAR));
+        return NtDone(Irp, *(UCHAR *)buf == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED, 0);
+    case IOCTL_SERIAL_XOFF_COUNTER:
+        return NtDone(Irp, STATUS_NOT_SUPPORTED, 0);
+    case IOCTL_SERIAL_SET_QUEUE_SIZE:
     case IOCTL_SERIAL_RESET_DEVICE:
     case IOCTL_SERIAL_SET_FIFO_CONTROL:
-    case IOCTL_SERIAL_LSRMST_INSERT:
-    case IOCTL_SERIAL_XOFF_COUNTER:
         return NtDone(Irp, STATUS_SUCCESS, 0);  /* as WINUSB 1.4 (1100-1106, 1118-1119) */
     default:
         return NtDone(Irp, STATUS_INVALID_PARAMETER, 0);

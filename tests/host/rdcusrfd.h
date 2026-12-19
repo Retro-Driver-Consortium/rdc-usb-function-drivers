@@ -29,6 +29,7 @@ typedef struct FakeSrState {
     ULONG           FailAt;         /* the Nth from now STALLs, 0 none */
     BOOLEAN         FailAll;
     UCHAR           PartNum;        /* CP210x GET_PARTNUM */
+    UCHAR           CommErrors;     /* CP210x GET_COMM_STATUS error word low byte */
     UCHAR           ModemStatus;    /* CP210x GET_MDMSTS */
     UCHAR           ChVersion;      /* CH341 READ_VERSION */
     UCHAR           ChBreak;        /* CH341 register 0x05, bit 0 clear: BREAK on */

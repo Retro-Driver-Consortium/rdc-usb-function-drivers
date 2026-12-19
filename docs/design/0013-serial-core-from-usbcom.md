@@ -118,7 +118,7 @@ The completions run in a context that does not wait (deferred, or a host's stall
 |---|---|---|
 | `RdcuSrPortCount(inst)`, `RdcuSrPortInfo(inst, n, *info)` | The ports of an instance: capabilities (`UCIF_CAP_*`), limits (`UCIF_LIMITS`), the interface number, the family, and an identity a host keeps a name by (vendor, product, serial number or the location, as `usbcom.c` 353-397 remembers a COM number by) | `UCIF_TABLE.Caps`, `Limits`, `PortNumber` |
 | `RdcuSrOpen(port, callbacks, ctx)` | A session begins (section 5.1): a reference on the port taken, the chip's `AC_OP_OPEN` queued ahead of this session's settings, the reads started once it has run (`ucio.c` 673-743). Never waits: `RDCUSR_E_BUSY` while a session is open or the previous session's close is still running, `RDCUCL_E_GONE` after `Gone` or detach | `Attach`, which waited up to two seconds for the previous session's I/O (`ucio.c` 653-672); the wait becomes the upper side's |
-| `RdcuSrClose(port, run)` | The session ends: the close's operations taken in order (`UCOP_F_CLOSING`, `ucif.h` 47-56), DTR and RTS dropped after a drain bounded by the upper side's write timeout (`serial.md` 7.6), the chip's `AC_OP_CLOSE`; `run` is the token of the callback it is called from, or `RDCUSR_RUN_NONE`; no callback of the session starts after it returns, and, called from outside a callback, none is still running (section 5.1); the session's reference dropped | `Detach` |
+| `RdcuSrClose(port, run)` | The session ends: the close's operations taken in order (`UCOP_F_CLOSING`, `ucif.h` 47-56), DTR and RTS dropped after the bounded drain in section 16.5, the chip's `AC_OP_CLOSE`; `run` is the token of the callback it is called from, or `RDCUSR_RUN_NONE`; no callback of the session starts after it returns, and, called from outside a callback, none is still running (section 5.1); the session's reference dropped | `Detach` |
 | `RdcuSrKick(port, flags)` | `UCK_TX`, `UCK_RX`, `UCK_PURGE_TX`, `UCK_PURGE_RX` | `Kick` |
 | `RdcuSrControl(port, op)` | One operation: control lines, break, flow (`UCOP_*`), queued in call order and never coalesced (`serial.md` 7.2: esptool's reset sequence depends on the order); `RDCUSR_E_FULL` when the queue is full, the operation kept by the caller | `Control` |
 | `RdcuSrSetState(port, dcb, mask)` | The settings changed: `AcApplyDcb` checks them against the port's limits, and the operations they owe are queued in order, line coding first, then flow, then control lines | New: the VxD's `UvQueueLine`, `UvQueueFlow`, `UvSettingsOwed`, `UvQueueControl` (`usbcomv.c` 394-465) |
@@ -336,7 +336,7 @@ Read in the source, nothing run. WINUSB 1.4-pre's serial files: `src/core/serchi
 | S2 | XON owed only when the queue's count is below `XonLim` (`AcRxGet`, `acmcore.c` 556): with `XonLim` 0 never, so a sender stopped by XOFF stays stopped | Not solved: it has no XON/XOFF of its own for a chip that has none. `sc_set_flow` hands it to FTDI, PL2303 and CP210x and does nothing for CDC-ACM; `IOCTL_SERIAL_SET_XON` and `SET_XOFF` answer success and do nothing (`ntserial.c` 1101-1106) | Fixed with the engine (16.3; question 376) |
 | S3 | A CDC-ACM notification read with a 64-byte transfer whatever the endpoint's packet (`ucio.c` 495-500; the PL2303's is one packet): a 10-byte notification on an endpoint of exactly 10 bytes ends with no short packet, so it is delivered only when the buffer fills, where the seventh packet does not fit | Partly: the transfer is one packet (`ntserial.c` 524, `userial.c` 492), right for a packet of 10 bytes or more; but `sc_int_status` takes a notification only whole (10 bytes) and does not join packets, so on an 8-byte endpoint every `SERIAL_STATE` is dropped, which the arrived code reads | Fixed: the engine reads one packet a transfer and joins a notification's packets (16.3) |
 | S4 | The walk refuses a configuration with more than 32 alternate settings (`AcScan`, `acmcore.c` 65) and reads four endpoints of each (81), so a port of a large composite device is not found | Not affected: `ser_probe` and `SerialAttach` walk the descriptors with no table. They do not follow a Union that names the pair reversed, Call Management's data interface, or one interface with both, which the arrived walk does | Fixed: bounded without refusing (16.3; question 376) |
-| S5 | A CP210x's receive errors and received breaks are not reported (no `GET_COMM_STATUS`, no embedded events) | Not solved: `CP_GET_COMM_STATUS` is defined (`serchip.h` 330) and used nowhere | Open, a limit |
+| S5 | A CP210x's receive errors and received breaks are not reported (no `GET_COMM_STATUS`, no embedded events) | Poll `GET_COMM_STATUS` and report the error word alongside modem state (section 16.5) | Fixed in the core |
 | S6 | A CP2102N's flow control is never used, its early firmware reading the block wrongly (`chipcore.c` 213-218) | Not solved: `cp_set_flow` writes it to every part, the firmware not asked | Open, a limit; the safer of the two kept |
 | S7 | The ids of the bridges: FT232R's alternative 6006h, FT4232HA 6048h, the rebadged PL2303s, CP210x EA61h, EA63h, EA7Ah, EA7Bh, EA80h, 80A9h not in the table | Listed (`serchip.h`, `sc_ids`) | Facts for the INFs and modules (questions 174, 210); none added, an id being taken only where no maker's driver serves it (section 1) |
 | S9 | The FTDI framing given no room for a state (`max` 0) reads and writes the one before the first (`AcChipRx`, `chipcore.c` 763-766) | Not affected: `sc_rx_strip` (`serchip.h` 657-671) stores one modem and one line status, with no list | Fixed: with no room nothing is stored. No caller gives 0 (`ucio.c` 544 gives 64) |
@@ -429,3 +429,32 @@ and verifies the NT manual model and CDC board lists.
 ## How its counts were taken
 
 Line numbers and blobs are usb-wdm-free's at `8f8ad83`, read with `git rev-parse 8f8ad83:src/serial/usbcom/<file>` and `git show` in a clone. Lines are `wc -l` of each file. The candidate's 11,257 lines are the sum over its 18 source files (`acmcore.c` 739, `acmcore.h` 372, `chipcore.c` 807, `chipcore.h` 188, `ftdibaud.c` 90, `ucif.h` 139, `ucio.c` 1,090, `usbcom.c` 1,321, `usbcom.h` 231, `usbcomv.c` 1,470, `usbcomv.def` 20, `acmhost.c` 1,306, `comtest.c` 1,048, `cdcprobe.c` 266, `acmemu.py` 519, `acmtest.py` 487, `chipemu.py` 818, `chiptest.py` 346); `boardids.txt` (201 lines) is listed apart. Functions are the lines at column 0 that begin a definition (a type or `static`, a name and `(`) whose header does not end in `;`. The dated lines are those matching a four-digit year, a hyphen and two digits, in those files and `boardids.txt`; the copyright notices those matching `Copyright` and the licence lines those matching `GPL-2.0-or-later`, over the 40 files; "audit" and "review" were searched case-insensitively. The `CHECK` sites of `acmhost.c` are the lines matching `CHECK(`. The 40 files of the folder are `git ls-tree` of `src/serial/usbcom` at the commit.
+
+### 16.5. Serial session corrections
+
+Close outside the session's callback gives an outstanding bulk OUT transfer
+one character frame per submitted byte at the configured line rate, rounded up
+to milliseconds and capped at one second. This bound needs no setting. The
+core accepts no more bytes from the upper side during this drain. It waits for
+the USB completion or requests cancellation at expiry before dropping the
+lines. A close from a callback may cancel at once. USB completion reports bridge
+acceptance, which does not establish that the last byte left the UART.
+
+Resume restores an indefinite break after line coding, flow and modem control.
+Raw line coding follows the same limits as DCB changes and retains the literal
+baud rate for subsequent settings. The receive queue is owned by the upper
+side. Where that size is available, the queue-aware DCB check rejects XON and
+XOFF thresholds greater than the queue before applying a setting.
+Software transmit flow
+control examines the retained tail of a delivered span even if data cannot be
+queued. CDC open applies the device's bulk halt quirk before any bulk I/O.
+FTDI opens request a four-millisecond latency. CP210x polls the communication
+error word as well as modem status. Failed bridge flow reads must still leave
+a path to the line write. On a restricted CH34x, a break emits a single NUL
+at 46 baud in 8N1 once prior OUT data is idle. The core holds its transmit
+queue through the pulse and restores the prior coding. Nine low bit times
+round up to 196 ms after bulk completion. A stalled pulse transfer is
+cancelled after one second before coding is restored. This produces a finite
+pulse because the restricted part cannot hold its hardware break indefinitely.
+Host vectors exercise the request sequences, full queue flow control, close
+ordering and the drain deadline.

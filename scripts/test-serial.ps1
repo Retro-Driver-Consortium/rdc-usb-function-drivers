@@ -190,13 +190,7 @@ $Mutants = @(
     @{ Name = "pl2303-cts"; File = "rdcusrpl.c"; Rule = "CTS read inverted";
        Edits = @(, @("((b & 0x80) ? 0 : AC_SS_NOCTS)", "((b & 0x80) ? AC_SS_NOCTS : 0)")) },
     @{ Name = "cp210x-poll-same"; File = "rdcusrcp.c"; Rule = "an unchanged modem status reported again";
-       Edits = @(, @(("            if (!(c->Flags & AC_CF_STATE) || st != c->LastState) {",
-                 "                c->Flags |= AC_CF_STATE;",
-                 "                c->LastState = st;",
-                 "                *state = st;",
-                 "                return AC_STEP_DONE | AC_STEP_STATE;",
-                 "            }",
-                 "" -join $NL), "            c->Flags |= AC_CF_STATE;$NL            c->LastState = st;$NL            *state = st;$NL            return AC_STEP_DONE | AC_STEP_STATE;$NL")) },
+       Edits = @(, @("                c->Tries = (AC_U8)(!(c->Flags & AC_CF_STATE) || st != c->LastState);", "                c->Tries = 1;")) },
     @{ Name = "cp210x-sci-break"; File = "rdcusrcp.c"; Rule = "the CP2105's second interface given a break";
        Edits = @(, @("    return !(c->Part == AC_CP_2105 && c->Iface == 1);$NL", "    (void)c;$NL    return 1;$NL")) },
     @{ Name = "ch341-round"; File = "rdcusrcx.c"; Rule = "the nearer of the two divisors not taken";
@@ -238,8 +232,9 @@ $Mutants = @(
     @{ Name = "ch341-limited-factor"; File = "rdcusrcx.c"; Rule = "a restricted part given the factor below prescaler 3";
        Edits = @(@("    int ps;$NL$NL", "    int ps;$NL$NL    (void)limited;$NL"),
                  @("    if (div < 9 || div > 255 || (limited && ps < 3)) {$NL", "    if (div < 9 || div > 255) {$NL")) },
-    @{ Name = "ch341-limited-break"; File = "rdcusrcx.c"; Rule = "a restricted part offered BREAK";
-       Edits = @(, @("    return !(c->Flags & AC_CF_CHLIMIT);$NL", "    (void)c;$NL    return 1;$NL")) },
+    @{ Name = "ch341-limited-break"; File = "rdcusrcx.c"; Rule = "a restricted part denied BREAK";
+       Edits = @(@("const RDCUSR_MODULE RdcuSrCh34x = {$NL", "static int CxBreak(const AC_CHIP *c)$NL{$NL    return !(c->Flags & AC_CF_CHLIMIT);$NL}$NL${NL}const RDCUSR_MODULE RdcuSrCh34x = {$NL"),
+                 @("    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, 0, 0", "    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, CxBreak, 0")) },
     @{ Name = "ch341-probe-ignored"; File = "rdcusrcx.c"; Rule = "the BREAK register's stalled read not taken as a restricted part";
        Edits = @(, @("            c->Flags |= AC_CF_CHLIMIT;", "            c->Flags &= (AC_U8)~AC_CF_CHLIMIT;")) },
     @{ Name = "ch341-probe-anyfail"; File = "rdcusrcx.c"; Rule = "a BREAK probe that timed out taken as a restricted part";
@@ -264,7 +259,7 @@ $Mutants = @(
     @{ Name = "walk-iso-endpoints"; File = "rdcusrac.c"; Rule = "isochronous endpoints taking a bulk pair's places";
        Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {$NL", "            (void)type;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
     @{ Name = "run-not-rechecked"; File = "rdcusrpt.c"; Rule = "a run that makes what was owed after its session closed";
-       Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list);`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list);`r`n    if (!p->RunActive)")) },
+       Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)")) },
     @{ Name = "run-beside-run"; File = "rdcusrpt.c"; Rule = "a run begun beside another";
        Edits = @(, @("if (!p->Open || p->Closing || p->RunActive) {", "if (!p->Open || p->Closing) {")) },
     @{ Name = "token-ignored"; File = "rdcusrpt.c"; Rule = "a stale token taken for the run in progress";
@@ -301,7 +296,7 @@ $Mutants = @(
        Edits = @(, @("    if (p->OpCount >= limit)`r`n        return FALSE;", "    if (p->OpCount >= limit)`r`n        return FALSE;`r`n    if (p->OpCount > 1 && op == UCOP_CONTROL && p->Ops[(p->OpHead + p->OpCount - 1) % UC_OPS].Op == op) {`r`n        p->Ops[(p->OpHead + p->OpCount - 1) % UC_OPS].Value = value;`r`n        return TRUE;`r`n    }")) },
     @{ Name = "op-before-owed"; File = "rdcusrpt.c"; Rule = "an operation queued ahead of a setting held back";
        Edits = @(@("    long rc = RDCUSR_E_FULL;$NL$NL", "    long rc = RDCUSR_E_FULL;$NL$NL    (void)UcSettingsOwed;$NL"),
-                 @("    } else if (!UcSettingsOwed(p) && UcAddOp(p, code, op->Value, op->Data, limit)) {$NL", "    } else if (UcAddOp(p, code, op->Value, op->Data, limit)) {$NL")) },
+                 @("    } else if (!UcSettingsOwed(p) && UcAddOp(p, op->Op, op->Value, op->Data, limit)) {$NL", "    } else if (UcAddOp(p, op->Op, op->Value, op->Data, limit)) {$NL")) },
     @{ Name = "setting-lost"; File = "rdcusrpt.c"; Rule = "a setting a full queue held back never queued";
        Edits = @(, @("            UcOweSettings(p, UC_OPS - UC_OPS_RESERVED);`r`n    }`r`n    p->OpStep = 0;", "            ;`r`n    }`r`n    p->OpStep = 0;")) },
     @{ Name = "close-loses-line"; File = "rdcusrpt.c"; Rule = "a close that drops the line a full queue held back";

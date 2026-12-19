@@ -77,7 +77,6 @@ struct RdcuSrVxPort {
     volatile AC_U32 Closing;
     AC_U32          RxStalled;
     AC_U32          IgnoreErrors;
-    AC_U32          EvMask;
     AC_U32         *pEvents;
     AC_U8          *pMsr;
     AC_U32         *pUpdateTime;
@@ -264,7 +263,7 @@ static void UvRaise(RDCUSR_VX_PORT *p, AC_U32 ev)
         VP_UNLOCK(f);
         return;
     }
-    hit = ev & p->EvMask;
+    hit = ev & p->Pd.dwClientEventMask;
     if (hit) {
         *p->pEvents |= hit;
     }
@@ -515,7 +514,7 @@ static unsigned long UvTxPull(void *ctx, unsigned long run, unsigned char *buf, 
 
     (void)run;
     VP_LOCK(f);
-    if (p->Closing) {
+    if (p->Closing || p->SysGone) {
         VP_UNLOCK(f);
         return 0;
     }
@@ -563,7 +562,10 @@ static void UvSerialState(void *ctx, unsigned long run, unsigned short state)
     }
     msr = AcStateToMsr(p->State, state, &ev, &err);
     p->State = state;
-    *p->pMsr = msr;
+    p->Pd.bMSRShadow = msr;
+    if (p->pMsr) {
+        *p->pMsr = msr;
+    }
     p->Pd.dwCommError |= err;
     p->CtsKnown = 1;
     rel = UvCtsHold(p);
@@ -594,9 +596,16 @@ static void UvGone(void *ctx, unsigned long run)
         return;
     }
     p->SysGone = 1;
+    AcQueueClear(&p->TxQ);
+    p->Flow.Status &= ~AC_fTximmed;
+    p->Flow.FlowPending = 0;
+    p->Pd.dwCommError |= RDCUSR_VX_CE_TXFULL;
     msr = AcStateToMsr(p->State, 0, &ev, &err);
     p->State = 0;
-    *p->pMsr = msr;
+    p->Pd.bMSRShadow = msr;
+    if (p->pMsr) {
+        *p->pMsr = msr;
+    }
     eh = p->EventHandle;
     p->EventHandle = 0;
     th = p->TimeoutHandle;
@@ -616,6 +625,7 @@ static void UvGone(void *ctx, unsigned long run)
     if (rxFn && !p->Closing) {
         rxFn((AC_U32)(AC_UPTR)p, rxRef, RDCUSR_VX_CN_RECEIVE, 0);
     }
+    UvNotifyTx(p);
 }
 
 /* ------------------------------------------------------------------ */
@@ -656,6 +666,11 @@ static int RDCUSR_VXCC PortSetCommState(RDCUSR_VX_PORT *p, AC_DCB *dcb, AC_U32 m
     if (rc) {
         VP_UNLOCK(f);
         return UvFail(p, rc);
+    }
+    if (((mask & AC_mXonLim) && nd.XonLim > p->Pd.QInSize) ||
+        ((mask & AC_mXoffLim) && nd.XoffLim > p->Pd.QInSize)) {
+        VP_UNLOCK(f);
+        return UvFail(p, RDCUSR_VX_IE_DEFAULT);
     }
     AcDcbToLine(&nd, &line);
     rc = AcCheckLine(&p->Lim, line.Rate, line.DataBits, line.Parity, line.StopBits);
@@ -904,26 +919,30 @@ static int RDCUSR_VXCC PortSetModemStatusShadow(RDCUSR_VX_PORT *p, AC_U32 mask, 
     AC_U32 f;
 
     VP_LOCK(f);
-    p->EvMask = mask;
+    p->Pd.dwClientEventMask = mask;
+    p->pMsr = msr;
     if (msr) {
-        *msr = *p->pMsr;
-        p->pMsr = msr;
+        *msr = p->Pd.bMSRShadow;
     }
     VP_UNLOCK(f);
     return UvOk(p);
 }
 
-/* The BAUD_* bits of COMMPROP (BAUD_075 to BAUD_128K in bits 0 to 16)
-   inside the port's range. */
+/* COMMPROP's bit order puts 57600 and 115200 after 128K. */
 static AC_U32 UvSettableBauds(const UCIF_LIMITS *l)
 {
-    static const AC_U32 rate[17] = { 75, 110, 135, 150, 300, 600, 1200, 1800, 2400, 4800,
-                                     7200, 9600, 14400, 19200, 38400, 56000, 128000 };
+    static const AC_U32 rate[][2] = {
+        {    75, 0x00001UL }, {   110, 0x00002UL }, {    135, 0x00004UL }, {   150, 0x00008UL },
+        {   300, 0x00010UL }, {   600, 0x00020UL }, {   1200, 0x00040UL }, {  1800, 0x00080UL },
+        {  2400, 0x00100UL }, {  4800, 0x00200UL }, {   7200, 0x00400UL }, {  9600, 0x00800UL },
+        { 14400, 0x01000UL }, { 19200, 0x02000UL }, {  38400, 0x04000UL }, { 56000, 0x08000UL },
+        {128000, 0x10000UL }, {115200, RDCUSR_VX_BAUD_115200}, {57600, RDCUSR_VX_BAUD_57600}
+    };
     AC_U32 bits = 0, i;
 
-    for (i = 0; i < 17; i++) {
-        if (rate[i] >= l->MinBaud && rate[i] <= l->MaxBaud) {
-            bits |= 1UL << i;
+    for (i = 0; i < sizeof(rate) / sizeof(rate[0]); i++) {
+        if (rate[i][0] >= l->MinBaud && rate[i][0] <= l->MaxBaud) {
+            bits |= rate[i][1];
         }
     }
     return bits;
@@ -968,7 +987,7 @@ static int RDCUSR_VXCC PortGetProperties(RDCUSR_VX_PORT *p, RDCUSR_VX_COMMPROP *
 
 static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 in, AC_U32 *out)
 {
-    AC_U32 f, value;
+    AC_U32 f, value, i;
     AC_U8 ch;
 
     switch (fn) {
@@ -1010,6 +1029,21 @@ static int RDCUSR_VXCC PortEscapeFunction(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 i
         (void)UvQueueOp(p, UCOP_BREAK, p->Break ? 0xFFFFUL : 0UL);
         VP_UNLOCK(f);
         UvSchedule(p);
+        return UvOk(p);
+    case RDCUSR_VX_RESETDEV:
+        return UvOk(p);
+    case RDCUSR_VX_GETMAXCOM:
+        if (out) {
+            value = 0;
+            VP_LOCK(f);
+            for (i = 0; i < RDCUSR_VX_NAMES; i++) {
+                if (VpSlots[i].Added && VpSlots[i].Number > value) {
+                    value = VpSlots[i].Number;
+                }
+            }
+            VP_UNLOCK(f);
+            *out = value;
+        }
         return UvOk(p);
     case RDCUSR_VX_GETCOMBASEIRQ:
     case RDCUSR_VX_GETCOMBASEIRQ1:
@@ -1069,7 +1103,6 @@ static int RDCUSR_VXCC PortSetEventMask(RDCUSR_VX_PORT *p, AC_U32 mask, AC_U32 *
     AC_U32 f;
 
     VP_LOCK(f);
-    p->EvMask = mask;
     p->Pd.dwClientEventMask = mask;
     if (events) {
         p->pEvents = events;
@@ -1138,11 +1171,11 @@ static int RDCUSR_VXCC PortRead(RDCUSR_VX_PORT *p, AC_U8 *buf, AC_U32 n, AC_U32 
         VP_UNLOCK(f);
         return UvFail(p, RDCUSR_VX_IE_HARDWARE);
     }
-    VP_UNLOCK(f);
-    if (p->Pd.dwCommError && !p->IgnoreErrors) {
+    /* The unplug error wakes the writer while the reader drains buffered data. */
+    if ((p->Pd.dwCommError & ~(p->SysGone ? RDCUSR_VX_CE_TXFULL : 0UL)) && !p->IgnoreErrors) {
+        VP_UNLOCK(f);
         return UvOk(p);                 /* _VCOMM_ReadComm: TRUE, nothing read */
     }
-    VP_LOCK(f);
     r = AcRxGet(&p->RxQ, &p->Dcb, &p->Flow, buf, n, &act);
     resume = r && p->RxStalled;
     if (resume) {
@@ -1206,7 +1239,7 @@ static int RDCUSR_VXCC PortGetModemStatus(RDCUSR_VX_PORT *p, AC_U32 *ms)
     if (ms == 0) {
         return UvFail(p, RDCUSR_VX_IE_INVALIDPARAM);
     }
-    *ms = AcMsrToModemStatus(*p->pMsr);
+    *ms = AcMsrToModemStatus(p->Pd.bMSRShadow);
     return UvOk(p);
 }
 
@@ -1307,7 +1340,6 @@ static RDCUSR_VX_PORT *UvNew(VP_SLOT *s)
     p->Pd.PDfunctions = &RdcuSrVxFuncs;
     p->Pd.PDNumFunctions = sizeof(RdcuSrVxFuncs) / sizeof(void *);
     p->Pd.bMSRShadow = AC_MSR_CTS;
-    p->pMsr = &p->Pd.bMSRShadow;
     p->pEvents = &p->Pd.dwDetectedEvents;
     p->RxTrigger = RDCUSR_VX_NOTIFY_OFF;
     p->TxTrigger = RDCUSR_VX_NOTIFY_OFF;
@@ -1533,7 +1565,9 @@ void RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, unsigned long minPort)
         /* the name added once, for the life of the system: VCOMM has no
            service that takes a port away (question 184) */
         r = RdcuVxAddPort(VpRef, s->Name);
+        VP_LOCK(f);
         s->Added = r != 0;
+        VP_UNLOCK(f);
         RdcuClUtLog(r != 0 ? RDCUCL_UT_INFO : RDCUCL_UT_ERR, "rdcusrvp: %s added to VCOMM: %08lx\n", s->Name, (unsigned long)r);
     } else {
         RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrvp: %s served again\n", s->Name);

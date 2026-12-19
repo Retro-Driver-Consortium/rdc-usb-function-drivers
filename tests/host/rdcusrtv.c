@@ -564,7 +564,7 @@ static void QInit(QS *s, AC_U32 size)
 static void TestQueues(void)
 {
     QS rx, tx;
-    AC_DCB d;
+    AC_DCB d, req;
     AC_FLOW fl;
     AC_U32 ev, act, n;
     AC_U8 out[32];
@@ -611,6 +611,16 @@ static void TestQueues(void)
     n = AcTxPull(&tx.q, &fl, out, 32);
     CHECK(n == 2 && memcmp(out, "lo", 2) == 0 && tx.count == 0);
 
+    QInit(&rx, 1);
+    CHECK(AcRxPut(&rx.q, &d, &fl, data, 1, &ev, &act) == 1);
+    act = 0;
+    CHECK(AcRxPut(&rx.q, &d, &fl, (const AC_U8 *)"z\x11\x13", 3, &ev, &act) == 0);
+    CHECK((fl.Status & AC_fXoffHold) && act == 0);
+    CHECK(AcRxPut(&rx.q, &d, &fl, (const AC_U8 *)"z\x13\x11", 3, &ev, &act) == 0);
+    CHECK(!(fl.Status & AC_fXoffHold) && (act & AC_RX_KICK_TX));
+
+    QInit(&rx, 8);
+
     /* Input XON/XOFF: XOFF owed when free space < XoffLim, XON when count < XonLim. */
     AcQueueClear(&rx.q);
     memset(&fl, 0, sizeof(fl));
@@ -629,6 +639,16 @@ static void TestQueues(void)
     CHECK((fl.Status & AC_fXoffSent) && act == 0);
     AcRxGet(&rx.q, &d, &fl, out, 1, &act);
     CHECK(!(fl.Status & AC_fXoffSent) && fl.FlowPending && fl.FlowChar == 0x11 && (act & AC_RX_KICK_TX));
+
+    req = d;
+    req.XonLim = 9; req.XoffLim = 8;
+    CHECK(AcApplyDcbForQueue(&d, &req, AC_mXonLim | AC_mXoffLim, rx.size) == AC_IE_INVALIDPARAM);
+    CHECK(d.XonLim == 2 && d.XoffLim == 3);
+    req.XonLim = 8; req.XoffLim = 9;
+    CHECK(AcApplyDcbForQueue(&d, &req, AC_mXonLim | AC_mXoffLim, rx.size) == AC_IE_INVALIDPARAM);
+    req.XoffLim = 8;
+    CHECK(AcApplyDcbForQueue(&d, &req, AC_mXonLim | AC_mXoffLim, rx.size) == 0 &&
+          d.XonLim == 8 && d.XoffLim == 8);
 
     /* A bad queue is refused, not written. */
     rx.addr = 0;
@@ -821,6 +841,9 @@ static void TestFtdi(void)
     step = 0;
     r = Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);
     CHECK(r == AC_STEP_SEND && Is(&s, 0x40, 0, 0, 1, 0));
+    step = 1;
+    CHECK(Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_SEND &&
+          Is(&s, 0x40, 9, 4, 1, 0));
     Lc7(lc, 9600, 0, 0, 8);
     step = 0;
     r = Step(&c, UCOP_LINE_CODING, 0, lc, &step, 1, NULL, 0, &s, &st);
@@ -1100,7 +1123,8 @@ static void TestPl2303(void)
     Step(&c, UCOP_FLOW, UCIF_FLOW_CTS, NULL, &step, 1, in, 1, &s, &st);
     CHECK(Is(&s, 0x40, 0x01, 0, 0x01, 0));
     step = 1;                                        /* a failed read writes nothing */
-    CHECK(Step(&c, UCOP_FLOW, UCIF_FLOW_CTS, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_DONE);
+    CHECK(Step(&c, UCOP_FLOW, UCIF_FLOW_CTS, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_SEND &&
+          Is(&s, 0x21, 0x22, 2, 0, 0));
     step = 0;
     Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st);
     CHECK(Is(&s, 0x21, 0x23, 0, 0, 0));
@@ -1327,6 +1351,9 @@ static void TestCp210x(void)
     step = 1;
     Step(&c, UCOP_CONTROL, 1, NULL, &step, 1, in, 16, &s, &st);
     CHECK(Is(&s, 0x41, 0x13, 0, 0, 16) && s.Data[0] == 0x09 && s.Data[4] == 0x00);   /* RTS low */
+    step = 1;
+    CHECK(Step(&c, UCOP_CONTROL, 1, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_SEND &&
+          Is(&s, 0x41, 0x07, 0x0301, 0, 0));
     /* Close: DTR and RTS inactive, no handshake (through the flow block),
        purge, disable; then poll. */
     in[0] = 0x09; in[4] = 0x83;
@@ -1339,9 +1366,9 @@ static void TestCp210x(void)
     step = 2;
     Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st);
     CHECK(step == 2 && Is(&s, 0x41, 0x12, 0x000F, 0, 0));
-    step = 1;                                        /* a failed GET_FLOW: on to the purge */
-    Step(&c, AC_OP_CLOSE, 0, NULL, &step, 0, NULL, 0, &s, &st);
-    CHECK(step == 2 && Is(&s, 0x41, 0x12, 0x000F, 0, 0));
+    step = 1;                                        /* failed GET_FLOW: try SET_MHS first */
+    CHECK(Step(&c, AC_OP_CLOSE, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_SEND &&
+          step == 1 && Is(&s, 0x41, 0x07, 0x0300, 0, 0));
     step = 3;
     Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st);
     CHECK(Is(&s, 0x41, 0x00, 0, 0, 0));
@@ -1354,16 +1381,23 @@ static void TestCp210x(void)
     CHECK(Is(&s, 0xC1, 0x08, 0, 0, 1));
     in[0] = 0xB3;                                    /* DCD DSR CTS, DTR RTS */
     step = 1;
-    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 1, &s, &st) == (AC_STEP_DONE | AC_STEP_STATE) &&
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 1, &s, &st) == AC_STEP_SEND &&
+          Is(&s, 0xC1, 0x10, 0, 0, 19));
+    step = 2;
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_STATE &&
           st == (AC_SS_DCD | AC_SS_DSR));
-    step = 1;
-    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 1, &s, &st) == AC_STEP_DONE);
     in[0] = 0x40;                                    /* RI, CTS off */
     step = 1;
-    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 1, &s, &st) == (AC_STEP_DONE | AC_STEP_STATE) &&
-          st == (AC_SS_RING | AC_SS_NOCTS));
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 1, &s, &st) == AC_STEP_SEND);
+    memset(in, 0, sizeof(in));
+    in[0] = 0x11;
+    step = 2;
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 4, &s, &st) == AC_STEP_STATE &&
+          st == (AC_SS_RING | AC_SS_NOCTS | AC_SS_BREAK | AC_SS_PARITY));
     step = 1;
-    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_DONE);
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 0, NULL, 0, &s, &st) == AC_STEP_SEND);
+    step = 2;
+    CHECK(Step(&c, AC_OP_POLL, 0, NULL, &step, 1, in, 3, &s, &st) == AC_STEP_DONE);
 
     /* CP2108: the AN205 table below 1 Mbit/s. */
     Dev(d, 0x10C4, 0xEA71, 0x0200, 0x0100, 0, 64, 0);
@@ -1625,7 +1659,7 @@ static void TestCh341(void)
     c.Stalled = 0;
     CHECK(r == AC_STEP_SEND && step == 2 && Is(&s, 0x40, 0xA1, 0, 0, 0) &&
           (c.Flags & AC_CF_CHLIMIT));
-    CHECK(!AcChipBreak(&c));
+    CHECK(AcChipBreak(&c));
     CHECK(AcCh341DivisorLimited(110) == 0x9500 && AcCh341DivisorLimited(134) == 0xA900 &&
           AcCh341DivisorLimited(200) == 0xC500);
     CHECK(AcCh341DivisorLimited(9600) == AcCh341Divisor(9600) &&
@@ -1638,10 +1672,12 @@ static void TestCh341(void)
     /* the restriction kept across an open, and a part that reads again clears it */
     step = 1;
     Step(&c, AC_OP_OPEN, 0, NULL, &step, 1, NULL, 0, &s, &st);
-    CHECK(Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0) && !AcChipBreak(&c));
+    CHECK(Is(&s, 0x40, 0x9A, 0x1312, 0xB282, 0) && (c.Flags & AC_CF_CHLIMIT));
     step = 2;
     Step(&c, AC_OP_INIT, 0, NULL, &step, 1, in, 2, &s, &st);
     CHECK(AcChipBreak(&c));
+
+    CHECK(!(c.Flags & AC_CF_CHLIMIT));
 
     /* A version read that fails or comes back short is asked again, three
        times in all; then the part is not set up (the port is not started),
@@ -1799,6 +1835,10 @@ static void TestCdcSteps(void)
         step = 0;
         CHECK(Step(&c, ops[i], 3, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);
     }
+    c.Flags |= AC_CF_CDC_NO_CONTROL;
+    step = 0;
+    CHECK(Step(&c, UCOP_CONTROL, 3, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);
+    CHECK(Step(&c, AC_OP_CLOSE, 0, NULL, &step, 1, NULL, 0, &s, &st) == AC_STEP_DONE);
     CHECK(!AcChipPolls(&c) && !AcChipResetsPipes(&c) && AcChipBreak(&c));
     CHECK(Rx1(&c, buf, 16, &st, &rep) == 16 && !rep);
     /* A device's SERIAL_STATE is masked to D0-D6: bit 15 is the chips'. */
