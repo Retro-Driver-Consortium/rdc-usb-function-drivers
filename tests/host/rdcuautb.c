@@ -24,7 +24,7 @@ static struct {
 
 static u32 Now(void) { return Clock; }
 static struct winring *Ring(u32 at) { return at > 0 && at <= 2 ? &Rings[at - 1].Header : NULL; }
-static const struct aehost AHost = { Now, Ring, NULL, 70, 70, 25, 25, 1, 0 };
+static const struct aehost AHost = { Now, Ring, NULL, 70, 70, 25, 25, 1, 0, NULL, NULL, NULL };
 
 static void Put(UCHAR *p, ULONG value, ULONG count)
 {

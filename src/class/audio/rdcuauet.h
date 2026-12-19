@@ -89,6 +89,8 @@ struct winring {                 /* 32-byte header + data */
 #define WINE_NODEV       2
 #define WINE_BUSY        5
 
+#include "rdcuaubw.h"
+
 /* The host's table (question 474). Every function is called from the
    engine's own calls (aeng_poll, aeng_tick, aeng_open and the others), in
    the context the host makes them in; none may call into the engine. */
@@ -106,6 +108,13 @@ struct aehost {
     u32 cushlow;                    /* the same at the RTC rate (25, 15) */
     u8 nosynth;                     /* no synthesizer (WINUSB 1.4-pre's /NOSYNTH) */
     u32 magic;                      /* 0 keeps WINRING_MAGIC */
+    /* A bridge needs all three calls. Peer returns the current producer or NULL.
+       Ring maps its header, data and advertised queues. A returned ring stays
+       mapped until the next peer lookup or shutdown, including between polls.
+       Publish exposes the consumer block, which lives in the engine. */
+    struct winbridge *(*bridge_peer)(void);
+    struct winring *(*bridge_ring)(struct winbridge *peer);
+    void (*bridge_publish)(struct winbridge *consumer);
 };
 
 #endif

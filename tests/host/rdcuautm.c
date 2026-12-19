@@ -47,7 +47,7 @@ static int Checks, Failures;
 static UCHAR Msg[RDCU_AUMB_QUEUE + 1], Expected[10000], Received[10000];
 static ULONG Tx, Rx, Clock;
 static u32 Now(void) { return Clock; }
-static const struct aehost AHost = { Now, NULL, NULL, 0, 0, 0, 0, 1, 0 };
+static const struct aehost AHost = { Now, NULL, NULL, 0, 0, 0, 0, 1, 0, NULL, NULL, NULL };
 #define CHECK(c) do { Checks++; if (!(c)) { Failures++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 
 static RDCUCL_PIPE *Pipe(UCHAR endpoint)

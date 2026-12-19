@@ -29,7 +29,7 @@ static u32 Ms(void) { return Now; }
 static struct winring *Rings[NRING];
 static struct winring *RingAt(u32 at) { return at < NRING ? Rings[at] : NULL; }
 
-static const struct aehost Host = { Ms, RingAt, NULL, 70, 70, 25, 25, 1, 0 };
+static const struct aehost Host = { Ms, RingAt, NULL, 70, 70, 25, 25, 1, 0, NULL, NULL, NULL };
 
 /* A ring of the host's interface: the 32-byte header, then the data. */
 typedef struct { struct winring h; u8 data[0x20000]; } RING;

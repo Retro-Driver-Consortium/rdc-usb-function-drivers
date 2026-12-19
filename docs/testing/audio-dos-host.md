@@ -88,3 +88,18 @@ and launch checks as the class-table test in `test-aucore.ps1`.
 
 Every build had no warning. Both arrival checks answered 0 failures,
 and `scripts/check-lists.ps1` passed with 74 ticked tasks.
+
+## AUDIOWIN bridge consumer
+
+The stand-in producer in `tests/host/rdcuaubq.c` used an in-place PCM ring
+and separate fake audio, MIDI output and MIDI input devices. The fixture
+read the 44.1 kHz producer at 48 kHz, restarted on a sequence change,
+and checked the consumer state, output count and heartbeat. It also
+read ring and peer refusals, a size change during timer service, peer
+disappearance during playback, MIDI ordering
+and busy replies, the MIDN request, a full input queue and the disabled bridge.
+
+`scripts/test-aucore.ps1 -NoMutants` exited 0 with 264 checks in the bridge
+fixture on each of MSVC 6.0 and Open Watcom 2. The full suite exited 0
+with 85 of 85 altered copies caught on each compiler, including 19 for
+the sound bridge. A reading with AUDIOWIN itself is still owed.

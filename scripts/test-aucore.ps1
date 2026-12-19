@@ -16,7 +16,8 @@
 # answered by the test's device model) bound to the fake host
 # (tests\host\rdcuclfh.c by rdcuclfb.c, with its stacks rdcuclfw.c). The
 # DOS host's audio and MIDI bridges (record 0105) use the same fake lower
-# edge. Each altered copy runs its corresponding test with one rule
+# edge. rdcuaubq.c supplies a stand-in producer for the sound bridge.
+# Each altered copy runs its corresponding test with one rule
 # broken and is caught when a check fails. Exit 0
 # when the test built without a warning and passed, and every mutant was
 # caught; 1 otherwise.
@@ -61,6 +62,7 @@ $MidiCore = @("$Midi\rdcumden.c", "$Midi\rdcumdpk.c", "$Midi\rdcumdds.c", "$Midi
 $Tests = [ordered]@{
     "rdcuautt" = @("$H\rdcuautt.c") + $Fake + $Core
     "rdcuautb" = @("$H\rdcuautb.c", "$Audio\rdcuaubr.c", "$Audio\rdcuaugl.c", "$Audio\rdcuaufe.c") + $Fake + $Core + $Sound
+    "rdcuaubq" = @("$H\rdcuaubq.c") + $Sound
     "rdcuautm" = @("$H\rdcuautm.c", "$Audio\rdcuaumb.c") + $Fake + $MidiCore + $Sound
 }
 $Inc = @("$Audio", "$Midi", "$Root\src\include", "$H")
@@ -69,6 +71,44 @@ $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, the file it alters (rdcuaucl.c
 # unless File says rdcuaues.c), and its edits (fragment, replacement).
 $Mutants = @(
+    @{ Name = "sound-no-peer-check"; Rule = "a peer with the wrong magic is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("p && p->magic == WINBR_MAGIC", "p != NULL")) },
+    @{ Name = "sound-no-size-check"; Rule = "a mismatched ring size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @(" || r->size != p->size", "")) },
+    @{ Name = "sound-tick-bad-size"; Rule = "timer service reads a ring whose size changed"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("r->size == s->bridge_size ? r : NULL", "r->size ? r : NULL")) },
+    @{ Name = "sound-no-ring-magic"; Rule = "a ring with the wrong magic is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("r->magic != WINRING_MAGIC || r->size != p->size", "r->size != p->size")) },
+    @{ Name = "sound-no-direct-ring"; Rule = "playback does not use the producer ring"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("        s->direct = r;${NL}        s->bridge_size = r->size;", "        s->bridge_size = r->size;")) },
+    @{ Name = "sound-no-rate-conversion"; Rule = "the device rate replaces the producer rate"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("rs_init(&s->rs, p->rate, adevs[d]->out.rate);", "rs_init(&s->rs, adevs[d]->out.rate, adevs[d]->out.rate);")) },
+    @{ Name = "sound-no-seq-restart"; Rule = "a changed producer sequence keeps the old stream"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("p != brc_peer || p->seq != brc_seq ||", "p != brc_peer ||")) },
+    @{ Name = "sound-no-state-check"; Rule = "a stopped producer keeps playing"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @(" || p->state != 1", "")) },
+    @{ Name = "sound-no-close"; Rule = "the stream remains after the peer or output disappears"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("        brc_close();${NL}        return;${NL}    }${NL}    if (brc_sid", "        return;${NL}    }${NL}    if (brc_sid")) },
+    @{ Name = "sound-no-beat"; Rule = "the consumer heartbeat never advances"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("    brc_own.beat++;", "")) },
+    @{ Name = "sound-no-output-count"; Rule = "the consumer omits its output count"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0)", "(n & 0x80) | (mo ? WINBR_HASMIDI : 0)")) },
+    @{ Name = "sound-no-midi-bit"; Rule = "the consumer omits MIDI from outs"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("(mo ? WINBR_HASMIDI : 0)", "0")) },
+    @{ Name = "sound-last-midi-out"; Rule = "the last MIDI output gets the bytes"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("if (!mo && adevs[i]->midiout", "if (adevs[i]->midiout")) },
+    @{ Name = "sound-midi-reordered"; Rule = "MIDI output bytes are taken in reverse within each chunk"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("(q->rd + n) % WINBR_MQ", "(q->rd + chunk - 1 - n) % WINBR_MQ")) },
+    @{ Name = "sound-midi-drop-busy"; Rule = "busy MIDI output loses the queued bytes"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) != 0) break;", "if (a) a->ops->midi(a, b, (int)chunk);")) },
+    @{ Name = "sound-midi-unrequested"; Rule = "MIDI input is opened without a MIDN request"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("if (q->rsv != WINBR_MIDIIN) {", "if (q->rsv == WINBR_MIDIIN) {")) },
+    @{ Name = "sound-midi-overrun"; Rule = "a full input queue is given one extra byte"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("MIN(WINBR_MQ - pending, (u32)sizeof(b))", "MIN(WINBR_MQ + 1 - pending, (u32)sizeof(b))")) },
+    @{ Name = "sound-no-missing-peer-call-guard"; Rule = "a missing peer callback is called"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("return host.bridge_peer && host.bridge_ring && host.bridge_publish;", "return host.bridge_ring && host.bridge_publish;")) },
+    @{ Name = "sound-no-shutdown-report"; Rule = "shutdown leaves the last consumer report visible"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Edits = @(, @("if (brc_enabled()) host.bridge_publish(&brc_own);", "")) },
     @{ Name = "bridge-no-retry-hold"; Rule = "a failed stream can be restarted immediately"; File = "rdcuaubr.c"; Test = "rdcuautb";
        Edits = @(, @("            if (elapsed < RDCU_AUBR_RETRY_MS) {", "            if (elapsed == RDCU_AUBR_RETRY_MS) {")) },
     @{ Name = "bridge-no-auto-restart"; Rule = "a held stream is never restarted by work"; File = "rdcuaubr.c"; Test = "rdcuautb";
@@ -281,6 +321,7 @@ function Build-Test {
 
 $bad = $false
 $Sources = @{
+    "rdcuauen.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuauen.c"))
     "rdcuaucl.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaucl.c"))
     "rdcuaubr.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaubr.c"))
     "rdcuaumb.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaumb.c"))

@@ -29,7 +29,8 @@ struct astream {
     u32 vl, vr;                     /* 0..65536 */
     u32 lastfill;                   /* device byte count where the stream's data ends */
     struct rsmp rs;
-    struct winring *direct;         /* internal stream (Sound Blaster emulation): its ring */
+    struct winring *direct;         /* mapped ring of an internal stream */
+    u32 bridge_size;                /* checked mapping length for a bridge stream */
     u8 rt;                          /* produced in real time: never limits how far ahead we mix */
     u8 volctl;                      /* MX_* that scales it */
     u8 ds;                          /* DirectSound: DS_PRIMARY, DS_SECONDARY */
@@ -156,6 +157,8 @@ static void enc1(u8 *p, s16 v, u32 bits, u32 flt)
 static struct winring *ringp(struct astream *s)
 {
     struct winring *r = s->direct ? s->direct : host.ring ? host.ring(s->ring) : NULL;
+    if (s->bridge_size)
+        return r && r->magic == WINRING_MAGIC && r->size == s->bridge_size ? r : NULL;
     if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return NULL;
     return r;
 }
@@ -672,9 +675,168 @@ static void idle_stop(struct adev *a, int dir)
 }
 
 
+/* ---------------------------------------------------------------- sound bridge */
+
+static struct winbridge brc_own;
+static struct winbridge *brc_peer;
+static int brc_sid = -1;
+static u16 brc_seq;
+static struct adev *brc_in;
+
+static int brc_enabled(void)
+{
+    return host.bridge_peer && host.bridge_ring && host.bridge_publish;
+}
+
+static int br_peer_ok(struct winbridge *p)
+{
+    return p && p->magic == WINBR_MAGIC;
+}
+
+static void brc_close(void)
+{
+    if (brc_sid >= 0) streams[brc_sid].used = 0;
+    brc_sid = -1;
+    brc_peer = NULL;
+    brc_own.state = 0;
+}
+
+static void brc_in_close(void)
+{
+    if (brc_in && !brc_in->gone) brc_in->ops->midiin(brc_in, NULL, 0, 2);
+    brc_in = NULL;
+}
+
+static void brc_shutdown(void)
+{
+    brc_close();
+    brc_in_close();
+    brc_own.outs = 0;
+    if (brc_enabled()) host.bridge_publish(&brc_own);
+}
+
+/* Bound each pass by the queue contents seen at entry. A busy MIDI
+   device leaves the unaccepted bytes for the next pass. */
+static void brc_midi(struct winring *r, struct adev *a, struct adev *mi)
+{
+    struct winbrmidi *q;
+    struct winbrmidiin *iq;
+    u8 b[64];
+    u32 n, pending;
+    if (!r || r->rsv[0] != WINBR_MIDI) {
+        brc_in_close();
+        return;
+    }
+    q = (struct winbrmidi *)((u8 *)(r + 1) + r->size);
+    if (q->magic != WINBR_MIDI) {
+        brc_in_close();
+        return;
+    }
+    pending = q->wr - q->rd;
+    while (pending && pending <= WINBR_MQ) {
+        u32 chunk = MIN(pending, (u32)sizeof(b));
+        for (n = 0; n < chunk; n++) b[n] = q->q[(q->rd + n) % WINBR_MQ];
+        if (a && a->ops->midi(a, b, (int)chunk) != 0) break;
+        q->rd += chunk;
+        pending -= chunk;
+    }
+
+    if (q->rsv != WINBR_MIDIIN) {
+        brc_in_close();
+        return;
+    }
+    iq = (struct winbrmidiin *)(q + 1);
+    if (iq->magic != WINBR_MIDIIN || mi != brc_in) brc_in_close();
+    if (iq->magic != WINBR_MIDIIN || !mi) return;
+    if (!brc_in) {
+        if (mi->ops->midiin(mi, NULL, 0, 1) < 0) return;
+        brc_in = mi;
+    }
+    pending = iq->wr - iq->rd;
+    while (pending < WINBR_MQ) {
+        int room = (int)MIN(WINBR_MQ - pending, (u32)sizeof(b));
+        int k = mi->ops->midiin(mi, b, room, 0);
+        if (k <= 0 || k > room) break;
+        for (n = 0; n < (u32)k; n++) iq->q[(iq->wr + n) % WINBR_MQ] = b[n];
+        iq->wr += (u32)k;
+        pending += (u32)k;
+    }
+}
+
+static void brc_play(struct winbridge *p, struct winring *r, int d)
+{
+    struct astream *s;
+    int i;
+    if (!r || p->state != 1 || d < 0 || p->rate < 2000 || p->rate > 384000) {
+        brc_close();
+        return;
+    }
+    if (brc_sid >= 0 && (p != brc_peer || p->seq != brc_seq ||
+                        streams[brc_sid].dev != d || streams[brc_sid].direct != r ||
+                        streams[brc_sid].bridge_size != r->size ||
+                        !streams[brc_sid].running))
+        brc_close();
+    if (brc_sid < 0) {
+        for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
+        if (i == MAXSTREAM) return;
+        s = &streams[i];
+        aeng_set(s, 0, sizeof(*s));
+        s->direct = r;
+        s->bridge_size = r->size;
+        s->dev = (u8)d;
+        s->rate = p->rate;
+        s->bits = 16;
+        s->ch = 2;
+        s->fsz = 4;
+        s->vl = s->vr = 0x10000UL;
+        s->volctl = MX_WAVE;
+        rs_init(&s->rs, p->rate, adevs[d]->out.rate);
+        s->used = 1;
+        s->running = 1;
+        hw_start(adevs[d], 0);
+        if (!adevs[d]->out.running) {
+            s->used = 0;
+            return;
+        }
+        brc_sid = i;
+        brc_seq = p->seq;
+        brc_peer = p;
+    }
+    brc_own.state = 1;
+    brc_own.beat++;
+}
+
+static void brc_poll(void)
+{
+    struct winbridge *p;
+    struct winring *r = NULL;
+    struct adev *mo = NULL, *mi = NULL;
+    int i, n = 0, d = -1;
+    if (!brc_enabled()) return;
+    for (i = 0; i < MAXADEV; i++)
+        if (adevs[i] && !adevs[i]->gone) {
+            if (AE_HAS(adevs[i], 0)) {
+                n++;
+                if (d < 0) d = i;
+            }
+            if (!mo && adevs[i]->midiout && adevs[i]->ops->midi) mo = adevs[i];
+            if (!mi && (adevs[i]->caps & WINAC_MIDIIN) && adevs[i]->ops->midiin) mi = adevs[i];
+        }
+    brc_own.outs = (u8)(MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0));
+    p = host.bridge_peer();
+    if (br_peer_ok(p) && p->size && !(p->size & 3) && (p->phys || p->lin)) {
+        r = host.bridge_ring(p);
+        if (r && (r->magic != WINRING_MAGIC || r->size != p->size)) r = NULL;
+    }
+    brc_midi(r, mo, mi);
+    brc_play(p, r, d);
+    host.bridge_publish(&brc_own);
+}
+
 void aeng_poll(void)
 {
     int i;
+    brc_poll();
     for (i = 0; i < MAXADEV; i++) {
         struct adev *a = adevs[i];
         if (!a || a->gone) continue;
@@ -691,6 +853,8 @@ void aeng_poll(void)
 void aeng_init(const struct aehost *h)
 {
     host = *h;
+    aeng_set(&brc_own, 0, sizeof(brc_own));
+    brc_own.magic = WINBR_MAGIC;
     aeng_set(streams, 0, sizeof(streams));
     synth_dev = rt_dev = -1;            /* none chosen yet, after a shutdown too */
     synth_init(host.nosynth);
@@ -699,6 +863,7 @@ void aeng_init(const struct aehost *h)
 void aeng_shutdown(void)
 {
     int i;
+    brc_shutdown();
     for (i = 0; i < MAXADEV; i++) {
         struct adev *a = adevs[i];
         if (!a) continue;

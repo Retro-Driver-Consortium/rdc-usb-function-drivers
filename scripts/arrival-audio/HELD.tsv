@@ -1,0 +1,12 @@
+file_here	source_path	first	last	sha1	question	what
+candidate/winusb-1.4-pre/audio/aeng.c	src/core/aeng.c	6	9	20f75f68b76a2739a6e573f9438f008d4e11cd92	213	the WIN_AUDIO branch of the Sound Blaster emulation's include and SB_ON() switch, up to its #else
+candidate/winusb-1.4-pre/audio/aeng.c	src/core/aeng.c	11	11	236b2c747eac9d35a39612f83a0a56e15f788066	213	the #endif of that switch, which leaves SB_ON() defined as 0
+candidate/winusb-1.4-pre/audio/aeng.c	src/core/aeng.c	589	591	bee83cc50fbdc385a20cb824af4db706c8611a66	213	the WIN_AUDIO block of out_service: the emulation's producer
+candidate/winusb-1.4-pre/audio/aeng.c	src/core/aeng.c	734	739	6c1e1f93d32f7a8c6c0b16325d01f1daa0bc7e80	213	the WIN_AUDIO block of the bridge's prototypes, both its sides
+candidate/winusb-1.4-pre/audio/aeng.c	src/core/aeng.c	821	823	5f775be9932dfefe9e88ee662866d8d20a343dbf	213	the WIN_AUDIO block of the bridge's MIDI prototype
+candidate/winusb-1.4-pre/audio/aeng.c	src/core/aeng.c	831	833	4cdc4c15dd9f16ce7384fb53885feed64b801619	213	the WIN_AUDIO block of aeng_midi: the MIDI path to WINAUDIO
+scripts/arrival-audio/usbwin13/aeng.txt	usbwin:src/core/aeng.c	744	746	0215ab72dcb67fb0b08b853ba2665d3e8597e4cc	213	producer poll branch
+scripts/arrival-audio/usbwin13/aeng.txt	usbwin:src/core/aeng.c	749	749	236b2c747eac9d35a39612f83a0a56e15f788066	213	poll conditional end
+scripts/arrival-audio/usbwin13/aeng.txt	usbwin:src/core/aeng.c	772	773	cea324415d58386d005a7f9c3b4651db833384b9	213	producer shutdown branch
+scripts/arrival-audio/usbwin13/aeng.txt	usbwin:src/core/aeng.c	778	778	236b2c747eac9d35a39612f83a0a56e15f788066	213	shutdown conditional end
+scripts/arrival-audio/usbwin13/aeng.txt	usbwin:src/core/aeng.c	1205	1396	c19a38b45ca6c1dafdeb17abac2841a516de8b2b	213	producer body

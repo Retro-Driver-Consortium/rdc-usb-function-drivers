@@ -76,7 +76,7 @@ static s16 Bus[4096 * 2];
 
 static void Begin(void)
 {
-    static const struct aehost host = { Ms, RingAt, NULL, 70, 70, 25, 25, 0, 0 };
+    static const struct aehost host = { Ms, RingAt, NULL, 70, 70, 25, 25, 0, 0, NULL, NULL, NULL };
     aeng_shutdown();
     aeng_init(&host);
     memset(&F, 0, sizeof(F));
