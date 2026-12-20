@@ -234,10 +234,11 @@ stream's running flag. The bridge's deferred start and retry still follow
 section 3.
 
 The admission callback may lower Queue and QueueMax to fit a controller's
-packet budget. The engine caps both at the original plan, keeps Queue at
-three transfers or the original queue if it was smaller, and keeps
-QueueMax at least as large as Queue. The buffers and open pipe capacities
-use the original allocation. A refusal still unwinds before submission.
+packet budget and may never raise them. The engine caps both at the original
+plan. It refuses a Queue below three transfers (or below the plan's own Queue
+when it is smaller), or a QueueMax below Queue, with RDCUCL_E_PARAM. The
+buffers and open pipe capacities use the original allocation. A refusal
+still unwinds before submission.
 
 The host suites exercise a failing device start, the reuse of its stream
 number, silence after a failed START when the direction runs again, the

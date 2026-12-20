@@ -1036,12 +1036,16 @@ RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
        active data slots and the ceiling for growth follow admission. */
     if (pl.Queue > es->Queue)
         pl.Queue = es->Queue;
-    if (pl.Queue < 3)
-        pl.Queue = es->Queue < 3 ? es->Queue : 3;
     if (pl.QueueMax > es->QueueMax)
         pl.QueueMax = es->QueueMax;
-    if (pl.QueueMax < pl.Queue)
-        pl.QueueMax = pl.Queue;
+    if (pl.Queue < (es->Queue < 3 ? es->Queue : 3)) {
+        st = RDCUCL_E_PARAM;
+        goto fail;
+    }
+    if (pl.QueueMax < pl.Queue) {
+        st = RDCUCL_E_PARAM;
+        goto fail;
+    }
     es->Queue = pl.Queue;
     es->QueueMax = pl.QueueMax;
     es->Stats.Queue = pl.Queue;

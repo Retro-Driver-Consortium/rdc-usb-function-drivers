@@ -96,7 +96,10 @@ typedef struct RdcuAuClStart {
        12.5): a ring under three transfers answers RDCUCL_E_PARAM. */
     ULONG           RingBytes;
     ULONG           TargetMs, GrowMs, LimitMs;
-    /* Same admission and queue limits as RDCUAU_ES_CFG.Admit. */
+    /* The host may lower Queue and QueueMax to fit its controller's packet
+       budget and may never raise them. A Queue below three transfers (or
+       below the plan's own Queue when it is smaller), or a QueueMax below
+       Queue, is refused with RDCUCL_E_PARAM. */
     RDCUCL_STATUS (*Admit)(PVOID context, RDCUAU_ES_PLAN *plan);
 } RDCUAU_CL_START;
 

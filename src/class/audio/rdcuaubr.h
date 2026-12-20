@@ -14,7 +14,10 @@
 
 typedef struct RDCU_AUBR_CFG {
     ULONG TargetMs, GrowMs, LimitMs;
-    /* Same admission and queue limits as RDCUAU_ES_CFG.Admit. */
+    /* The host may lower Queue and QueueMax to fit its controller's packet
+       budget and may never raise them. A Queue below three transfers (or
+       below the plan's own Queue when it is smaller), or a QueueMax below
+       Queue, is refused with RDCUCL_E_PARAM. */
     RDCUCL_STATUS (*Admit)(PVOID context, ULONG dir, RDCUAU_ES_PLAN *plan);
     PVOID AdmitContext;
 } RDCU_AUBR_CFG;

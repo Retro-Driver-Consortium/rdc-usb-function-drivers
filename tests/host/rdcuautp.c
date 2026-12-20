@@ -986,15 +986,19 @@ static void TestAdmitQueue(void)
 {
     static const struct {
         ULONG Reply[2];
-        ULONG Queue, QueueMax;
+        ULONG TargetMs, Queue, QueueMax;
+        RDCUCL_STATUS Status;
         const char *Check;
     } cases[] = {
-        {{3, 3}, 3, 3, "admit: lower the in-flight queue and growth limit to three"},
-        {{9, 12}, 8, 12, "admit: cap a raised queue and adopt a lowered maximum"},
-        {{4, 2}, 4, 4, "admit: keep the maximum at least as large as the queue"},
-        {{4, 33}, 4, 32, "admit: cap a raised maximum and adopt a lowered queue"},
-        {{9, 33}, 8, 32, "admit: cap both increases at the planned values"},
-        {{1, 2}, 3, 3, "admit: clamp the queue to three and keep the maximum at least as large"}
+        {{3, 3}, 0, 3, 3, RDCUCL_OK, "admit: lower the in-flight queue and growth limit to three"},
+        {{9, 12}, 0, 8, 12, RDCUCL_OK, "admit: cap a raised queue and adopt a lowered maximum"},
+        {{4, 33}, 0, 4, 32, RDCUCL_OK, "admit: cap a raised maximum and adopt a lowered queue"},
+        {{9, 33}, 0, 8, 32, RDCUCL_OK, "admit: cap both increases at the planned values"},
+        {{2, 2}, 8, 2, 2, RDCUCL_OK, "admit: accept the original two-transfer queue"},
+        {{1, 2}, 0, 0, 0, RDCUCL_E_PARAM, "admit: refuse a queue below the minimum"},
+        {{4, 2}, 0, 0, 0, RDCUCL_E_PARAM, "admit: refuse a maximum below the queue"},
+        {{3, 2}, 12, 0, 0, RDCUCL_E_PARAM, "admit: refuse a maximum below the planned queue of three"},
+        {{1, 2}, 8, 0, 0, RDCUCL_E_PARAM, "admit: refuse a queue below the planned queue of two"}
     };
     RDCUAU_ES_CFG c;
     RDCUAU_ES_STATS stats;
@@ -1005,8 +1009,19 @@ static void TestAdmitQueue(void)
         Setup();
         Cfg(&c, 1);
         c.Grow = 1;
+        c.TargetMs = cases[i].TargetMs;
         c.Admit = AdmitQueue;
         c.Context = (PVOID)cases[i].Reply;
+        if (cases[i].Status != RDCUCL_OK) {
+            CHECK(Start(&c) == cases[i].Status, cases[i].Check);
+            CHECK(Es.State == RDCUAU_ES_S_IDLE && ClFhMemLive == 0 &&
+                  PipesOpen() == 0 && FakeLe.Generation == 0,
+                  "invalid admission frees memory, closes the pipe and never starts");
+            if (c.TargetMs == 12)
+                CHECK(Es.Queue == 3, "admit: the original plan queues three transfers");
+            Finish(__LINE__);
+            continue;
+        }
         CHECK(Start(&c) == RDCUCL_OK, "admit: adjusted plan starts");
         p = PipeOf(0x82);
         RdcuAuEsGetStats(&Es, &stats);

@@ -83,11 +83,11 @@ $Mutants = @(
        Assertion = "admit: cap a raised maximum and adopt a lowered queue";
        Edits = @(, @("    if (pl.QueueMax > es->QueueMax)$NL        pl.QueueMax = es->QueueMax;$NL", "")) },
     @{ Name = "host-admit-lowers-below-three"; Rule = "the host lowers Queue below three";
-       Assertion = "admit: clamp the queue to three and keep the maximum at least as large";
-       Edits = @(, @("    if (pl.Queue < 3)$NL        pl.Queue = es->Queue < 3 ? es->Queue : 3;$NL", "")) },
+       Assertion = "admit: refuse a queue below the minimum";
+       Edits = @(, @("    if (pl.Queue < (es->Queue < 3 ? es->Queue : 3)) {$NL        st = RDCUCL_E_PARAM;$NL        goto fail;$NL    }$NL", "")) },
     @{ Name = "host-admit-maximum-below-queue"; Rule = "the maximum is smaller than the queue";
-       Assertion = "admit: keep the maximum at least as large as the queue";
-       Edits = @(, @("    if (pl.QueueMax < pl.Queue)$NL        pl.QueueMax = pl.Queue;$NL", "")) },
+       Assertion = "admit: refuse a maximum below the queue";
+       Edits = @(, @("    if (pl.QueueMax < pl.Queue) {$NL        st = RDCUCL_E_PARAM;$NL        goto fail;$NL    }$NL", "")) },
     @{ Name = "host-admit-before-open"; Rule = "the host sees no open pipes at admission";
        Edits = @(@($AdmitBlock, ""),
                  @("    /* question 360: the alternate selected under the pacing */", "${AdmitBlock}    /* question 360: the alternate selected under the pacing */")) },

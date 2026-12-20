@@ -96,9 +96,10 @@ typedef struct RdcuAuEsCfg {
     ULONG           RingBytes;
     ULONG           TargetMs, GrowMs, LimitMs;
     /* Work context, outside the lock, after opening pipes and before submit. Never waits.
-       The host may lower plan->Queue and plan->QueueMax to fit its controller's
-       packet budget. It may not raise them or lower them below three transfers.
-       The engine adopts the values on success. */
+       The host may lower Queue and QueueMax to fit its controller's packet
+       budget and may never raise them. A Queue below three transfers (or
+       below the plan's own Queue when it is smaller), or a QueueMax below
+       Queue, is refused with RDCUCL_E_PARAM. */
     RDCUCL_STATUS (*Admit)(PVOID context, RDCUAU_ES_PLAN *plan);
 } RDCUAU_ES_CFG;
 
