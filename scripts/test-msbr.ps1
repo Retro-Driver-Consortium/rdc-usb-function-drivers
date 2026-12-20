@@ -171,7 +171,7 @@ try {
                 throw "$tool variant $index did not build or fail as expected"
             }
             $HostSuiteCopy = if ($null -ne $variant) { @{ Name = "variant $index" } }
-            $lines = @(Invoke-SuiteTestImage $exe)
+            $lines = @(Invoke-SuiteTestImage $exe -RdcuBuildLog $log)
             if ($null -eq $variant) {
                 if ($LASTEXITCODE -ne 0 -or $lines[-1] -notmatch '^rdcumsbr: [0-9]+ checks, 0 failures$') {
                     $lines | Write-Host

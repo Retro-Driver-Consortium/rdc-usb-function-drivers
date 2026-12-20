@@ -47,9 +47,8 @@
 #     when every copy before it has been written; then its result is handed
 #     back;
 #   - a copy that throws stops the run: no copy is started after it is seen;
-#     the lines of the copies before it and its own are written; the programs
-#     the copies started (this process's children since the run began, with
-#     their own children; Stop-AltParPrograms, with its limits) are stopped,
+#     the lines of the copies before it and its own are written; their
+#     jobs are cancelled,
 #     then the copies' pipelines (one not stopped within 30 s is left, with
 #     the pool, to the end of the process, and a warning says so); and the
 #     error is thrown here, as the loop would have thrown it. A Ctrl+C is
@@ -153,24 +152,31 @@ public sealed class RdcuHostTestJob : IDisposable
         ref Startup startup, out ProcessInfo info);
 
     IntPtr job, process;
+    readonly object sync = new object();
+    System.Threading.Timer watchdog;
+    volatile bool timedOut, rootExitedAtTimeout;
+
+    public bool TimedOut { get { return timedOut; } }
+    public bool RootExitedAtTimeout { get { return rootExitedAtTimeout; } }
 
     static IntPtr Open(string path, uint access, int mode)
     {
         Security security = new Security();
         security.Size = Marshal.SizeOf(typeof(Security));
         security.Inherit = 1;
-        IntPtr handle = CreateFile(path, access, 3, ref security, mode, 0x80, IntPtr.Zero);
+        IntPtr handle = CreateFile(path, access, 7, ref security, mode, 0x80, IntPtr.Zero);
         if (handle == new IntPtr(-1)) throw new Win32Exception();
         return handle;
     }
 
-    public RdcuHostTestJob(string image, string arguments, string directory, string output, string error)
+    public RdcuHostTestJob(string image, string arguments, string directory, string output, string error, string environment, long milliseconds, System.Threading.CancellationToken cancellation)
     {
         Startup startup = new Startup();
         startup.Size = Marshal.SizeOf(typeof(Startup));
         startup.Flags = 0x100; // STARTF_USESTDHANDLES
         IntPtr list = IntPtr.Zero, handles = IntPtr.Zero;
         bool initialized = false;
+        IntPtr env = IntPtr.Zero;
         ProcessInfo info = new ProcessInfo();
         try {
             job = CreateJobObject(IntPtr.Zero, IntPtr.Zero);
@@ -181,25 +187,49 @@ public sealed class RdcuHostTestJob : IDisposable
                 throw new Win32Exception();
             startup.Input = Open("NUL", 0x80000000, 3);
             startup.Output = Open(output, 0x40000000, 2);
-            startup.Error = Open(error, 0x40000000, 2);
+            startup.Error = error == output ? startup.Output : Open(error, 0x40000000, 2);
             IntPtr size = IntPtr.Zero;
             InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
             list = Marshal.AllocHGlobal(size);
             if (!InitializeProcThreadAttributeList(list, 1, 0, ref size)) throw new Win32Exception();
             initialized = true;
             // Inherit only these handles, even when other copies launch concurrently.
-            handles = Marshal.AllocHGlobal(3 * IntPtr.Size);
-            Marshal.Copy(new IntPtr[] { startup.Input, startup.Output, startup.Error }, 0, handles, 3);
+            IntPtr[] stdHandles = startup.Output == startup.Error
+                ? new IntPtr[] { startup.Input, startup.Output }
+                : new IntPtr[] { startup.Input, startup.Output, startup.Error };
+            int handleBytes = stdHandles.Length * IntPtr.Size;
+            handles = Marshal.AllocHGlobal(handleBytes);
+            Marshal.Copy(stdHandles, 0, handles, stdHandles.Length);
             if (!UpdateProcThreadAttribute(list, 0, new IntPtr(0x20002), handles,
-                new IntPtr(3 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+                new IntPtr(handleBytes), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
             startup.Attributes = list;
             var command = new System.Text.StringBuilder("\"" + image + "\" " + arguments);
             // EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_SUSPENDED
-            if (!CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080004,
-                IntPtr.Zero, directory, ref startup, out info)) throw new Win32Exception();
+            if (!String.IsNullOrEmpty(environment)) env = Marshal.StringToHGlobalUni(environment);
+            if (!CreateProcess(image, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404,
+                env, directory, ref startup, out info)) throw new Win32Exception();
             process = info.Process;
             if (!AssignProcessToJobObject(job, process) || ResumeThread(info.Thread) == -1)
                 throw new Win32Exception();
+            // Split compiles wait in output order. Start each deadline at launch.
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            watchdog = new System.Threading.Timer(delegate {
+                lock (sync) {
+                    if (job == IntPtr.Zero) return;
+                    bool cancelled = cancellation.IsCancellationRequested;
+                    bool expired = clock.ElapsedMilliseconds >= milliseconds;
+                    if (!cancelled && !expired) return;
+                    try {
+                        bool rootEnded = Wait(0);
+                        if (rootEnded && IsEmpty) return;
+                        rootExitedAtTimeout = rootEnded;
+                        timedOut = expired && !cancelled;
+                        Terminate();
+                    } catch (Win32Exception) {
+                        // The receiving thread retries termination and reports failure.
+                    }
+                }
+            }, null, Math.Min(milliseconds, 50L), 50L);
         } catch {
             if (process != IntPtr.Zero) {
                 TerminateProcess(process, -2);
@@ -214,14 +244,15 @@ public sealed class RdcuHostTestJob : IDisposable
             Marshal.FreeHGlobal(handles);
             if (startup.Input != IntPtr.Zero) CloseHandle(startup.Input);
             if (startup.Output != IntPtr.Zero) CloseHandle(startup.Output);
-            if (startup.Error != IntPtr.Zero) CloseHandle(startup.Error);
+            if (startup.Error != IntPtr.Zero && startup.Error != startup.Output) CloseHandle(startup.Error);
+            Marshal.FreeHGlobal(env);
         }
     }
 
     public bool Wait(int milliseconds)
     {
         // A job becomes signaled for an end-of-job time limit only. Wait
-        // for the root here and always terminate any descendants on return.
+        // for the root here and check the job accounting separately.
         int result = WaitForSingleObject(process, milliseconds);
         if (result != 0 && result != 258) throw new Win32Exception();
         return result == 0;
@@ -235,28 +266,28 @@ public sealed class RdcuHostTestJob : IDisposable
         }
     }
 
-    public bool Stop()
-    {
-        // The last process may have exited before termination was requested.
-        // The accounting query confirms whether the job is empty in either case.
-        TerminateJobObject(job, -2);
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        do {
+    public bool IsEmpty {
+        get {
             Accounting accounting;
             if (!QueryInformationJobObject(job, 1, out accounting, Marshal.SizeOf(typeof(Accounting)),
-                IntPtr.Zero)) return false;
-            if (accounting.ActiveProcesses == 0) return true;
-            System.Threading.Thread.Sleep(20);
-        } while (clock.ElapsedMilliseconds < 5000);
-        return false;
+                IntPtr.Zero)) throw new Win32Exception();
+            return accounting.ActiveProcesses == 0;
+        }
+    }
+
+    public void Terminate()
+    {
+        if (!TerminateJobObject(job, -2) && !IsEmpty) throw new Win32Exception();
     }
 
     public void Dispose()
     {
-        if (job != IntPtr.Zero) {
-            TerminateJobObject(job, -2);
-            CloseHandle(job);
-            job = IntPtr.Zero;
+        lock (sync) {
+            if (watchdog != null) watchdog.Dispose();
+            if (job != IntPtr.Zero) {
+                CloseHandle(job);
+                job = IntPtr.Zero;
+            }
         }
         if (process != IntPtr.Zero) {
             CloseHandle(process);
@@ -267,22 +298,97 @@ public sealed class RdcuHostTestJob : IDisposable
 "@
 }
 
-function Invoke-BoundedHostProgram {
-    param([string]$Image, [string[]]$Arguments, [int]$Seconds, [string]$BinaryOutput, [string]$OutputBase)
-    $imagePath = (Resolve-Path -LiteralPath $Image -ErrorAction Stop).ProviderPath
-    if (-not $OutputBase) { $OutputBase = $imagePath }
+function Stop-AltParJob($Job) {
+    $Job.Terminate()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $Job.IsEmpty -and $clock.ElapsedMilliseconds -lt 5000) {
+        Start-Sleep -Milliseconds 20
+    }
+    return $Job.IsEmpty
+}
+
+function Start-BoundedHostProgram {
+    param([string]$Image, [string[]]$Arguments, [int]$Seconds, [string]$BinaryOutput,
+        [string]$OutputBase, [string]$WorkDir, [hashtable]$Environment, [switch]$Merge)
+    $imagePath = (Get-Command $Image -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    if (-not $WorkDir) { $WorkDir = (Get-Location -PSProvider FileSystem).ProviderPath }
+    if (-not $OutputBase) { $OutputBase = Join-Path $WorkDir (Split-Path -Leaf $imagePath) }
+    $OutputBase += ".$([guid]::NewGuid().ToString('N'))"
     $outFile = if ($BinaryOutput) { $BinaryOutput } else { "$OutputBase.run.out" }
-    $errFile = if ($BinaryOutput) { "$BinaryOutput.err" } else { "$OutputBase.run.err" }
+    $errFile = if ($Merge) { $outFile } elseif ($BinaryOutput) { "$BinaryOutput.err" } else { "$OutputBase.run.err" }
     $argv = (@($Arguments | ForEach-Object { ConvertTo-HostTestArgument $_ }) -join ' ')
-    $job = [RdcuHostTestJob]::new($imagePath, $argv, (Get-Location).ProviderPath, $outFile, $errFile)
+    $block = $null
+    if ($Environment) {
+        $vars = @{}
+        foreach ($entry in [System.Environment]::GetEnvironmentVariables().GetEnumerator()) {
+            $vars[$entry.Key] = $entry.Value
+        }
+        foreach ($name in $Environment.Keys) { $vars[$name] = $Environment[$name] }
+        $block = (($vars.Keys | Sort-Object | ForEach-Object { "$_=$($vars[$_])" }) -join [char]0) + [char]0
+    }
+    $cancel = Get-Variable AltParCancellation -ValueOnly -ErrorAction SilentlyContinue
+    $token = if ($null -ne $cancel) { $cancel.Token } else { [Threading.CancellationToken]::None }
+    $token.ThrowIfCancellationRequested()
+    $job = [RdcuHostTestJob]::new($imagePath, $argv, $WorkDir, $outFile, $errFile, $block, (1000L * $Seconds), $token)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    return @{ Job = $job; Clock = $clock; Seconds = $Seconds; Cancel = $cancel
+        Out = $outFile; Err = $errFile; Binary = [bool]$BinaryOutput; Image = $imagePath }
+}
+
+function Receive-BoundedHostProgram($Run, [switch]$StdoutFirst) {
+    $job = $Run.Job
+    $timedOut = $leftover = $false
+    $stopped = $true
+    $rootEndedAt = $null
     try {
-        $timedOut = -not $job.Wait(1000 * $Seconds)
-        $code = if ($timedOut) { -2 } else { $job.ExitCode }
-        $stopped = $job.Stop()
-    } finally { $job.Dispose() }
-    $logsToRead = if ($BinaryOutput) { @($errFile) } else { @($errFile, $outFile) }
-    $lines = @(Get-Content -LiteralPath $logsToRead -ErrorAction Stop)
-    return @{ Code = $code; TimedOut = $timedOut; Stopped = $stopped; Text = $lines; Out = $outFile; Err = $errFile }
+        do {
+            if ($null -ne $Run.Cancel) { $Run.Cancel.Token.ThrowIfCancellationRequested() }
+            $remaining = $Run.Seconds * 1000.0 - $Run.Clock.ElapsedMilliseconds
+            $rootEnded = $job.Wait([int][Math]::Max(0, [Math]::Min(100, $remaining)))
+            $timedOut = $job.TimedOut
+            if ($rootEnded -and $job.IsEmpty) {
+                $leftover = $timedOut -and $job.RootExitedAtTimeout
+                break
+            }
+            if ($timedOut -or $remaining -le 0) {
+                $leftover = if ($timedOut) { $job.RootExitedAtTimeout } else { $rootEnded }
+                $timedOut = $true
+                break
+            }
+            # Give Windows time to retire the console host and update accounting.
+            if ($rootEnded) {
+                if ($null -eq $rootEndedAt) { $rootEndedAt = $Run.Clock.ElapsedMilliseconds }
+                if ($Run.Clock.ElapsedMilliseconds - $rootEndedAt -ge 1000) {
+                    $leftover = $true
+                    break
+                }
+                Start-Sleep -Milliseconds 20
+            }
+        } while ($true)
+        $code = if ($leftover) { 1 } elseif ($timedOut) { -2 } else { $job.ExitCode }
+    } finally {
+        try {
+            if (-not $job.IsEmpty) { $stopped = Stop-AltParJob $job }
+        } finally { $job.Dispose() }
+    }
+    $logs = if ($Run.Binary) { @($Run.Err) } elseif ($Run.Out -eq $Run.Err) { @($Run.Out) }
+        elseif ($StdoutFirst) { @($Run.Out, $Run.Err) } else { @($Run.Err, $Run.Out) }
+    $lines = @(foreach ($path in $logs) {
+        $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+            [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        $reader = [IO.StreamReader]::new($stream, [Console]::OutputEncoding, $true)
+        try {
+            while ($null -ne ($line = $reader.ReadLine())) { $line }
+        } finally { $reader.Dispose() }
+    })
+    return @{ Code = $code; TimedOut = $timedOut; Leftover = $leftover; Stopped = $stopped
+        Text = $lines; Out = $Run.Out; Err = $Run.Err }
+}
+
+function Invoke-BoundedHostProgram {
+    param([string]$Image, [string[]]$Arguments, [int]$Seconds, [string]$BinaryOutput,
+        [string]$OutputBase, [string]$WorkDir, [hashtable]$Environment, [switch]$Merge)
+    Receive-BoundedHostProgram (Start-BoundedHostProgram @PSBoundParameters)
 }
 
 function Invoke-SuiteTestImage {
@@ -301,21 +407,26 @@ function Invoke-SuiteTestImage {
     }
     # A short investigation bound does not change which copies count as caught.
     if ($null -ne $HostSuiteCopy -and $MutantTimeoutSec -gt 0) { $seconds = $MutantTimeoutSec }
+    $Image = (Resolve-Path -LiteralPath $Image -ErrorAction Stop).ProviderPath
+    $buildLog = [IO.Path]::ChangeExtension($Image, "build.log")
+    if ($rest.Count -ge 2 -and "$($rest[0])" -ceq "-RdcuBuildLog") {
+        $buildLog = $rest[1]
+        $rest = @($rest | Select-Object -Skip 2)
+    }
     Assert-HostTestManifest $Image
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $run = Invoke-BoundedHostProgram $Image $rest $seconds
+    $run = Invoke-BoundedHostProgram $Image $rest $seconds -OutputBase $Image
+    $global:HostSuiteTimedOut = $run.TimedOut
     if ($null -eq $HostSuiteCopy -and -not $run.TimedOut) {
         $HostSuiteTimes[$key] = [Math]::Max([double]$HostSuiteTimes[$key], $clock.Elapsed.TotalSeconds)
     }
-    if ($run.TimedOut -or -not $run.Stopped) {
-        $logs = @(Get-ChildItem -LiteralPath (Split-Path -Parent $run.Out) -Filter '*.log' -File |
-            ForEach-Object { $_.FullName })
-        $report = "$Image after $seconds s; output: $($run.Out), $($run.Err); build logs: $($logs -join ', ')"
-        if (-not $run.Stopped) {
-            $run.Text | ForEach-Object { Write-Host "   $_" }
-            throw "Could not stop the test process tree within 5 s: $report"
-        }
-        if ($null -eq $HostSuiteCopy -or -not $HostSuiteCopy['Hang']) {
+    if ($run.TimedOut -or $run.Leftover -or -not $run.Stopped) {
+        $report = "$Image after $seconds s; output: $($run.Out), $($run.Err); build log: $buildLog"
+        $global:LASTEXITCODE = $run.Code
+        if (-not $run.Stopped) { throw "Could not stop the test job within 5 s: $report" }
+        if ($run.Leftover) { throw "Test program left a descendant running: $report" }
+        if ($null -eq $HostSuiteCopy -or -not $HostSuiteCopy['Hang'] -or
+            $HostSuiteCopy['HangIn'] -cne [IO.Path]::GetFileNameWithoutExtension($Image)) {
             $run.Text | ForEach-Object { Write-Host "   $_" }
             if ($null -ne $HostSuiteCopy) {
                 Write-Host "altered copy $($HostSuiteCopy.Name): TIMED OUT, not expected to hang: $report"
@@ -399,59 +510,6 @@ $HostSuiteCopy = $AltParItem
 if (-not (Test-Path -LiteralPath $AltParDir)) { New-Item -ItemType Directory -Force -Path $AltParDir | Out-Null }
 Set-Location -LiteralPath $AltParDir
 $AltParTemp = Join-Path $AltParDir "tmp"
-function cl.exe {
-    # MSVC 6 can collide on temporary files even with distinct /Fo and /Fe
-    # paths. Set the environment on the child, since runspaces share $env:.
-    $compiler = Get-Command cl.exe -CommandType Application | Select-Object -First 1
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $compiler.Source
-    $psi.WorkingDirectory = (Get-Location).ProviderPath
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $psi.EnvironmentVariables["TMP"] = $AltParTemp
-    $psi.EnvironmentVariables["TEMP"] = $AltParTemp
-    # Quote as Windows argv, including any trailing backslash in /Fo paths.
-    $psi.Arguments = (@(foreach ($argument in $args) {
-        # A native call expands inline argument arrays as well as splats.
-        foreach ($value in $argument) {
-            $text = [string]$value
-            if ($text -eq "" -or $text -match '[\s"]') {
-                '"' + ($text -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
-            } else { $text }
-        }
-    }) -join " ")
-    New-Item -ItemType Directory -Force -Path $AltParTemp | Out-Null
-    $process = $null
-    try {
-        $process = [System.Diagnostics.Process]::Start($psi)
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(600000)) {
-            $killer = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') -ArgumentList '/T', '/F', '/PID', $process.Id -WindowStyle Hidden -PassThru
-            try {
-                if (-not $killer.WaitForExit(5000)) { $killer.Kill() }
-            } finally { $killer.Dispose() }
-            if (-not $process.HasExited) { $process.Kill() }
-            [void]$process.WaitForExit(5000)
-            throw "altpar: the compiler timed out"
-        }
-        if (-not [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdout, $stderr), 5000)) {
-            throw "altpar: the compiler's output was still held open after it ended"
-        }
-        foreach ($stream in @($stdout, $stderr)) {
-            $stream.Result -split '\r?\n' | Where-Object { $_ -ne "" }
-        }
-        $global:LASTEXITCODE = $process.ExitCode
-    } finally {
-        if ($null -ne $process) { $process.Dispose() }
-        # Only scratch files are here. The copy's build log and outputs
-        # stay in their own folders for failure diagnosis.
-        try { [IO.Directory]::Delete($AltParTemp, $true) }
-        catch { Write-Warning "altpar: could not remove compiler temporary folder ${AltParTemp}: $_" }
-    }
-}
 $AltParRecs = New-Object System.Collections.Generic.List[object]
 $AltParFail = $null
 try {
@@ -512,7 +570,9 @@ function Invoke-AlteredCopies {
     $AltParRuns = New-Object System.Collections.Generic.List[object]
     $AltParOk = $false
     $AltParStuck = 0
-    $AltParSince = Get-Date
+    $AltParCancellation = [Threading.CancellationTokenSource]::new()
+    $AltParIss.Variables.Add([System.Management.Automation.Runspaces.SessionStateVariableEntry]::new(
+        "AltParCancellation", $AltParCancellation, ""))
     try {
         # A relative folder is the caller's, not the worker's (each worker runs
         # in a folder of its own).
@@ -577,22 +637,14 @@ function Invoke-AlteredCopies {
         return ,$AltParOut.ToArray()
     } finally {
         if (-not $AltParOk) {
-            # A copy failed, or the run was stopped: no copy is started, the
-            # programs the copies started (this process's children since the
-            # run began, each with its own children) are stopped, so that no
-            # wait of a worker's outlives the run, and the copies' pipelines
-            # are stopped.
-            $AltParLeft = @()
-            try { $AltParLeft = @(Stop-AltParPrograms $AltParSince) } catch { Write-Warning "altpar: the copies' programs were not all stopped: $_" }
+            # Running jobs see cancellation while waiting and release their locks.
+            $AltParCancellation.Cancel()
             foreach ($AltParRun in $AltParRuns) {
                 if ($null -ne $AltParRun.PS -and -not $AltParRun.Done) {
                     try { $AltParRun.Stop = $AltParRun.PS.BeginStop($null, $null) } catch { $AltParRun.Stop = $null }
                 }
             }
-            # 30 s for the pipelines to stop, then the programs again (one
-            # started just before the first sweep). A pipeline that has not
-            # stopped by then is left as it is, with the pool, to the end of
-            # the process (its disposal would wait for it), and said.
+            # A pipeline still stopping after 30 s retains its pool until exit.
             $AltParUntil = (Get-Date).AddSeconds(30)
             foreach ($AltParRun in $AltParRuns) {
                 if (-not $AltParRun.ContainsKey("Stop")) { continue }
@@ -604,100 +656,16 @@ function Invoke-AlteredCopies {
                 }
                 if (-not $AltParEnded) { $AltParRun.Stuck = $true; $AltParStuck++ }
             }
-            try { $AltParLeft = @(Stop-AltParPrograms $AltParSince) } catch { Write-Warning "altpar: the copies' programs were not all stopped: $_" }
-            if ($AltParLeft.Count -gt 0) { Write-Warning ("altpar: programs still running after their stop: process {0}" -f ($AltParLeft -join ", ")) }
             if ($AltParStuck -gt 0) { Write-Warning "altpar: $AltParStuck copies did not stop within 30 s; left to the end of this process" }
         }
         foreach ($AltParRun in $AltParRuns) {
             if ($null -ne $AltParRun.PS -and -not $AltParRun.ContainsKey("Stuck")) { try { $AltParRun.PS.Dispose() } catch { } }
         }
+        if ($AltParStuck -eq 0) { $AltParCancellation.Dispose() }
         if ($null -ne $AltParPool -and $AltParStuck -eq 0) {
             try { $AltParPool.Close() } catch { } finally { $AltParPool.Dispose() }
         }
     }
-}
-
-function Test-AltParSame {
-    # True when the live process $Live is the process $Found of a snapshot:
-    # the same start time to the millisecond (a process that reuses a number
-    # starts after the one it replaces has ended).
-    param($Live, $Found)
-    try { return ([Math]::Abs(($Live.StartTime - $Found.CreationDate).TotalMilliseconds) -lt 1) } catch { return $false }
-}
-
-function Stop-AltParPrograms {
-    # Stops the programs the copies started: this process's child processes
-    # created at or after $Since (while the copies ran, this process's own
-    # thread waited in Invoke-AlteredCopies and started none), and the
-    # processes each of them started, the deepest first. Three sweeps at most,
-    # each also taking the processes whose parent an earlier sweep found (by
-    # its number and start time: a found parent whose number now belongs to
-    # another process is passed over), so that one whose parent was stopped is
-    # found as well. A process is stopped only while it is still the one
-    # found (Test-AltParSame), and waited for, 10 s at most in all; the
-    # numbers of those still running after the last sweep are returned. The
-    # limits: a program whose parent had ended before the first sweep is not
-    # found, and a found parent that has ended cannot be told from another
-    # process that took its number and ended too.
-    param([DateTime]$Since)
-    $known = @{}
-    $left = @{}
-    $until = (Get-Date).AddSeconds(10)
-    for ($sweep = 0; $sweep -lt 3; $sweep++) {
-        # a process list that cannot be read is an error, which the caller
-        # turns into a warning
-        $all = @(Get-CimInstance Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop)
-        $byId = @{}
-        $kids = @{}
-        foreach ($p in $all) {
-            $byId[[int]$p.ProcessId] = $p
-            $k = [int]$p.ParentProcessId
-            if (-not $kids.ContainsKey($k)) { $kids[$k] = New-Object System.Collections.Generic.List[object] }
-            $kids[$k].Add($p)
-        }
-        $roots = @([int]$PID)
-        foreach ($id in @($known.Keys)) {
-            # a found parent still running under its number, or gone
-            if ($byId.ContainsKey($id) -and [Math]::Abs(($byId[$id].CreationDate - $known[$id]).TotalMilliseconds) -ge 1) { continue }
-            $roots += $id
-        }
-        $order = New-Object System.Collections.Generic.List[object]
-        $seen = @{}
-        $walk = New-Object System.Collections.Stack
-        foreach ($root in $roots) {
-            if (-not $kids.ContainsKey($root)) { continue }
-            foreach ($p in $kids[$root]) { if ($p.CreationDate -ge $Since) { $walk.Push($p) } }
-        }
-        while ($walk.Count -gt 0) {
-            $p = $walk.Pop()
-            $id = [int]$p.ProcessId
-            if ($seen.ContainsKey($id) -or $id -eq $PID) { continue }
-            $seen[$id] = $true
-            $order.Add($p)
-            if ($kids.ContainsKey($id)) { foreach ($c in $kids[$id]) { if ($c.CreationDate -ge $p.CreationDate) { $walk.Push($c) } } }
-        }
-        $left = @{}
-        if ($order.Count -eq 0) { break }
-        $stopped = New-Object System.Collections.Generic.List[object]
-        for ($i = $order.Count - 1; $i -ge 0; $i--) {
-            $p = $order[$i]
-            $known[[int]$p.ProcessId] = $p.CreationDate
-            $live = Get-Process -Id ([int]$p.ProcessId) -ErrorAction SilentlyContinue
-            if ($null -eq $live -or -not (Test-AltParSame $live $p)) { continue }
-            try { $live.Kill() } catch { Write-Warning ("altpar: process {0} could not be stopped: {1}" -f $live.Id, $_) }
-            $stopped.Add($live)
-        }
-        foreach ($live in $stopped) {
-            $ms = [int][Math]::Max(0, ($until - (Get-Date)).TotalMilliseconds)
-            $ended = $false
-            try { $ended = $live.WaitForExit($ms) } catch {
-                try { $ended = $live.HasExited } catch { $ended = $false }
-                if (-not $ended) { Write-Warning ("altpar: the end of process {0} could not be waited for: {1}" -f $live.Id, $_) }
-            }
-            if (-not $ended) { $left[$live.Id] = $true }
-        }
-    }
-    return @($left.Keys)
 }
 
 # A source error is not a compiler fault. Only these fatal diagnostics

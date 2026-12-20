@@ -55,10 +55,11 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 . (Join-Path $PSScriptRoot "testcache.ps1")
 . (Join-Path $PSScriptRoot "review.ps1")
 $Compiler = Select-ReviewCompiler $Compiler $PSBoundParameters.ContainsKey("Compiler")
-& python (Join-Path $Root "tests\guests\printer\run_printer.py") --self-test
-if ($LASTEXITCODE -ne 0) { exit 1 }
 if ($Out -eq "") { $Out = Join-Path $Root "out\printer-test" }
 $Out = Resolve-HostTestOut $Out
+[void][IO.Directory]::CreateDirectory($Out)
+Invoke-HostBuildTool "python.exe" @("-B", (Join-Path $Root "tests\guests\printer\run_printer.py"), "--self-test") (Join-Path $Out "self-test")
+if ($LASTEXITCODE -ne 0) { exit 1 }
 
 $Prn = "$Root\src\class\printer"
 $TestDir = "$Root\tests\host"

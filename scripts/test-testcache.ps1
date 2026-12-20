@@ -332,15 +332,15 @@ function Test-HostObjectReuse([string]$Fixture) {
     $linkCalls = [Collections.Generic.List[string]]::new()
 
     # Count invocations at the driver boundary and forward to the real tool.
-    $startCompile = ${function:Start-HostTestWclCompile}
-    function Start-HostTestWclCompile($Driver, $Options, $ObjectDir, $Source) {
-        $compileCalls.Add($Source)
-        & $startCompile $Driver $Options $ObjectDir $Source
-    }
-
-    function wcl386.exe {
-        $linkCalls.Add(($args -join " "))
-        & $wcl @args
+    $start = ${function:Start-BoundedHostProgram}
+    function Start-BoundedHostProgram {
+        param([string]$Image, [string[]]$Arguments, [int]$Seconds, [string]$BinaryOutput,
+            [string]$OutputBase, [string]$WorkDir, [hashtable]$Environment, [switch]$Merge)
+        if ([IO.Path]::GetFileName($Image) -ieq "wcl386.exe") {
+            if ($Arguments[0] -eq "-c") { $compileCalls.Add($Arguments[-1]) }
+            else { $linkCalls.Add(($Arguments -join " ")) }
+        }
+        & $start @PSBoundParameters
     }
 
     function Build-Fixture([string]$Name, [int]$Expected, [string[]]$Extra = @(), [string[]]$Units = @($main, $helper)) {
@@ -350,15 +350,16 @@ function Test-HostObjectReuse([string]$Fixture) {
         $compileCalls.Clear()
         $linkCalls.Clear()
         $ErrorActionPreference = "Continue"
-        $log = @(Invoke-HostTestWcl $exe -zq -w3 -bt=nt "-i=$Fixture" @Extra "-fe=$exe" "-fo=$dir\" @Units 2>&1 | ForEach-Object { "$_" })
+        $log = @(Invoke-HostTestWcl $exe -zq -w3 -bt=nt @("-i=$Fixture", "-i=$Fixture") @Extra "-fe=$exe" "-fo=$dir\" @Units 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
         $ran = $false
+        $said = @()
         if ($code -eq 0 -and (Test-Path -LiteralPath $exe)) {
-            $null = Invoke-HostTestImage $exe -RdcuTimeoutSec 120
+            $said = @(Invoke-HostTestImage $exe -RdcuTimeoutSec 120)
             $ran = $LASTEXITCODE -eq $Expected
         }
         return @{ Code = $code; Ran = $ran; Log = $log; Compiles = @($compileCalls.ToArray());
-            Links = $linkCalls.Count; Objects = @(Get-ChildItem -LiteralPath $cache -Filter "*.obj" -ErrorAction SilentlyContinue).Count }
+            Said = $said; Links = $linkCalls.Count; Objects = @(Get-ChildItem -LiteralPath $cache -Filter "*.obj" -ErrorAction SilentlyContinue).Count }
     }
 
     try {
@@ -435,6 +436,39 @@ function Test-HostObjectReuse([string]$Fixture) {
         Report "an include hidden behind a comment gives no key and tracks a header change by rebuilding" (
             $opaque -and $hiddenA.Ran -and $hiddenB.Ran -and $hiddenPlain.Ran -and
             $hiddenA.Compiles.Count -eq 0 -and $hiddenB.Compiles.Count -eq 0 -and $hiddenB.Objects -eq 8)
+
+        $env:RDCU_OBJ_CACHE = $cache
+        Write-Ascii $helper ('#include <stdio.h>', '#include <value.h>',
+            'int main(void) { puts(VALUE); return 0; }' -join [Environment]::NewLine)
+        Write-Ascii $header '#define VALUE __TIME__'
+        $clockA = Build-Fixture "clock-a" 0 -Units @($helper)
+        Start-Sleep -Seconds 2
+        $clockB = Build-Fixture "clock-b" 0 -Units @($helper)
+        Report "Watcom compiles a fresh __TIME__ from a scanned header" (
+            $clockA.Ran -and $clockB.Ran -and $clockA.Said.Count -eq 1 -and $clockB.Said.Count -eq 1 -and
+            $clockA.Said[0] -cne $clockB.Said[0] -and $clockA.Objects -eq $clockB.Objects)
+        foreach ($macro in @("__DATE__", "__TIMESTAMP__", "__TIME__")) {
+            Write-Ascii $helper "const char *stamp = $macro;"
+            Report "object keys decline source using $macro" (
+                (Get-TestStamp $tool @($helper) @($Fixture) -ObjectStamp) -eq "")
+        }
+
+        Write-Ascii $helper ('#include <value.h>', 'int main(void) { return VALUE; }' -join [Environment]::NewLine)
+        Write-Ascii $header '#define VALUE 11'
+        $beforeWait = Build-Fixture "before-wait" 11 -Units @($helper)
+        $openLock = ${function:Open-HostTestObjectLock}
+        $waitProbe = @{ Change = $true }
+        function Open-HostTestObjectLock([string]$Path, [int]$WaitSeconds) {
+            $handle = & $openLock $Path $WaitSeconds
+            if ($null -ne $handle -and $waitProbe.Change) {
+                $waitProbe.Change = $false
+                Write-Ascii $header '#define VALUE 12'
+            }
+            return $handle
+        }
+        $afterWait = Build-Fixture "after-wait" 12 -Units @($helper)
+        Report "a header change during the lock wait invalidates the pending hit" (
+            $beforeWait.Ran -and $afterWait.Ran -and -not $waitProbe.Change -and $afterWait.Compiles.Count -eq 1)
 
         $kit = Get-TestKitState $tool -ObjectStamp
         foreach ($dll in Get-ChildItem -LiteralPath $bin -Force -File -Filter "*.dll") {

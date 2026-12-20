@@ -80,7 +80,7 @@ function Run([string]$Name, [string]$From, [int]$Expected) {
             Get-Content -LiteralPath $log | Write-Host
             throw "$Name did not compile"
         }
-        Invoke-SuiteTestImage $exe
+        Invoke-SuiteTestImage $exe -RdcuBuildLog $log
         if ($LASTEXITCODE -ne $Expected) { throw "$Name exited $LASTEXITCODE, expected $Expected" }
     } finally {
         Pop-Location

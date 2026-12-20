@@ -213,9 +213,9 @@ $wdParams = @{
     AlterJobs = $AlterJobs
     TimeoutSec = $TimeoutSec
     MutantTimeoutSec = $MutantTimeoutSec
-    NoMutants = $NoMutants
+    NoMutants = [bool]$NoMutants
 }
-& (Join-Path $PSScriptRoot "test-mswd.ps1") @wdParams
+Invoke-HostNestedSuite (Join-Path $PSScriptRoot "test-mswd.ps1") $wdParams
 if ($LASTEXITCODE -ne 0) { $bad = $true }
 
 if ($bad) { exit 1 }

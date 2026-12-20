@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 $HostTestManifestDir = $PSScriptRoot
-$HostTestManifestInputs = @("host-test.rc", "host-test.manifest", "host-test-manifest.ps1" | ForEach-Object {
+. (Join-Path $HostTestManifestDir "altpar.ps1")
+$HostTestManifestInputs = @("host-test.rc", "host-test.manifest", "host-test-manifest.ps1", "altpar.ps1" | ForEach-Object {
     Join-Path $HostTestManifestDir $_
 })
 
@@ -172,58 +173,83 @@ function Invoke-HostTestImage {
         & $Image @rest
         return
     }
-    $TimeoutSec = [Math]::Min($TimeoutSec, 2000000)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $Image
-    $psi.Arguments = (@($rest | ForEach-Object { ConvertTo-HostTestArgument ([string]$_) }) -join ' ')
-    # The caller's current folder, as the plain call has it.
-    $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $timedOut = $false
-    $code = 0
-    $text = ""
-    try {
-        # Both streams are read as the program runs, so a full pipe cannot stall it.
-        $out = $proc.StandardOutput.ReadToEndAsync()
-        $err = $proc.StandardError.ReadToEndAsync()
-        if ($proc.WaitForExit($TimeoutSec * 1000)) {
-            [void]$proc.WaitForExit(10000)
-            $code = $proc.ExitCode
-        } else {
-            $timedOut = $true
-            $code = $HostTestTimedOutCode
-            # The program and its children, by its id alone; the tree kill has
-            # its own time, and the root is killed whatever it says.
-            try {
-                $tk = Start-Process -FilePath (Join-Path $env:SystemRoot "System32\taskkill.exe") -ArgumentList "/PID", $proc.Id, "/T", "/F" -WindowStyle Hidden -PassThru
-                if (-not $tk.WaitForExit(20000)) { try { $tk.Kill() } catch { } }
-            } catch { }
-            try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
-            if (-not $proc.WaitForExit(10000)) {
-                throw "Invoke-HostTestImage: $(Split-Path -Leaf $Image) ran past $TimeoutSec seconds and could not be killed"
-            }
-        }
-        # A program that handed its pipe to a child must not hold this runner;
-        # the kill above took the children, so the streams are at their end.
-        [void]$err.Wait(5000)
-        [void]$out.Wait(5000)
-        if ($err.IsCompleted) {
-            $text += $err.Result
-            if ($text -ne "" -and -not $text.EndsWith("`n")) { $text += "`r`n" }
-        }
-        if ($out.IsCompleted) { $text += $out.Result }
-    } finally {
-        $proc.Dispose()
+    $run = Invoke-BoundedHostProgram $Image $rest ([Math]::Min($TimeoutSec, 2000000)) `
+        -OutputBase (Join-Path ([IO.Path]::GetTempPath()) "host-test")
+    $global:LASTEXITCODE = $run.Code
+    $run.Text
+    if (-not $run.Stopped) { throw "Could not stop the test job: $Image; logs $($run.Out), $($run.Err)" }
+    if ($run.Leftover) { throw "Test program left a descendant running: $Image; logs $($run.Out), $($run.Err)" }
+    if ($run.TimedOut) { "TIMED OUT after $TimeoutSec seconds: $(Split-Path -Leaf $Image)" }
+    Remove-Item -LiteralPath $run.Out, $run.Err -Force
+}
+
+function Get-HostToolTimeout {
+    if (-not $env:RDCU_TOOL_TIMEOUT_SEC) { return 900 }
+    $seconds = 0
+    if (-not [int]::TryParse($env:RDCU_TOOL_TIMEOUT_SEC, [ref]$seconds) -or $seconds -le 0) {
+        throw "RDCU_TOOL_TIMEOUT_SEC must be a positive integer"
     }
-    $lines = @($text -split "\r?\n")
-    if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq "") { $lines = @($lines | Select-Object -First ($lines.Count - 1)) }
-    foreach ($line in $lines) { $line }
-    if ($timedOut) { "TIMED OUT after $TimeoutSec seconds: $(Split-Path -Leaf $Image)" }
-    $global:LASTEXITCODE = $code
+    return $seconds
+}
+
+function Write-HostToolResult($Run, $Result, [string]$ToolName) {
+    $global:LASTEXITCODE = $Result.Code
+    $Result.Text
+    if (-not $Result.Stopped -or $Result.TimedOut -or $Result.Leftover) {
+        $why = if (-not $Result.Stopped) { "job did not stop within 5 seconds" }
+            elseif ($Result.TimedOut) { "TIMED OUT after $($Run.Seconds) seconds" }
+            else { "left a descendant running" }
+        $report = "$ToolName ${why}; log: $($Run.Out)"
+        if ($Run.Err -ne $Run.Out) { $report += ", $($Run.Err)" }
+        throw $report
+    }
+    $logs = @($Run.Out, $Run.Err) | Select-Object -Unique
+    Remove-Item -LiteralPath $logs -Force
+}
+
+function Invoke-HostBuildTool {
+    param([string]$Tool, [string[]]$Arguments, [string]$OutputBase, [string]$ToolName)
+    $private = $null
+    $environment = @{}
+    $workerTemp = Get-Variable AltParTemp -ValueOnly -ErrorAction SilentlyContinue
+    if ($workerTemp -and [IO.Path]::GetFileName($Tool) -ieq "cl.exe") {
+        $private = "$workerTemp-$([guid]::NewGuid().ToString('N'))"
+        [void][IO.Directory]::CreateDirectory($private)
+        $environment = @{ TEMP = $private; TMP = $private }
+    }
+    try {
+        $run = Start-BoundedHostProgram $Tool $Arguments (Get-HostToolTimeout) -OutputBase $OutputBase `
+            -Environment $environment -Merge
+        $result = Receive-BoundedHostProgram $run
+        if (-not $ToolName) { $ToolName = $Tool }
+        Write-HostToolResult $run $result $ToolName
+    } finally {
+        if ($private) { [IO.Directory]::Delete($private, $true) }
+    }
+}
+
+function Invoke-HostNestedSuite {
+    param([string]$Suite, [hashtable]$Parameters)
+    $base = "$($Parameters.Out).$([guid]::NewGuid().ToString('N'))"
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $base))
+    $wrapper = "$base.ps1"
+    $payload = "$wrapper.xml"
+    try {
+        Export-Clixml -LiteralPath $payload -Depth 10 -InputObject @{ Suite = $Suite; Parameters = $Parameters }
+        @'
+        $ErrorActionPreference = "Stop"
+        $call = Import-Clixml -LiteralPath "$PSCommandPath.xml"
+        $parameters = $call.Parameters
+        $suite = $call.Suite
+        & $suite @parameters
+        exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $wrapper -Encoding ASCII
+        Invoke-HostBuildTool (Get-Process -Id $PID).Path @("-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-File", $wrapper) $base $Suite
+    } finally {
+        [IO.File]::Delete($payload)
+        [IO.File]::Delete($wrapper)
+    }
 }
 
 function Resolve-HostTestOut([string]$Out) {
@@ -275,9 +301,9 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
         $res = Join-Path $mine "host-test.res"
         $timer = Start-HostTestTimer
         if ($Form -eq "wcl") {
-            $details = @(& $compiler -q -r -bt=nt "-i=$mine" "-fo=$res" $rcFile 2>&1)
+            $details = @(Invoke-HostBuildTool $compiler @("-q", "-r", "-bt=nt", "-i=$mine", "-fo=$res", $rcFile) "$mine-wrc")
         } else {
-            $details = @(& $compiler "/i$mine" "/fo$res" $rcFile 2>&1)
+            $details = @(Invoke-HostBuildTool $compiler @("/i$mine", "/fo$res", $rcFile) "$mine-rc")
         }
         Stop-HostTestTimer $timer "resource-rc"
         if ($LASTEXITCODE -ne 0) { throw "Could not compile the host-test manifest resource: $details" }
@@ -286,7 +312,7 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
             # parallel children, so the converter is run here, once, and its
             # object is what the links take.
             $timer = Start-HostTestTimer
-            $details = @(& $converter /nologo "/machine:$Machine" "/out:$res.obj" $res 2>&1)
+            $details = @(Invoke-HostBuildTool $converter @("/nologo", "/machine:$Machine", "/out:$res.obj", $res) "$mine-cvtres")
             Stop-HostTestTimer $timer "resource-cvtres"
             if ($LASTEXITCODE -ne 0) { throw "Could not convert the host-test manifest resource: $details" }
             Remove-Item -LiteralPath $res -Force
@@ -314,15 +340,23 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
     return $file
 }
 
+function Expand-HostBuildArguments([object[]]$Arguments) {
+    # Native calls expand arrays supplied inline, as well as explicit splats.
+    foreach ($argument in $Arguments) {
+        foreach ($value in $argument) { [string]$value }
+    }
+}
+
 function Invoke-HostTestCl {
     param([string]$Image)
     $timerAll = Start-HostTestTimer
-    $linkAt = [Array]::IndexOf($args, "/link")
+    $arguments = @(Expand-HostBuildArguments $args)
+    $linkAt = [Array]::IndexOf($arguments, "/link")
     $linkOptions = @()
-    $compilerArgs = $args
+    $compilerArgs = $arguments
     if ($linkAt -ge 0) {
-        $linkOptions = @($args | Select-Object -Skip ($linkAt + 1))
-        $compilerArgs = @($args | Select-Object -First $linkAt)
+        $linkOptions = @($arguments | Select-Object -Skip ($linkAt + 1))
+        $compilerArgs = @($arguments | Select-Object -First $linkAt)
     }
     $cl = (Get-Command cl.exe -CommandType Application | Select-Object -First 1).Source
     $machine = "IX86"
@@ -339,7 +373,7 @@ function Invoke-HostTestCl {
     $resourceObject = Get-HostTestResource "cl" $machine $cl
     # The altered-copy workers provide cl.exe with private compiler scratch space.
     $timer = Start-HostTestTimer
-    & cl.exe @compilerArgs /link $resourceObject @linkOptions
+    Invoke-HostBuildTool $cl ($compilerArgs + @("/link", $resourceObject) + $linkOptions) $Image
     Stop-HostTestTimer $timer "cl"
     Stop-HostTestTimer $timerAll "cl-total"
 }
@@ -351,31 +385,6 @@ function Publish-HostTestCacheFile([string]$Path, [scriptblock]$Write) {
         try { [IO.File]::Move($temporary, $Path) }
         catch [IO.IOException] { if (-not [IO.File]::Exists($Path)) { throw } }
     } finally { [IO.File]::Delete($temporary) }
-}
-
-function Start-HostTestWclCompile {
-    param([string]$Driver, [string[]]$Options, [string]$ObjectDir, [string]$Source)
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $Driver
-    $info.WorkingDirectory = (Get-Location).Path
-    $info.Arguments = (@("-c") + $Options + @("-fo=$ObjectDir", $Source) |
-        ForEach-Object { ConvertTo-HostTestArgument $_ }) -join " "
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $info.EnvironmentVariables["PATH"] = Split-Path -Parent $Driver
-    $process = [Diagnostics.Process]::Start($info)
-    try {
-        return @{
-            Process = $process
-            Output = $process.StandardOutput.ReadToEndAsync()
-            Errors = $process.StandardError.ReadToEndAsync()
-        }
-    } catch {
-        try { $process.WaitForExit() } finally { $process.Dispose() }
-        throw
-    }
 }
 
 function Open-HostTestObjectLock([string]$Path, [int]$WaitSeconds) {
@@ -394,12 +403,13 @@ function Open-HostTestObjectLock([string]$Path, [int]$WaitSeconds) {
 function Invoke-HostTestWclObjects {
     param([string]$Cache, [string]$ObjectDir, [string]$ImageOption,
         [string[]]$Options, [string[]]$Inputs, [string]$Resource, [string]$Driver, [string]$Tool,
-        [hashtable]$Keys, [string[]]$IncludeDirs, [string]$CmdLine)
+        [hashtable]$Keys, [hashtable]$WorkDirs, [string[]]$IncludeDirs, [string]$CmdLine, [string]$Image, $Kit, [ref]$Fallback)
 
     $compileTimer = Start-HostTestTimer
     $objects = @()
     $pending = [Collections.Generic.Queue[object]]::new()
     $code = 0
+    $restamps = @{}
     try {
         for ($i = 0; $i -lt $Inputs.Count -or $pending.Count -gt 0;) {
             # Drain pending compiles before waiting on another worker's lock.
@@ -415,25 +425,44 @@ function Invoke-HostTestWclObjects {
                 $cacheObject = Join-Path $Cache "$key.obj"
                 $cacheLog = Join-Path $Cache "$key.txt"
                 $lock = $compile = $null
+                $work = $WorkDirs[$source]
+                $pins = [Collections.Generic.List[IDisposable]]::new()
                 try {
-                    if (-not ([IO.File]::Exists($cacheObject) -and [IO.File]::Exists($cacheLog))) {
+                    $hit = $false
+                    if ($key) {
                         $wait = if ($pending.Count -eq 0) { 60 } else { 0 }
                         $lock = Open-HostTestObjectLock "$cacheObject.lock" $wait
                         if ($null -eq $lock -and $wait -eq 0) { break }
+                        $hit = $null -ne $lock -and [IO.File]::Exists($cacheObject) -and [IO.File]::Exists($cacheLog)
+                        $snapshot = if ($hit) { $null } else { $Kit }
+                        $current = try {
+                            Get-TestStamp $Tool @($source) $IncludeDirs $CmdLine -WorkDir $work -Kit $snapshot `
+                                -ObjectStamp -PinnedInputs $pins
+                        } catch { "" }
+                        if ($current -cne $key) {
+                            $restamps[$source] = 1 + [int]$restamps[$source]
+                            if (-not $current -or $restamps[$source] -ge 3) {
+                                $Fallback.Value = $true
+                                return
+                            }
+                            $Keys[$source] = $current
+                            continue
+                        }
                     }
-                    if (-not ([IO.File]::Exists($cacheObject) -and [IO.File]::Exists($cacheLog))) {
+                    if (-not $hit) {
                         [IO.File]::Delete($obj)
-                        $compile = Start-HostTestWclCompile $Driver $Options $ObjectDir $source
+                        $compile = Start-BoundedHostProgram $Driver (@("-c") + $Options + @("-fo=$ObjectDir", $source)) `
+                            (Get-HostToolTimeout) -OutputBase $Image -WorkDir $work -Environment @{ PATH = (Split-Path -Parent $Driver) }
                     }
                     $pending.Enqueue(@{ Object = $obj; CachedObject = $cacheObject; CachedLog = $cacheLog
-                        Compile = $compile; Lock = $lock; Source = $source; Key = $key })
-                    $lock = $compile = $null
+                        Compile = $compile; Lock = $lock; Source = $source; Key = $key; Pins = $pins })
+                    $lock = $compile = $pins = $null
                 } finally {
-                    try {
-                        if ($null -ne $compile) {
-                            try { $compile.Process.WaitForExit() } finally { $compile.Process.Dispose() }
-                        }
-                    } finally { if ($null -ne $lock) { $lock.Dispose() } }
+                    try { if ($null -ne $compile) { $compile.Job.Dispose() } }
+                    finally {
+                        foreach ($pin in $pins) { $pin.Dispose() }
+                        if ($null -ne $lock) { $lock.Dispose() }
+                    }
                 }
                 $objects += $obj
                 $i++
@@ -448,17 +477,10 @@ function Invoke-HostTestWclObjects {
                     [IO.File]::ReadAllLines($unit.CachedLog)
                     continue
                 }
-                $compile.Process.WaitForExit()
-                $exitCode = $compile.Process.ExitCode
-                $messages = @(
-                    foreach ($output in @($compile.Output.Result, $compile.Errors.Result)) {
-                        $reader = [IO.StringReader]::new($output)
-                        try {
-                            while ($null -ne ($line = $reader.ReadLine())) { $line }
-                        } finally { $reader.Dispose() }
-                    }
-                )
-                $messages
+                $run = Receive-BoundedHostProgram $compile -StdoutFirst
+                Write-HostToolResult $compile $run "$Driver ($($unit.Source))"
+                $exitCode = $run.Code
+                $messages = $run.Text
                 if ($exitCode -eq 0 -and -not [IO.File]::Exists($unit.Object)) {
                     "wcl386 did not produce $($unit.Object)"
                     $exitCode = 1
@@ -466,7 +488,7 @@ function Invoke-HostTestWclObjects {
                 if ($exitCode -ne 0) {
                     if ($code -eq 0) { $code = $exitCode }
                 } elseif ($null -ne $unit.Lock) {
-                    $after = try { Get-TestStamp $Tool @($unit.Source) $IncludeDirs $CmdLine -ObjectStamp }
+                    $after = try { Get-TestStamp $Tool @($unit.Source) $IncludeDirs $CmdLine -WorkDir $WorkDirs[$unit.Source] -ObjectStamp }
                         catch { "" }
                     if ($after -ceq $unit.Key) {
                         # An interrupted publication can leave an orphan log.
@@ -477,8 +499,11 @@ function Invoke-HostTestWclObjects {
                     }
                 }
             } finally {
-                try { if ($null -ne $compile) { $compile.Process.Dispose() } }
-                finally { if ($null -ne $unit.Lock) { $unit.Lock.Dispose() } }
+                try { if ($null -ne $compile) { $compile.Job.Dispose() } }
+                finally {
+                    foreach ($pin in $unit.Pins) { $pin.Dispose() }
+                    if ($null -ne $unit.Lock) { $unit.Lock.Dispose() }
+                }
             }
         }
     } finally {
@@ -486,9 +511,12 @@ function Invoke-HostTestWclObjects {
             try {
                 try {
                     if ($null -ne $unit.Compile) {
-                        try { $unit.Compile.Process.WaitForExit() } finally { $unit.Compile.Process.Dispose() }
+                        try { [void](Stop-AltParJob $unit.Compile.Job) } finally { $unit.Compile.Job.Dispose() }
                     }
-                } finally { if ($null -ne $unit.Lock) { $unit.Lock.Dispose() } }
+                } finally {
+                    foreach ($pin in $unit.Pins) { $pin.Dispose() }
+                    if ($null -ne $unit.Lock) { $unit.Lock.Dispose() }
+                }
             } catch { Write-Warning "Could not release object compile for $($unit.Source): $_" }
         }
         Stop-HostTestTimer $compileTimer "wcl-compile"
@@ -499,13 +527,16 @@ function Invoke-HostTestWclObjects {
     }
 
     $linkTimer = Start-HostTestTimer
-    try { & wcl386.exe @Options $ImageOption @objects $Resource }
+    try { Invoke-HostBuildTool $Driver ($Options + @($ImageOption) + $objects + @($Resource)) $Image }
     finally { Stop-HostTestTimer $linkTimer "wcl-link" }
 }
 
 function Invoke-HostTestWcl {
     param([string]$Image)
+    $arguments = @(Expand-HostBuildArguments $args)
+    $Image = Resolve-HostTestOut $Image
     $res = Get-HostTestResource "wcl" "x86"
+    $scratch = $null
     # wcl386 writes its linker directives to a file in its working folder
     # (__wcl__.lnk): run it in the folder of this image, which no other test
     # program shares, so whatever it makes there is this image's own (the steps
@@ -522,7 +553,7 @@ function Invoke-HostTestWcl {
             $objectDir = ""
             $imageOption = ""
             $supported = $true
-            foreach ($arg in $args) {
+            foreach ($arg in $arguments) {
                 if ($arg -match '[\r\n"]') { $supported = $false; break }
                 if ($arg -cmatch '^[-/]fe=.+$' -and -not $imageOption) { $imageOption = $arg }
                 elseif ($arg -cmatch '^[-/]fo=.+[\\/]$' -and -not $objectDir) { $objectDir = $arg.Substring(4) }
@@ -546,38 +577,55 @@ function Invoke-HostTestWcl {
                     $includeDirs = @($options | Where-Object { $_ -cmatch '^[-/]i=' } |
                         ForEach-Object { $_.Substring(3) -split ";" })
                     $keys = @{}
+                    $workDirs = @{}
                     $pathTool = Get-Command wcc386.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
                     if ($pathTool -and $pathTool.Source -ieq $tool -and
                         -not (Test-Path -LiteralPath (Join-Path $workDir "wcc386.exe") -PathType Leaf)) {
                         try {
+                            # Relative include options would change meaning in compiler scratch.
+                            if (@($includeDirs | Where-Object { $_ -notmatch '^(?:[a-z]:[\\/]|[\\/]{2})' }).Count) {
+                                throw "Relative Watcom include folder"
+                            }
+                            $cache = Resolve-HostTestOut $env:RDCU_OBJ_CACHE
+                            $scratch = Join-Path $cache ("compile-" + [guid]::NewGuid().ToString("N"))
                             $kit = Get-TestKitState $tool -ObjectStamp
                             foreach ($source in $sources) {
-                                $key = Get-TestStamp $tool @($source) $includeDirs $cmdLine -Kit $kit -ObjectStamp
+                                $work = Join-Path $scratch ([string]$workDirs.Count)
+                                [void][IO.Directory]::CreateDirectory($work)
+                                $workDirs[$source] = $work
+                                $key = Get-TestStamp $tool @($source) $includeDirs $cmdLine -WorkDir $work -Kit $kit -ObjectStamp
+                                # Preserve the original behavior if its working folder supplies an include.
+                                if ($key -and (Get-TestStamp $tool @($source) $includeDirs $cmdLine -WorkDir $workDir -Kit $kit -ObjectStamp) -cne $key) { break }
                                 if (-not $key) { break }
                                 $keys[$source] = $key
                             }
                         } catch { $keys.Clear() }
                     }
                     if ($keys.Count -eq $sources.Count) {
-                        $cache = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:RDCU_OBJ_CACHE)
                         $objectDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($objectDir)
                         $objectDir = $objectDir.TrimEnd('\', '/') + '\'
                         [void][IO.Directory]::CreateDirectory($cache)
                         [void][IO.Directory]::CreateDirectory($objectDir)
                         $recipe = @{ Cache = $cache; ObjectDir = $objectDir; ImageOption = $imageOption; Options = $options
                             Inputs = $inputs; Resource = $res; Driver = $driver.Source; Tool = $tool
-                            Keys = $keys; IncludeDirs = $includeDirs; CmdLine = $cmdLine }
-                        Invoke-HostTestWclObjects @recipe
-                        return
+                            Keys = $keys; WorkDirs = $workDirs; IncludeDirs = $includeDirs; CmdLine = $cmdLine; Image = $Image }
+                        $fallback = $false
+                        $diagnostics = @(Invoke-HostTestWclObjects @recipe -Kit $kit -Fallback ([ref]$fallback))
+                        if (-not $fallback) {
+                            $diagnostics
+                            return
+                        }
                     }
                 }
             }
         }
-        & wcl386.exe @args $res
+        Invoke-HostBuildTool "wcl386.exe" ($arguments + @($res)) $Image
     } finally {
-        Stop-HostTestTimer $timer "wcl"
-        $last = Get-Variable LASTEXITCODE -ErrorAction SilentlyContinue
-        Pop-Location
-        if ($null -ne $last) { $global:LASTEXITCODE = $last.Value }
+        try {
+            if ($scratch -and [IO.Directory]::Exists($scratch)) { [IO.Directory]::Delete($scratch, $true) }
+        } finally {
+            Stop-HostTestTimer $timer "wcl"
+            Pop-Location
+        }
     }
 }

@@ -215,7 +215,8 @@ function Get-TestStamp {
     # compiler, outside CmdLine. Its path and dependencies enter the stamp.
     param([string]$Tool, [string[]]$Sources, [string[]]$IncludeDirs = @(), [string]$CmdLine = "",
         [string[]]$ToolDirs = @(), [string[]]$LibDirs = @(), [hashtable]$Environment = @{}, [string]$WorkDir = "",
-        [string]$ForcedInclude = "", $Kit, [switch]$ObjectStamp)
+        [string]$ForcedInclude = "", $Kit, [switch]$ObjectStamp,
+        [Collections.Generic.List[IDisposable]]$PinnedInputs)
     if (Test-TestOptionsOpaque $CmdLine) { return "" }
     if ($null -eq $Kit) { $Kit = Get-TestKitState $Tool $ToolDirs $LibDirs $Environment -ObjectStamp:$ObjectStamp }
     if ($Kit.Opaque) { return "" }
@@ -265,10 +266,18 @@ function Get-TestStamp {
             $sk = "$k|" + (($chain | ForEach-Object { $_.ToLowerInvariant() }) -join "|")
             if ($seen.ContainsKey($sk)) { continue }
             $seen[$sk] = $true
+            # Keep scanned inputs from being edited or replaced through compilation.
+            if ($null -ne $PinnedInputs -and $q.Scan) {
+                $PinnedInputs.Add([IO.File]::Open($f, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read))
+            }
             $bytes = [System.IO.File]::ReadAllBytes($f)
             $files[$k] = & $hex $bytes
             if (-not $q.Scan) { continue }
             $here = Split-Path -Parent $f
+            if ($ObjectStamp) {
+                $text = [Text.Encoding]::ASCII.GetString($bytes) -replace '(?:\\|\?\?/)\r?\n', ''
+                if ($text -cmatch '\b__(?:TIME|DATE|TIMESTAMP)__\b') { return "" }
+            }
             $scan = Get-TestIncludeScan $bytes $files[$k] -ObjectStamp:$ObjectStamp
             if ($scan.Opaque) { return "" }
             foreach ($inc1 in $scan.Includes) {

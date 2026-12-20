@@ -301,12 +301,12 @@ For supported Open Watcom invocations, the object key covers the exact
 absolute translation unit path, the contents of that file and its
 scanned dependencies, the ordered compile options, and the resolved
 compiler path and toolchain contents. It also covers the INCLUDE,
-*_INCLUDE, LIB, LIBPATH, and WATCOM settings. The kit snapshot includes the
-SHA-256 of every DLL in the compiler folder, other files beside the
-compiler, and the Watcom and library folders it tracks. The split
-compile uses the resolved driver with PATH restricted to the compiler
-folder. PATH is never searched for DLLs ahead of that folder, and
-DLLs outside the compiler folder are outside the cache model.
+*_INCLUDE, LIB, LIBPATH, and WATCOM settings. The kit snapshot includes
+the SHA-256 of every DLL in the compiler folder, other files beside the
+compiler, and the Watcom and library folders it tracks. Each split
+compile uses the resolved driver in an empty private folder under the
+cache, with PATH restricted to the compiler folder. The stamp scans
+dependencies with that same working folder.
 
 The original whole-program invocation is used for unknown options,
 response files, forced include options, a non-directory object output,
@@ -314,14 +314,17 @@ ambiguous includes, or nonempty WCC386, WCC, WCL386, WCL, WLINK, FORCE,
 CL, _CL_, or LINK. The scan requires literal relative include names
 and follows candidates in the relevant source, working, and include
 folders. An unresolved include or an angle include absent from the
-include folders also disables reuse.
+include folders also disables reuse. A source or scanned header with
+`__TIME__`, `__DATE__` or `__TIMESTAMP__` also requires a fresh compile.
 
-A per-key lock covers compilation and publication. After a lock wait
-the worker checks again for a hit. A wait that reaches one minute
-allows compilation without publishing. A successful compile is stamped
-again before publishing. The compiler log is published first and the
-object last. A hit requires both files and replays the saved compiler
-output, with compiler stdout lines followed by compiler stderr lines.
+A per-key lock covers compilation and publication. The worker recomputes
+the key before taking a hit and retries the unit with the new key if the
+inputs changed. A wait that reaches one minute allows compilation
+without publishing. Scanned files are held open for reading while the
+compile runs. A successful compile is stamped again before publishing.
+The compiler log is published first and the object last. A hit requires
+both files and replays the saved compiler output, with compiler stdout
+lines followed by compiler stderr lines.
 The fresh link keeps the original input order.
 
 ### Altered copies on several workers
@@ -334,12 +337,21 @@ elapsed time of its baseline builds and runs. Suites that already set a
 specific deadline can still use it. Set `-MutantTimeoutSec` to override the
 altered deadlines for a run.
 
-On timeout, the runner stops the whole process tree and reports the paths
-of its standard output, standard error and build logs in the work folder.
-An unaltered timeout fails the suite. Only an altered copy whose recipe has
-`Hang = $true` counts as caught on timeout. Any other altered timeout fails
-the suite. When an altered copy finishes within its deadline, its usual
-checks decide whether it was caught.
+The runner puts each program in its own Windows job. Its deadline covers
+the job, and termination stops the remaining processes in it. A program
+whose job still has descendants one second after it exits fails the run,
+even if its own exit code was zero. The deadline can end that wait sooner. Timeout
+reports give the output paths for that invocation and the image's build
+log. An unaltered timeout fails the suite. An altered timeout counts as
+caught only when the recipe has `Hang = $true` and names that image in
+`HangIn`. The audio core's altered tests use the same runner with their
+10-second deadline and keep their existing verdict checks.
+
+Host-test compilers, linkers, resource tools, and nested suites use a
+900-second deadline. Set `RDCU_TOOL_TIMEOUT_SEC` to override it. A tool
+timeout fails the build and retains its output log. Using these jobs
+inside the build scheduler's job requires Windows 8 or later. The build
+scheduler itself requires Windows 10.
 
 Most of a whole build's time goes to the host suites' altered copies, each written, built and run on its own. They are independent of one another: each is built and run in a folder of its own under the suite's output folder, with its own objects, image, build log, and test cache stamp and lock. So each suite runs its copies on several workers at once (`scripts/altpar.ps1`): `-AlterJobs N` on every `test-*.ps1` that has altered copies, and on `scripts/build.ps1`, which hands it to each suite that takes it; when it is not given, half the processors, at least 1 and at most 4; `-AlterJobs 1` runs the copies one after another in the script itself, as before.
 

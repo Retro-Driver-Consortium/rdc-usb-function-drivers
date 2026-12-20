@@ -171,10 +171,10 @@ function Invoke-HeaderCompile {
         $env:INCLUDE = ""
         $env:LIB = ""
         $ErrorActionPreference = "Continue"
-        & $J.Exe @argv *> $log
+        Invoke-HostBuildTool $J.Exe $argv $log *> $log
         if ($LASTEXITCODE -ne 0 -and $J.Exe -like "*CL.EXE" -and (Test-CompilerFault $log)) {
             Write-Host ("{0}: compiler fault ({1}), built once more" -f $Name, (Get-CompilerFault $log))
-            & $J.Exe @argv *> $log
+            Invoke-HostBuildTool $J.Exe $argv $log *> $log
         }
         $rc = $LASTEXITCODE
     } finally {

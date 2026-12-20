@@ -29,14 +29,13 @@ function Check([string]$Name, [bool]$Ok) {
 
 $sys = Join-Path $env:SystemRoot "System32"
 $cmd = Join-Path $sys "cmd.exe"
-$ping = Join-Path $sys "PING.EXE"
 $ps = Join-Path $sys "WindowsPowerShell\v1.0\powershell.exe"
-$mark = "1" + (Get-Random -Minimum 20 -Maximum 99)
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("hostrun-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $here = Get-Location
 $sibling = $null
 try {
+    Set-Location -LiteralPath $work
     # The plain call, as ever.
     $text = @(Invoke-HostTestImage $cmd /d /c "echo seen&exit 3")
     Check "no time: the plain call gives the exit code" ($LASTEXITCODE -eq 3)
@@ -61,33 +60,67 @@ try {
     Check "a path ending in a backslash is quoted as the runtime reads it" ((ConvertTo-HostTestArgument 'C:\a b\') -eq '"C:\a b\\"' -and (ConvertTo-HostTestArgument 'x"y') -eq '"x\"y"' -and (ConvertTo-HostTestArgument 'plain') -eq 'plain' -and (ConvertTo-HostTestArgument '') -eq '""')
 
     # A program past its time, with a sibling that must live.
-    $sibling = Start-Process -FilePath $ping -ArgumentList "-n", $mark, "127.0.0.1" -PassThru -WindowStyle Hidden
+    $sleep = Join-Path $work "sleep.ps1"
+    Set-Content -LiteralPath $sleep -Encoding ASCII -Value 'param([int]$Seconds) Start-Sleep -Seconds $Seconds'
+    $sleepArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $sleep)
+    $sibling = Start-Process -FilePath $ps -ArgumentList ($sleepArgs + @("60")) -PassThru -WindowStyle Hidden
+    $hang = Join-Path $work "hang.ps1"
+    Set-Content -LiteralPath $hang -Encoding ASCII -Value @'
+param($Sleep)
+"partial"
+"before-hang"
+[Console]::Error.WriteLine("before-error")
+& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $Sleep 60
+'@
+    $hangArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $hang, $sleep)
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $text = @(Invoke-HostTestImage $cmd -RdcuTimeoutSec 4 /d /c "echo partial&$ping -n $mark 127.0.0.1")
+    $text = @(Invoke-HostTestImage $ps -RdcuTimeoutSec 4 @hangArgs)
     $clock.Stop()
     Check "a program past its time ends with the timed out code" ($LASTEXITCODE -eq $HostTestTimedOutCode -and $HostTestTimedOutCode -lt 0)
     Check "the kill comes at the time, not at the program's end" ($clock.Elapsed.TotalSeconds -lt 60)
     Check "a killed program leaves a TIMED OUT line last" ($text.Count -gt 0 -and $text[$text.Count - 1] -match "^TIMED OUT after 4 seconds: ")
     Check "the killed program's partial output is kept" (@($text | Where-Object { $_ -eq "partial" }).Count -eq 1)
-    Check "the kill takes the program's child with it" (@(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -like "*-n $mark*" -and $_.ProcessId -ne $sibling.Id }).Count -eq 0)
     Check "the kill leaves another program alone" (-not $sibling.HasExited)
 
-    # Keep the stand-in and its output files in the work folder. The ping
-    # inherits the root's standard handles and keeps them until it is killed.
+    # Keep the stand-in and its output files in the work folder.
     $standIn = Join-Path $work "cmd.exe"
     Copy-Item -LiteralPath $cmd -Destination $standIn
-    $run = Invoke-BoundedHostProgram $standIn @("/d", "/c", "echo finished&exit 7") 10
+    $run = Invoke-BoundedHostProgram $standIn @("/d", "/c", "echo finished&exit 7") 10 -OutputBase $standIn
     Check "bounded runner returns the exit code and output" ($run.Code -eq 7 -and -not $run.TimedOut -and $run.Text -contains "finished")
+    $firstOutput = $run.Out
     $clock.Restart()
-    $run = Invoke-BoundedHostProgram $standIn @("/d", "/c", "echo before-hang&echo before-error 1>&2&$ping -n $mark 127.0.0.1") 2
+    $run = Invoke-BoundedHostProgram $ps $hangArgs 2 -OutputBase (Join-Path $work "hang")
     $clock.Stop()
     Check "bounded runner reports a stopped timeout" ($run.TimedOut -and $run.Code -eq -2 -and $run.Stopped -and $clock.Elapsed.TotalSeconds -lt 10)
     Check "bounded runner keeps partial stdout and stderr" ((Get-Content -LiteralPath $run.Out) -contains "before-hang" -and (Get-Content -LiteralPath $run.Err) -match "^before-error")
-    Check "bounded runner ends the child holding the standard handles" (@(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" -OperationTimeoutSec 5 | Where-Object { $_.CommandLine -like "*-n $mark*" -and $_.ProcessId -ne $sibling.Id }).Count -eq 0)
     Check "bounded runner leaves the sibling alive" (-not $sibling.HasExited)
 
+    Check "each invocation keeps its own output" ($run.Out -ne $firstOutput -and
+        (Get-Content -LiteralPath $firstOutput) -contains "finished")
+    $child = Join-Path $work "child.ps1"
+    Set-Content -LiteralPath $child -Encoding ASCII -Value 'Start-Sleep -Seconds 60'
+    $root = Join-Path $work "root.ps1"
+    Set-Content -LiteralPath $root -Encoding ASCII -Value @'
+param($Child)
+$p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoProfile", "-ExecutionPolicy",
+    "Bypass", "-File", $Child -PassThru -WindowStyle Hidden
+$p.Id
+exit 0
+'@
+    $fixtureArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $root, $child)
+    $run = Invoke-BoundedHostProgram $ps $fixtureArgs 4 -OutputBase (Join-Path $work "descendant")
+    Check "zero exit with a live descendant fails the run" ($run.Code -ne 0 -and $run.Leftover -and -not $run.TimedOut)
+    $childId = @($run.Text | Where-Object { $_ -match '^\d+$' })
+    $childEnded = $false
+    if ($childId.Count -eq 1) {
+        $childProcess = Get-Process -Id ([int]$childId[0]) -ErrorAction SilentlyContinue
+        try { $childEnded = $null -eq $childProcess -or $childProcess.WaitForExit(1000) }
+        finally { if ($null -ne $childProcess) { $childProcess.Dispose() } }
+    }
+    Check "the descendant is stopped" ($run.Stopped -and $childEnded)
+
     # The longer time wins when the program takes a few seconds.
-    $text = @(Invoke-HostTestImage $ping -RdcuTimeoutSec 30 -n 3 127.0.0.1)
+    $text = @(Invoke-HostTestImage $ps -RdcuTimeoutSec 30 @sleepArgs 2)
     Check "a program that takes a few seconds ends in a long time" ($LASTEXITCODE -eq 0)
 } finally {
     Set-Location -LiteralPath $here

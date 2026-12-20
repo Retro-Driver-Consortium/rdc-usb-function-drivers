@@ -410,7 +410,7 @@ if ($Part -contains "codegen" -and @($Compiler | Where-Object { $_ -like "msvc6*
                 }
                 $asm = Join-Path $dir ($f.BaseName + $opt.Substring(1) + ".asm")
                 [System.IO.File]::WriteAllText($asm, "")
-                & cl.exe /nologo /c /W4 /WX $opt /FAs @fInc "/Fa$asm" "/Fo$dir\x.obj" @CodegenDefines $f.FullName *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /c /W4 /WX $opt /FAs @fInc "/Fa$asm" "/Fo$dir\x.obj" @CodegenDefines $f.FullName *> "$dir\x.log" }
+                Invoke-HostBuildTool "cl.exe" (@("/nologo", "/c", "/W4", "/WX", $opt, "/FAs") + $fInc + @("/Fa$asm", "/Fo$dir\x.obj") + $CodegenDefines + @($f.FullName)) "$dir\x.log" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); Invoke-HostBuildTool "cl.exe" (@("/nologo", "/c", "/W4", "/WX", $opt, "/FAs") + $fInc + @("/Fa$asm", "/Fo$dir\x.obj") + $CodegenDefines + @($f.FullName)) "$dir\x.log" *> "$dir\x.log" }
                 if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen $($f.Name) $opt`: BUILD FAILED"; $bad = $true; continue }
                 $read++
                 foreach ($h1 in @(Find-ConstantCompares $asm)) { $hits++; Write-Host "codegen $($f.Name) $opt`: $h1" }
@@ -418,7 +418,7 @@ if ($Part -contains "codegen" -and @($Compiler | Where-Object { $_ -like "msvc6*
         }
         $t1 = [System.IO.File]::ReadAllText("$H\rdcuautk.c").Replace('#pragma optimize("", off)', "")
         [System.IO.File]::WriteAllText("$dir\control.c", $t1, (New-Object System.Text.ASCIIEncoding))
-        & cl.exe /nologo /c /WX /O2 /FAs "/I$S" "/I$H" "/Fa$dir\control.asm" "/Fo$dir\x.obj" "$dir\control.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); & cl.exe /nologo /c /WX /O2 /FAs "/I$S" "/I$H" "/Fa$dir\control.asm" "/Fo$dir\x.obj" "$dir\control.c" *> "$dir\x.log" }
+        Invoke-HostBuildTool "cl.exe" @("/nologo", "/c", "/WX", "/O2", "/FAs", "/I$S", "/I$H", "/Fa$dir\control.asm", "/Fo$dir\x.obj", "$dir\control.c") "$dir\x.log" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); Invoke-HostBuildTool "cl.exe" @("/nologo", "/c", "/WX", "/O2", "/FAs", "/I$S", "/I$H", "/Fa$dir\control.asm", "/Fo$dir\x.obj", "$dir\control.c") "$dir\x.log" *> "$dir\x.log" }
         if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen control: BUILD FAILED"; $bad = $true }
         $control = @(Find-ConstantCompares "$dir\control.asm").Count
         Write-Host "codegen: $read listings read, $hits constant compares; the control: $control"
@@ -428,7 +428,7 @@ if ($Part -contains "codegen" -and @($Compiler | Where-Object { $_ -like "msvc6*
             $exe = Join-Path $dir ("rdcuauto" + $want[0].Substring(1) + ".exe")
             Invoke-HostTestCl $exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); Invoke-HostTestCl $exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log" }
             if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen rdcuauto $($want[0]): BUILD FAILED"; $bad = $true; continue }
-            $said = @(Invoke-SuiteTestImage $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+            $said = @(Invoke-SuiteTestImage $exe -RdcuBuildLog "$dir\x.log" 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
             Write-Host "codegen rdcuauto $($want[0]): exit $rc (expected $($want[1])), $($said[-1])"
             if ($rc -ne $want[1]) { $bad = $true }
         }

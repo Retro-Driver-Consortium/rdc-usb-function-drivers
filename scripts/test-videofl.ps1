@@ -179,9 +179,9 @@ function Get-AloneFault {
         $env:INCLUDE = ""
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
-            & cl.exe -nologo -W3 /WX -X -c "-I$Video" "-Fo$obj" $Src *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); & cl.exe -nologo -W3 /WX -X -c "-I$Video" "-Fo$obj" $Src *> $log }
+            Invoke-HostBuildTool "cl.exe" @("-nologo", "-W3", "/WX", "-X", "-c", "-I$Video", "-Fo$obj", $Src) $log *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostBuildTool "cl.exe" @("-nologo", "-W3", "/WX", "-X", "-c", "-I$Video", "-Fo$obj", $Src) $log *> $log }
         } else {
-            & wcc386.exe -zq -w3 -we -x "-i=$Video" "-fo=$obj" $Src *> $log
+            Invoke-HostBuildTool "wcc386.exe" @("-zq", "-w3", "-we", "-x", "-i=$Video", "-fo=$obj", $Src) $log *> $log
         }
         $rc = $LASTEXITCODE
     } finally {
@@ -194,7 +194,7 @@ function Get-AloneFault {
     }
     if ($C -eq "msvc6") {
         $ErrorActionPreference = "Continue"
-        $sym = @(& dumpbin.exe /symbols $obj 2>&1 | ForEach-Object { "$_" })
+        $sym = @(Invoke-HostBuildTool "dumpbin.exe" @("/symbols", $obj) $log 2>&1 | ForEach-Object { "$_" })
         $ErrorActionPreference = $old
         if ($sym.Count -eq 0 -or -not ($sym | Where-Object { $_ -match "_UvFlowNext" })) {
             return "DUMPBIN gave no symbol table"

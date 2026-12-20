@@ -496,9 +496,10 @@ try {
 
 if ($Compiler -contains "msvc6") {
     # The native link export resolver the side calls, with its own altered copies.
-    $msnlArgs = @("-Out", (Join-Path $Out "msnl"))
-    if ($NoMutants) { $msnlArgs += "-NoMutants" }
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-msnl.ps1") -TimeoutSec $TimeoutSec -MutantTimeoutSec $MutantTimeoutSec @msnlArgs
+    Invoke-HostNestedSuite (Join-Path $PSScriptRoot "test-msnl.ps1") @{
+        TimeoutSec = $TimeoutSec; MutantTimeoutSec = $MutantTimeoutSec
+        Out = (Join-Path $Out "msnl"); NoMutants = [bool]$NoMutants
+    }
     if ($LASTEXITCODE -ne 0) { Write-Host "msnl: FAILED"; $bad = $true }
 }
 

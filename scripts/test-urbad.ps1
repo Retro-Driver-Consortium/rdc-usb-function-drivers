@@ -909,7 +909,7 @@ function Build-K {
     } elseif ($Bulk) {
         $fwObj = Join-Path $Dir "rdcuclfw.obj"
         $fwOpt = @($Opt | Where-Object { $_ -ne "/Za" })
-        $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX @fwOpt /c "/Fo$fwObj" $BFw *> (Join-Path $Dir "rdcuclfw.build.log"); if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault (Join-Path $Dir "rdcuclfw.build.log"))) { Write-Host ("{0}: compiler fault ({1}), built once more" -f (Join-Path $Dir "rdcuclfw.build.log"), (Get-CompilerFault (Join-Path $Dir "rdcuclfw.build.log"))); & cl.exe /nologo /W3 /WX @fwOpt /c "/Fo$fwObj" $BFw *> (Join-Path $Dir "rdcuclfw.build.log") }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostBuildTool "cl.exe" (@("/nologo", "/W3", "/WX") + $fwOpt + @("/c", "/Fo$fwObj", $BFw)) (Join-Path $Dir "rdcuclfw.build.log") *> (Join-Path $Dir "rdcuclfw.build.log"); if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault (Join-Path $Dir "rdcuclfw.build.log"))) { Write-Host ("{0}: compiler fault ({1}), built once more" -f (Join-Path $Dir "rdcuclfw.build.log"), (Get-CompilerFault (Join-Path $Dir "rdcuclfw.build.log"))); Invoke-HostBuildTool "cl.exe" (@("/nologo", "/W3", "/WX") + $fwOpt + @("/c", "/Fo$fwObj", $BFw)) (Join-Path $Dir "rdcuclfw.build.log") *> (Join-Path $Dir "rdcuclfw.build.log") }; $LASTEXITCODE }
         if ($code -ne 0 -or -not (Test-Path -LiteralPath $fwObj) -or
             (Select-String -LiteralPath (Join-Path $Dir "rdcuclfw.build.log") -Pattern "warning|Warning!" -Quiet)) {
             Get-Content -LiteralPath (Join-Path $Dir "rdcuclfw.build.log") | Select-Object -First 15 | ForEach-Object { Write-Host "   $_" }

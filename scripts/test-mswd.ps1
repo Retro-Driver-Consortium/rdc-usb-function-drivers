@@ -443,7 +443,6 @@ try {
         if (Test-IvClock $ivText) { Write-Host "rdcumsiv.c IvNow: shared tick clock and interrupt-time fallback" } else { Write-Host "rdcumsiv.c IvNow: CLOCK CHECK FAILED"; $bad = $true }
         $isText = [System.IO.File]::ReadAllText($IsFile)
         $directOk = & {
-            Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
             Test-IvDirectModes $ivText $Out
         }
         if (-not $directOk) { $bad = $true }

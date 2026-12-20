@@ -19,6 +19,12 @@ function Report([string]$Name, [bool]$Passed) {
 }
 
 $script:failures = 0
+foreach ($suite in Get-ChildItem -LiteralPath $PSScriptRoot -Filter "test-*.ps1") {
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($suite.FullName, [ref]$null, [ref]$null)
+    if ($ast.ParamBlock -and @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq "AlterJobs" }).Count) {
+        Report "$($suite.Name) accepts forwarded AlterJobs" (Test-SuiteAlterJobs $suite.FullName)
+    }
+}
 $savedReview = $env:RDCU_REVIEW
 $savedCompiler = $env:RDCU_REVIEW_COMPILER
 $savedWorker = $env:RDCU_REVIEW_WORKER

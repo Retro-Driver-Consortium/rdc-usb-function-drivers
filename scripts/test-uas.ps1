@@ -963,10 +963,10 @@ foreach ($c in $Compiler) {
 }
 if (-not $NoMapper) {
     # The front-end fixture explicitly builds inline retirement both ways.
-    $ps = (Get-Process -Id $PID).Path
-    $front = @("-TimeoutSec", $TimeoutSec, "-MutantTimeoutSec", $MutantTimeoutSec, "-MapperOnly", "-AlterJobs", $AltJobs, "-Out", (Join-Path $Out "mapper"))
-    if ($NoMutants) { $front += "-NoMutants" }
-    & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-uasfe.ps1") @front
+    Invoke-HostNestedSuite (Join-Path $PSScriptRoot "test-uasfe.ps1") @{
+        TimeoutSec = $TimeoutSec; MutantTimeoutSec = $MutantTimeoutSec; MapperOnly = $true
+        AlterJobs = $AltJobs; Out = (Join-Path $Out "mapper"); NoMutants = [bool]$NoMutants
+    }
     if ($LASTEXITCODE -ne 0) { $bad = $true }
 }
 if ($bad) { exit 1 }

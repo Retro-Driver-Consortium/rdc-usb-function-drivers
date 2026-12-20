@@ -186,7 +186,7 @@ function Run-Text([string]$Exe, [string[]]$Arguments = @()) {
     # The output lines of a program; its exit code in $script:rc.
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $text = @(& $Exe @Arguments 2>&1 | ForEach-Object { "$_" })
+    $text = @(Invoke-HostBuildTool $Exe $Arguments (Join-Path $dir "simulator-build") 2>&1 | ForEach-Object { "$_" })
     $script:rc = $LASTEXITCODE
     $ErrorActionPreference = $old
     return $text

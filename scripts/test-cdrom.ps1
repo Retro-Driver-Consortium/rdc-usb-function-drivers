@@ -160,7 +160,7 @@ foreach ($kit in $kits) {
     try {
         $env:PATH = "$kitPath;$oldPath"; $env:INCLUDE = ""; $env:LIB = ""
         $ErrorActionPreference = "Continue"
-        & "$bin\cl.exe" /nologo /c /W4 /WX /Zl @args_ "/I$Root\src\include" "/Fo$obj" "$Root\src\basic\cdrom\rdcuomc.c" *> $log
+        Invoke-HostBuildTool "$bin\cl.exe" (@("/nologo", "/c", "/W4", "/WX", "/Zl") + $args_ + @("/I$Root\src\include", "/Fo$obj", "$Root\src\basic\cdrom\rdcuomc.c")) $log *> $log
         $rc = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = "Stop"

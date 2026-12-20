@@ -57,7 +57,7 @@ int main(void)
             $passed = $false
             continue
         }
-        Invoke-HostTestImage $exe
+        Invoke-SuiteTestImage $exe -RdcuBuildLog $log
         Write-Host "IOS Direct mode ${mode}: exit $LASTEXITCODE"
         if ($LASTEXITCODE -ne 0) { $passed = $false }
     }

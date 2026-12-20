@@ -192,7 +192,7 @@ function Build-Layout {
     $env:INCLUDE = ""
     $env:LIB = ""
     $log = Join-Path $Dir "rdcuhcnl.build.log"
-    $code = Invoke-Quiet { & (Join-Path $Bin "cl.exe") /nologo /c /W4 /WX @Def @i "/Fo$Dir\rdcuhcnl.obj" $Layout } $log
+    $code = Invoke-Quiet { Invoke-HostBuildTool (Join-Path $Bin "cl.exe") (@("/nologo", "/c", "/W4", "/WX") + $Def + $i + @("/Fo$Dir\rdcuhcnl.obj", $Layout)) $log } $log
     $text = @(Get-Content -LiteralPath $log)
     # The layout assertions use arrays with a negative size on mismatch.
     return @{

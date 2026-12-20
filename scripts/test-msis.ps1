@@ -487,7 +487,6 @@ try {
         $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") }
         foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
         $directOk = & {
-            Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
             Test-IvDirectModes $ivSource $Out
         }
         if (-not $directOk) { $bad = $true }

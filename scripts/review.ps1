@@ -97,3 +97,7 @@ function Get-ReviewChangedFiles {
         $env:GIT_OPTIONAL_LOCKS = $savedLocks
     }
 }
+
+function Test-SuiteAlterJobs([string]$Path) {
+    Select-String -LiteralPath $Path -Pattern '^\s*\[int\]\$AlterJobs\s*=\s*0\s*,?\s*$' -Quiet
+}

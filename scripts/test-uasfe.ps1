@@ -477,9 +477,9 @@ function Build-One {
             $o = Join-Path $obj ([System.IO.Path]::GetFileNameWithoutExtension($u) + ".obj")
             $olog = "$log.$u.txt"
             if ($Tool -eq "ow") {
-                $code = Invoke-Quiet { & wcl386.exe -zq -w3 -we -bt=nt -c @Opt @($T.Incs | ForEach-Object { "-i=$_" }) "-fo=$o" $src *> $olog; $LASTEXITCODE }
+                $code = Invoke-Quiet { Invoke-HostBuildTool "wcl386.exe" (@("-zq", "-w3", "-we", "-bt=nt", "-c") + $Opt + @($T.Incs | ForEach-Object { "-i=$_" }) + @("-fo=$o", $src)) $olog *> $olog; $LASTEXITCODE }
             } else {
-                $code = Invoke-Quiet { & cl.exe /nologo /W3 /WX /c @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fo$o" $src *> $olog; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $olog)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $olog, (Get-CompilerFault $olog)); & cl.exe /nologo /W3 /WX /c @Opt @($T.Incs | ForEach-Object { "/I$_" }) "/Fo$o" $src *> $olog }; $LASTEXITCODE }
+                $code = Invoke-Quiet { Invoke-HostBuildTool "cl.exe" (@("/nologo", "/W3", "/WX", "/c") + $Opt + @($T.Incs | ForEach-Object { "/I$_" }) + @("/Fo$o", $src)) $olog *> $olog; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $olog)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $olog, (Get-CompilerFault $olog)); Invoke-HostBuildTool "cl.exe" (@("/nologo", "/W3", "/WX", "/c") + $Opt + @($T.Incs | ForEach-Object { "/I$_" }) + @("/Fo$o", $src)) $olog *> $olog }; $LASTEXITCODE }
             }
             if ($code -ne 0 -or -not (Test-Path -LiteralPath $o) -or
                 (Select-String -LiteralPath $olog -Pattern "warning|Warning!" -Quiet)) {
@@ -508,7 +508,7 @@ function Run-One {
     param([string]$Exe, [int]$Seconds = 0)
     $bound = if ($Seconds -gt 0) { @("-RdcuTimeoutSec", $Seconds) } else { @() }
     $text = @(Invoke-SuiteTestImage $Exe @bound)
-    return @{ Code = $LASTEXITCODE; Text = $text; TimedOut = $LASTEXITCODE -eq -2 }
+    return @{ Code = $LASTEXITCODE; Text = $text; TimedOut = $HostSuiteTimedOut }
 }
 
 function Run-Leg {

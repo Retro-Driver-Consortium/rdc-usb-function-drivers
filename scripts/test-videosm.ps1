@@ -322,10 +322,10 @@ function Test-Kit {
     try {
         $env:INCLUDE = ""
         $ErrorActionPreference = "Continue"
-        & "$vc\CL.EXE" @cf @inc "/Fo$obj" $File *> $log
+        Invoke-HostBuildTool "$vc\CL.EXE" ($cf + $inc + @("/Fo$obj", $File)) $log *> $log
         if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) {
             Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log))
-            & "$vc\CL.EXE" @cf @inc "/Fo$obj" $File *> $log
+            Invoke-HostBuildTool "$vc\CL.EXE" ($cf + $inc + @("/Fo$obj", $File)) $log *> $log
         }
         $rc = $LASTEXITCODE
     } finally {
@@ -339,7 +339,7 @@ function Test-Kit {
         return $false
     }
     $ErrorActionPreference = "Continue"
-    $sym = @(& "$vc\DUMPBIN.EXE" /symbols $obj 2>&1 | ForEach-Object { "$_" })
+    $sym = @(Invoke-HostBuildTool "$vc\DUMPBIN.EXE" @("/symbols", $obj) $log 2>&1 | ForEach-Object { "$_" })
     $dumpRc = $LASTEXITCODE
     $ErrorActionPreference = $old
     if ($dumpRc -ne 0) { Write-Host "kit: DUMPBIN failed, exit $dumpRc"; return $false }

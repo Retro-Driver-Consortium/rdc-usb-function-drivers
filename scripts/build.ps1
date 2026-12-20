@@ -206,8 +206,8 @@ if ($Jobs -lt 1) {
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $PS = (Get-Process -Id $PID).Path
 $reviewModes = @{}
+. (Join-Path $PSScriptRoot "review.ps1")
 if ($Review) {
-    . (Join-Path $PSScriptRoot "review.ps1")
     $reviewFamily = Select-ReviewRotation (Join-Path $Root "out/review-rotation.txt") $ReviewCompiler
     Write-Host "REVIEW MODE: one compiler ($reviewFamily), altered copies for the touched classes only; this run is NOT the gate"
     if (-not $PSBoundParameters.ContainsKey("ReviewFiles")) {
@@ -344,7 +344,7 @@ function Script-Step {
     param([string]$Script, [string[]]$Arguments = @())
     $path = Join-Path $PSScriptRoot $Script
     # -AlterJobs, given, is handed to each suite that takes it.
-    if ($AlterJobs -gt 0 -and (Select-String -LiteralPath $path -Pattern '^\s*\[int\]\$AlterJobs = 0$' -Quiet)) {
+    if ($AlterJobs -gt 0 -and (Test-SuiteAlterJobs $path)) {
         $Arguments = @($Arguments) + @("-AlterJobs", "$AlterJobs")
     }
     $mode = ""

@@ -429,7 +429,7 @@ $Mutants = @(
        Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&$NL                 AcFindEpAfter(a, type, in, first) < 0))) {$NL", "            (void)first;$NL            (void)second;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
     @{ Name = "run-not-rechecked"; File = "rdcusrpt.c"; Rule = "a run that makes what was owed after its session closed";
        Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)")) },
-    @{ Name = "run-beside-run"; Hang = $true; File = "rdcusrpt.c"; Rule = "a run begun beside another";
+    @{ Name = "run-beside-run"; Hang = $true; HangIn = "rdcusrte"; File = "rdcusrpt.c"; Rule = "a run begun beside another";
        Edits = @(, @("if (!p->Open || p->Closing || p->RunActive) {", "if (!p->Open || p->Closing) {")) },
     @{ Name = "token-ignored"; File = "rdcusrpt.c"; Rule = "a stale token taken for the run in progress";
        Edits = @(, @("p->RunActive && run == p->Run);", "p->RunActive);")) },
@@ -457,7 +457,7 @@ $Mutants = @(
        Edits = @(, @("    if (!p->KeepMem)`r`n        RdcuClMemFree(p);", "    RdcuClMemFree(p);")) },
     @{ Name = "held-resubmitted"; File = "rdcusrpt.c"; Rule = "a read whose bytes the session has not taken submitted again";
        Edits = @(, @("if (x->Busy || x->Going || x->Held || x->Kept)", "if (x->Busy || x->Going || x->Kept)")) },
-    @{ Name = "rx-no-kick"; Hang = $true; File = "rdcusrpt.c"; Rule = "a full session offered its bytes again unasked";
+    @{ Name = "rx-no-kick"; Hang = $true; HangIn = "rdcusrte"; File = "rdcusrpt.c"; Rule = "a full session offered its bytes again unasked";
        Edits = @(, @("                    p->RxFull = TRUE;   /*", "                    p->RxFull = FALSE;   /*")) },
     @{ Name = "purge-in-use"; File = "rdcusrpt.c"; Rule = "a purge during a delivery that does not drop the rest";
        Edits = @(, @("            if (&p->In[i] == p->RxInUse)`r`n                p->In[i].Drop = 1;`r`n            else", "            if (&p->In[i] == p->RxInUse)`r`n                continue;`r`n            else")) },
@@ -612,7 +612,13 @@ function Invoke-Tests {
             $o = @(Invoke-SuiteTestImage $exe @bound)
             $rc = $LASTEXITCODE
         } finally { Exit-TestLock $exe }
-        if ($rc -eq -2) { $script:How = "$($t.Name) timed out"; return 1 }
+        if ($HostSuiteTimedOut) {
+            if (-not $Quiet -or -not $HostSuiteCopy['Hang'] -or $HostSuiteCopy['HangIn'] -cne $t.Name) {
+                throw "Unexpected test program timeout: $exe"
+            }
+            $script:How = "$($t.Name) timed out"
+            return 1
+        }
         $ErrorActionPreference = "Stop"
         if (-not $Quiet) {
             $o | ForEach-Object { Write-Host "   $_" }
@@ -665,8 +671,8 @@ foreach ($c in $Compiler) {
             $obj = Join-Path $strict ($f -replace "\.c$", ".obj")
             if (Test-Path -LiteralPath $obj) { Remove-Item -LiteralPath $obj }
             $ErrorActionPreference = "Continue"
-            if ($c -eq "ow") { $o = @(& wcc386.exe -zq -wx -we -bt=nt "-i=$Core" "-i=$Root\src\include" "-fo=$obj" $Files[$f] 2>&1 | ForEach-Object { "$_" }) }
-            else { & cl.exe -nologo -c -W4 /WX "-I$Core" "-I$Root\src\include" "-Fo$obj" $Files[$f] *> "$obj.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$obj.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$obj.log", (Get-CompilerFault "$obj.log")); & cl.exe -nologo -c -W4 /WX "-I$Core" "-I$Root\src\include" "-Fo$obj" $Files[$f] *> "$obj.log" }; $o = @(Get-Content -LiteralPath "$obj.log") }
+            if ($c -eq "ow") { $o = @(Invoke-HostBuildTool "wcc386.exe" @("-zq", "-wx", "-we", "-bt=nt", "-i=$Core", "-i=$Root\src\include", "-fo=$obj", $Files[$f]) "$obj.log" 2>&1 | ForEach-Object { "$_" }) }
+            else { Invoke-HostBuildTool "cl.exe" @("-nologo", "-c", "-W4", "/WX", "-I$Core", "-I$Root\src\include", "-Fo$obj", $Files[$f]) "$obj.log" *> "$obj.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$obj.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$obj.log", (Get-CompilerFault "$obj.log")); Invoke-HostBuildTool "cl.exe" @("-nologo", "-c", "-W4", "/WX", "-I$Core", "-I$Root\src\include", "-Fo$obj", $Files[$f]) "$obj.log" *> "$obj.log" }; $o = @(Get-Content -LiteralPath "$obj.log") }
             $rc = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             $said = @($o | Where-Object { $_ -match "warning|Warning!|error|Error!" })
@@ -722,7 +728,10 @@ foreach ($c in $Compiler) {
     }
 }
 if (-not $NoMutants -and $Compiler -contains "msvc6") {
-    & (Join-Path $PSScriptRoot "test-srnt.ps1") -TimeoutSec $TimeoutSec -MutantTimeoutSec $MutantTimeoutSec -MutantRecipes $UpperMutants -AlterJobs $AltJobs -Out (Join-Path $Out "upper")
+    Invoke-HostNestedSuite (Join-Path $PSScriptRoot "test-srnt.ps1") @{
+        TimeoutSec = $TimeoutSec; MutantTimeoutSec = $MutantTimeoutSec; MutantRecipes = $UpperMutants
+        AlterJobs = $AltJobs; Out = (Join-Path $Out "upper")
+    }
     if ($LASTEXITCODE -ne 0) { $bad = $true }
 }
 if ($bad) { exit 1 }

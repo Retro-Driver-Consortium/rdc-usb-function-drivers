@@ -606,10 +606,10 @@ if (-not $NoLegs) {
             try {
                 $env:PATH = "$cpath;$oldPath"
                 $env:INCLUDE = ""; $env:LIB = ""
-                & $cexe @($cargs) "/Fo$obj" $src *> $log
+                Invoke-HostBuildTool $cexe (@($cargs) + @("/Fo$obj", $src)) $log *> $log
                 if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) {
                     Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log))
-                    & $cexe @($cargs) "/Fo$obj" $src *> $log
+                    Invoke-HostBuildTool $cexe (@($cargs) + @("/Fo$obj", $src)) $log *> $log
                 }
                 $rc = $LASTEXITCODE
             } finally {

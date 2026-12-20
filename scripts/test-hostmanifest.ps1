@@ -67,7 +67,7 @@ for index, name in enumerate(names):
     [IO.File]::WriteAllLines($list, [string[]]$files)
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $said = @(& $python -I -B $driver $PSScriptRoot $list 2>&1 | ForEach-Object { "$_" })
+    $said = @(Invoke-HostBuildTool $python @("-I", "-B", $driver, $PSScriptRoot, $list) (Join-Path $Out "reference") 2>&1 | ForEach-Object { "$_" })
     $code = $LASTEXITCODE
     $ErrorActionPreference = $old
     Check "reference completed successfully" ($code -eq 0 -and $said.Count -eq $script:Queue.Count)
@@ -117,7 +117,7 @@ try {
         $images["msvc6"] = $exe
         $bare = Join-Path $Out "msvc6-nomanifest.exe"
         $ErrorActionPreference = "Continue"
-        & cl.exe -nologo "-Fe$bare" "-Fo$Out\msvc6n-" $src *> (Join-Path $Out "msvc6n.log")
+        Invoke-HostBuildTool "cl.exe" @("-nologo", "-Fe$bare", "-Fo$Out\msvc6n-", $src) (Join-Path $Out "msvc6n.log") *> (Join-Path $Out "msvc6n.log")
         $code = $LASTEXITCODE
         $ErrorActionPreference = "Stop"
         if ($code -ne 0) { throw "msvc6 build of the image without a manifest failed" }
