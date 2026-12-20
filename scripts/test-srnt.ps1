@@ -245,15 +245,15 @@ $Mutants = @(
        Old = "if (!p->PacketStatus || (state & UCIF_SS_RX_LOST))";
        New = "if (!p->PacketStatus)" },
     @{ Name = "break-quotes-nonzero-tail"; File = "rdcusrnt.c";
-       Old = "if (n + 1 != len || data[n] != 0)"; New = "if (n + 1 != len)" },
+       Old = "if (!p->CharacterStatus && (n + 1 != len || data[n] != 0))"; New = "if (!p->CharacterStatus && n + 1 != len)" },
     @{ Name = "purge-leaves-xoff"; File = "rdcusrnt.c";
        Old = "            NtEndXoff(p, STATUS_CANCELLED, &done);`r`n"; New = "" },
     @{ Name = "chars-accept-escape"; File = "rdcusrnt.c";
        Old = "if (escape && (escape == cand.XonChar || escape == cand.XoffChar))";
        New = "if (escape && escape == cand.XonChar && escape == cand.XoffChar)" },
     @{ Name = "xoff-counts-flow"; File = "rdcusrnt.c";
-       Old = "    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))`r`n        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);`r`n    NtXoffReceive(p, len);";
-       New = "    NtXoffReceive(p, len);`r`n    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING)))`r`n        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);" },
+       Old = "    /* An errored byte will be quoted as data, even if it equals XON or XOFF. */`r`n    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING |`r`n                                    (p->CharacterStatus ? AC_SS_BREAK : 0))))`r`n        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);`r`n    NtXoffReceive(p, len);";
+       New = "    NtXoffReceive(p, len);`r`n    /* An errored byte will be quoted as data, even if it equals XON or XOFF. */`r`n    if (p->Escape == 0 || !(state & (AC_SS_PARITY | AC_SS_FRAMING |`r`n                                    (p->CharacterStatus ? AC_SS_BREAK : 0))))`r`n        len = AcRxFilter(&p->Dcb, &p->Flow, data, len, &actions);" },
     @{ Name = "xoff-ignores-insert"; File = "rdcusrnt.c";
        Old = "        NtXoffReceive(p, n - (len && lsr != 0));`r`n"; New = "" },
     @{ Name = "rx80-level"; File = "rdcusrnt.c";
@@ -308,7 +308,7 @@ $Mutants = @(
     @{ Name = "minport-ignored"; File = "rdcusrwd.c"; Old = "        d->MinPort = v[WD_SET_MINPORT];"; New = "        ;" },
     @{ Name = "no-leaving"; File = "rdcusrwd.c"; Old = "        d->Side->Leaving(d, d->Ports[i]);"; New = "        ;" },
     @{ Name = "vx-leaving-admits"; File = "rdcusrvp.c"; Old = "    VP_LOCK(f);`r`n    s->Admit = VP_ADMIT_SHUT;"; New = "    VP_LOCK(f);`r`n    s->Admit = VP_ADMIT_OPEN;" },
-    @{ Name = "event-no-gate"; File = "rdcusrvp.c"; Old = "    if (VpEnter(p)) {"; New = "    if (VpEnter(p) || !p->Closing) {" },
+    @{ Name = "event-no-gate"; File = "rdcusrvp.c"; Old = "    if (VpEnter(p)) {`r`n        for (;;) {"; New = "    if (VpEnter(p) || !p->Closing) {`r`n        for (;;) {" },
     @{ Name = "vx-ignore-repeated-add"; File = "rdcusrvp.c"; Old = "if (name && RdcuVxAddPort(ref, name))"; New = "if (name && number > VpMaxAdded && RdcuVxAddPort(ref, name))" },
     @{ Name = "vx-add-holds-lock"; File = "rdcusrvp.c";
        Old = "    if (name && RdcuVxAddPort(ref, name)) {`r`n        VP_LOCK(f);`r`n        if (number > VpMaxAdded)`r`n            VpMaxAdded = number;`r`n        VP_UNLOCK(f);`r`n    }";
