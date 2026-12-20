@@ -28,9 +28,13 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 #include "rdcusrvp.h"
+/* COMM.DRV keeps its 16-bit event structure in the shared arena.
+   The shadow must be in that arena, above or at its base and below the
+   system area at 0xc0000000. */
+#define VP_SHARED_BASE 0x80000000UL
 #define VP_KERNEL_BASE 0xc0000000UL
 
-/* Host fixtures map synthetic ring-0 addresses to ordinary test buffers. */
+/* Host fixtures map synthetic addresses to ordinary test buffers. */
 #ifdef RDCUSR_VX_HOST
 extern AC_U8 *RdcuVpHostBytes(AC_U32 address);
 #define VP_BYTES(address) RdcuVpHostBytes(address)
@@ -99,6 +103,13 @@ struct RdcuSrVxPort {
     AC_UPTR         OwnRx, OwnTx;
     AC_U32          OwnRxSize, OwnTxSize;
 };
+
+#ifdef RDCUSR_VX_HOST
+int RdcuVpHostUsesOwnShadow(const RDCUSR_VX_PORT *p)
+{
+    return p->pMsr == &p->Pd.bMSRShadow;
+}
+#endif
 
 static VP_SLOT VpSlots[RDCUSR_VX_NAMES];
 /* VCOMM retains these addresses even after a port leaves or is renamed. */
@@ -841,6 +852,7 @@ static int RDCUSR_VXCC PortClose(RDCUSR_VX_PORT *p)
 
     VP_LOCK(f);
     p->Closing = 1;
+    p->pMsr = &p->Pd.bMSRShadow;
     eh = p->EventHandle;
     p->EventHandle = 0;
     th = p->TimeoutHandle;
@@ -932,12 +944,18 @@ static int RDCUSR_VXCC PortSetModemStatusShadow(RDCUSR_VX_PORT *p, AC_U8 *msr)
 {
     AC_U32 f;
     AC_UPTR address = (AC_UPTR)msr;
+    AC_U8 *target = &p->Pd.bMSRShadow;
+
+    /* The DDK does not list the page-table service as callable with
+       interrupts disabled. COMM.DRV keeps the event structure fixed until
+       CloseComm, and the Windows 98 DDK serial sample writes through this
+       address at interrupt time without another check. PortClose detaches it. */
+    if (address >= VP_SHARED_BASE && address < VP_KERNEL_BASE &&
+        RdcuVxPagePresent((unsigned long)(address >> 12)))
+        target = VP_BYTES((AC_U32)address);
 
     VP_LOCK(f);
-    if (address >= VP_KERNEL_BASE && RdcuVxPagePresent((unsigned long)(address >> 12)))
-        p->pMsr = VP_BYTES((AC_U32)address);
-    else
-        p->pMsr = &p->Pd.bMSRShadow;
+    p->pMsr = target;
     *p->pMsr = p->Pd.bMSRShadow;
     VP_UNLOCK(f);
     return UvOk(p);

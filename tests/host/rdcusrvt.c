@@ -100,7 +100,10 @@ void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle)
 }
 
 
+#define STUB_SHARED_BASE 0x80000000UL
 #define STUB_BASE 0xc0000000UL
+static AC_U8 g_stubShared[0x4000];
+static AC_U8 g_stubBelowShared;
 static AC_U32 g_stubAbsentPage;
 static AC_U8 g_stubImage[0x4000];
 
@@ -108,6 +111,9 @@ static int RDCUSR_VXCC StubPage(unsigned long page);
 
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {
+    CHECK(g_irq == 0);
+    if (page >= (STUB_SHARED_BASE >> 12) && page < (STUB_SHARED_BASE >> 12) + 4)
+        return page != g_stubAbsentPage;
     if (page >= 0xc0000UL)
         return StubPage(page);
     return page > 1 && page != 0xFFFFFUL;
@@ -293,10 +299,17 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
     return 0;
 }
 
+extern int RdcuVpHostUsesOwnShadow(const RDCUSR_VX_PORT *p);
+static RDCUSR_VX_PORT *g_checkShadowOnClose;
+
 long RdcuSrClose(RDCUSR_PORT *port, unsigned long run)
 {
     FAKE *f = F(port);
     Entry(port);
+    if (g_checkShadowOnClose != NULL) {
+        CHECK(RdcuVpHostUsesOwnShadow(g_checkShadowOnClose));
+        f->Cb.SerialState(f->Cb.Context, 4, AC_SS_DCD);
+    }
     f->CloseRun = run;
     f->Open = 0;
     f->Closes++;
@@ -944,8 +957,9 @@ static void TestProps(RDCUSR_VX_PORT *p)
 {
     RDCUSR_VX_COMMPROP cp;
     AC_U32 e = 9, ms = 0, maxCom = 0;
-    AC_U8 *shadow = &g_stubImage[0x3000];
-    AC_U8 *shadowAddress = (AC_U8 *)(AC_UPTR)(STUB_BASE + 0x3000);
+    AC_U8 *shadow = &g_stubShared[0x3000];
+    AC_U8 *systemShadow = g_stubImage;
+    AC_U8 *shadowAddress = (AC_U8 *)(AC_UPTR)(STUB_SHARED_BASE + 0x3000);
 
     CHECK(Fn(p)->EscapeFunction(p, 7, 0, NULL) == 1);
     CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 11);
@@ -964,13 +978,24 @@ static void TestProps(RDCUSR_VX_PORT *p)
     CHECK(*shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD));
 
     CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
-    g_stubAbsentPage = (STUB_BASE + 0x3000) >> 12;
+    g_stubAbsentPage = (STUB_SHARED_BASE + 0x3000) >> 12;
     *shadow = 0xFF;
     CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
     CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS && *shadow == 0xFF);
     g_core[0].Cb.SerialState(g_core[0].Cb.Context, 3, AC_SS_DSR);
     CHECK(*shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
     g_stubAbsentPage = 0;
+
+    *systemShadow = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, (AC_U8 *)(AC_UPTR)STUB_BASE) == 1);
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 4, AC_SS_DCD);
+    CHECK(*systemShadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD));
+
+    g_stubBelowShared = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, (AC_U8 *)(AC_UPTR)(STUB_SHARED_BASE - 1)) == 1);
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 5, AC_SS_DSR);
+    CHECK(g_stubBelowShared == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
 
     CHECK(Fn(p)->GetProperties(p, &cp) == 1);
     CHECK(cp.wPacketLength == sizeof(cp) && cp.dwServiceMask == RDCUSR_VX_SP_SERIALCOMM);
@@ -1007,13 +1032,20 @@ static void TestCloseFlush(RDCUSR_VX_PORT *p)
     unsigned long err;
     AC_DCB d;
 
+    AC_U8 shadowBeforeClose;
+
+    CHECK(Fn(p)->SetModemStatusShadow(p, (AC_U8 *)(AC_UPTR)STUB_SHARED_BASE) == 1);
+    shadowBeforeClose = g_stubShared[0];
     /* what the side's queue holds goes first, with the close's places */
     CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETBREAK, 0, NULL) == 1);
     memset(&d, 0, sizeof(d));
     d.BaudRate = 1200;
     CHECK(Fn(p)->SetCommState(p, &d, AC_mBaudRate) == 1);
     CHECK(Pending() == 1);
+    g_checkShadowOnClose = p;
     CHECK(Fn(p)->Close(p) == 1);
+    g_checkShadowOnClose = NULL;
+    CHECK(g_stubShared[0] == shadowBeforeClose);
     CHECK(g_evCancels >= 1 && Pending() == 0);
     CHECK(f->Ops == ops0 + 1 && f->Op[ops0].Op == (UCOP_BREAK | UCOP_F_CLOSING));
     CHECK(f->LastDcb.BaudRate == 1200);
@@ -1292,6 +1324,10 @@ static unsigned int g_pageQueries, g_pagesAtRead;
 
 AC_U8 *RdcuVpHostBytes(AC_U32 address)
 {
+    if (address >= STUB_SHARED_BASE && address - STUB_SHARED_BASE < sizeof(g_stubShared))
+        return g_stubShared + (address - STUB_SHARED_BASE);
+    if (address == STUB_SHARED_BASE - 1)
+        return &g_stubBelowShared;
     CHECK(address >= STUB_BASE && address - STUB_BASE < sizeof(g_stubImage));
     g_pagesAtRead = g_pageQueries;
     return g_stubImage + (address - STUB_BASE);

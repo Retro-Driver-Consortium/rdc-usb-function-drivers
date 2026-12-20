@@ -68,6 +68,24 @@ $Mutants = @(
        Old = '    *p->pMsr = p->Pd.bMSRShadow;';
        New = "    *p->pMsr = p->Pd.bMSRShadow;`r`n    p->Pd.dwClientEventMask = (AC_U32)(AC_UPTR)msr;";
        Expected = 'Pd(p)->dwClientEventMask == AC_EV_CTS' },
+    @{ Name = "modem-shadow-no-upper-bound"; File = "rdcusrvp.c";
+       Old = ' && address < VP_KERNEL_BASE'; New = '';
+       Expected = '*systemShadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD)' },
+    @{ Name = "modem-shadow-no-lower-bound"; File = "rdcusrvp.c";
+       Old = 'address >= VP_SHARED_BASE && '; New = '';
+       Expected = 'g_stubBelowShared == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR)' },
+    @{ Name = "modem-shadow-no-page-check"; File = "rdcusrvp.c";
+       Old = "address < VP_KERNEL_BASE &&`r`n        RdcuVxPagePresent((unsigned long)(address >> 12))";
+       New = 'address < VP_KERNEL_BASE';
+       Expected = 'Pd(p)->dwClientEventMask == AC_EV_CTS && *shadow == 0xFF' },
+    @{ Name = "modem-shadow-page-check-locked"; File = "rdcusrvp.c";
+       Old = "    if (address >= VP_SHARED_BASE && address < VP_KERNEL_BASE &&`r`n        RdcuVxPagePresent((unsigned long)(address >> 12)))`r`n        target = VP_BYTES((AC_U32)address);`r`n`r`n    VP_LOCK(f);";
+       New = "    VP_LOCK(f);`r`n    if (address >= VP_SHARED_BASE && address < VP_KERNEL_BASE &&`r`n        RdcuVxPagePresent((unsigned long)(address >> 12)))`r`n        target = VP_BYTES((AC_U32)address);";
+       Expected = 'g_irq == 0' },
+    @{ Name = "modem-shadow-close-keeps-target"; File = "rdcusrvp.c";
+       Old = "    p->Closing = 1;`r`n    p->pMsr = &p->Pd.bMSRShadow;";
+       New = '    p->Closing = 1;';
+       Expected = 'RdcuVpHostUsesOwnShadow(g_checkShadowOnClose)' },
     @{ Name = "vx-control-low"; File = "rdcusrvp.c";
        Old = "control < VP_KERNEL_BASE || control >"; New = "control >" },
     @{ Name = "vx-control-wrap"; File = "rdcusrvp.c";

@@ -347,4 +347,18 @@ Read in QEMU with UHCI and the base images w98se-nonusb and winme-stock-base, fr
 - **High COM number run (14 checks), no-continuity run (17) and trace run (38 checks):** passed.
 - **Collision run (15 checks):** a standard ISA COM3 is made by a registry import before the second boot (the system installs it from its own port INF); the adapter's port then takes another number, the echo works and the standard port keeps COM3.
 
-The first Windows 98 hand-over entries could not be read through the dynamic data key (values written there read back as error 1011), so the entry is published under the driver's own key in the local machine hive. The first 16-bit open froze the system with an invalid opcode at a low address: VCOMM calls `PortSetModemStatusShadow` with the port and the shadow address, and the side had read a third argument; a 16-bit open now passes (record 0038, section 11.9). A write fault on the standard COM1 seen on an earlier base image (win98-clean) came from that image, not from this driver; the two bases above do not show it.
+The first Windows 98 hand-over entries could not be read through the dynamic data key (values written there read back as error 1011), so the entry is published under the driver's own key in the local machine hive. The first 16-bit open froze the system with an invalid opcode at a low address: VCOMM calls `PortSetModemStatusShadow` with the port and the shadow address, and the side had read a third argument. In a 16-bit open on Windows 98 SE and ME, the shadow address was 35 bytes after the event word address in COMM.DRV's shared arena (record 0038, section 11.9).
+
+Host vectors cover the initial and later writes to a present shared page, fallback for NULL, a present page at the system boundary, a present page below the shared arena, and an absent shared page. They also check that the page query runs with interrupts enabled, that the client event mask is kept and that close detaches the old target.
+
+The shared-page initialization check failed with the old guard on all three
+upper-side compiler legs. With the fix, each leg passed 134 NT, 2517 VCOMM
+and 7462 front-end checks. All 162 altered copies were caught, including the
+copies that remove either bound, omit the page query, move it under the
+interrupt lock or leave the shadow attached at close. The serial core suite
+passed on MSVC 6.0, Open Watcom and WDK 7.1 amd64. The front-end and VCOMM probe
+builds passed their import checks.
+
+The 16-bit modem line change reading after the fix is pending.
+
+A write fault on the standard COM1 seen on an earlier base image (win98-clean) came from that image, not from this driver; the two bases above do not show it.
