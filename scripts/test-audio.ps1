@@ -73,6 +73,8 @@ $Part = @($Part | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
 foreach ($x in $Compiler) { if ($AllCompilers -cnotcontains $x) { Write-Host "test-audio.ps1: no compiler '$x' ($($AllCompilers -join ', '))"; exit 1 } }
 foreach ($x in $Part) { if ($AllParts -cnotcontains $x) { Write-Host "test-audio.ps1: no part '$x' ($($AllParts -join ', '))"; exit 1 } }
 if ($Compiler.Count -eq 0 -or $Part.Count -eq 0) { Write-Host "test-audio.ps1: no compiler or no part"; exit 1 }
+. (Join-Path $PSScriptRoot "review.ps1")
+$Compiler = Select-ReviewCompiler $Compiler $PSBoundParameters.ContainsKey("Compiler")
 if ($Part -contains "codegen" -and -not ($Compiler -like "msvc6*")) {
     $missingParts = @($AllParts | Where-Object { $Part -notcontains $_ })
     if ($missingParts.Count -gt 0) {

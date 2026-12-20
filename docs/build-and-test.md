@@ -232,6 +232,35 @@ the `rdcuuac1.sys` test driver.
 
 `scripts/build.ps1 -SelfTest` also checks missing-file diagnostics and manifest sets and rejection of unknown images. It shows that it stops: a step that fails ends the run and no later step runs, and a non-ASCII byte planted in a scratch tree stops a build at its text check before its next step.
 
+### Review mode
+
+Use `scripts/build.ps1 -Review` for quick checks during review. Use
+`-ShowPlan` with it to see the compiler family and the altered-copy
+mode of each host suite. Review mode is never the gate.
+
+Review mode alternates between MSVC 6 and Open Watcom for host suites
+with a compiler list. It starts with MSVC 6 and records the last choice
+in `out/review-rotation.txt`. Use `-ReviewCompiler msvc` or
+`-ReviewCompiler ow` to choose a family without updating that file.
+The plan also advances the rotation unless you force a family.
+Entries for other compiler families in a suite's list, such as WDK x64,
+are kept. Suites with a fixed toolchain and driver image builds still
+use their configured toolchains.
+
+All unaltered host tests run. A suite that supports `-NoMutants` gets the
+switch when none of its named paths, its own script or the shared code
+and test machinery changed. Checks, arrival checks and self-tests run
+as usual.
+
+The changed paths come from the diff against the merge-base of HEAD
+with `0.2.0.0` (or `main` if that branch is absent), the diff against
+HEAD and the untracked files Git does not ignore. Use `-ReviewBase <rev>`
+to compare directly against another revision, or `-ReviewFiles <paths>`
+to supply the changed paths without querying Git.
+
+Run the gate with `scripts/build.ps1` and leave `RDCU_REVIEW` unset.
+The gate refuses to start when that variable is set.
+
 ## The checks
 
 Each check also runs on its own and has a `-SelfTest` that plants faults.

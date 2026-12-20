@@ -53,6 +53,8 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 if (-not $env:RDCU_NT4DDK) { $kitDir = Join-Path $Root "tools\nt4ddk"; if (Test-Path -LiteralPath (Join-Path $kitDir "inc\ntddk.h")) { $env:RDCU_NT4DDK = $kitDir } }
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
+. (Join-Path $PSScriptRoot "review.ps1")
+$Compiler = Select-ReviewCompiler $Compiler $PSBoundParameters.ContainsKey("Compiler")
 if ($Out -eq "") { $Out = Join-Path $Root "out\video-test" }
 $Out = Resolve-HostTestOut $Out
 

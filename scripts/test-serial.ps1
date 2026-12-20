@@ -65,6 +65,8 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 # RDCU_WDK71 wins when set; else tools\WinDDK71 (the amd64 legs run without an environment variable).
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 . (Join-Path $PSScriptRoot "testcache.ps1")
+. (Join-Path $PSScriptRoot "review.ps1")
+$Compiler = Select-ReviewCompiler $Compiler $PSBoundParameters.ContainsKey("Compiler")
 if ($Out -eq "") { $Out = Join-Path $Root "out\serial-test" }
 $Out = Resolve-HostTestOut $Out
 

@@ -68,6 +68,8 @@ if ($W2kDdk -eq "") { $W2kDdk = $env:RDCU_W2KDDK }
 if ($Nt4Ddk -eq "") { $Nt4Ddk = $env:RDCU_NT4DDK }
 if ($Wdk -eq "") { $Wdk = $env:RDCU_WDK71 }
 . (Join-Path $PSScriptRoot "testcache.ps1")
+. (Join-Path $PSScriptRoot "review.ps1")
+$Compiler = Select-ReviewCompiler $Compiler $PSBoundParameters.ContainsKey("Compiler")
 if ($Out -eq "") { $Out = Join-Path $Root "out\contract-test" }
 $Out = Resolve-HostTestOut $Out
 

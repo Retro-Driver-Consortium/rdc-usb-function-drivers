@@ -84,6 +84,12 @@
 #       [-WdmFreeDir <usb-wdm-free clone>] [-WinWdmDir <rdc-winwdm checkout>]
 #       [-NoImages] [-SelfTest] [-ListSuites] [-AlterJobs N] [-Jobs N]
 #       [-StepTimes <file>] [-ShowPlan] [-StepsFile <file>]
+#       [-Review] [-ReviewBase <rev>] [-ReviewFiles <paths>] [-ReviewCompiler <msvc|ow>]
+#
+# -Review runs quick host checks with a rotating compiler family and altered
+# copies for touched suites. -ReviewBase selects the comparison revision,
+# -ReviewFiles supplies the changed paths directly, and -ReviewCompiler
+# forces a family for this run. Review mode is never the gate.
 #
 # The base types are in src/include/rdcutypes.h (record 0051).
 # -WdmFreeDir: the clone of usb-wdm-free that uac1's host test and
@@ -144,8 +150,26 @@ param(
     [string]$StepLog = "",
     [string]$StepsFile = "",
     [string]$StepTimes = "",
-    [switch]$ShowPlan
+    [switch]$ShowPlan,
+    [switch]$Review,
+    [string]$ReviewBase = "",
+    [string[]]$ReviewFiles = @(),
+    [string]$ReviewCompiler
 )
+
+if ($RunStep -eq 0 -and -not $Review -and (Test-Path Env:\RDCU_REVIEW)) {
+    Write-Host "build.ps1: RDCU_REVIEW is set; the gate does not run in review mode (unset it)"
+    exit 2
+}
+if ($Review -and ($SelfTest -or $ListSuites -or $PSBoundParameters.ContainsKey("StepsFile") -or $RunStep -ne 0)) {
+    Write-Host "build.ps1: -Review does not go with -SelfTest, -ListSuites, -StepsFile or a nonzero -RunStep"
+    exit 2
+}
+
+if ($PSBoundParameters.ContainsKey("ReviewCompiler") -and $ReviewCompiler -notin @("msvc", "ow")) {
+    Write-Host "build.ps1: -ReviewCompiler must be msvc or ow"
+    exit 2
+}
 
 if ($RunStep -gt 0) {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -165,6 +189,16 @@ if ($Jobs -lt 1) {
 }
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $PS = (Get-Process -Id $PID).Path
+$reviewModes = @{}
+$reviewWorker = $RunStep -gt 0 -and $env:RDCU_REVIEW -eq "1"
+if ($Review) {
+    . (Join-Path $PSScriptRoot "review.ps1")
+    $reviewFamily = Select-ReviewRotation (Join-Path $Root "out/review-rotation.txt") $ReviewCompiler
+    Write-Host "REVIEW MODE: one compiler ($reviewFamily), altered copies for the touched classes only; this run is NOT the gate"
+    if (-not $PSBoundParameters.ContainsKey("ReviewFiles")) {
+        $ReviewFiles = @(Get-ReviewChangedFiles $Root $ReviewBase)
+    }
+}
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
@@ -224,6 +258,18 @@ function Invoke-Native {
         }
         return 0
     }
+    # These checks exercise the ordinary build entry points in child processes.
+    $reviewCheck = $env:RDCU_REVIEW -eq "1" -and $Arguments.Count -ge 2 -and
+        (($Exe -eq "python" -and $Arguments[0] -eq "-B" -and
+          [IO.Path]::GetFileName($Arguments[1]) -eq "check-suites.py") -or
+         ($Exe -eq $PS -and $Arguments.Count -ge 5 -and $Arguments[3] -eq "-File" -and
+          [IO.Path]::GetFileName($Arguments[4]) -eq "test-stepsched.ps1"))
+    if ($reviewCheck) {
+        $savedReview = $env:RDCU_REVIEW
+        $savedCompiler = $env:RDCU_REVIEW_COMPILER
+        $env:RDCU_REVIEW = $null
+        $env:RDCU_REVIEW_COMPILER = $null
+    }
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
@@ -234,6 +280,10 @@ function Invoke-Native {
         return $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $old
+        if ($reviewCheck) {
+            $env:RDCU_REVIEW = $savedReview
+            $env:RDCU_REVIEW_COMPILER = $savedCompiler
+        }
     }
 }
 
@@ -276,9 +326,21 @@ function Script-Step {
     if ($AlterJobs -gt 0 -and (Select-String -LiteralPath $path -Pattern '^\s*\[int\]\$AlterJobs = 0$' -Quiet)) {
         $Arguments = @($Arguments) + @("-AlterJobs", "$AlterJobs")
     }
+    $mode = ""
+    if ($Review -and $Script -match '(^|[\\/])test-.+\.ps1$' -and
+        (Select-String -LiteralPath $path -Pattern '^[^#]*\[switch\]\s*\$NoMutants\b' -Quiet)) {
+        $mode = if (Get-ReviewTouched $path $Root $ReviewFiles) { "with altered copies" } else { "-NoMutants" }
+        $reviewModes[$Script] = $mode
+    }
+    if ($mode -eq "-NoMutants" -or
+        ($reviewWorker -and ($env:RDCU_REVIEW_SKIP_MUTANTS -split ';') -contains $Script)) {
+        $Arguments += "-NoMutants"
+    }
     $native = ${function:Invoke-Native}
     $exe = $PS
-    return { & $native $exe (@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $path) + $Arguments) }.GetNewClosure()
+    $run = { & $native $exe (@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $path) + $Arguments) }.GetNewClosure()
+    if ($mode) { $run | Add-Member -NotePropertyName ReviewMode -NotePropertyValue $mode }
+    return $run
 }
 
 function Python-Step {
@@ -613,6 +675,7 @@ $steps = @(
     @{ Name = "reuse of test programs"; Run = (Script-Step "test-testcache.ps1") },
     @{ Name = "time limit of test programs"; Run = (Script-Step "test-hostrun.ps1") },
     @{ Name = "manifest check of test programs"; Run = (Script-Step "test-hostmanifest.ps1") },
+    @{ Name = "review mode"; Run = (Script-Step "test-review.ps1") },
     @{ Name = "self-test of the step scheduler"; Run = (Script-Step "test-stepsched.ps1" @("-Workers", "$Jobs")) },
     @{ Name = "lists check"; Run = (Script-Step "check-lists.ps1") },
     @{ Name = "DriverVer check: the tracked INFs hold the token"; Run = (Script-Step "check-driverver.ps1" @("-Root", $Root, "-Source")) },
@@ -765,12 +828,26 @@ if ($StepsFile -ne "") {
     $steps = @(& $StepsFile)
 }
 
+if ($Review) {
+    $reviewSkipped = @($reviewModes.Keys | Where-Object { $reviewModes[$_] -eq "-NoMutants" } | Sort-Object)
+    $reviewTouched = @($reviewModes.Keys | Where-Object { $reviewModes[$_] -eq "with altered copies" } | Sort-Object)
+    Write-Host "Touched suites (with altered copies): $($reviewTouched -join ', ')"
+    Write-Host "Suites skipping altered copies: $($reviewSkipped -join ', ')"
+}
+
 if ($ShowPlan) {
     $planKinds = @($steps | ForEach-Object { if ($StepsFile -ne "") { $_.Kind } else { Get-StepKind $_.Name } })
     $planDeps = Get-StepDeps $planKinds
     for ($i = 0; $i -lt $steps.Count; $i++) {
-        Write-Host ("{0} {1} [{2}] {3} {4}" -f ($i + 1), $planKinds[$i], (@($planDeps[$i]) -join ","), (Get-StepWeight $steps[$i].Name), $steps[$i].Name)
+        $name = $steps[$i].Name
+        if ($Review -and $name -like "host suite:*") {
+            $mode = $steps[$i].Run.PSObject.Properties["ReviewMode"]
+            $description = if ($null -ne $mode) { $mode.Value } else { "altered-copy behaviour unchanged" }
+            $name += " ($reviewFamily, $description)"
+        }
+        Write-Host ("{0} {1} [{2}] {3} {4}" -f ($i + 1), $planKinds[$i], (@($planDeps[$i]) -join ","), (Get-StepWeight $steps[$i].Name), $name)
     }
+    if ($Review) { Write-Host "REVIEW MODE: not the gate" }
     exit 0
 }
 
@@ -811,7 +888,14 @@ $savedTmp = $env:TMP
 $savedTemp = $env:TEMP
 $savedGitLocks = $env:GIT_OPTIONAL_LOCKS
 $savedDriverVerDate = $env:RDCU_DRIVERVER_DATE
+$savedReview = $env:RDCU_REVIEW
+$savedReviewCompiler = $env:RDCU_REVIEW_COMPILER
 try {
+    if ($Review) {
+        $env:RDCU_REVIEW = "1"
+        $env:RDCU_REVIEW_COMPILER = $reviewFamily
+        $env:GIT_OPTIONAL_LOCKS = "0"
+    }
     if (-not $ListSuites) {
         $tmpRoot = if ($StepsFile -ne "") {
             Join-Path (Split-Path -Parent $StepsFile) "build-tmp"
@@ -842,7 +926,9 @@ try {
             # The step's own TMP and TEMP, in its environment from its first instruction.
             $stepTmp = Join-Path $tmp "s$n"
             New-Item -ItemType Directory -Force -Path $stepTmp | Out-Null
-            return @{ Exe = $PS; Args = $a; Env = @{ TMP = $stepTmp; TEMP = $stepTmp } }
+            $stepEnv = @{ TMP = $stepTmp; TEMP = $stepTmp }
+            if ($Review) { $stepEnv.RDCU_REVIEW_SKIP_MUTANTS = $reviewSkipped -join ';' }
+            return @{ Exe = $PS; Args = $a; Env = $stepEnv }
         }.GetNewClosure()
         $names = @($steps | ForEach-Object { $_.Name })
         $kinds = @($steps | ForEach-Object { if ($StepsFile -ne "") { $_.Kind } else { Get-StepKind $_.Name } })
@@ -859,9 +945,14 @@ try {
     $env:TMP = $savedTmp
     $env:TEMP = $savedTemp
     $env:RDCU_DRIVERVER_DATE = $savedDriverVerDate
+    if ($Review) {
+        $env:RDCU_REVIEW = $savedReview
+        $env:RDCU_REVIEW_COMPILER = $savedReviewCompiler
+    }
 }
 if ($ListSuites) { exit 0 }
 Write-Host ""
+if ($Review) { Write-Host "REVIEW MODE: not the gate" }
 if ($failed -ne 0) {
     Write-Host "BUILD FAILED at step $failed of $($steps.Count)"
     exit 1

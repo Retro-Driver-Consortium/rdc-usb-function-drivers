@@ -64,6 +64,8 @@ if (-not $Ddk) { $Ddk = Join-Path $Root "tools\ntddk" }
 if (-not $Ddk98) { $Ddk98 = $env:RDCU_DDK98 }
 if (-not $Ddk98) { $Ddk98 = Join-Path $Root "tools\win98ddk-extracted" }
 . (Join-Path $PSScriptRoot "testcache.ps1")
+. (Join-Path $PSScriptRoot "review.ps1")
+$Compiler = Select-ReviewCompiler $Compiler $PSBoundParameters.ContainsKey("Compiler")
 if ($Out -eq "") { $Out = Join-Path $Root "out\videosm-test" }
 $Out = Resolve-HostTestOut $Out
 
