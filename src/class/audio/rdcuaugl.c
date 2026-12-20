@@ -42,10 +42,10 @@ static void GlSetSrc(struct adev *a, int src)
     if (g->Func.SelectInput) g->Func.SelectInput(g->Func.Context, src);
 }
 
-static void GlMidi(struct adev *a, const u8 *msg, int len)
+static int GlMidi(struct adev *a, const u8 *msg, int len)
 {
     RDCU_AUGL *g = Of(a);
-    if (g->Func.MidiOut) g->Func.MidiOut(g->Func.Context, msg, len);
+    return g->Func.MidiOut ? g->Func.MidiOut(g->Func.Context, msg, len) : 2;
 }
 
 int RdcuAuGlAttach(RDCU_AUGL *g, const RDCU_AUGL_INFO *info, const RDCU_AUGL_FUNC *func)
@@ -108,6 +108,12 @@ int RdcuAuGlAttach(RDCU_AUGL *g, const RDCU_AUGL_INFO *info, const RDCU_AUGL_FUN
 void RdcuAuGlDetach(RDCU_AUGL *g)
 {
     aeng_remove(&g->Dev);
+}
+
+void RdcuAuGlGone(RDCU_AUGL *g)
+{
+    aeng_remove(&g->Dev);
+    g->Dev.caps &= ~(WINAC_OUT | WINAC_IN);
 }
 
 void RdcuAuGlFill(RDCU_AUGL *g, s16 *frames, u32 n)

@@ -95,6 +95,12 @@ typedef struct RdcuAuClStart {
        engine (rdcuaues.h, RDCUAU_ES_CFG.RingBytes; record 0043, section
        12.5): a ring under three transfers answers RDCUCL_E_PARAM. */
     ULONG           RingBytes;
+    ULONG           TargetMs, GrowMs, LimitMs;
+    /* The host may lower Queue and QueueMax to fit its controller's packet
+       budget and may never raise them. A Queue below three transfers (or
+       below the plan's own Queue when it is smaller), or a QueueMax below
+       Queue, is refused with RDCUCL_E_PARAM. */
+    RDCUCL_STATUS (*Admit)(PVOID context, RDCUAU_ES_PLAN *plan);
 } RDCUAU_CL_START;
 
 /* The function's model and where it sits.
@@ -177,5 +183,9 @@ RDCUCL_STATUS RdcuAuClMixer(RDCUCL_INST *inst, ULONG capture, ULONG control,
 /* Context: work, serialized with the table; lock not held. Never waits.
    The stream Fill callback uses these gains before wire conversion. */
 void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain);
+/* Whether playback has hardware volume. Same context as RdcuAuClGains. */
+BOOLEAN RdcuAuClHwVolume(RDCUCL_INST *inst);
+/* Whether removal has been latched. Same context as RdcuAuClGains. */
+BOOLEAN RdcuAuClGone(RDCUCL_INST *inst);
 
 #endif /* RDCUAUCL_H */

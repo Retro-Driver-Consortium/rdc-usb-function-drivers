@@ -129,5 +129,68 @@
       "notices": "none",
       "held": []
     }
+  ],
+  "bridge_arrival": "scripts/arrival-audio/usbwin13/arrival.json",
+  "current_held_list": "scripts/arrival-audio/HELD.tsv",
+  "superseded_held_ranges": [
+    [
+      744,
+      749
+    ],
+    [
+      772,
+      778
+    ],
+    [
+      1183,
+      1515
+    ]
+  ],
+  "bridge_held": [
+    {
+      "lines": [
+        744,
+        746
+      ],
+      "sha1": "0215ab72dcb67fb0b08b853ba2665d3e8597e4cc",
+      "question": 213,
+      "what": "producer poll branch"
+    },
+    {
+      "lines": [
+        749,
+        749
+      ],
+      "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+      "question": 213,
+      "what": "poll conditional end"
+    },
+    {
+      "lines": [
+        772,
+        773
+      ],
+      "sha1": "cea324415d58386d005a7f9c3b4651db833384b9",
+      "question": 213,
+      "what": "producer shutdown branch"
+    },
+    {
+      "lines": [
+        778,
+        778
+      ],
+      "sha1": "236b2c747eac9d35a39612f83a0a56e15f788066",
+      "question": 213,
+      "what": "shutdown conditional end"
+    },
+    {
+      "lines": [
+        1205,
+        1396
+      ],
+      "sha1": "c19a38b45ca6c1dafdeb17abac2841a516de8b2b",
+      "question": 213,
+      "what": "producer body"
+    }
   ]
 }

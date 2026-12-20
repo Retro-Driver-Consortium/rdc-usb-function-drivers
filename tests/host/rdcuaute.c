@@ -29,7 +29,7 @@ static u32 Ms(void) { return Now; }
 static struct winring *Rings[NRING];
 static struct winring *RingAt(u32 at) { return at < NRING ? Rings[at] : NULL; }
 
-static const struct aehost Host = { Ms, RingAt, NULL, 70, 70, 25, 25, 1 };
+static const struct aehost Host = { Ms, RingAt, NULL, 70, 70, 25, 25, 1, 0, NULL, NULL, NULL };
 
 /* A ring of the host's interface: the 32-byte header, then the data. */
 typedef struct { struct winring h; u8 data[0x20000]; } RING;
@@ -523,6 +523,46 @@ static void TestAbsent(void)
     }
 }
 
+static int MidiAnswer;
+static int FMidi(struct adev *a, const u8 *msg, int len)
+{
+    (void)a;
+    CK(len == 3 && msg[0] == 0x90);
+    return MidiAnswer;
+}
+
+static void TestDosHost(void)
+{
+    static const u8 midi[] = { 0x90, 60, 100 };
+    static const int answers[] = { WINE_OK, WINE_BUSY, WINE_BADFN };
+    struct aehost host;
+    u32 stream;
+    int i, ds;
+
+    for (i = 0; i < 2; i++) {
+        Fresh();
+        host = Host;
+        host.magic = i == 0 ? 0 : 0x47524452UL;
+        aeng_init(&host);
+        NewRing(1, 0x1000);
+        if (i != 0) {
+            CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) != WINE_OK);
+            CK(aeng_ds_open(0, &R[1].h, R[1].data, 48000, 16, 2, 0) == -1);
+            R[1].h.magic = host.magic;
+        }
+        CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &stream) == WINE_OK);
+        CK(aeng_ctl(stream, AC_CLOSE, 0) == WINE_OK);
+        ds = aeng_ds_open(0, &R[1].h, R[1].data, 48000, 16, 2, 0);
+        CK(ds >= 0);
+        if (ds >= 0)
+            aeng_ds_close(ds);
+    }
+    Dev.midiout = 1;
+    Ops.midi = FMidi;
+    for (MidiAnswer = 0; MidiAnswer < 3; MidiAnswer++)
+        CK(aeng_dev_midi(0, midi, 3) == answers[MidiAnswer]);
+}
+
 /* -- the attenuation ------------------------------------------------------------------ */
 
 static void TestAtt(void)
@@ -554,6 +594,7 @@ RDCU_TEST_MAIN_VOID(rdcuauteBody)
     TestRequests();
     TestService();
     TestAbsent();
+    TestDosHost();
     TestAtt();
     if (Failed) { printf("FAIL rdcuaute: %u of %u checks\n", Failed, Checks); return 1; }
     printf("PASS rdcuaute: %u checks\n", Checks);

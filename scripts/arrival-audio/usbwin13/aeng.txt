@@ -1,0 +1,147 @@
+#else
+    brc_poll();
+#else
+    brc_close();
+    ((struct winbridge *)((u8 *)cb + WIN_BROFF))->state = 0;
+    ((struct winbridge *)((u8 *)cb + WIN_BROFF))->outs = 0;
+/* ---------------------------------------------------------------- sound bridge */
+
+/* WINAUDIO and USBWIN (struct winbridge in winapi.h): WINAUDIO's bridge device mixes the
+   Sound Blaster emulation and the synthesizer into a ring of its own memory, USBWIN plays
+   that ring on its first USB Audio output as a stream. The bridge device's position is the
+   consumer's read position while USBWIN serves the ring, else it follows the clock (the
+   emulated card keeps its pace with nobody listening). The MIDI of the emulation can go the
+   same way to USBWIN's USB MIDI output (/USBMIDI): a byte queue after the ring's data. */
+#define BR_SIZE     65536UL
+#define BR_RATE     48000UL
+#define BR_ALLOC    (BR_SIZE + 32 + sizeof(struct winbrmidi) + sizeof(struct winbrmidiin))
+
+static struct winbridge *br_own(void)
+{
+    return (struct winbridge *)((u8 *)cb + WIN_BROFF);
+}
+
+static int br_peer_ok(struct winbridge *p)
+{
+    return p && p->magic == WINBR_MAGIC;
+}
+
+#else
+/* USBWIN: plays the ring of WINAUDIO's bridge device */
+static int brc_sid = -1;
+static u16 brc_seq;
+static u8 brc_dev;
+
+static void brc_close(void)
+{
+    if (brc_sid >= 0) streams[brc_sid].used = 0;
+    brc_sid = -1;
+}
+
+static struct adev *brc_in;     /* /USBMIDIIN: the USB MIDI input opened for WINAUDIO */
+
+static void brc_in_close(void)
+{
+    if (brc_in && !brc_in->gone) brc_in->ops->midiin(brc_in, NULL, 0, 2);
+    brc_in = NULL;
+}
+
+/* the MIDI queue of WINAUDIO (/USBMIDI) to the first USB MIDI output; the first USB MIDI
+   input into its input queue while it asks for one (/USBMIDIIN) */
+static void brc_midi(struct winbridge *p, struct adev *a, struct adev *mi)
+{
+    struct winring *r;
+    struct winbrmidi *q;
+    struct winbrmidiin *iq;
+    u8 b[64];
+    u32 n;
+    if (!p->size || (!p->phys && !p->lin)) {
+        brc_in_close();
+        return;
+    }
+    r = plat_bridge_ring(p);
+    if (!r || r->magic != WINRING_MAGIC || r->size != p->size || r->rsv[0] != WINBR_MIDI) {
+        brc_in_close();
+        return;
+    }
+    q = (struct winbrmidi *)((u8 *)r + 32 + r->size);
+    if (q->magic != WINBR_MIDI) return;
+    while (q->rd != q->wr) {
+        for (n = 0; n < sizeof(b) && q->rd + n != q->wr; n++) b[n] = q->q[(q->rd + n) % WINBR_MQ];
+        q->rd += n;
+        if (a) a->ops->midi(a, b, (int)n);
+    }
+    iq = (struct winbrmidiin *)(q + 1);
+    if (q->rsv != WINBR_MIDIIN || iq->magic != WINBR_MIDIIN || mi != brc_in) brc_in_close();
+    if (q->rsv != WINBR_MIDIIN || iq->magic != WINBR_MIDIIN || !mi) return;
+    if (!brc_in) {
+        if (mi->ops->midiin(mi, NULL, 0, 1) < 0) return;
+        brc_in = mi;
+        kprintf("audio: USB MIDI input of %s to WINAUDIO's MPU-401\n", mi->name);
+    }
+    for (;;) {
+        int k, room = (int)(WINBR_MQ - (iq->wr - iq->rd));
+        if (room <= 0) break;                   /* full: the device's bytes wait */
+        k = mi->ops->midiin(mi, b, MIN(room, (int)sizeof(b)), 0);
+        if (k <= 0) break;
+        for (n = 0; n < (u32)k; n++) iq->q[(iq->wr + n) % WINBR_MQ] = b[n];
+        iq->wr += (u32)k;
+    }
+}
+
+static void brc_poll(void)
+{
+    struct winbridge *o = br_own(), *p;
+    struct winring *r;
+    struct astream *s;
+    struct adev *mo = NULL, *mi = NULL;
+    int i, n = 0, d = -1;
+    o->magic = WINBR_MAGIC;
+    plat_bridge_publish(o);
+    for (i = 0; i < MAXADEV; i++)
+        if (adevs[i] && !adevs[i]->gone) {
+            if (adevs[i]->caps & WINAC_OUT) {
+                n++;
+                if (d < 0) d = i;
+            }
+            if (!mo && adevs[i]->midiout && adevs[i]->ops->midi) mo = adevs[i];
+            if (!mi && (adevs[i]->caps & WINAC_MIDIIN) && adevs[i]->ops->midiin) mi = adevs[i];
+        }
+    o->outs = (u8)(MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0));
+    p = plat_bridge_peer();
+    if (br_peer_ok(p)) brc_midi(p, mo, mi);
+    else brc_in_close();
+    if (!br_peer_ok(p) || p->state != 1 || d < 0) {
+        brc_close();
+        o->state = 0;
+        return;
+    }
+    if (brc_sid >= 0 && (p->seq != brc_seq || brc_dev != d)) brc_close();
+    if (brc_sid < 0) {
+        r = plat_bridge_ring(p);
+        if (!r || r->magic != WINRING_MAGIC || r->size != p->size) return;
+        for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
+        if (i == MAXSTREAM) return;
+        s = &streams[i];
+        memset(s, 0, sizeof(*s));
+        s->direct = r;
+        s->dev = (u8)d;
+        s->rate = p->rate;
+        s->bits = 16;
+        s->ch = 2;
+        s->fsz = 4;
+        s->vl = s->vr = 0x10000UL;
+        s->volctl = MX_WAVE;
+        rs_init(&s->rs, p->rate, adevs[d]->out.rate);
+        s->used = 1;
+        s->running = 1;
+        hw_start(adevs[d], 0);
+        brc_sid = i;
+        brc_seq = p->seq;
+        brc_dev = (u8)d;
+        kprintf("audio %d: plays the sound bridge of WINAUDIO\n", d);
+    }
+    o->state = 1;
+    o->beat++;
+}
+#endif

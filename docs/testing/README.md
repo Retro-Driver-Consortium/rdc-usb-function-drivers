@@ -18,6 +18,8 @@ A record keeps the paths it read at its commit. Roadmap task 0.11 moved `src/sto
 - [direct-shared-edits-and-arrival-evidence.md](direct-shared-edits-and-arrival-evidence.md): record 0073; direct shared-file edits, local snapshot verification and build-host checks.
 - [midi-rig-shapes.md](midi-rig-shapes.md): record 0050, section 20; combo and ump fixtures, binding checks and leg definitions; the rig's Python suites run on the build host, no guest run.
 
+- [audio-dos-host.md](audio-dos-host.md) records the host checks for the audio engine and the DOS audio and MIDI bridges from record 0105.
+
 - [audio-levels.md](audio-levels.md): record 0043, section 13; the levels and recording source: host suites with altered copies and both images built; not read in a guest.
 
 - [ios-storage-recovery.md](ios-storage-recovery.md) records the before and after IOS host suite and both storage front-end image builds for record 0079.

@@ -9,6 +9,8 @@ static int sb_on(void)
     return 0;
 }
 
+#define MAXCHANNELS 8
+#define MAXFRAME    (MAXCHANNELS * 4) /* up to 32 bits per sample */
 #define MAXSTREAM   32
 #define CHUNK       256             /* output frames per mixing step */
 #define MAXIN       (CHUNK * 4 + 8) /* input frames for one step (down to 1/4) */
@@ -24,12 +26,14 @@ struct rsmp {
 
 struct astream {
     u8 used, dir, running, dev;
+    u8 removed;                     /* this handle has outlived its device */
     u32 ring;                       /* winring, seg:off in the system VM */
     u32 rate, bits, ch, flt, fsz;
     u32 vl, vr;                     /* 0..65536 */
     u32 lastfill;                   /* device byte count where the stream's data ends */
     struct rsmp rs;
-    struct winring *direct;         /* internal stream (Sound Blaster emulation): its ring */
+    struct winring *direct;         /* mapped ring of an internal stream */
+    u32 bridge_size;                /* validated PCM bytes for a bridge stream */
     u8 rt;                          /* produced in real time: never limits how far ahead we mix */
     u8 volctl;                      /* MX_* that scales it */
     u8 ds;                          /* DirectSound: DS_PRIMARY, DS_SECONDARY */
@@ -156,8 +160,18 @@ static void enc1(u8 *p, s16 v, u32 bits, u32 flt)
 static struct winring *ringp(struct astream *s)
 {
     struct winring *r = s->direct ? s->direct : host.ring ? host.ring(s->ring) : NULL;
-    if (!r || r->magic != WINRING_MAGIC || !r->size) return NULL;
+    if (s->bridge_size)
+        return r && r->magic == WINRING_MAGIC && r->size == s->bridge_size ? r : NULL;
+    if (!r || r->magic != (host.magic ? host.magic : WINRING_MAGIC) ||
+        !r->size || r->size % s->fsz) return NULL;
     return r;
+}
+
+/* Store a frame whose first tail bytes fit before the physical wrap. */
+static void ring_split_write(u8 *data, u32 off, const u8 *frame, u32 n, u32 tail)
+{
+    aeng_copy(data + off, frame, tail);
+    aeng_copy(data, frame + tail, n - tail);
 }
 
 /* ---------------------------------------------------------------- resampler */
@@ -285,6 +299,7 @@ void adev_unregister(struct adev *a)
             struct winring *r = ringp(&streams[i]);
             if (r) r->flags |= RF_GONE;
             streams[i].running = 0;
+            streams[i].removed = 1;
         }
     a->gone = 1;
     if (synth_dev == a->index) synth_dev = -1;
@@ -314,17 +329,33 @@ void aeng_flush_dma(void *p, u32 n)
 /* reads up to n frames from the ring without taking them */
 static int peek(struct astream *s, struct winring *r, s16 *dst, int n)
 {
-    u32 avail = (r->wr - r->rd) / s->fsz, off, i, bs = s->bits / 8;
+    u32 rd = r->rd, size = s->bridge_size ? s->bridge_size : r->size;
+    u32 pending = r->wr - rd, avail, i, bs = s->bits / 8;
     u8 *d = s->data ? s->data : (u8 *)r + 32;
+    if (s->bridge_size && (rd & 3)) return 0;
+    if (pending > size) {
+        u32 skip = pending - size;
+        /* A partially overwritten frame is no longer safe to decode. */
+        skip += (s->fsz - skip % s->fsz) % s->fsz;
+        r->rd = rd += skip;
+        pending -= skip;
+    }
+    avail = pending / s->fsz;
     if ((u32)n > avail) n = (int)avail;
-    off = r->rd % r->size;
     for (i = 0; i < (u32)n; i++) {
-        u8 *f = d + off;
-        s16 l = dec1(f, s->bits, s->flt);
+        /* Use the shared 32-bit counter even when it wraps within this batch. */
+        u32 off = rd % size, tail = size - off;
+        u8 frame[MAXFRAME], *f = d + off;
+        s16 l;
+        if (tail < s->fsz) {
+            aeng_copy(frame, f, tail);
+            aeng_copy(frame + tail, d, s->fsz - tail);
+            f = frame;
+        }
+        l = dec1(f, s->bits, s->flt);
         dst[i * 2] = l;
         dst[i * 2 + 1] = (s16)(s->ch > 1 ? dec1(f + bs, s->bits, s->flt) : l);
-        off += s->fsz;
-        if (off >= r->size) off = 0;
+        rd += s->fsz;
     }
     return n;
 }
@@ -366,8 +397,11 @@ static void render(struct adev *a, struct astream *s, struct winring *r, int fra
         if (need > MAXIN) need = MAXIN;
         nin = peek(s, r, tin, need);
         prod = rs_run(&s->rs, tin, nin, tout, want, &used);
-        if (s->ds == DS_PRIMARY) ds_taken(s, r, (u32)used * s->fsz);
-        r->rd += (u32)used * s->fsz;
+        if (used) {
+            u32 n = (u32)used * s->fsz;
+            if (s->ds == DS_PRIMARY) ds_taken(s, r, n);
+            r->rd += n;
+        }
         for (i = 0; i < prod; i++) {
             acc[(got + i) * 2] += (tout[i * 2] * gl) >> 16;
             acc[(got + i) * 2 + 1] += (tout[i * 2 + 1] * gr) >> 16;
@@ -443,11 +477,14 @@ static u32 stream_limit(struct adev *a)
     for (i = 0; i < MAXSTREAM; i++) {
         struct astream *s = &streams[i];
         struct winring *r;
-        u32 in, outf;
+        u32 in, outf, size;
         if (!s->used || !s->running || s->dir || s->dev != a->index || s->rt || s->ds) continue;
         r = ringp(s);
         if (!r) continue;
-        in = (r->wr - r->rd) / s->fsz;
+        in = r->wr - r->rd;
+        size = s->bridge_size ? s->bridge_size : r->size;
+        if (in > size) in = size;
+        in /= s->fsz;
         outf = s->rs.pass ? in : (u32)(((u64)in << 16) / s->rs.step);
         outf = outf > 2 ? outf - 2 : 0;
         if (outf < lim) lim = outf;
@@ -486,21 +523,30 @@ static void rt_pad(struct adev *a, u32 ms)
     for (i = 0; i < MAXSTREAM; i++) {
         struct astream *s = &streams[i];
         struct winring *r;
-        u32 n, off;
-        if (!s->used || !s->rt || s->dev != a->index) continue;
+        u32 n, wr, pending;
+        u8 *data;
+        if (!s->used || s->removed || !s->rt || s->dev != a->index) continue;
         r = ringp(s);
         if (!r) continue;
-        n = s->rate * ms / 1000 * s->fsz;
-        if (n > r->size - (r->wr - r->rd)) n = r->size - (r->wr - r->rd);
+        wr = r->wr;
+        pending = wr - r->rd;
+        if (pending >= r->size) continue;
+        n = MIN(s->rate * ms / 1000 * s->fsz, r->size - pending);
         n -= n % s->fsz;
+        data = (u8 *)r + 32;
         while (n) {
-            u32 k;
-            off = r->wr % r->size;
-            k = r->size - off < n ? r->size - off : n;
-            aeng_set((u8 *)r + 32 + off, 0, k);
-            r->wr += k;
-            n -= k;
+            u32 off = wr % r->size, tail = r->size - off;
+            if (tail < s->fsz) {
+                u8 frame[MAXFRAME];
+                aeng_set(frame, 0, s->fsz);
+                ring_split_write(data, off, frame, s->fsz, tail);
+            } else {
+                aeng_set(data + off, 0, s->fsz);
+            }
+            wr += s->fsz;
+            n -= s->fsz;
         }
+        r->wr = wr;
     }
 }
 
@@ -554,17 +600,19 @@ static void out_service(struct adev *a)
 
 static void capture(struct astream *s, struct winring *r, const s16 *in, int n)
 {
-    u32 bs = s->bits / 8;
+    u32 bs = s->bits / 8, wr = r->wr, size = r->size;
+    u8 *data = (u8 *)r + 32;
     while (n > 0) {
         int used, prod, i;
         prod = rs_run(&s->rs, in, n, tout, CHUNK * 4, &used);
         for (i = 0; i < prod; i++) {
-            u8 *d;
-            if (r->wr - r->rd + s->fsz > r->size) {
+            u32 off = wr % size, tail = size - off;
+            u8 frame[MAXFRAME], *d;
+            if (wr - r->rd > size - s->fsz) {
                 r->flags |= RF_OVERRUN;
                 break;
             }
-            d = (u8 *)r + 32 + (r->wr % r->size);
+            d = tail < s->fsz ? frame : data + off;
             if (s->ch == 1) {
                 enc1(d, (s16)(((s32)tout[i * 2] + tout[i * 2 + 1]) / 2), s->bits, s->flt);
             } else {
@@ -573,8 +621,10 @@ static void capture(struct astream *s, struct winring *r, const s16 *in, int n)
                 enc1(d + bs, tout[i * 2 + 1], s->bits, s->flt);
                 for (c = 2; c < s->ch; c++) enc1(d + c * bs, 0, s->bits, s->flt);
             }
-            r->wr += s->fsz;
-            r->pos = r->wr;
+            if (tail < s->fsz)
+                ring_split_write(data, off, frame, s->fsz, tail);
+            wr += s->fsz;
+            r->pos = r->wr = wr;
         }
         if (!used && !prod) break;
         in += used * 2;
@@ -615,17 +665,18 @@ static int dev_busy(struct adev *a, int dir)
 {
     int i;
     for (i = 0; i < MAXSTREAM; i++)
-        if (streams[i].used && streams[i].dev == a->index && streams[i].dir == dir) return 1;
+        if (streams[i].used && !streams[i].removed &&
+            streams[i].dev == a->index && streams[i].dir == dir) return 1;
     return 0;
 }
 
-static void hw_start(struct adev *a, int dir)
+static int hw_start(struct adev *a, int dir)
 {
     struct ahw *h = dir ? &a->in : &a->out;
     int i;
     /* a direction with no ring or no rate is not started: the service divides by its size
        and the synthesizer by its rate (record 0017, section 10.1) */
-    if (h->running || a->gone || !h->size || !h->rate) return;
+    if (h->running || a->gone || !h->size || !h->rate) return 0;
     aeng_set(h->buf, 0, h->size);
     if (!h->noflush) aeng_flush_dma(h->buf, h->size);
     h->fill = h->hwtotal = h->lastpos = 0;
@@ -636,7 +687,9 @@ static void hw_start(struct adev *a, int dir)
     }
     for (i = 0; i < MAXSTREAM; i++)
         if (streams[i].dev == a->index) streams[i].lastfill = 0;
-    if (a->ops->start(a, dir) == 0) h->running = 1;
+    if (a->ops->start(a, dir) != 0) return WINE_BUSY;
+    h->running = 1;
+    return 0;
 }
 
 static void hw_stop(struct adev *a, int dir)
@@ -672,15 +725,186 @@ static void idle_stop(struct adev *a, int dir)
 }
 
 
+/* ---------------------------------------------------------------- sound bridge */
+
+static struct winbridge brc_own;
+static struct winbridge *brc_peer;
+static int brc_sid = -1;
+static u16 brc_seq;
+static struct adev *brc_in;
+
+static int brc_enabled(void)
+{
+    return host.bridge_peer && host.bridge_ring && host.bridge_publish;
+}
+
+static int br_peer_ok(struct winbridge *p)
+{
+    return p && p->magic == WINBR_MAGIC;
+}
+
+static void brc_close(void)
+{
+    if (brc_sid >= 0) streams[brc_sid].used = 0;
+    brc_sid = -1;
+    brc_peer = NULL;
+    brc_own.state = 0;
+}
+
+static void brc_in_close(void)
+{
+    if (brc_in && !brc_in->gone) brc_in->ops->midiin(brc_in, NULL, 0, 2);
+    brc_in = NULL;
+}
+
+static void brc_shutdown(void)
+{
+    brc_close();
+    brc_in_close();
+    brc_own.outs = 0;
+    if (brc_enabled()) host.bridge_publish(&brc_own);
+}
+
+/* Bound each pass by the queue contents seen at entry. A busy MIDI
+   device leaves the unaccepted bytes for the next pass. */
+static void brc_midi(struct winring *r, u32 size, u32 tail, struct adev *a, struct adev *mi)
+{
+    struct winbrmidi *q;
+    struct winbrmidiin *iq;
+    u8 b[64];
+    u32 n, pending;
+    if (!r || tail < sizeof(*q) || r->rsv[0] != WINBR_MIDI) {
+        brc_in_close();
+        return;
+    }
+    q = (struct winbrmidi *)((u8 *)(r + 1) + size);
+    if (q->magic != WINBR_MIDI) {
+        brc_in_close();
+        return;
+    }
+    pending = q->wr - q->rd;
+    while (pending && pending <= WINBR_MQ) {
+        u32 chunk = MIN(pending, (u32)sizeof(b));
+        for (n = 0; n < chunk; n++) b[n] = q->q[(q->rd + n) % WINBR_MQ];
+        /* 1: busy, wait and offer the same bytes again; any other nonzero
+           answer (2: the output is gone) drops the chunk, as with no output,
+           so the producer's queue never stalls */
+        if (a && a->ops->midi(a, b, (int)chunk) == 1) break;
+        q->rd += chunk;
+        pending -= chunk;
+    }
+
+    if (tail - sizeof(*q) < sizeof(*iq) || q->rsv != WINBR_MIDIIN) {
+        brc_in_close();
+        return;
+    }
+    iq = (struct winbrmidiin *)(q + 1);
+    if (iq->magic != WINBR_MIDIIN || mi != brc_in) brc_in_close();
+    if (iq->magic != WINBR_MIDIIN || !mi) return;
+    if (!brc_in) {
+        if (mi->ops->midiin(mi, NULL, 0, 1) < 0) return;
+        brc_in = mi;
+    }
+    pending = iq->wr - iq->rd;
+    while (pending < WINBR_MQ) {
+        int room = (int)MIN(WINBR_MQ - pending, (u32)sizeof(b));
+        int k = mi->ops->midiin(mi, b, room, 0);
+        if (k <= 0 || k > room) break;
+        for (n = 0; n < (u32)k; n++) iq->q[(iq->wr + n) % WINBR_MQ] = b[n];
+        iq->wr += (u32)k;
+        pending += (u32)k;
+    }
+}
+
+static void brc_play(struct winbridge *p, struct winring *r, u32 size, int d)
+{
+    struct astream *s;
+    int i;
+    if (!r || p->state != 1 || d < 0 || p->rate < 2000 || p->rate > 384000) {
+        brc_close();
+        return;
+    }
+    if (brc_sid >= 0 && (p != brc_peer || p->seq != brc_seq ||
+                        streams[brc_sid].dev != d || streams[brc_sid].direct != r ||
+                        streams[brc_sid].bridge_size != size ||
+                        !streams[brc_sid].running))
+        brc_close();
+    if (brc_sid < 0) {
+        for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
+        if (i == MAXSTREAM) return;
+        s = &streams[i];
+        aeng_set(s, 0, sizeof(*s));
+        s->direct = r;
+        s->bridge_size = size;
+        s->dev = (u8)d;
+        s->rate = p->rate;
+        s->bits = 16;
+        s->ch = 2;
+        s->fsz = 4;
+        s->vl = s->vr = 0x10000UL;
+        s->volctl = MX_WAVE;
+        rs_init(&s->rs, p->rate, adevs[d]->out.rate);
+        s->used = 1;
+        s->running = 1;
+        (void)hw_start(adevs[d], 0);
+        if (!adevs[d]->out.running) {
+            s->used = 0;
+            return;
+        }
+        brc_sid = i;
+        brc_seq = p->seq;
+        brc_peer = p;
+    }
+    brc_own.state = 1;
+    brc_own.beat++;
+}
+
+static void brc_poll(void)
+{
+    struct winbridge *p;
+    struct winring *r = NULL;
+    u32 size = 0, mapped = 0, tail = 0;
+    struct adev *mo = NULL, *mi = NULL;
+    int i, n = 0, d = -1;
+    if (!brc_enabled()) return;
+    for (i = 0; i < MAXADEV; i++)
+        if (adevs[i] && !adevs[i]->gone) {
+            if (AE_HAS(adevs[i], 0)) {
+                n++;
+                if (d < 0) d = i;
+            }
+            if (!mo && adevs[i]->midiout && adevs[i]->ops->midi) mo = adevs[i];
+            if (!mi && (adevs[i]->caps & WINAC_MIDIIN) && adevs[i]->ops->midiin) mi = adevs[i];
+        }
+    brc_own.outs = (u8)(MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0));
+    p = host.bridge_peer();
+    if (br_peer_ok(p) && (p->phys || p->lin)) {
+        size = p->size;
+        /* The ring size must divide the range of the 32-bit byte cursors. */
+        if (size >= 4 && !(size & (size - 1)) && size <= WINBR_PCM_MAX) {
+            r = host.bridge_ring(p, &mapped);
+            if (!r || mapped < sizeof(*r) || size > mapped - sizeof(*r) ||
+                r->magic != WINRING_MAGIC || r->size != size)
+                r = NULL;
+            else
+                tail = mapped - sizeof(*r) - size;
+        }
+    }
+    brc_midi(r, size, tail, mo, mi);
+    brc_play(p, r, size, d);
+    host.bridge_publish(&brc_own);
+}
+
 void aeng_poll(void)
 {
     int i;
+    brc_poll();
     for (i = 0; i < MAXADEV; i++) {
         struct adev *a = adevs[i];
         if (!a || a->gone) continue;
         if (a->ops->poll) a->ops->poll(a);
-        if (a->index == synth_dev && synth_busy() && !a->out.running) hw_start(a, 0);
-        if (a->index == rt_dev && sb_on() && !a->out.running) hw_start(a, 0);
+        if (a->index == synth_dev && synth_busy() && !a->out.running) (void)hw_start(a, 0);
+        if (a->index == rt_dev && sb_on() && !a->out.running) (void)hw_start(a, 0);
         out_service(a);
         in_service(a);
         idle_stop(a, 0);
@@ -691,6 +915,8 @@ void aeng_poll(void)
 void aeng_init(const struct aehost *h)
 {
     host = *h;
+    aeng_set(&brc_own, 0, sizeof(brc_own));
+    brc_own.magic = WINBR_MAGIC;
     aeng_set(streams, 0, sizeof(streams));
     synth_dev = rt_dev = -1;            /* none chosen yet, after a shutdown too */
     synth_init(host.nosynth);
@@ -699,6 +925,7 @@ void aeng_init(const struct aehost *h)
 void aeng_shutdown(void)
 {
     int i;
+    brc_shutdown();
     for (i = 0; i < MAXADEV; i++) {
         struct adev *a = adevs[i];
         if (!a) continue;
@@ -754,7 +981,7 @@ void aeng_midi(const u8 *m, int len)
         synth_dev = d;
     }
     synth_midi(m, len);
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
 }
 
 /* the hardware MIDI output of a sound card (the MPU-401 UART of a Sound Blaster Live! /
@@ -825,7 +1052,7 @@ void aeng_rt_run(int id, int run)
         s->running = 0;
         return;
     }
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
     r = s->direct;
     lead = a->out.fill - a->out.hwtotal;
     want = latency_bytes(&a->out);
@@ -901,7 +1128,7 @@ int aeng_ds_open(int dev, struct winring *r, u8 *data, u32 rate, u32 bits, u32 c
     struct adev *a = adev_get(dev);
     struct astream *s;
     int i;
-    if (!a || a->gone || !(a->caps & WINAC_OUT) || !r || !data || r->magic != WINRING_MAGIC || !r->size) return -1;
+    if (!a || a->gone || !(a->caps & WINAC_OUT) || !r || !data || r->magic != (host.magic ? host.magic : WINRING_MAGIC) || !r->size) return -1;
     for (i = 0; i < MAXSTREAM; i++)
         if (!streams[i].used) break;
     if (i == MAXSTREAM) return -1;
@@ -936,7 +1163,7 @@ static void ds_start(struct astream *s, struct adev *a)
     s->lastfill = 0;
     rs_init(&s->rs, s->rate, a->out.rate);
     s->running = 1;
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
 }
 
 /* the primary buffer */
@@ -1090,7 +1317,7 @@ void aeng_tick(void)
         if (f->in.running) in_service(f);
     }
     if (!a || a->gone || !sb_on()) return;
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
     out_service(a);
 }
 
@@ -1112,7 +1339,7 @@ int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u
     if (!a || a->gone) return WINE_NODEV;
     if (!AE_HAS(a, dir)) return WINE_NODEV;
     if ((bits != 8 && bits != 16 && bits != 24 && bits != 32) || (flt && bits != 32)) return WINE_BADFN;
-    if (!ch || ch > 8 || rate < 2000 || rate > 384000) return WINE_BADFN;
+    if (!ch || ch > MAXCHANNELS || rate < 2000 || rate > 384000) return WINE_BADFN;
     for (i = 0; i < MAXSTREAM; i++)
         if (!streams[i].used) {
             s = &streams[i];
@@ -1129,13 +1356,17 @@ int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u
     s->flt = flt;
     s->fsz = bits / 8 * ch;
     r = ringp(s);
-    if (!r || r->size % s->fsz) return WINE_BADFN;
+    if (!r) return WINE_BADFN;
+    r->flags &= ~RF_GONE;
     s->vl = s->vr = 0x10000UL;
     s->volctl = MX_WAVE;
     if (dir) rs_init(&s->rs, a->in.rate, rate);
     else rs_init(&s->rs, rate, a->out.rate);
     s->used = 1;
-    hw_start(a, (int)dir);
+    if (hw_start(a, (int)dir) != 0) {
+        s->used = 0;
+        return WINE_BUSY;
+    }
     *id = (u32)(s - streams) + 1;
     return WINE_OK;
 }
@@ -1152,8 +1383,15 @@ int aeng_ctl(u32 n, u32 op, u32 arg)
     r = ringp(s);
     switch (op) {
     case AC_START:
-        if (a && !AE_HAS(a, s->dir)) return WINE_NODEV;
-        if (a && !a->gone) hw_start(a, s->dir);
+        if (s->removed || !a || a->gone || !AE_HAS(a, s->dir) ||
+            (r && (r->flags & RF_GONE))) {
+            s->running = 0;
+            return WINE_NODEV;
+        }
+        if (hw_start(a, s->dir) != 0) {
+            s->running = 0;
+            return WINE_BUSY;
+        }
         s->running = 1;
         break;
     case AC_PAUSE:
@@ -1230,8 +1468,8 @@ int aeng_dev_midi(int d, const u8 *p, int len)
         a = adev_get(d);
         if (!a || a->gone) return WINE_NODEV;
         if (a->midiout && a->ops->midi) {
-            a->ops->midi(a, p, len);
-            return WINE_OK;
+            int answer = a->ops->midi(a, p, len);
+            return answer == 0 ? WINE_OK : answer == 1 ? WINE_BUSY : WINE_BADFN;
         }
         if (!(a->caps & WINAC_SYNTH)) return WINE_NODEV;
         if (synth_dev != d) {
@@ -1239,6 +1477,6 @@ int aeng_dev_midi(int d, const u8 *p, int len)
             synth_dev = d;
         }
         synth_midi(p, len);
-        if (!a->out.running) hw_start(a, 0);
+        if (!a->out.running) (void)hw_start(a, 0);
         return WINE_OK;
 }
