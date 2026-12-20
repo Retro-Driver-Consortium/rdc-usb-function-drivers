@@ -86,7 +86,8 @@ function Get-TestIncludeScan {
     # The include lines of a file: @{ Opaque; Includes }, Opaque true when a
     # line makes the stamp impossible (see above), else Includes is the list
     # of @{ Quoted; Name }.
-    param([byte[]]$Bytes, [string]$Hash)
+    param([byte[]]$Bytes, [string]$Hash, [switch]$ObjectStamp)
+    if ($ObjectStamp) { $Hash = "object:$Hash" }
     $table = [System.AppDomain]::CurrentDomain.GetData("rdcu.testcache.scan")
     $have = $null
     if ($table.TryGetValue($Hash, [ref]$have)) { return $have }
@@ -94,7 +95,19 @@ function Get-TestIncludeScan {
     $opaque = $false
     # Line splices joined first, as the preprocessor joins them.
     $text = [regex]::Replace([System.Text.Encoding]::ASCII.GetString($Bytes), '\\\r?\n', '')
+    if ($ObjectStamp) { $text = $text -replace '\?\?/\r?\n', '' }
     foreach ($line in ($text -split '\r?\n')) {
+        if ($ObjectStamp) {
+            # Comments can hide a directive even when # isn't at the start.
+            $strict = '^[ \t]*#[ \t]*include[ \t]*(?:"[^"]+"|<[^>]+>)[ \t]*(?://.*|/\*.*\*/[ \t]*)?$'
+            if (($line -match '(#|\?\?=|%:).*\binclude\b' -and $line -cnotmatch $strict) -or
+                $line -match '^[ \t]*/\*.*\*/[ \t]*(#|\?\?=|%:)' -or
+                $line -match '/\*.*(#|\?\?=|%:)[ \t]*(?:/\*|(?:define|undef|if|ifdef|ifndef|elif|else|endif|line|error|warning|pragma)\b)' -or
+                $line -match '(#|\?\?=|%:).*\b(include_next|include_alias|import)\b') {
+                $opaque = $true
+                break
+            }
+        }
         $m = [regex]::Match($line, '^[ \t]*(#|\?\?=|%:)(.*)$')
         if (-not $m.Success) { continue }
         $rest = $m.Groups[2].Value
@@ -128,7 +141,7 @@ function Test-TestOptionsOpaque {
 function Get-TestKitState {
     # A snapshot for stamps made with the same toolchain and environment.
     param([string]$Tool, [string[]]$ToolDirs = @(), [string[]]$LibDirs = @(),
-        [hashtable]$Environment = @{})
+        [hashtable]$Environment = @{}, [switch]$ObjectStamp)
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
         $envNames = @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "WATCOM", "WCL", "WCL386", "WCC", "WCC386", "WLINK", "FORCE")
@@ -178,7 +191,9 @@ function Get-TestKitState {
         # every snapshot: nothing is remembered between calls.
         $kit = @{}
         foreach ($d in & $existing $tools) {
-            foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
+            $entries = if ($ObjectStamp) { Get-ChildItem -LiteralPath $d -File -Force }
+                else { Get-ChildItem -LiteralPath $d -File }
+            foreach ($g in $entries) { $kit[$g.FullName.ToLowerInvariant()] = $g }
         }
         foreach ($d in & $existing @((& $envOf "LIB") -split ";")) {
             foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
@@ -202,7 +217,7 @@ function Get-TestStamp {
         [string[]]$ToolDirs = @(), [string[]]$LibDirs = @(), [hashtable]$Environment = @{}, [string]$WorkDir = "",
         [string]$ForcedInclude = "", $Kit, [switch]$ObjectStamp)
     if (Test-TestOptionsOpaque $CmdLine) { return "" }
-    if ($null -eq $Kit) { $Kit = Get-TestKitState $Tool $ToolDirs $LibDirs $Environment }
+    if ($null -eq $Kit) { $Kit = Get-TestKitState $Tool $ToolDirs $LibDirs $Environment -ObjectStamp:$ObjectStamp }
     if ($Kit.Opaque) { return "" }
     if ($WorkDir -eq "") { $WorkDir = (Get-Location).Path }
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -214,6 +229,16 @@ function Get-TestStamp {
         $existing = {
             param([string[]]$ds)
             @($ds | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+        }
+        if ($ObjectStamp) {
+            foreach ($n in @("WCC386", "WCC", "WCL386", "WCL", "WLINK", "FORCE", "CL", "_CL_", "LINK")) {
+                if ($Kit.Variables[$n]) { return "" }
+            }
+            if ($Sources.Count -ne 1 -or $Sources[0] -notmatch '^(?:[a-z]:[\\/]|[\\/]{2})' -or
+                -not (Test-Path -LiteralPath $Sources[0] -PathType Leaf)) { return "" }
+            foreach ($d in (@($IncludeDirs) + $Kit.IncludeDirs)) {
+                if ($d -and $d -notmatch '^(?:[a-z]:[\\/]|[\\/]{2})') { return "" }
+            }
         }
         $given = & $existing @($IncludeDirs)
         $inc = & $existing (@($IncludeDirs) + $Kit.IncludeDirs)
@@ -244,11 +269,12 @@ function Get-TestStamp {
             $files[$k] = & $hex $bytes
             if (-not $q.Scan) { continue }
             $here = Split-Path -Parent $f
-            $scan = Get-TestIncludeScan $bytes $files[$k]
+            $scan = Get-TestIncludeScan $bytes $files[$k] -ObjectStamp:$ObjectStamp
             if ($scan.Opaque) { return "" }
             foreach ($inc1 in $scan.Includes) {
                 $quoted = [bool]$inc1.Quoted
                 $n = [string]$inc1.Name
+                if ($ObjectStamp -and $n -match '^(?:[\\/]|[a-z]:)') { return "" }
                 # The enclosing files' folders, innermost first, each once.
                 $next = @($here)
                 foreach ($d in $chain) { if (-not (@($next | Where-Object { $_ -ieq $d }))) { $next += $d } }
@@ -267,9 +293,14 @@ function Get-TestStamp {
                 if ($ObjectStamp -and $cwd -and (Test-Path -LiteralPath (Join-Path $cwd $n) -PathType Leaf)) {
                     $stampDir = $WorkDir
                 }
+                if ($ObjectStamp) {
+                    if ($found -eq 0) { return "" }
+                    if (-not $quoted -and -not @($inc | Where-Object {
+                        Test-Path -LiteralPath (Join-Path $_ $n) -PathType Leaf
+                    }).Count) { return "" }
+                }
                 if ($found -gt 0) { continue }
                 if ($quoted) {
-                    if ($ObjectStamp) { return "" }
                     foreach ($d in (@($here) + $chain + $cwd + $given)) { $dirs[$d.ToLowerInvariant()] = $d }
                 } else { $files["<$($n.ToLowerInvariant())>"] = "missing" }
             }
@@ -285,9 +316,11 @@ function Get-TestStamp {
         $lines = @($Kit.ToolLine, "cwd $stampDir")
         foreach ($n in $Kit.Variables.Keys) { $lines += "$n=$($Kit.Variables[$n])" }
         $lines += "cmd $CmdLine"
+        if ($ObjectStamp) { $lines += "translation unit $($Sources[0])" }
         if ($ForcedInclude) { $lines += "forced include $ForcedInclude" }
         foreach ($k in ($files.Keys | Sort-Object)) { $lines += "$k $($files[$k])" }
-        return (& $hex ([System.Text.Encoding]::ASCII.GetBytes(($lines -join "`n"))))
+        $encoding = if ($ObjectStamp) { [System.Text.Encoding]::UTF8 } else { [System.Text.Encoding]::ASCII }
+        return (& $hex ($encoding.GetBytes(($lines -join "`n"))))
     } finally { $sha.Dispose() }
 }
 

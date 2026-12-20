@@ -343,18 +343,18 @@ function Test-HostObjectReuse([string]$Fixture) {
         & $wcl @args
     }
 
-    function Build-Fixture([string]$Name, [int]$Expected, [string[]]$Extra = @()) {
+    function Build-Fixture([string]$Name, [int]$Expected, [string[]]$Extra = @(), [string[]]$Units = @($main, $helper)) {
         $dir = Join-Path $Fixture $Name
         [void][IO.Directory]::CreateDirectory($dir)
         $exe = Join-Path $dir "fixture.exe"
         $compileCalls.Clear()
         $linkCalls.Clear()
         $ErrorActionPreference = "Continue"
-        $log = @(Invoke-HostTestWcl $exe -zq -w3 -bt=nt "-i=$Fixture" @Extra "-fe=$exe" "-fo=$dir\" $main $helper 2>&1 | ForEach-Object { "$_" })
+        $log = @(Invoke-HostTestWcl $exe -zq -w3 -bt=nt "-i=$Fixture" @Extra "-fe=$exe" "-fo=$dir\" @Units 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
         $ran = $false
         if ($code -eq 0 -and (Test-Path -LiteralPath $exe)) {
-            $null = Invoke-HostTestImage $exe
+            $null = Invoke-HostTestImage $exe -RdcuTimeoutSec 120
             $ran = $LASTEXITCODE -eq $Expected
         }
         return @{ Code = $code; Ran = $ran; Log = $log; Compiles = @($compileCalls.ToArray());
@@ -405,6 +405,49 @@ function Test-HostObjectReuse([string]$Fixture) {
         Report "a failed compile returns nonzero without linking or publishing" (
             $failed.Code -ne 0 -and $failed.Compiles.Count -eq 1 -and $failed.Links -eq 0 -and
             $failed.Objects -eq 6 -and @(Get-ChildItem -LiteralPath $cache).Count -eq 12)
+
+        # The dependency sets are identical, but the first file reached by
+        # the preprocessor selects the value that the program returns.
+        Write-Ascii $main "#ifndef SELECTED_SELECT`r`n#define SELECTED_SELECT 3`r`n#include `"helper.c`"`r`nint main(void) { return SELECTED_SELECT; }`r`n#endif`r`n"
+        Write-Ascii $helper "#ifndef SELECTED_SELECT`r`n#define SELECTED_SELECT 4`r`n#include `"main.c`"`r`nint main(void) { return SELECTED_SELECT; }`r`n#endif`r`n"
+        $cachedA = Build-Fixture "cycle-cache-a" 3 -Units @($main)
+        $cachedB = Build-Fixture "cycle-cache-b" 4 -Units @($helper)
+        $hitA = Build-Fixture "cycle-hit-a" 3 -Units @($main)
+        $hitB = Build-Fixture "cycle-hit-b" 4 -Units @($helper)
+        $env:RDCU_OBJ_CACHE = $null
+        $plainA = Build-Fixture "cycle-plain-a" 3 -Units @($main)
+        $plainB = Build-Fixture "cycle-plain-b" 4 -Units @($helper)
+        Report "each translation unit in an include cycle builds and reuses its own object" (
+            $cachedA.Ran -and $cachedB.Ran -and $hitA.Ran -and $hitB.Ran -and $plainA.Ran -and $plainB.Ran -and
+            $cachedA.Compiles.Count -eq 1 -and $cachedB.Compiles.Count -eq 1 -and
+            $hitA.Compiles.Count -eq 0 -and $hitB.Compiles.Count -eq 0 -and $cachedB.Objects -eq 8)
+
+        $env:RDCU_OBJ_CACHE = $cache
+        Write-Ascii $helper "/* before */ #include `"value.h`"`r`nint main(void) { return VALUE; }`r`n"
+        Write-Ascii $header "#define VALUE 3`r`n"
+        $tool = Join-Path $bin "wcc386.exe"
+        $opaque = (Get-TestStamp $tool @($helper) @($Fixture) -ObjectStamp) -eq ""
+        $hiddenA = Build-Fixture "hidden-a" 3 -Units @($helper)
+        Write-Ascii $header "#define VALUE 4`r`n"
+        $hiddenB = Build-Fixture "hidden-b" 4 -Units @($helper)
+        $env:RDCU_OBJ_CACHE = $null
+        $hiddenPlain = Build-Fixture "hidden-plain" 4 -Units @($helper)
+        Report "an include hidden behind a comment gives no key and tracks a header change by rebuilding" (
+            $opaque -and $hiddenA.Ran -and $hiddenB.Ran -and $hiddenPlain.Ran -and
+            $hiddenA.Compiles.Count -eq 0 -and $hiddenB.Compiles.Count -eq 0 -and $hiddenB.Objects -eq 8)
+
+        $kit = Get-TestKitState $tool -ObjectStamp
+        foreach ($dll in Get-ChildItem -LiteralPath $bin -Force -File -Filter "*.dll") {
+            Report "the object kit hashes $($dll.Name)" (
+                $kit.Files[$dll.FullName.ToLowerInvariant()] -ceq (Get-FileHash -LiteralPath $dll.FullName).Hash.ToLowerInvariant())
+        }
+        Write-Ascii $helper "int main(void) { return 0; }`r`n"
+        foreach ($name in @("WCC386", "WCC", "WCL386", "WCL", "WLINK", "FORCE", "CL", "_CL_", "LINK")) {
+            $compilerEnv = @{}
+            $compilerEnv[$name] = "-zq"
+            Report "object keys decline $name options" (
+                (Get-TestStamp $tool @($helper) @($Fixture) -Environment $compilerEnv -ObjectStamp) -eq "")
+        }
     } finally {
         $env:PATH = $oldPath
         $env:INCLUDE = $oldInclude
@@ -413,6 +456,50 @@ function Test-HostObjectReuse([string]$Fixture) {
     }
 }
 
+function Test-BuildObjectCache([string]$Fixture) {
+    $parent = Join-Path $Fixture "out\obj-cache"
+    $stale = Join-Path $parent ([guid]::NewGuid().ToString("N"))
+    $active = Join-Path $parent ([guid]::NewGuid().ToString("N"))
+    $recent = Join-Path $parent ([guid]::NewGuid().ToString("N"))
+    $unrelated = Join-Path $parent "unrelated"
+    foreach ($d in @($stale, $active, $recent, $unrelated)) { [void][IO.Directory]::CreateDirectory($d) }
+    $lease = [IO.File]::Open((Join-Path $active "active.lock"), [IO.FileMode]::CreateNew,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    $before = $env:RDCU_OBJ_CACHE
+    try {
+        foreach ($d in @($stale, $active, $unrelated)) {
+            [IO.Directory]::SetLastWriteTimeUtc($d, [DateTime]::UtcNow.AddDays(-2))
+        }
+        $steps = Join-Path $Fixture "steps.ps1"
+        Write-Ascii $steps @'
+@{ Name = "cache fixture"; Kind = "P"; Run = {
+    if (-not [IO.Directory]::Exists($env:RDCU_OBJ_CACHE)) { return 1 }
+    Write-Host ("cache=" + $env:RDCU_OBJ_CACHE)
+    return 0
+} }
+'@
+        $build = Join-Path $PSScriptRoot "build.ps1"
+        $env:RDCU_OBJ_CACHE = $unrelated
+        $seen = @()
+        foreach ($jobs in @(1, 2)) {
+            $log = @(& $ps -NoProfile -ExecutionPolicy Bypass -File $build -StepsFile $steps -Jobs $jobs)
+            $ok = $LASTEXITCODE -eq 0
+            $record = @($log | Where-Object { $_ -like "cache=*" })
+            if ($record.Count -eq 1) { $seen += $record[0].Substring(6) }
+            Report "build with $jobs worker slots gives its step a private cache and removes it" (
+                $ok -and $record.Count -eq 1 -and (Split-Path -Parent $seen[-1]) -eq $parent -and
+                $seen[-1] -ne $unrelated -and -not [IO.Directory]::Exists($seen[-1]))
+        }
+        Report "builds use distinct caches and prune only expired unused run folders" (
+            $seen.Count -eq 2 -and $seen[0] -ne $seen[1] -and -not [IO.Directory]::Exists($stale) -and
+            [IO.Directory]::Exists($active) -and [IO.Directory]::Exists($recent) -and [IO.Directory]::Exists($unrelated))
+    } finally {
+        $env:RDCU_OBJ_CACHE = $before
+        try { $lease.Dispose() } finally { [IO.Directory]::Delete($Fixture, $true) }
+    }
+}
+
+Test-BuildObjectCache (Join-Path $WorkDir ("rdcu-buildcache-" + [guid]::NewGuid().ToString("N")))
 if ($env:WATCOM) {
     Test-HostObjectReuse (Join-Path $WorkDir ("rdcu-objcache-" + [guid]::NewGuid().ToString("N")))
 } else {

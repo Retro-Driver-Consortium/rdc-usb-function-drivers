@@ -296,7 +296,7 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
         # Serialize publication so stale-folder cleanup cannot remove a winner.
         $publish = New-Object System.Threading.Mutex($false, "rdcu-host-test-res-$key")
         try {
-            try { [void]$publish.WaitOne() } catch [System.Threading.AbandonedMutexException] { }
+            try { if (-not $publish.WaitOne(120000)) { throw "Get-HostTestResource: the publication lock was not free within 120 seconds" } } catch [System.Threading.AbandonedMutexException] { }
             try {
                 try { [IO.Directory]::Move($mine, $dir) } catch [IO.IOException] {
                     if (-not [IO.File]::Exists($file)) {
@@ -364,61 +364,90 @@ function Start-HostTestWclCompile {
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.EnvironmentVariables["PATH"] = Split-Path -Parent $Driver
     $process = [Diagnostics.Process]::Start($info)
-    return @{
-        Process = $process
-        Output = $process.StandardOutput.ReadToEndAsync()
-        Errors = $process.StandardError.ReadToEndAsync()
+    try {
+        return @{
+            Process = $process
+            Output = $process.StandardOutput.ReadToEndAsync()
+            Errors = $process.StandardError.ReadToEndAsync()
+        }
+    } catch {
+        try { $process.WaitForExit() } finally { $process.Dispose() }
+        throw
+    }
+}
+
+function Open-HostTestObjectLock([string]$Path, [int]$WaitSeconds) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try {
+            return [IO.FileStream]::new($Path, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+                [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($timer.Elapsed.TotalSeconds -ge $WaitSeconds) { return $null }
+            Start-Sleep -Milliseconds 100
+        }
     }
 }
 
 function Invoke-HostTestWclObjects {
     param([string]$Cache, [string]$ObjectDir, [string]$ImageOption,
-        [string[]]$Options, [string[]]$Sources, [string]$Resource)
+        [string[]]$Options, [string[]]$Inputs, [string]$Resource, [string]$Driver, [string]$Tool,
+        [hashtable]$Keys, [string[]]$IncludeDirs, [string]$CmdLine)
 
     $compileTimer = Start-HostTestTimer
     $objects = @()
     $pending = [Collections.Generic.Queue[object]]::new()
-    $running = 0
     $code = 0
     try {
-        $cmdLine = ($Options | ForEach-Object { ConvertTo-HostTestArgument $_ }) -join " "
-        $includeDirs = @($Options | Where-Object { $_ -match '^[/-]i=' } |
-            ForEach-Object { $_.Substring(3) -split ";" })
-        $driver = (Get-Command wcl386.exe -CommandType Application -ErrorAction Stop |
-            Select-Object -First 1).Source
-        $tool = (Get-Command wcc386.exe -CommandType Application -ErrorAction Stop |
-            Select-Object -First 1).Source
-        $kit = Get-TestKitState $tool -ToolDirs @((Split-Path -Parent $tool), (Split-Path -Parent $driver))
-        for ($i = 0; $i -lt $Sources.Count -or $pending.Count -gt 0;) {
-            # Start a few misses at once. Report results in source order, so
-            # the log and first failing exit code do not depend on timing.
-            while ($code -eq 0 -and $i -lt $Sources.Count -and $running -lt 3) {
-                $source = $Sources[$i++]
-                $obj = Join-Path $ObjectDir ([IO.Path]::GetFileNameWithoutExtension($source) + ".obj")
-                $objects += $obj
-                $key = Get-TestStamp $tool @($source) $includeDirs $cmdLine -Kit $kit -ObjectStamp
-                $cacheObject = $cacheLog = $null
-                if ($key) {
-                    $cacheObject = Join-Path $Cache "$key.obj"
-                    $cacheLog = Join-Path $Cache "$key.txt"
-                    if ([IO.File]::Exists($cacheObject) -and [IO.File]::Exists($cacheLog)) {
-                        $pending.Enqueue(@{ Object = $obj; CachedObject = $cacheObject; CachedLog = $cacheLog; Compile = $null })
-                        continue
-                    }
+        for ($i = 0; $i -lt $Inputs.Count -or $pending.Count -gt 0;) {
+            # Drain pending compiles before waiting on another worker's lock.
+            while ($code -eq 0 -and $i -lt $Inputs.Count -and $pending.Count -lt 3) {
+                $source = $Inputs[$i]
+                if (-not $Keys.ContainsKey($source)) {
+                    $objects += $source
+                    $i++
+                    continue
                 }
-                [IO.File]::Delete($obj)
-                $compile = Start-HostTestWclCompile $driver $Options $ObjectDir $source
-                $pending.Enqueue(@{ Object = $obj; CachedObject = $cacheObject; CachedLog = $cacheLog; Compile = $compile })
-                $running++
+                $obj = Join-Path $ObjectDir ([IO.Path]::GetFileNameWithoutExtension($source) + ".obj")
+                $key = $Keys[$source]
+                $cacheObject = Join-Path $Cache "$key.obj"
+                $cacheLog = Join-Path $Cache "$key.txt"
+                $lock = $compile = $null
+                try {
+                    if (-not ([IO.File]::Exists($cacheObject) -and [IO.File]::Exists($cacheLog))) {
+                        $wait = if ($pending.Count -eq 0) { 60 } else { 0 }
+                        $lock = Open-HostTestObjectLock "$cacheObject.lock" $wait
+                        if ($null -eq $lock -and $wait -eq 0) { break }
+                    }
+                    if (-not ([IO.File]::Exists($cacheObject) -and [IO.File]::Exists($cacheLog))) {
+                        [IO.File]::Delete($obj)
+                        $compile = Start-HostTestWclCompile $Driver $Options $ObjectDir $source
+                    }
+                    $pending.Enqueue(@{ Object = $obj; CachedObject = $cacheObject; CachedLog = $cacheLog
+                        Compile = $compile; Lock = $lock; Source = $source; Key = $key })
+                    $lock = $compile = $null
+                } finally {
+                    try {
+                        if ($null -ne $compile) {
+                            try { $compile.Process.WaitForExit() } finally { $compile.Process.Dispose() }
+                        }
+                    } finally { if ($null -ne $lock) { $lock.Dispose() } }
+                }
+                $objects += $obj
+                $i++
             }
 
-            $unit = $pending.Peek()
-            if ($null -eq $unit.Compile) {
-                [IO.File]::Copy($unit.CachedObject, $unit.Object, $true)
-                [IO.File]::ReadAllLines($unit.CachedLog)
-            } else {
-                $compile = $unit.Compile
+            if ($pending.Count -eq 0) { break }
+            $unit = $pending.Dequeue()
+            $compile = $unit.Compile
+            try {
+                if ($null -eq $compile) {
+                    [IO.File]::Copy($unit.CachedObject, $unit.Object, $true)
+                    [IO.File]::ReadAllLines($unit.CachedLog)
+                    continue
+                }
                 $compile.Process.WaitForExit()
                 $exitCode = $compile.Process.ExitCode
                 $messages = @(
@@ -436,25 +465,31 @@ function Invoke-HostTestWclObjects {
                 }
                 if ($exitCode -ne 0) {
                     if ($code -eq 0) { $code = $exitCode }
-                } elseif ($unit.CachedObject) {
-                    # The object is the last file published. A hit requires
-                    # both files, and neither file is overwritten.
-                    Publish-HostTestCacheFile $unit.CachedLog { param($tmp) [IO.File]::WriteAllLines($tmp, [string[]]$messages) }
-                    Publish-HostTestCacheFile $unit.CachedObject { param($tmp) [IO.File]::Copy($unit.Object, $tmp) }
+                } elseif ($null -ne $unit.Lock) {
+                    $after = try { Get-TestStamp $Tool @($unit.Source) $IncludeDirs $CmdLine -ObjectStamp }
+                        catch { "" }
+                    if ($after -ceq $unit.Key) {
+                        # An interrupted publication can leave an orphan log.
+                        [IO.File]::Delete($unit.CachedObject)
+                        [IO.File]::Delete($unit.CachedLog)
+                        Publish-HostTestCacheFile $unit.CachedLog { param($tmp) [IO.File]::WriteAllLines($tmp, [string[]]$messages) }
+                        Publish-HostTestCacheFile $unit.CachedObject { param($tmp) [IO.File]::Copy($unit.Object, $tmp) }
+                    }
                 }
-                $compile.Process.Dispose()
-                $running--
+            } finally {
+                try { if ($null -ne $compile) { $compile.Process.Dispose() } }
+                finally { if ($null -ne $unit.Lock) { $unit.Lock.Dispose() } }
             }
-            [void]$pending.Dequeue()
-            if ($code -ne 0 -and $pending.Count -eq 0) { break }
         }
     } finally {
-        # Drain already started compilers even if copying or publishing throws.
         foreach ($unit in $pending) {
-            if ($null -ne $unit.Compile) {
-                $unit.Compile.Process.WaitForExit()
-                $unit.Compile.Process.Dispose()
-            }
+            try {
+                try {
+                    if ($null -ne $unit.Compile) {
+                        try { $unit.Compile.Process.WaitForExit() } finally { $unit.Compile.Process.Dispose() }
+                    }
+                } finally { if ($null -ne $unit.Lock) { $unit.Lock.Dispose() } }
+            } catch { Write-Warning "Could not release object compile for $($unit.Source): $_" }
         }
         Stop-HostTestTimer $compileTimer "wcl-compile"
     }
@@ -482,36 +517,67 @@ function Invoke-HostTestWcl {
     try {
         if ($env:RDCU_OBJ_CACHE -and (Get-Command Get-TestStamp -ErrorAction SilentlyContinue)) {
             $options = @()
+            $inputs = @()
             $sources = @()
             $objectDir = ""
             $imageOption = ""
+            $supported = $true
             foreach ($arg in $args) {
-                if ($arg -match '^[-/]fe=') { $imageOption = $arg }
-                elseif ($arg -match '^[-/]fo=') { $objectDir = $arg.Substring(4) }
-                elseif ($arg -notmatch '^[-/@]' -and $arg -match '\.(c|cpp|cc|cxx)$') { $sources += $arg }
-                else { $options += $arg }
+                if ($arg -match '[\r\n"]') { $supported = $false; break }
+                if ($arg -cmatch '^[-/]fe=.+$' -and -not $imageOption) { $imageOption = $arg }
+                elseif ($arg -cmatch '^[-/]fo=.+[\\/]$' -and -not $objectDir) { $objectDir = $arg.Substring(4) }
+                elseif ($arg -cmatch '^[-/](?:zq|w[0-9]+|wx|we|bt=nt|j|d[A-Za-z_]\w*(?:=[^ \t]+)?|i=.+|od|ox|bm|s|zp[1248]?|[3-6][rs]|d[12]|h[wdc]|z[cael])$') {
+                    $options += $arg
+                } elseif ($arg -match '^(?:[a-z]:[\\/]|[\\/]{2})[^*?]+\.(c|obj|lib|res)$') {
+                    $inputs += $arg
+                    if ($arg -match '\.c$') { $sources += $arg }
+                } else { $supported = $false; break }
             }
-            # Keep the original recipe for file or prefix forms of -fo.
             $uniqueNames = @($sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) } |
                 Sort-Object -Unique)
-            if ($sources.Count -gt 0 -and $sources.Count -eq $uniqueNames.Count -and $imageOption -and $objectDir -match '[\\/]$') {
-                $cache = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:RDCU_OBJ_CACHE)
-                $objectDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($objectDir)
-                $objectDir = $objectDir.TrimEnd('\', '/') + '\'
-                [void][IO.Directory]::CreateDirectory($cache)
-                [void][IO.Directory]::CreateDirectory($objectDir)
-                $sources = @($sources | ForEach-Object {
-                    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($_)
-                })
-                Invoke-HostTestWclObjects $cache $objectDir $imageOption $options $sources $res
-                return
+            $prebuiltNames = @($inputs | Where-Object { $_ -match '\.obj$' } |
+                ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
+            if (@($uniqueNames | Where-Object { $_ -in $prebuiltNames }).Count) { $supported = $false }
+            if ($supported -and $sources.Count -gt 0 -and $sources.Count -eq $uniqueNames.Count -and $imageOption -and $objectDir) {
+                $driver = Get-Command wcl386.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($driver) {
+                    $tool = Join-Path (Split-Path -Parent $driver.Source) "wcc386.exe"
+                    $cmdLine = ($options | ForEach-Object { ConvertTo-HostTestArgument $_ }) -join " "
+                    $includeDirs = @($options | Where-Object { $_ -cmatch '^[-/]i=' } |
+                        ForEach-Object { $_.Substring(3) -split ";" })
+                    $keys = @{}
+                    $pathTool = Get-Command wcc386.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    if ($pathTool -and $pathTool.Source -ieq $tool -and
+                        -not (Test-Path -LiteralPath (Join-Path $workDir "wcc386.exe") -PathType Leaf)) {
+                        try {
+                            $kit = Get-TestKitState $tool -ObjectStamp
+                            foreach ($source in $sources) {
+                                $key = Get-TestStamp $tool @($source) $includeDirs $cmdLine -Kit $kit -ObjectStamp
+                                if (-not $key) { break }
+                                $keys[$source] = $key
+                            }
+                        } catch { $keys.Clear() }
+                    }
+                    if ($keys.Count -eq $sources.Count) {
+                        $cache = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:RDCU_OBJ_CACHE)
+                        $objectDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($objectDir)
+                        $objectDir = $objectDir.TrimEnd('\', '/') + '\'
+                        [void][IO.Directory]::CreateDirectory($cache)
+                        [void][IO.Directory]::CreateDirectory($objectDir)
+                        $recipe = @{ Cache = $cache; ObjectDir = $objectDir; ImageOption = $imageOption; Options = $options
+                            Inputs = $inputs; Resource = $res; Driver = $driver.Source; Tool = $tool
+                            Keys = $keys; IncludeDirs = $includeDirs; CmdLine = $cmdLine }
+                        Invoke-HostTestWclObjects @recipe
+                        return
+                    }
+                }
             }
         }
         & wcl386.exe @args $res
     } finally {
         Stop-HostTestTimer $timer "wcl"
-        $code = $LASTEXITCODE
+        $last = Get-Variable LASTEXITCODE -ErrorAction SilentlyContinue
         Pop-Location
-        $global:LASTEXITCODE = $code
+        if ($null -ne $last) { $global:LASTEXITCODE = $last.Value }
     }
 }

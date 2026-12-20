@@ -905,6 +905,7 @@ $savedReview = $env:RDCU_REVIEW
 $savedReviewCompiler = $env:RDCU_REVIEW_COMPILER
 $savedObjCache = $env:RDCU_OBJ_CACHE
 $reviewMarker = $null
+$runCache = $cacheLease = $null
 try {
     if ($Review) {
         $env:RDCU_REVIEW = "1"
@@ -915,17 +916,34 @@ try {
         # Scheduler fixtures have private output, like their private scratch.
         $cacheRoot = if ($StepsFile -ne "") { Split-Path -Parent $StepsFile } else { $Root }
         $outPath = Join-Path $cacheRoot "out"
-        $objCache = Join-Path $outPath "obj-cache"
-        foreach ($path in @($outPath, $objCache)) {
+        $cacheParent = Join-Path $outPath "obj-cache"
+        foreach ($path in @($outPath, $cacheParent)) {
             $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
             if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                throw "Cannot clear an object cache through a reparse point: $path"
+                throw "Cannot use an object cache through a reparse point: $path"
             }
         }
-        if (Test-Path -LiteralPath $objCache) {
-            Remove-Item -LiteralPath $objCache -Recurse -Force -ErrorAction Stop
+        [void][IO.Directory]::CreateDirectory($cacheParent)
+        $expired = [DateTime]::UtcNow.AddDays(-1)
+        foreach ($dir in Get-ChildItem -LiteralPath $cacheParent -Directory -Force) {
+            if ($dir.Name -notmatch '^[0-9a-f]{32}$' -or $dir.LastWriteTimeUtc -ge $expired -or
+                ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            $leasePath = Join-Path $dir.FullName "active.lock"
+            $leaseItem = Get-Item -LiteralPath $leasePath -Force -ErrorAction SilentlyContinue
+            if ($leaseItem -and ($leaseItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            try {
+                # An unusually long build can still own an expired folder.
+                $lease = [IO.File]::Open($leasePath, [IO.FileMode]::OpenOrCreate,
+                    [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                $lease.Dispose()
+                [IO.Directory]::Delete($dir.FullName, $true)
+            } catch [IO.IOException], [UnauthorizedAccessException] { }
         }
-        $env:RDCU_OBJ_CACHE = $objCache
+        $runCache = Join-Path $cacheParent ([guid]::NewGuid().ToString("N"))
+        [void][IO.Directory]::CreateDirectory($runCache)
+        $cacheLease = [IO.File]::Open((Join-Path $runCache "active.lock"), [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $env:RDCU_OBJ_CACHE = $runCache
     }
     if (-not $ListSuites) {
         $tmpRoot = if ($StepsFile -ne "") {
@@ -964,7 +982,7 @@ try {
             # The step's own TMP and TEMP, in its environment from its first instruction.
             $stepTmp = Join-Path $tmp "s$n"
             New-Item -ItemType Directory -Force -Path $stepTmp | Out-Null
-            $stepEnv = @{ TMP = $stepTmp; TEMP = $stepTmp }
+            $stepEnv = @{ TMP = $stepTmp; TEMP = $stepTmp; RDCU_OBJ_CACHE = $runCache }
             if ($Review) {
                 $stepEnv.RDCU_REVIEW_WORKER = $reviewToken
                 $stepEnv.RDCU_REVIEW_SKIP_MUTANTS = $reviewSkipped -join ';'
@@ -987,6 +1005,10 @@ try {
     $env:TMP = $savedTmp
     $env:TEMP = $savedTemp
     $env:RDCU_DRIVERVER_DATE = $savedDriverVerDate
+    if ($null -ne $cacheLease) { $cacheLease.Dispose() }
+    if ($runCache -and [IO.Directory]::Exists($runCache)) {
+        [IO.Directory]::Delete($runCache, $true)
+    }
     if ($Review) {
         $env:RDCU_REVIEW = $savedReview
         $env:RDCU_REVIEW_COMPILER = $savedReviewCompiler
