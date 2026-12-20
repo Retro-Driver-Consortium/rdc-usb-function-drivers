@@ -1,5 +1,5 @@
 # test-testcache.ps1 - the cases of testcache.ps1 (beside this script), on files
-# of their own and a stand-in toolchain, no compiler: a test program whose inputs
+# of their own and a stand-in toolchain: a test program whose inputs
 # are unchanged is reused; a changed header it includes (its own, or a system
 # header found through INCLUDE, that of this process or that of the compiler's
 # own environment), a changed library in LIB or under lib386, a changed file
@@ -14,6 +14,7 @@
 # toolchain bytes replaced with their length and time kept are seen; an image
 # or log not the one the stamp was written for is not reused; the stamp is
 # written whole; the image's lock keeps out another runner until the stamp.
+# With WATCOM set, also exercise object reuse with real compilations.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File <folder>\test-testcache.ps1
 #       [-WorkDir <dir>]
@@ -120,6 +121,9 @@ try {
     $stampOf = { Get-TestStamp $cc @($cs) @() "-W3" -ToolDirs @(Join-Path $kit "extra") -Environment $kenv }
 
     $s1 = & $stampOf
+    $kitState = Get-TestKitState $cc -ToolDirs @(Join-Path $kit "extra") -Environment $kenv
+    Report "a shared kit snapshot gives the same stamp" (
+        (Get-TestStamp $cc @($cs) @() "-W3" -Kit $kitState) -ceq $s1)
     Set-TestStamp $ce $s1 ([DateTime]::UtcNow.AddMinutes(-1)) 0
     Report "a test program whose inputs are unchanged is reused" ((Test-TestReuse $ce $s1) -and (Test-Path -LiteralPath $ce))
     Test-Changes "a test program is built again when a header it includes changes" $ch "#define DEP 2`r`n" $stampOf
@@ -309,6 +313,110 @@ try {
     foreach ($k in @($script:TestCacheLocks.Keys)) { $script:TestCacheLocks[$k].Dispose() }
     $script:TestCacheLocks.Clear()
     Remove-Item -LiteralPath $cd -Recurse -Force -ErrorAction SilentlyContinue
+}
+function Test-HostObjectReuse([string]$Fixture) {
+    . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+    $bin = Join-Path $env:WATCOM "binnt64"
+    if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) {
+        $bin = Join-Path $env:WATCOM "binnt"
+    }
+    $wcl = Join-Path $bin "wcl386.exe"
+    $oldPath = $env:PATH
+    $oldInclude = $env:INCLUDE
+    $oldCache = $env:RDCU_OBJ_CACHE
+    $cache = Join-Path $Fixture "cache"
+    $main = Join-Path $Fixture "main.c"
+    $helper = Join-Path $Fixture "helper.c"
+    $header = Join-Path $Fixture "value.h"
+    $compileCalls = [Collections.Generic.List[string]]::new()
+    $linkCalls = [Collections.Generic.List[string]]::new()
+
+    # Count invocations at the driver boundary and forward to the real tool.
+    $startCompile = ${function:Start-HostTestWclCompile}
+    function Start-HostTestWclCompile($Driver, $Options, $ObjectDir, $Source) {
+        $compileCalls.Add($Source)
+        & $startCompile $Driver $Options $ObjectDir $Source
+    }
+
+    function wcl386.exe {
+        $linkCalls.Add(($args -join " "))
+        & $wcl @args
+    }
+
+    function Build-Fixture([string]$Name, [int]$Expected, [string[]]$Extra = @()) {
+        $dir = Join-Path $Fixture $Name
+        [void][IO.Directory]::CreateDirectory($dir)
+        $exe = Join-Path $dir "fixture.exe"
+        $compileCalls.Clear()
+        $linkCalls.Clear()
+        $ErrorActionPreference = "Continue"
+        $log = @(Invoke-HostTestWcl $exe -zq -w3 -bt=nt "-i=$Fixture" @Extra "-fe=$exe" "-fo=$dir\" $main $helper 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+        $ran = $false
+        if ($code -eq 0 -and (Test-Path -LiteralPath $exe)) {
+            $null = Invoke-HostTestImage $exe
+            $ran = $LASTEXITCODE -eq $Expected
+        }
+        return @{ Code = $code; Ran = $ran; Log = $log; Compiles = @($compileCalls.ToArray());
+            Links = $linkCalls.Count; Objects = @(Get-ChildItem -LiteralPath $cache -Filter "*.obj" -ErrorAction SilentlyContinue).Count }
+    }
+
+    try {
+        $env:PATH = "$bin;$($env:WATCOM)\binw;$oldPath"
+        $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+        Write-Ascii $main "int value(void); int main(void) { return value(); }`r`n"
+        Write-Ascii $helper "#include <value.h>`r`nint value(void) { int unused; return VALUE; }`r`n"
+        Write-Ascii $header "#define VALUE 3`r`n"
+
+        $env:RDCU_OBJ_CACHE = $null
+        $plain = Build-Fixture "plain" 3
+        Report "Watcom without the cache uses the original build and runs" (
+            $plain.Ran -and $plain.Links -eq 1 -and $plain.Compiles.Count -eq 0 -and
+            -not (Test-Path -LiteralPath $cache))
+
+        $env:RDCU_OBJ_CACHE = $cache
+        $first = Build-Fixture "first" 3
+        Report "Watcom compiles and caches both objects and their diagnostics" (
+            $first.Ran -and $first.Compiles.Count -eq 2 -and $first.Objects -eq 2 -and
+            @(Get-ChildItem -LiteralPath $cache -Filter "*.txt").Count -eq 2 -and
+            ($first.Log -match "Warning.*unused"))
+
+        Write-Ascii $main "int value(void); int main(void) { return value() + 1; }`r`n"
+        $second = Build-Fixture "second" 4
+        Report "changing the other source reuses the helper and replays its warning" (
+            $second.Ran -and $second.Compiles.Count -eq 1 -and $second.Compiles[0] -eq $main -and
+            $second.Objects -eq 3 -and ($second.Log -match "Warning.*unused"))
+
+        Write-Ascii $header "#define VALUE 6`r`n"
+        $changed = Build-Fixture "header" 7
+        Report "changing a header invalidates only the source that includes it" (
+            $changed.Ran -and $changed.Compiles.Count -eq 1 -and $changed.Compiles[0] -eq $helper -and
+            $changed.Objects -eq 4)
+
+        $options = Build-Fixture "options" 7 @("-ox")
+        Report "changing an option invalidates both objects" (
+            $options.Ran -and $options.Compiles.Count -eq 2 -and $options.Objects -eq 6)
+        $hit = Build-Fixture "hit" 7 @("-ox")
+        Report "an all-hit build only links and the program runs" (
+            $hit.Ran -and $hit.Compiles.Count -eq 0 -and $hit.Links -eq 1 -and $hit.Objects -eq 6)
+
+        Write-Ascii $helper "#error deliberate compile failure`r`n"
+        $failed = Build-Fixture "failed" 0 @("-ox")
+        Report "a failed compile returns nonzero without linking or publishing" (
+            $failed.Code -ne 0 -and $failed.Compiles.Count -eq 1 -and $failed.Links -eq 0 -and
+            $failed.Objects -eq 6 -and @(Get-ChildItem -LiteralPath $cache).Count -eq 12)
+    } finally {
+        $env:PATH = $oldPath
+        $env:INCLUDE = $oldInclude
+        $env:RDCU_OBJ_CACHE = $oldCache
+        if ([IO.Directory]::Exists($Fixture)) { [IO.Directory]::Delete($Fixture, $true) }
+    }
+}
+
+if ($env:WATCOM) {
+    Test-HostObjectReuse (Join-Path $WorkDir ("rdcu-objcache-" + [guid]::NewGuid().ToString("N")))
+} else {
+    Write-Host "object reuse: NOT RUN (WATCOM)"
 }
 Write-Host ("test-testcache: {0} cases, {1} failed" -f $script:cases, $script:failed)
 if ($script:failed -gt 0) { exit 1 }

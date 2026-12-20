@@ -903,12 +903,29 @@ $savedGitLocks = $env:GIT_OPTIONAL_LOCKS
 $savedDriverVerDate = $env:RDCU_DRIVERVER_DATE
 $savedReview = $env:RDCU_REVIEW
 $savedReviewCompiler = $env:RDCU_REVIEW_COMPILER
+$savedObjCache = $env:RDCU_OBJ_CACHE
 $reviewMarker = $null
 try {
     if ($Review) {
         $env:RDCU_REVIEW = "1"
         $env:RDCU_REVIEW_COMPILER = $reviewFamily
         $env:GIT_OPTIONAL_LOCKS = "0"
+    }
+    if (-not $ListSuites) {
+        # Scheduler fixtures have private output, like their private scratch.
+        $cacheRoot = if ($StepsFile -ne "") { Split-Path -Parent $StepsFile } else { $Root }
+        $outPath = Join-Path $cacheRoot "out"
+        $objCache = Join-Path $outPath "obj-cache"
+        foreach ($path in @($outPath, $objCache)) {
+            $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Cannot clear an object cache through a reparse point: $path"
+            }
+        }
+        if (Test-Path -LiteralPath $objCache) {
+            Remove-Item -LiteralPath $objCache -Recurse -Force -ErrorAction Stop
+        }
+        $env:RDCU_OBJ_CACHE = $objCache
     }
     if (-not $ListSuites) {
         $tmpRoot = if ($StepsFile -ne "") {
@@ -966,6 +983,7 @@ try {
     }
 } finally {
     $env:GIT_OPTIONAL_LOCKS = $savedGitLocks
+    $env:RDCU_OBJ_CACHE = $savedObjCache
     $env:TMP = $savedTmp
     $env:TEMP = $savedTemp
     $env:RDCU_DRIVERVER_DATE = $savedDriverVerDate

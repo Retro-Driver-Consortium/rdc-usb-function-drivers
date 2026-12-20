@@ -288,6 +288,17 @@ When the image and a stamp that matches are there, the test is not compiled or l
 
 The reuse's limits, which a recorded run's rebuild does not have: includes are read by a scan of the text, not by preprocessing, so a file named by a construct the scanner does not model, beyond those that give no stamp, is not stamped (an include in a branch never taken is stamped all the same: a rebuild too many, never too few); a file the compiler or linker reads only through its own configuration, outside the folders hashed (a `wlink.lnk` that names another folder, a file named inside a configuration file), is not stamped; a comment before the `#` (`/* c */ #include X`) hides the directive from the scan; a relative include folder is resolved against the folder of the process that stamps, even when the compiler runs in another; a toolchain or header changed while a test is being built may leave a stamp of the bytes read before the change; and every stamp reads the whole of the toolchain's and the libraries' folders, under a second each for MSVC 6.0 and Open Watcom.
 
+### Object reuse
+
+When `RDCU_OBJ_CACHE` names a folder, Open Watcom host tests reuse individual
+objects and replay their compiler output. The key covers the source, its
+included files, the compile options, and the compiler, toolchain files,
+libraries and environment. The build clears the folder first, so each run
+compiles its inputs afresh before reuse. Altered copies change one source
+and can reuse the others across copies and across test programs. MSVC
+compiles all of a program's sources in one launch, which is cheaper than
+starting it once per source.
+
 ### Altered copies on several workers
 
 Most of a whole build's time goes to the host suites' altered copies, each written, built and run on its own. They are independent of one another: each is built and run in a folder of its own under the suite's output folder, with its own objects, image, build log, and test cache stamp and lock. So each suite runs its copies on several workers at once (`scripts/altpar.ps1`): `-AlterJobs N` on every `test-*.ps1` that has altered copies, and on `scripts/build.ps1`, which hands it to each suite that takes it; when it is not given, half the processors, at least 1 and at most 4; `-AlterJobs 1` runs the copies one after another in the script itself, as before.

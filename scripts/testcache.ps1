@@ -125,6 +125,72 @@ function Test-TestOptionsOpaque {
     return $false
 }
 
+function Get-TestKitState {
+    # A snapshot for stamps made with the same toolchain and environment.
+    param([string]$Tool, [string[]]$ToolDirs = @(), [string[]]$LibDirs = @(),
+        [hashtable]$Environment = @{})
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $envNames = @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "WATCOM", "WCL", "WCL386", "WCC", "WCC386", "WLINK", "FORCE")
+        foreach ($n in @(Get-ChildItem Env: | Where-Object { $_.Name -like "*_INCLUDE" } | ForEach-Object { $_.Name })) { $envNames += $n.ToUpperInvariant() }
+        foreach ($n in @($Environment.Keys)) { if ([string]$n -like "*_INCLUDE") { $envNames += ([string]$n).ToUpperInvariant() } }
+        $envNames = @($envNames | Sort-Object -Unique)
+        $envOf = {
+            param([string]$n)
+            foreach ($k in @($Environment.Keys)) { if ([string]$k -ieq $n) { return [string]$Environment[$k] } }
+            return [string][System.Environment]::GetEnvironmentVariable($n)
+        }
+        $existing = {
+            param([string[]]$ds)
+            @($ds | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+        }
+        $variables = [ordered]@{}
+        foreach ($n in $envNames) { $variables[$n] = & $envOf $n }
+        if ($variables["FORCE"] -ne "") { return @{ Opaque = $true } }
+        foreach ($n in @("CL", "_CL_", "LINK", "WCL", "WCL386", "WCC", "WCC386", "WLINK")) {
+            if (Test-TestOptionsOpaque $variables[$n]) { return @{ Opaque = $true } }
+        }
+        if (Test-Path -LiteralPath $Tool -PathType Leaf) { $cc = (Resolve-Path -LiteralPath $Tool).Path }
+        else {
+            $app = Get-Command $Tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            $cc = if ($app) { $app.Source } else { $Tool }
+        }
+        $ccHash = "none"
+        $tools = @($ToolDirs)
+        $libs = @($LibDirs)
+        if (Test-Path -LiteralPath $cc -PathType Leaf) {
+            $ccHash = Get-TestFileHash $sha $cc
+            $tools += (Split-Path -Parent $cc)
+            $watcom = & $envOf "WATCOM"
+            if ($watcom -and (Test-Path -LiteralPath $watcom -PathType Container)) {
+                $wroot = (Resolve-Path -LiteralPath $watcom).Path.TrimEnd("\")
+                if ($cc.StartsWith("$wroot\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $tools += (Join-Path $wroot "binw")
+                    $libs += (Join-Path $wroot "lib386")
+                }
+            }
+        }
+        $sys = @()
+        foreach ($n in $envNames) { if ($n -ne "INCLUDE" -and $n -like "*_INCLUDE") { $sys += @((& $envOf $n) -split ";") } }
+        $sys += @((& $envOf "INCLUDE") -split ";")
+        # The toolchain's folders, each file alone; the libraries' folders, those of
+        # LIB alone and those given with their subfolders. Every file is read on
+        # every snapshot: nothing is remembered between calls.
+        $kit = @{}
+        foreach ($d in & $existing $tools) {
+            foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
+        }
+        foreach ($d in & $existing @((& $envOf "LIB") -split ";")) {
+            foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
+        }
+        foreach ($d in & $existing $libs) {
+            foreach ($g in (Get-ChildItem -LiteralPath $d -File -Recurse)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
+        }
+        foreach ($k in @($kit.Keys)) { $kit[$k] = Get-TestFileHash $sha $kit[$k].FullName }
+        return @{ Opaque = $false; ToolLine = "tool $cc $ccHash"; Files = $kit; IncludeDirs = $sys; Variables = $variables }
+    } finally { $sha.Dispose() }
+}
+
 function Get-TestStamp {
     # The stamp of one test program, or "" when it is not to be reused (see
     # above). -Environment: the variables of the compiler's process, where they
@@ -134,131 +200,95 @@ function Get-TestStamp {
     # compiler, outside CmdLine. Its path and dependencies enter the stamp.
     param([string]$Tool, [string[]]$Sources, [string[]]$IncludeDirs = @(), [string]$CmdLine = "",
         [string[]]$ToolDirs = @(), [string[]]$LibDirs = @(), [hashtable]$Environment = @{}, [string]$WorkDir = "",
-        [string]$ForcedInclude = "")
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $hex = {
-        param([byte[]]$b)
-        [System.BitConverter]::ToString($sha.ComputeHash($b)).Replace("-", "").ToLowerInvariant()
-    }
-    $envNames = @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "WATCOM", "WCL", "WCL386", "WCC", "WCC386", "WLINK", "FORCE")
-    foreach ($n in @(Get-ChildItem Env: | Where-Object { $_.Name -like "*_INCLUDE" } | ForEach-Object { $_.Name })) { $envNames += $n.ToUpperInvariant() }
-    foreach ($n in @($Environment.Keys)) { if ([string]$n -like "*_INCLUDE") { $envNames += ([string]$n).ToUpperInvariant() } }
-    $envNames = @($envNames | Sort-Object -Unique)
-    $envOf = {
-        param([string]$n)
-        foreach ($k in @($Environment.Keys)) { if ([string]$k -ieq $n) { return [string]$Environment[$k] } }
-        return [string][System.Environment]::GetEnvironmentVariable($n)
-    }
-    $existing = {
-        param([string[]]$ds)
-        @($ds | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
-    }
-    # A file named only inside an option is not followed: no stamp.
+        [string]$ForcedInclude = "", $Kit, [switch]$ObjectStamp)
     if (Test-TestOptionsOpaque $CmdLine) { return "" }
-    if ((& $envOf "FORCE") -ne "") { return "" }
-    foreach ($n in @("CL", "_CL_", "LINK", "WCL", "WCL386", "WCC", "WCC386", "WLINK")) {
-        if (Test-TestOptionsOpaque (& $envOf $n)) { return "" }
-    }
+    if ($null -eq $Kit) { $Kit = Get-TestKitState $Tool $ToolDirs $LibDirs $Environment }
+    if ($Kit.Opaque) { return "" }
     if ($WorkDir -eq "") { $WorkDir = (Get-Location).Path }
-    if (Test-Path -LiteralPath $Tool -PathType Leaf) { $cc = (Resolve-Path -LiteralPath $Tool).Path }
-    else {
-        $app = Get-Command $Tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        $cc = if ($app) { $app.Source } else { $Tool }
-    }
-    $ccHash = "none"
-    $tools = @($ToolDirs)
-    $libs = @($LibDirs)
-    if (Test-Path -LiteralPath $cc -PathType Leaf) {
-        $ccHash = Get-TestFileHash $sha $cc
-        $tools += (Split-Path -Parent $cc)
-        $watcom = & $envOf "WATCOM"
-        if ($watcom -and (Test-Path -LiteralPath $watcom -PathType Container)) {
-            $wroot = (Resolve-Path -LiteralPath $watcom).Path.TrimEnd("\")
-            if ($cc.StartsWith("$wroot\", [System.StringComparison]::OrdinalIgnoreCase)) {
-                $tools += (Join-Path $wroot "binw")
-                $libs += (Join-Path $wroot "lib386")
-            }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hex = {
+            param([byte[]]$b)
+            [System.BitConverter]::ToString($sha.ComputeHash($b)).Replace("-", "").ToLowerInvariant()
         }
-    }
-    $sys = @()
-    foreach ($n in $envNames) { if ($n -ne "INCLUDE" -and $n -like "*_INCLUDE") { $sys += @((& $envOf $n) -split ";") } }
-    $sys += @((& $envOf "INCLUDE") -split ";")
-    $given = & $existing @($IncludeDirs)
-    $inc = & $existing (@($IncludeDirs) + $sys)
-    $cwd = & $existing @($WorkDir)
-    $files = @{}
-    $dirs = @{}
-    $seen = @{}
-    $queue = New-Object System.Collections.Queue
-    if ($ForcedInclude) { $Sources += $ForcedInclude }
-    foreach ($s in $Sources) {
-        $queue.Enqueue(@{ Path = $s; Chain = @(); Scan = ($s -match '\.(c|h|cpp|cxx|cc|hpp|inc|inl)$') })
-    }
-    while ($queue.Count -gt 0) {
-        $q = $queue.Dequeue()
-        $f = [string]$q.Path
-        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { $files[$f.ToLowerInvariant()] = "missing"; continue }
-        $f = (Resolve-Path -LiteralPath $f).Path
-        $k = $f.ToLowerInvariant()
-        $chain = @($q.Chain)
-        $sk = "$k|" + (($chain | ForEach-Object { $_.ToLowerInvariant() }) -join "|")
-        if ($seen.ContainsKey($sk)) { continue }
-        $seen[$sk] = $true
-        $bytes = [System.IO.File]::ReadAllBytes($f)
-        $files[$k] = & $hex $bytes
-        if (-not $q.Scan) { continue }
-        $here = Split-Path -Parent $f
-        $scan = Get-TestIncludeScan $bytes $files[$k]
-        if ($scan.Opaque) { return "" }
-        foreach ($inc1 in $scan.Includes) {
-            $quoted = [bool]$inc1.Quoted
-            $n = [string]$inc1.Name
-            # The enclosing files' folders, innermost first, each once.
-            $next = @($here)
-            foreach ($d in $chain) { if (-not (@($next | Where-Object { $_ -ieq $d }))) { $next += $d } }
-            $where = if ($quoted) { @($here) + $chain + $cwd + $inc } else { @($cwd) + $inc }
-            $found = 0
-            $tried = @{}
-            foreach ($d in $where) {
-                $p = Join-Path $d $n
-                if ($tried.ContainsKey($p.ToLowerInvariant())) { continue }
-                $tried[$p.ToLowerInvariant()] = $true
-                if (Test-Path -LiteralPath $p -PathType Leaf) {
-                    $queue.Enqueue(@{ Path = $p; Chain = $next; Scan = $true })
-                    $found++
+        $existing = {
+            param([string[]]$ds)
+            @($ds | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+        }
+        $given = & $existing @($IncludeDirs)
+        $inc = & $existing (@($IncludeDirs) + $Kit.IncludeDirs)
+        $cwd = & $existing @($WorkDir)
+        # Objects may move between image folders. Keep the folder in the
+        # stamp if it supplies an include and can affect which file is taken.
+        $stampDir = $WorkDir
+        if ($ObjectStamp) { $stampDir = "" }
+        $files = @{}
+        $dirs = @{}
+        $seen = @{}
+        $queue = New-Object System.Collections.Queue
+        if ($ForcedInclude) { $Sources += $ForcedInclude }
+        foreach ($s in $Sources) {
+            $queue.Enqueue(@{ Path = $s; Chain = @(); Scan = ($s -match '\.(c|h|cpp|cxx|cc|hpp|inc|inl)$') })
+        }
+        while ($queue.Count -gt 0) {
+            $q = $queue.Dequeue()
+            $f = [string]$q.Path
+            if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { $files[$f.ToLowerInvariant()] = "missing"; continue }
+            $f = (Resolve-Path -LiteralPath $f).Path
+            $k = $f.ToLowerInvariant()
+            $chain = @($q.Chain)
+            $sk = "$k|" + (($chain | ForEach-Object { $_.ToLowerInvariant() }) -join "|")
+            if ($seen.ContainsKey($sk)) { continue }
+            $seen[$sk] = $true
+            $bytes = [System.IO.File]::ReadAllBytes($f)
+            $files[$k] = & $hex $bytes
+            if (-not $q.Scan) { continue }
+            $here = Split-Path -Parent $f
+            $scan = Get-TestIncludeScan $bytes $files[$k]
+            if ($scan.Opaque) { return "" }
+            foreach ($inc1 in $scan.Includes) {
+                $quoted = [bool]$inc1.Quoted
+                $n = [string]$inc1.Name
+                # The enclosing files' folders, innermost first, each once.
+                $next = @($here)
+                foreach ($d in $chain) { if (-not (@($next | Where-Object { $_ -ieq $d }))) { $next += $d } }
+                $where = if ($quoted) { @($here) + $chain + $cwd + $inc } else { @($cwd) + $inc }
+                $found = 0
+                $tried = @{}
+                foreach ($d in $where) {
+                    $p = Join-Path $d $n
+                    if ($tried.ContainsKey($p.ToLowerInvariant())) { continue }
+                    $tried[$p.ToLowerInvariant()] = $true
+                    if (Test-Path -LiteralPath $p -PathType Leaf) {
+                        $queue.Enqueue(@{ Path = $p; Chain = $next; Scan = $true })
+                        $found++
+                    }
                 }
+                if ($ObjectStamp -and $cwd -and (Test-Path -LiteralPath (Join-Path $cwd $n) -PathType Leaf)) {
+                    $stampDir = $WorkDir
+                }
+                if ($found -gt 0) { continue }
+                if ($quoted) {
+                    if ($ObjectStamp) { return "" }
+                    foreach ($d in (@($here) + $chain + $cwd + $given)) { $dirs[$d.ToLowerInvariant()] = $d }
+                } else { $files["<$($n.ToLowerInvariant())>"] = "missing" }
             }
-            if ($found -gt 0) { continue }
-            if ($quoted) {
-                foreach ($d in (@($here) + $chain + $cwd + $given)) { $dirs[$d.ToLowerInvariant()] = $d }
-            } else { $files["<$($n.ToLowerInvariant())>"] = "missing" }
         }
-    }
-    foreach ($d in @($dirs.Values)) {
-        foreach ($g in Get-ChildItem -LiteralPath $d -File) {
-            $files[$g.FullName.ToLowerInvariant()] = Get-TestFileHash $sha $g.FullName
+        foreach ($d in @($dirs.Values)) {
+            foreach ($g in Get-ChildItem -LiteralPath $d -File) {
+                $files[$g.FullName.ToLowerInvariant()] = Get-TestFileHash $sha $g.FullName
+            }
         }
-    }
-    # The toolchain's folders, each file alone; the libraries' folders, those of
-    # LIB alone and those given with their subfolders. Every file is read on
-    # every stamp: nothing is remembered between stamps.
-    $kit = @{}
-    foreach ($d in & $existing $tools) {
-        foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
-    }
-    foreach ($d in & $existing @((& $envOf "LIB") -split ";")) {
-        foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
-    }
-    foreach ($d in & $existing $libs) {
-        foreach ($g in (Get-ChildItem -LiteralPath $d -File -Recurse)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
-    }
-    foreach ($k in @($kit.Keys)) { if (-not $files.ContainsKey($k)) { $files[$k] = Get-TestFileHash $sha $kit[$k].FullName } }
-    $lines = @("tool $cc $ccHash", "cwd $WorkDir")
-    foreach ($n in $envNames) { $lines += "$n=$(& $envOf $n)" }
-    $lines += "cmd $CmdLine"
-    if ($ForcedInclude) { $lines += "forced include $ForcedInclude" }
-    foreach ($k in ($files.Keys | Sort-Object)) { $lines += "$k $($files[$k])" }
-    return (& $hex ([System.Text.Encoding]::ASCII.GetBytes(($lines -join "`n"))))
+        foreach ($k in $Kit.Files.Keys) {
+            if (-not $files.ContainsKey($k)) { $files[$k] = $Kit.Files[$k] }
+        }
+        $lines = @($Kit.ToolLine, "cwd $stampDir")
+        foreach ($n in $Kit.Variables.Keys) { $lines += "$n=$($Kit.Variables[$n])" }
+        $lines += "cmd $CmdLine"
+        if ($ForcedInclude) { $lines += "forced include $ForcedInclude" }
+        foreach ($k in ($files.Keys | Sort-Object)) { $lines += "$k $($files[$k])" }
+        return (& $hex ([System.Text.Encoding]::ASCII.GetBytes(($lines -join "`n"))))
+    } finally { $sha.Dispose() }
 }
 
 function Enter-TestLock {
