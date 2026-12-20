@@ -7,6 +7,7 @@
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "review.ps1")
+. (Join-Path $PSScriptRoot "suitelegs.ps1")
 
 function Report([string]$Name, [bool]$Passed) {
     if ($Passed) {
@@ -98,12 +99,84 @@ try {
     Report "-Review refuses -SelfTest" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and
         $lines[0] -like "build.ps1: -Review does not go with -SelfTest*")
 
+    $gatePlan = @(& $ps @buildArgs -ShowPlan)
+    Report "the gate plan is available" ($LASTEXITCODE -eq 0)
+    $planNames = @($gatePlan | ForEach-Object {
+        if ($_ -match '^\d+ P \[[^\]]*\] \d+ (.*)$') { $Matches[1] }
+    })
+    $listing = @(& $ps @buildArgs -ListSuites -Jobs 1)
+    Report "the serial gate invocation list is available" ($LASTEXITCODE -eq 0)
+    $seen = @{}
+    foreach ($suiteScript in $SuiteLegs.Keys) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PSScriptRoot $suiteScript), [ref]$tokens, [ref]$errors)
+        $compilerParam = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq "Compiler" })
+        $defaults = @()
+        if ($errors.Count -eq 0 -and $compilerParam.Count -eq 1 -and $compilerParam[0].StaticType -eq [string[]]) {
+            $defaults = @($compilerParam[0].DefaultValue.SafeGetValue())
+        }
+        $legs = $SuiteLegs[$suiteScript]
+        Report "$suiteScript has one table entry matching its ordered compiler default" (
+            -not $seen.ContainsKey($suiteScript) -and $defaults.Count -gt 1 -and
+            ($defaults -join ",") -ceq ($legs -join ",") -and
+            @($legs | Sort-Object -Unique).Count -eq $legs.Count)
+        $seen.Add($suiteScript, $true)
+        $expectedNames = @($defaults | ForEach-Object { Get-SuiteLegName $suiteScript $_ })
+        $baseName = $SuiteLegInfo[$suiteScript].Name
+        $actualNames = @($planNames | Where-Object { $_ -ceq $baseName -or $_.StartsWith("$baseName (") })
+        Report "$suiteScript has each leg once, in order, in the parallel plan" (
+            ($actualNames -join "|") -ceq ($expectedNames -join "|"))
+        $scriptPattern = [regex]::Escape($suiteScript)
+        $actualLegs = @($listing | ForEach-Object {
+            if ($_ -cmatch "^compiler: $scriptPattern (.+)$") { $Matches[1] }
+        })
+        $invocations = @($listing | Where-Object { $_ -ceq "suite: $suiteScript" })
+        Report "$suiteScript gate invocations cover exactly the default compiler legs" (
+            $invocations.Count -eq $defaults.Count -and ($actualLegs -join ",") -ceq ($defaults -join ","))
+    }
+
     $plan = @(& $ps @buildArgs -ShowPlan -Review -ReviewCompiler ow -ReviewFiles "scripts/test-uasfe.ps1")
     Report "review plan reports the compiler and altered-copy modes" ($LASTEXITCODE -eq 0 -and
         $plan[0] -ceq "REVIEW MODE: one compiler (ow), altered copies for the touched classes only; this run is NOT the gate" -and
-        ($plan -match 'host suite: serial \(ow, -NoMutants\)$') -and
-        ($plan -match 'host suite: UAS \(ow, with altered copies\)$') -and
+        ($plan -match 'host suite: serial \(ow\) \(ow, -NoMutants\)$') -and
+        ($plan -match 'host suite: UAS \(ow\) \(ow, with altered copies\)$') -and
         $plan[-1] -ceq "REVIEW MODE: not the gate")
+    foreach ($family in @("ow", "msvc")) {
+        if ($family -ne "ow") {
+            $plan = @(& $ps @buildArgs -ShowPlan -Review -ReviewCompiler $family -ReviewFiles "scripts/test-uasfe.ps1")
+        }
+        $reviewNames = @($plan | ForEach-Object {
+            if ($_ -match '^\d+ P \[[^\]]*\] \d+ (.*) \((msvc|ow), [^)]*\)$') { $Matches[1] }
+        })
+        foreach ($suiteScript in $SuiteLegs.Keys) {
+            $legs = $SuiteLegs[$suiteScript]
+            $expected = @($legs | Where-Object {
+                -not ($legs -like "$family*") -or $_ -like "$family*" -or $_ -notmatch '^(msvc|ow)'
+            } | ForEach-Object { Get-SuiteLegName $suiteScript $_ })
+            $baseName = $SuiteLegInfo[$suiteScript].Name
+            $actual = @($reviewNames | Where-Object { $_.StartsWith("$baseName (") })
+            Report "$suiteScript review plan keeps the $family and non-family legs" (
+                ($actual -join "|") -ceq ($expected -join "|"))
+        }
+        # The worker rebuilds the filtered table from its environment. Probe
+        # its native invocation at the same step number without compiling.
+        $wdkStep = @($plan | Where-Object { $_ -match '^\d+ P .*host suite: MIDI \(wdk7\) ' })
+        if ($wdkStep.Count -eq 1) {
+            $env:RDCU_REVIEW = "1"
+            $env:RDCU_REVIEW_COMPILER = $family
+            $env:RDCU_REVIEW_WORKER = [IO.File]::ReadAllText($marker)
+            $step = ($wdkStep[0] -split " ", 2)[0]
+            $lines = @(& $ps @buildArgs -ListSuites -RunStep $step -StepLog $stepLog)
+            Report "$family review worker uses the plan's MIDI WDK step number" (
+                $LASTEXITCODE -eq 0 -and $lines -ccontains "compiler: test-midi.ps1 wdk7")
+            $env:RDCU_REVIEW = $null
+            $env:RDCU_REVIEW_WORKER = $null
+        } else {
+            Report "$family review worker probe has a MIDI WDK step" $false
+        }
+    }
 } catch {
     Write-Host "FAIL: $_"
     $script:failures++

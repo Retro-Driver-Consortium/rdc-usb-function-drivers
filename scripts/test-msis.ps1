@@ -12,7 +12,7 @@
 # ordinary completion, timeout orphan and kept-buffer accounting.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msis.ps1
-#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>] [-PublishMode <0|1|2>]
+#       [-Compiler <leg>] [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>] [-PublishMode <0|1|2>]
 #
 # Every test is built at every run. Exit 0 when each test built with no warning
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
@@ -28,7 +28,9 @@ param(
     [int]$AlterJobs = 0,
     [ValidateRange(0, 2)][int]$PublishMode = 1,
     [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
-    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0,
+    [ValidateSet("msvc6", "ow", "wdk71-amd64")]
+    [string[]]$Compiler = @("msvc6", "ow", "wdk71-amd64")
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,8 +58,8 @@ $Units = @{ "rdcumsis.c" = $Storage; "rdcumsip.c" = $Storage; "rdcumsib.c" = $St
            "rdcumscw.c" = $Storage; "rdcuscmd.c" = $Common }
 
 $m = $env:RDCU_MSVC6
-if (-not $m) { Write-Host "test-msis.ps1: RDCU_MSVC6 not set"; exit 1 }
-if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msis.ps1: no MSVC 6.0 at $m"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not $m) { Write-Host "test-msis.ps1: RDCU_MSVC6 not set"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msis.ps1: no MSVC 6.0 at $m"; exit 1 }
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
@@ -442,104 +444,113 @@ function Test-DirectIrql {
 }
 
 $ivSource = [System.IO.File]::ReadAllText((Join-Path $Storage "rdcumsiv.c"))
-$bad = -not (Test-CriticalAer $ivSource)
-if (Test-DirectIrql $ivSource) {
-    Write-Host "IOS Direct: IF and lock guards before the gate, IRQL raised before restoring flags"
-    if (-not $NoMutants) {
-        $raise = "    previous = DISPATCH_LEVEL;`r`n    if (current < DISPATCH_LEVEL) {`r`n        KeRaiseIrql(DISPATCH_LEVEL, &previous);`r`n    }`r`n"
-        $mask = "    flags = IvDisableInterrupts();`r`n    if ((flags & 0x200) == 0 || IvLockOwned != 0 || !RdcuMsDkInline(&IvDpcGate)) {"
-        $restore = "    IvRestoreInterrupts(flags);"
-        $mutations = @(
-            @{ Name = "direct-raises-before-gate"; Text = $ivSource.Replace($raise, "").Replace($mask, $raise + $mask) },
-            @{ Name = "direct-raises-after-restore"; Text = $ivSource.Replace($raise + $restore, $restore + "`r`n" + $raise) },
-            @{ Name = "direct-ignores-lock"; Text = $ivSource.Replace(" || IvLockOwned != 0", "") },
-            @{ Name = "direct-ignores-if"; Text = $ivSource.Replace("(flags & 0x200) == 0 || ", "") },
-            @{ Name = "direct-lock-acquire-uncounted"; Text = $ivSource.Replace("    (void)InterlockedIncrement((PLONG)&IvLockOwned);`r`n", "") },
-            @{ Name = "direct-lock-release-uncounted"; Text = $ivSource.Replace("    (void)InterlockedDecrement((PLONG)&IvLockOwned);`r`n", "") }
-        )
-        foreach ($mutation in $mutations) {
-            if ($mutation.Text -ceq $ivSource -or (Test-DirectIrql $mutation.Text)) {
-                Write-Host "altered copy $($mutation.Name): NOT CAUGHT by the source check"
-                $bad = $true
-            } else {
-                Write-Host "altered copy $($mutation.Name): caught by the source check"
+$bad = $false
+if ($Compiler -contains "msvc6") {
+    $bad = -not (Test-CriticalAer $ivSource)
+    if (Test-DirectIrql $ivSource) {
+        Write-Host "IOS Direct: IF and lock guards before the gate, IRQL raised before restoring flags"
+        if (-not $NoMutants) {
+            $raise = "    previous = DISPATCH_LEVEL;`r`n    if (current < DISPATCH_LEVEL) {`r`n        KeRaiseIrql(DISPATCH_LEVEL, &previous);`r`n    }`r`n"
+            $mask = "    flags = IvDisableInterrupts();`r`n    if ((flags & 0x200) == 0 || IvLockOwned != 0 || !RdcuMsDkInline(&IvDpcGate)) {"
+            $restore = "    IvRestoreInterrupts(flags);"
+            $mutations = @(
+                @{ Name = "direct-raises-before-gate"; Text = $ivSource.Replace($raise, "").Replace($mask, $raise + $mask) },
+                @{ Name = "direct-raises-after-restore"; Text = $ivSource.Replace($raise + $restore, $restore + "`r`n" + $raise) },
+                @{ Name = "direct-ignores-lock"; Text = $ivSource.Replace(" || IvLockOwned != 0", "") },
+                @{ Name = "direct-ignores-if"; Text = $ivSource.Replace("(flags & 0x200) == 0 || ", "") },
+                @{ Name = "direct-lock-acquire-uncounted"; Text = $ivSource.Replace("    (void)InterlockedIncrement((PLONG)&IvLockOwned);`r`n", "") },
+                @{ Name = "direct-lock-release-uncounted"; Text = $ivSource.Replace("    (void)InterlockedDecrement((PLONG)&IvLockOwned);`r`n", "") }
+            )
+            foreach ($mutation in $mutations) {
+                if ($mutation.Text -ceq $ivSource -or (Test-DirectIrql $mutation.Text)) {
+                    Write-Host "altered copy $($mutation.Name): NOT CAUGHT by the source check"
+                    $bad = $true
+                } else {
+                    Write-Host "altered copy $($mutation.Name): caught by the source check"
+                }
             }
         }
+    } else {
+        Write-Host "IOS Direct: GATE AND IRQL CHECK FAILED"
+        $bad = $true
     }
-} else {
-    Write-Host "IOS Direct: GATE AND IRQL CHECK FAILED"
-    $bad = $true
 }
 $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
     foreach ($k in @("LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { [Environment]::SetEnvironmentVariable($k, $null) }
-    $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
-    $env:INCLUDE = "$m\VC98\INCLUDE"
-    $env:LIB = "$m\VC98\LIB"
-    $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2", "/DRDCUMS_WD_BOOT") })
-    $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") }
-    foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
-    $directOk = & {
-        Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
-        Test-IvDirectModes $ivSource $Out
-    }
-    if (-not $directOk) { $bad = $true }
-
-    if (-not (Run-Leg "msvc6-perf" "cl" @("/MD", "/Za", "/Od", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
-
-    if (-not $NoMutants -and -not $bad) {
-        # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
-        $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
-            param($mu)
-            $source = switch ($mu.File) {
-                "rdcumsit.c" { $Test }
-                "rdcumsdk.h" { Join-Path $Storage $mu.File }
-                default { Join-Path $Units[$mu.File] $mu.File }
-            }
-            $text = [System.IO.File]::ReadAllText($source)
-            $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
-            if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
-            if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
-            $dir = Join-Path $Out ("mutant-" + $mu.Name)
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
-            $opts = @("/MD", "/Za", "/Od")
-            if ($mu.ContainsKey("Perf")) { $opts += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST") }
-            else { $opts += "/DRDCUMS_WD_BOOT" }
-            $exe = Build-One $dir "cl" $opts $dir
-            if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
-            $r = Run-One $exe
-            # Caught by a failed check, or by a fault (an exit code below 0).
-            $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
-            if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
-            return "caught"
+    if ($Compiler -contains "msvc6") {
+        $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
+        $env:INCLUDE = "$m\VC98\INCLUDE"
+        $env:LIB = "$m\VC98\LIB"
+        $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2", "/DRDCUMS_WD_BOOT") })
+        $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") }
+        foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+        $directOk = & {
+            Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
+            Test-IvDirectModes $ivSource $Out
         }
-        $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
-        if ($caught -ne $Mutants.Count) { $bad = $true }
-        Write-Host "altered copies: $caught of $($Mutants.Count) caught"
+        if (-not $directOk) { $bad = $true }
+
+        if (-not (Run-Leg "msvc6-perf" "cl" @("/MD", "/Za", "/Od", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
+
+        if (-not $NoMutants -and -not $bad) {
+            # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
+            $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
+                param($mu)
+                $source = switch ($mu.File) {
+                    "rdcumsit.c" { $Test }
+                    "rdcumsdk.h" { Join-Path $Storage $mu.File }
+                    default { Join-Path $Units[$mu.File] $mu.File }
+                }
+                $text = [System.IO.File]::ReadAllText($source)
+                $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
+                if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
+                if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
+                $dir = Join-Path $Out ("mutant-" + $mu.Name)
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
+                $opts = @("/MD", "/Za", "/Od")
+                if ($mu.ContainsKey("Perf")) { $opts += @("/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST") }
+                else { $opts += "/DRDCUMS_WD_BOOT" }
+                $exe = Build-One $dir "cl" $opts $dir
+                if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
+                $r = Run-One $exe
+                # Caught by a failed check, or by a fault (an exit code below 0).
+                $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
+                if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
+                return "caught"
+            }
+            $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
+            if ($caught -ne $Mutants.Count) { $bad = $true }
+            Write-Host "altered copies: $caught of $($Mutants.Count) caught"
+        }
     }
 
-    if (-not $env:WATCOM) {
-        Write-Host "ow: NOT RUN (WATCOM)"
-    } else {
-        $bin = Join-Path $env:WATCOM "binnt64"
-        if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
-        $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
-        $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
-        $env:LIB = $null
-        if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCUMS_WD_BOOT"))) { $bad = $true }
-        if (-not (Run-Leg "ow-perf" "ow" @("-ox", "-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF", "-dRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
+    if ($Compiler -contains "ow") {
+        if (-not $env:WATCOM) {
+            Write-Host "ow: NOT RUN (WATCOM)"
+        } else {
+            $bin = Join-Path $env:WATCOM "binnt64"
+            if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
+            $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
+            $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+            $env:LIB = $null
+            if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCUMS_WD_BOOT"))) { $bad = $true }
+            if (-not (Run-Leg "ow-perf" "ow" @("-ox", "-dRDCU_IOS_INSTRUMENT", "-dRDCU_IOS_PERF", "-dRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
+        }
     }
 
-    $w = $env:RDCU_WDK71
-    if (-not $w -or -not (Test-Path -LiteralPath "$w\bin\x86\amd64\cl.exe")) {
-        Write-Host "wdk71-amd64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
-    } else {
-        $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
-        $env:INCLUDE = "$w\inc\crt;$w\inc\api"
-        $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
-        if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+    if ($Compiler -contains "wdk71-amd64") {
+        $w = $env:RDCU_WDK71
+        if (-not $w -or -not (Test-Path -LiteralPath "$w\bin\x86\amd64\cl.exe")) {
+            Write-Host "wdk71-amd64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
+        } else {
+            $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
+            $env:INCLUDE = "$w\inc\crt;$w\inc\api"
+            $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
+            if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+        }
     }
 } finally {
     foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }

@@ -14,7 +14,7 @@
 # into its test with MSVC 6.0, each of which must fail.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msxp.ps1
-#       [-NoMutants] [-MutantSeconds <n>] [-Rebuild] [-Out <dir>]
+#       [-Compiler <leg>] [-NoMutants] [-MutantSeconds <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Without WATCOM the Open Watcom leg is not run
 # and the run says so. -MutantSeconds overrides the altered-copy deadline.
@@ -30,7 +30,9 @@ param(
     [ValidateRange(1, 2147483)][int]$MutantSeconds = 60,
     [string]$Out = "",
     [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
-    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0,
+    [ValidateSet("msvc6", "ow")]
+    [string[]]$Compiler = @("msvc6", "ow")
 )
 
 $ErrorActionPreference = "Stop"
@@ -269,8 +271,8 @@ $Mutants = @(
 )
 
 $m = $env:RDCU_MSVC6
-if (-not $m) { Write-Host "test-msxp.ps1: RDCU_MSVC6 not set"; exit 1 }
-if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msxp.ps1: no MSVC 6.0 at $m"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not $m) { Write-Host "test-msxp.ps1: RDCU_MSVC6 not set"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msxp.ps1: no MSVC 6.0 at $m"; exit 1 }
 
 function Invoke-Quiet {
     param([scriptblock]$Block)
@@ -333,21 +335,25 @@ $oldInc = $env:INCLUDE
 $oldLib = $env:LIB
 $bad = $false
 try {
-    $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$oldPath"
-    $env:INCLUDE = "$m\VC98\INCLUDE"
-    $env:LIB = "$m\VC98\LIB"
-    if (-not (Run-Leg "msvc6" "msvc6")) { $bad = $true }
-    if ($env:WATCOM) {
-        $bin = Join-Path $env:WATCOM "binnt64"
-        if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
-        $env:PATH = "$bin;$oldPath"
-        $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
-        $env:LIB = ""
-        if (-not (Run-Leg "ow" "ow")) { $bad = $true }
-    } else {
-        Write-Host "ow: WATCOM not set, the Open Watcom leg not run"
+    if ($Compiler -contains "msvc6") {
+        $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$oldPath"
+        $env:INCLUDE = "$m\VC98\INCLUDE"
+        $env:LIB = "$m\VC98\LIB"
+        if (-not (Run-Leg "msvc6" "msvc6")) { $bad = $true }
     }
-    if (-not $NoMutants) {
+    if ($Compiler -contains "ow") {
+        if ($env:WATCOM) {
+            $bin = Join-Path $env:WATCOM "binnt64"
+            if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
+            $env:PATH = "$bin;$oldPath"
+            $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+            $env:LIB = ""
+            if (-not (Run-Leg "ow" "ow")) { $bad = $true }
+        } else {
+            Write-Host "ow: WATCOM not set, the Open Watcom leg not run"
+        }
+    }
+    if ($Compiler -contains "msvc6" -and -not $NoMutants) {
         $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$oldPath"
         $env:INCLUDE = "$m\VC98\INCLUDE"
         $env:LIB = "$m\VC98\LIB"

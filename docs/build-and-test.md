@@ -353,12 +353,24 @@ The limits: a copy whose run is bounded (`test-uas.ps1`'s engine copies, `test-s
 
 ### Steps on several processes
 
-A whole build is about a hundred steps, and the host suites among them, each built and run with two compilers, take most of its time. The steps that do not depend on one another run at the same time: `-Jobs N` on `scripts/build.ps1` starts at most N of them at once, each as a process of its own (`scripts/stepsched.ps1`); the default is 6; `-Jobs 1` is the build one step after another, exactly as it was. The suites' own altered copies on several workers (`-AlterJobs`, above) are separate and stay as they were: with N steps and M workers each, up to N times M compiler processes run. The audit of what each step reads and writes, and the runs that compare the two ways of building, are in [design/0099-parallel-build-steps.md](design/0099-parallel-build-steps.md).
+Host suites take most of the build time. The steps that do not depend on one another run at the same time. With `-Jobs N`, `scripts/build.ps1` starts at most N steps at once, each in its own process (`scripts/stepsched.ps1`). The default is 6. With `-Jobs 1`, the build runs each step in plan order. The suites' own altered-copy workers (`-AlterJobs`, above) are separate. With N steps and M workers each, up to N times M compiler processes run. The audit and the comparison of single-process and parallel builds are in [design/0099-parallel-build-steps.md](design/0099-parallel-build-steps.md).
+
+The suites in `scripts/suitelegs.ps1` run as one step per compiler leg.
+This lets the legs of a long suite overlap. When they start together, the
+longest leg determines the suite's contribution to the critical path.
+The parallel scheduler
+starts the long suites' legs before the other ready steps. Compilers within
+a suite may now start and finish in a different order. The plan and replayed
+log still list the legs in the suite's default order, and the gate runs every
+default leg. A leg can include several build variants for its compiler.
+When adding a compiler to one of these suites, also add it to the table in
+default order. `scripts/test-review.ps1` fails if the table, plan or gate
+invocations diverge from the suite's default.
 
 Each step is one of two kinds:
 
 - Serial (S): it starts when every step before it has ended, and every step after it starts when it has ended. These are the setup check (it removes the image work folder), the scheduler self-test, the two image version checks, the collection of the images and the DriverVer check of the staged INFs (each reads what the image builds wrote), and every step whose exact name is not on the parallel list in `scripts/stepsched.ps1`: a step added to the build, whatever it is called, runs as before until it has been audited and its name listed. A serial step runs in the build's own process, where a build one step after another runs it, so what it writes and any error it throws are the build's own.
-- Parallel (P): it starts when the last serial step before it has ended, whatever the other parallel steps do: the self-tests and checks, the host suites and the arrival checks, the driver image builds and the rig programs. The record names what each writes: a folder of its own (`out\<name>-test`, `out\images-work\<name>`), the temporary folder the build gives it, or a temporary folder with a name of its own; the camera viewer rig's self-test also keeps the simulator file it materializes in `out\arrival`, which no other step uses; the rest only read the source tree and the Git history. The three host suites that start another suite (`test-msfe.ps1`, `test-uas.ps1`, `test-msnt.ps1`) give it a subfolder of their own.
+- Parallel (P): it starts when the last serial step before it has ended, whatever the other parallel steps do: the self-tests and checks, the host suites and the arrival checks, the driver image builds and the rig programs. The record names what each writes: a folder of its own (`out\<name>-test`, `out\images-work\<name>`), the temporary folder the build gives it, or a temporary folder with a name of its own; the camera viewer rig's self-test also keeps the simulator file it materializes in `out\arrival`, which no other step uses; the rest only read the source tree and the Git history. A host suite that starts another suite gives it a subfolder of its own. For example, each storage SRB leg passes its compiler selection to the nested WDM suite, and the serial suite's MSVC leg runs the nested upper-side check.
 
 `build.ps1 -ShowPlan` prints the kind, prerequisites, start weight and name of every step and runs nothing.
 

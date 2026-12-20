@@ -16,7 +16,7 @@
 # (record 0034, section 2.16; questions 1120 to 1122).
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-mswd.ps1
-#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
+#       [-Compiler <leg>] [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Exit 0 when each test built with no warning
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
@@ -31,7 +31,9 @@ param(
     [string]$Out = "",
     [int]$AlterJobs = 0,
     [ValidateRange(1, 2000000)][int]$TimeoutSec = 600,
-    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0,
+    [ValidateSet("msvc6", "ow", "wdk71-amd64")]
+    [string[]]$Compiler = @("msvc6", "ow", "wdk71-amd64")
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,8 +63,8 @@ $Test = Join-Path $Root "tests\host\rdcumswt.c"
 $Units = @{ "rdcumswd.c" = $Storage; "rdcuclwm.c" = $Adapt; "rdcuclut.c" = $Common }
 
 $m = $env:RDCU_MSVC6
-if (-not $m) { Write-Host "test-mswd.ps1: RDCU_MSVC6 not set"; exit 1 }
-if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-mswd.ps1: no MSVC 6.0 at $m"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not $m) { Write-Host "test-mswd.ps1: RDCU_MSVC6 not set"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-mswd.ps1: no MSVC 6.0 at $m"; exit 1 }
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
@@ -397,109 +399,115 @@ $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
     foreach ($k in @("LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { [Environment]::SetEnvironmentVariable($k, $null) }
-    $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
-    $env:INCLUDE = "$m\VC98\INCLUDE"
-    $env:LIB = "$m\VC98\LIB"
-    $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") })
-    $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") }
-    foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    if ($Compiler -contains "msvc6") {
+        $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
+        $env:INCLUDE = "$m\VC98\INCLUDE"
+        $env:LIB = "$m\VC98\LIB"
+        $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") })
+        $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") }
+        foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
 
-    if (-not $NoMutants -and -not $bad) {
-        # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
-        $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
-            param($mu)
-            $fromDir = if ($mu.File -eq "rdcumsuw.c") { $Storage } else { $Units[$mu.File] }
-            $text = [System.IO.File]::ReadAllText((Join-Path $fromDir $mu.File))
-            $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
-            if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
-            if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
-            $dir = Join-Path $Out ("mutant-" + $mu.Name)
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
-            $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") $dir
-            if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
-            $r = Run-One $exe 120
-            if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
-            # Caught by a failed check, or by a fault (an exit code below 0).
-            $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
-            if ($mu.ContainsKey("Expected")) {
-                $failed = $said | Where-Object { $_ -clike "FAIL* $($mu.Expected)" } | Select-Object -First 1
-                if ($r.Code -eq 0 -or -not $failed) { Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE EXPECTED CHECK"; return "not caught" }
-                Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"
+        if (-not $NoMutants -and -not $bad) {
+            # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
+            $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
+                param($mu)
+                $fromDir = if ($mu.File -eq "rdcumsuw.c") { $Storage } else { $Units[$mu.File] }
+                $text = [System.IO.File]::ReadAllText((Join-Path $fromDir $mu.File))
+                $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
+                if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in $($mu.File)"; return "not applied" }
+                if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in $($mu.File) more than once"; return "not applied" }
+                $dir = Join-Path $Out ("mutant-" + $mu.Name)
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
+                $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") $dir
+                if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
+                $r = Run-One $exe 120
+                if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
+                # Caught by a failed check, or by a fault (an exit code below 0).
+                $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
+                if ($mu.ContainsKey("Expected")) {
+                    $failed = $said | Where-Object { $_ -clike "FAIL* $($mu.Expected)" } | Select-Object -First 1
+                    if ($r.Code -eq 0 -or -not $failed) { Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE EXPECTED CHECK"; return "not caught" }
+                    Write-Host "altered copy $($mu.Name): exit $($r.Code), $failed"
+                }
+                if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
+                return "caught"
             }
-            if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
-            return "caught"
+            $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
+            if ($caught -ne $Mutants.Count) { $bad = $true }
+            Write-Host "altered copies: $caught of $($Mutants.Count) caught"
         }
-        $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
-        if ($caught -ne $Mutants.Count) { $bad = $true }
-        Write-Host "altered copies: $caught of $($Mutants.Count) caught"
-    }
 
-    $ivText = [System.IO.File]::ReadAllText($IvFile)
-    if (Test-IvPhases $ivText) { Write-Host "rdcumsiv.c two phases: read" } else { Write-Host "rdcumsiv.c two phases: NOT FOUND"; $bad = $true }
-    if (Test-IvClock $ivText) { Write-Host "rdcumsiv.c IvNow: shared tick clock and interrupt-time fallback" } else { Write-Host "rdcumsiv.c IvNow: CLOCK CHECK FAILED"; $bad = $true }
-    $isText = [System.IO.File]::ReadAllText($IsFile)
-    $directOk = & {
-        Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
-        Test-IvDirectModes $ivText $Out
-    }
-    if (-not $directOk) { $bad = $true }
-    if (-not (Test-IvDirectDefault $ivText)) { Write-Host "IOS Direct: DEFAULT CHECK FAILED"; $bad = $true }
-    if ((Test-IvDirect $ivText) -and (Test-IvDirectRequest $isText)) {
-        Write-Host "IOS Direct: lock and IF guards before the gate, IRQL raised before restoring flags, live timed ingress only"
-    } else {
-        Write-Host "IOS Direct: SOURCE CHECK FAILED"
-        $bad = $true
-    }
-    $ioText = [System.IO.File]::ReadAllText($IoFile)
-    if (Test-IoRoutes $ioText) { Write-Host "rdcumsio.c routes: read" } else { Write-Host "rdcumsio.c routes: NOT FOUND"; $bad = $true }
-    if (-not $NoMutants) {
-        $ivCaught = 0
-        foreach ($mu in $IvMutants) {
-            $at = $ivText.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
-            if ($at -lt 0 -or $ivText.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsiv.c once"; $bad = $true; continue }
-            $altered = $ivText.Substring(0, $at) + $mu.New + $ivText.Substring($at + $mu.Old.Length)
-            if ((Test-IvPhases $altered) -and (Test-IvClock $altered) -and (Test-IvDirectDefault $altered) -and (Test-IvDirect $altered)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; $bad = $true }
-            else { $ivCaught++ }
+        $ivText = [System.IO.File]::ReadAllText($IvFile)
+        if (Test-IvPhases $ivText) { Write-Host "rdcumsiv.c two phases: read" } else { Write-Host "rdcumsiv.c two phases: NOT FOUND"; $bad = $true }
+        if (Test-IvClock $ivText) { Write-Host "rdcumsiv.c IvNow: shared tick clock and interrupt-time fallback" } else { Write-Host "rdcumsiv.c IvNow: CLOCK CHECK FAILED"; $bad = $true }
+        $isText = [System.IO.File]::ReadAllText($IsFile)
+        $directOk = & {
+            Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
+            Test-IvDirectModes $ivText $Out
         }
-        Write-Host "altered copies of rdcumsiv.c: $ivCaught of $($IvMutants.Count) caught"
-        $live = "    if (IsTimer != 0 && !stopped) {"
-        $altered = $isText.Replace($live, "    if (IsTimer != 0) {")
-        if ($altered -ceq $isText -or (Test-IvDirectRequest $altered)) {
-            Write-Host "altered copy direct-on-stopped: NOT CAUGHT by the source check"
-            $bad = $true
+        if (-not $directOk) { $bad = $true }
+        if (-not (Test-IvDirectDefault $ivText)) { Write-Host "IOS Direct: DEFAULT CHECK FAILED"; $bad = $true }
+        if ((Test-IvDirect $ivText) -and (Test-IvDirectRequest $isText)) {
+            Write-Host "IOS Direct: lock and IF guards before the gate, IRQL raised before restoring flags, live timed ingress only"
         } else {
-            Write-Host "altered copy direct-on-stopped: caught by the source check"
+            Write-Host "IOS Direct: SOURCE CHECK FAILED"
+            $bad = $true
         }
-        $ioCaught = 0
-        foreach ($mu in $IoMutants) {
-            $at = $ioText.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
-            if ($at -lt 0 -or $ioText.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsio.c once"; $bad = $true; continue }
-            if (Test-IoRoutes ($ioText.Substring(0, $at) + $mu.New + $ioText.Substring($at + $mu.Old.Length))) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; $bad = $true }
-            else { $ioCaught++ }
+        $ioText = [System.IO.File]::ReadAllText($IoFile)
+        if (Test-IoRoutes $ioText) { Write-Host "rdcumsio.c routes: read" } else { Write-Host "rdcumsio.c routes: NOT FOUND"; $bad = $true }
+        if (-not $NoMutants) {
+            $ivCaught = 0
+            foreach ($mu in $IvMutants) {
+                $at = $ivText.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
+                if ($at -lt 0 -or $ivText.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsiv.c once"; $bad = $true; continue }
+                $altered = $ivText.Substring(0, $at) + $mu.New + $ivText.Substring($at + $mu.Old.Length)
+                if ((Test-IvPhases $altered) -and (Test-IvClock $altered) -and (Test-IvDirectDefault $altered) -and (Test-IvDirect $altered)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; $bad = $true }
+                else { $ivCaught++ }
+            }
+            Write-Host "altered copies of rdcumsiv.c: $ivCaught of $($IvMutants.Count) caught"
+            $live = "    if (IsTimer != 0 && !stopped) {"
+            $altered = $isText.Replace($live, "    if (IsTimer != 0) {")
+            if ($altered -ceq $isText -or (Test-IvDirectRequest $altered)) {
+                Write-Host "altered copy direct-on-stopped: NOT CAUGHT by the source check"
+                $bad = $true
+            } else {
+                Write-Host "altered copy direct-on-stopped: caught by the source check"
+            }
+            $ioCaught = 0
+            foreach ($mu in $IoMutants) {
+                $at = $ioText.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
+                if ($at -lt 0 -or $ioText.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsio.c once"; $bad = $true; continue }
+                if (Test-IoRoutes ($ioText.Substring(0, $at) + $mu.New + $ioText.Substring($at + $mu.Old.Length))) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; $bad = $true }
+                else { $ioCaught++ }
+            }
+            Write-Host "altered copies of rdcumsio.c: $ioCaught of $($IoMutants.Count) caught"
         }
-        Write-Host "altered copies of rdcumsio.c: $ioCaught of $($IoMutants.Count) caught"
     }
 
-    if (-not $env:WATCOM) {
-        Write-Host "ow: NOT RUN (WATCOM)"
-    } else {
-        $bin = Join-Path $env:WATCOM "binnt64"
-        if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
-        $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
-        $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
-        $env:LIB = $null
-        if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCUMS_WD_IOS", "-dRDCUMS_WD_BOOT"))) { $bad = $true }
+    if ($Compiler -contains "ow") {
+        if (-not $env:WATCOM) {
+            Write-Host "ow: NOT RUN (WATCOM)"
+        } else {
+            $bin = Join-Path $env:WATCOM "binnt64"
+            if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
+            $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
+            $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+            $env:LIB = $null
+            if (-not (Run-Leg "ow" "ow" @("-ox", "-dRDCUMS_WD_IOS", "-dRDCUMS_WD_BOOT"))) { $bad = $true }
+        }
     }
 
-    $w = $env:RDCU_WDK71
-    if (-not $w -or -not (Test-Path -LiteralPath "$w\bin\x86\amd64\cl.exe")) {
-        Write-Host "wdk71-amd64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
-    } else {
-        $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
-        $env:INCLUDE = "$w\inc\crt;$w\inc\api"
-        $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
-        if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+    if ($Compiler -contains "wdk71-amd64") {
+        $w = $env:RDCU_WDK71
+        if (-not $w -or -not (Test-Path -LiteralPath "$w\bin\x86\amd64\cl.exe")) {
+            Write-Host "wdk71-amd64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
+        } else {
+            $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
+            $env:INCLUDE = "$w\inc\crt;$w\inc\api"
+            $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
+            if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+        }
     }
 } finally {
     foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }

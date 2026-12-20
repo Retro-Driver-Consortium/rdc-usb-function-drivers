@@ -55,7 +55,8 @@ param(
     [switch]$NoMutants,
     [int]$AlterJobs = 0,
     [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
-    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0,
+    [switch]$NoMapper
 )
 
 $ErrorActionPreference = "Stop"
@@ -960,11 +961,13 @@ foreach ($c in $Compiler) {
         $env:LIB = $oldLib
     }
 }
-# The front-end fixture explicitly builds inline retirement both ways.
-$ps = (Get-Process -Id $PID).Path
-$front = @("-TimeoutSec", $TimeoutSec, "-MutantTimeoutSec", $MutantTimeoutSec, "-MapperOnly", "-AlterJobs", $AltJobs, "-Out", (Join-Path $Out "mapper"))
-if ($NoMutants) { $front += "-NoMutants" }
-& $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-uasfe.ps1") @front
-if ($LASTEXITCODE -ne 0) { $bad = $true }
+if (-not $NoMapper) {
+    # The front-end fixture explicitly builds inline retirement both ways.
+    $ps = (Get-Process -Id $PID).Path
+    $front = @("-TimeoutSec", $TimeoutSec, "-MutantTimeoutSec", $MutantTimeoutSec, "-MapperOnly", "-AlterJobs", $AltJobs, "-Out", (Join-Path $Out "mapper"))
+    if ($NoMutants) { $front += "-NoMutants" }
+    & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-uasfe.ps1") @front
+    if ($LASTEXITCODE -ne 0) { $bad = $true }
+}
 if ($bad) { exit 1 }
 exit 0

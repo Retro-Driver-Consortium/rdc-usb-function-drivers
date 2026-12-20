@@ -17,7 +17,7 @@ function Get-ReviewTouched {
 
     $rootPrefix = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\', '/') + "\"
     $scriptFile = (Resolve-Path -LiteralPath $ScriptPath).Path
-    $shared = '^scripts/(altpar\.ps1|testcache\.ps1|host-test-manifest\.ps1|host-test\.rc|host-test\.manifest|check_host_manifest\.py|review\.ps1|stepsched\.ps1|build\.ps1)$'
+    $shared = '^scripts/(altpar\.ps1|testcache\.ps1|host-test-manifest\.ps1|host-test\.rc|host-test\.manifest|check_host_manifest\.py|review\.ps1|stepsched\.ps1|suitelegs\.ps1|build\.ps1)$'
     $paths = @($ChangedFiles | ForEach-Object { $_.Replace('\', '/') })
     if ($paths -match $shared -or $paths -match '^src/(include|common)/') { return $true }
     if ($paths.Count -eq 0) { return $false }

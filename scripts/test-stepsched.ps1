@@ -946,7 +946,7 @@ exit $LASTEXITCODE
     $rigScripts = Join-Path $rigRoot "scripts"
     $rigFiles = Join-Path $rigRoot "tests\guests\winwdm"
     New-Item -ItemType Directory -Path $rigScripts, $rigFiles -Force | Out-Null
-    foreach ($scriptFile in @("build.ps1", "driverver.ps1")) {
+    foreach ($scriptFile in @("build.ps1", "driverver.ps1", "suitelegs.ps1")) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $scriptFile) -Destination $rigScripts
     }
     $rigFixture = Join-Path $rigRoot "rig.ps1"

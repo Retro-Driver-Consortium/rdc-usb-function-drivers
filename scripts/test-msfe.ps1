@@ -7,7 +7,7 @@
 # which must fail.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-msfe.ps1
-#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
+#       [-Compiler <leg>] [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Exit 0 when each test built with no
 # warning and passed and every altered copy was caught; 1 otherwise. Without
@@ -22,7 +22,9 @@ param(
     [string]$Out = "",
     [int]$AlterJobs = 0,
     [ValidateRange(1, 2000000)][int]$TimeoutSec = 600,
-    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0,
+    [ValidateSet("msvc6", "ow", "wdk71-amd64")]
+    [string[]]$Compiler = @("msvc6", "ow", "wdk71-amd64")
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,8 +48,8 @@ $Test = Join-Path $Root "tests\host\rdcumsft.c"
 $Unit = Join-Path $Storage "rdcumsfs.c"
 
 $m = $env:RDCU_MSVC6
-if (-not $m) { Write-Host "test-msfe.ps1: RDCU_MSVC6 not set"; exit 1 }
-if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msfe.ps1: no MSVC 6.0 at $m"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not $m) { Write-Host "test-msfe.ps1: RDCU_MSVC6 not set"; exit 1 }
+if ($Compiler -contains "msvc6" -and -not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-msfe.ps1: no MSVC 6.0 at $m"; exit 1 }
 
 # Each altered copy: a name, the fragment and its replacement.
 $Mutants = @(
@@ -140,57 +142,63 @@ $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
     foreach ($k in @("LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { [Environment]::SetEnvironmentVariable($k, $null) }
-    $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
-    $env:INCLUDE = "$m\VC98\INCLUDE"
-    $env:LIB = "$m\VC98\LIB"
-    $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2") }, @{ Name = "msvc6-cpp"; Opt = @("/MD", "/TP", "/O2") })
-    foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    if ($Compiler -contains "msvc6") {
+        $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
+        $env:INCLUDE = "$m\VC98\INCLUDE"
+        $env:LIB = "$m\VC98\LIB"
+        $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2") }, @{ Name = "msvc6-cpp"; Opt = @("/MD", "/TP", "/O2") })
+        foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
 
-    if (-not $NoMutants -and -not $bad) {
-        $text = [System.IO.File]::ReadAllText($Unit)
-        # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
-        $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
-            param($mu)
-            $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
-            if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsfs.c"; return "not applied" }
-            if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in rdcumsfs.c more than once"; return "not applied" }
-            $dir = Join-Path $Out ("mutant-" + $mu.Name)
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            $copy = Join-Path $dir "rdcumsfs.c"
-            [System.IO.File]::WriteAllText($copy, $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
-            $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od") $copy
-            if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
-            $r = Run-One $exe 120
-            if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
-            # Caught by a failed check, or by a fault (an exit code below 0).
-            $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
-            if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
-            return "caught"
+        if (-not $NoMutants -and -not $bad) {
+            $text = [System.IO.File]::ReadAllText($Unit)
+            # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
+            $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
+                param($mu)
+                $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
+                if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcumsfs.c"; return "not applied" }
+                if ($text.IndexOf($mu.Old, $at + 1, [System.StringComparison]::Ordinal) -ge 0) { Write-Host "altered copy $($mu.Name): its fragment is in rdcumsfs.c more than once"; return "not applied" }
+                $dir = Join-Path $Out ("mutant-" + $mu.Name)
+                New-Item -ItemType Directory -Force -Path $dir | Out-Null
+                $copy = Join-Path $dir "rdcumsfs.c"
+                [System.IO.File]::WriteAllText($copy, $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
+                $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od") $copy
+                if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
+                $r = Run-One $exe 120
+                if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
+                # Caught by a failed check, or by a fault (an exit code below 0).
+                $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
+                if ($r.Code -ge 0 -and ($r.Code -eq 0 -or $said.Count -eq 0)) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
+                return "caught"
+            }
+            $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
+            if ($caught -ne $Mutants.Count) { $bad = $true }
+            Write-Host "altered copies: $caught of $($Mutants.Count) caught"
         }
-        $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
-        if ($caught -ne $Mutants.Count) { $bad = $true }
-        Write-Host "altered copies: $caught of $($Mutants.Count) caught"
     }
 
-    if (-not $env:WATCOM) {
-        Write-Host "ow: NOT RUN (WATCOM)"
-    } else {
-        $bin = Join-Path $env:WATCOM "binnt64"
-        if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
-        $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
-        $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
-        $env:LIB = $null
-        if (-not (Run-Leg "ow" "ow" @("-ox"))) { $bad = $true }
+    if ($Compiler -contains "ow") {
+        if (-not $env:WATCOM) {
+            Write-Host "ow: NOT RUN (WATCOM)"
+        } else {
+            $bin = Join-Path $env:WATCOM "binnt64"
+            if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
+            $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
+            $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
+            $env:LIB = $null
+            if (-not (Run-Leg "ow" "ow" @("-ox"))) { $bad = $true }
+        }
     }
 
-    $w = $env:RDCU_WDK71
-    if (-not $w -or -not (Test-Path -LiteralPath "$w\bin\x86\amd64\cl.exe")) {
-        Write-Host "wdk71-amd64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
-    } else {
-        $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
-        $env:INCLUDE = "$w\inc\crt;$w\inc\api"
-        $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
-        if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+    if ($Compiler -contains "wdk71-amd64") {
+        $w = $env:RDCU_WDK71
+        if (-not $w -or -not (Test-Path -LiteralPath "$w\bin\x86\amd64\cl.exe")) {
+            Write-Host "wdk71-amd64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
+        } else {
+            $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
+            $env:INCLUDE = "$w\inc\crt;$w\inc\api"
+            $env:LIB = "$w\lib\crt\amd64;$w\lib\win7\amd64"
+            if (-not (Run-Leg "wdk71-amd64" "cl" @("/MT", "/O2"))) { $bad = $true }
+        }
     }
 } finally {
     foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }
@@ -199,11 +207,15 @@ try {
 # The front end's two-host UAS path (record 0057) lives in the WDM
 # front-end suite (compatible ids, sleep, shutdown and ordered stop);
 # keep this entry point covering both storage parts.
-$wdArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Join-Path $PSScriptRoot "test-mswd.ps1"),
-            "-Out", (Join-Path $Out "wdm"), "-AlterJobs", $AlterJobs)
-$wdArgs += @("-TimeoutSec", $TimeoutSec, "-MutantTimeoutSec", $MutantTimeoutSec)
-if ($NoMutants) { $wdArgs += "-NoMutants" }
-& (Get-Process -Id $PID).Path @wdArgs
+$wdParams = @{
+    Compiler = $Compiler
+    Out = (Join-Path $Out "wdm")
+    AlterJobs = $AlterJobs
+    TimeoutSec = $TimeoutSec
+    MutantTimeoutSec = $MutantTimeoutSec
+    NoMutants = $NoMutants
+}
+& (Join-Path $PSScriptRoot "test-mswd.ps1") @wdParams
 if ($LASTEXITCODE -ne 0) { $bad = $true }
 
 if ($bad) { exit 1 }

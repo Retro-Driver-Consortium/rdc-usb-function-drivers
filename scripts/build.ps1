@@ -130,7 +130,9 @@
 # "suite: <script>" instead for a script of scripts\ or tests\host\ it would start as
 # -NoProfile -ExecutionPolicy Bypass -File <path>, or as python -B <path>
 # for Python host tests (skipped steps and help calls print nothing), which
-# scripts\check-suites.py reads, with and without -NoImages. It is refused with -SelfTest (exit 2).
+# scripts\check-suites.py reads, with and without -NoImages. A suite given
+# -Compiler also prints "compiler: <script> <leg>" for the coverage check.
+# The listing is refused with -SelfTest (exit 2).
 #
 # Exit 0 when every step passed; 1 at the first that did not.
 #
@@ -218,6 +220,7 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 # RDCU_WDK71 wins when set; else tools\WinDDK71 (the amd64 legs run without an environment variable).
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 . (Join-Path $PSScriptRoot "driverver.ps1")
+. (Join-Path $PSScriptRoot "suitelegs.ps1")
 
 function Invoke-Steps {
     # Runs each step (a Name and a Run script block returning the exit code)
@@ -265,6 +268,11 @@ function Invoke-Native {
             $name = [System.IO.Path]::GetFileName($full)
             if ($listed -and $directory -eq $here) {
                 Write-Host "suite: $name"
+                for ($i = 5; $i -lt $Arguments.Count - 1; $i++) {
+                    if ($Arguments[$i] -eq "-Compiler") {
+                        Write-Host "compiler: $name $($Arguments[$i + 1])"
+                    }
+                }
             } elseif ($directory -eq (Join-Path (Split-Path -Parent $here) "tests\host")) {
                 Write-Host "suite: tests/host/$name"
             }
@@ -342,8 +350,10 @@ function Script-Step {
     $mode = ""
     if ($Review -and $Script -match '(^|[\\/])test-.+\.ps1$' -and
         (Select-String -LiteralPath $path -Pattern '^[^#]*\[switch\]\s*\$NoMutants\b' -Quiet)) {
-        $mode = if (Get-ReviewTouched $path $Root $ReviewFiles) { "with altered copies" } else { "-NoMutants" }
-        $reviewModes[$Script] = $mode
+        if (-not $reviewModes.ContainsKey($Script)) {
+            $reviewModes[$Script] = if (Get-ReviewTouched $path $Root $ReviewFiles) { "with altered copies" } else { "-NoMutants" }
+        }
+        $mode = $reviewModes[$Script]
     }
     if ($mode -eq "-NoMutants" -or
         ($reviewWorker -and ($env:RDCU_REVIEW_SKIP_MUTANTS -split ';') -contains $Script)) {
@@ -354,6 +364,27 @@ function Script-Step {
     $run = { & $native $exe (@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $path) + $Arguments) }.GetNewClosure()
     if ($mode) { $run | Add-Member -NotePropertyName ReviewMode -NotePropertyValue $mode }
     return $run
+}
+
+function Suite-Steps {
+    param([string]$Script, [string[]]$Arguments = @())
+    $legs = $SuiteLegs[$Script]
+    if ($Review -or $reviewWorker) {
+        $family = if ($Review) { $reviewFamily } else { $env:RDCU_REVIEW_COMPILER }
+        if ($legs -like "$family*") {
+            $legs = @($legs | Where-Object { $_ -like "$family*" -or $_ -notmatch '^(msvc|ow)' })
+        }
+    }
+    $shared = $SuiteLegInfo[$Script]["SkipShared"]
+    for ($i = 0; $i -lt $legs.Count; $i++) {
+        $leg = $legs[$i]
+        $legArgs = $Arguments + @("-Compiler", $leg)
+        if ($i -gt 0 -and $shared) { $legArgs += $shared }
+        @{
+            Name = Get-SuiteLegName $Script $leg
+            Run = (Script-Step $Script $legArgs)
+        }
+    }
 }
 
 function Python-Step {
@@ -703,52 +734,52 @@ $steps = @(
     @{ Name = "suites check, its self-test"; Run = (Python-Step "check-suites.py" @("--self-test")) },
     @{ Name = "lists lint (strict)"; Run = (Script-Step "check-lists.ps1" @("-Lint", "-Strict")) },
     @{ Name = "host suite: HID"; Run = (Script-Step "test-hid.ps1" @()) },
-    @{ Name = "host suite: UAS"; Run = (Script-Step "test-uas.ps1" @()) },
-    @{ Name = "host suite: contract"; Run = (Script-Step "test-contract.ps1" @()) },
-    @{ Name = "host suite: the URB adapter's pure part"; Run = (Script-Step "test-urbad.ps1" @()) },
+    (Suite-Steps "test-uas.ps1" @()),
+    (Suite-Steps "test-contract.ps1" @()),
+    (Suite-Steps "test-urbad.ps1" @()),
     @{ Name = "host suite: CD and DVD"; Run = (Script-Step "test-cdrom.ps1" @()) },
-    @{ Name = "host suite: MIDI"; Run = (Script-Step "test-midi.ps1" @()) },
-    @{ Name = "host suite: video"; Run = (Script-Step "test-video.ps1" @()) },
+    (Suite-Steps "test-midi.ps1" @()),
+    (Suite-Steps "test-video.ps1" @()),
     @{ Name = "host suite: port driver version converter"; Run = (Python-Step "..\tests\host\test_vxd_version.py" @()) },
     @{ Name = "host suite: worker join platforms"; Run = (Python-Step "..\tests\host\test-join-platform.py" @()) },
     @{ Name = "host suite: VxD link checks"; Run = (Script-Step "..\tests\host\test-vxd-link.ps1" @()) },
     @{ Name = "host suite: camera viewer rig"; Run = (Python-Step "..\tests\guests\video\run_view.py" @("selftest")) },
     @{ Name = "host suite: camera viewer snapshots, JPEG handling and rendering, and BMP saves"; Run = (Script-Step "test-viewer.ps1") },
-    @{ Name = "host suite: the webcam front end's request policy"; Run = (Script-Step "test-videofl.ps1") },
-    @{ Name = "host suite: the webcam's WDM file"; Run = (Script-Step "test-videosm.ps1" @()) },
-    @{ Name = "host suite: the webcam's formats and conversion"; Run = (Script-Step "test-videofe.ps1" @()) },
-    @{ Name = "host suite: the webcam's controls map"; Run = (Script-Step "test-videopc.ps1" @()) },
+    (Suite-Steps "test-videofl.ps1"),
+    (Suite-Steps "test-videosm.ps1" @()),
+    (Suite-Steps "test-videofe.ps1" @()),
+    (Suite-Steps "test-videopc.ps1" @()),
     @{ Name = "host suite: uac1 (test set)"; Run = (Script-Step "test-uac1.ps1" @("-WdmFreeDir", $WdmFreeDir)) },
     @{ Name = "host suite: audio"; Run = (Script-Step "test-audio.ps1" @("-WdmFreeDir", $WdmFreeDir)) },
-    @{ Name = "host suite: the audio stream engine"; Run = (Script-Step "test-aues.ps1" @()) },
-    @{ Name = "host suite: the audio core's class table"; Run = (Script-Step "test-aucore.ps1" @()) },
+    (Suite-Steps "test-aues.ps1" @()),
+    (Suite-Steps "test-aucore.ps1" @()),
     @{ Name = "host suite: the audio function table"; Run = (Script-Step "test-aufn.ps1" @()) },
-    @{ Name = "host suite: the audio front end's pure part"; Run = (Script-Step "test-aufe.ps1" @()) },
+    (Suite-Steps "test-aufe.ps1" @()),
     @{ Name = "host suite: the audio front end's glue"; Run = (Script-Step "test-aufw.ps1" @()) },
-    @{ Name = "host suite: serial"; Run = (Script-Step "test-serial.ps1" @()) },
+    (Suite-Steps "test-serial.ps1" @()),
     @{ Name = "host suite: the platform answer"; Run = (Script-Step "test-plat.ps1") },
     @{ Name = "host suite: the card readers' first step"; Run = (Script-Step "test-cardrd.ps1") },
     @{ Name = "host suite: the Realtek USB card readers"; Run = (Script-Step "test-rtsx.ps1" @()) },
     @{ Name = "host suite: the SCSI command helpers"; Run = (Script-Step "test-scsicmd.ps1") },
-    @{ Name = "host suite: the storage front ends' SRB part"; Run = (Script-Step "test-msfe.ps1") },
+    (Suite-Steps "test-msfe.ps1"),
     @{ Name = "host suite: the NT keyboard and pointer ports"; Run = (Script-Step "test-ntport.ps1" @()) },
     @{ Name = "host suite: the Windows 95 keyboard and pointer ports"; Run = (Script-Step "test-95port.ps1" @()) },
-    @{ Name = "host suite: the storage WDM front end"; Run = (Script-Step "test-mswd.ps1" @()) },
+    (Suite-Steps "test-mswd.ps1" @()),
     @{ Name = "host suite: the HID class stand-in's WDM file"; Run = (Script-Step "test-hcwdm.ps1" @()) },
-    @{ Name = "host suite: the storage upper side on NT 3.1 to 4.0"; Run = (Script-Step "test-msnt.ps1" @()) },
-    @{ Name = "host suite: the storage upper side to the I/O Supervisor"; Run = (Script-Step "test-msis.ps1" @()) },
+    (Suite-Steps "test-msnt.ps1" @()),
+    (Suite-Steps "test-msis.ps1" @()),
     @{ Name = "host suite: the boot disk VxD's pure part (probe)"; Run = (Script-Step "test-msbv.ps1") },
     @{ Name = "host suite: the storage boot route and receipt"; Run = (Script-Step "test-msbr.ps1") },
     @{ Name = "host suite: the boot disk VxD's match of BIOS disks to units"; Run = (Script-Step "test-msbm.ps1" @()) },
     @{ Name = "host suite: the boot disk VxD's INT 13h answers"; Run = (Script-Step "test-msbi.ps1" @()) },
     @{ Name = "host suite: the boot disk VxD serving one INT 13h call"; Run = (Script-Step "test-msbs.ps1" @()) },
     @{ Name = "host suite: the HID minidriver"; Run = (Script-Step "test-hidmini.ps1" @()) },
-    @{ Name = "host suite: the UAS WDM front end"; Run = (Script-Step "test-uasfe.ps1" @()) },
-    @{ Name = "host suite: the UAS units on Windows 98 and ME"; Run = (Script-Step "test-msxp.ps1" @()) },
+    (Suite-Steps "test-uasfe.ps1" @()),
+    (Suite-Steps "test-msxp.ps1" @()),
     @{ Name = "host suite: game pads"; Run = (Script-Step "test-pads.ps1") },
-    @{ Name = "host suite: the serial front end and NT side"; Run = (Script-Step "test-srnt.ps1" @()) },
-    @{ Name = "host suite: printers"; Run = (Script-Step "test-printer.ps1" @()) },
-    @{ Name = "host suite: the printer port monitor's part"; Run = (Script-Step "test-prnmon.ps1") },
+    (Suite-Steps "test-srnt.ps1" @()),
+    (Suite-Steps "test-printer.ps1" @()),
+    (Suite-Steps "test-prnmon.ps1"),
     @{ Name = "host suite: the CDC-ECM test miniport"; Run = (Script-Step "test-tnet.ps1" @()) },
     @{ Name = "check: the settings are documented"; Run = (Python-Step "check-settings.py" @()) },
     @{ Name = "check: the settings check, its self-test"; Run = (Python-Step "check-settings.py" @("--self-test")) },
@@ -832,6 +863,9 @@ if (-not $NoImages) {
     $steps += @{ Name = "collect the images and write the manifest"; Run = { Collect-Images } }
     $steps += @{ Name = "DriverVer check: the staged INFs carry the build date and release version"; Run = { & (Script-Step "check-driverver.ps1" @("-Root", $Root, "-Date", $env:RDCU_DRIVERVER_DATE)) } }
 }
+
+# Suite-Steps returns consecutive rows in the slot of the original suite.
+$steps = @(foreach ($entry in $steps) { $entry })
 
 if ($ShowPlan -or ($RunStep -le 0 -and $Jobs -gt 1 -and -not $ListSuites)) {
     . (Join-Path $PSScriptRoot "stepsched.ps1")

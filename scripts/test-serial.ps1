@@ -108,7 +108,9 @@ $Derive = @(
     @("rdcuclfl.c", "memcpy(info->Device, FakeLeDevice, sizeof(FakeLeDevice));", "memcpy(info->Device, FakeSrDevice, sizeof(FakeLeDevice));"),
     @("rdcuclfl.c", "    FakeLe.Controls++;$NL", "    FakeLe.Controls++;$NL    FakeSrControl(setup, buffer, want);$NL")
 )
-$Fake = Join-Path $Out "fake"
+# An explicit leg must have its own generated sources while other legs run.
+$fakeName = if ($PSBoundParameters.ContainsKey("Compiler") -and $Compiler.Count -eq 1) { "fake-$($Compiler[0])" } else { "fake" }
+$Fake = Join-Path $Out $fakeName
 New-Item -ItemType Directory -Force -Path $Fake | Out-Null
 foreach ($name in @("rdcuclfl.h", "rdcuclfl.c")) {
     $text = [System.IO.File]::ReadAllText((Join-Path $Root "tests\host\$name"))

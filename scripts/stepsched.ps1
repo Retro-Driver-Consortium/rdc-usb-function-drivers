@@ -66,52 +66,30 @@ suites check
 suites check, its self-test
 lists lint (strict)
 host suite: HID
-host suite: UAS
-host suite: contract
-host suite: the URB adapter's pure part
 host suite: CD and DVD
-host suite: MIDI
-host suite: video
 host suite: port driver version converter
 host suite: worker join platforms
 host suite: VxD link checks
 host suite: camera viewer rig
 host suite: camera viewer snapshots, JPEG handling and rendering, and BMP saves
-host suite: the webcam front end's request policy
-host suite: the webcam's WDM file
-host suite: the webcam's formats and conversion
-host suite: the webcam's controls map
 host suite: uac1 (test set)
 host suite: audio
-host suite: the audio stream engine
-host suite: the audio core's class table
 host suite: the audio function table
-host suite: the audio front end's pure part
 host suite: the audio front end's glue
-host suite: serial
 host suite: the platform answer
 host suite: the card readers' first step
 host suite: the Realtek USB card readers
 host suite: the SCSI command helpers
-host suite: the storage front ends' SRB part
 host suite: the NT keyboard and pointer ports
 host suite: the Windows 95 keyboard and pointer ports
-host suite: the storage WDM front end
 host suite: the HID class stand-in's WDM file
-host suite: the storage upper side on NT 3.1 to 4.0
-host suite: the storage upper side to the I/O Supervisor
 host suite: the boot disk VxD's pure part (probe)
 host suite: the storage boot route and receipt
 host suite: the boot disk VxD's match of BIOS disks to units
 host suite: the boot disk VxD's INT 13h answers
 host suite: the boot disk VxD serving one INT 13h call
 host suite: the HID minidriver
-host suite: the UAS WDM front end
-host suite: the UAS units on Windows 98 and ME
 host suite: game pads
-host suite: the serial front end and NT side
-host suite: printers
-host suite: the printer port monitor's part
 host suite: the CDC-ECM test miniport
 check: the settings are documented
 check: the settings check, its self-test
@@ -160,6 +138,15 @@ driver image: rdcuas.sys and rdcuas.inf
 rig program: rdcusrss.exe
 rig programs: rdcuhit.exe and rdcuh16.com
 '@ -split "\r?\n" | Where-Object { $_ -ne "" }
+
+. (Join-Path $PSScriptRoot "suitelegs.ps1")
+foreach ($suiteScript in $SuiteLegs.Keys) {
+    foreach ($leg in $SuiteLegs[$suiteScript]) {
+        $legName = Get-SuiteLegName $suiteScript $leg
+        $script:ParallelStepNames += $legName
+        if ($SuiteLegInfo[$suiteScript]["Heavy"]) { $script:HeavyStepNames += $legName }
+    }
+}
 
 function Get-StepKind {
     param([string]$Name)

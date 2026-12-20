@@ -173,10 +173,10 @@ def _write(path, text):
 
 
 def _copy_build_scripts(root, real_root):
-    # build.ps1 dot-sources driverver.ps1, so -ListSuites needs it beside the
-    # altered copy too, as the real build has it.
-    shutil.copy2(os.path.join(real_root, "scripts", "driverver.ps1"),
-                 os.path.join(root, "scripts", "driverver.ps1"))
+    # The altered build needs the same dot-sourced files as the real build.
+    for name in ("driverver.ps1", "suitelegs.ps1"):
+        shutil.copy2(os.path.join(real_root, "scripts", name),
+                     os.path.join(root, "scripts", name))
 
 
 def run_self_test(real_root):
