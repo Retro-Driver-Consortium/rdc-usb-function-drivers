@@ -20,6 +20,7 @@ function Report([string]$Name, [bool]$Passed) {
 $script:failures = 0
 $savedReview = $env:RDCU_REVIEW
 $savedCompiler = $env:RDCU_REVIEW_COMPILER
+$savedWorker = $env:RDCU_REVIEW_WORKER
 $temp = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
 $fixture = Join-Path $temp ("rdcu-review-" + [guid]::NewGuid().ToString("N"))
 try {
@@ -38,7 +39,16 @@ try {
 
     $suite = Join-Path $fixture "scripts/test-fixture.ps1"
     New-Item -ItemType Directory -Path (Split-Path -Parent $suite) | Out-Null
-    Set-Content -LiteralPath $suite -Encoding ASCII -Value '$Root\src\class\serial', '"tests/host/serial-*.c"'
+    Set-Content -LiteralPath $suite -Encoding ASCII -Value '$Root\src\class\serial', '"tests/host/serial-*.c"', 'check-padinf.ps1', 'test-uasfe.ps1', 'missing.py'
+    Set-Content -LiteralPath (Join-Path $fixture "scripts/check-padinf.ps1") -Encoding ASCII -Value 'test-fixture.ps1'
+    Set-Content -LiteralPath (Join-Path $fixture "scripts/test-uasfe.ps1") -Encoding ASCII -Value 'leaf.py'
+    New-Item -ItemType Directory -Path (Join-Path $fixture "tests/host") | Out-Null
+    Set-Content -LiteralPath (Join-Path $fixture "tests/host/leaf.py") -Encoding ASCII -Value 'src/basic/uas/rdcuasen.c'
+    Report "the named INF check touches the suite" (Get-ReviewTouched $suite $fixture @("scripts/check-padinf.ps1"))
+    Report "the nested UAS suite touches the suite" (Get-ReviewTouched $suite $fixture @("scripts/test-uasfe.ps1"))
+    Report "a script named transitively in tests/host touches the suite" (Get-ReviewTouched $suite $fixture @("tests/host/leaf.py"))
+    Report "a transitive script's source touches the suite" (Get-ReviewTouched $suite $fixture @("src/basic/uas/rdcuasen.c"))
+    Report "a script token with no matching file leaves the suite untouched" (-not (Get-ReviewTouched $suite $fixture @("scripts/missing.py")))
     Report "the suite script itself touches the suite" (Get-ReviewTouched $suite $fixture @("scripts/test-fixture.ps1"))
     Report "shared test machinery touches the suite" (Get-ReviewTouched $suite $fixture @("scripts\altpar.ps1"))
     Report "a shared contract header touches the suite" (Get-ReviewTouched $suite $fixture @("src/include/rdcutypes.h"))
@@ -63,16 +73,36 @@ try {
         $lines = @(& $ps @buildArgs $option)
         Report "the gate refuses $option before any step" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and $lines[0] -ceq $message)
     }
+    $stepLog = Join-Path $fixture "step-1.log"
+    $env:RDCU_REVIEW_WORKER = $null
+    foreach ($step in @(-1, 1)) {
+        $lines = @(& $ps @buildArgs -RunStep $step -StepLog $stepLog)
+        Report "review settings without a marker refuse -RunStep $step" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and $lines[0] -ceq $message)
+    }
+    $env:RDCU_REVIEW_WORKER = [guid]::NewGuid().ToString("N")
+    $marker = Join-Path $fixture "review-worker"
+    [IO.File]::WriteAllText($marker, [guid]::NewGuid().ToString("N"))
+    $lines = @(& $ps @buildArgs -RunStep 1 -StepLog $stepLog)
+    Report "a mismatched worker marker is refused" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and $lines[0] -ceq $message)
+    [IO.File]::WriteAllText($marker, $env:RDCU_REVIEW_WORKER)
+    $lines = @(& $ps @buildArgs -RunStep 2147483647 -StepLog $stepLog)
+    Report "a matching worker marker reaches step validation" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and
+        $lines[0] -like "build.ps1: -RunStep 2147483647 is past the last step*")
+    $env:RDCU_REVIEW_WORKER = $null
+
     $env:RDCU_REVIEW = $null
+    $lines = @(& $ps @buildArgs -RunStep -1)
+    Report "negative steps are refused with review off" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and
+        $lines[0] -ceq "build.ps1: -RunStep must be nonnegative")
     $lines = @(& $ps @buildArgs -Review -SelfTest -ReviewCompiler msvc)
     Report "-Review refuses -SelfTest" ($LASTEXITCODE -eq 2 -and $lines.Count -eq 1 -and
         $lines[0] -like "build.ps1: -Review does not go with -SelfTest*")
 
-    $plan = @(& $ps @buildArgs -ShowPlan -Review -ReviewCompiler ow -ReviewFiles "src/class/serial/file.c")
+    $plan = @(& $ps @buildArgs -ShowPlan -Review -ReviewCompiler ow -ReviewFiles "scripts/test-uasfe.ps1")
     Report "review plan reports the compiler and altered-copy modes" ($LASTEXITCODE -eq 0 -and
         $plan[0] -ceq "REVIEW MODE: one compiler (ow), altered copies for the touched classes only; this run is NOT the gate" -and
-        ($plan -match 'host suite: serial \(ow, with altered copies\)$') -and
-        ($plan -match 'host suite: UAS \(ow, -NoMutants\)$') -and
+        ($plan -match 'host suite: serial \(ow, -NoMutants\)$') -and
+        ($plan -match 'host suite: UAS \(ow, with altered copies\)$') -and
         $plan[-1] -ceq "REVIEW MODE: not the gate")
 } catch {
     Write-Host "FAIL: $_"
@@ -80,6 +110,7 @@ try {
 } finally {
     $env:RDCU_REVIEW = $savedReview
     $env:RDCU_REVIEW_COMPILER = $savedCompiler
+    $env:RDCU_REVIEW_WORKER = $savedWorker
     if (Test-Path -LiteralPath $fixture) {
         $resolvedFixture = (Resolve-Path -LiteralPath $fixture).Path
         if ($resolvedFixture.StartsWith($temp.TrimEnd('\') + "\", [StringComparison]::OrdinalIgnoreCase)) {

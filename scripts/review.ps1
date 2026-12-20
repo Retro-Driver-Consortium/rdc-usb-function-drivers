@@ -17,18 +17,36 @@ function Get-ReviewTouched {
 
     $rootPrefix = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\', '/') + "\"
     $scriptFile = (Resolve-Path -LiteralPath $ScriptPath).Path
-    $ownPath = $scriptFile.Substring($rootPrefix.Length).Replace('\', '/')
     $shared = '^scripts/(altpar\.ps1|testcache\.ps1|host-test-manifest\.ps1|host-test\.rc|host-test\.manifest|check_host_manifest\.py|review\.ps1|stepsched\.ps1|build\.ps1)$'
-    $body = Get-Content -LiteralPath $scriptFile -Raw
-    $prefixes = @([regex]::Matches([string]$body, '(src|tests)[\\/][A-Za-z0-9_.\\/*-]+', 'IgnoreCase') |
-        ForEach-Object { ($_.Value.Replace('\', '/') -split '\*', 2)[0] })
-    foreach ($file in $ChangedFiles) {
-        $path = $file.Replace('\', '/')
-        if ($path -eq $ownPath -or $path -match $shared -or $path -match '^src/(include|common)/') {
-            return $true
+    $paths = @($ChangedFiles | ForEach-Object { $_.Replace('\', '/') })
+    if ($paths -match $shared -or $paths -match '^src/(include|common)/') { return $true }
+    if ($paths.Count -eq 0) { return $false }
+
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $pending = New-Object 'System.Collections.Generic.Queue[string]'
+    $pending.Enqueue($scriptFile)
+    while ($pending.Count -gt 0) {
+        $scriptFile = $pending.Dequeue()
+        if (-not $seen.Add($scriptFile)) { continue }
+        if ($paths -contains $scriptFile.Substring($rootPrefix.Length).Replace('\', '/')) { return $true }
+
+        $body = Get-Content -LiteralPath $scriptFile -Raw
+        foreach ($token in [regex]::Matches([string]$body, '(src|tests)[\\/][A-Za-z0-9_.\\/*-]+', 'IgnoreCase')) {
+            $prefix = ($token.Value.Replace('\', '/') -split '\*', 2)[0]
+            foreach ($path in $paths) {
+                if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            }
         }
-        foreach ($prefix in $prefixes) {
-            if ($path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        foreach ($token in [regex]::Matches([string]$body, '(?<![\w.-])[\w.-]+\.(ps1|py)(?![\w.-])', 'IgnoreCase')) {
+            foreach ($folder in @("scripts", "tests\host")) {
+                $relative = "$folder/$($token.Value)"
+                # The gate already touches every suite when changed. Its step
+                # list names the suites it starts, so it cannot be a dependency
+                # path from one suite to every other suite.
+                if ($relative -eq "scripts/build.ps1") { continue }
+                $dependency = Join-Path $rootPrefix $relative
+                if (Test-Path -LiteralPath $dependency -PathType Leaf) { $pending.Enqueue($dependency) }
+            }
         }
     }
     return $false

@@ -157,8 +157,22 @@ param(
     [string]$ReviewCompiler
 )
 
-if ($RunStep -eq 0 -and -not $Review -and (Test-Path Env:\RDCU_REVIEW)) {
+$reviewWorker = $false
+if ($RunStep -gt 0 -and $env:RDCU_REVIEW -eq "1" -and $env:RDCU_REVIEW_WORKER -and $StepLog) {
+    $logDir = Split-Path -Parent $StepLog
+    if ($logDir) {
+        $marker = Join-Path $logDir "review-worker"
+        try {
+            $reviewWorker = $env:RDCU_REVIEW_WORKER -ceq [IO.File]::ReadAllText($marker)
+        } catch { $reviewWorker = $false }
+    }
+}
+if (-not $Review -and -not $reviewWorker -and (Test-Path Env:\RDCU_REVIEW)) {
     Write-Host "build.ps1: RDCU_REVIEW is set; the gate does not run in review mode (unset it)"
+    exit 2
+}
+if ($RunStep -lt 0) {
+    Write-Host "build.ps1: -RunStep must be nonnegative"
     exit 2
 }
 if ($Review -and ($SelfTest -or $ListSuites -or $PSBoundParameters.ContainsKey("StepsFile") -or $RunStep -ne 0)) {
@@ -190,7 +204,6 @@ if ($Jobs -lt 1) {
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $PS = (Get-Process -Id $PID).Path
 $reviewModes = @{}
-$reviewWorker = $RunStep -gt 0 -and $env:RDCU_REVIEW -eq "1"
 if ($Review) {
     . (Join-Path $PSScriptRoot "review.ps1")
     $reviewFamily = Select-ReviewRotation (Join-Path $Root "out/review-rotation.txt") $ReviewCompiler
@@ -890,6 +903,7 @@ $savedGitLocks = $env:GIT_OPTIONAL_LOCKS
 $savedDriverVerDate = $env:RDCU_DRIVERVER_DATE
 $savedReview = $env:RDCU_REVIEW
 $savedReviewCompiler = $env:RDCU_REVIEW_COMPILER
+$reviewMarker = $null
 try {
     if ($Review) {
         $env:RDCU_REVIEW = "1"
@@ -913,6 +927,13 @@ try {
         # Steps in processes of their own (scripts\stepsched.ps1). Each runs this
         # script again with -RunStep and a TMP of its own. Git only reads here.
         $env:GIT_OPTIONAL_LOCKS = "0"
+        $schedulerDir = Join-Path $tmp "sched"
+        if ($Review) {
+            [void][IO.Directory]::CreateDirectory($schedulerDir)
+            $reviewToken = [guid]::NewGuid().ToString("N")
+            $reviewMarker = Join-Path $schedulerDir "review-worker"
+            [IO.File]::WriteAllText($reviewMarker, $reviewToken)
+        }
         $self = $PSCommandPath
         if ($StepTimes -ne "") { $StepTimes = Get-WholePath $StepTimes }
         $command = {
@@ -927,7 +948,10 @@ try {
             $stepTmp = Join-Path $tmp "s$n"
             New-Item -ItemType Directory -Force -Path $stepTmp | Out-Null
             $stepEnv = @{ TMP = $stepTmp; TEMP = $stepTmp }
-            if ($Review) { $stepEnv.RDCU_REVIEW_SKIP_MUTANTS = $reviewSkipped -join ';' }
+            if ($Review) {
+                $stepEnv.RDCU_REVIEW_WORKER = $reviewToken
+                $stepEnv.RDCU_REVIEW_SKIP_MUTANTS = $reviewSkipped -join ';'
+            }
             return @{ Exe = $PS; Args = $a; Env = $stepEnv }
         }.GetNewClosure()
         $names = @($steps | ForEach-Object { $_.Name })
@@ -936,7 +960,7 @@ try {
         $inline = New-Object System.Collections.Generic.List[object]
         for ($k = 0; $k -lt $steps.Count; $k++) { $inline.Add($(if ($kinds[$k] -eq "S") { $steps[$k].Run } else { $null })) }
         $failed = Invoke-StepsParallel -Names $names -Deps (Get-StepDeps $kinds) -Jobs $Jobs -Command $command `
-            -Inline $inline.ToArray() -Priority $weights -WorkDir (Join-Path $tmp "sched") -TimesFile $StepTimes
+            -Inline $inline.ToArray() -Priority $weights -WorkDir $schedulerDir -TimesFile $StepTimes
     } else {
         $failed = Invoke-Steps $steps
     }
@@ -948,6 +972,7 @@ try {
     if ($Review) {
         $env:RDCU_REVIEW = $savedReview
         $env:RDCU_REVIEW_COMPILER = $savedReviewCompiler
+        if ($reviewMarker -and [IO.File]::Exists($reviewMarker)) { [IO.File]::Delete($reviewMarker) }
     }
 }
 if ($ListSuites) { exit 0 }
@@ -957,5 +982,6 @@ if ($failed -ne 0) {
     Write-Host "BUILD FAILED at step $failed of $($steps.Count)"
     exit 1
 }
-Write-Host "BUILD OK: $($steps.Count) steps"
+if ($Review) { Write-Host "REVIEW OK: $($steps.Count) steps" }
+else { Write-Host "BUILD OK: $($steps.Count) steps" }
 exit 0

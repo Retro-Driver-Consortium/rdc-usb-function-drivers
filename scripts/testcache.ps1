@@ -76,14 +76,10 @@ function Get-TestFileHash {
 # include lines are, by the SHA-256 of its bytes. The bytes are read and
 # hashed on every stamp (a file changed since is seen); what the same bytes
 # include is read once. Toolchain files are read on every stamp.
-function Get-TestShared([string]$Name) {
-    $domain = [System.AppDomain]::CurrentDomain
-    $table = $domain.GetData("rdcu.testcache.$Name")
-    if ($null -eq $table) {
-        $table = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,object]'
-        $domain.SetData("rdcu.testcache.$Name", $table)
-    }
-    return $table
+$TestCacheDomain = [System.AppDomain]::CurrentDomain
+if ($null -eq $TestCacheDomain.GetData("rdcu.testcache.scan")) {
+    $TestCacheDomain.SetData("rdcu.testcache.scan",
+        (New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,object]'))
 }
 
 function Get-TestIncludeScan {
@@ -91,7 +87,7 @@ function Get-TestIncludeScan {
     # line makes the stamp impossible (see above), else Includes is the list
     # of @{ Quoted; Name }.
     param([byte[]]$Bytes, [string]$Hash)
-    $table = Get-TestShared "scan"
+    $table = [System.AppDomain]::CurrentDomain.GetData("rdcu.testcache.scan")
     $have = $null
     if ($table.TryGetValue($Hash, [ref]$have)) { return $have }
     $found = New-Object System.Collections.ArrayList

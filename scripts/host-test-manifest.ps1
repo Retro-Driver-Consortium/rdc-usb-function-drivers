@@ -56,9 +56,10 @@ function Test-HostTestManifestBytes([byte[]]$Image) {
         $base = & $fileOffset $rva $size
         $subdir = 2147483648
         # The entries of a directory at an offset of the resource: its keys and
-        # its values, in two lists.
+        # its values, in two lists. Named entries precede numeric IDs.
         $entries = {
             param([int64]$off)
+            if ($off + 16 -gt $size) { throw "range" }
             $named = & $u16 ($base + $off + 12)
             $ids = & $u16 ($base + $off + 14)
             $keys = New-Object 'System.Collections.Generic.List[int64]'
@@ -69,19 +70,19 @@ function Test-HostTestManifestBytes([byte[]]$Image) {
                 $keys.Add((& $u32 $at))
                 $values.Add((& $u32 ($at + 4)))
             }
-            return @{ Keys = $keys; Values = $values }
+            return @{ Keys = $keys; Values = $values; Named = $named }
         }
         $offset = 0
         foreach ($resourceId in @(24, 1)) {
             $e = & $entries $offset
             $at = -1
             $matches = 0
-            for ($i = 0; $i -lt $e.Keys.Count; $i++) { if ($e.Keys[$i] -eq $resourceId) { $matches++; $at = $i } }
+            for ($i = $e.Named; $i -lt $e.Keys.Count; $i++) { if ($e.Keys[$i] -eq $resourceId) { $matches++; $at = $i } }
             if ($matches -ne 1 -or ($e.Values[$at] -band $subdir) -eq 0) { return "expected one embedded process manifest (type 24, ID 1)" }
             $offset = $e.Values[$at] -band 0x7FFFFFFF
         }
         $e = & $entries $offset
-        if ($e.Keys.Count -ne 1 -or $e.Keys[0] -gt 0xFFFF -or ($e.Values[0] -band $subdir) -ne 0) { return "expected one process manifest language" }
+        if ($e.Named -ne 0 -or $e.Keys.Count -ne 1 -or $e.Keys[0] -gt 0xFFFF -or ($e.Values[0] -band $subdir) -ne 0) { return "expected one process manifest language" }
         $dataAt = $base + $e.Values[0]
         if ($dataAt + 16 -gt $base + $size) { throw "range" }
         $dataRva = & $u32 $dataAt
@@ -92,14 +93,20 @@ function Test-HostTestManifestBytes([byte[]]$Image) {
         $text.XmlResolver = $null
         $ms = New-Object System.IO.MemoryStream($Image, [int]$start, [int]$length)
         try { $text.Load($ms) } finally { $ms.Dispose() }
-        $root = $text.DocumentElement
-        if ($root.NamespaceURI -ne "urn:schemas-microsoft-com:asm.v1" -or $root.LocalName -ne "assembly" -or $root.GetAttribute("manifestVersion") -ne "1.0" -or -not $root.HasAttribute("manifestVersion")) { return "invalid assembly element" }
-        $ns = New-Object System.Xml.XmlNamespaceManager($text.NameTable)
+        $root = $text.psbase.DocumentElement
+        $ordinal = [StringComparison]::Ordinal
+        if (-not [string]::Equals($root.psbase.NamespaceURI, "urn:schemas-microsoft-com:asm.v1", $ordinal) -or
+            -not [string]::Equals($root.psbase.LocalName, "assembly", $ordinal) -or
+            -not [string]::Equals($root.psbase.GetAttribute("manifestVersion"), "1.0", $ordinal)) { return "invalid assembly element" }
+        $ns = New-Object System.Xml.XmlNamespaceManager($text.psbase.NameTable)
         $ns.AddNamespace("v3", "urn:schemas-microsoft-com:asm.v3")
-        $levels = @($root.SelectNodes("v3:trustInfo/v3:security/v3:requestedPrivileges/v3:requestedExecutionLevel", $ns))
+        $levels = @($root.psbase.SelectNodes("v3:trustInfo/v3:security/v3:requestedPrivileges/v3:requestedExecutionLevel", $ns))
         if ($levels.Count -ne 1) { return "manifest must request asInvoker with uiAccess disabled" }
-        $attrs = @($levels[0].Attributes)
-        if ($attrs.Count -ne 2 -or $levels[0].GetAttribute("level") -ne "asInvoker" -or $levels[0].GetAttribute("uiAccess") -ne "false" -or -not $levels[0].HasAttribute("level") -or -not $levels[0].HasAttribute("uiAccess")) { return "manifest must request asInvoker with uiAccess disabled" }
+        $level = $levels[0].psbase
+        # XPath attributes exclude namespace declarations, as the reference does.
+        if ($level.SelectNodes("@*").Count -ne 2 -or
+            -not [string]::Equals($level.GetAttribute("level"), "asInvoker", $ordinal) -or
+            -not [string]::Equals($level.GetAttribute("uiAccess"), "false", $ordinal)) { return "manifest must request asInvoker with uiAccess disabled" }
         return ""
     } catch {
         return "unreadable image or manifest: $($_.Exception.Message)"
@@ -109,7 +116,10 @@ function Test-HostTestManifestBytes([byte[]]$Image) {
 function Assert-HostTestManifest([string]$Image) {
     $timer = Start-HostTestTimer
     $reason = ""
-    try { $bytes = [System.IO.File]::ReadAllBytes($Image) } catch { $bytes = $null; $reason = "$($_.Exception.Message)" }
+    try {
+        $path = (Resolve-Path -LiteralPath $Image -ErrorAction Stop).ProviderPath
+        $bytes = [System.IO.File]::ReadAllBytes($path)
+    } catch { $bytes = $null; $reason = "$($_.Exception.Message)" }
     if ($null -ne $bytes) { $reason = Test-HostTestManifestBytes $bytes }
     Stop-HostTestTimer $timer "manifest-check"
     if ($reason -ne "") { throw "Refusing to run '$Image' without an embedded asInvoker manifest ($reason)." }
@@ -156,6 +166,7 @@ function Invoke-HostTestImage {
         $TimeoutSec = [int]$rest[1]
         $rest = @($rest | Select-Object -Skip 2)
     }
+    $Image = (Resolve-Path -LiteralPath $Image -ErrorAction Stop).ProviderPath
     Assert-HostTestManifest $Image
     if ($TimeoutSec -le 0) {
         & $Image @rest
@@ -163,7 +174,7 @@ function Invoke-HostTestImage {
     }
     $TimeoutSec = [Math]::Min($TimeoutSec, 2000000)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = (Resolve-Path -LiteralPath $Image).ProviderPath
+    $psi.FileName = $Image
     $psi.Arguments = (@($rest | ForEach-Object { ConvertTo-HostTestArgument ([string]$_) }) -join ' ')
     # The caller's current folder, as the plain call has it.
     $psi.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
@@ -236,11 +247,21 @@ function Resolve-HostTestOut([string]$Out) {
 # parallel runners never see half of one; a runner that finds it made uses it.
 # Returns the path of the file, which is read only.
 function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $text = "$Form|$Machine|$($Tool.ToLowerInvariant())|"
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($text) + [System.IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.rc")) +
-        [System.IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.manifest"))
-    $key = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join "").Substring(0, 24)
+    $compiler = (Get-Command $(if ($Form -eq "wcl") { "wrc.exe" } else { "rc.exe" }) -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $converter = if ($Form -ne "wcl") {
+        (Resolve-Path -LiteralPath (Join-Path (Split-Path -Parent $Tool) "CVTRES.EXE") -ErrorAction Stop).ProviderPath
+    }
+    $rcBytes = [IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.rc"))
+    $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.manifest"))
+    $identity = @($Form, $Machine, $compiler, (Get-FileHash -Algorithm SHA256 -LiteralPath $compiler).Hash)
+    if ($converter) { $identity += @($converter, (Get-FileHash -Algorithm SHA256 -LiteralPath $converter).Hash) }
+    $identity += @([Convert]::ToBase64String($rcBytes), [Convert]::ToBase64String($manifestBytes))
+    # The separator cannot occur in a Windows path or in base64.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $keyBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($identity -join "|")))
+        $key = [BitConverter]::ToString($keyBytes).Replace("-", "")
+    } finally { $sha.Dispose() }
     $store = [System.IO.Path]::GetFullPath((Join-Path $HostTestManifestDir "..\out\host-test-res"))
     $dir = Join-Path $store "$Form-$key"
     $file = Join-Path $dir $(if ($Form -eq "wcl") { "host-test.res" } else { "host-test.res.obj" })
@@ -248,13 +269,15 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
     $mine = Join-Path $store ("make-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $mine | Out-Null
     try {
-        $rcFile = Join-Path $HostTestManifestDir "host-test.rc"
+        $rcFile = Join-Path $mine "host-test.rc"
+        [IO.File]::WriteAllBytes($rcFile, $rcBytes)
+        [IO.File]::WriteAllBytes((Join-Path $mine "host-test.manifest"), $manifestBytes)
         $res = Join-Path $mine "host-test.res"
         $timer = Start-HostTestTimer
         if ($Form -eq "wcl") {
-            $details = @(& wrc.exe -q -r -bt=nt "-i=$HostTestManifestDir" "-fo=$res" $rcFile 2>&1)
+            $details = @(& $compiler -q -r -bt=nt "-i=$mine" "-fo=$res" $rcFile 2>&1)
         } else {
-            $details = @(& rc.exe "/i$HostTestManifestDir" "/fo$res" $rcFile 2>&1)
+            $details = @(& $compiler "/i$mine" "/fo$res" $rcFile 2>&1)
         }
         Stop-HostTestTimer $timer "resource-rc"
         if ($LASTEXITCODE -ne 0) { throw "Could not compile the host-test manifest resource: $details" }
@@ -263,13 +286,28 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
             # parallel children, so the converter is run here, once, and its
             # object is what the links take.
             $timer = Start-HostTestTimer
-            $converter = Join-Path (Split-Path -Parent $Tool) "CVTRES.EXE"
-            & $converter /nologo "/machine:$Machine" "/out:$res.obj" $res
+            $details = @(& $converter /nologo "/machine:$Machine" "/out:$res.obj" $res 2>&1)
             Stop-HostTestTimer $timer "resource-cvtres"
-            if ($LASTEXITCODE -ne 0) { throw "Could not convert the host-test manifest resource." }
+            if ($LASTEXITCODE -ne 0) { throw "Could not convert the host-test manifest resource: $details" }
             Remove-Item -LiteralPath $res -Force
         }
-        try { Move-Item -LiteralPath $mine -Destination $dir -ErrorAction Stop } catch { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw } }
+        $artifact = Join-Path $mine (Split-Path -Leaf $file)
+        if (-not [IO.File]::Exists($artifact)) { throw "Missing host-test resource: $artifact" }
+        # Serialize publication so stale-folder cleanup cannot remove a winner.
+        $publish = New-Object System.Threading.Mutex($false, "rdcu-host-test-res-$key")
+        try {
+            try { [void]$publish.WaitOne() } catch [System.Threading.AbandonedMutexException] { }
+            try {
+                try { [IO.Directory]::Move($mine, $dir) } catch [IO.IOException] {
+                    if (-not [IO.File]::Exists($file)) {
+                        if (-not [IO.Directory]::Exists($dir)) { throw }
+                        [IO.Directory]::Delete($dir, $true)
+                        [IO.Directory]::Move($mine, $dir)
+                    }
+                }
+                if (-not [IO.File]::Exists($file)) { throw "Missing published host-test resource: $file" }
+            } finally { $publish.ReleaseMutex() }
+        } finally { $publish.Dispose() }
     } finally {
         if (Test-Path -LiteralPath $mine) { Remove-Item -LiteralPath $mine -Recurse -Force -ErrorAction SilentlyContinue }
     }
@@ -308,7 +346,7 @@ function Invoke-HostTestCl {
 
 function Invoke-HostTestWcl {
     param([string]$Image)
-    $res = Get-HostTestResource "wcl" "x86" (Get-Command wrc.exe -CommandType Application | Select-Object -First 1).Source
+    $res = Get-HostTestResource "wcl" "x86"
     # wcl386 writes its linker directives to a file in its working folder
     # (__wcl__.lnk): run it in the folder of this image, which no other test
     # program shares, so whatever it makes there is this image's own (the steps

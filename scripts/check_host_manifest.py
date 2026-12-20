@@ -44,18 +44,21 @@ def process_manifest(image):
 
     def entries(offset):
         named, ids = struct.unpack_from("<HH", resource, offset + 12)
-        return [struct.unpack_from("<II", resource, offset + 16 + i * 8)
-                for i in range(named + ids)]
+        if offset + 16 + (named + ids) * 8 > len(resource):
+            raise ValueError("resource directory outside the image")
+        numeric = [struct.unpack_from("<II", resource, offset + 16 + i * 8)
+                   for i in range(named, named + ids)]
+        return named, numeric
 
     offset = 0
     for resource_id in (24, 1):  # RT_MANIFEST, CREATEPROCESS_MANIFEST_RESOURCE_ID
-        matches = [value for key, value in entries(offset) if key == resource_id]
+        matches = [value for key, value in entries(offset)[1] if key == resource_id]
         if len(matches) != 1 or not matches[0] & subdir:
             raise ValueError("expected one embedded process manifest (type 24, ID 1)")
         offset = matches[0] & ~subdir
 
-    languages = entries(offset)
-    if len(languages) != 1 or languages[0][0] > 0xFFFF or languages[0][1] & subdir:
+    named, languages = entries(offset)
+    if named or len(languages) != 1 or languages[0][0] > 0xFFFF or languages[0][1] & subdir:
         raise ValueError("expected one process manifest language")
     data_rva, length, _, _ = struct.unpack_from("<IIII", resource, languages[0][1])
     if not length:

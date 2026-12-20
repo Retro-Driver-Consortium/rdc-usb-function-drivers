@@ -42,7 +42,7 @@ function Check([string]$Name, [bool]$Ok) {
 # of it a refusal, as the script's own exit is).
 $script:Queue = New-Object System.Collections.ArrayList
 function Test-Image([string]$Name, [byte[]]$Bytes, [object]$Whole) {
-    $file = Join-Path $Out ("case-{0}.bin" -f $script:Queue.Count)
+    $file = Join-Path $Out ("case {0}.bin" -f $script:Queue.Count)
     [System.IO.File]::WriteAllBytes($file, $Bytes)
     [void]$script:Queue.Add(@{ Name = $Name; File = $file; Whole = $Whole; Here = ((Test-HostTestManifestBytes $Bytes) -eq "") })
 }
@@ -53,23 +53,30 @@ function Complete-Images {
 import sys
 sys.path.insert(0, sys.argv[1])
 import check_host_manifest
-for name in sys.argv[2:]:
+with open(sys.argv[2], encoding="utf-8") as files:
+    names = files.read().splitlines()
+for index, name in enumerate(names):
     try:
         check_host_manifest.check(name)
-        print("accept", name)
+        print("accept", index)
     except Exception:
-        print("refuse", name)
+        print("refuse", index)
 "@)
     $files = @($script:Queue | ForEach-Object { $_.File })
+    $list = Join-Path $Out "cases.txt"
+    [IO.File]::WriteAllLines($list, [string[]]$files)
     $old = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $said = @(& $python -I -B $driver $PSScriptRoot @files 2>&1 | ForEach-Object { "$_" })
+    $said = @(& $python -I -B $driver $PSScriptRoot $list 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
     $ErrorActionPreference = $old
+    Check "reference completed successfully" ($code -eq 0 -and $said.Count -eq $script:Queue.Count)
     $verdict = @{}
-    foreach ($l in $said) { if ($l -match '^(accept|refuse) (.*)$') { $verdict[$Matches[2]] = ($Matches[1] -eq "accept") } }
-    foreach ($q in $script:Queue) {
-        if (-not $verdict.ContainsKey($q.File)) { Check "$($q.Name): the reference answered" $false; continue }
-        $reference = $verdict[$q.File]
+    foreach ($l in $said) { if ($l -cmatch '^(accept|refuse) ([0-9]+)$') { $verdict[[int]$Matches[2]] = ($Matches[1] -ceq "accept") } }
+    for ($i = 0; $i -lt $script:Queue.Count; $i++) {
+        $q = $script:Queue[$i]
+        if (-not $verdict.ContainsKey($i)) { Check "$($q.Name): the reference answered" $false; continue }
+        $reference = $verdict[$i]
         $ok = ($reference -eq $q.Here)
         if ($null -ne $q.Whole) { $ok = $ok -and ($q.Here -eq [bool]$q.Whole) }
         Check "$($q.Name): reference $(if ($reference) { 'accepts' } else { 'refuses' }), check $(if ($q.Here) { 'accepts' } else { 'refuses' })" $ok
@@ -139,15 +146,25 @@ foreach ($k in @($images.Keys)) {
         continue
     }
     Test-Image "$k, whole" $bytes $true
+    Push-Location -LiteralPath $Out
+    try {
+        Assert-HostTestManifest (".\" + (Split-Path -Leaf $images[$k]))
+        Check "$k, relative image after Push-Location" $true
+    } catch {
+        Check "$k, relative image after Push-Location ($($_.Exception.Message))" $false
+    } finally { Pop-Location }
     # a manifest asking for another level or with uiAccess set
     $level = Find-Bytes $bytes 'level="asInvoker"'
     Check "$k`: the manifest text is in the image" ($level -ge 0)
     if ($level -ge 0) {
+        Test-Image "$k, level ASINVOKER" (Edit-Bytes $bytes ($level + 7) ([Text.Encoding]::ASCII.GetBytes("ASINVOKER"))) $false
         Test-Image "$k, level asInvokeX" (Edit-Bytes $bytes ($level + 8) ([System.Text.Encoding]::ASCII.GetBytes("asInvokeX"))) $false
         Test-Image "$k, level text damaged" (Edit-Bytes $bytes ($level + 7) ([System.Text.Encoding]::ASCII.GetBytes("xxxxxxxxx"))) $false
     }
     $ui = Find-Bytes $bytes 'uiAccess="false"'
+    Check "$k, the uiAccess text is in the image" ($ui -ge 0)
     if ($ui -ge 0) {
+        Test-Image "$k, uiAccess FALSE" (Edit-Bytes $bytes ($ui + 10) ([Text.Encoding]::ASCII.GetBytes("FALSE"))) $false
         Test-Image "$k, uiAccess fals_" (Edit-Bytes $bytes ($ui + 14) ([System.Text.Encoding]::ASCII.GetBytes("_"))) $false
         Test-Image "$k, uiAccess tr__e" (Edit-Bytes $bytes ($ui + 10) ([System.Text.Encoding]::ASCII.GetBytes("tr_ue"))) $false
     }
@@ -155,11 +172,24 @@ foreach ($k in @($images.Keys)) {
     if ($ver -ge 0) { Test-Image "$k, manifestVersion 2.0" (Edit-Bytes $bytes ($ver + 17) ([System.Text.Encoding]::ASCII.GetBytes("2"))) $false }
     $ns = Find-Bytes $bytes 'urn:schemas-microsoft-com:asm.v1'
     if ($ns -ge 0) { Test-Image "$k, assembly namespace changed" (Edit-Bytes $bytes ($ns + 31) ([System.Text.Encoding]::ASCII.GetBytes("2"))) $false }
+    $open = Find-Bytes $bytes '<assembly xmlns='
+    $close = Find-Bytes $bytes '</assembly>'
+    $identity = '<assemblyIdentity type="win32" name="RdcUsb.HostTest" version="1.0.0.0" processorArchitecture="*"/>'
+    $child = Find-Bytes $bytes $identity
+    Check "$k, the assembly and its identity are found" ($open -ge 0 -and $close -ge 0 -and $child -ge 0)
+    if ($open -ge 0 -and $close -ge 0 -and $child -ge 0) {
+        # A LocalName child can hide the wrong root name through the XML adapter.
+        $shadow = Edit-Bytes $bytes ($open + 8) ([byte[]][char]'X')
+        $shadow = Edit-Bytes $shadow ($close + 9) ([byte[]][char]'X')
+        $shadow = Edit-Bytes $shadow $child ([Text.Encoding]::ASCII.GetBytes("<LocalName>assembly</LocalName>".PadRight($identity.Length)))
+        Test-Image "$k, wrong root with LocalName child" $shadow $false
+    }
     # a damaged header or resource directory
     Test-Image "$k, no DOS header" (Edit-Bytes $bytes 0 ([byte[]](0x5A, 0x4D))) $false
     $pe = [BitConverter]::ToInt32($bytes, 0x3C)
     Test-Image "$k, no PE signature" (Edit-Bytes $bytes $pe ([byte[]](0x51))) $false
     $opt = $pe + 24
+    # These images are PE32. The PE32+ data directories start at 112 instead.
     $dir = $opt + 96
     Test-Image "$k, resource directory size 0" (Edit-Bytes $bytes ($dir + 20) ([byte[]](0, 0, 0, 0))) $false
     Test-Image "$k, resource directory address 0" (Edit-Bytes $bytes ($dir + 16) ([byte[]](0, 0, 0, 0))) $false
@@ -185,6 +215,16 @@ foreach ($k in @($images.Keys)) {
         if ($rva -ge $va -and $rva -lt $va + [Math]::Max([BitConverter]::ToUInt32($bytes, $at), [BitConverter]::ToUInt32($bytes, $at + 8))) { $resAt = $raw + $rva - $va }
     }
     Check "$k`: the resource directory is found" ($resAt -gt 0)
+    $entryDir = $resAt
+    foreach ($label in @("type", "ID", "language")) {
+        # Move the sole entry to the named partition without changing the
+        # total entry count or the entry bytes.
+        $named = [BitConverter]::ToUInt16($bytes, $entryDir + 12)
+        $ids = [BitConverter]::ToUInt16($bytes, $entryDir + 14)
+        Check "$k, one numeric $label entry" ($named -eq 0 -and $ids -eq 1)
+        Test-Image "$k, $label entry in named partition" (Edit-Bytes $bytes ($entryDir + 12) ([byte[]](1, 0, 0, 0))) $false
+        $entryDir = $resAt + ([BitConverter]::ToUInt32($bytes, $entryDir + 20) -band 0x7FFFFFFF)
+    }
     foreach ($at in @(($resAt + 12)..($resAt + 60) + ($pe + 6) + ($pe + 20) + ($dir + 16) + ($dir + 20))) {
         foreach ($v in @(0, 0xFF)) {
             Test-Image "$k, byte $at set to $v" (Edit-Bytes $bytes $at ([byte[]]($v))) $null
