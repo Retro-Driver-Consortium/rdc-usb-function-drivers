@@ -239,7 +239,7 @@ $Mutants = @(
     @{ Name = "oti-pin-cts"; File = "rdcusrot.c"; Rule = "CTS has inverted polarity";
        Edits = @(, @("((pins & 0x10) ? 0 : AC_SS_NOCTS)", "((pins & 0x10) ? AC_SS_NOCTS : 0)")) },
     @{ Name = "mct-open-state"; File = "rdcusrmt.c"; Rule = "the initial modem status is dropped";
-       Edits = @(, @("*state = AcChipUartState(in[0], 0);", "*state = AcChipUartState(0, 0);")) },
+       Edits = @(, @("*state = AcChipUartState(in[0], 0);", "*state = AcChipUartState(in[0] & 0, 0);")) },
     @{ Name = "oti-open-state"; File = "rdcusrot.c"; Rule = "open ignores modem pins";
        Edits = @(, @("*state = OtiState(in[6]);$NL        return AC_STEP_STATE;$NL    }$NL    if (c->LinePending", "*state = 0;$NL        return AC_STEP_STATE;$NL    }$NL    if (c->LinePending")) },
     @{ Name = "mct-coded-rates"; File = "rdcusrmt.c"; Rule = "coded 300 and 4800 have wrong divisors";
@@ -450,7 +450,7 @@ $Mutants = @(
     @{ Name = "held-resubmitted"; File = "rdcusrpt.c"; Rule = "a read whose bytes the session has not taken submitted again";
        Edits = @(, @("if (x->Busy || x->Going || x->Held || x->Kept)", "if (x->Busy || x->Going || x->Kept)")) },
     @{ Name = "rx-no-kick"; File = "rdcusrpt.c"; Rule = "a full session offered its bytes again unasked";
-       Edits = @(, @("                    p->RxFull = TRUE;   /*", "                    break;   /*")) },
+       Edits = @(, @("                    p->RxFull = TRUE;   /*", "                    p->RxFull = FALSE;   /*")) },
     @{ Name = "purge-in-use"; File = "rdcusrpt.c"; Rule = "a purge during a delivery that does not drop the rest";
        Edits = @(, @("            if (&p->In[i] == p->RxInUse)`r`n                p->In[i].Drop = 1;`r`n            else", "            if (&p->In[i] == p->RxInUse)`r`n                continue;`r`n            else")) },
     @{ Name = "op-coalesced"; File = "rdcusrpt.c"; Rule = "a control operation taken into the one before it";
