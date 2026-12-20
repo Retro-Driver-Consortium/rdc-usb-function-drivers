@@ -523,7 +523,7 @@ foreach ($c in $Compiler) {
             # error must not stop this script
             $ErrorActionPreference = "Continue"
             try {
-                $runArgs = @("-RdcuTimeoutSec", 10)
+                $runArgs = @()
                 if ($mu.ContainsKey("MissingPeer")) { $runArgs += "missing-peer" }
                 $mout = @(Invoke-SuiteTestImage $mexe @runArgs 2>&1 | ForEach-Object { "$_" })
                 $mrc = $LASTEXITCODE

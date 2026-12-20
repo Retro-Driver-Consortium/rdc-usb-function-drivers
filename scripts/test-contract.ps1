@@ -851,15 +851,18 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(Invoke-SuiteTestImage $mexe -RdcuTimeoutSec 120 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-SuiteTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^$($mtest):" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
                 Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
                 return "not caught"
             }
-            $note = if ($mrc -eq $HostTestTimedOutCode) { ", timed out" } else { "" }
-            Write-Host ("{0} mutant {1}: caught, exit {2}{3}, {4}" -f $c, $mu.Name, $mrc, $note, $summary)
+            if ($HostSuiteTimedOut) {
+                Write-Host ("{0} mutant {1}: TIMED OUT, NOT CAUGHT" -f $c, $mu.Name)
+                return "not caught"
+            }
+            Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
             return "caught"
         }
         $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count

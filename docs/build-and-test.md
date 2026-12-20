@@ -293,9 +293,12 @@ The reuse's limits, which a recorded run's rebuild does not have: includes are r
 Each build uses a private folder under the build tree's
 `out\obj-cache`. Its steps inherit `RDCU_OBJ_CACHE`, and the build removes
 its folder on exit. Startup removes only abandoned run folders older
-than one day. Standalone suites use object reuse when `RDCU_OBJ_CACHE`
-names a folder. Altered copies can then reuse unchanged objects across
-copies and test programs. Each invocation still links its own image.
+than one day. A suite uses the folder named by `RDCU_OBJ_CACHE`
+only while the build holds its `active.lock` lease open exclusively.
+If a set path has no active lease, the suite prints a note and runs the
+ordinary compiler command. With reuse, altered copies can share unchanged
+objects across copies and test programs. Each invocation still links its
+own image.
 
 For supported Open Watcom invocations, the object key covers the exact
 absolute translation unit path, the contents of that file and its
@@ -315,7 +318,12 @@ CL, _CL_, or LINK. The scan requires literal relative include names
 and follows candidates in the relevant source, working, and include
 folders. An unresolved include or an angle include absent from the
 include folders also disables reuse. A source or scanned header with
-`__TIME__`, `__DATE__` or `__TIMESTAMP__` also requires a fresh compile.
+`__TIME__`, `__DATE__` or `__TIMESTAMP__` requires a fresh compile.
+So does a file with token pasting and `TIME`, `DATE` or `TIMESTAMP`
+in its text or joined directly from adjacent fragments. The scan works
+on source text. It cannot see tokens assembled indirectly through macro
+expansion or inputs consulted only through tool configuration outside
+the stamped folders.
 
 A per-key lock covers compilation and publication. The worker recomputes
 the key before taking a hit and retries the unit with the new key if the
@@ -335,21 +343,25 @@ deadline of its own. An altered copy normally gets the greater of 60 seconds
 and ten times the corresponding unaltered run. The serial suite uses the
 elapsed time of its baseline builds and runs. Suites that already set a
 specific deadline can still use it. Set `-MutantTimeoutSec` to override the
-altered deadlines for a run.
+altered deadlines during an investigation. Each use prints
+"investigation bound, not the gate".
 
 The runner puts each program in its own Windows job. Its deadline covers
 the job, and termination stops the remaining processes in it. A program
-whose job still has descendants one second after it exits fails the run,
-even if its own exit code was zero. The deadline can end that wait sooner. Timeout
+whose job still has descendants ten seconds after it exits fails the run,
+even if its own exit code was zero. The wait ends as soon as the job is
+empty or the deadline is reached. Timeout
 reports give the output paths for that invocation and the image's build
 log. An unaltered timeout fails the suite. An altered timeout counts as
 caught only when the recipe has `Hang = $true` and names that image in
-`HangIn`. The audio core's altered tests use the same runner with their
-10-second deadline and keep their existing verdict checks.
+`HangIn`. The audio core's altered tests use the standard altered-copy
+deadline. The unaltered missing-peer probe keeps its 10-second deadline.
 
-Host-test compilers, linkers, resource tools, and nested suites use a
-900-second deadline. Set `RDCU_TOOL_TIMEOUT_SEC` to override it. A tool
-timeout fails the build and retains its output log. Using these jobs
+Host-test compilers, linkers and resource tools have a 900-second
+deadline, configurable with `RDCU_TOOL_TIMEOUT_SEC`. Nested suites have
+a separate 7200-second deadline, configurable with
+`RDCU_NESTED_TIMEOUT_SEC`. A timeout fails the build and retains the
+output log. Using these jobs
 inside the build scheduler's job requires Windows 8 or later. The build
 scheduler itself requires Windows 10.
 

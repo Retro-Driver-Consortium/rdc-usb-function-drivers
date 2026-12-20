@@ -97,18 +97,19 @@ param($Sleep)
 
     Check "each invocation keeps its own output" ($run.Out -ne $firstOutput -and
         (Get-Content -LiteralPath $firstOutput) -contains "finished")
-    $child = Join-Path $work "child.ps1"
-    Set-Content -LiteralPath $child -Encoding ASCII -Value 'Start-Sleep -Seconds 60'
     $root = Join-Path $work "root.ps1"
     Set-Content -LiteralPath $root -Encoding ASCII -Value @'
-param($Child)
+param($Child, $Seconds)
 $p = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList "-NoProfile", "-ExecutionPolicy",
-    "Bypass", "-File", $Child -PassThru -WindowStyle Hidden
+    "Bypass", "-File", ('"' + $Child + '"'), $Seconds -PassThru -WindowStyle Hidden
 $p.Id
 exit 0
 '@
-    $fixtureArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $root, $child)
-    $run = Invoke-BoundedHostProgram $ps $fixtureArgs 4 -OutputBase (Join-Path $work "descendant")
+    $fixtureArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $root, $sleep)
+    $run = Invoke-BoundedHostProgram $ps ($fixtureArgs + "2") 30 -OutputBase (Join-Path $work "short-descendant")
+    Check "a descendant that ends within the grace leaves a successful run" (
+        $run.Code -eq 0 -and -not $run.Leftover -and -not $run.TimedOut -and $run.Stopped)
+    $run = Invoke-BoundedHostProgram $ps ($fixtureArgs + "60") 30 -OutputBase (Join-Path $work "descendant")
     Check "zero exit with a live descendant fails the run" ($run.Code -ne 0 -and $run.Leftover -and -not $run.TimedOut)
     $childId = @($run.Text | Where-Object { $_ -match '^\d+$' })
     $childEnded = $false
@@ -118,6 +119,25 @@ exit 0
         finally { if ($null -ne $childProcess) { $childProcess.Dispose() } }
     }
     Check "the descendant is stopped" ($run.Stopped -and $childEnded)
+
+    $run = Invoke-BoundedHostProgram $ps ($fixtureArgs + "60") 6 -OutputBase (Join-Path $work "deadline-descendant")
+    Check "the deadline ends the descendant grace early" (
+        $run.Code -ne 0 -and $run.Leftover -and $run.TimedOut -and $run.Stopped)
+
+    $toolTimeout = $env:RDCU_TOOL_TIMEOUT_SEC
+    $nestedTimeout = $env:RDCU_NESTED_TIMEOUT_SEC
+    $nested = Join-Path $work "nested.ps1"
+    Set-Content -LiteralPath $nested -Encoding ASCII -Value 'param($Out) Start-Sleep -Seconds 2; "nested ran"; exit 7'
+    try {
+        $env:RDCU_TOOL_TIMEOUT_SEC = "1"
+        $env:RDCU_NESTED_TIMEOUT_SEC = "30"
+        $text = @(Invoke-HostNestedSuite $nested @{ Out = (Join-Path $work "nested") })
+        Check "a nested suite has its own deadline and reports its exit" (
+            $LASTEXITCODE -eq 7 -and $text -contains "nested ran")
+    } finally {
+        $env:RDCU_TOOL_TIMEOUT_SEC = $toolTimeout
+        $env:RDCU_NESTED_TIMEOUT_SEC = $nestedTimeout
+    }
 
     # The longer time wins when the program takes a few seconds.
     $text = @(Invoke-HostTestImage $ps -RdcuTimeoutSec 30 @sleepArgs 2)

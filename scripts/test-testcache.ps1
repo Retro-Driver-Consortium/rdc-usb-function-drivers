@@ -325,6 +325,7 @@ function Test-HostObjectReuse([string]$Fixture) {
     $oldInclude = $env:INCLUDE
     $oldCache = $env:RDCU_OBJ_CACHE
     $cache = Join-Path $Fixture "cache"
+    $lease = $null
     $main = Join-Path $Fixture "main.c"
     $helper = Join-Path $Fixture "helper.c"
     $header = Join-Path $Fixture "value.h"
@@ -376,6 +377,20 @@ function Test-HostObjectReuse([string]$Fixture) {
             -not (Test-Path -LiteralPath $cache))
 
         $env:RDCU_OBJ_CACHE = $cache
+        $unleased = Build-Fixture "unleased" 3
+        Report "a cache path without a lease uses the original build" (
+            $unleased.Ran -and $unleased.Links -eq 1 -and $unleased.Compiles.Count -eq 0 -and
+            -not (Test-Path -LiteralPath $cache))
+
+        [void][IO.Directory]::CreateDirectory($cache)
+        $leasePath = Join-Path $cache "active.lock"
+        [IO.File]::WriteAllText($leasePath, "")
+        $abandoned = Build-Fixture "abandoned" 3
+        Report "an unlocked lease file uses the original build" (
+            $abandoned.Ran -and $abandoned.Links -eq 1 -and $abandoned.Compiles.Count -eq 0 -and
+            $abandoned.Objects -eq 0)
+
+        $lease = [IO.File]::Open($leasePath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
         $first = Build-Fixture "first" 3
         Report "Watcom compiles and caches both objects and their diagnostics" (
             $first.Ran -and $first.Compiles.Count -eq 2 -and $first.Objects -eq 2 -and
@@ -405,7 +420,8 @@ function Test-HostObjectReuse([string]$Fixture) {
         $failed = Build-Fixture "failed" 0 @("-ox")
         Report "a failed compile returns nonzero without linking or publishing" (
             $failed.Code -ne 0 -and $failed.Compiles.Count -eq 1 -and $failed.Links -eq 0 -and
-            $failed.Objects -eq 6 -and @(Get-ChildItem -LiteralPath $cache).Count -eq 12)
+            $failed.Objects -eq 6 -and
+            @(Get-ChildItem -LiteralPath $cache | Where-Object { $_.Name -ne "active.lock" }).Count -eq 12)
 
         # The dependency sets are identical, but the first file reached by
         # the preprocessor selects the value that the program returns.
@@ -453,6 +469,12 @@ function Test-HostObjectReuse([string]$Fixture) {
                 (Get-TestStamp $tool @($helper) @($Fixture) -ObjectStamp) -eq "")
         }
 
+        foreach ($paste in @('#define JOIN_TIME(a, b) a ## b', '#define CLOCK __TI /* join */ ## ME__')) {
+            Write-Ascii $helper $paste
+            Report "object keys decline $paste" (
+                (Get-TestStamp $tool @($helper) @($Fixture) -ObjectStamp) -eq "")
+        }
+
         Write-Ascii $helper ('#include <value.h>', 'int main(void) { return VALUE; }' -join [Environment]::NewLine)
         Write-Ascii $header '#define VALUE 11'
         $beforeWait = Build-Fixture "before-wait" 11 -Units @($helper)
@@ -486,6 +508,7 @@ function Test-HostObjectReuse([string]$Fixture) {
         $env:PATH = $oldPath
         $env:INCLUDE = $oldInclude
         $env:RDCU_OBJ_CACHE = $oldCache
+        if ($lease) { $lease.Dispose() }
         if ([IO.Directory]::Exists($Fixture)) { [IO.Directory]::Delete($Fixture, $true) }
     }
 }

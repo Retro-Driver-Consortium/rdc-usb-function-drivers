@@ -379,7 +379,7 @@ function Run-One {
     param([string]$Exe, [int]$Seconds = 0)
     $bound = if ($Seconds -gt 0) { @("-RdcuTimeoutSec", $Seconds) } else { @() }
     $text = @(Invoke-Quiet { Invoke-SuiteTestImage $Exe @bound 2>&1 | ForEach-Object { "$_" } })
-    return @{ Code = $LASTEXITCODE; Text = $text }
+    return @{ Code = $LASTEXITCODE; Text = $text; TimedOut = $HostSuiteTimedOut }
 }
 
 function Run-Leg {
@@ -422,7 +422,10 @@ try {
                 $exe = Build-One $dir "cl" @("/MD", "/Za", "/Od", "/DRDCUMS_WD_IOS", "/DRDCUMS_WD_BOOT") $dir
                 if ($exe -eq "") { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
                 $r = Run-One $exe 120
-                if ($r.Code -eq $HostTestTimedOutCode) { Write-Host "altered copy $($mu.Name): caught, timed out" }
+                if ($r.TimedOut) {
+                    Write-Host "altered copy $($mu.Name): TIMED OUT, NOT CAUGHT"
+                    return "not caught"
+                }
                 # Caught by a failed check, or by a fault (an exit code below 0).
                 $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
                 if ($mu.ContainsKey("Expected")) {

@@ -555,14 +555,16 @@ try {
                 New-Item -ItemType Directory -Force -Path $dir | Out-Null
                 [System.IO.File]::WriteAllText((Join-Path $dir $mu.File), $text.Substring(0, $at) + $mu.New + $text.Substring($at + $mu.Old.Length), (New-Object System.Text.ASCIIEncoding))
                 $seen = $false
-                $hung = $false
                 $built = $true
                 foreach ($t in $Tests) {
                     if (-not $t.Units.Contains($mu.File)) { continue }
                     $exe = Build-One $t $dir "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=1") $dir
                     if ($exe -eq "") { $built = $false; continue }
                     $r = Run-One $exe $ExplicitMutantSeconds
-                    if ($r.TimedOut) { $hung = $true; $seen = $true; continue }
+                    if ($r.TimedOut) {
+                        Write-Host "altered copy $($mu.Name): TIMED OUT, NOT CAUGHT"
+                        return "not caught"
+                    }
                     # Caught by a failed check, or by a fault (an exit code below 0).
                     $said = @($r.Text | Where-Object { $_ -match "^FAIL" })
                     if ($mu.ContainsKey("Expected")) {
@@ -571,17 +573,13 @@ try {
                     } elseif ($r.Code -lt 0 -or ($r.Code -ne 0 -and $said.Count -ne 0)) { $seen = $true }
                 }
                 if (-not $built) { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
-                if ($hung) { return "caught by timeout" }
                 if ($seen) { return "caught" }
                 Write-Host "altered copy $($mu.Name): NOT CAUGHT"
                 return "not caught"
             }
-            $caught = @($verdicts | Where-Object { $_ -like "caught*" }).Count
+            $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
             if ($caught -ne $Mutants.Count) { $bad = $true }
-            $timedOut = @()
-            for ($i = 0; $i -lt $Mutants.Count; $i++) { if ($verdicts[$i] -eq "caught by timeout") { $timedOut += $Mutants[$i].Name } }
-            Write-Host "altered copies: $caught of $($Mutants.Count) caught, $($timedOut.Count) timed out"
-            if ($timedOut.Count -gt 0) { Write-Host "timed out: $($timedOut -join ', ')" }
+            Write-Host "altered copies: $caught of $($Mutants.Count) caught"
         }
     }
 

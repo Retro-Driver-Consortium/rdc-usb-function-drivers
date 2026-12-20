@@ -277,6 +277,10 @@ function Get-TestStamp {
             if ($ObjectStamp) {
                 $text = [Text.Encoding]::ASCII.GetString($bytes) -replace '(?:\\|\?\?/)\r?\n', ''
                 if ($text -cmatch '\b__(?:TIME|DATE|TIMESTAMP)__\b') { return "" }
+                if ($text -match '##|%:%:') {
+                    $joined = $text -replace '(?s)/\*.*?\*/', ' ' -replace '[ \t]*(?:##|%:%:)[ \t]*', ''
+                    if ($text -cmatch 'TIME|DATE|TIMESTAMP' -or $joined -cmatch 'TIME|DATE|TIMESTAMP') { return "" }
+                }
             }
             $scan = Get-TestIncludeScan $bytes $files[$k] -ObjectStamp:$ObjectStamp
             if ($scan.Opaque) { return "" }

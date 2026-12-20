@@ -77,9 +77,9 @@ function Test-HostTestManifestBytes([byte[]]$Image) {
         foreach ($resourceId in @(24, 1)) {
             $e = & $entries $offset
             $at = -1
-            $matches = 0
-            for ($i = $e.Named; $i -lt $e.Keys.Count; $i++) { if ($e.Keys[$i] -eq $resourceId) { $matches++; $at = $i } }
-            if ($matches -ne 1 -or ($e.Values[$at] -band $subdir) -eq 0) { return "expected one embedded process manifest (type 24, ID 1)" }
+            $found = 0
+            for ($i = $e.Named; $i -lt $e.Keys.Count; $i++) { if ($e.Keys[$i] -eq $resourceId) { $found++; $at = $i } }
+            if ($found -ne 1 -or ($e.Values[$at] -band $subdir) -eq 0) { return "expected one embedded process manifest (type 24, ID 1)" }
             $offset = $e.Values[$at] -band 0x7FFFFFFF
         }
         $e = & $entries $offset
@@ -230,6 +230,11 @@ function Invoke-HostBuildTool {
 
 function Invoke-HostNestedSuite {
     param([string]$Suite, [hashtable]$Parameters)
+    $seconds = 7200
+    if ($env:RDCU_NESTED_TIMEOUT_SEC -and
+        (-not [int]::TryParse($env:RDCU_NESTED_TIMEOUT_SEC, [ref]$seconds) -or $seconds -le 0)) {
+        throw "RDCU_NESTED_TIMEOUT_SEC must be a positive integer"
+    }
     $base = "$($Parameters.Out).$([guid]::NewGuid().ToString('N'))"
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $base))
     $wrapper = "$base.ps1"
@@ -244,8 +249,10 @@ function Invoke-HostNestedSuite {
         & $suite @parameters
         exit $LASTEXITCODE
 '@ | Set-Content -LiteralPath $wrapper -Encoding ASCII
-        Invoke-HostBuildTool (Get-Process -Id $PID).Path @("-NoProfile", "-NonInteractive",
-            "-ExecutionPolicy", "Bypass", "-File", $wrapper) $base $Suite
+        $run = Start-BoundedHostProgram (Get-Process -Id $PID).Path @("-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-File", $wrapper) $seconds -OutputBase $base -Merge
+        $result = Receive-BoundedHostProgram $run
+        Write-HostToolResult $run $result $Suite
     } finally {
         [IO.File]::Delete($payload)
         [IO.File]::Delete($wrapper)
@@ -279,8 +286,15 @@ function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
     }
     $rcBytes = [IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.rc"))
     $manifestBytes = [IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.manifest"))
-    $identity = @($Form, $Machine, $compiler, (Get-FileHash -Algorithm SHA256 -LiteralPath $compiler).Hash)
-    if ($converter) { $identity += @($converter, (Get-FileHash -Algorithm SHA256 -LiteralPath $converter).Hash) }
+    $identity = @($Form, $Machine, $compiler, $converter)
+    $folders = @($compiler, $converter) | Where-Object { $_ } |
+        ForEach-Object { Split-Path -Parent $_ } | Sort-Object -Unique
+    $identity += @(foreach ($folder in $folders) {
+        foreach ($file in Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction Stop | Sort-Object FullName) {
+            $file.FullName
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName -ErrorAction Stop).Hash
+        }
+    })
     $identity += @([Convert]::ToBase64String($rcBytes), [Convert]::ToBase64String($manifestBytes))
     # The separator cannot occur in a Windows path or in base64.
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -531,6 +545,24 @@ function Invoke-HostTestWclObjects {
     finally { Stop-HostTestTimer $linkTimer "wcl-link" }
 }
 
+function Test-HostObjectCacheLease([string]$Cache) {
+    $leasePath = Join-Path $Cache "active.lock"
+    $item = Get-Item -LiteralPath $leasePath -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return $false
+    }
+    try {
+        # The build holds the lease with FileShare.None until its steps end.
+        $probe = [IO.File]::Open($leasePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $probe.Dispose()
+        return $false
+    } catch [IO.IOException] {
+        return $_.Exception.GetBaseException().HResult -eq -2147024864 # ERROR_SHARING_VIOLATION
+    } catch [UnauthorizedAccessException] {
+        return $false
+    }
+}
+
 function Invoke-HostTestWcl {
     param([string]$Image)
     $arguments = @(Expand-HostBuildArguments $args)
@@ -546,7 +578,15 @@ function Invoke-HostTestWcl {
     Push-Location -LiteralPath $workDir
     $timer = Start-HostTestTimer
     try {
-        if ($env:RDCU_OBJ_CACHE -and (Get-Command Get-TestStamp -ErrorAction SilentlyContinue)) {
+        $cache = $null
+        if ($env:RDCU_OBJ_CACHE) {
+            try {
+                $requestedCache = Resolve-HostTestOut $env:RDCU_OBJ_CACHE
+                if (Test-HostObjectCacheLease $requestedCache) { $cache = $requestedCache }
+            } catch { }
+            if (-not $cache) { Write-Host "Object reuse skipped because RDCU_OBJ_CACHE has no active build lease." }
+        }
+        if ($cache -and (Get-Command Get-TestStamp -ErrorAction SilentlyContinue)) {
             $options = @()
             $inputs = @()
             $sources = @()
@@ -586,7 +626,6 @@ function Invoke-HostTestWcl {
                             if (@($includeDirs | Where-Object { $_ -notmatch '^(?:[a-z]:[\\/]|[\\/]{2})' }).Count) {
                                 throw "Relative Watcom include folder"
                             }
-                            $cache = Resolve-HostTestOut $env:RDCU_OBJ_CACHE
                             $scratch = Join-Path $cache ("compile-" + [guid]::NewGuid().ToString("N"))
                             $kit = Get-TestKitState $tool -ObjectStamp
                             foreach ($source in $sources) {

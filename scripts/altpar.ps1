@@ -358,7 +358,7 @@ function Receive-BoundedHostProgram($Run, [switch]$StdoutFirst) {
             # Give Windows time to retire the console host and update accounting.
             if ($rootEnded) {
                 if ($null -eq $rootEndedAt) { $rootEndedAt = $Run.Clock.ElapsedMilliseconds }
-                if ($Run.Clock.ElapsedMilliseconds - $rootEndedAt -ge 1000) {
+                if ($Run.Clock.ElapsedMilliseconds - $rootEndedAt -ge 10000) {
                     $leftover = $true
                     break
                 }
@@ -405,8 +405,10 @@ function Invoke-SuiteTestImage {
         $seconds = [int]$rest[1]
         $rest = @($rest | Select-Object -Skip 2)
     }
-    # A short investigation bound does not change which copies count as caught.
-    if ($null -ne $HostSuiteCopy -and $MutantTimeoutSec -gt 0) { $seconds = $MutantTimeoutSec }
+    if ($null -ne $HostSuiteCopy -and $MutantTimeoutSec -gt 0) {
+        $seconds = $MutantTimeoutSec
+        Write-Host "-MutantTimeoutSec $seconds for $key uses an investigation bound, not the gate"
+    }
     $Image = (Resolve-Path -LiteralPath $Image -ErrorAction Stop).ProviderPath
     $buildLog = [IO.Path]::ChangeExtension($Image, "build.log")
     if ($rest.Count -ge 2 -and "$($rest[0])" -ceq "-RdcuBuildLog") {
