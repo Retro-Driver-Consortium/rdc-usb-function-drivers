@@ -338,3 +338,13 @@ The serial image build placed the callback in .text and the writable
 identity in .data. Both Windows 98 service floors and the x86 and amd64
 import checks passed. The updated rig built and its offline evidence
 selftest passed. The HKLM path still awaits a guest reading.
+
+## Guest readings on Windows 98 Second Edition and ME (task 9.5)
+
+Read in QEMU with UHCI and the base images w98se-nonusb and winme-stock-base, from the build of 74a3212d (the driver files `rdcuser.sys` 4205d246..., `rdcuser9.inf` 9e462dfe..., `rdcusrpd.vxd` 3ee75f56..., SHA-256 prefixes). An emulated FTDI adapter and two serial-less CDC adapters were plugged and removed by the host. Both systems gave the same result.
+
+- **Stock run, five boots (92 checks each):** the port driver stub loads, the Ports child starts with its friendly name and COM number, a 32-bit program opens it and echoes, the first and later opens, removal while open, replug identity (the same COM number returns, also for two serial-less adapters in the same socket), hold, remove and veto, and a 16-bit program: it opens the port, sets and reads the state, writes 22 bytes and reads them back, and closes it, with no fault.
+- **High COM number run (14 checks), no-continuity run (17) and trace run (38 checks):** passed.
+- **Collision run (15 checks):** a standard ISA COM3 is made by a registry import before the second boot (the system installs it from its own port INF); the adapter's port then takes another number, the echo works and the standard port keeps COM3.
+
+The first Windows 98 hand-over entries could not be read through the dynamic data key (values written there read back as error 1011), so the entry is published under the driver's own key in the local machine hive. The first 16-bit open froze the system with an invalid opcode at a low address: VCOMM calls `PortSetModemStatusShadow` with the port and the shadow address, and the side had read a third argument; a 16-bit open now passes (record 0038, section 11.9). A write fault on the standard COM1 seen on an earlier base image (win98-clean) came from that image, not from this driver; the two bases above do not show it.
