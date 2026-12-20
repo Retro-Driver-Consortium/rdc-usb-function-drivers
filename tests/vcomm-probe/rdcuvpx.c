@@ -31,6 +31,9 @@
 #include <vcomm.h>
 #include "rdcuvp.h"
 
+#define RDCUSR_VXCC __cdecl
+#include "../../src/class/serial/rdcusrvpg.h"
+
 #define VX_QSIZE     4096
 #define VX_LOGS      3          /* lines logged per port function per open */
 
@@ -261,14 +264,16 @@ static BOOL __cdecl PortClearError(VX_PORT *p, _COMSTAT *cs, DWORD *errs)
     return VxOk();
 }
 
-static BOOL __cdecl PortSetModemStatusShadow(VX_PORT *p, DWORD mask, BYTE *msr)
+static BOOL __cdecl PortSetModemStatusShadow(VX_PORT *p, BYTE *msr)
 {
-    VpLog("PortSetModemStatusShadow mask %x at %x", mask, (DWORD)msr);
-    p->EvMask = mask;
-    if (msr) {
-        *msr = *p->pMsr;
+    DWORD address = (DWORD)msr;
+
+    VpLog("PortSetModemStatusShadow at %x", address);
+    if (address >= 0xc0000000UL && VxPagePresent(address >> 12))
         p->pMsr = msr;
-    }
+    else
+        p->pMsr = &p->Pd.bMSRShadow;
+    *p->pMsr = p->Pd.bMSRShadow;
     return VxOk();
 }
 

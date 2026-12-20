@@ -100,6 +100,10 @@ void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle)
 }
 
 
+#define STUB_BASE 0xc0000000UL
+static AC_U32 g_stubAbsentPage;
+static AC_U8 g_stubImage[0x4000];
+
 static int RDCUSR_VXCC StubPage(unsigned long page);
 
 int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
@@ -940,17 +944,33 @@ static void TestProps(RDCUSR_VX_PORT *p)
 {
     RDCUSR_VX_COMMPROP cp;
     AC_U32 e = 9, ms = 0, maxCom = 0;
-    AC_U8 shadow = 0;
+    AC_U8 *shadow = &g_stubImage[0x3000];
+    AC_U8 *shadowAddress = (AC_U8 *)(AC_UPTR)(STUB_BASE + 0x3000);
 
     CHECK(Fn(p)->EscapeFunction(p, 7, 0, NULL) == 1);
     CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 11);
-    CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_CTS, &shadow) == 1);
+    CHECK(Fn(p)->SetEventMask(p, AC_EV_CTS, NULL) == 1);
+    *shadow = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
+    CHECK(*shadow == Pd(p)->bMSRShadow && *shadow != 0xFF);
     CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
-    CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_DSR, NULL) == 1);
-    CHECK(Pd(p)->dwClientEventMask == AC_EV_DSR);
-    shadow = 0xFF;
     g_core[0].Cb.SerialState(g_core[0].Cb.Context, 1, AC_SS_DSR);
-    CHECK(shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
+    CHECK(*shadow == Pd(p)->bMSRShadow && (*shadow & AC_MSR_DSR));
+
+    CHECK(Fn(p)->SetModemStatusShadow(p, NULL) == 1);
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
+    *shadow = 0xFF;
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 2, AC_SS_DCD);
+    CHECK(*shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD));
+
+    CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
+    g_stubAbsentPage = (STUB_BASE + 0x3000) >> 12;
+    *shadow = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS && *shadow == 0xFF);
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 3, AC_SS_DSR);
+    CHECK(*shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
+    g_stubAbsentPage = 0;
 
     CHECK(Fn(p)->GetProperties(p, &cp) == 1);
     CHECK(cp.wPacketLength == sizeof(cp) && cp.dwServiceMask == RDCUSR_VX_SP_SERIALCOMM);
@@ -1268,12 +1288,9 @@ void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why)
     g_stubWhy = *why;
 }
 
-#define STUB_BASE 0xc0000000UL
-static AC_U32 g_stubAbsentPage;
-static AC_U8 g_stubImage[0x4000];
 static unsigned int g_pageQueries, g_pagesAtRead;
 
-const AC_U8 *RdcuVpHostBytes(AC_U32 address)
+AC_U8 *RdcuVpHostBytes(AC_U32 address)
 {
     CHECK(address >= STUB_BASE && address - STUB_BASE < sizeof(g_stubImage));
     g_pagesAtRead = g_pageQueries;

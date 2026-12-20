@@ -485,6 +485,12 @@ Host, red first: the chooser (kept number, taken number, modem and LPT names, st
 
 This reading stays open for release 2. One property of the host matters to the child's name and number: a host that removes the parent without first sending `IRP_MN_REMOVE_DEVICE` to the Ports child it reported would reuse the child's instance id for the next arrival, so that the returning adapter is compared against a child that is still listed. A reading on Windows 95 has to check the order in which `WINWDM.386` removes the parent and its children.
 
+### 11.9 The modem status shadow call and the 16-bit open
+
+A 16-bit Windows program that opened one of these ports stopped Windows 98 with a fatal exception (invalid opcode) at a low address, and the system hung. Cause: VCOMM calls `PortSetModemStatusShadow` for a 16-bit open, and it passes two arguments, the port and the address of the Win 3.1 style modem status byte. The Windows 98 DDK's serial sample implements it that way (`SERFUNC.ASM`, which reads the second argument as the shadow address, although its own comment and `vcomm.h`'s documentation list the event mask as the second and the byte as a third). This side read a third argument, an unrelated stack value (an address inside VMM's code), kept it as the shadow address and wrote the modem status bytes through it, which broke VMM's code.
+
+Now the callback takes the two arguments. The shadow address is used only when it is a kernel address on a present page; otherwise (NULL, a low address, an absent page) the port keeps updating its own `PortData` byte, and the call still succeeds. The call no longer changes the event mask, which `PortSetEventMask` owns. The shadow byte is set to the port's current status at the call and follows each change. The vectors: the call with an address (initial value, a later change), with NULL and with an absent page (the own byte, the target byte left alone), and the event mask kept; an altered copy that writes the mask from the argument is caught.
+
 **Read licence note.** USBWIN 1.3's `ser9x.c` and `usbwcom.asm` state GPL-2.0-only; this record takes facts from them only.
 
 - **1462. A port driver VxD, the child devnode's `PortDriver`** (section 11.1): (a) the stub VxD as above, the maintainers' answer.

@@ -702,10 +702,10 @@ static RDCUSR_VX_ENTRY g_published;
 static AC_U32 g_registryTag;
 static int g_haveEntry, g_haveTag, g_entryKey, g_entryHandles, g_failSetType;
 
-const AC_U8 *RdcuVpHostBytes(AC_U32 address)
+AC_U8 *RdcuVpHostBytes(AC_U32 address)
 {
     CHECK(address == VX_CONTROL_ADDRESS || address == VX_IDENTITY_ADDRESS);
-    return address == VX_CONTROL_ADDRESS ? g_controlBytes : (const AC_U8 *)g_identityWords;
+    return address == VX_CONTROL_ADDRESS ? g_controlBytes : (AC_U8 *)g_identityWords;
 }
 
 AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)

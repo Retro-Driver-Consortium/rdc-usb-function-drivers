@@ -64,6 +64,10 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "modem-shadow-overwrites-event-mask"; File = "rdcusrvp.c";
+       Old = '    *p->pMsr = p->Pd.bMSRShadow;';
+       New = "    *p->pMsr = p->Pd.bMSRShadow;`r`n    p->Pd.dwClientEventMask = (AC_U32)(AC_UPTR)msr;";
+       Expected = 'Pd(p)->dwClientEventMask == AC_EV_CTS' },
     @{ Name = "vx-control-low"; File = "rdcusrvp.c";
        Old = "control < VP_KERNEL_BASE || control >"; New = "control >" },
     @{ Name = "vx-control-wrap"; File = "rdcusrvp.c";

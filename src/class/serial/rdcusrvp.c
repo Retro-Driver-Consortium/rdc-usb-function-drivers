@@ -28,6 +28,16 @@
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
  */
 #include "rdcusrvp.h"
+#define VP_KERNEL_BASE 0xc0000000UL
+
+/* Host fixtures map synthetic ring-0 addresses to ordinary test buffers. */
+#ifdef RDCUSR_VX_HOST
+extern AC_U8 *RdcuVpHostBytes(AC_U32 address);
+#define VP_BYTES(address) RdcuVpHostBytes(address)
+#else
+#define VP_BYTES(address) ((AC_U8 *)(AC_UPTR)(address))
+#endif
+
 #ifndef RDCUSR_ENTRY_ONLY
 #include "rdcuclut.h"
 
@@ -566,9 +576,7 @@ static void UvSerialState(void *ctx, unsigned long run, unsigned short state)
     msr = AcStateToMsr(p->State, state, &ev, &err);
     p->State = state;
     p->Pd.bMSRShadow = msr;
-    if (p->pMsr) {
-        *p->pMsr = msr;
-    }
+    *p->pMsr = msr;
     p->Pd.dwCommError |= err;
     p->CtsKnown = 1;
     rel = UvCtsHold(p);
@@ -606,9 +614,7 @@ static void UvGone(void *ctx, unsigned long run)
     msr = AcStateToMsr(p->State, 0, &ev, &err);
     p->State = 0;
     p->Pd.bMSRShadow = msr;
-    if (p->pMsr) {
-        *p->pMsr = msr;
-    }
+    *p->pMsr = msr;
     eh = p->EventHandle;
     p->EventHandle = 0;
     th = p->TimeoutHandle;
@@ -921,16 +927,18 @@ static int RDCUSR_VXCC PortClearError(RDCUSR_VX_PORT *p, RDCUSR_VX_COMSTAT *cs, 
     return UvOk(p);
 }
 
-static int RDCUSR_VXCC PortSetModemStatusShadow(RDCUSR_VX_PORT *p, AC_U32 mask, AC_U8 *msr)
+/* VCOMM passes two arguments, as implemented by the COM_DDK serial sample. */
+static int RDCUSR_VXCC PortSetModemStatusShadow(RDCUSR_VX_PORT *p, AC_U8 *msr)
 {
     AC_U32 f;
+    AC_UPTR address = (AC_UPTR)msr;
 
     VP_LOCK(f);
-    p->Pd.dwClientEventMask = mask;
-    p->pMsr = msr;
-    if (msr) {
-        *msr = p->Pd.bMSRShadow;
-    }
+    if (address >= VP_KERNEL_BASE && RdcuVxPagePresent((unsigned long)(address >> 12)))
+        p->pMsr = VP_BYTES((AC_U32)address);
+    else
+        p->pMsr = &p->Pd.bMSRShadow;
+    *p->pMsr = p->Pd.bMSRShadow;
     VP_UNLOCK(f);
     return UvOk(p);
 }
@@ -1361,6 +1369,7 @@ static RDCUSR_VX_PORT *UvNew(VP_SLOT *s)
     p->Pd.PDfunctions = &RdcuSrVxFuncs;
     p->Pd.PDNumFunctions = sizeof(RdcuSrVxFuncs) / sizeof(void *);
     p->Pd.bMSRShadow = AC_MSR_CTS;
+    p->pMsr = &p->Pd.bMSRShadow;
     p->pEvents = &p->Pd.dwDetectedEvents;
     p->RxTrigger = RDCUSR_VX_NOTIFY_OFF;
     p->TxTrigger = RDCUSR_VX_NOTIFY_OFF;
@@ -1493,16 +1502,7 @@ static int VpRefuse(RDCUSR_VX_WHY *why, AC_U32 reason, AC_U32 a, AC_U32 b, AC_U3
     return 0;
 }
 
-#define VP_KERNEL_BASE 0xc0000000UL
 #define VP_IDENTITY_BYTES 12UL
-
-/* Host fixtures map synthetic ring-0 addresses to ordinary test buffers. */
-#ifdef RDCUSR_VX_HOST
-extern const AC_U8 *RdcuVpHostBytes(AC_U32 address);
-#define VP_BYTES(address) RdcuVpHostBytes(address)
-#else
-#define VP_BYTES(address) ((const AC_U8 *)(AC_UPTR)(address))
-#endif
 
 static int VpPages(AC_U32 address, AC_U32 bytes, RDCUSR_VX_PAGE_QUERY present,
                    RDCUSR_VX_WHY *why)

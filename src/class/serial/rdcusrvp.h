@@ -215,7 +215,7 @@ typedef struct RDCUSR_VX_FUNCS {            /* PortFunctions, in its order */
     int (RDCUSR_VXCC *Close)(RDCUSR_VX_PORT *p);
     int (RDCUSR_VXCC *GetQueueStatus)(RDCUSR_VX_PORT *p, RDCUSR_VX_COMSTAT *cs);
     int (RDCUSR_VXCC *ClearError)(RDCUSR_VX_PORT *p, RDCUSR_VX_COMSTAT *cs, AC_U32 *errs);
-    int (RDCUSR_VXCC *SetModemStatusShadow)(RDCUSR_VX_PORT *p, AC_U32 mask, AC_U8 *msr);
+    int (RDCUSR_VXCC *SetModemStatusShadow)(RDCUSR_VX_PORT *p, AC_U8 *msr);
     int (RDCUSR_VXCC *GetProperties)(RDCUSR_VX_PORT *p, RDCUSR_VX_COMMPROP *cp);
     int (RDCUSR_VXCC *EscapeFunction)(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 in, AC_U32 *out);
     int (RDCUSR_VXCC *Purge)(RDCUSR_VX_PORT *p, AC_U32 which);
