@@ -10,12 +10,18 @@
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
 [CmdletBinding()]
-param([switch]$NoMutants, [string]$Out = "")
+param(
+    [switch]$NoMutants, [string]$Out = "",
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+)
 
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 if (-not $Out) { $Out = Join-Path $Root "out\msnl-test" }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 # Kits: RDCU_MSVC6 wins when set; else tools\MSVC600 or tools\msvc6.
@@ -74,7 +80,7 @@ function Run([string]$Name, [string]$From, [int]$Expected) {
             Get-Content -LiteralPath $log | Write-Host
             throw "$Name did not compile"
         }
-        Invoke-HostTestImage $exe
+        Invoke-SuiteTestImage $exe
         if ($LASTEXITCODE -ne $Expected) { throw "$Name exited $LASTEXITCODE, expected $Expected" }
     } finally {
         Pop-Location
@@ -88,6 +94,7 @@ try {
     $original = [System.IO.File]::ReadAllText((Join-Path $Source "rdcumsnl.c"))
     if ($NoMutants) { $Altered = @() }
     foreach ($copy in $Altered) {
+        $HostSuiteCopy = $copy
         if (-not $original.Contains($copy.Old)) { throw "No match for $($copy.Name)" }
         $dir = Join-Path $Out $copy.Name
         $null = New-Item -ItemType Directory -Force -Path $dir
@@ -95,6 +102,7 @@ try {
         Run $copy.Name $dir 1
         Write-Host "Caught $($copy.Name)"
     }
+    $HostSuiteCopy = $null
     Write-Host "Altered copies: $($Altered.Count) of $($Altered.Count) caught"
 } finally {
     $env:PATH = $oldPath

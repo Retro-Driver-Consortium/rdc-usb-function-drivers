@@ -30,7 +30,9 @@ param(
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0,
-    [hashtable[]]$MutantRecipes
+    [hashtable[]]$MutantRecipes,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +41,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -411,7 +415,7 @@ function Build-One {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-SuiteTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 

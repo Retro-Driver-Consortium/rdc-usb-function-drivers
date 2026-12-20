@@ -49,7 +49,9 @@ param(
     [switch]$Rebuild,
     [string]$Out = "",
     [switch]$NoMutants,
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,6 +60,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -423,7 +427,7 @@ $Mutants = @(
        Edits = @(, @("            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&$NL                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&$NL                 AcFindEpAfter(a, type, in, first) < 0))) {$NL", "            (void)first;$NL            (void)second;$NL            if (a->NumEps < AC_MAX_EPS) {$NL")) },
     @{ Name = "run-not-rechecked"; File = "rdcusrpt.c"; Rule = "a run that makes what was owed after its session closed";
        Edits = @(@("        if (p->Closing)`r`n            break;                      /* what was owed is dropped */", ""), @("    UcForget(p);`r`n    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)", "    n = UcCollectBusy(p, list, (BOOLEAN)(!p->DrainingOut && !p->PulseWaiting));`r`n    if (!p->RunActive)")) },
-    @{ Name = "run-beside-run"; File = "rdcusrpt.c"; Rule = "a run begun beside another";
+    @{ Name = "run-beside-run"; Hang = $true; File = "rdcusrpt.c"; Rule = "a run begun beside another";
        Edits = @(, @("if (!p->Open || p->Closing || p->RunActive) {", "if (!p->Open || p->Closing) {")) },
     @{ Name = "token-ignored"; File = "rdcusrpt.c"; Rule = "a stale token taken for the run in progress";
        Edits = @(, @("p->RunActive && run == p->Run);", "p->RunActive);")) },
@@ -451,7 +455,7 @@ $Mutants = @(
        Edits = @(, @("    if (!p->KeepMem)`r`n        RdcuClMemFree(p);", "    RdcuClMemFree(p);")) },
     @{ Name = "held-resubmitted"; File = "rdcusrpt.c"; Rule = "a read whose bytes the session has not taken submitted again";
        Edits = @(, @("if (x->Busy || x->Going || x->Held || x->Kept)", "if (x->Busy || x->Going || x->Kept)")) },
-    @{ Name = "rx-no-kick"; File = "rdcusrpt.c"; Rule = "a full session offered its bytes again unasked";
+    @{ Name = "rx-no-kick"; Hang = $true; File = "rdcusrpt.c"; Rule = "a full session offered its bytes again unasked";
        Edits = @(, @("                    p->RxFull = TRUE;   /*", "                    p->RxFull = FALSE;   /*")) },
     @{ Name = "purge-in-use"; File = "rdcusrpt.c"; Rule = "a purge during a delivery that does not drop the rest";
        Edits = @(, @("            if (&p->In[i] == p->RxInUse)`r`n                p->In[i].Drop = 1;`r`n            else", "            if (&p->In[i] == p->RxInUse)`r`n                continue;`r`n            else")) },
@@ -601,28 +605,12 @@ function Invoke-Tests {
         # a broken copy may fault, and its runtime's report on standard error
         # must not stop this script
         $ErrorActionPreference = "Continue"
-        $timedOut = $false
         try {
-            if ($Quiet -and $script:RunLimit -gt 0) {
-                # A broken copy may also loop: its run is bounded, and one that
-                # outlives the bound is a difference detected. The unaltered
-                # run is never bounded.
-                $so = "$exe.out"; $se = "$exe.err"
-                Assert-HostTestManifest $exe
-                $pr = Start-AltParProgram $exe $so $se
-                if (-not $pr.WaitForExit($script:RunLimit * 1000)) {
-                    $timedOut = $true
-                    & taskkill.exe /T /F /PID $pr.Id *> $null
-                    $pr.WaitForExit(10000) | Out-Null
-                    $rc = -1
-                } else { $pr.WaitForExit(); $rc = $pr.ExitCode }
-                Complete-AltParProgram $pr
-                $o = @(Get-Content -LiteralPath $so, $se -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
-            } else {
-                $o = @(Invoke-HostTestImage $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
-            }
+            $bound = if ($Quiet) { @("-RdcuTimeoutSec", $RunLimit) } else { @() }
+            $o = @(Invoke-SuiteTestImage $exe @bound)
+            $rc = $LASTEXITCODE
         } finally { Exit-TestLock $exe }
-        if ($timedOut) { $script:How = "caught (timed out after $($script:RunLimit) s)"; return 1 }
+        if ($rc -eq -2) { $script:How = "$($t.Name) timed out"; return 1 }
         $ErrorActionPreference = "Stop"
         if (-not $Quiet) {
             $o | ForEach-Object { Write-Host "   $_" }
@@ -684,12 +672,12 @@ foreach ($c in $Compiler) {
             $said | ForEach-Object { Write-Host "   $_" }
             if ($rc -ne 0 -or $said.Count -ne 0 -or -not (Test-Path -LiteralPath $obj)) { $bad = $true }
         }
-        $script:RunLimit = 0
+        $RunLimit = 0
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         if ((Invoke-Tests $c $dir $Files) -ne 0) { $bad = $true }
         # Each broken copy's run is bounded: 60 s or ten times the unaltered
         # run with its build, whichever is longer.
-        $script:RunLimit = [Math]::Max(60, [int](10 * $clock.Elapsed.TotalSeconds))
+        $RunLimit = [Math]::Max(60, [int](10 * $clock.Elapsed.TotalSeconds))
         if ($NoMutants) { continue }
         # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
         $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $dir "altpar") -Body {
@@ -732,7 +720,7 @@ foreach ($c in $Compiler) {
     }
 }
 if (-not $NoMutants -and $Compiler -contains "msvc6") {
-    & (Join-Path $PSScriptRoot "test-srnt.ps1") -MutantRecipes $UpperMutants -AlterJobs $AltJobs -Out (Join-Path $Out "upper")
+    & (Join-Path $PSScriptRoot "test-srnt.ps1") -TimeoutSec $TimeoutSec -MutantTimeoutSec $MutantTimeoutSec -MutantRecipes $UpperMutants -AlterJobs $AltJobs -Out (Join-Path $Out "upper")
     if ($LASTEXITCODE -ne 0) { $bad = $true }
 }
 if ($bad) { exit 1 }

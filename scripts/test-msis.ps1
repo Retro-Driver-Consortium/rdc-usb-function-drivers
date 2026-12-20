@@ -26,7 +26,9 @@ param(
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0,
-    [ValidateRange(0, 2)][int]$PublishMode = 1
+    [ValidateRange(0, 2)][int]$PublishMode = 1,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,6 +38,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "iv-direct-host.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -393,7 +397,7 @@ function Build-One {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-SuiteTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -476,7 +480,11 @@ try {
     $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2", "/DRDCUMS_WD_BOOT") })
     $legs += @{ Name = "msvc6-boot-c"; Opt = @("/MD", "/Za", "/Od", "/DRDCUMS_WD_BOOT") }
     foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
-    if (-not (Test-IvDirectModes $ivSource $Out)) { $bad = $true }
+    $directOk = & {
+        Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
+        Test-IvDirectModes $ivSource $Out
+    }
+    if (-not $directOk) { $bad = $true }
 
     if (-not (Run-Leg "msvc6-perf" "cl" @("/MD", "/Za", "/Od", "/DRDCU_IOS_INSTRUMENT", "/DRDCU_IOS_PERF", "/DRDCU_IOT_PREAMBLE_TEST"))) { $bad = $true }
 

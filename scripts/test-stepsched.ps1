@@ -474,7 +474,7 @@ if ($RunStep -eq 0) {
     }
     $sleepers = @(Get-SleeperHandles $pings)
     try { $sched.Kill() } catch { }
-    $sched.WaitForExit()
+    if (-not $sched.WaitForExit(5000)) { throw "Scheduler fixture did not end within 5 s of termination" }
     $sched.Dispose()
     $left = @()
     for ($k = 0; $k -lt 300; $k++) { Start-Sleep -Milliseconds 200; $left = @(Get-Sleepers $pidFile); if ($left.Count -eq 0) { break } }
@@ -999,7 +999,7 @@ $steps | Where-Object { $_.Name -eq "rig program: rdcusrss.exe" }
     for ($k = 0; $k -lt 300 -and -not (Test-Path -LiteralPath (Join-Path $lwParent "ready.txt")); $k++) { Start-Sleep -Milliseconds 100 }
     $dead = (Get-Content -LiteralPath (Join-Path $lwParent "ready.txt")).Trim()
     try { $maker.Kill() } catch { }
-    $maker.WaitForExit()
+    if (-not $maker.WaitForExit(5000)) { throw "Work-folder fixture did not end within 5 s of termination" }
     $deadOwner = [IO.File]::ReadAllText((Join-Path $dead "owner.txt"))
     $had = @(Get-ChildItem -LiteralPath $dead -Force | Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint }).Count
     Clear-StaleLinkWork $lwParent "uacwdm-"

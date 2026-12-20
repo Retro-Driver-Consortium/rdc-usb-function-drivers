@@ -29,7 +29,9 @@ param(
     [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 600,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,6 +41,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "iv-direct-host.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -370,8 +374,9 @@ function Build-One {
 }
 
 function Run-One {
-    param([string]$Exe, [int]$TimeoutSec = 600)
-    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe -RdcuTimeoutSec $TimeoutSec 2>&1 | ForEach-Object { "$_" } })
+    param([string]$Exe, [int]$Seconds = 0)
+    $bound = if ($Seconds -gt 0) { @("-RdcuTimeoutSec", $Seconds) } else { @() }
+    $text = @(Invoke-Quiet { Invoke-SuiteTestImage $Exe @bound 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -434,7 +439,11 @@ try {
     if (Test-IvPhases $ivText) { Write-Host "rdcumsiv.c two phases: read" } else { Write-Host "rdcumsiv.c two phases: NOT FOUND"; $bad = $true }
     if (Test-IvClock $ivText) { Write-Host "rdcumsiv.c IvNow: shared tick clock and interrupt-time fallback" } else { Write-Host "rdcumsiv.c IvNow: CLOCK CHECK FAILED"; $bad = $true }
     $isText = [System.IO.File]::ReadAllText($IsFile)
-    if (-not (Test-IvDirectModes $ivText $Out)) { $bad = $true }
+    $directOk = & {
+        Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
+        Test-IvDirectModes $ivText $Out
+    }
+    if (-not $directOk) { $bad = $true }
     if (-not (Test-IvDirectDefault $ivText)) { Write-Host "IOS Direct: DEFAULT CHECK FAILED"; $bad = $true }
     if ((Test-IvDirect $ivText) -and (Test-IvDirectRequest $isText)) {
         Write-Host "IOS Direct: lock and IF guards before the gate, IRQL raised before restoring flags, live timed ingress only"

@@ -35,8 +35,9 @@ param(
     [switch]$Rebuild,
     [string]$Out = "",
     [switch]$NoMutants,
-    [int]$TimeoutSec = 600,
-    [int]$AlterJobs = 0
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 600,
+    [int]$AlterJobs = 0,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,6 +46,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -370,33 +373,11 @@ $MutantSets = @(
     @{ Test = 'rdcuprwt'; File = "$Prn\rdcuprwd.c"; Leaf = 'rdcuprwd.c'; List = $FeMutants }
 )
 
-# Runs a test program, stopped and counted a failure when it has not ended
-# after $TimeoutSec seconds (a broken copy may leave a thread waiting).
-# Answers its output lines and exit code.
+# Runs a test program and returns its output lines and exit code.
 function Invoke-Bounded {
     param([string]$Exe)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    Assert-HostTestManifest $Exe
-    $psi.FileName = $Exe
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    $so = $p.StandardOutput.ReadToEndAsync()
-    $se = $p.StandardError.ReadToEndAsync()
-    $code = 0
-    $late = @()
-    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
-        try { $p.Kill() } catch { }
-        $p.WaitForExit()
-        $code = 124
-        $late = @("FAIL: the test program did not end within $TimeoutSec s and was stopped")
-    } else {
-        $p.WaitForExit()
-        $code = $p.ExitCode
-    }
-    $lines = @((($so.Result + $se.Result) -split "`r?`n") | Where-Object { $_ -ne "" }) + $late
-    return @{ Out = $lines; Code = $code }
+    $text = @(Invoke-SuiteTestImage $Exe)
+    return @{ Code = $LASTEXITCODE; Out = $text }
 }
 
 function Build-Test {

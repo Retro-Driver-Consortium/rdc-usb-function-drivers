@@ -33,7 +33,9 @@ param(
     [switch]$RequireSim,
     [switch]$NoMutants,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,6 +44,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -54,7 +58,6 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Pad = Join-Path $Root "src\manufacturer\gamepad\rdcupad"
 $Sources = @("rdcupdxu.c", "rdcupdgi.c", "rdcupddt.c", "rdcupdcf.c", "rdcupdrp.c")
 $Main = "$Root\tests\host\rdcupdts.c"
-$PS = (Get-Process -Id $PID).Path
 $WMain = "$Root\tests\host\rdcupdwt.c"
 $WSources = @("rdcupdmd.c", "rdcupdub.c") + $Sources
 $WKernel = "$Root\tests\host\padwdm"
@@ -189,6 +192,20 @@ function Run-Text([string]$Exe, [string[]]$Arguments = @()) {
     return $text
 }
 
+function Run-PadImage([string]$Exe) {
+    $text = @(Invoke-SuiteTestImage $Exe)
+    $script:rc = $LASTEXITCODE
+    return $text
+}
+
+function Run-PadInf([string]$Check, [string]$Exe) {
+    # The checker runs the image once for each family of ids.
+    Set-Alias -Name Invoke-HostTestImage -Value Invoke-SuiteTestImage -Scope Local
+    $text = @(& $Check -Test $Exe)
+    $script:rc = $LASTEXITCODE
+    return $text
+}
+
 $bad = $false
 $testExe = ""
 $oldEnv = @{}
@@ -200,8 +217,7 @@ try {
         $exe = Build-Pads (Join-Path $Out ($b.C + $b.O.Trim('/'))) $b.C $b.O
         if ($exe -eq "") { Write-Host "${label}: BUILD FAILED"; $bad = $true; continue }
         if ($b.C -eq "msvc6") { $testExe = $exe }
-        Assert-HostTestManifest $exe
-        $text = @(Run-Text $exe)
+        $text = @(Run-PadImage $exe)
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host "${label}: exit $rc"
         if ($rc -ne 0 -or ($text -join "`n") -notmatch "PASS: \d+ checks, 0 failures") { $bad = $true }
@@ -211,15 +227,14 @@ try {
         $label = ("{0} rdcupdwt {1}" -f $b.C, $b.O).Trim()
         $exe = Build-Pads (Join-Path $Out ("w" + $b.C + $b.O.Trim('/'))) $b.C $b.O -Front
         if ($exe -eq "") { Write-Host "${label}: BUILD FAILED"; $bad = $true; continue }
-        Assert-HostTestManifest $exe
-        $text = @(Run-Text $exe)
+        $text = @(Run-PadImage $exe)
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host "${label}: exit $rc"
         if ($rc -ne 0 -or ($text -join "`n") -notmatch "PASS: \d+ checks, 0 failures") { $bad = $true }
     }
 
     if ($testExe -ne "") {
-        $text = @(Run-Text $PS @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$PSScriptRoot\check-padinf.ps1", "-Test", $testExe))
+        $text = @(Run-PadInf "$PSScriptRoot\check-padinf.ps1" $testExe)
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host "INF check: exit $rc"
         if ($rc -ne 0) { $bad = $true }
@@ -263,7 +278,15 @@ try {
         else {
             $env:PATH = $oldEnv["PATH"]
             $env:RDCUPAD_DLL = $dll
-            $text = @(Run-Text "python" @("-I", "-B", "$Root\tests\pads\rdcupdsm.py"))
+            $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $run = Invoke-BoundedHostProgram $python @("-I", "-B", "$Root\tests\pads\rdcupdsm.py") $TimeoutSec -OutputBase (Join-Path $dir "simulator")
+            $text = $run.Text
+            $rc = $run.Code
+            if ($run.TimedOut -or -not $run.Stopped) {
+                $text | Write-Host
+                Write-Host "simulator did not finish; output: $($run.Out), $($run.Err); build folder: $dir"
+                $bad = $true
+            }
             $text | Select-Object -Last 4 | ForEach-Object { Write-Host "   $_" }
             Write-Host "simulator: exit $rc"
             if ($rc -ne 0 -or ($text -join "`n") -notmatch "(?m)^OK") { $bad = $true }
@@ -288,8 +311,7 @@ try {
             [System.IO.File]::WriteAllText($copy, $text, (New-Object System.Text.ASCIIEncoding))
             $exe = Build-Pads $dir "msvc6" "/Od" $mu.File $copy -Front:$front
             if ($exe -eq "") { Write-Host "mutant $($mu.Name): BUILD FAILED"; return "build failed" }
-            Assert-HostTestManifest $exe
-            $mout = @(Run-Text $exe)
+            $mout = @(Run-PadImage $exe)
             $said = @($mout | Where-Object { $_ -match "^FAIL .*:\d+:" })
             if ($rc -eq 0 -or $said.Count -eq 0) {
                 Write-Host "mutant $($mu.Name) ($($mu.Rule)): NOT CAUGHT, exit $rc"
@@ -321,10 +343,12 @@ try {
             $text = [System.IO.File]::ReadAllText("$td\$($mu.File)")
             if (-not $text.Contains($mu.Old)) { Write-Host "mutant $($mu.Name): its line is not in $($mu.File)"; $bad = $true; continue }
             [System.IO.File]::WriteAllText("$td\$($mu.File)", $text.Replace($mu.Old, $mu.New), (New-Object System.Text.ASCIIEncoding))
-            $mout = @(Run-Text $PS @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$tree\scripts\check-padinf.ps1", "-Test", $testExe))
+            $HostSuiteCopy = $mu
+            $mout = @(Run-PadInf "$tree\scripts\check-padinf.ps1" $testExe)
             if ($rc -eq 0 -or @($mout | Where-Object { $_ -match "^FAIL " }).Count -eq 0) { Write-Host "mutant $($mu.Name): NOT CAUGHT, exit $rc"; $bad = $true }
             else { $caught++; Write-Host "mutant $($mu.Name): caught, $(@($mout | Where-Object { $_ -match '^FAIL ' })[0])" }
         }
+        $HostSuiteCopy = $null
         Write-Host "altered INFs: $caught of $($infMut.Count) caught"
     }
 } finally {

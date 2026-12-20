@@ -25,12 +25,16 @@ param(
     [string[]]$Compiler = @("msvc6", "ow"),
     [switch]$Rebuild,
     [string]$Out = "",
-    [switch]$NoMutants
+    [switch]$NoMutants,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
@@ -190,7 +194,7 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-SuiteTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -199,6 +203,7 @@ foreach ($c in $Compiler) {
         if ($NoMutants) { continue }
         $caught = 0
         foreach ($mu in $Mutants) {
+            $HostSuiteCopy = $mu
             $text = $Source
             $applies = $true
             foreach ($e in $mu.Edits) {
@@ -225,7 +230,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-SuiteTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuautf:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
@@ -236,6 +241,7 @@ foreach ($c in $Compiler) {
                 Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
             }
         }
+        $HostSuiteCopy = $null
         Write-Host ("{0} mutants: {1} of {2} caught" -f $c, $caught, $Mutants.Count)
     } finally {
         $env:PATH = $oldPath

@@ -6,12 +6,19 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 [CmdletBinding()]
-param([string]$Out = "", [switch]$Rebuild) # This suite always rebuilds.
+param(
+    [string]$Out = "", [switch]$Rebuild,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+) # This suite always rebuilds.
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+. (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 . (Join-Path $PSScriptRoot 'msboot-receipt.ps1')
 . (Join-Path $PSScriptRoot 'altpar.ps1')
 if (!$Out) { $Out = Join-Path $Root 'out/msbr-test' }
@@ -163,7 +170,8 @@ try {
                 Get-Content -LiteralPath $log | ForEach-Object { Write-Host "   $_" }
                 throw "$tool variant $index did not build or fail as expected"
             }
-            $lines = @(Invoke-HostTestImage $exe)
+            $HostSuiteCopy = if ($null -ne $variant) { @{ Name = "variant $index" } }
+            $lines = @(Invoke-SuiteTestImage $exe)
             if ($null -eq $variant) {
                 if ($LASTEXITCODE -ne 0 -or $lines[-1] -notmatch '^rdcumsbr: [0-9]+ checks, 0 failures$') {
                     $lines | Write-Host

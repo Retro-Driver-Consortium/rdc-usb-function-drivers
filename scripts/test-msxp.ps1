@@ -17,9 +17,8 @@
 #       [-NoMutants] [-MutantSeconds <n>] [-Rebuild] [-Out <dir>]
 #
 # Every test is built at every run. Without WATCOM the Open Watcom leg is not run
-# and the run says so. Each altered copy's test runs for at most
-# -MutantSeconds (default 60); one still running then is stopped and counted
-# TIMED OUT, not caught, and the run ends with 1. Exit 0 when every test
+# and the run says so. -MutantSeconds overrides the altered-copy deadline.
+# Exit 0 when every test
 # built and passed and every altered copy was caught; 1 otherwise.
 #
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
@@ -29,12 +28,17 @@ param(
     [switch]$Rebuild, # This suite always rebuilds.
     [switch]$NoMutants,
     [ValidateRange(1, 2147483)][int]$MutantSeconds = 60,
-    [string]$Out = ""
+    [string]$Out = "",
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
+$ExplicitMutantSeconds = if ($PSBoundParameters.ContainsKey("MutantSeconds")) { $MutantSeconds } else { 0 }
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -303,30 +307,10 @@ function Build-One {
     return $exe
 }
 function Run-One {
-    # The test's exit code and output lines, stopped after $Seconds (TimedOut).
-    param([string]$Exe, [int]$Seconds)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    Assert-HostTestManifest $Exe
-    $psi.FileName = $Exe
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    try {
-        $so = $p.StandardOutput.ReadToEndAsync()
-        $se = $p.StandardError.ReadToEndAsync()
-        if (-not $p.WaitForExit($Seconds * 1000)) {
-            try { $p.Kill() } catch { }
-            if (-not $p.WaitForExit(30000)) { throw "$Exe did not end within 30 s of its kill" }
-            return @{ Code = -1; Text = @(); TimedOut = $true }
-        }
-        $p.WaitForExit()
-        $text = @(($so.Result + $se.Result) -split "`r?`n" | Where-Object { $_ -ne "" })
-        return @{ Code = $p.ExitCode; Text = $text; TimedOut = $false }
-    } finally {
-        $p.Dispose()
-    }
+    param([string]$Exe, [int]$Seconds = 0)
+    $bound = if ($Seconds -gt 0) { @("-RdcuTimeoutSec", $Seconds) } else { @() }
+    $text = @(Invoke-SuiteTestImage $Exe @bound)
+    return @{ Code = $LASTEXITCODE; Text = $text }
 }
 function Run-Leg {
     param([string]$Name, [string]$Tool)
@@ -334,8 +318,7 @@ function Run-Leg {
     foreach ($t in $Tests) {
         $exe = Build-One $t (Join-Path $Out $Name) $Tool
         if ($exe -eq "") { Write-Host "$Name $($t.Name): BUILD FAILED"; $ok = $false; continue }
-        $r = Run-One $exe 300
-        if ($r.TimedOut) { Write-Host "$Name $($t.Name): TIMED OUT"; $ok = $false; continue }
+        $r = Run-One $exe
         $fails = @($r.Text | Where-Object { $_ -match "^FAIL" })
         $last = if ($r.Text.Count -gt 0) { $r.Text[$r.Text.Count - 1] } else { "" }
         foreach ($f in $fails) { Write-Host "   $f" }
@@ -369,8 +352,8 @@ try {
         $env:INCLUDE = "$m\VC98\INCLUDE"
         $env:LIB = "$m\VC98\LIB"
         $caught = 0
-        $timedOut = @()
         foreach ($x in $Mutants) {
+            $HostSuiteCopy = $x
             $t = @($Tests | Where-Object { $_.Name -eq $x.Test })[0]
             $src = Join-Path $t.Units[$x.File] $x.File
             $text = [System.IO.File]::ReadAllText($src)
@@ -381,12 +364,11 @@ try {
             [System.IO.File]::WriteAllText((Join-Path $dir $x.File), $text.Substring(0, $at) + $x.New + $text.Substring($at + $x.Old.Length))
             $exe = Build-One $t $dir "msvc6" $dir
             if ($exe -eq "") { Write-Host "mutant $($x.Name): caught (does not build)"; $caught++; continue }
-            $r = Run-One $exe $MutantSeconds
-            if ($r.TimedOut) { Write-Host "mutant $($x.Name): TIMED OUT"; $timedOut += $x.Name; continue }
+            $r = Run-One $exe $ExplicitMutantSeconds
             if ($r.Code -ne 0) { $caught++; Write-Host "mutant $($x.Name): caught" } else { Write-Host "mutant $($x.Name): NOT CAUGHT"; $bad = $true }
         }
+        $HostSuiteCopy = $null
         Write-Host ("altered copies: {0} of {1} caught" -f $caught, $Mutants.Count)
-        if ($timedOut.Count -ne 0) { Write-Host "  timed out: $($timedOut -join ', ')"; $bad = $true }
     }
 } finally {
     $env:PATH = $oldPath

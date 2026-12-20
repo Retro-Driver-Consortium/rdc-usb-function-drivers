@@ -60,7 +60,9 @@ param(
     [string]$WdmFreeDir = "",
     [switch]$Rebuild,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -90,6 +92,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -177,23 +181,10 @@ $Clone = [ordered]@{
 function Copy-GitBlob([string]$Repo, [string]$Blob, [string]$To) {
     # Writes the blob's bytes to $To; returns git's exit code.
     $git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-    $q = $Repo -replace '(\\+)$', '$1$1'
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $git
-    $psi.Arguments = "-C `"$q`" cat-file blob $Blob"
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $errTask = $proc.StandardError.ReadToEndAsync()
-    $file = [System.IO.File]::Create($To)
-    try { $proc.StandardOutput.BaseStream.CopyTo($file) } finally { $file.Dispose() }
-    $proc.WaitForExit()
-    $null = $errTask.Result
-    $code = $proc.ExitCode
-    $proc.Dispose()
-    return $code
+    $run = Invoke-BoundedHostProgram $git @("-C", $Repo, "cat-file", "blob", $Blob) $TimeoutSec -BinaryOutput $To
+    if ($run.TimedOut -or -not $run.Stopped) { throw "Reading git blob $Blob did not finish. See $($run.Err)." }
+    if ($run.Code -eq 0) { Remove-Item -LiteralPath $run.Err }
+    return $run.Code
 }
 if ($WdmFreeDir -eq "") { $WdmFreeDir = $env:RDCU_WDMFREE }
 if (-not $WdmFreeDir) { $WdmFreeDir = Join-Path $Root "..\usb-wdm-free" }
@@ -287,9 +278,8 @@ function Invoke-Program {
             return $null
         }
         $ErrorActionPreference = "Continue"
-        Assert-HostTestManifest $exe
         $global:LASTEXITCODE = $null
-        $script:Said = @(& $exe @($P.Arguments) 2>&1 | ForEach-Object { "$_" })
+        $script:Said = @(Invoke-SuiteTestImage $exe @($P.Arguments) 2>&1 | ForEach-Object { "$_" })
         $rc = $global:LASTEXITCODE
         if ($null -eq $rc) { throw "Could not run $exe. $($script:Said -join ' ')" }
     } finally {
@@ -438,7 +428,7 @@ if ($Part -contains "codegen" -and @($Compiler | Where-Object { $_ -like "msvc6*
             $exe = Join-Path $dir ("rdcuauto" + $want[0].Substring(1) + ".exe")
             Invoke-HostTestCl $exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log"; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault "$dir\x.log")) { Write-Host ("{0}: compiler fault ({1}), built once more" -f "$dir\x.log", (Get-CompilerFault "$dir\x.log")); Invoke-HostTestCl $exe /nologo /W4 /WX /MD $want[0] "/Fe$exe" "/Fo$dir\x.obj" "$H\rdcuauto.c" *> "$dir\x.log" }
             if ($LASTEXITCODE -ne 0 -or (Select-String -LiteralPath "$dir\x.log" -Pattern "warning|Warning!" -Quiet)) { Write-Host "codegen rdcuauto $($want[0]): BUILD FAILED"; $bad = $true; continue }
-            $said = @(Invoke-HostTestImage $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+            $said = @(Invoke-SuiteTestImage $exe 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
             Write-Host "codegen rdcuauto $($want[0]): exit $rc (expected $($want[1])), $($said[-1])"
             if ($rc -ne $want[1]) { $bad = $true }
         }

@@ -53,7 +53,9 @@ param(
     [switch]$Rebuild,
     [string]$Out = "",
     [switch]$NoMutants,
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -62,6 +64,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -158,7 +162,6 @@ $Mutants = @(
 # limit of the host's services called (tests\host\rdcuclfh.c,
 # ClFhCallLimit, exit 3), and the run is stopped after these seconds and
 # counted caught; a run that cannot be stopped fails this script by name.
-$EngineRunLimit = 60
 # Each engine mutant replaces one source in rdcuastx.
 # When an edit removes a helper's only call, sizeof keeps a reference
 # without running the helper or changing the planted fault.
@@ -782,7 +785,6 @@ function Run-EngineMutants {
     # (altpar.ps1).
     $verdicts = Invoke-AlteredCopies -Items $EngineMutants -Jobs $AltJobs -WorkDir (Join-Path $Dir "altpar-engine") -Body {
         param($mu)
-        $stuck = $false
         $file = if ($mu.ContainsKey("File")) { $mu.File } else { "rdcuasxp.c" }
         $xp = "$Root\src\basic\uas"
         $t = switch ($file) {
@@ -811,37 +813,11 @@ function Run-EngineMutants {
             Write-Host ("{0} engine mutant {1}: BUILD FAILED" -f $C, $mu.Name)
             return "build failed"
         }
-        # a broken copy may fault, and its runtime's report on standard
-        # error must not stop this script; it may also loop (a recovery
-        # pass that never ends), so its run is bounded, as test-serial.ps1
-        # bounds its broken copies, and one that outlives the bound is
-        # caught. The unaltered suite's run is never bounded.
-        $ErrorActionPreference = "Continue"
-        $timedOut = $false
         try {
-            $so = "$mexe.out"; $se = "$mexe.err"
-            Assert-HostTestManifest $mexe
-            $pr = Start-AltParProgram $mexe $so $se
-            if (-not $pr.WaitForExit($EngineRunLimit * 1000)) {
-                $timedOut = $true
-                # the process itself first (an account that may not use
-                # taskkill can still end its own child), then its tree
-                try { $pr.Kill() } catch { }
-                & taskkill.exe /T /F /PID $pr.Id *> $null
-                $pr.WaitForExit(10000) | Out-Null
-                $mrc = -1
-                if (-not $pr.HasExited) {
-                    # not caught silently: a process left running is a failure of this run
-                    Write-Host ("{0} engine mutant {1}: its run outlived the bound and could not be stopped (process {2} still running)" -f $C, $mu.Name, $pr.Id)
-                    $stuck = $true
-                }
-            } else { $pr.WaitForExit(); $mrc = $pr.ExitCode }
-            Complete-AltParProgram $pr
-            $mout = @(Get-Content -LiteralPath $so, $se -ErrorAction SilentlyContinue | ForEach-Object { "$_" })
+            $mout = @(Invoke-SuiteTestImage $mexe)
+            $mrc = $LASTEXITCODE
         } finally { Exit-TestLock $mexe }
-        $ErrorActionPreference = "Stop"
         $summary = ($mout | Where-Object { $_ -match "checks, .* failures" } | Select-Object -Last 1)
-        if ($timedOut) { $summary = "timed out after $EngineRunLimit s" }
         if ($mrc -eq 0) {
             Write-Host ("{0} engine mutant {1} ({2}): NOT CAUGHT" -f $C, $mu.Name, $mu.Rule)
             return "not caught"
@@ -857,7 +833,6 @@ function Run-EngineMutants {
             $expected | ForEach-Object { Write-Host "   $_" }
         }
         Write-Host ("{0} engine mutant {1}: caught, exit {2}, {3}" -f $C, $mu.Name, $mrc, $summary)
-        if ($stuck) { return "caught, not stopped" }
         return "caught"
     }
     $caught = @($verdicts | Where-Object { $_ -like "caught*" }).Count
@@ -896,7 +871,7 @@ foreach ($c in $Compiler) {
             Write-Host "$c rdcuasti: BUILD FAILED"
             $bad = $true
         } else {
-            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-SuiteTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} rdcuasti: exit {1}, {2} build warnings" -f $c, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -910,7 +885,7 @@ foreach ($c in $Compiler) {
             Write-Host "$c rdcuastw: BUILD FAILED"
             $bad = $true
         } else {
-            try { $outText = Invoke-HostTestImage $wexe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $wexe }
+            try { $outText = Invoke-SuiteTestImage $wexe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $wexe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} rdcuastw: exit {1}, {2} build warnings" -f $c, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -922,7 +897,7 @@ foreach ($c in $Compiler) {
             $bad = $true
             continue
         }
-        try { $outText = Invoke-HostTestImage $dexe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $dexe }
+        try { $outText = Invoke-SuiteTestImage $dexe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $dexe }
         $outText | ForEach-Object { Write-Host "   $_" }
         Write-Host ("{0} rdcuastd: exit {1}, {2} build warnings" -f $c, $rc, $script:Warn.Count)
         $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -932,7 +907,7 @@ foreach ($c in $Compiler) {
             Write-Host "$c rdcuastx: BUILD FAILED"
             $bad = $true
         } else {
-            try { $outText = Invoke-HostTestImage $xexe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $xexe }
+            try { $outText = Invoke-SuiteTestImage $xexe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $xexe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} rdcuastx: exit {1}, {2} build warnings" -f $c, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -966,7 +941,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-SuiteTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "checks, .* failures" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
@@ -987,7 +962,7 @@ foreach ($c in $Compiler) {
 }
 # The front-end fixture explicitly builds inline retirement both ways.
 $ps = (Get-Process -Id $PID).Path
-$front = @("-MapperOnly", "-AlterJobs", $AltJobs, "-Out", (Join-Path $Out "mapper"))
+$front = @("-TimeoutSec", $TimeoutSec, "-MutantTimeoutSec", $MutantTimeoutSec, "-MapperOnly", "-AlterJobs", $AltJobs, "-Out", (Join-Path $Out "mapper"))
 if ($NoMutants) { $front += "-NoMutants" }
 & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "test-uasfe.ps1") @front
 if ($LASTEXITCODE -ne 0) { $bad = $true }

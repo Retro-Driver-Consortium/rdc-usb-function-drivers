@@ -7,12 +7,19 @@
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
 [CmdletBinding()]
-param([string]$Msvc = "", [string]$Out = "", [switch]$Rebuild) # This suite always rebuilds.
+param(
+    [string]$Msvc = "", [string]$Out = "", [switch]$Rebuild,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
+) # This suite always rebuilds.
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+. (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $Msvc) { $Msvc = $env:RDCU_MSVC6 }
 if (-not $Msvc) { throw "No MSVC 6.0: use -Msvc or RDCU_MSVC6" }
@@ -59,14 +66,14 @@ try {
     try {
         Build-ViewerTest "rdcuvwjt.exe" "Viewer host test" @(
             "/I$Video", "$Root\tests\host\rdcuvwjt.c", "$Video\rdcuvwjp.c")
-        Invoke-HostTestImage ".\rdcuvwjt.exe"
+        Invoke-SuiteTestImage ".\rdcuvwjt.exe"
         if ($LASTEXITCODE -ne 0) { throw "Viewer host test failed" }
 
         Build-ViewerTest "rdcuvwrt.exe" "Viewer render test" @(
             "$Root\tests\host\rdcuvwrt.c", "$Video\rdcuvwjp.c",
             "kernel32.lib", "user32.lib", "gdi32.lib", "vfw32.lib", "comdlg32.lib",
             "/link", "/subsystem:console", "/opt:noref")
-        Invoke-HostTestImage ".\rdcuvwrt.exe"
+        Invoke-SuiteTestImage ".\rdcuvwrt.exe"
         if ($LASTEXITCODE -ne 0) { throw "Viewer render test failed" }
 
         $source = [IO.File]::ReadAllText((Join-Path $Video "rdcuvwjp.c"))
@@ -78,7 +85,9 @@ try {
             "extra = *(volatile int *)&hasDht ? 0 : sizeof(AnnexKDht); extra = 0;"), [Text.Encoding]::ASCII)
         Build-ViewerTest "rdcuvwjt-no-insert.exe" "Altered viewer JPEG test" @(
             "/I$Video", "$Root\tests\host\rdcuvwjt.c", $altered)
-        Invoke-HostTestImage ".\rdcuvwjt-no-insert.exe"
+        $HostSuiteTimes["rdcuvwjt-no-insert.exe"] = $HostSuiteTimes["rdcuvwjt.exe"]
+        $HostSuiteCopy = @{ Name = "no-insert" }
+        Invoke-SuiteTestImage ".\rdcuvwjt-no-insert.exe"
         if ($LASTEXITCODE -ne 1) { throw "Viewer JPEG test did not reject disabled insertion" }
         Write-Host "OK: viewer JPEG test rejected disabled insertion"
         $global:LASTEXITCODE = 0

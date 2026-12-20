@@ -23,12 +23,16 @@ param(
     [ValidateSet("msvc6", "ow")]
     [string[]]$Compiler = @("msvc6", "ow"),
     [switch]$Rebuild,
-    [string]$Out = ""
+    [string]$Out = "",
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$MutantTimeoutSec = 0
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
@@ -108,7 +112,7 @@ foreach ($c in $Compiler) {
                     $bad = $true
                     continue
                 }
-                $outText = Invoke-HostTestImage $exe 2>&1
+                $outText = Invoke-SuiteTestImage $exe 2>&1
                 $rc = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = "Stop"

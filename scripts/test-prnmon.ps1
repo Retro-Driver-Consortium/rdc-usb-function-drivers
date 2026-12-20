@@ -32,7 +32,9 @@ param(
     [switch]$Rebuild,
     [string]$Out = "",
     [switch]$NoMutants,
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,6 +43,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -139,7 +143,7 @@ foreach ($c in $Compiler) {
                     $bad = $true
                     continue
                 }
-                $outText = Invoke-HostTestImage $exe 2>&1
+                $outText = Invoke-SuiteTestImage $exe 2>&1
                 $rc = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = "Stop"
@@ -185,7 +189,7 @@ foreach ($c in $Compiler) {
                     Get-Content -LiteralPath $log | Select-Object -First 10 | ForEach-Object { Write-Host "   $_" }
                     return "build failed"
                 }
-                $null = Invoke-HostTestImage $exe 2>&1
+                $null = Invoke-SuiteTestImage $exe 2>&1
                 $rc = $LASTEXITCODE
                 if ($rc -eq 0) { Write-Host "$c $name`: NOT CAUGHT ($($mu.Rule))"; return "not caught" }
                 Write-Host "$c $name`: caught ($($mu.Rule))"

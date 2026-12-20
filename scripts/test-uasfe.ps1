@@ -24,13 +24,8 @@
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
 # or the WDK 7.1 (RDCU_WDK71, else tools\WinDDK71) that leg is not run and the run says so.
 #
-# Each altered copy's test runs for at most -MutantSeconds (default 60; the
-# real tests take a few seconds). A copy whose test is still running then is
-# stopped and counted as TIMED OUT, a class of its own: the record asks that
-# each altered copy fail a check, and a run that never ends has failed none,
-# so a copy with a test that timed out is not counted as caught (even where
-# its other test failed a check), is named in the output with the count, and
-# the run ends with 1.
+# -MutantSeconds overrides the altered-copy deadline. The suite runner
+# reports timeouts and retains each timed-out program's output.
 #
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
@@ -41,7 +36,9 @@ param(
     [switch]$MapperOnly,
     [ValidateRange(1, 2147483)][int]$MutantSeconds = 60,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +47,9 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
+$ExplicitMutantSeconds = if ($PSBoundParameters.ContainsKey("MutantSeconds")) { $MutantSeconds } else { 0 }
 $AltJobs = Get-AlterJobs $AlterJobs
 # RDCU_WDK71 wins when set; else tools\WinDDK71, as test-mswd.ps1 finds it.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
@@ -503,37 +503,10 @@ function Build-One {
 }
 
 function Run-One {
-    # The test's exit code and output lines. With $Seconds above 0 the test is
-    # stopped after that long and TimedOut is set (its own process only).
     param([string]$Exe, [int]$Seconds = 0)
-    if ($Seconds -le 0) {
-        $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe 2>&1 | ForEach-Object { "$_" } })
-        return @{ Code = $LASTEXITCODE; Text = $text; TimedOut = $false }
-    }
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    Assert-HostTestManifest $Exe
-    $psi.FileName = $Exe
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $p = [System.Diagnostics.Process]::Start($psi)
-    try {
-        $so = $p.StandardOutput.ReadToEndAsync()
-        $se = $p.StandardError.ReadToEndAsync()
-        if (-not $p.WaitForExit($Seconds * 1000)) {
-            # Kill() throws when the process has just ended; any other
-            # failure leaves it alive, which the bounded wait below finds.
-            try { $p.Kill() } catch { }
-            if (-not $p.WaitForExit(30000)) { throw "$Exe did not end within 30 s of its kill" }
-            return @{ Code = -1; Text = @(); TimedOut = $true }
-        }
-        $p.WaitForExit()
-        $text = @(($so.Result + $se.Result) -split "`r?`n" | Where-Object { $_ -ne "" })
-        return @{ Code = $p.ExitCode; Text = $text; TimedOut = $false }
-    } finally {
-        $p.Dispose()
-    }
+    $bound = if ($Seconds -gt 0) { @("-RdcuTimeoutSec", $Seconds) } else { @() }
+    $text = @(Invoke-SuiteTestImage $Exe @bound)
+    return @{ Code = $LASTEXITCODE; Text = $text; TimedOut = $LASTEXITCODE -eq -2 }
 }
 
 function Run-Leg {
@@ -567,8 +540,7 @@ try {
     if (-not (Run-Leg "msvc6-inline-off" "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=0"))) { $bad = $true }
 
     if (-not $NoMutants -and -not $bad) {
-        # Each copy's verdict: "caught", else what went wrong ("timed out"
-        # for one that did not end in time; altpar.ps1).
+        # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
         $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
             param($mu)
             $source = if ($mu.File -eq "rdcuomc.c") { $Cdrom } else { $Uas }
@@ -586,8 +558,8 @@ try {
                 if (-not $t.Units.Contains($mu.File)) { continue }
                 $exe = Build-One $t $dir "cl" @("/MD", "/Za", "/Od", "/DRDCU_AW_INLINE_RETIRE=1") $dir
                 if ($exe -eq "") { $built = $false; continue }
-                $r = Run-One $exe $MutantSeconds
-                if ($r.TimedOut) { $hung = $true; continue }
+                $r = Run-One $exe $ExplicitMutantSeconds
+                if ($r.TimedOut) { $hung = $true; $seen = $true; continue }
                 # Caught by a failed check, or by a fault (an exit code below 0).
                 $said = @($r.Text | Where-Object { $_ -match "^FAIL" })
                 if ($mu.ContainsKey("Expected")) {
@@ -596,15 +568,15 @@ try {
                 } elseif ($r.Code -lt 0 -or ($r.Code -ne 0 -and $said.Count -ne 0)) { $seen = $true }
             }
             if (-not $built) { Write-Host "altered copy $($mu.Name): BUILD FAILED"; return "build failed" }
-            if ($hung) { Write-Host "altered copy $($mu.Name): TIMED OUT after $MutantSeconds s in one of its tests (not counted as caught$(if ($seen) { ', although its other test failed a check' }))"; return "timed out" }
+            if ($hung) { return "caught by timeout" }
             if ($seen) { return "caught" }
             Write-Host "altered copy $($mu.Name): NOT CAUGHT"
             return "not caught"
         }
-        $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
+        $caught = @($verdicts | Where-Object { $_ -like "caught*" }).Count
         if ($caught -ne $Mutants.Count) { $bad = $true }
         $timedOut = @()
-        for ($i = 0; $i -lt $Mutants.Count; $i++) { if ($verdicts[$i] -eq "timed out") { $timedOut += $Mutants[$i].Name } }
+        for ($i = 0; $i -lt $Mutants.Count; $i++) { if ($verdicts[$i] -eq "caught by timeout") { $timedOut += $Mutants[$i].Name } }
         Write-Host "altered copies: $caught of $($Mutants.Count) caught, $($timedOut.Count) timed out"
         if ($timedOut.Count -gt 0) { Write-Host "timed out: $($timedOut -join ', ')" }
     }

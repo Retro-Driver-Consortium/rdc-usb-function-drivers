@@ -32,7 +32,9 @@ param(
     [switch]$BuiltIn,
     [switch]$NoMutants,
     [string]$Out = "",
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -41,6 +43,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -140,7 +144,7 @@ try {
         $exe = Build-Uac1 (Join-Path $Out $opt) "/$opt"
         if ($exe -eq "") { Write-Host "msvc6 rdcuuac1t /$opt`: BUILD FAILED"; $bad = $true; continue }
         $ErrorActionPreference = "Continue"
-        $text = @(Invoke-HostTestImage $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+        $text = @(Invoke-SuiteTestImage $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
         $ErrorActionPreference = "Stop"
         $text | ForEach-Object { Write-Host "   $_" }
         Write-Host ("msvc6 rdcuuac1t /{0}: exit {1}" -f $opt, $rc)
@@ -164,7 +168,7 @@ try {
             $exe = Build-Uac1 $dir "/Od" $mu.File $copy
             if ($exe -eq "") { Write-Host "mutant $($mu.Name): BUILD FAILED"; return "build failed" }
             $ErrorActionPreference = "Continue"
-            $mout = @(Invoke-HostTestImage $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
+            $mout = @(Invoke-SuiteTestImage $exe @TestArgs 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE
             $ErrorActionPreference = "Stop"
             $said = @($mout | Where-Object { $_ -match "^FAIL line" })
             if ($rc -eq 0 -or $said.Count -eq 0) {

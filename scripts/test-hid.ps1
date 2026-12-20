@@ -45,12 +45,15 @@ param(
     [switch]$Rebuild,
     [string]$Out = "",
     [ValidateRange(1, 86400)]
-    [int]$TimeoutSec = 300
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$MutantTimeoutSec = 0
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
@@ -140,31 +143,8 @@ foreach ($c in $Compiler) {
                     $bad = $true
                     continue
                 }
-                # run with a bound: the program's output to a file, read
-                # after it ends; the program alone is ended at the bound
-                $runOut = Join-Path $dir "$t.run.log"
-                $runErr = Join-Path $dir "$t.run.err"
-                Assert-HostTestManifest $exe
-                $p = Start-Process -FilePath $exe -NoNewWindow -PassThru `
-                    -RedirectStandardOutput $runOut -RedirectStandardError $runErr
-                $null = $p.Handle
-                if ($p.WaitForExit($TimeoutSec * 1000)) {
-                    $p.WaitForExit()
-                    $rc = $p.ExitCode
-                } else {
-                    # a failed Kill is let pass only when the program
-                    # has ended by itself meanwhile; one not seen to end
-                    # within 30 s of the Kill stops the suite with an
-                    # error (the lock let go in finally)
-                    try { $p.Kill() } catch { if (-not $p.HasExited) { throw } }
-                    if (-not $p.WaitForExit(30000)) {
-                        throw "$c $t`: still running after $TimeoutSec s and not ended by Kill"
-                    }
-                    $p.WaitForExit()
-                    $rc = -1
-                    Write-Host "$c $t`: TIMEOUT, still running after $TimeoutSec s, ended"
-                }
-                $outText = @(Get-Content -LiteralPath $runOut) + @(Get-Content -LiteralPath $runErr)
+                $outText = @(Invoke-SuiteTestImage $exe)
+                $rc = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = "Stop"
                 Exit-TestLock $exe

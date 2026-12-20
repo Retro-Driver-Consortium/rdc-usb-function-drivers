@@ -13,12 +13,16 @@
 param(
     [switch]$NoMutants,
     [switch]$Rebuild, # This suite always rebuilds.
-    [string]$Out = ""
+    [string]$Out = "",
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # RDCU_WDK71 wins when set; else tools\WinDDK71.
@@ -101,7 +105,7 @@ function Build-W {
 
 function Run-One {
     param([string]$Exe)
-    $text = @(Invoke-Quiet { Invoke-HostTestImage $Exe $XpX4 $WholeX4 2>&1 | ForEach-Object { "$_" } })
+    $text = @(Invoke-Quiet { Invoke-SuiteTestImage $Exe $XpX4 $WholeX4 2>&1 | ForEach-Object { "$_" } })
     return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
@@ -131,6 +135,7 @@ try {
         $caught = 0
         $wtext = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaufn.c"))
         foreach ($mu in $Mutants) {
+            $HostSuiteCopy = $mu
             $at = $wtext.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
             if ($at -lt 0) { Write-Host "altered copy $($mu.Name): its fragment is not in rdcuaufn.c"; $bad = $true; continue }
 
@@ -144,6 +149,7 @@ try {
             else { Write-Host "altered copy $($mu.Name): NOT CAUGHT BY THE FUNCTION CASES"; $bad = $true }
 
         }
+        $HostSuiteCopy = $null
         Write-Host "audio function table's altered copies: $caught of $($Mutants.Count) caught"
     }
     if (-not $env:WATCOM) {

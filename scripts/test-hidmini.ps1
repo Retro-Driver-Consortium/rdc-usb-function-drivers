@@ -17,9 +17,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-hidmini.ps1
 #       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>] [-TimeoutSec <seconds>]
 #
-# Each program is given TimeoutSec seconds (60 by default); one still running
-# then is ended: a test that does so fails, an altered copy that does so is
-# caught.
+# An unaltered program still running after -TimeoutSec (default 60) fails.
 #
 # Every test is built at every run. Exit 0 when each test built with no warning
 # and passed and every altered copy was caught; 1 otherwise. Without WATCOM
@@ -33,8 +31,9 @@ param(
     [switch]$NoMutants,
     [string]$Out = "",
     [ValidateRange(1, 3600)]
-    [int]$TimeoutSec = 60,
-    [int]$AlterJobs = 0
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 60,
+    [int]$AlterJobs = 0,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,6 +42,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # RDCU_WDK71 wins when set; else tools\WinDDK71, as test-mswd.ps1 finds it.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
@@ -156,26 +157,9 @@ function Build-One {
 }
 
 function Run-One {
-    # The program run with a bound of $TimeoutSec seconds, its output to a file read after it
-    # ends; one still running then is ended and answers -1 (an altered copy that hangs is
-    # caught; a test that hangs fails).
     param([string]$Exe)
-    $runOut = "$Exe.run.log"
-    $runErr = "$Exe.run.err"
-    Assert-HostTestManifest $Exe
-    $p = Start-AltParProgram $Exe $runOut $runErr
-    if ($p.WaitForExit($TimeoutSec * 1000)) {
-        $p.WaitForExit()
-        $code = $p.ExitCode
-    } else {
-        try { $p.Kill() } catch { if (-not $p.HasExited) { throw } }
-        if (-not $p.WaitForExit(30000)) { throw "$Exe still running after $TimeoutSec s and not ended by Kill" }
-        $code = -1
-    }
-    Complete-AltParProgram $p
-    $text = @(Get-Content -LiteralPath $runOut) + @(Get-Content -LiteralPath $runErr)
-    if ($code -eq -1) { $text += "TIMEOUT after $TimeoutSec s" }
-    return @{ Code = $code; Text = $text }
+    $text = @(Invoke-SuiteTestImage $Exe)
+    return @{ Code = $LASTEXITCODE; Text = $text }
 }
 
 function Run-Leg {

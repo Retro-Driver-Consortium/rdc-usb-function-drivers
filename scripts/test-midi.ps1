@@ -34,7 +34,9 @@ param(
     [switch]$Rebuild,
     [string]$Out = "",
     [switch]$NoMutants,
-    [int]$AlterJobs = 0
+    [int]$AlterJobs = 0,
+    [ValidateRange(1, 2000000)][int]$TimeoutSec = 300,
+    [ValidateRange(0, 2000000)][int]$MutantTimeoutSec = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,6 +45,8 @@ $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
 . (Join-Path $PSScriptRoot "altpar.ps1")
+$HostSuiteTimes = @{}
+$HostSuiteCopy = $null
 $AltJobs = Get-AlterJobs $AlterJobs
 # RDCU_WDK71 wins when set; else tools\WinDDK71.
 if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
@@ -417,7 +421,7 @@ foreach ($c in $Compiler) {
                 continue
             }
             $targs = @(); if ($TestArgs.ContainsKey($t)) { $targs = $TestArgs[$t] }
-            try { $outText = Invoke-HostTestImage $exe @targs 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try { $outText = Invoke-SuiteTestImage $exe @targs 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -455,7 +459,7 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try { $mout = @(Invoke-SuiteTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcumdte:|FAIL)" } | Select-Object -Last 1)
             if ($mrc -eq 0) {
@@ -470,7 +474,7 @@ foreach ($c in $Compiler) {
                 $tsrc = @($Tests["rdcumdt2"] | ForEach-Object { if ($_ -eq "$Midi\$($mu.File).c") { $mfile } else { $_ } })
                 $texe = Build-Test $c $tdir "rdcumdt2" $tsrc
                 if ($texe -eq "") { return @{ M = "UMP build failed"; U = $null } }
-                try { Invoke-HostTestImage $texe | ForEach-Object { Write-Host "   $_" }; $trc = $LASTEXITCODE } finally { Exit-TestLock $texe }
+                try { Invoke-SuiteTestImage $texe | ForEach-Object { Write-Host "   $_" }; $trc = $LASTEXITCODE } finally { Exit-TestLock $texe }
                 if ($trc -eq 0) { return @{ M = "not caught in UMP"; U = $null } }
                 Write-Host ("{0} mutant {1}: caught in rdcumdt2" -f $c, $mu.Name)
             }
@@ -485,7 +489,7 @@ foreach ($c in $Compiler) {
             }
             $uargs = $TestArgs["rdcumdtu"]
             $ErrorActionPreference = "Continue"
-            try { $uout = @(Invoke-HostTestImage $uexe @uargs 2>&1 | ForEach-Object { "$_" }); $urc = $LASTEXITCODE } finally { Exit-TestLock $uexe }
+            try { $uout = @(Invoke-SuiteTestImage $uexe @uargs 2>&1 | ForEach-Object { "$_" }); $urc = $LASTEXITCODE } finally { Exit-TestLock $uexe }
             $ErrorActionPreference = "Stop"
             $usum = ($uout | Where-Object { $_ -match "^(rdcumdtu:|FAIL)" } | Select-Object -Last 1)
             if ($urc -eq 0) {

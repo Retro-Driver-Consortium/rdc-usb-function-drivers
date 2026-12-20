@@ -3,9 +3,9 @@
 # time given it is the plain call; with -RdcuTimeoutSec the exit code and the output
 # of a program that ends are given, standard error before standard output; a
 # program that runs past its time is killed, alone, with the exit code
-# $HostTestTimedOutCode (below 0, so an altered copy that never returns is
-# caught and the unaltered program fails) and a "TIMED OUT" line last; the
+# $HostTestTimedOutCode and a "TIMED OUT" line last; the
 # program runs in the caller's current folder; arguments reach it as written.
+# Also checks the suite runner in altpar.ps1, including its retained output.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File <folder>\test-hostrun.ps1
 #
@@ -16,6 +16,7 @@
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+. (Join-Path $PSScriptRoot "altpar.ps1")
 # The stand-ins carry no manifest; the manifest check has its own test.
 function Assert-HostTestManifest([string]$Image) { }
 
@@ -62,7 +63,7 @@ try {
     # A program past its time, with a sibling that must live.
     $sibling = Start-Process -FilePath $ping -ArgumentList "-n", $mark, "127.0.0.1" -PassThru -WindowStyle Hidden
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $text = @(Invoke-HostTestImage $cmd -RdcuTimeoutSec 4 /d /c "echo partial&$ping -n $mark 127.0.0.1 >nul")
+    $text = @(Invoke-HostTestImage $cmd -RdcuTimeoutSec 4 /d /c "echo partial&$ping -n $mark 127.0.0.1")
     $clock.Stop()
     Check "a program past its time ends with the timed out code" ($LASTEXITCODE -eq $HostTestTimedOutCode -and $HostTestTimedOutCode -lt 0)
     Check "the kill comes at the time, not at the program's end" ($clock.Elapsed.TotalSeconds -lt 60)
@@ -70,6 +71,20 @@ try {
     Check "the killed program's partial output is kept" (@($text | Where-Object { $_ -eq "partial" }).Count -eq 1)
     Check "the kill takes the program's child with it" (@(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -like "*-n $mark*" -and $_.ProcessId -ne $sibling.Id }).Count -eq 0)
     Check "the kill leaves another program alone" (-not $sibling.HasExited)
+
+    # Keep the stand-in and its output files in the work folder. The ping
+    # inherits the root's standard handles and keeps them until it is killed.
+    $standIn = Join-Path $work "cmd.exe"
+    Copy-Item -LiteralPath $cmd -Destination $standIn
+    $run = Invoke-BoundedHostProgram $standIn @("/d", "/c", "echo finished&exit 7") 10
+    Check "bounded runner returns the exit code and output" ($run.Code -eq 7 -and -not $run.TimedOut -and $run.Text -contains "finished")
+    $clock.Restart()
+    $run = Invoke-BoundedHostProgram $standIn @("/d", "/c", "echo before-hang&echo before-error 1>&2&$ping -n $mark 127.0.0.1") 2
+    $clock.Stop()
+    Check "bounded runner reports a stopped timeout" ($run.TimedOut -and $run.Code -eq -2 -and $run.Stopped -and $clock.Elapsed.TotalSeconds -lt 10)
+    Check "bounded runner keeps partial stdout and stderr" ((Get-Content -LiteralPath $run.Out) -contains "before-hang" -and (Get-Content -LiteralPath $run.Err) -match "^before-error")
+    Check "bounded runner ends the child holding the standard handles" (@(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" -OperationTimeoutSec 5 | Where-Object { $_.CommandLine -like "*-n $mark*" -and $_.ProcessId -ne $sibling.Id }).Count -eq 0)
+    Check "bounded runner leaves the sibling alive" (-not $sibling.HasExited)
 
     # The longer time wins when the program takes a few seconds.
     $text = @(Invoke-HostTestImage $ping -RdcuTimeoutSec 30 -n 3 127.0.0.1)
