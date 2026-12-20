@@ -72,12 +72,29 @@ $AdmitBlock = @(
     ""
 ) -join "`r`n"
 $Mutants = @(
+    @{ Name = "host-admit-keeps-planned-slots"; Rule = "the initial submissions do not follow admission";
+       Assertion = "admit: lower the in-flight queue and growth limit to three";
+       Edits = @(@("        s->Used = s->Feedback;", "        s->Used = (UCHAR)(s->Feedback || i - RDCUAU_ES_FB_SLOTS < es->Queue);"),
+                 @("    for (i = 0; i < RDCUAU_ES_DATA_MAX; i++)$NL        es->Slot[RDCUAU_ES_FB_SLOTS + i].Used = (UCHAR)(i < es->Queue);$NL", "")) },
+    @{ Name = "host-admit-raises-queue"; Rule = "the host raises Queue above the plan";
+       Assertion = "admit: cap a raised queue and adopt a lowered maximum";
+       Edits = @(, @("    if (pl.Queue > es->Queue)$NL        pl.Queue = es->Queue;$NL", "")) },
+    @{ Name = "host-admit-raises-maximum"; Rule = "the host raises QueueMax above the plan";
+       Assertion = "admit: cap a raised maximum and adopt a lowered queue";
+       Edits = @(, @("    if (pl.QueueMax > es->QueueMax)$NL        pl.QueueMax = es->QueueMax;$NL", "")) },
+    @{ Name = "host-admit-lowers-below-three"; Rule = "the host lowers Queue below three";
+       Assertion = "admit: clamp the queue to three and keep the maximum at least as large";
+       Edits = @(, @("    if (pl.Queue < 3)$NL        pl.Queue = es->Queue < 3 ? es->Queue : 3;$NL", "")) },
+    @{ Name = "host-admit-maximum-below-queue"; Rule = "the maximum is smaller than the queue";
+       Assertion = "admit: keep the maximum at least as large as the queue";
+       Edits = @(, @("    if (pl.QueueMax < pl.Queue)$NL        pl.QueueMax = pl.Queue;$NL", "")) },
     @{ Name = "host-admit-before-open"; Rule = "the host sees no open pipes at admission";
        Edits = @(@($AdmitBlock, ""),
                  @("    /* question 360: the alternate selected under the pacing */", "${AdmitBlock}    /* question 360: the alternate selected under the pacing */")) },
     @{ Name = "host-repeat-growth"; Rule = "each failed transfer in one gap grows the queue";
        Edits = @(, @("            if (!es->GrowRun)", "            if (es->Cfg.GrowMs != 0)")) },
     @{ Name = "host-admit-ignored"; Rule = "a host admission failure is ignored";
+       Assertion = "admit: callback status passes through";
        Edits = @(, @("        st = cfg->Admit(cfg->Context, &pl);", "        (void)cfg->Admit(cfg->Context, &pl); st = RDCUCL_OK;")) },
     @{ Name = "host-no-doubling"; Rule = "the original packets per transfer cap the host target";
        Edits = @(, @("n > RDCUAU_ES_DATA_MAX / 2 && packets", "n > RDCUAU_ES_DATA_MAX && packets")) },
@@ -327,7 +344,14 @@ foreach ($c in $Compiler) {
             try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
             $summary = ($mout | Where-Object { $_ -match "^(rdcuautp:|FAIL)" } | Select-Object -Last 1)
-            if ($mrc -eq 0) {
+            $caught = $mrc -ne 0
+            if ($mu.ContainsKey("Assertion")) {
+                $expected = "^FAIL line [0-9]+: " + [regex]::Escape($mu.Assertion) + "$"
+                $assertion = $mout | Where-Object { $_ -cmatch $expected } | Select-Object -First 1
+                $caught = $mrc -eq 1 -and $null -ne $assertion
+                if ($caught) { $summary = $assertion }
+            }
+            if (-not $caught) {
                 Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
                 return "not caught"
             }

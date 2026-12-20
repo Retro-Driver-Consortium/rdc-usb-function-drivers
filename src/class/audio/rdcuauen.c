@@ -670,13 +670,13 @@ static int dev_busy(struct adev *a, int dir)
     return 0;
 }
 
-static void hw_start(struct adev *a, int dir)
+static int hw_start(struct adev *a, int dir)
 {
     struct ahw *h = dir ? &a->in : &a->out;
     int i;
     /* a direction with no ring or no rate is not started: the service divides by its size
        and the synthesizer by its rate (record 0017, section 10.1) */
-    if (h->running || a->gone || !h->size || !h->rate) return;
+    if (h->running || a->gone || !h->size || !h->rate) return 0;
     aeng_set(h->buf, 0, h->size);
     if (!h->noflush) aeng_flush_dma(h->buf, h->size);
     h->fill = h->hwtotal = h->lastpos = 0;
@@ -687,7 +687,9 @@ static void hw_start(struct adev *a, int dir)
     }
     for (i = 0; i < MAXSTREAM; i++)
         if (streams[i].dev == a->index) streams[i].lastfill = 0;
-    if (a->ops->start(a, dir) == 0) h->running = 1;
+    if (a->ops->start(a, dir) != 0) return WINE_BUSY;
+    h->running = 1;
+    return 0;
 }
 
 static void hw_stop(struct adev *a, int dir)
@@ -844,7 +846,7 @@ static void brc_play(struct winbridge *p, struct winring *r, u32 size, int d)
         rs_init(&s->rs, p->rate, adevs[d]->out.rate);
         s->used = 1;
         s->running = 1;
-        hw_start(adevs[d], 0);
+        (void)hw_start(adevs[d], 0);
         if (!adevs[d]->out.running) {
             s->used = 0;
             return;
@@ -901,8 +903,8 @@ void aeng_poll(void)
         struct adev *a = adevs[i];
         if (!a || a->gone) continue;
         if (a->ops->poll) a->ops->poll(a);
-        if (a->index == synth_dev && synth_busy() && !a->out.running) hw_start(a, 0);
-        if (a->index == rt_dev && sb_on() && !a->out.running) hw_start(a, 0);
+        if (a->index == synth_dev && synth_busy() && !a->out.running) (void)hw_start(a, 0);
+        if (a->index == rt_dev && sb_on() && !a->out.running) (void)hw_start(a, 0);
         out_service(a);
         in_service(a);
         idle_stop(a, 0);
@@ -979,7 +981,7 @@ void aeng_midi(const u8 *m, int len)
         synth_dev = d;
     }
     synth_midi(m, len);
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
 }
 
 /* the hardware MIDI output of a sound card (the MPU-401 UART of a Sound Blaster Live! /
@@ -1050,7 +1052,7 @@ void aeng_rt_run(int id, int run)
         s->running = 0;
         return;
     }
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
     r = s->direct;
     lead = a->out.fill - a->out.hwtotal;
     want = latency_bytes(&a->out);
@@ -1161,7 +1163,7 @@ static void ds_start(struct astream *s, struct adev *a)
     s->lastfill = 0;
     rs_init(&s->rs, s->rate, a->out.rate);
     s->running = 1;
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
 }
 
 /* the primary buffer */
@@ -1315,7 +1317,7 @@ void aeng_tick(void)
         if (f->in.running) in_service(f);
     }
     if (!a || a->gone || !sb_on()) return;
-    if (!a->out.running) hw_start(a, 0);
+    if (!a->out.running) (void)hw_start(a, 0);
     out_service(a);
 }
 
@@ -1361,7 +1363,10 @@ int aeng_open(int dev, u32 dir, u32 ring, u32 rate, u32 bits, u32 ch, u32 flt, u
     if (dir) rs_init(&s->rs, a->in.rate, rate);
     else rs_init(&s->rs, rate, a->out.rate);
     s->used = 1;
-    hw_start(a, (int)dir);
+    if (hw_start(a, (int)dir) != 0) {
+        s->used = 0;
+        return WINE_BUSY;
+    }
     *id = (u32)(s - streams) + 1;
     return WINE_OK;
 }
@@ -1383,7 +1388,10 @@ int aeng_ctl(u32 n, u32 op, u32 arg)
             s->running = 0;
             return WINE_NODEV;
         }
-        hw_start(a, s->dir);
+        if (hw_start(a, s->dir) != 0) {
+            s->running = 0;
+            return WINE_BUSY;
+        }
         s->running = 1;
         break;
     case AC_PAUSE:
@@ -1469,6 +1477,6 @@ int aeng_dev_midi(int d, const u8 *p, int len)
             synth_dev = d;
         }
         synth_midi(p, len);
-        if (!a->out.running) hw_start(a, 0);
+        if (!a->out.running) (void)hw_start(a, 0);
         return WINE_OK;
 }

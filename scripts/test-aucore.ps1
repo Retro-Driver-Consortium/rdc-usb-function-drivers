@@ -73,6 +73,18 @@ $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, the file it alters (rdcuaucl.c
 # unless File gives another), and its edits (fragment, replacement).
 $Mutants = @(
+    @{ Name = "start-ignores-device-failure"; Rule = "START succeeds when the device refuses"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed START returns busy";
+       Edits = @(, @("        if (hw_start(a, s->dir) != 0) {$NL            s->running = 0;$NL            return WINE_BUSY;$NL        }", "        (void)hw_start(a, s->dir);")) },
+    @{ Name = "start-leaves-stream-running"; Rule = "START failure keeps the stream running"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed START delivers no audio after hardware recovers";
+       Edits = @(, @("        if (hw_start(a, s->dir) != 0) {$NL            s->running = 0;", "        if (hw_start(a, s->dir) != 0) {")) },
+    @{ Name = "open-ignores-device-failure"; Rule = "OPEN succeeds when the device refuses"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed OPEN returns busy";
+       Edits = @(, @("        s->used = 0;$NL        return WINE_BUSY;", "        s->used = 0;$NL        return WINE_OK;")) },
+    @{ Name = "open-leaks-stream-number"; Rule = "OPEN failure consumes a stream number"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed OPEN releases the first stream number";
+       Edits = @(, @("        s->used = 0;$NL        return WINE_BUSY;", "        return WINE_BUSY;")) },
     @{ Name = "playback-running-offset"; Rule = "a running offset disagrees with the shared counter at rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
        Assertion = "playback preserves exact PCM through counter wrap";
        Edits = @( @("avail, i, bs", "avail, i, running, bs"),

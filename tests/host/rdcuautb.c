@@ -103,7 +103,7 @@ static RDCUCL_STATUS Answer(const UCHAR *q, PVOID buffer, ULONG want, ULONG *got
     return RDCUCL_E_STALL;
 }
 
-static RDCUCL_STATUS Admit(PVOID context, ULONG dir, const RDCUAU_ES_PLAN *plan)
+static RDCUCL_STATUS Admit(PVOID context, ULONG dir, RDCUAU_ES_PLAN *plan)
 {
     CHECK(context == &Br && dir < 2 && plan->Queue <= plan->QueueMax);
     CHECK(plan->DataPipe != NULL && Rate == Br.Dir[dir].Start.Rate);

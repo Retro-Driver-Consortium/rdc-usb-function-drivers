@@ -35,6 +35,7 @@ static struct adevops AudioOps, MidiOps;
 static u8 Samples[2][RING_SIZE], Sent[160];
 static u32 Position, Mapped;
 static int Present, Maps, Publishes, Starts, Opens, Closes, SentCount, InputRead, Busy;
+static int StartFails;
 static unsigned Checks, Failures, ReadCalls;
 
 static void Check(int ok, const char *what, unsigned line)
@@ -66,7 +67,7 @@ static int Start(struct adev *a, int dir)
 {
     CK(a == &Output[0] && (dir == 0 || (a->caps & WINAC_IN)));
     Starts++;
-    return 0;
+    return StartFails;
 }
 static void Stop(struct adev *a, int dir) { (void)a; (void)dir; }
 static u32 Pos(struct adev *a, int dir) { (void)a; (void)dir; return Position; }
@@ -106,6 +107,7 @@ static void Fresh(int bridge)
     memset(Output, 0, sizeof(Output));
     memset(Midi, 0, sizeof(Midi));
     Position = 0;
+    StartFails = 0;
     ReadCalls = 0;
     Maps = Publishes = Starts = Opens = Closes = SentCount = InputRead = Busy = 0;
     Present = 1;
@@ -548,6 +550,52 @@ static void PadAt(u32 start)
     aeng_shutdown();
 }
 
+static void FailedStart(void)
+{
+    u32 id = 0;
+    struct adev *a = &Output[0];
+
+    Fresh(0);
+    Present = 0;
+    CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK);
+    CK(aeng_ctl(id, AC_START, 0) == WINE_OK && a->out.running && Starts == 1);
+    /* Simulate lost hardware with the stream handle still open. */
+    a->out.running = 0;
+    StartFails = 1;
+    Check(aeng_ctl(id, AC_START, 0) == WINE_BUSY,
+          "failed START returns busy", __LINE__);
+    CK(!a->out.running && Starts == 2);
+    Producer.Ring.wr = 256;
+    aeng_poll();
+    CK(Producer.Ring.rd == 0);
+
+    /* Restart the direction through another open and give it room to mix.
+       The failed stream must stay paused even when the hardware runs. */
+    StartFails = 0;
+    CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK && id == 2);
+    CK(a->out.running && Starts == 3);
+    Position = 1024;
+    aeng_poll();
+    Check(Producer.Ring.rd == 0, "failed START delivers no audio after hardware recovers", __LINE__);
+    aeng_shutdown();
+}
+
+static void FailedOpen(void)
+{
+    u32 id = 0;
+
+    Fresh(0);
+    StartFails = 1;
+    Check(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_BUSY,
+          "failed OPEN returns busy", __LINE__);
+    CK(!Output[0].out.running && Starts == 1);
+    StartFails = 0;
+    Check(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK && id == 1,
+          "failed OPEN releases the first stream number", __LINE__);
+    CK(Output[0].out.running && Starts == 2);
+    aeng_shutdown();
+}
+
 static void RemovedStream(void)
 {
     u32 id = 0;
@@ -676,6 +724,8 @@ int main(int argc, char **argv)
     StreamRollover(24, 1, 1);
     PadAt(WAVE_SIZE - 2);
     PadAt(0xFFFFFFFEUL);
+    FailedStart();
+    FailedOpen();
     RemovedStream();
     QueueCounters();
     Disabled();

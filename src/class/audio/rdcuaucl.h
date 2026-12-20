@@ -96,8 +96,8 @@ typedef struct RdcuAuClStart {
        12.5): a ring under three transfers answers RDCUCL_E_PARAM. */
     ULONG           RingBytes;
     ULONG           TargetMs, GrowMs, LimitMs;
-    /* Work context, outside the lock, after opening pipes and before submit. Never waits. */
-    RDCUCL_STATUS (*Admit)(PVOID context, const RDCUAU_ES_PLAN *plan);
+    /* Same admission and queue limits as RDCUAU_ES_CFG.Admit. */
+    RDCUCL_STATUS (*Admit)(PVOID context, RDCUAU_ES_PLAN *plan);
 } RDCUAU_CL_START;
 
 /* The function's model and where it sits.

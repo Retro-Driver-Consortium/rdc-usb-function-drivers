@@ -14,7 +14,8 @@
 
 typedef struct RDCU_AUBR_CFG {
     ULONG TargetMs, GrowMs, LimitMs;
-    RDCUCL_STATUS (*Admit)(PVOID context, ULONG dir, const RDCUAU_ES_PLAN *plan);
+    /* Same admission and queue limits as RDCUAU_ES_CFG.Admit. */
+    RDCUCL_STATUS (*Admit)(PVOID context, ULONG dir, RDCUAU_ES_PLAN *plan);
     PVOID AdmitContext;
 } RDCU_AUBR_CFG;
 

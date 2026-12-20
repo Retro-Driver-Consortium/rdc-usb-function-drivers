@@ -258,10 +258,10 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
         CK(aeng_dev_midi(0, m, 3) == WINE_BADFN);
     }
     CK(aeng_mix(0, MX_MUTE, 1, 1, &v) == WINE_OK && F.Vol[MX_MASTER] == 0);
-    /* a function that does not start: the engine does not run the direction */
+    /* The glue passes the function's refusal back to the engine. */
     F.Refuse = 1;
     NewRing(3, 0x1000);
-    CK(aeng_open(0, 0, 3, 44100, 16, 2, 0, &id) == WINE_OK);
+    CK(aeng_open(0, 0, 3, 44100, 16, 2, 0, &id) == WINE_BUSY);
     CK(F.Started[0] == 1 && !G2.Dev.out.running);
 
     /* -- a stream kept open while its side went away ---------------------------- */

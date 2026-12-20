@@ -999,7 +999,7 @@ RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
         s->BufBytes = s->Feedback ? fb_bytes : slot_bytes;
         s->Buf = at;
         at += s->BufBytes;
-        s->Used = (UCHAR)(s->Feedback || i - RDCUAU_ES_FB_SLOTS < es->Queue);
+        s->Used = s->Feedback;
     }
     /* question 360: the alternate selected under the pacing */
     st = EsSelect(es);
@@ -1032,6 +1032,21 @@ RDCUCL_STATUS RdcuAuEsStart(RDCUAU_ES *es, const RDCUAU_ES_CFG *cfg,
         if (st != RDCUCL_OK)
             goto fail;
     }
+    /* Pipe caps and buffers keep their original allocation. Only the
+       active data slots and the ceiling for growth follow admission. */
+    if (pl.Queue > es->Queue)
+        pl.Queue = es->Queue;
+    if (pl.Queue < 3)
+        pl.Queue = es->Queue < 3 ? es->Queue : 3;
+    if (pl.QueueMax > es->QueueMax)
+        pl.QueueMax = es->QueueMax;
+    if (pl.QueueMax < pl.Queue)
+        pl.QueueMax = pl.Queue;
+    es->Queue = pl.Queue;
+    es->QueueMax = pl.QueueMax;
+    es->Stats.Queue = pl.Queue;
+    for (i = 0; i < RDCUAU_ES_DATA_MAX; i++)
+        es->Slot[RDCUAU_ES_FB_SLOTS + i].Used = (UCHAR)(i < es->Queue);
     /* the frame at the start, for the record only: a layer below with no
        route runs ASAP alone (draft 0.3) */
     if (EsFrame(es, &frame) == RDCUCL_OK)

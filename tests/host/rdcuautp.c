@@ -794,7 +794,7 @@ static void TestCaptureFrames(void)
    ran dry keeps one more transfer queued, up to the most allocated; off,
    the queue stays as planned. */
 static RDCUAU_ES_PLAN HostPlan;
-static RDCUCL_STATUS AdmitPlan(PVOID context, const RDCUAU_ES_PLAN *plan)
+static RDCUCL_STATUS AdmitPlan(PVOID context, RDCUAU_ES_PLAN *plan)
 {
     CHECK(context == &HostPlan && ClFhMemLive == 1, "admit: correct context, buffer allocated");
     CHECK(plan->DataPipe != NULL && plan->DataPipe == Es.DataPipe &&
@@ -969,6 +969,51 @@ static void TestGrow(void)
         } else {
             CHECK(st.Grown == 0 && st.Queue == 8 && out->Queued == 8, "grow: off, the queue as planned");
         }
+        Finish(__LINE__);
+    }
+}
+
+static RDCUCL_STATUS AdmitQueue(PVOID context, RDCUAU_ES_PLAN *plan)
+{
+    const ULONG *limits = (const ULONG *)context;
+
+    plan->Queue = limits[0];
+    plan->QueueMax = limits[1];
+    return RDCUCL_OK;
+}
+
+static void TestAdmitQueue(void)
+{
+    static const struct {
+        ULONG Reply[2];
+        ULONG Queue, QueueMax;
+        const char *Check;
+    } cases[] = {
+        {{3, 3}, 3, 3, "admit: lower the in-flight queue and growth limit to three"},
+        {{9, 12}, 8, 12, "admit: cap a raised queue and adopt a lowered maximum"},
+        {{4, 2}, 4, 4, "admit: keep the maximum at least as large as the queue"},
+        {{4, 33}, 4, 32, "admit: cap a raised maximum and adopt a lowered queue"},
+        {{9, 33}, 8, 32, "admit: cap both increases at the planned values"},
+        {{1, 2}, 3, 3, "admit: clamp the queue to three and keep the maximum at least as large"}
+    };
+    RDCUAU_ES_CFG c;
+    RDCUAU_ES_STATS stats;
+    RDCUCL_PIPE *p;
+    unsigned i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Setup();
+        Cfg(&c, 1);
+        c.Grow = 1;
+        c.Admit = AdmitQueue;
+        c.Context = (PVOID)cases[i].Reply;
+        CHECK(Start(&c) == RDCUCL_OK, "admit: adjusted plan starts");
+        p = PipeOf(0x82);
+        RdcuAuEsGetStats(&Es, &stats);
+        CHECK(p != NULL && p->Queued == cases[i].Queue &&
+              FakeLe.Generation == cases[i].Queue && stats.Queue == cases[i].Queue &&
+              Es.Queue == cases[i].Queue && Es.QueueMax == cases[i].QueueMax,
+              cases[i].Check);
         Finish(__LINE__);
     }
 }
@@ -1449,6 +1494,7 @@ RDCU_TEST_MAIN_VOID(rdcuautpBody)
     TestCaptureFrames();
     TestGrow();
     TestHostPlan();
+    TestAdmitQueue();
     TestRing();
     TestPacing();
     TestNoFrame();

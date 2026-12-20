@@ -609,6 +609,20 @@
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
+    676,
+    676
+   ],
+   "sha1": "5599607cf70065f1de21a7c8ed7b19f4741649c9",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "static int hw_start(struct adev *a, int dir)"
+   ],
+   "reason": "Synchronous device start failures reach OPEN and START (record 0105, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
     680,
     680
    ],
@@ -618,9 +632,25 @@
    "text": [
     "    /* a direction with no ring or no rate is not started: the service divides by its size",
     "       and the synthesizer by its rate (record 0017, section 10.1) */",
-    "    if (h->running || a->gone || !h->size || !h->rate) return;"
+    "    if (h->running || a->gone || !h->size || !h->rate) return 0;"
    ],
-   "reason": "The one place every start of a direction passes: a direction its device does not have (a function attached again with one side only, or a device given with one ring) is not started, so neither the service's modulo by the ring's size nor the synthesizer's rate set from it is ever reached with 0 (record 0017, section 10.1)."
+   "reason": "The one place every start of a direction passes: a direction its device does not have (a function attached again with one side only, or a device given with one ring) is not started, so neither the service's modulo by the ring's size nor the synthesizer's rate set from it is ever reached with 0 (record 0017, section 10.1). Synchronous device start failures reach OPEN and START (record 0105, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    691,
+    691
+   ],
+   "sha1": "9655b7c8e62c19b1a78214095ad0e0758cc35a24",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (a->ops->start(a, dir) != 0) return WINE_BUSY;",
+    "    h->running = 1;",
+    "    return 0;"
+   ],
+   "reason": "Synchronous device start failures reach OPEN and START (record 0105, section 10.1)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -651,6 +681,20 @@
    "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
   },
   {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    734,
+    734
+   ],
+   "sha1": "f7bc6a613fc26b5a56d350ed5bd3757e28f2eed9",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        if (a->index == synth_dev && synth_busy() && !a->out.running) (void)hw_start(a, 0);"
+   ],
+   "reason": "This caller leaves device start failures to service (record 0105, section 10.1)."
+  },
+  {
    "dest": "src/class/audio/rdcuauen.c",
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "kind": "replace",
@@ -660,9 +704,9 @@
    ],
    "sha1": "6146554de549c3329f3c845b264ba4aed0f9fb7e",
    "text": [
-    "        if (a->index == rt_dev && sb_on() && !a->out.running) hw_start(a, 0);"
+    "        if (a->index == rt_dev && sb_on() && !a->out.running) (void)hw_start(a, 0);"
    ],
-   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
+   "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate. This caller leaves device start failures to service (record 0105, section 10.1)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -729,6 +773,34 @@
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
+    808,
+    808
+   ],
+   "sha1": "665702f134f0eb8bdc0aa7afc8a3bfbc33f2d688",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!a->out.running) (void)hw_start(a, 0);"
+   ],
+   "reason": "This caller leaves device start failures to service (record 0105, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    875,
+    875
+   ],
+   "sha1": "665702f134f0eb8bdc0aa7afc8a3bfbc33f2d688",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!a->out.running) (void)hw_start(a, 0);"
+   ],
+   "reason": "This caller leaves device start failures to service (record 0105, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
     879,
     879
    ],
@@ -765,6 +837,20 @@
     "    if (d < 0 || !AE_HAS(adevs[d], 0)) return -1;"
    ],
    "reason": "A stream of a device that came back with no playback side (a function attached again with its capture side alone) is not started and its resampler not set to an output rate of 0 (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    984,
+    984
+   ],
+   "sha1": "665702f134f0eb8bdc0aa7afc8a3bfbc33f2d688",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!a->out.running) (void)hw_start(a, 0);"
+   ],
+   "reason": "This caller leaves device start failures to service (record 0105, section 10.1)."
   },
   {
    "dest": "src/class/audio/rdcuauen.c",
@@ -825,6 +911,20 @@
     "    if (!a || a->gone || !sb_on()) return;"
    ],
    "reason": "Represent the unavailable Sound Blaster emulation as a disabled backend predicate."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1146,
+    1146
+   ],
+   "sha1": "665702f134f0eb8bdc0aa7afc8a3bfbc33f2d688",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (!a->out.running) (void)hw_start(a, 0);"
+   ],
+   "reason": "This caller leaves device start failures to service (record 0105, section 10.1)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -958,6 +1058,23 @@
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
    "lines": [
+    1187,
+    1187
+   ],
+   "sha1": "84833314830da60e71c833bf16c4aaf5679b1f31",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "    if (hw_start(a, (int)dir) != 0) {",
+    "        s->used = 0;",
+    "        return WINE_BUSY;",
+    "    }"
+   ],
+   "reason": "Synchronous device start failures reach OPEN and START (record 0105, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
     1188,
     1190
    ],
@@ -1025,9 +1142,12 @@
     "            s->running = 0;",
     "            return WINE_NODEV;",
     "        }",
-    "        hw_start(a, s->dir);"
+    "        if (hw_start(a, s->dir) != 0) {",
+    "            s->running = 0;",
+    "            return WINE_BUSY;",
+    "        }"
    ],
-   "reason": "A stream is not started on a direction its device no longer has: a function attached again can come back with one side only, and its stream of the other side stays open (record 0017, section 10.1). Record 0105, section 10: Refuse START for a gone device, a gone ring, or a retired handle."
+   "reason": "A stream is not started on a direction its device no longer has: a function attached again can come back with one side only, and its stream of the other side stays open (record 0017, section 10.1). Record 0105, section 10: Refuse START for a gone device, a gone ring, or a retired handle. Synchronous device start failures reach OPEN and START (record 0105, section 10.1)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1146,6 +1266,20 @@
     "        if (d == 0xFF) {                        /* the synthesizer on the default device */"
    ],
    "reason": "The MIDI request drawn from the API's (question 473): the short message's decoding is the host's; which device plays it, and the synthesizer's device, are the engine's (record 0017, section 10.1)."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/audio/aeng.c",
+   "lines": [
+    1352,
+    1352
+   ],
+   "sha1": "541c19cbd6106bf15affe3aa9d71de0ff3b34287",
+   "dest": "src/class/audio/rdcuauen.c",
+   "kind": "replace",
+   "text": [
+    "        if (!a->out.running) (void)hw_start(a, 0);"
+   ],
+   "reason": "This caller leaves device start failures to service (record 0105, section 10.1)."
   },
   {
    "source": "candidate/winusb-1.4-pre/audio/aeng.c",
@@ -1654,7 +1788,7 @@
    "sha1": "be3154f54954d0cba481659dfad9a6165d84f16e",
    "dest": "src/class/audio/rdcuauen.c",
    "kind": "replace",
-   "reason": "Validate the host mapping and usable output on each poll, requiring a power-of-two PCM size for cursor rollover. Rebuild the in-place stream on peer, sequence, ring or output changes, and publish the report after servicing the bridge.",
+   "reason": "Validate the host mapping and usable output on each poll, requiring a power-of-two PCM size for cursor rollover. Rebuild the in-place stream on peer, sequence, ring or output changes, and publish the report after servicing the bridge. This caller leaves device start failures to service (record 0105, section 10.1).",
    "text": [
     "static void brc_play(struct winbridge *p, struct winring *r, u32 size, int d)",
     "{",
@@ -1686,7 +1820,7 @@
     "        rs_init(&s->rs, p->rate, adevs[d]->out.rate);",
     "        s->used = 1;",
     "        s->running = 1;",
-    "        hw_start(adevs[d], 0);",
+    "        (void)hw_start(adevs[d], 0);",
     "        if (!adevs[d]->out.running) {",
     "            s->used = 0;",
     "            return;",

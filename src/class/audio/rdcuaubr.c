@@ -115,7 +115,7 @@ static void BrData(PVOID context, const UCHAR *bytes, ULONG n)
     }
 }
 
-static RDCUCL_STATUS BrAdmit(PVOID context, const RDCUAU_ES_PLAN *plan)
+static RDCUCL_STATUS BrAdmit(PVOID context, RDCUAU_ES_PLAN *plan)
 {
     RDCU_AUBR_DIR *d = (RDCU_AUBR_DIR *)context;
     const RDCU_AUBR_CFG *cfg = &d->Bridge->Cfg;

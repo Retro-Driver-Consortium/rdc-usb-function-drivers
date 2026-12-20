@@ -95,8 +95,11 @@ typedef struct RdcuAuEsCfg {
        section 12.5; question 1047). */
     ULONG           RingBytes;
     ULONG           TargetMs, GrowMs, LimitMs;
-    /* Work context, outside the lock, after opening pipes and before submit. Never waits. */
-    RDCUCL_STATUS (*Admit)(PVOID context, const RDCUAU_ES_PLAN *plan);
+    /* Work context, outside the lock, after opening pipes and before submit. Never waits.
+       The host may lower plan->Queue and plan->QueueMax to fit its controller's
+       packet budget. It may not raise them or lower them below three transfers.
+       The engine adopts the values on success. */
+    RDCUCL_STATUS (*Admit)(PVOID context, RDCUAU_ES_PLAN *plan);
 } RDCUAU_ES_CFG;
 
 /* Counted since the start. */
