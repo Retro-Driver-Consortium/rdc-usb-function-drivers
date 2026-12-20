@@ -225,3 +225,21 @@ The maintainers decided that an unchanged AUDIOWIN must find this project's USB 
 The shared PCM byte counters wrap at 32 bits. As in USBWIN 1.3's winsound.c, the first byte of a frame is at its counter modulo the ring size. Carrying the physical offset through counter wrap would differ by 2^32 modulo the ring size. A frame can straddle the end of a ring when that wrap shifts the frame alignment. Playback, including the sound bridge, gathers a split frame before decoding. Capture encodes a split frame before scattering it, and real-time padding writes silence by the same split. The temporary storage fits one frame of up to eight 32-bit samples. Each stream advances its counter by whole frames and recomputes the offset from that counter. Playback overrun recovery rounds the skip up to a whole number of frames relative to the prior read counter.
 
 OPEN clears RF_GONE on a valid ring so it can be reused after removal. START answers WINE_NODEV for a gone device or ring, including when the bridge reports the class table's removal latch. Removal retires existing stream handles even if the same device number returns. CLOSE releases those handles. Host fixtures check exact playback and capture samples through counter wrap and the physical end of a 61,440-byte ring with 3-, 4- and 6-byte frames. They check the bytes around the ring, real-time padding and START before and after re-registration.
+
+### 10.1 Synchronous start failure and host admission
+
+A device operation that fails to start its direction makes OPEN or START
+answer WINE_BUSY. OPEN releases its stream number and START clears the
+stream's running flag. The bridge's deferred start and retry still follow
+section 3.
+
+The admission callback may lower Queue and QueueMax to fit a controller's
+packet budget. The engine caps both at the original plan, keeps Queue at
+three transfers or the original queue if it was smaller, and keeps
+QueueMax at least as large as Queue. The buffers and open pipe capacities
+use the original allocation. A refusal still unwinds before submission.
+
+The host suites exercise a failing device start, the reuse of its stream
+number, silence after a failed START when the direction runs again, the
+admitted queue and growth limit, and the refusal path. Each altered copy
+must fail the assertion for the rule it breaks.
