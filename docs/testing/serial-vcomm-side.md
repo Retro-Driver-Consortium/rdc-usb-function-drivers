@@ -359,6 +359,6 @@ interrupt lock or leave the shadow attached at close. The serial core suite
 passed on MSVC 6.0, Open Watcom and WDK 7.1 amd64. The front-end and VCOMM probe
 builds passed their import checks.
 
-The 16-bit modem line change reading after the fix is pending.
+After the fix, from the build of 9a870f21 (`rdcuser.sys` SHA-256 prefix 809739c5), a 16-bit program on Windows 98 SE and ME opened a CDC adapter's port that mirrors DTR to DSR and RTS to DCD, took the event word from `SetCommEventMask` and read the modem status byte 35 bytes after it: with DTR set and cleared the byte was 176 and 146 on 98 SE and 186 and 146 on ME (bit 20h, DSR, followed), and with RTS set and cleared it was 146 and 24 on both (bit 80h, DCD, followed). Before the fix the byte stayed 0. The stock run (92 checks), the high COM number, no-continuity, trace and collision runs passed on both systems; one boot of the stock run on ME under software emulation stopped with a page fault at 0187:BFF62170 in the second phase and the same run repeated on another host passed.
 
 A write fault on the standard COM1 seen on an earlier base image (win98-clean) came from that image, not from this driver; the two bases above do not show it.
