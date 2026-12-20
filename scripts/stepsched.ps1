@@ -52,6 +52,7 @@ text check
 import check
 reuse of test programs
 time limit of test programs
+manifest check of test programs
 lists check
 DriverVer check: the tracked INFs hold the token
 release version check

@@ -4,11 +4,115 @@ $HostTestManifestInputs = @("host-test.rc", "host-test.manifest", "host-test-man
     Join-Path $HostTestManifestDir $_
 })
 
+# RDCU_PROFILE=<file>: each timed phase of a host test build appends one line
+# (phase, seconds) to the file; with it unset nothing is measured.
+function Start-HostTestTimer {
+    if ($env:RDCU_PROFILE) { return [System.Diagnostics.Stopwatch]::StartNew() }
+    return $null
+}
+
+function Stop-HostTestTimer($Timer, [string]$Phase) {
+    if ($null -eq $Timer) { return }
+    for ($try = 0; $try -lt 5; $try++) {
+        try { [System.IO.File]::AppendAllText($env:RDCU_PROFILE, ("{0}`t{1:N3}`n" -f $Phase, $Timer.Elapsed.TotalSeconds)); return } catch { Start-Sleep -Milliseconds 20 }
+    }
+}
+
+# The check of check_host_manifest.py, made in this process: a program that
+# reads the image and walks its PE resource directory to the one process
+# manifest (type 24, ID 1) and checks it asks asInvoker with uiAccess false.
+# It gives the same verdicts as check_host_manifest.py (the reference; the
+# script test-hostmanifest.ps1 runs both over a set of images, whole and
+# broken), without the start of another program for every test program.
+function Test-HostTestManifestBytes([byte[]]$Image) {
+    # Returns "" when the image's manifest is as required, else the reason.
+    try {
+        $u16 = { param([int]$o) if ($o -lt 0 -or $o + 2 -gt $Image.Length) { throw "range" }; [int][BitConverter]::ToUInt16($Image, $o) }
+        $u32 = { param([int]$o) if ($o -lt 0 -or $o + 4 -gt $Image.Length) { throw "range" }; [int64][BitConverter]::ToUInt32($Image, $o) }
+        if ($Image.Length -lt 2 -or $Image[0] -ne 0x4D -or $Image[1] -ne 0x5A) { return "missing DOS header" }
+        $pe = & $u32 0x3C
+        if ($pe + 4 -gt $Image.Length -or $Image[$pe] -ne 0x50 -or $Image[$pe + 1] -ne 0x45 -or $Image[$pe + 2] -ne 0 -or $Image[$pe + 3] -ne 0) { return "missing PE signature" }
+        $sections = & $u16 ($pe + 6)
+        $optSize = & $u16 ($pe + 20)
+        $opt = $pe + 24
+        $magic = & $u16 $opt
+        $directory = 0
+        if ($magic -eq 0x10B) { $directory = 96 } elseif ($magic -eq 0x20B) { $directory = 112 }
+        if ($directory -eq 0 -or $optSize -lt $directory + 24) { return "missing PE resource directory" }
+        $count = & $u32 ($opt + $directory - 4)
+        $rva = & $u32 ($opt + $directory + 16)
+        $size = & $u32 ($opt + $directory + 20)
+        if ($count -lt 3 -or $rva -eq 0 -or $size -eq 0) { return "missing PE resource directory" }
+        $fileOffset = {
+            param([int64]$r, [int64]$n)
+            for ($i = 0; $i -lt $sections; $i++) {
+                $at = $opt + $optSize + $i * 40 + 8
+                $virtualSize = & $u32 $at; $address = & $u32 ($at + 4); $rawSize = & $u32 ($at + 8); $raw = & $u32 ($at + 12)
+                $delta = $r - $address
+                if ($delta -ge 0 -and $delta -lt [Math]::Max($virtualSize, $rawSize) -and $n -le $rawSize - $delta -and $raw + $delta + $n -le $Image.Length) { return ($raw + $delta) }
+            }
+            throw "resource outside the image"
+        }
+        $base = & $fileOffset $rva $size
+        $subdir = 2147483648
+        # The entries of a directory at an offset of the resource: its keys and
+        # its values, in two lists.
+        $entries = {
+            param([int64]$off)
+            $named = & $u16 ($base + $off + 12)
+            $ids = & $u16 ($base + $off + 14)
+            $keys = New-Object 'System.Collections.Generic.List[int64]'
+            $values = New-Object 'System.Collections.Generic.List[int64]'
+            for ($i = 0; $i -lt $named + $ids; $i++) {
+                $at = $base + $off + 16 + $i * 8
+                if ($at + 8 -gt $base + $size) { throw "range" }
+                $keys.Add((& $u32 $at))
+                $values.Add((& $u32 ($at + 4)))
+            }
+            return @{ Keys = $keys; Values = $values }
+        }
+        $offset = 0
+        foreach ($resourceId in @(24, 1)) {
+            $e = & $entries $offset
+            $at = -1
+            $matches = 0
+            for ($i = 0; $i -lt $e.Keys.Count; $i++) { if ($e.Keys[$i] -eq $resourceId) { $matches++; $at = $i } }
+            if ($matches -ne 1 -or ($e.Values[$at] -band $subdir) -eq 0) { return "expected one embedded process manifest (type 24, ID 1)" }
+            $offset = $e.Values[$at] -band 0x7FFFFFFF
+        }
+        $e = & $entries $offset
+        if ($e.Keys.Count -ne 1 -or $e.Keys[0] -gt 0xFFFF -or ($e.Values[0] -band $subdir) -ne 0) { return "expected one process manifest language" }
+        $dataAt = $base + $e.Values[0]
+        if ($dataAt + 16 -gt $base + $size) { throw "range" }
+        $dataRva = & $u32 $dataAt
+        $length = & $u32 ($dataAt + 4)
+        if ($length -eq 0) { return "empty process manifest" }
+        $start = & $fileOffset $dataRva $length
+        $text = New-Object System.Xml.XmlDocument
+        $text.XmlResolver = $null
+        $ms = New-Object System.IO.MemoryStream($Image, [int]$start, [int]$length)
+        try { $text.Load($ms) } finally { $ms.Dispose() }
+        $root = $text.DocumentElement
+        if ($root.NamespaceURI -ne "urn:schemas-microsoft-com:asm.v1" -or $root.LocalName -ne "assembly" -or $root.GetAttribute("manifestVersion") -ne "1.0" -or -not $root.HasAttribute("manifestVersion")) { return "invalid assembly element" }
+        $ns = New-Object System.Xml.XmlNamespaceManager($text.NameTable)
+        $ns.AddNamespace("v3", "urn:schemas-microsoft-com:asm.v3")
+        $levels = @($root.SelectNodes("v3:trustInfo/v3:security/v3:requestedPrivileges/v3:requestedExecutionLevel", $ns))
+        if ($levels.Count -ne 1) { return "manifest must request asInvoker with uiAccess disabled" }
+        $attrs = @($levels[0].Attributes)
+        if ($attrs.Count -ne 2 -or $levels[0].GetAttribute("level") -ne "asInvoker" -or $levels[0].GetAttribute("uiAccess") -ne "false" -or -not $levels[0].HasAttribute("level") -or -not $levels[0].HasAttribute("uiAccess")) { return "manifest must request asInvoker with uiAccess disabled" }
+        return ""
+    } catch {
+        return "unreadable image or manifest: $($_.Exception.Message)"
+    }
+}
+
 function Assert-HostTestManifest([string]$Image) {
-    $checker = Join-Path $HostTestManifestDir "check_host_manifest.py"
-    $python = Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1
-    & $python.Source -I -B $checker $Image
-    if ($LASTEXITCODE -ne 0) { throw "Refusing to run '$Image' without an embedded asInvoker manifest." }
+    $timer = Start-HostTestTimer
+    $reason = ""
+    try { $bytes = [System.IO.File]::ReadAllBytes($Image) } catch { $bytes = $null; $reason = "$($_.Exception.Message)" }
+    if ($null -ne $bytes) { $reason = Test-HostTestManifestBytes $bytes }
+    Stop-HostTestTimer $timer "manifest-check"
+    if ($reason -ne "") { throw "Refusing to run '$Image' without an embedded asInvoker manifest ($reason)." }
 }
 
 # The exit code of a test program this runner killed for running past its time.
@@ -124,22 +228,57 @@ function Resolve-HostTestOut([string]$Out) {
     } finally { Pop-Location }
 }
 
-function New-HostTestResource([string]$Image, [switch]$Watcom) {
-    $res = "$Image.res"
-    $rc = Join-Path $HostTestManifestDir "host-test.rc"
-    if ($Watcom) {
-        $details = @(& wrc.exe -q -r -bt=nt "-i=$HostTestManifestDir" "-fo=$res" $rc 2>&1)
-    } else {
-        $details = @(& rc.exe "/i$HostTestManifestDir" "/fo$res" $rc 2>&1)
+# The resource every test program carries (its manifest) is the same for all of
+# them, so it is made once for each resource compiler (and linker input form)
+# and kept under out\host-test-res, named for the bytes of host-test.rc and
+# host-test.manifest, the tool and the machine; every image's link takes that
+# file. A resource is made in a folder of its own and moved into place, so
+# parallel runners never see half of one; a runner that finds it made uses it.
+# Returns the path of the file, which is read only.
+function Get-HostTestResource([string]$Form, [string]$Machine, [string]$Tool) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $text = "$Form|$Machine|$($Tool.ToLowerInvariant())|"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($text) + [System.IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.rc")) +
+        [System.IO.File]::ReadAllBytes((Join-Path $HostTestManifestDir "host-test.manifest"))
+    $key = (($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString("x2") }) -join "").Substring(0, 24)
+    $store = [System.IO.Path]::GetFullPath((Join-Path $HostTestManifestDir "..\out\host-test-res"))
+    $dir = Join-Path $store "$Form-$key"
+    $file = Join-Path $dir $(if ($Form -eq "wcl") { "host-test.res" } else { "host-test.res.obj" })
+    if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+    $mine = Join-Path $store ("make-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $mine | Out-Null
+    try {
+        $rcFile = Join-Path $HostTestManifestDir "host-test.rc"
+        $res = Join-Path $mine "host-test.res"
+        $timer = Start-HostTestTimer
+        if ($Form -eq "wcl") {
+            $details = @(& wrc.exe -q -r -bt=nt "-i=$HostTestManifestDir" "-fo=$res" $rcFile 2>&1)
+        } else {
+            $details = @(& rc.exe "/i$HostTestManifestDir" "/fo$res" $rcFile 2>&1)
+        }
+        Stop-HostTestTimer $timer "resource-rc"
+        if ($LASTEXITCODE -ne 0) { throw "Could not compile the host-test manifest resource: $details" }
+        if ($Form -ne "wcl") {
+            # VC6's linker converts .res through temp filenames shared by
+            # parallel children, so the converter is run here, once, and its
+            # object is what the links take.
+            $timer = Start-HostTestTimer
+            $converter = Join-Path (Split-Path -Parent $Tool) "CVTRES.EXE"
+            & $converter /nologo "/machine:$Machine" "/out:$res.obj" $res
+            Stop-HostTestTimer $timer "resource-cvtres"
+            if ($LASTEXITCODE -ne 0) { throw "Could not convert the host-test manifest resource." }
+            Remove-Item -LiteralPath $res -Force
+        }
+        try { Move-Item -LiteralPath $mine -Destination $dir -ErrorAction Stop } catch { if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw } }
+    } finally {
+        if (Test-Path -LiteralPath $mine) { Remove-Item -LiteralPath $mine -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    if ($LASTEXITCODE -ne 0) { throw "Could not compile the host-test manifest resource for '$Image': $details" }
-    $details
+    return $file
 }
 
 function Invoke-HostTestCl {
     param([string]$Image)
-    $res = "$Image.res"
-    New-HostTestResource $Image
+    $timerAll = Start-HostTestTimer
     $linkAt = [Array]::IndexOf($args, "/link")
     $linkOptions = @()
     $compilerArgs = $args
@@ -158,19 +297,18 @@ function Invoke-HostTestCl {
         }
     }
     # VC6's linker converts .res through temp filenames shared by parallel
-    # children. Give the converter a destination unique to this image.
-    $resourceObject = "$res.obj"
-    $converter = Join-Path (Split-Path -Parent $cl) "CVTRES.EXE"
-    & $converter /nologo "/machine:$machine" "/out:$resourceObject" $res
-    if ($LASTEXITCODE -ne 0) { throw "Could not convert the manifest resource for '$Image'." }
+    # children, so it is given the converted object, made once.
+    $resourceObject = Get-HostTestResource "cl" $machine $cl
     # The altered-copy workers provide cl.exe with private compiler scratch space.
+    $timer = Start-HostTestTimer
     & cl.exe @compilerArgs /link $resourceObject @linkOptions
+    Stop-HostTestTimer $timer "cl"
+    Stop-HostTestTimer $timerAll "cl-total"
 }
 
 function Invoke-HostTestWcl {
     param([string]$Image)
-    $res = "$Image.res"
-    New-HostTestResource $Image -Watcom
+    $res = Get-HostTestResource "wcl" "x86" (Get-Command wrc.exe -CommandType Application | Select-Object -First 1).Source
     # wcl386 writes its linker directives to a file in its working folder
     # (__wcl__.lnk): run it in the folder of this image, which no other test
     # program shares, so whatever it makes there is this image's own (the steps
@@ -178,9 +316,11 @@ function Invoke-HostTestWcl {
     # callers give is absolute.
     $workDir = Split-Path -Parent $Image
     Push-Location -LiteralPath $workDir
+    $timer = Start-HostTestTimer
     try {
         & wcl386.exe @args $res
     } finally {
+        Stop-HostTestTimer $timer "wcl"
         $code = $LASTEXITCODE
         Pop-Location
         $global:LASTEXITCODE = $code

@@ -68,7 +68,54 @@ $script:TestCacheLocks = @{}
 
 function Get-TestFileHash {
     param([System.Security.Cryptography.HashAlgorithm]$Sha, [string]$Path)
-    return (($Sha.ComputeHash([System.IO.File]::ReadAllBytes($Path)) | ForEach-Object { $_.ToString("x2") }) -join "")
+    return [System.BitConverter]::ToString($Sha.ComputeHash([System.IO.File]::ReadAllBytes($Path))).Replace("-", "").ToLowerInvariant()
+}
+
+# A table kept for the life of the process, shared by the altered-copy workers
+# of altpar.ps1 (they are runspaces of one process): what a source or header's
+# include lines are, by the SHA-256 of its bytes. The bytes are read and
+# hashed on every stamp (a file changed since is seen); what the same bytes
+# include is read once. Toolchain files are read on every stamp.
+function Get-TestShared([string]$Name) {
+    $domain = [System.AppDomain]::CurrentDomain
+    $table = $domain.GetData("rdcu.testcache.$Name")
+    if ($null -eq $table) {
+        $table = New-Object 'System.Collections.Concurrent.ConcurrentDictionary[string,object]'
+        $domain.SetData("rdcu.testcache.$Name", $table)
+    }
+    return $table
+}
+
+function Get-TestIncludeScan {
+    # The include lines of a file: @{ Opaque; Includes }, Opaque true when a
+    # line makes the stamp impossible (see above), else Includes is the list
+    # of @{ Quoted; Name }.
+    param([byte[]]$Bytes, [string]$Hash)
+    $table = Get-TestShared "scan"
+    $have = $null
+    if ($table.TryGetValue($Hash, [ref]$have)) { return $have }
+    $found = New-Object System.Collections.ArrayList
+    $opaque = $false
+    # Line splices joined first, as the preprocessor joins them.
+    $text = [regex]::Replace([System.Text.Encoding]::ASCII.GetString($Bytes), '\\\r?\n', '')
+    foreach ($line in ($text -split '\r?\n')) {
+        $m = [regex]::Match($line, '^[ \t]*(#|\?\?=|%:)(.*)$')
+        if (-not $m.Success) { continue }
+        $rest = $m.Groups[2].Value
+        $bare = [regex]::Replace($rest, '/\*.*?\*/', ' ').TrimStart(" `t")
+        # A comment left open right after the # may hide a directive.
+        if ($bare.StartsWith("/*")) { $opaque = $true; break }
+        # MSVC's include_alias renames what a later include names.
+        if ($bare -match '^pragma[ \t]+include_alias') { $opaque = $true; break }
+        if ($bare -notmatch '^(include|import)') { continue }
+        $s = [regex]::Match($line, '^[ \t]*#[ \t]*include[ \t]*(?:"([^"]+)"|<([^>]+)>)')
+        if (-not $s.Success) { $opaque = $true; break }
+        $quoted = $s.Groups[1].Success
+        [void]$found.Add(@{ Quoted = $quoted; Name = $(if ($quoted) { $s.Groups[1].Value } else { $s.Groups[2].Value }) })
+    }
+    $entry = @{ Opaque = $opaque; Includes = @($found.ToArray()) }
+    $table[$Hash] = $entry
+    return $entry
 }
 
 function Test-TestOptionsOpaque {
@@ -95,7 +142,7 @@ function Get-TestStamp {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $hex = {
         param([byte[]]$b)
-        (($sha.ComputeHash($b) | ForEach-Object { $_.ToString("x2") }) -join "")
+        [System.BitConverter]::ToString($sha.ComputeHash($b)).Replace("-", "").ToLowerInvariant()
     }
     $envNames = @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "WATCOM", "WCL", "WCL386", "WCC", "WCC386", "WLINK", "FORCE")
     foreach ($n in @(Get-ChildItem Env: | Where-Object { $_.Name -like "*_INCLUDE" } | ForEach-Object { $_.Name })) { $envNames += $n.ToUpperInvariant() }
@@ -165,22 +212,11 @@ function Get-TestStamp {
         $files[$k] = & $hex $bytes
         if (-not $q.Scan) { continue }
         $here = Split-Path -Parent $f
-        # Line splices joined first, as the preprocessor joins them.
-        $text = [regex]::Replace([System.Text.Encoding]::ASCII.GetString($bytes), '\\\r?\n', '')
-        foreach ($line in ($text -split '\r?\n')) {
-            $m = [regex]::Match($line, '^[ \t]*(#|\?\?=|%:)(.*)$')
-            if (-not $m.Success) { continue }
-            $rest = $m.Groups[2].Value
-            $bare = [regex]::Replace($rest, '/\*.*?\*/', ' ').TrimStart(" `t")
-            # A comment left open right after the # may hide a directive.
-            if ($bare.StartsWith("/*")) { return "" }
-            # MSVC's include_alias renames what a later include names.
-            if ($bare -match '^pragma[ \t]+include_alias') { return "" }
-            if ($bare -notmatch '^(include|import)') { continue }
-            $s = [regex]::Match($line, '^[ \t]*#[ \t]*include[ \t]*(?:"([^"]+)"|<([^>]+)>)')
-            if (-not $s.Success) { return "" }
-            $quoted = $s.Groups[1].Success
-            $n = if ($quoted) { $s.Groups[1].Value } else { $s.Groups[2].Value }
+        $scan = Get-TestIncludeScan $bytes $files[$k]
+        if ($scan.Opaque) { return "" }
+        foreach ($inc1 in $scan.Includes) {
+            $quoted = [bool]$inc1.Quoted
+            $n = [string]$inc1.Name
             # The enclosing files' folders, innermost first, each once.
             $next = @($here)
             foreach ($d in $chain) { if (-not (@($next | Where-Object { $_ -ieq $d }))) { $next += $d } }
@@ -212,15 +248,15 @@ function Get-TestStamp {
     # every stamp: nothing is remembered between stamps.
     $kit = @{}
     foreach ($d in & $existing $tools) {
-        foreach ($g in Get-ChildItem -LiteralPath $d -File) { $kit[$g.FullName.ToLowerInvariant()] = $g.FullName }
+        foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
     }
     foreach ($d in & $existing @((& $envOf "LIB") -split ";")) {
-        foreach ($g in Get-ChildItem -LiteralPath $d -File) { $kit[$g.FullName.ToLowerInvariant()] = $g.FullName }
+        foreach ($g in (Get-ChildItem -LiteralPath $d -File)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
     }
     foreach ($d in & $existing $libs) {
-        foreach ($g in Get-ChildItem -LiteralPath $d -File -Recurse) { $kit[$g.FullName.ToLowerInvariant()] = $g.FullName }
+        foreach ($g in (Get-ChildItem -LiteralPath $d -File -Recurse)) { $kit[$g.FullName.ToLowerInvariant()] = $g }
     }
-    foreach ($k in @($kit.Keys)) { if (-not $files.ContainsKey($k)) { $files[$k] = Get-TestFileHash $sha $kit[$k] } }
+    foreach ($k in @($kit.Keys)) { if (-not $files.ContainsKey($k)) { $files[$k] = Get-TestFileHash $sha $kit[$k].FullName } }
     $lines = @("tool $cc $ccHash", "cwd $WorkDir")
     foreach ($n in $envNames) { $lines += "$n=$(& $envOf $n)" }
     $lines += "cmd $CmdLine"

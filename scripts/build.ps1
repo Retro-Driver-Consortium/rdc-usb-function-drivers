@@ -3,7 +3,8 @@
 #
 #   0. one setup check: every prerequisite of the enabled steps
 #   1. the self-tests of the checks (a planted fault is caught); the cases of
-#      the reuse of test programs (scripts\test-testcache.ps1) and the time
+#      the reuse of test programs (scripts\test-testcache.ps1), the manifest
+#      check of test programs (scripts\test-hostmanifest.ps1) and the time
 #      limit of test programs (scripts\test-hostrun.ps1) run after the
 #      import check
 #   2. the text check               scripts\check-text.ps1
@@ -611,6 +612,7 @@ $steps = @(
     @{ Name = "import check"; Run = (Script-Step "check-imports.ps1") },
     @{ Name = "reuse of test programs"; Run = (Script-Step "test-testcache.ps1") },
     @{ Name = "time limit of test programs"; Run = (Script-Step "test-hostrun.ps1") },
+    @{ Name = "manifest check of test programs"; Run = (Script-Step "test-hostmanifest.ps1") },
     @{ Name = "self-test of the step scheduler"; Run = (Script-Step "test-stepsched.ps1" @("-Workers", "$Jobs")) },
     @{ Name = "lists check"; Run = (Script-Step "check-lists.ps1") },
     @{ Name = "DriverVer check: the tracked INFs hold the token"; Run = (Script-Step "check-driverver.ps1" @("-Root", $Root, "-Source")) },
