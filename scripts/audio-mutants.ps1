@@ -206,7 +206,7 @@ $AudioMutants = @(
     @("eng-ds-start-absent", "rdcuauen.c", "rdcuautg", "    if (!AE_HAS(a, 0)) return;", ""),
     @("eng-ds-format-absent", "rdcuauen.c", "rdcuautg", "a->gone || !AE_HAS(a, 0)) return -1;", "a->gone) return -1;"),
     @("eng-rt-rate-absent", "rdcuauen.c", "rdcuautg", "    if (a && AE_HAS(a, 0)) rs_init(&s->rs, rate, a->out.rate);", "    if (a) rs_init(&s->rs, rate, a->out.rate);"),
-    @("eng-hw-start-absent", "rdcuauen.c", "rdcuaute", "    if (h->running || a->gone || !h->size || !h->rate) return;", "    if (h->running || a->gone) return;"),
+    @("eng-hw-start-absent", "rdcuauen.c", "rdcuaute", "    if (h->running || a->gone || !h->size || !h->rate) return 0;", "    if (h->running || a->gone) return 0;"),
     @("eng-has-rate", "rdcuauen.c", "rdcuaute", "((a)->caps & WINAC_OUT) && (a)->out.rate && (a)->out.size)", "((a)->caps & WINAC_OUT) && (a)->out.size)"),
     @("eng-rt-open-absent", "rdcuauen.c", "rdcuaute", "    if (d < 0 || !AE_HAS(adevs[d], 0)) return -1;", "    if (d < 0) return -1;")
 )
