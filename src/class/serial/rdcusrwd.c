@@ -47,6 +47,7 @@ extern const RDCUCL_CLASS RdcuSrClass;
 #define WD_VCOMM        "RdcUsbSerialVcomm" /* the VCOMM side's switch (record 0013, section 7.1) */
 
 typedef struct WdDev {
+    ULONG                   Kind;           /* zero distinguishes the FDO from a VCOMM child */
     PDEVICE_OBJECT          Self;
     PDEVICE_OBJECT          Pdo;
     PDEVICE_OBJECT          Lower;
@@ -300,6 +301,12 @@ static NTSTATUS WdBind(WD_DEV *d)
     for (i = 0; i < n && d->PortCount < RDCUSR_WD_PORTS; i++) {
         if (RdcuSrPortInfo(inst, i, &info) == 0 && info.Port != NULL) {
             d->Ports[d->PortCount++] = info.Port;
+#if defined(_X86_)
+            if (d->Side == &RdcuSrVxSide) {
+                RdcuSrVwArrived(d, d->Self, d->Pdo, d->Lower, RdcuClWhDev(host), &info, d->MinPort);
+                continue;
+            }
+#endif
             d->Side->Arrived(d, &info, d->MinPort);
         }
     }
@@ -309,11 +316,18 @@ static NTSTATUS WdBind(WD_DEV *d)
 /* The ports taken from the side, the core detached, the side told, the
    host freed. Nothing when none is bound. Context: the stop or removal
    request, in the system process. */
-static void WdUnbind(WD_DEV *d)
+static void WdUnbind(WD_DEV *d, int stopping)
 {
     RDCUCL_HOST *host = d->Host;
     ULONG i;
 
+#if defined(_X86_)
+    if (d->Side == &RdcuSrVxSide) {
+        RdcuSrVwGone(d, d->Pdo, stopping);
+    }
+#else
+    (void)stopping;
+#endif
     if (host == NULL) {
         return;
     }
@@ -403,11 +417,25 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
 
     case IRP_MN_STOP_DEVICE:
     case IRP_MN_SURPRISE_REMOVAL:
-        WdUnbind(d);
+        WdUnbind(d, sl->MinorFunction == IRP_MN_STOP_DEVICE);
         Irp->IoStatus.Status = STATUS_SUCCESS;
         s = WdDown(d, Irp);
         WdRelease(d);
         return s;
+
+#if defined(_X86_)
+    case IRP_MN_QUERY_DEVICE_RELATIONS:
+        if (sl->Parameters.QueryDeviceRelations.Type == BusRelations && d->Side == &RdcuSrVxSide) {
+            s = RdcuSrVwRelations(d, Irp);
+            if (!NT_SUCCESS(s)) {
+                WdRelease(d);
+                return WdComplete(Irp, s);
+            }
+        }
+        s = WdDown(d, Irp);
+        WdRelease(d);
+        return s;
+#endif
 
     case IRP_MN_QUERY_STOP_DEVICE:
     case IRP_MN_CANCEL_STOP_DEVICE:
@@ -423,7 +451,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
            detached (98 sends no surprise removal), then the requests in
            flight waited for: this one's hold and the device's own */
         d->Removed = TRUE;
-        WdUnbind(d);
+        WdUnbind(d, 0);
         Irp->IoStatus.Status = STATUS_SUCCESS;
         s = WdDown(d, Irp);
         WdRelease(d);
@@ -521,6 +549,10 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
 static VOID WdUnload(PDRIVER_OBJECT Driver)
 {
     (void)Driver;
+#if defined(_X86_)
+    if (WdSideNow == &RdcuSrVxSide)
+        RdcuVxClearEntry();
+#endif
 }
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)

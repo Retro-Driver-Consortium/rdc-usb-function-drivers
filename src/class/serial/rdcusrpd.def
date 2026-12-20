@@ -1,0 +1,10 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+VXD RDCUSRPD DYNAMIC
+; Keep the default COFF sections in separate locked objects (record 0080).
+SEGMENTS
+    _TEXT CLASS 'LCODE' PRELOAD NONDISCARDABLE
+    _DATA CLASS 'LDATA' PRELOAD NONDISCARDABLE
+    CONST CLASS 'LCONST' PRELOAD NONDISCARDABLE
+EXPORTS
+    _RDCUSRPD_DDB @1

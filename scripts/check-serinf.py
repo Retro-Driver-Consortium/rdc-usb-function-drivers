@@ -279,6 +279,11 @@ def strings_defined(s, path):
                 check(key in st, "%s: [%s] uses %%%s%% with no [Strings] entry" % (path, name, key))
 
 
+def documents_child(text, child_id):
+    header = text.split("[Version]", 1)[0]
+    return any(child_id in line for line in header.splitlines() if line.startswith(";"))
+
+
 def inf9(path, inf_ids, manual_ids, cdc_ids):
     s = sections(path)
     for name in ("Version", "Manufacturer", "Models", "SourceDisksNames",
@@ -293,8 +298,14 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
         check(value(s["Version"], "ClassGuid=" + CLASS_GUID) is not None,
               "%s: ClassGuid" % path)
     check(s.get("Manufacturer") == ["%Provider%=Models"], "%s: Manufacturer" % path)
+    child_model = r"%Port%=RDCUSER.Port,RDCUSER\PORT"
+    child_id = child_model.split(",")[1]
+    check(documents_child(read(path).decode("ascii"), child_id),
+          "%s: header must identify the child model" % path)
+    usb_models = [line for line in s.get("Models", []) if line != child_model]
+    check(s.get("Models", []).count(child_model) == 1, "%s: child model" % path)
     if "Models" in s:
-        m = model_ids(s["Models"], path, "Models", "RDCUSER")
+        m = model_ids(usb_models, path, "Models", "RDCUSER")
         ids = set(i for k, i in m)
         want = cdc_ids | inf_ids | CDC_CLASS | {MANUAL_ID}
         check(ids == want, "%s: model ids; missing [%s] extra [%s]"
@@ -305,12 +316,26 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
               % (path, ", ".join(sorted(ids & manual_ids))))
         check(CDC_CLASS <= ids and MANUAL_ID in ids, "%s: class or manual model" % path)
         check("USB\\VID_2E8A&PID_000A" in ids, "%s: the Pico's whole id" % path)
-    check(s.get("SourceDisksFiles") == ["rdcuser.sys=1"], "%s: SourceDisksFiles" % path)
-    check(s.get("DestinationDirs") == ["RDCUSER.Copy=10,system32\\drivers"],
+    check(s.get("SourceDisksFiles") == ["rdcuser.sys=1", "rdcusrpd.vxd=1"], "%s: SourceDisksFiles" % path)
+    check(s.get("DestinationDirs") == [r"RDCUSER.Copy=10,system32\drivers", "RDCUSER.Port.Copy=11"],
           "%s: DestinationDirs" % path)
     check(s.get("RDCUSER") == ["CopyFiles=RDCUSER.Copy", "AddReg=RDCUSER.AddReg"],
           "%s: install section" % path)
     check(s.get("RDCUSER.Copy") == ["rdcuser.sys"], "%s: Copy" % path)
+    check(s.get("RDCUSER.Port") ==
+          ["CopyFiles=RDCUSER.Port.Copy", "AddReg=RDCUSER.Port.AddReg"],
+          "%s: child install section" % path)
+    check(s.get("RDCUSER.Port.Copy") == ["rdcusrpd.vxd"], "%s: child Copy" % path)
+    check(s.get("RDCUSER.Port.AddReg") == [
+        "HKR,,DevLoader,,*vcomm",
+        "HKR,,PortDriver,,rdcusrpd.vxd",
+        "HKR,,PortSubClass,1,01",
+        "HKR,,ConfigDialog,,serialui.dll",
+        'HKR,,EnumPropPages,,"serialui.dll,EnumPropPages"',
+        "HKR,,Contention,,*vcd",
+        "HKR,,DCB,3,1C,00,00,00,80,25,00,00,11,10,00,00,00,00,00,01,"
+        "00,01,08,00,00,11,13,00,00,00,00,00",
+    ], "%s: child registry values" % path)
     add = s.get("RDCUSER.AddReg", [])
     check("HKR,,DevLoader,,*ntkern" in add, "%s: DevLoader" % path)
     check("HKR,,NTMPDriver,,rdcuser.sys" in add, "%s: NTMPDriver" % path)
@@ -323,7 +348,7 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
     strings_defined(s, path)
     if "Strings" in s:
         st = strings_of(s["Strings"])
-        for key, i in model_ids(s.get("Models", []), path, "Models", "RDCUSER"):
+        for key, i in model_ids(usb_models, path, "Models", "RDCUSER"):
             check(key in st, "%s: no string %s" % (path, key))
         check(st.get("Provider") == '"Retro Driver Consortium"', "%s: Provider" % path)
         for k, v in st.items():
@@ -502,8 +527,16 @@ def selftest():
     split_bad, split_cases = split_selftest()
     bridge_bad, bridge_cases = bridge_selftest()
     bad += split_bad + bridge_bad
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    child_id = r"RDCUSER\PORT"
+    serial_inf = read(os.path.join(root, "src", "class", "serial", "rdcuser9.inf")).decode("ascii")
+    header, body = serial_inf.split("[Version]", 1)
+    if header.count(child_id) != 1 or documents_child(
+            header.replace(child_id, "the USB adapter", 1) + "[Version]" + body, child_id):
+        print("FAIL selftest: an altered header must fail to document the child model")
+        bad += 1
     print("check-serinf self-test: %d cases, %d failures"
-          % (len(cases) + split_cases + bridge_cases, bad))
+          % (len(cases) + split_cases + bridge_cases + 1, bad))
     return 1 if bad else 0
 
 

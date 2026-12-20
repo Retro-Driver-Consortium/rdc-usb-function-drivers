@@ -4,6 +4,7 @@
 # scripts/check-imports.ps1. Drafted from the image scripts/build-srfe.ps1 builds, which imports
 # exactly these rows. Every row is in win98-first.exports and win98-second.exports beside this
 # file, and in winwdm-surface.exports or beside it as scripts/build-srfe.ps1 names.
+hal.dll!KeGetCurrentIrql
 hal.dll!KeStallExecutionProcessor
 hal.dll!KfAcquireSpinLock
 hal.dll!KfReleaseSpinLock
@@ -39,6 +40,7 @@ ntoskrnl.exe!KeInitializeTimer
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeQueryInterruptTime
+ntoskrnl.exe!KeQuerySystemTime
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
 ntoskrnl.exe!KeWaitForMultipleObjects
@@ -55,3 +57,7 @@ ntoskrnl.exe!RtlWriteRegistryValue
 ntoskrnl.exe!ZwClose
 ntoskrnl.exe!ZwQueryValueKey
 ntoskrnl.exe!ZwWaitForSingleObject
+ntoskrnl.exe!IoInvalidateDeviceRelations
+ntoskrnl.exe!IoGetDeviceProperty
+ntoskrnl.exe!ObfReferenceObject
+ntoskrnl.exe!ZwSetValueKey

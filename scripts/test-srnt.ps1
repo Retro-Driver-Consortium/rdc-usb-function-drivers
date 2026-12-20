@@ -11,9 +11,9 @@
 # and a serial core of the test's. Built with MSVC 6.0 (x86: /W4 /WX, as C
 # with /Za, unoptimized and with /O2) and with Open Watcom 2's wcl386; run on
 # the build host; then the altered copies, each of which must fail. No
-# amd64 leg: both sides are x86 alone (questions 708 and 728). The VCOMM
-# side's int 20h part (rdcusrvx.c) is not built here: scripts\build-srfe.ps1
-# compiles it with its checks against vcomm.h.
+# amd64 leg: both sides are x86 alone (questions 708 and 728). The registry
+# publisher in rdcusrvx.c uses fake VMM services here. The driver build
+# compiles the int 20h wrappers and checks the layouts against vcomm.h.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-srnt.ps1
 #       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
@@ -51,11 +51,11 @@ $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $KFake = Join-Path $Root "tests\host\srntk"
 $Units = @{ "rdcusrnp.c" = $Serial; "rdcusrac.c" = $Serial; "rdcusrwd.c" = $Serial; "rdcusrnt.c" = $Serial; "rdcuclut.c" = $Common;
-           "rdcusrvp.c" = $Serial; "rdcusrvw.c" = $Serial }
+           "rdcusrvx.c" = $Serial; "rdcusrvp.c" = $Serial; "rdcusrpd.c" = $Serial; "rdcusrvw.c" = $Serial }
 $Tests = @(
     @{ Name = "rdcusrtn"; Src = (Join-Path $Root "tests\host\rdcusrtn.c"); Units = @("rdcusrnp.c", "rdcusrac.c") },
-    @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c") },
-    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c") }
+    @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c", "rdcusrpd.c") },
+    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c", "rdcusrpd.c", "rdcusrvx.c") }
 )
 
 $m = $env:RDCU_MSVC6
@@ -64,6 +64,178 @@ if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
+    @{ Name = "modem-shadow-overwrites-event-mask"; File = "rdcusrvp.c";
+       Old = '    *p->pMsr = p->Pd.bMSRShadow;';
+       New = "    *p->pMsr = p->Pd.bMSRShadow;`r`n    p->Pd.dwClientEventMask = (AC_U32)(AC_UPTR)msr;";
+       Expected = 'Pd(p)->dwClientEventMask == AC_EV_CTS' },
+    @{ Name = "modem-shadow-no-upper-bound"; File = "rdcusrvp.c";
+       Old = ' && address < VP_KERNEL_BASE'; New = '';
+       Expected = '*systemShadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD)' },
+    @{ Name = "modem-shadow-no-lower-bound"; File = "rdcusrvp.c";
+       Old = 'address >= VP_SHARED_BASE && '; New = '';
+       Expected = 'g_stubBelowShared == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR)' },
+    @{ Name = "modem-shadow-no-page-check"; File = "rdcusrvp.c";
+       Old = "address < VP_KERNEL_BASE &&`r`n        RdcuVxPagePresent((unsigned long)(address >> 12))";
+       New = 'address < VP_KERNEL_BASE';
+       Expected = 'Pd(p)->dwClientEventMask == AC_EV_CTS && *shadow == 0xFF' },
+    @{ Name = "modem-shadow-page-check-locked"; File = "rdcusrvp.c";
+       Old = "    if (address >= VP_SHARED_BASE && address < VP_KERNEL_BASE &&`r`n        RdcuVxPagePresent((unsigned long)(address >> 12)))`r`n        target = VP_BYTES((AC_U32)address);`r`n`r`n    VP_LOCK(f);";
+       New = "    VP_LOCK(f);`r`n    if (address >= VP_SHARED_BASE && address < VP_KERNEL_BASE &&`r`n        RdcuVxPagePresent((unsigned long)(address >> 12)))`r`n        target = VP_BYTES((AC_U32)address);";
+       Expected = 'g_irq == 0' },
+    @{ Name = "modem-shadow-close-keeps-target"; File = "rdcusrvp.c";
+       Old = "    p->Closing = 1;`r`n    p->pMsr = &p->Pd.bMSRShadow;";
+       New = '    p->Closing = 1;';
+       Expected = 'RdcuVpHostUsesOwnShadow(g_checkShadowOnClose)' },
+    @{ Name = "vx-control-low"; File = "rdcusrvp.c";
+       Old = "control < VP_KERNEL_BASE || control >"; New = "control >" },
+    @{ Name = "vx-control-wrap"; File = "rdcusrvp.c";
+       Old = " || control > 0xffffffffUL - (bytes - 1)"; New = "" },
+    @{ Name = "vx-control-last-byte"; File = "rdcusrvp.c";
+       Old = "control > 0xffffffffUL - (bytes - 1)"; New = "control >= 0xffffffffUL - (bytes - 1)" },
+    @{ Name = "vx-identity-low"; File = "rdcusrvp.c";
+       Old = "identity < VP_KERNEL_BASE || identity >"; New = "identity >" },
+    @{ Name = "vx-identity-wrap"; File = "rdcusrvp.c";
+       Old = " || identity > 0xffffffffUL - (VP_IDENTITY_BYTES - 1)"; New = "" },
+    @{ Name = "vx-control-first-page-only"; File = "rdcusrvp.c";
+       Old = "return VpPages(control, bytes, present, why)"; New = "return VpPages(control, 1, present, why)" },
+    @{ Name = "vx-identity-first-page-only"; File = "rdcusrvp.c";
+       Old = "VpPages(identity, VP_IDENTITY_BYTES, present, why)"; New = "VpPages(identity, 1, present, why)" },
+    @{ Name = "vx-absent-page-accepted"; File = "rdcusrvp.c";
+       Old = "        if (!present(page))"; New = "        if (!present(page) && page == 0)" },
+    @{ Name = "vx-page-refusal-operand"; File = "rdcusrvp.c";
+       Old = "RDCUSR_VP_PAGE, page, address, bytes"; New = "RDCUSR_VP_PAGE, last + 1, address, bytes" },
+    @{ Name = "vx-identity-magic-unchecked"; File = "rdcusrvp.c";
+       Old = "if (value != RDCUSR_VX_ENTRY_MAGIC)"; New = "if (value == 0xffffffffUL)" },
+    @{ Name = "vx-identity-control-bit-ignored"; File = "rdcusrvp.c";
+       Old = "if (value != entry->DriverControl)"; New = "if ((value & ~1UL) != (entry->DriverControl & ~1UL))" },
+    @{ Name = "vx-probe-last-byte-unchecked"; File = "rdcusrvp.c";
+       Old = "i < sizeof(entry->CodeProbe); i++) {"; New = "i < sizeof(entry->CodeProbe) - 1; i++) {" },
+    @{ Name = "vx-publisher-skips-validation"; File = "rdcusrvp.c";
+       Old = "return RdcuVpCheckEntry(entry, sizeof(*entry), tag, present, why);"; New = "return 1;" },
+    @{ Name = "vx-stub-accepts-previous-tag"; File = "rdcusrpd.c";
+       Old = "RdcuVpCheckEntry(&entry, bytes, tag, VxPagePresent, &why)";
+       New = "RdcuVpCheckEntry(&entry, bytes, tag - 1, VxPagePresent, &why)" },
+    @{ Name = "stub-does-not-report-refusal"; File = "rdcusrpd.c";
+       Old = "        RdcuPdLogRefusal(&why);";
+       New = "        (void)why;";
+       Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_PAGE" },
+    @{ Name = "serial-child-retired-instance-stays-reserved"; File = "rdcusrvw.c";
+       Old = "        if (other->Removed || !other->Parent) {";
+       New = "        if (other->Removed) {";
+       Expected = "a retired PDO waiting for REMOVE does not reserve the instance" },
+    @{ Name = "serial-child-ignores-legacy-bus"; File = "rdcusrvw.c";
+       Old = "        if (!located &&";
+       New = "        if (located &&";
+       Expected = "legacy bus identity distinguishes adapters without location" },
+    @{ Name = "serial-child-forgets-early-remove"; File = "rdcusrvw.c";
+       Old = "            child->Removed = TRUE;";
+       New = "            child->Removed = FALSE;";
+       Expected = "final parent REMOVE deletes the already removed child" },
+    @{ Name = "serial-child-initialises-during-query-remove"; File = "rdcusrvp.c";
+       Old = "s && s->Admit == VP_ADMIT_OPEN && !s->QueryRemove &&";
+       New = "s && s->Admit == VP_ADMIT_OPEN &&";
+       Expected = "VCOMM cannot initialise during query-remove" },
+    @{ Name = "serial-child-renames-open-session"; File = "rdcusrvp.c";
+       Old = "if (rename && (s->Session || s->Opening))";
+       New = "if (rename && s->Opening)";
+       Expected = "VCOMM cannot rename an open port" },
+    @{ Name = "serial-startup-clears-short-map-name"; File = "rdcusrvw.c";
+       Old = "return (BOOLEAN)(*name == 0 && (i == VW_ID_BASE || i == VW_ID_CHARS - 1));";
+       New = "return (BOOLEAN)(*name == 0);";
+       Expected = "Begin preserves a foreign value with a short hex name" },
+    @{ Name = "serial-child-owns-other-enumerator"; File = "rdcusrvw.c";
+       Old = "VwEqual(scan->Name, branch[depth - 2]));";
+       New = "(VwEqual(scan->Name, branch[depth - 2]) || depth > 1));";
+       Expected = "the same instance name under another enumerator owns its PortName" },
+    @{ Name = "serial-child-rename-ignores-kept-number"; File = "rdcusrvw.c";
+       Old = "    if (choice.Kept == number && AcChoosePort(&choice) == number) {";
+       New = "    if (AcChoosePort(&choice) != 0) {";
+       Expected = "VCOMM rename must match the hardware key's PortName" },
+    @{ Name = "serial-child-remove-leaves-admission"; File = "rdcusrvp.c";
+       Old = "        if (removing)`r`n            s->Admit = VP_ADMIT_SHUT;";
+       New = "        (void)removing;";
+       Expected = "a reported child REMOVE defers PortClose" },
+    @{ Name = "serial-child-open-stops"; File = "rdcusrvw.c";
+       Old = "                  sl->MinorFunction == IRP_MN_QUERY_STOP_DEVICE) ?";
+       New = "                  sl->MinorFunction == IRP_MN_CANCEL_STOP_DEVICE) ?";
+       Expected = "an open port vetoes child query-stop" },
+    @{ Name = "serial-child-stop-allows-open"; File = "rdcusrvw.c";
+       Old = "            RdcuSrVpChildStopped(child->Info.Port, 0);";
+       New = "            (void)child->Info.Port;";
+       Expected = "child stop prevents opens until start" },
+    @{ Name = "serial-parent-restart-makes-new-child"; File = "rdcusrvw.c";
+       Old = "        if (other->RestartParent != Fe)";
+       New = "        if (other->RestartParent != Fe || !other->Parent)";
+       Expected = "parent restart reclaims its reported child before final REMOVE" },
+    @{ Name = "serial-child-rename-skips-system-claims"; File = "rdcusrvw.c";
+       Old = "    if (choice.Kept == number && AcChoosePort(&choice) == number) {";
+       New = "    if (choice.Kept == number) {";
+       Expected = "an edit cannot take a modem's PortName" },
+    @{ Name = "serial-startup-cleanup-reads-map-data"; File = "rdcusrvw.c";
+       Old = "        bytes = 0;`r`n        result = RdcuVxRegEnumValue(key, i, name, NULL, &bytes);";
+       New = "        char data[RDCUSR_VX_KEY_BYTES];`r`n        bytes = sizeof(data);`r`n        result = RdcuVxRegEnumValue(key, i, name, data, &bytes);";
+       Expected = "Begin clears a stale child mapping with oversized data" },
+    @{ Name = "serial-child-not-invalidated"; File = "rdcusrvw.c";
+       Old = "    VwUnlock();`r`n    IoInvalidateDeviceRelations(Pdo, BusRelations);"; New = "    VwUnlock();`r`n    (void)Pdo;";
+       Expected = "VCOMM start creates a child before BusRelations" },
+    @{ Name = "serial-child-shared-id"; File = "rdcusrvw.c";
+       Old = "caps->UniqueID = TRUE;"; New = "caps->UniqueID = FALSE;";
+       Expected = "a serial child qualifies its own instance id" },
+    @{ Name = "serial-child-ignores-bus"; File = "rdcusrvw.c";
+       Old = "            if (i < 2) {"; New = "            if (properties[i] == DevicePropertyBusNumber) continue; if (i < 2) {";
+       Expected = "equal location text on different buses needs no suffix" },
+    @{ Name = "serial-child-reuses-instance"; File = "rdcusrvw.c";
+       Old = "        if (*a == *b) {"; New = "        if (*a == *b && suffix != 0) {";
+       Expected = "duplicate identity receives an instance suffix" },
+    @{ Name = "serial-child-deleted-on-disable"; File = "rdcusrvw.c";
+       Old = "            RdcuSrVpChildStopped(child->Info.Port, 1);"; New = "            *remove = TRUE; RdcuSrVpChildStopped(child->Info.Port, 1);";
+       Expected = "remove retains the child while its parent reports it" },
+    @{ Name = "serial-child-accepts-wait-wake"; File = "rdcusrvw.c";
+       Old = "                 STATUS_NOT_SUPPORTED : STATUS_SUCCESS;"; New = "                 STATUS_SUCCESS : STATUS_SUCCESS;";
+       Expected = "serial child refuses WAIT_WAKE" },
+    @{ Name = "serial-child-rename-leaves-old-label"; File = "rdcusrvw.c";
+       Old = '        status = VwWrite(hardware, L"FriendlyName", friendly);'; New = '        status = VwWrite(hardware, L"FriendlyName", child->Friendly);';
+       Expected = "an edited number updates SERIALCOMM and FriendlyName" },
+    @{ Name = "serial-child-shares-adapter-index"; File = "rdcusrvw.c";
+       Old = "id[17] = hex[info->Interface & 15];"; New = "id[17] = hex[0];";
+       Expected = "functions of the same adapter keep distinct port indices" },
+    @{ Name = "serial-child-forgets-number"; File = "rdcusrvw.c";
+       Old = "    choice.Minimum = child->MinPort;`r`n    choice.Kept = VwKept(hardware);"; New = "    choice.Minimum = child->MinPort;`r`n    choice.Kept = VwKept(hardware) & 0;";
+       Expected = "a serial-less replug keeps its hardware key and COM number" },
+    @{ Name = "serial-child-names-at-start"; File = "rdcusrvw.c";
+       Old = "        named = VwNameChild(child);";
+       New = "        named = sl->MinorFunction == IRP_MN_START_DEVICE ? VwNameChild(child) : STATUS_NOT_SUPPORTED;";
+       Expected = "enumeration writes the child's names before START" },
+    @{ Name = "serial-child-open-removes"; File = "rdcusrvp.c";
+       Old = "allowed = !query || (!s->Session && !s->Opening);"; New = "allowed = 1;";
+       Expected = "an open port vetoes child query-remove" },
+    @{ Name = "serial-child-close-before-detach"; File = "rdcusrvw.c";
+       Old = "RdcuSrVpChildGone(child->Info.Port);"; New = "(void)child->Info.Port;";
+       Expected = "child removal defers close until the core detaches" },
+    @{ Name = "serial-child-map-left-live"; File = "rdcusrvw.c";
+       Old = "(void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L`"SERIALCOMM`", child->MapName);";
+       New = "(void)child->MapName;";
+       Expected = "child removal unpublishes SERIALCOMM while the core session lives" },
+    @{ Name = "serial-child-map-stale"; File = "rdcusrvw.c";
+       Old = "if (result == 0 && VwOwnMap(name)) {"; New = "if (result == 0 && VwOwnMap(name) && i == 0) {";
+       Expected = "Begin clears stale serial child values and preserves foreign entries" },
+    @{ Name = "stub-opens-wrong-root"; File = "rdcusrpd.c";
+       Old = "key = RdcuPdRegOpen(RDCUSR_VX_HKLM, RDCUSR_VX_ENTRY_KEY);";
+       New = "key = RdcuPdRegOpen(0x80000006UL, RDCUSR_VX_ENTRY_KEY);";
+       Expected = "RdcuPdLoadEntry() == control" },
+    @{ Name = "stub-trusts-only-registry-tag"; File = "rdcusrvp.c";
+       Old = "    if (tag != value)"; New = "    if (tag != value && !tag)";
+       Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_TAG" },
+    @{ Name = "serial-begin-leaves-stale-entry"; File = "rdcusrvx.c";
+       Old = "        result = VxDeleteEntry(key);`r`n        if (result != ERROR_SUCCESS) {";
+       New = "        result = ERROR_SUCCESS;`r`n        if (result != ERROR_SUCCESS) {";
+       Expected = "Begin clears both stale values before publication" },
+    @{ Name = "serial-publish-leaves-partial-tag"; File = "rdcusrvx.c";
+       Old = "cleanup = VxDeleteEntry(key);"; New = "cleanup = ERROR_SUCCESS;";
+       Expected = "Failed callback write removes the partial tag" },
+    @{ Name = "serial-unload-leaves-entry"; File = "rdcusrwd.c";
+       Old = "        RdcuVxClearEntry();"; New = "        (void)Driver;";
+       Expected = "Unload removes both hand-over values" },
     @{ Name = "cleanup-admits-requests"; File = "rdcusrnt.c";
        Old = "p->Cleaned = TRUE;"; New = "p->Cleaned = FALSE;" },
     @{ Name = "xoff-shares-write-pull"; File = "rdcusrnt.c";
@@ -124,7 +296,7 @@ $Mutants = @(
     @{ Name = "cts-hold-unset"; File = "rdcusrnt.c"; Old = "        p->Flow.Status |= AC_fCtsHold;"; New = "        ;" },
     @{ Name = "cts-off-before-state"; File = "rdcusrnt.c"; Old = "    p->Msr = (UCHAR)(AcStateToMsr(0, 0, &ev, &ce) & 0xF0);"; New = "    p->Msr = (UCHAR)(ev & ce);" },
     @{ Name = "gone-settings-taken"; File = "rdcusrnt.c"; Old = "    if (p->Gone && !NtReads(code)) {"; New = "    if (p->Gone && !NtReads(code) && p->Open == 2) {" },
-    @{ Name = "lines-from-caller"; File = "rdcusrnt.c"; Old = "value |= RdcuSrNtLines(&p->Dcb) & ~manualLine;"; New = "value |= 3 & ~manualLine;" },
+    @{ Name = "lines-from-caller"; File = "rdcusrnt.c"; Old = "            value |= RdcuSrNtLines(&p->Dcb) & ~manualLine;"; New = "            value |= 3 & ~manualLine;" },
     @{ Name = "xoff-status-counts-data-twice"; File = "rdcusrnt.c"; Old = "NtXoffReceive(p, n - (len && lsr != 0));"; New = "NtXoffReceive(p, n);"; Expected = "XOFF counter waits after one errored byte and three inserted status bytes" },
     @{ Name = "xoff-counts-after-timeout"; File = "rdcusrnt.c"; Old = "    if (p->XoffPhase == NT_XOFF_COUNTING &&`r`n        (p->XoffTimeout == 0 ||`r`n         ((RdcuClClockMs() - p->XoffStart) & 0xFFFFFFFFUL) < p->XoffTimeout)) {"; New = "    if (p->XoffPhase == NT_XOFF_COUNTING) {"; Expected = "XOFF counter times out despite bytes received before the timeout DPC" },
     @{ Name = "timeout-not-armed"; File = "rdcusrnt.c"; Old = "        (void)KeSetTimer(&p->Timer, t, &p->Dpc);"; New = "        (void)t;" },
@@ -135,9 +307,36 @@ $Mutants = @(
     @{ Name = "not-pinned"; File = "rdcusrwd.c"; Old = "            Driver->DriverUnload = NULL;"; New = "            ;" },
     @{ Name = "minport-ignored"; File = "rdcusrwd.c"; Old = "        d->MinPort = v[WD_SET_MINPORT];"; New = "        ;" },
     @{ Name = "no-leaving"; File = "rdcusrwd.c"; Old = "        d->Side->Leaving(d, d->Ports[i]);"; New = "        ;" },
-    @{ Name = "vx-leaving-admits"; File = "rdcusrvp.c"; Old = "    s->Admit = VP_ADMIT_SHUT;"; New = "    s->Admit = VP_ADMIT_OPEN;" },
+    @{ Name = "vx-leaving-admits"; File = "rdcusrvp.c"; Old = "    VP_LOCK(f);`r`n    s->Admit = VP_ADMIT_SHUT;"; New = "    VP_LOCK(f);`r`n    s->Admit = VP_ADMIT_OPEN;" },
     @{ Name = "event-no-gate"; File = "rdcusrvp.c"; Old = "    if (VpEnter(p)) {"; New = "    if (VpEnter(p) || !p->Closing) {" },
-    @{ Name = "name-added-again"; File = "rdcusrvp.c"; Old = "    fresh = !s->Added;"; New = "    fresh = 1;" },
+    @{ Name = "vx-ignore-repeated-add"; File = "rdcusrvp.c"; Old = "if (name && RdcuVxAddPort(ref, name))"; New = "if (name && number > VpMaxAdded && RdcuVxAddPort(ref, name))" },
+    @{ Name = "vx-add-holds-lock"; File = "rdcusrvp.c";
+       Old = "    if (name && RdcuVxAddPort(ref, name)) {`r`n        VP_LOCK(f);`r`n        if (number > VpMaxAdded)`r`n            VpMaxAdded = number;`r`n        VP_UNLOCK(f);`r`n    }";
+       New = "    if (name) {`r`n        VP_LOCK(f);`r`n        if (RdcuVxAddPort(ref, name) && number > VpMaxAdded)`r`n            VpMaxAdded = number;`r`n        VP_UNLOCK(f);`r`n    }" },
+    @{ Name = "vx-init-zero-devnode"; File = "rdcusrvp.c"; Old = "fn != RDCUSR_VX_DC_INITIALIZE || devnode == 0"; New = "fn != RDCUSR_VX_DC_INITIALIZE" },
+    @{ Name = "vx-init-wrong-function"; File = "rdcusrvp.c"; Old = "fn != RDCUSR_VX_DC_INITIALIZE || devnode == 0"; New = "(void)fn, devnode == 0" },
+    @{ Name = "vcomm-unchecked-name-page"; File = "rdcusrvp.c";
+       Old = "if (address < 0x10000UL || !RdcuVxPagePresent(page))";
+       New = "if (address < 0x10000UL)" },
+    @{ Name = "vx-init-one-order"; File = "rdcusrvp.c"; Old = "    if (!number)`r`n        number = VpControlNumber(c);"; New = "    if (!number && c == 0x10000UL)`r`n        number = VpControlNumber(c);" },
+    @{ Name = "vx-edited-name-ignored"; File = "rdcusrvp.c"; Old = "            s->Number = number;"; New = "            number = s->Number;" },
+    @{ Name = "vx-session-number-reused"; File = "rdcusrvp.c"; Old = "if (s->Core == 0 && s->Session == 0 && !s->Opening"; New = "if (s->Core == 0 && !s->Opening" },
+    @{ Name = "vx-entry-magic-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Magic != RDCUSR_VX_ENTRY_MAGIC)"; New = "if (entry->Magic == 0xffffffffUL)" },
+    @{ Name = "vx-entry-version-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Version != RDCUSR_VX_ENTRY_VERSION)"; New = "if (entry->Version == 0xffffffffUL)" },
+    @{ Name = "vx-entry-length-unchecked"; File = "rdcusrvp.c"; Old = "if (entry->Size != sizeof(*entry))"; New = "if (entry->Size == 0xffffffffUL)" },
+    @{ Name = "vx-entry-bytes-unchecked"; File = "rdcusrvp.c"; Old = "    if (bytes != sizeof(*entry))"; New = "    if (bytes == 0)" },
+    @{ Name = "v-owner"; File = "rdcusrvp.c"; Old = " && (owner == 0 || owner == s)"; New = ""; Expected = "an occupied number cannot be adopted" },
+    @{ Name = "serial-child-own-enum-name"; File = "rdcusrvw.c";
+       Old = "AcNotePortName(&scan->Choice, scan->Data, bytes, own);";
+       New = "AcNotePortName(&scan->Choice, scan->Data, bytes, own && depth != 0);";
+       Expected = "a serial-less replug keeps its hardware key and COM number" },
+    @{ Name = "serial-child-binds-other-devnode"; File = "rdcusrvp.c";
+       Old = "        owner = UvSlotOf(number);";
+       New = "        owner = UvSlotOf(number); if (s && !s->Devnode) s = owner;";
+       Expected = "swapped first name cannot bind a different child" },
+    @{ Name = "vx-entry-tag-unchecked"; File = "rdcusrvp.c"; Old = "    if (entry->BootTag != tag)"; New = "    tag = entry->BootTag;`r`n    if (entry->BootTag != tag)" },
+    @{ Name = "vx-enum-skipped"; File = "rdcusrvw.c"; Old = "VwEnumPorts(&scan, key, 3, 1);"; New = "VwEnumPorts(&scan, key, 0, 0);" },
+    @{ Name = "vx-serialcomm-skipped"; File = "rdcusrvw.c"; Old = "if (bytes <= sizeof(scan.Data))"; New = "if (bytes == 0)" },
     @{ Name = "owed-overtaken"; File = "rdcusrvp.c"; Old = "if (p->OpCount < RDCUSR_VX_OPS && !p->SetOwed && !p->CtlOwed) {"; New = "if (p->OpCount < RDCUSR_VX_OPS) {" },
     @{ Name = "close-not-flagged"; File = "rdcusrvp.c"; Old = "UvHand(p, &op, UCOP_F_CLOSING)"; New = "UvHand(p, &op, 0)" },
     @{ Name = "vx-open-no-wait"; File = "rdcusrvp.c"; Old = "for (i = 0; i < RDCUSR_VX_OPEN_STEPS; i++) {"; New = "for (i = 0; i < 1; i++) {" },
@@ -151,19 +350,17 @@ $Mutants = @(
     @{ Name = "gone-after-comm-error"; File = "rdcusrvp.c"; Old = "    VP_LOCK(f);`r`n    if (p->SysGone && p->Pd.QInCount == 0) {"; New = "    if (p->Pd.dwCommError && !p->IgnoreErrors) {`r`n        return UvOk(p);`r`n    }`r`n    VP_LOCK(f);`r`n    if (p->SysGone && p->Pd.QInCount == 0) {" },
     @{ Name = "decide-any-value"; File = "rdcusrvp.c"; Old = "return value == 1 ? RDCUSR_VX_ON : RDCUSR_VX_OFF_VALUE;"; New = "(void)value; return RDCUSR_VX_ON;" },
     @{ Name = "decide-unsure"; File = "rdcusrvp.c"; Old = "    if (!vmm || nt) {"; New = "    if (!vmm) {" },
-    @{ Name = "ref-outside-register"; File = "rdcusrvp.c"; Old = "devnode == 0 && VpInRegister && !VpRefGiven"; New = "devnode == 0 && !VpRefGiven" },
     @{ Name = "settings-unchecked"; File = "rdcusrvp.c"; Old = "    rc = AcCheckLine(&p->Lim, line.Rate, line.DataBits, line.Parity, line.StopBits);"; New = "    rc = 0;" },
     @{ Name = "no-retry"; File = "rdcusrvp.c"; Old = "            UvRetry(p);"; New = "            (void)UvRetry;" },
     @{ Name = "close-skips-core"; File = "rdcusrvp.c"; Old = "    (void)RdcuSrClose(p->Core, RDCUSR_RUN_NONE);`r`n    VP_LOCK(f);"; New = "    VP_LOCK(f);" },
     @{ Name = "vx-close-waits-again"; File = "rdcusrvp.c"; Old = "    if (a == VP_ADMIT_SHUT) {"; New = "    while (s->Admit == VP_ADMIT_SHUT) {`r`n        VP_UNLOCK(f);`r`n        RdcuSrVwSleep(RDCUSR_VX_STEP_MS);`r`n        VP_LOCK(f);`r`n    }`r`n    if (a == VP_ADMIT_SHUT) {" },
     @{ Name = "left-skips-core"; File = "rdcusrvp.c"; Old = "        (void)RdcuSrClose(p->Core, RDCUSR_RUN_NONE);`r`n        UvFree(p);"; New = "        UvFree(p);" },
     @{ Name = "left-skips-free"; File = "rdcusrvp.c"; Old = "        UvFree(p);`r`n        VP_LOCK(f);"; New = "        VP_LOCK(f);" },
-    @{ Name = "held-name-reused"; File = "rdcusrvp.c"; Old = "if (s->Core == 0 && s->Session == 0 && !s->Opening"; New = "if (s->Core == 0 && !s->Opening" },
     @{ Name = "txempty-in-flight"; File = "rdcusrvp.c"; Old = "    empty = idle && p->Pd.QOutCount == 0 &&"; New = "    empty = (idle || !idle) && p->Pd.QOutCount == 0 &&" },
     @{ Name = "raise-unmasked"; File = "rdcusrvp.c"; Old = "    hit = ev & p->Pd.dwClientEventMask;"; New = "    hit = ev;" },
     @{ Name = "stall-no-kick"; File = "rdcusrvp.c"; Old = "    resume = r && p->RxStalled;"; New = "    resume = 0;" },
-    @{ Name = "open-refused-busy"; File = "rdcusrvp.c"; Old = "    if (s->Session || s->Opening) {"; New = "    if (s->Opening) {" },
-    @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0) {"; New = "    } else if (s->Core == 0) {" },
+    @{ Name = "open-refused-busy"; File = "rdcusrvp.c"; Old = "    } else if (s->Session || s->Opening) {"; New = "    } else if (s->Opening) {" },
+    @{ Name = "gone-open"; File = "rdcusrvp.c"; Old = "    } else if (s->Admit != VP_ADMIT_OPEN || s->Core == 0 || s->QueryRemove || s->QueryStop || s->Stopped || s->Renaming) {"; New = "    } else if (s->Core == 0 || s->QueryRemove || s->QueryStop || s->Stopped || s->Renaming) {" },
     @{ Name = "defaults-not-sent"; File = "rdcusrvp.c"; Old = "            (void)RdcuSrSetState(p->Core, &p->Dcb, RDCUSR_VX_SET_ALL);"; New = "            ;" },
     @{ Name = "ctl-owed-lost"; File = "rdcusrvp.c"; Old = "        p->CtlOwed = p->CtlOwed == 0xFFFFFFFFUL ? 1UL : p->CtlOwed + 1;"; New = "        ;" },
     @{ Name = "newer-ctl-cleared"; File = "rdcusrvp.c"; Old = "        if (p->CtlOwed == ctl) {"; New = "        if (ctl != 0) {" },
@@ -200,9 +397,9 @@ function Build-One {
     # the test's kernel before any kit's
     $incs = @($KFake, $Serial, $Adapt, $Common, $Inc)
     if ($Tool -eq "ow") {
-        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -d_X86_=1 @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -d_X86_=1 -dRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
     } else {
-        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 /DRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 /DRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
     if ($code -ne 0 -or -not (Test-Path -LiteralPath $exe) -or
         (Select-String -LiteralPath $log -Pattern "warning|Warning!" -Quiet)) {

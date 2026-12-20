@@ -382,17 +382,27 @@ int    AcQueuePeek(const AC_QUEUE *q, AC_U8 *ch);
 
 #define AC_COM_MAX 255
 
-/* Parses "COMn" (case-insensitive, n = 1..255, no leading zero). 0 = not. */
+/* Parses COMn within len bytes, including the required NUL. Case insensitive,
+   one to four decimal digits, n = 1..255. Returns 0 for an invalid name. */
 AC_U32 AcParsePortName(const char *name, AC_U32 len);
 
 /* Formats "COMn" into out (at least 7 bytes); returns the length. */
 AC_U32 AcFormatPortName(AC_U32 n, char *out);
 
-/*
- * Picks the COM number: `remembered` if it is set and free, else the
- * lowest free n >= `minimum`. `used` is a 256-bit map (bit n = COMn in
- * use). Returns 0 if none is free.
- */
-AC_U32 AcChoosePort(const AC_U8 used[32], AC_U32 remembered, AC_U32 minimum);
+#define AC_COM_NAME_BYTES 8
+
+typedef struct AC_PORT_CHOICE {
+    AC_U8 Foreign[32];    /* names held by other ports */
+    AC_U8 Own[32];        /* this child's hardware key and SERIALCOMM values */
+    AC_U32 Kept;
+    AC_U32 Minimum;
+} AC_PORT_CHOICE;
+
+/* Records a COM name of known ownership. Other names are ignored. */
+void AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own);
+
+/* Keeps Kept if free of foreign claims, else finds the first free number
+   at or above Minimum. Returns 0 if the range is exhausted. */
+AC_U32 AcChoosePort(const AC_PORT_CHOICE *choice);
 
 #endif /* ACMCORE_H */

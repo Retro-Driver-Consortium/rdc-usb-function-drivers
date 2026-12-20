@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include "rdcusrvp.h"
+#include "rdcusrpd.h"
 #include "rdcuclut.h"
 
 static int g_fail, g_checks;
@@ -38,10 +38,10 @@ static void Check(int ok, const char *file, int line, const char *what)
 static int g_irq;                       /* interrupts-off depth */
 static int g_allocs, g_frees;
 static unsigned long g_now = 5000;
-static unsigned long g_regAnswer = 1, g_regRef = 0x0C;
-static int g_registers, g_adds;
+static int g_adds;
 static unsigned long g_addRef;
 static char g_addName[8][8];
+static char *g_addPointer[8];
 static int g_sleeps;
 static void (*g_sleepHook)(void);
 
@@ -99,17 +99,30 @@ void RDCUSR_VXCC RdcuVxCancelTimeout(unsigned long handle)
     g_toCancels++;
 }
 
-unsigned long RDCUSR_VXCC RdcuVxRegister(void)
+
+#define STUB_SHARED_BASE 0x80000000UL
+#define STUB_BASE 0xc0000000UL
+static AC_U8 g_stubShared[0x4000];
+static AC_U8 g_stubBelowShared;
+static AC_U32 g_stubAbsentPage;
+static AC_U8 g_stubImage[0x4000];
+
+static int RDCUSR_VXCC StubPage(unsigned long page);
+
+int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
 {
-    g_registers++;
-    /* VCOMM calls DriverControl from inside, devnode 0 (record 0013, 7.1) */
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0, g_regRef, 0, 0, 0);
-    return g_regAnswer;
+    CHECK(g_irq == 0);
+    if (page >= (STUB_SHARED_BASE >> 12) && page < (STUB_SHARED_BASE >> 12) + 4)
+        return page != g_stubAbsentPage;
+    if (page >= 0xc0000UL)
+        return StubPage(page);
+    return page > 1 && page != 0xFFFFFUL;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)
 {
-    CHECK(g_adds < 8);
+    CHECK(g_adds < 8 && g_irq == 0);
+    g_addPointer[g_adds] = name;
     g_addRef = ref;
     strcpy(g_addName[g_adds++], name);
     return 1;
@@ -231,6 +244,24 @@ static FAKE g_core[NFAKE];
 static int g_shut[NFAKE];               /* the test's view: Leaving begun, Left not come */
 static int g_violations;
 
+void *RdcuSrVwControlChild(unsigned long devnode, RDCUSR_PORT **port)
+{
+    if (devnode == 0)
+        devnode = 0x1234;
+    if (devnode < 0x1234 || devnode > 0x1235)
+        return NULL;
+    *port = &g_core[devnode - 0x1234].Handle;
+    return *port;
+}
+
+int RdcuSrVwRename(void *child, unsigned long number)
+{
+    CHECK(child != NULL && number != 0 && g_irq == 0);
+    return 1;
+}
+
+void RdcuSrVwControlDone(void) { }
+
 static FAKE *F(RDCUSR_PORT *p) { return &g_core[p->Index]; }
 
 /* Run inside RdcuSrControl when the fake has taken g_hookAt operations:
@@ -270,10 +301,17 @@ long RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb)
     return 0;
 }
 
+extern int RdcuVpHostUsesOwnShadow(const RDCUSR_VX_PORT *p);
+static RDCUSR_VX_PORT *g_checkShadowOnClose;
+
 long RdcuSrClose(RDCUSR_PORT *port, unsigned long run)
 {
     FAKE *f = F(port);
     Entry(port);
+    if (g_checkShadowOnClose != NULL) {
+        CHECK(RdcuVpHostUsesOwnShadow(g_checkShadowOnClose));
+        f->Cb.SerialState(f->Cb.Context, 4, AC_SS_DCD);
+    }
     f->CloseRun = run;
     f->Open = 0;
     f->Closes++;
@@ -495,28 +533,72 @@ static void TestDecide(void)
     CHECK(RdcuSrVxDecide(0, 0, 1, 1) == RDCUSR_VX_OFF_UNSURE);
 }
 
+static AC_U32 Arrive(const RDCUSR_PORT_INFO *info, AC_U32 minimum)
+{
+    AC_PORT_CHOICE choice;
+    AC_U32 number;
+
+    memset(&choice, 0, sizeof(choice));
+    choice.Minimum = minimum;
+    AcNotePortName(&choice, "COM12", 6, 0);
+    number = RdcuSrVpReserve(info, &choice);
+    if (number)
+        (void)RdcuSrVpQueryPnp(info->Port, 0, 0);
+    return number;
+}
+
 static void TestArrive(void)
 {
     RDCUSR_PORT_INFO i0 = Info(0, UCIF_CAP_LINE | UCIF_CAP_BREAK);
     RDCUSR_PORT_INFO i1 = Info(1, UCIF_CAP_LINE | UCIF_CAP_FLOW | UCIF_CAP_CTSNOW);
+    RDCUSR_PORT_INFO i2 = Info(2, UCIF_CAP_LINE);
     unsigned long err;
     int bound;
 
-    CHECK(RdcuSrVpRegistered() == 0);
-    /* a DriverControl outside the registration gives nothing */
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0, 0x99, 0, 0, 0);
-    RdcuSrVpArrived(&i0, 3);
-    RdcuSrVpArrived(&i1, 3);
-    CHECK(g_registers == 1 && RdcuSrVpRegistered() == 1);
-    CHECK(g_adds == 2 && g_addRef == 0x0C);
-    CHECK(strcmp(g_addName[0], "COM3") == 0 && strcmp(g_addName[1], "COM4") == 0);
+    char first[] = "COM3", again[] = "com3", second[] = "COM4", edited[] = "COM9";
+    char tooLong[] = "COM000012";
+
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0, 0x99, 0, 0, 1);
+    CHECK(g_adds == 0);
+    CHECK(Arrive(&i0, 3) == 3);
+    CHECK(Arrive(&i1, 3) == 4);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0, 0x99, (unsigned long)first, 0, 0);
+    CHECK(g_adds == 0);
     CHECK(strcmp(RdcuSrVpName(0, &bound), "COM3") == 0 && bound);
     CHECK(strcmp(RdcuSrVpName(1, &bound), "COM4") == 0 && bound);
-    /* a DriverControl for a devnode adds nothing (questions 181, 184) */
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x0C, 0, 0, (unsigned long)"COM9");
-    CHECK(g_adds == 2);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x20, (unsigned long)first, 0x3f8, 4);
+    CHECK(g_adds == 1 && g_addRef == 0x20 && strcmp(g_addName[0], "COM3") == 0);
+    CHECK(g_addPointer[0] != first);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x20, (unsigned long)tooLong, 0, 0);
+    CHECK(g_adds == 1);
+    CHECK(strcmp(RdcuSrVpName(0, &bound), "COM3") == 0 && bound);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x20, (unsigned long)second, 0, 0);
+    Check(g_adds == 1, __FILE__, __LINE__, "an occupied number cannot be adopted");
+    CHECK(strcmp(RdcuSrVpName(0, &bound), first) == 0 && bound);
+    CHECK(strcmp(RdcuSrVpName(1, &bound), second) == 0 && bound);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x20, (unsigned long)second, 0, 0);
+    CHECK(g_adds == 2 && strcmp(g_addName[1], second) == 0);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x21, 0xFFFFFFFFUL, 4, (unsigned long)again);
+    CHECK(g_adds == 3 && g_addRef == 0x21 && g_addPointer[2] == g_addPointer[0]);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x22, 0xFFFFFFF0UL, 4, (unsigned long)edited);
+    CHECK(g_adds == 4 && g_addRef == 0x22 && strcmp(g_addName[3], "COM9") == 0);
+    CHECK(g_addPointer[3] != edited && strcmp(g_addPointer[0], "COM3") == 0);
+    CHECK(strcmp(RdcuSrVpName(0, &bound), "COM9") == 0 && bound);
+    CHECK(Arrive(&i2, 9) == 10);
+    RdcuSrVpLeft(i2.Port);
+    CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x99, (unsigned long)first, 0, 0);
+    CHECK(g_adds == 5 && strcmp(RdcuSrVpName(1, &bound), "COM3") == 0 && bound);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x99, (unsigned long)second, 0, 0);
+    CHECK(g_adds == 6 && strcmp(RdcuSrVpName(1, &bound), "COM4") == 0 && bound);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1234, 0x23, (unsigned long)first, 0x3f8, 0xFFFFFFFFUL);
+    CHECK(g_adds == 7 && g_addPointer[6] == g_addPointer[0]);
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0x1235, 0x24, 0, 0, (unsigned long)second);
+    CHECK(g_adds == 8 && strcmp(g_addName[7], "COM4") == 0);
+    RdcuVpDriverControl(1, 0x1235, 0x25, (unsigned long)second, 0, 0);
+    CHECK(g_adds == 8);
     /* a name the side did not add, and an open by number */
-    CHECK(Open("COM9", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_BADID);
+    CHECK(Open("COM99", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_BADID);
     err = 0;
     CHECK(RdcuVpPortOpen(NULL, 1, &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_BADID);
     CHECK(g_irq == 0);
@@ -931,17 +1013,45 @@ static void TestProps(RDCUSR_VX_PORT *p)
 {
     RDCUSR_VX_COMMPROP cp;
     AC_U32 e = 9, ms = 0, maxCom = 0;
-    AC_U8 shadow = 0;
+    AC_U8 *shadow = &g_stubShared[0x3000];
+    AC_U8 *systemShadow = g_stubImage;
+    AC_U8 *shadowAddress = (AC_U8 *)(AC_UPTR)(STUB_SHARED_BASE + 0x3000);
 
     CHECK(Fn(p)->EscapeFunction(p, 7, 0, NULL) == 1);
-    CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 3);
-    CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_CTS, &shadow) == 1);
+    CHECK(Fn(p)->EscapeFunction(p, 9, 0, &maxCom) == 1 && maxCom == 11);
+    CHECK(Fn(p)->SetEventMask(p, AC_EV_CTS, NULL) == 1);
+    *shadow = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
+    CHECK(*shadow == Pd(p)->bMSRShadow && *shadow != 0xFF);
     CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
-    CHECK(Fn(p)->SetModemStatusShadow(p, AC_EV_DSR, NULL) == 1);
-    CHECK(Pd(p)->dwClientEventMask == AC_EV_DSR);
-    shadow = 0xFF;
     g_core[0].Cb.SerialState(g_core[0].Cb.Context, 1, AC_SS_DSR);
-    CHECK(shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
+    CHECK(*shadow == Pd(p)->bMSRShadow && (*shadow & AC_MSR_DSR));
+
+    CHECK(Fn(p)->SetModemStatusShadow(p, NULL) == 1);
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
+    *shadow = 0xFF;
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 2, AC_SS_DCD);
+    CHECK(*shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD));
+
+    CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
+    g_stubAbsentPage = (STUB_SHARED_BASE + 0x3000) >> 12;
+    *shadow = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, shadowAddress) == 1);
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS && *shadow == 0xFF);
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 3, AC_SS_DSR);
+    CHECK(*shadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
+    g_stubAbsentPage = 0;
+
+    *systemShadow = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, (AC_U8 *)(AC_UPTR)STUB_BASE) == 1);
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 4, AC_SS_DCD);
+    CHECK(*systemShadow == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DCD));
+
+    g_stubBelowShared = 0xFF;
+    CHECK(Fn(p)->SetModemStatusShadow(p, (AC_U8 *)(AC_UPTR)(STUB_SHARED_BASE - 1)) == 1);
+    g_core[0].Cb.SerialState(g_core[0].Cb.Context, 5, AC_SS_DSR);
+    CHECK(g_stubBelowShared == 0xFF && (Pd(p)->bMSRShadow & AC_MSR_DSR));
+    CHECK(Pd(p)->dwClientEventMask == AC_EV_CTS);
 
     CHECK(Fn(p)->GetProperties(p, &cp) == 1);
     CHECK(cp.wPacketLength == sizeof(cp) && cp.dwServiceMask == RDCUSR_VX_SP_SERIALCOMM);
@@ -978,13 +1088,20 @@ static void TestCloseFlush(RDCUSR_VX_PORT *p)
     unsigned long err;
     AC_DCB d;
 
+    AC_U8 shadowBeforeClose;
+
+    CHECK(Fn(p)->SetModemStatusShadow(p, (AC_U8 *)(AC_UPTR)STUB_SHARED_BASE) == 1);
+    shadowBeforeClose = g_stubShared[0];
     /* what the side's queue holds goes first, with the close's places */
     CHECK(Fn(p)->EscapeFunction(p, RDCUSR_VX_SETBREAK, 0, NULL) == 1);
     memset(&d, 0, sizeof(d));
     d.BaudRate = 1200;
     CHECK(Fn(p)->SetCommState(p, &d, AC_mBaudRate) == 1);
     CHECK(Pending() == 1);
+    g_checkShadowOnClose = p;
     CHECK(Fn(p)->Close(p) == 1);
+    g_checkShadowOnClose = NULL;
+    CHECK(g_stubShared[0] == shadowBeforeClose);
     CHECK(g_evCancels >= 1 && Pending() == 0);
     CHECK(f->Ops == ops0 + 1 && f->Op[ops0].Op == (UCOP_BREAK | UCOP_F_CLOSING));
     CHECK(f->LastDcb.BaudRate == 1200);
@@ -1111,18 +1228,18 @@ static void TestGoneAndLeaving(void)
     /* no use of p after Left, which owns its free */
     /* the name stays; with no port behind it an open is refused */
     CHECK(Open("COM4", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
-    /* the device back: served by the name already added, no second add */
+    /* The next device can use the number again. Arrival does not add it. */
     adds0 = g_adds;
     i2 = Info(2, UCIF_CAP_LINE);
-    RdcuSrVpArrived(&i2, 3);
+    CHECK(Arrive(&i2, 3) == 4);
     CHECK(g_adds == adds0);
     p = Open("COM4", &err);
     CHECK(p != NULL && g_core[2].Opens == 1);
     CHECK(Fn(p)->Close(p) == 1 && g_core[2].Closes == 1);
     /* a third port: a new name */
     i2 = Info(3, UCIF_CAP_LINE);
-    RdcuSrVpArrived(&i2, 3);
-    CHECK(g_adds == adds0 + 1 && strcmp(g_addName[adds0], "COM5") == 0);
+    CHECK(Arrive(&i2, 3) == 5);
+    CHECK(g_adds == adds0);
 }
 
 static void TestLeftWhileOpen(void)
@@ -1154,8 +1271,8 @@ static void TestLeftWhileOpen(void)
     Pd(p)->dwCommError = 0;
     RdcuSrVpLeft(&f->Handle);
     i3 = Info(3, UCIF_CAP_LINE);
-    RdcuSrVpArrived(&i3, 3);
-    CHECK(g_adds == adds0 + 1 && strcmp(g_addName[adds0], "COM6") == 0);
+    CHECK(Arrive(&i3, 3) == 6);
+    CHECK(g_adds == adds0);
     /* the old session's close after Left: the core's close all the same */
     CHECK(Fn(p)->Close(p) == 1 && f->Closes == 1);
     (void)g_busyOnSleep;
@@ -1216,6 +1333,197 @@ static void TestOpenWhileLeaving(void)
     CHECK(Open("COM3", &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
 }
 
+static RDCUSR_VX_ENTRY g_entry;
+static AC_U32 g_entryBytes, g_entryKind, g_tag;
+static int g_keyPresent, g_registryHandles, g_tagPresent;
+
+AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
+{
+    if (root != RDCUSR_VX_HKLM || !g_keyPresent ||
+        strcmp(path, "Software\\Retro Driver Consortium\\RdcUsbSerial"))
+        return 0;
+    g_registryHandles++;
+    return 1;
+}
+
+int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
+{
+    CHECK(key == 1 && g_registryHandles > 0);
+    if (g_tagPresent && !strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes >= sizeof(g_tag)) {
+        *(AC_U32 *)data = g_tag;
+        *kind = RDCUSR_PD_DWORD;
+        *bytes = sizeof(g_tag);
+        return 1;
+    }
+    if (strcmp(name, RDCUSR_VX_ENTRY_VALUE) || !g_entryBytes)
+        return 0;
+    memcpy(data, &g_entry, g_entryBytes);
+    *kind = g_entryKind;
+    *bytes = g_entryBytes;
+    return 1;
+}
+
+void RdcuPdRegClose(AC_U32 key)
+{
+    CHECK(key == 1 && g_registryHandles > 0);
+    g_registryHandles--;
+}
+
+static RDCUSR_VX_WHY g_stubWhy;
+
+void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why)
+{
+    g_stubWhy = *why;
+}
+
+static unsigned int g_pageQueries, g_pagesAtRead;
+
+AC_U8 *RdcuVpHostBytes(AC_U32 address)
+{
+    if (address >= STUB_SHARED_BASE && address - STUB_SHARED_BASE < sizeof(g_stubShared))
+        return g_stubShared + (address - STUB_SHARED_BASE);
+    if (address == STUB_SHARED_BASE - 1)
+        return &g_stubBelowShared;
+    CHECK(address >= STUB_BASE && address - STUB_BASE < sizeof(g_stubImage));
+    g_pagesAtRead = g_pageQueries;
+    return g_stubImage + (address - STUB_BASE);
+}
+
+static int RDCUSR_VXCC StubPage(unsigned long page)
+{
+    g_pageQueries++;
+    return page >= (STUB_BASE >> 12) && page < (STUB_BASE >> 12) + 4 &&
+           page != g_stubAbsentPage;
+}
+
+static void StubDword(AC_U32 address, AC_U32 value)
+{
+    unsigned int i;
+
+    for (i = 0; i < 4; i++)
+        g_stubImage[address - STUB_BASE + i] = (AC_U8)(value >> (8 * i));
+}
+
+static void RejectEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag,
+                        AC_U32 reason, AC_U32 a, AC_U32 b, AC_U32 c, unsigned int queries)
+{
+    RDCUSR_VX_WHY why;
+
+    g_pageQueries = g_pagesAtRead = 0;
+    CHECK(!RdcuVpCheckEntry(entry, bytes, tag, StubPage, &why));
+    CHECK(why.Reason == reason);
+    CHECK(why.A == a && why.B == b && why.C == c);
+    CHECK(g_pageQueries == queries && g_pagesAtRead == 0);
+}
+
+static void TestStubEntry(void)
+{
+    const AC_U32 control = STUB_BASE + 0xff0, identity = STUB_BASE + 0x2ffc;
+    RDCUSR_VX_ENTRY entry, bad;
+    RDCUSR_VX_WHY why;
+
+    g_tag = 123;
+    StubDword(control + 28, 0x11443322UL);
+    StubDword(identity, RDCUSR_VX_ENTRY_MAGIC);
+    StubDword(identity + 4, control);
+    StubDword(identity + 8, g_tag);
+    CHECK(RdcuVpFormatEntry(&entry, control, identity, g_tag, StubPage, &why));
+    CHECK(entry.Version == 3 && entry.Size == 56 && entry.CodeProbe[31] == 0x11);
+    g_pageQueries = g_pagesAtRead = 0;
+    CHECK(RdcuVpCheckEntry(&entry, sizeof(entry), g_tag, StubPage, &why));
+    CHECK(why.Reason == 0 && g_pageQueries == 4 && g_pagesAtRead == 4);
+    RejectEntry(&entry, sizeof(entry) - 1, g_tag, RDCUSR_VP_ENTRY_SIZE,
+                0, sizeof(entry) - 1, sizeof(entry), 0);
+    bad = entry;
+    bad.Size--;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_ENTRY_SIZE,
+                bad.Size, sizeof(bad), sizeof(bad), 0);
+    bad = entry;
+    bad.Magic = 0;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_MAGIC, 0, entry.Magic, 0, 0);
+    bad = entry;
+    bad.Version--;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_VERSION, bad.Version, entry.Version, 0, 0);
+    bad = entry;
+    bad.DriverControl = 0;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_CONTROL_RANGE, 0, 32, STUB_BASE, 0);
+    bad.DriverControl = STUB_BASE - 1;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_CONTROL_RANGE, STUB_BASE - 1, 32, STUB_BASE, 0);
+    bad.DriverControl = 0xffffffe1UL;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_CONTROL_RANGE, bad.DriverControl, 32, STUB_BASE, 0);
+    bad.DriverControl = 0xffffffe0UL;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_PAGE, 0xfffffUL, bad.DriverControl, 32, 1);
+    bad = entry;
+    bad.IdentityAddress = 0;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, 0, 12, STUB_BASE, 0);
+    bad.IdentityAddress = STUB_BASE - 1;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, STUB_BASE - 1, 12, STUB_BASE, 0);
+    bad.IdentityAddress = 0xfffffff5UL;
+    RejectEntry(&bad, sizeof(bad), g_tag, RDCUSR_VP_IDENTITY_RANGE, bad.IdentityAddress, 12, STUB_BASE, 0);
+    g_stubAbsentPage = (control + 31) >> 12;
+    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, control, 32, 2);
+    g_stubAbsentPage = identity >> 12;
+    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, identity, 12, 3);
+    g_stubAbsentPage = (identity + 7) >> 12;
+    RejectEntry(&entry, sizeof(entry), g_tag, RDCUSR_VP_PAGE, g_stubAbsentPage, identity, 12, 4);
+    g_stubAbsentPage = 0;
+
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_keyPresent = g_tagPresent = 1;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_entry = entry;
+    g_entryKind = RDCUSR_PD_BINARY;
+    g_entryBytes = sizeof(entry);
+    CHECK(RdcuPdLoadEntry() == control);
+    g_tagPresent = 0;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_tagPresent = 1;
+    g_stubAbsentPage = control >> 12;
+    g_pagesAtRead = 0;
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_PAGE);
+    CHECK(g_pagesAtRead == 0);
+    g_stubAbsentPage = 0;
+    g_entryBytes--;
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_ENTRY_SIZE);
+    g_entryBytes++;
+    g_entryKind = RDCUSR_PD_DWORD;
+    CHECK(RdcuPdLoadEntry() == 0);
+    g_entryKind = RDCUSR_PD_BINARY;
+
+    StubDword(identity, 0);
+    CHECK(!RdcuVpFormatEntry(&bad, control, identity, g_tag, StubPage, &why));
+    CHECK(why.Reason == RDCUSR_VP_IDENTITY_MAGIC);
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_IDENTITY_MAGIC);
+    CHECK(g_stubWhy.A == 0 && g_stubWhy.B == entry.Magic && g_stubWhy.C == identity);
+    StubDword(identity, entry.Magic);
+    StubDword(identity + 4, control ^ 1);
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_IDENTITY_CONTROL);
+    CHECK(g_stubWhy.A == (control ^ 1) && g_stubWhy.B == control && g_stubWhy.C == identity);
+    StubDword(identity + 4, control);
+
+    g_entry.CodeProbe[31] ^= 1;
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_CODE_PROBE);
+    CHECK(g_stubWhy.A == 31 && g_stubWhy.B == 0x11 && g_stubWhy.C == 0x10);
+    g_entry = entry;
+    /* The same virtual address has been reused by a different image. */
+    StubDword(control + 28, 0x22443322UL);
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_CODE_PROBE);
+    StubDword(control + 28, 0x11443322UL);
+
+    g_tag++;
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_TAG);
+    CHECK(g_stubWhy.A == entry.BootTag && g_stubWhy.B == g_tag && g_stubWhy.C == 0);
+    g_tag--;
+    CHECK(RdcuPdLoadEntry() == control);
+    /* Both registry values agree, but the loaded image holds a newer tag. */
+    StubDword(identity + 8, g_tag + 1);
+    CHECK(RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_TAG);
+    CHECK(g_stubWhy.A == g_tag && g_stubWhy.B == g_tag + 1 && g_stubWhy.C == identity);
+    StubDword(identity + 8, g_tag);
+    CHECK(RdcuPdLoadEntry() == control);
+    CHECK(g_registryHandles == 0);
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcusrvtBody)
 {
@@ -1226,6 +1534,7 @@ RDCU_TEST_MAIN_VOID(rdcusrvtBody)
         g_core[i].Handle.Index = i;
     }
     TestDecide();
+    TestStubEntry();
     TestArrive();
     TestOpen(&p);
     if (p != NULL) {

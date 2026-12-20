@@ -853,18 +853,22 @@ AC_U32 AcParsePortName(const char *s, AC_U32 len)
 {
     AC_U32 i, n = 0;
 
-    if (len < 4 || len > 6)
+    if (len < 5)
         return 0;
     if ((s[0] | 0x20) != 'c' || (s[1] | 0x20) != 'o' || (s[2] | 0x20) != 'm')
         return 0;
-    if (s[3] == '0')
-        return 0;
+    if (len > AC_COM_NAME_BYTES)
+        len = AC_COM_NAME_BYTES;
     for (i = 3; i < len; i++) {
+        if (s[i] == 0)
+            return n;
         if (s[i] < '0' || s[i] > '9')
             return 0;
         n = n * 10 + (AC_U32)(s[i] - '0');
+        if (n > AC_COM_MAX)
+            return 0;
     }
-    return (n >= 1 && n <= AC_COM_MAX) ? n : 0;
+    return 0;
 }
 
 AC_U32 AcFormatPortName(AC_U32 n, char *out)
@@ -878,17 +882,23 @@ AC_U32 AcFormatPortName(AC_U32 n, char *out)
     return len;
 }
 
-AC_U32 AcChoosePort(const AC_U8 used[32], AC_U32 remembered, AC_U32 minimum)
+void AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own)
 {
-    AC_U32 n;
+    AC_U32 n = AcParsePortName(name, len);
+    AC_U8 *used = own ? choice->Own : choice->Foreign;
 
-    if (minimum < 1)
-        minimum = 1;
-    if (remembered >= 1 && remembered <= AC_COM_MAX &&
-        !(used[remembered >> 3] & (1u << (remembered & 7))))
-        return remembered;
-    for (n = minimum; n <= AC_COM_MAX; n++)
-        if (!(used[n >> 3] & (1u << (n & 7))))
+    if (n != 0)
+        used[n >> 3] |= (AC_U8)(1u << (n & 7));
+}
+
+AC_U32 AcChoosePort(const AC_PORT_CHOICE *choice)
+{
+    AC_U32 n = choice->Kept;
+
+    if (n >= 1 && n <= AC_COM_MAX && !(choice->Foreign[n >> 3] & (1u << (n & 7))))
+        return n;
+    for (n = choice->Minimum < 1 ? 1 : choice->Minimum; n <= AC_COM_MAX; n++)
+        if (!((choice->Foreign[n >> 3] | choice->Own[n >> 3]) & (1u << (n & 7))))
             return n;
     return 0;
 }

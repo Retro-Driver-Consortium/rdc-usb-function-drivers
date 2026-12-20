@@ -59,4 +59,17 @@ extern const RDCUSR_WD_SIDE RdcuSrNtSide;
    section 7.1; record 0038, section 10). */
 extern const RDCUSR_WD_SIDE RdcuSrVxSide;
 
+struct _DEVICE_OBJECT;
+struct _IRP;
+struct RdcuClDev;
+
+/* PASSIVE_LEVEL, from the VCOMM parent's start and unbind. */
+void RdcuSrVwArrived(void *Fe, struct _DEVICE_OBJECT *Fdo, struct _DEVICE_OBJECT *Pdo,
+                     struct _DEVICE_OBJECT *Lower, struct RdcuClDev *Dev, const RDCUSR_PORT_INFO *Info,
+                     unsigned long MinPort);
+void RdcuSrVwGone(void *Fe, struct _DEVICE_OBJECT *Pdo, int stopping);
+
+/* PASSIVE_LEVEL, before passing the parent's BusRelations request down. */
+long RdcuSrVwRelations(void *Fe, struct _IRP *Irp);
+
 #endif /* RDCUSRWD_H */

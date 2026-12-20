@@ -391,6 +391,18 @@
       "sha1": "94bb0516c3b7becc2484b87796e0ee01c82e3f9e",
       "text": "    TestNewFamilies();\n    TestLaterBridges();",
       "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "tests/host/rdcusrtv.c",
+      "source": "src/serial/usbcom/acmhost.c",
+      "kind": "replace",
+      "lines": [
+        462,
+        486
+      ],
+      "sha1": "08c7de76e469a49f6c2e5cef62ec3b397c59edd6",
+      "text": "    AC_PORT_CHOICE choice;\n    char s[8];\n\n    CHECK(AcParsePortName(\"COM3\", 5) == 3 && AcParsePortName(\"com255\", 7) == 255);\n    CHECK(AcParsePortName(\"Com12\", 6) == 12);\n    CHECK(AcParsePortName(\"COM0\", 5) == 0 && AcParsePortName(\"COM03\", 6) == 3);\n    CHECK(AcParsePortName(\"COM256\", 7) == 0 && AcParsePortName(\"LPT1\", 5) == 0);\n    CHECK(AcParsePortName(\"COM\", 4) == 0 && AcParsePortName(\"COM1x\", 6) == 0);\n    CHECK(AcParsePortName(\"COM1000\", 8) == 0);\n    CHECK(AcParsePortName(\"COM0001\", 8) == 1);\n    CHECK(AcParsePortName(\"COM00001\", 9) == 0);\n    CHECK(AcParsePortName(\"COM000012\", 10) == 0);\n    CHECK(AcParsePortName(\"COM3\", 4) == 0);\n    CHECK(AcParsePortName(\"COM+3\", 6) == 0);\n    CHECK(AcFormatPortName(3, s) == 4 && strcmp(s, \"COM3\") == 0);\n    CHECK(AcFormatPortName(42, s) == 5 && strcmp(s, \"COM42\") == 0);\n    CHECK(AcFormatPortName(255, s) == 6 && strcmp(s, \"COM255\") == 0);\n    CHECK(AcFormatPortName(100, s) == 6 && strcmp(s, \"COM100\") == 0);\n\n    memset(&choice, 0, sizeof(choice));\n    choice.Minimum = 3;\n    AcNotePortName(&choice, \"COM3\", 5, 0);     /* modem hardware key */\n    AcNotePortName(&choice, \"LPT4\", 5, 0);\n    CHECK(AcChoosePort(&choice) == 4);\n    AcNotePortName(&choice, \"COM4\", 5, 0);     /* first arrival reserved it */\n    CHECK(AcChoosePort(&choice) == 5);\n    choice.Kept = 2;                          /* kept below the minimum */\n    AcNotePortName(&choice, \"COM2\", 5, 1);     /* stale value of this child */\n    CHECK(AcChoosePort(&choice) == 2);\n    choice.Kept = 3;\n    AcNotePortName(&choice, \"COM3\", 5, 1);     /* own value and foreign claim */\n    CHECK(AcChoosePort(&choice) == 5);\n    choice.Kept = 300;\n    AcNotePortName(&choice, \"COM5\", 5, 1);\n    CHECK(AcChoosePort(&choice) == 6);\n    memset(choice.Foreign, 0xff, sizeof(choice.Foreign));\n    CHECK(AcChoosePort(&choice) == 0);\n    choice.Foreign[31] &= 0x7f;\n    choice.Minimum = 255;\n    CHECK(AcChoosePort(&choice) == 255);\n    choice.Minimum = 256;\n    CHECK(AcChoosePort(&choice) == 0);\n    choice.Kept = 255;\n    CHECK(AcChoosePort(&choice) == 255);",
+      "reason": "Record 0038, section 11.7: exercise the chooser with registry and live names, saved numbers and range limits. Check the bounded, NUL-terminated name parser."
     }
   ]
 }

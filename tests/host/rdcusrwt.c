@@ -32,6 +32,7 @@
 #include "rdcusrnp.h"
 #include "rdcusrch.h"
 #include "rdcusrvp.h"
+#include "rdcusrpd.h"
 
 static int g_fail, g_checks;
 
@@ -55,6 +56,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path);
 static int g_locks;                 /* spin locks held */
 static ULONG g_now = 1000;          /* ms */
 static int g_sleeps;
+static int g_childClose;
 static PDEVICE_OBJECT g_pendingLower;
 static PIRP g_pendingStart;
 static int g_earlyStartWait;
@@ -172,6 +174,10 @@ NTSTATUS KeDelayExecutionThread(int mode, BOOLEAN alertable, PLARGE_INTEGER inte
     (void)mode;
     (void)alertable;
     CHECK(g_locks == 0);
+    if (g_childClose) {
+        Check(0, __FILE__, __LINE__, "child removal must not wait for the parent from PortClose");
+        exit(1);
+    }
     g_sleeps++;
     g_now += (ULONG)(-interval->QuadPart / 10000);
     return STATUS_SUCCESS;
@@ -300,7 +306,7 @@ void IofCompleteRequest(PIRP irp, int boost)
 PVOID ExAllocatePoolWithTag(int type, ULONG n, ULONG tag) { (void)type; (void)tag; return calloc(1, n); }
 void ExFreePool(PVOID p) { free(p); }
 
-#define MAX_DEVS 24
+#define MAX_DEVS 64
 static PDEVICE_OBJECT g_devs[MAX_DEVS];
 static int g_ndevs;
 
@@ -326,6 +332,8 @@ static int WIs(const WCHAR *w, const char *s)
     return WEq(w, t);
 }
 
+static void (*g_vcommUnload)(PDRIVER_OBJECT);
+
 NTSTATUS IoCreateDevice(PDRIVER_OBJECT driver, ULONG extension, PUNICODE_STRING name, ULONG type,
                         ULONG characteristics, BOOLEAN exclusive, PDEVICE_OBJECT *out)
 {
@@ -349,6 +357,8 @@ NTSTATUS IoCreateDevice(PDRIVER_OBJECT driver, ULONG extension, PUNICODE_STRING 
     d->DeviceType = type;
     d->Flags = DO_DEVICE_INITIALIZING;
     if (name != NULL) {
+        if (WIs(name->Buffer, "\\Device\\RdcuSerialVcomm"))
+            g_vcommUnload = driver->DriverUnload;
         memcpy(d->Name, name->Buffer, name->Length);
     }
     g_devs[g_ndevs++] = d;
@@ -356,7 +366,56 @@ NTSTATUS IoCreateDevice(PDRIVER_OBJECT driver, ULONG extension, PUNICODE_STRING 
     return STATUS_SUCCESS;
 }
 
-void IoDeleteDevice(PDEVICE_OBJECT d) { d->Deleted = 1; }
+void IoDeleteDevice(PDEVICE_OBJECT d) { CHECK(!d->Deleted); d->Deleted = 1; }
+
+static int g_invalidations;
+static int g_locationPort[2] = { 1, 2 };
+static int g_queryParentId;
+static int g_noLocation, g_legacyBus;
+static ULONG g_bus[2] = { 0, 1 };
+
+void IoInvalidateDeviceRelations(PDEVICE_OBJECT pdo, DEVICE_RELATION_TYPE type)
+{
+    CHECK(!pdo->Deleted && type == BusRelations);
+    g_invalidations++;
+}
+
+void ObReferenceObject(PVOID object)
+{
+    PDEVICE_OBJECT device = (PDEVICE_OBJECT)object;
+    CHECK(!device->Deleted);
+    device->References++;
+}
+
+NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT pdo, DEVICE_REGISTRY_PROPERTY property,
+                             ULONG size, PVOID data, PULONG bytes)
+{
+    WCHAR *location = (WCHAR *)data;
+    if (g_noLocation) {
+        if (g_legacyBus && property == DevicePropertyLegacyBusType) {
+            CHECK(size >= sizeof(ULONG));
+            *(ULONG *)data = pdo->Adapter ? 5 : 1;
+            *bytes = sizeof(ULONG);
+            return STATUS_SUCCESS;
+        }
+        return STATUS_NOT_SUPPORTED;
+    }
+    if (property == DevicePropertyBusNumber) {
+        CHECK(size >= sizeof(ULONG));
+        *(ULONG *)data = g_bus[pdo->Adapter];
+        *bytes = sizeof(ULONG);
+        return STATUS_SUCCESS;
+    }
+    if (property != DevicePropertyLocationInformation)
+        return STATUS_NOT_SUPPORTED;
+    CHECK(size >= 16);
+    if (g_queryParentId)
+        return STATUS_NOT_SUPPORTED;
+    WSet(location, "Hub1/1");
+    location[5] = (WCHAR)('0' + g_locationPort[pdo->Adapter]);
+    *bytes = 7 * sizeof(WCHAR);
+    return STATUS_SUCCESS;
+}
 
 #define MAX_LINKS 16
 static WCHAR g_links[MAX_LINKS][40];
@@ -422,7 +481,7 @@ void RtlInitUnicodeString(PUNICODE_STRING s, const WCHAR *text)
 
 #define MAX_VALUES 16
 static WCHAR g_valName[MAX_VALUES][40];
-static WCHAR g_valData[MAX_VALUES][16];
+static WCHAR g_valData[MAX_VALUES][300];
 
 NTSTATUS RtlWriteRegistryValue(ULONG rel, const WCHAR *path, const WCHAR *name, ULONG type, PVOID data, ULONG len)
 {
@@ -468,11 +527,41 @@ static const WCHAR *ValueOf(const char *dev)
 static ULONG g_minPortStored;       /* 0: none stored */
 #define VCOMM_NONE 0xFFFFFFFFUL
 static ULONG g_vcommStored = VCOMM_NONE;
+static int g_adapter;
+static int g_serialIndex[2];
+static int g_interfaceBase[2];
+
+typedef struct ChildKey {
+    WCHAR Id[32], Port[16], Friendly[48];
+} CHILD_KEY;
+
+static CHILD_KEY g_hw[16];
+static const CHILD_KEY *g_foreignTwin;
+static int g_rwBeforeStart;
+
+NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG index, ULONG type, PVOID data, ULONG bytes)
+{
+    CHILD_KEY *hw = &g_hw[(ULONG)key - 2];
+    WCHAR *out = WEq(name->Buffer, L"PortName") ? hw->Port : hw->Friendly;
+
+    CHECK(index == 0 && type == REG_SZ && (out == hw->Port || WEq(name->Buffer, L"FriendlyName")));
+    CHECK(bytes <= (out == hw->Port ? sizeof(hw->Port) : sizeof(hw->Friendly)));
+    memcpy(out, data, bytes);
+    g_rwBeforeStart++;
+    return STATUS_SUCCESS;
+}
 
 NTSTATUS IoOpenDeviceRegistryKey(PDEVICE_OBJECT pdo, ULONG which, ULONG access, PHANDLE key)
 {
-    (void)pdo;
+    if (which == PLUGPLAY_REGKEY_DEVICE) {
+        CHECK(access == (KEY_READ | KEY_SET_VALUE));
+        if (!pdo->HardwareKey)
+            return STATUS_UNSUCCESSFUL;
+        *key = (HANDLE)(pdo->HardwareKey + 1);
+        return STATUS_SUCCESS;
+    }
     CHECK(which == PLUGPLAY_REGKEY_DRIVER && access == KEY_READ);
+    g_adapter = pdo->Adapter;
     *key = (HANDLE)1;
     return STATUS_SUCCESS;
 }
@@ -481,8 +570,22 @@ NTSTATUS ZwQueryValueKey(HANDLE key, PUNICODE_STRING name, int cls, PVOID info, 
 {
     PKEY_VALUE_PARTIAL_INFORMATION kv = (PKEY_VALUE_PARTIAL_INFORMATION)info;
     WCHAR n[64];
-    (void)key;
     CHECK(cls == KeyValuePartialInformation);
+    if (key != (HANDLE)1) {
+        CHILD_KEY *hw = &g_hw[(ULONG)key - 2];
+        UNICODE_STRING text;
+
+        CHECK(WEq(name->Buffer, L"PortName"));
+        if (!hw->Port[0])
+            return STATUS_UNSUCCESSFUL;
+        RtlInitUnicodeString(&text, hw->Port);
+        CHECK(len >= FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + text.MaximumLength);
+        kv->Type = REG_SZ;
+        kv->DataLength = text.MaximumLength;
+        memcpy(kv->Data, hw->Port, kv->DataLength);
+        *got = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + kv->DataLength;
+        return STATUS_SUCCESS;
+    }
     memset(n, 0, sizeof(n));
     memcpy(n, name->Buffer, name->Length);
     if (g_vcommStored != VCOMM_NONE && WIs(n, "RdcUsbSerialVcomm")) {
@@ -527,12 +630,32 @@ void SrntkSetCompletion(PIRP irp, PIO_COMPLETION_ROUTINE r, PVOID ctx)
     IoGetCurrentIrpStackLocation(irp)->Context = ctx;
 }
 
+void IoInitializeIrp(PIRP irp, USHORT size, CHAR stackSize)
+{
+    (void)stackSize;
+    CHECK(size == sizeof(*irp));
+    memset(irp, 0, size);
+    irp->CurrentLocation = 1;
+}
+
 static int g_passedDown;
 NTSTATUS IoCallDriver(PDEVICE_OBJECT d, PIRP irp)
 {
     PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(irp);
     CHECK(d == &g_lower);
     g_passedDown++;
+    if (sl->MajorFunction == IRP_MJ_PNP && sl->MinorFunction == IRP_MN_QUERY_ID) {
+        WCHAR *instance;
+        CHECK(sl->Parameters.QueryId.IdType == BusQueryInstanceID);
+        if (!g_queryParentId) {
+            irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+            return STATUS_NOT_SUPPORTED;
+        }
+        instance = (WCHAR *)calloc(7, sizeof(WCHAR));
+        WSet(instance, "Hub1/1");
+        instance[5] = (WCHAR)('0' + g_locationPort[g_adapter]);
+        irp->IoStatus.Information = (ULONG_PTR)instance;
+    }
     if (g_earlyStartWait && sl->MajorFunction == IRP_MJ_PNP &&
         sl->MinorFunction == IRP_MN_START_DEVICE && sl->CompletionRoutine != NULL) {
         g_pendingLower = d;
@@ -571,12 +694,58 @@ ULONG RdcuClClockMs(void) { return g_now; }
 /* VMM and VCOMM, for the VCOMM side                                  */
 /* ------------------------------------------------------------------ */
 
-static int g_vxRegs, g_vxAdds, g_vxIrq;
-static char g_vxName[8][8];
+#include "rdcusrvx-host.h"
+
+static AC_U8 g_controlBytes[32];
+static AC_U32 g_identityWords[3] = { RDCUSR_VX_ENTRY_MAGIC, VX_CONTROL_ADDRESS };
+static RDCUSR_VX_ENTRY g_published;
+static AC_U32 g_registryTag;
+static int g_haveEntry, g_haveTag, g_entryKey, g_entryHandles, g_failSetType;
+
+AC_U8 *RdcuVpHostBytes(AC_U32 address)
+{
+    CHECK(address == VX_CONTROL_ADDRESS || address == VX_IDENTITY_ADDRESS);
+    return address == VX_CONTROL_ADDRESS ? g_controlBytes : (AC_U8 *)g_identityWords;
+}
+
+AC_U32 RdcuPdRegOpen(AC_U32 root, const char *path)
+{
+    return g_entryKey && root == RDCUSR_VX_HKLM &&
+           !strcmp(path, "Software\\Retro Driver Consortium\\RdcUsbSerial");
+}
+
+int RdcuPdRegQuery(AC_U32 key, const char *name, AC_U32 *kind, void *data, AC_U32 *bytes)
+{
+    CHECK(key == 1);
+    if (g_haveTag && !strcmp(name, RDCUSR_VX_BOOT_VALUE) && *bytes == sizeof(AC_U32)) {
+        *kind = RDCUSR_PD_DWORD;
+        memcpy(data, &g_registryTag, *bytes);
+        return 1;
+    }
+    if (g_haveEntry && !strcmp(name, RDCUSR_VX_ENTRY_VALUE) && *bytes == sizeof(g_published)) {
+        *kind = RDCUSR_PD_BINARY;
+        memcpy(data, &g_published, *bytes);
+        return 1;
+    }
+    return 0;
+}
+
+void RdcuPdRegClose(AC_U32 key) { CHECK(key == 1); }
+void RdcuPdLogRefusal(const RDCUSR_VX_WHY *why) { (void)why; CHECK(0); }
+
+static int g_vxPublishes, g_vxAdds, g_vxIrq, g_vxKeys, g_vxScans;
+static char g_vxName[24][8];
+static const char *g_vxNamePointer[24];
 
 unsigned long RDCUSR_VXCC RdcuVxHeapAlloc(unsigned long bytes) { return (unsigned long)calloc(1, bytes); }
 void RDCUSR_VXCC RdcuVxHeapFree(unsigned long block) { free((void *)block); }
 unsigned long RDCUSR_VXCC RdcuVxSystemTime(void) { return g_now; }
+int RDCUSR_VXCC RdcuVxPagePresent(unsigned long page)
+{
+    if (page >= 0xc0000UL)
+        return page == (VX_CONTROL_ADDRESS >> 12) || page == (VX_IDENTITY_ADDRESS >> 12);
+    return 1;
+}
 unsigned long RDCUSR_VXCC RdcuVxScheduleEvent(unsigned long ref) { (void)ref; return 1; }
 void RDCUSR_VXCC RdcuVxCancelEvent(unsigned long handle) { (void)handle; }
 unsigned long RDCUSR_VXCC RdcuVxSetTimeout(unsigned long ms, unsigned long ref) { (void)ms; (void)ref; return 1; }
@@ -586,16 +755,248 @@ void RDCUSR_VXCC RdcuVxRing0ToWin32(void *ring0, void *win32) { (void)ring0; (vo
 unsigned long RDCUSR_VXCC RdcuVxIrqOff(void) { g_vxIrq++; return 0x200; }
 void RDCUSR_VXCC RdcuVxIrqRestore(unsigned long flags) { (void)flags; g_vxIrq--; }
 
-unsigned long RDCUSR_VXCC RdcuVxRegister(void)
+static const CHILD_KEY *g_devnodeKeys[32];
+
+int RDCUSR_VXCC RdcuVxDeviceId(unsigned long devnode, char *id)
 {
-    g_vxRegs++;
-    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 0, 0x0C, 0, 0, 0);
+    const CHILD_KEY *hw;
+    unsigned i;
+    const char prefix[] = "RDCUSER\\PORT\\";
+
+    if (devnode >= sizeof(g_devnodeKeys) / sizeof(g_devnodeKeys[0]) ||
+        (hw = g_devnodeKeys[devnode]) == NULL)
+        return 0;
+    strcpy(id, prefix);
+    for (i = 0; hw->Id[i]; i++)
+        id[sizeof(prefix) - 1 + i] = (char)hw->Id[i];
+    id[sizeof(prefix) - 1 + i] = 0;
     return 1;
+}
+
+KIRQL KeGetCurrentIrql(void) { return PASSIVE_LEVEL; }
+
+void RdcuWtSetBootTag(AC_U32 tag)
+{
+    Check(!g_haveEntry && !g_haveTag, __FILE__, __LINE__,
+          "Begin clears both stale values before publication");
+    g_identityWords[2] = tag;
+}
+
+void KeQuerySystemTime(PLARGE_INTEGER now)
+{
+    now->QuadPart = g_now;
+}
+
+DWORD VMM_RegOpenKey(VMMHKEY root, const char *path, VMMHKEY *key)
+{
+    if (!RdcuPdRegOpen(root, path))
+        return ERROR_FILE_NOT_FOUND;
+    *key = 1;
+    g_entryHandles++;
+    return ERROR_SUCCESS;
+}
+
+DWORD VMM_RegCreateKey(VMMHKEY root, const char *path, VMMHKEY *key)
+{
+    g_entryKey = 1;
+    return VMM_RegOpenKey(root, path, key);
+}
+
+DWORD VMM_RegDeleteValue(VMMHKEY key, const char *name)
+{
+    int *have;
+
+    CHECK(key == 1 && g_entryHandles == 1 && !g_vxIrq);
+    CHECK(!strcmp(name, RDCUSR_VX_ENTRY_VALUE) || !strcmp(name, RDCUSR_VX_BOOT_VALUE));
+    have = !strcmp(name, RDCUSR_VX_ENTRY_VALUE) ? &g_haveEntry : &g_haveTag;
+    if (!*have)
+        return ERROR_FILE_NOT_FOUND;
+    *have = 0;
+    return ERROR_SUCCESS;
+}
+
+DWORD VMM_RegSetValueEx(VMMHKEY key, const char *name, DWORD reserved,
+                      DWORD type, PBYTE data, DWORD bytes)
+{
+    CHECK(key == 1 && g_entryHandles == 1 && reserved == 0 && !g_vxIrq);
+    if (type == (DWORD)g_failSetType)
+        return 5;
+    if (type == REG_DWORD && !strcmp(name, RDCUSR_VX_BOOT_VALUE) &&
+        bytes == sizeof(g_registryTag)) {
+        CHECK(!g_haveEntry);
+        memcpy(&g_registryTag, data, bytes);
+        g_haveTag = 1;
+    } else if (type == REG_BINARY && !strcmp(name, RDCUSR_VX_ENTRY_VALUE) &&
+               bytes == sizeof(g_published)) {
+        CHECK(g_haveTag);
+        memcpy(&g_published, data, bytes);
+        g_haveEntry = 1;
+        g_vxPublishes++;
+    } else {
+        CHECK(0);
+        return 5;
+    }
+    return ERROR_SUCCESS;
+}
+
+DWORD VMM_RegCloseKey(VMMHKEY key)
+{
+    CHECK(key == 1 && g_entryHandles == 1);
+    g_entryHandles--;
+    return ERROR_SUCCESS;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegOpen(unsigned long parent, const char *path)
+{
+    unsigned long key = 0;
+
+    CHECK(!g_vxIrq);
+    if (parent == RDCUSR_VX_HKLM && strcmp(path, "HARDWARE\\DEVICEMAP\\SERIALCOMM") == 0) {
+        key = 1;
+        g_vxScans++;
+    } else if (parent == RDCUSR_VX_HKLM && strcmp(path, "Enum") == 0)
+        key = 2;
+    else if (parent == 2 && strcmp(path, "MODEM") == 0)
+        key = 3;
+    else if (parent == 3 && strcmp(path, "Device") == 0)
+        key = 4;
+    else if (parent == 4 && (g_foreignTwin ? WIs(g_foreignTwin->Id, path) :
+                             strcmp(path, "Instance") == 0))
+        key = 5;
+    else if (parent == 2 && strcmp(path, "RDCUSER") == 0)
+        key = 6;
+    else if (parent == 6 && strcmp(path, "PORT") == 0)
+        key = 7;
+    else if (parent == 7) {
+        int i;
+
+        for (i = 0; i < (int)(sizeof(g_hw) / sizeof(g_hw[0])); i++)
+            if (WIs(g_hw[i].Id, path))
+                key = 8 + i;
+    }
+    if (key)
+        g_vxKeys++;
+    return key;
+}
+
+void RDCUSR_VXCC RdcuVxRegClose(unsigned long key)
+{
+    CHECK(key >= 1 && key < 8 + sizeof(g_hw) / sizeof(g_hw[0]) && g_vxKeys > 0);
+    g_vxKeys--;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegEnumKey(unsigned long key, unsigned long index, char *name)
+{
+    static const char *names[] = { "MODEM", "Device", "Instance" };
+
+    CHECK(g_vxIrq == 0 && key >= 2 && key <= 7 && key != 5);
+    if (key == 7) {
+        unsigned long i;
+
+        if (index >= sizeof(g_hw) / sizeof(g_hw[0]) || !g_hw[index].Id[0])
+            return 259;
+        for (i = 0; g_hw[index].Id[i]; i++)
+            name[i] = (char)g_hw[index].Id[i];
+        name[i] = 0;
+        return 0;
+    }
+    if (key == 6 || (key == 2 && index == 1)) {
+        if (key == 6 && index)
+            return 259;
+        strcpy(name, key == 6 ? "PORT" : "RDCUSER");
+        return 0;
+    }
+    if (index)
+        return 259;
+    if (key == 4 && g_foreignTwin) {
+        unsigned i;
+
+        for (i = 0; g_foreignTwin->Id[i]; i++)
+            name[i] = (char)g_foreignTwin->Id[i];
+        name[i] = 0;
+    } else {
+        strcpy(name, names[key - 2]);
+    }
+    return 0;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegPortName(unsigned long key, char *data, unsigned long *bytes)
+{
+    CHECK(g_vxIrq == 0 && *bytes >= 5);
+    if (key >= 8) {
+        unsigned long i;
+        const WCHAR *port = g_hw[key - 8].Port;
+
+        if (!port[0])
+            return 2;
+        for (i = 0; port[i]; i++)
+            data[i] = (char)port[i];
+        data[i] = 0;
+        *bytes = i + 1;
+        return 0;
+    }
+    CHECK(key == 5);
+    strcpy(data, g_foreignTwin ? "COM40" : "COM4");
+    *bytes = (unsigned long)strlen(data) + 1;
+    return 0;
+}
+
+unsigned long RDCUSR_VXCC RdcuVxRegEnumValue(unsigned long key, unsigned long index,
+                                          char *name, char *data, unsigned long *bytes)
+{
+    CHECK(g_vxIrq == 0 && key == 1 && (!data || *bytes >= 5));
+    if (index > 3) {
+        int j, n;
+
+        index -= 4;
+        for (j = 0; j < MAX_VALUES; j++) {
+            if (!g_valName[j][0])
+                continue;
+            if (index-- != 0)
+                continue;
+            for (n = 0; g_valName[j][n]; n++)
+                name[n] = (char)g_valName[j][n];
+            name[n] = 0;
+            for (n = 0; g_valData[j][n]; n++) {
+            }
+            if (!data) {
+                *bytes = n + 1;
+                return 0;
+            }
+            if (*bytes < (unsigned long)n + 1) {
+                *bytes = n + 1;
+                return RDCUSR_VX_MORE_DATA;
+            }
+            for (n = 0; g_valData[j][n]; n++)
+                data[n] = (char)g_valData[j][n];
+            data[n] = 0;
+            *bytes = n + 1;
+            return 0;
+        }
+        return 259;
+    }
+    strcpy(name, "Port");
+    if (!data) {
+        *bytes = 5;
+        return 0;
+    }
+    if (index == 2) {
+        strcpy(data, "COM000005");
+        *bytes = 10;
+    } else if (index == 3) {
+        memcpy(data, "COM6", 4);
+        *bytes = 4;
+    } else {
+        strcpy(data, index ? "LPT5" : "COM3");
+        *bytes = 5;
+    }
+    return 0;
 }
 
 unsigned long RDCUSR_VXCC RdcuVxAddPort(unsigned long ref, char *name)
 {
-    CHECK(ref == 0x0C && g_vxAdds < 8);
+    CHECK(ref == 0x0C && g_vxAdds < 24 && g_vxIrq == 0);
+    g_vxNamePointer[g_vxAdds] = name;
     strcpy(g_vxName[g_vxAdds++], name);
     return 1;
 }
@@ -608,8 +1009,8 @@ struct RdcuClHost { int Started; };
 struct RdcuClInst { int Unused; };
 struct RdcuSrPort { int Index; };
 
-static struct RdcuClHost g_host;
-static struct RdcuClInst g_inst;
+static struct RdcuClHost g_host[2];
+static struct RdcuClInst g_inst[2];
 static ULONG g_createMatchCount = 99, g_createMinPort, g_startIf;
 static int g_detaching, g_incb, g_violations, g_stops;
 
@@ -630,7 +1031,7 @@ typedef struct {
     int Ops;
     UCIF_OP Op[64];
 } FAKE_PORT;
-static FAKE_PORT g_port[NPORTS];
+static FAKE_PORT g_port[NPORTS * 2];
 static ULONG g_firstFamily = AC_FAM_FTDI;
 static ULONG g_nports = NPORTS;
 
@@ -667,7 +1068,7 @@ RDCUCL_STATUS RdcuClWhCreate(const RDCUCL_CLASS *cls, const ULONG *values, RDCUC
 {
     g_createMatchCount = cls->MatchCount;
     g_createMinPort = values != NULL ? values[0] : 0;
-    *host = &g_host;
+    *host = &g_host[g_adapter];
     return RDCUCL_OK;
 }
 
@@ -705,7 +1106,7 @@ void RdcuClWhStop(RDCUCL_HOST *host)
     int i;
     g_stops++;
     g_detaching = 1;
-    for (i = 0; i < NPORTS; i++) {
+    for (i = (host - g_host) * NPORTS; i < (host - g_host + 1) * NPORTS; i++) {
         g_port[i].Gone = 1;
         if (g_port[i].Open) {
             g_namesAtGone = NamesStanding();
@@ -722,23 +1123,47 @@ void RdcuClWhStop(RDCUCL_HOST *host)
 }
 
 void RdcuClWhDelete(RDCUCL_HOST *host) { (void)host; }
-RDCUCL_INST *RdcuClWhInst(const RDCUCL_HOST *host) { (void)host; return &g_inst; }
-RDCUCL_DEV *RdcuClWhDev(const RDCUCL_HOST *host) { (void)host; return NULL; }
+RDCUCL_INST *RdcuClWhInst(const RDCUCL_HOST *host) { return &g_inst[host - g_host]; }
+RDCUCL_DEV *RdcuClWhDev(const RDCUCL_HOST *host) { return (RDCUCL_DEV *)host; }
+
+RDCUCL_STATUS RdcuClDevControl(RDCUCL_DEV *dev, const UCHAR *setup, PVOID buffer, ULONG length,
+                              ULONG timeout, ULONG *bytes)
+{
+    static const UCHAR langs[] = { 4, 3, 9, 4 };
+    static const UCHAR serial[] = { 8, 3, 'A', 0, '1', 0, 'X', 0 };
+    int adapter = (RDCUCL_HOST *)dev - g_host;
+
+    CHECK(setup[0] == 0x80 && setup[1] == 6 && setup[3] == 3 && length == 255 && timeout != 0);
+    if (setup[2] == 0) {
+        memcpy(buffer, langs, sizeof(langs));
+        *bytes = sizeof(langs);
+    } else {
+        CHECK(setup[2] == g_serialIndex[adapter] && setup[4] == 9 && setup[5] == 4);
+        memcpy(buffer, serial, sizeof(serial));
+        *bytes = sizeof(serial);
+    }
+    return RDCUCL_OK;
+}
 
 unsigned long RdcuSrPortCount(struct RdcuClInst *inst) { (void)inst; return g_nports; }
 
 long RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *info)
 {
-    (void)inst;
+    int adapter = inst - g_inst;
+    FAKE_PORT *port = &g_port[adapter * NPORTS + n];
+
     memset(info, 0, sizeof(*info));
-    info->Port = &g_port[n].Handle;
-    info->Caps = g_port[n].Caps;
+    info->Port = &port->Handle;
+    info->Caps = port->Caps;
+    info->Vendor = 0x0403;
+    info->Product = 0x6001;
+    info->SerialIndex = g_serialIndex[adapter];
     info->Limits.MinBaud = 300;
     info->Limits.MaxBaud = 115200;
     info->Limits.DataBits = 0x180;
     info->Limits.StopBits = 0x05;
     info->Limits.Parity = 0x07;
-    info->Interface = n;
+    info->Interface = n + g_interfaceBase[adapter];
     info->Family = n == 0 ? g_firstFamily : AC_FAM_CDC;
     return 0;
 }
@@ -1026,51 +1451,523 @@ static void TestEarlyRemoveWait(void)
     g_noHolds = NULL;
 }
 
-/* Under VMM: the VCOMM side serves a device only with RdcUsbSerialVcomm 1
-   read at its start; registered once, each port's name added once and
-   kept across a removal (record 0013, questions 181 and 184). */
-static void TestVcommStart(void)
+static PDEVICE_OBJECT StartAdapter(PDEVICE_OBJECT pdo)
 {
-    static const ULONG stored[3] = { VCOMM_NONE, 0, 2 };
-    void *vp;
-    unsigned long err = 0;
+    PDEVICE_OBJECT fdo;
+
+    CHECK(g_drvx.AddDevice(&g_drv, pdo) == STATUS_SUCCESS);
+    fdo = g_devs[g_ndevs - 1];
+    CHECK(Send(fdo, NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+    return fdo;
+}
+
+static PDEVICE_RELATIONS BusChildren(PDEVICE_OBJECT fdo)
+{
+    PIRP irp = NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_DEVICE_RELATIONS);
+
+    irp->Stack[0].Parameters.QueryDeviceRelations.Type = BusRelations;
+    CHECK(Send(fdo, irp) == STATUS_SUCCESS);
+    return (PDEVICE_RELATIONS)irp->IoStatus.Information;
+}
+
+static WCHAR *ChildId(PDEVICE_OBJECT child, BUS_QUERY_ID_TYPE type, NTSTATUS expected)
+{
+    PIRP irp = NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_ID);
+
+    irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    irp->Stack[0].Parameters.QueryId.IdType = type;
+    CHECK(Send(child, irp) == expected);
+    return (WCHAR *)irp->IoStatus.Information;
+}
+
+static CHILD_KEY *ChildKey(PDEVICE_OBJECT child)
+{
+    WCHAR *id = ChildId(child, BusQueryInstanceID, STATUS_SUCCESS);
+    unsigned len = 0;
     int i;
 
-    g_port[0].Caps = UCIF_CAP_LINE;
-    g_port[1].Caps = UCIF_CAP_LINE;
+    if (!id)
+        return NULL;
+    while (id[len])
+        len++;
+    CHECK((len == 18 || len == 26) && id[16] == '0' && id[17] >= '0' && id[17] <= '9');
+    for (i = 0; i < (int)(sizeof(g_hw) / sizeof(g_hw[0])); i++) {
+        if (!g_hw[i].Id[0] || WEq(g_hw[i].Id, id)) {
+            memcpy(g_hw[i].Id, id, (len + 1) * sizeof(WCHAR));
+            child->HardwareKey = i + 1;
+            ExFreePool(id);
+            return &g_hw[i];
+        }
+    }
+    ExFreePool(id);
+    CHECK(0);
+    return NULL;
+}
+
+static const WCHAR *ChildMap(const CHILD_KEY *hw)
+{
+    char name[40] = "RDCUSER\\PORT\\";
+    unsigned i, prefix = (unsigned)strlen(name);
+
+    for (i = 0; hw->Id[i]; i++)
+        name[prefix + i] = (char)hw->Id[i];
+    name[prefix + i] = 0;
+    return ValueOf(name);
+}
+
+static CHILD_KEY *EnumerateChild(PDEVICE_OBJECT child)
+{
+    DEVICE_CAPABILITIES caps;
+    CHILD_KEY *hw = ChildKey(child);
+    PIRP irp;
+    WCHAR *id, *friendly;
+    int writes = g_rwBeforeStart;
+    int passed = g_passedDown;
+
+    if (!hw)
+        return NULL;
+    id = ChildId(child, BusQueryDeviceID, STATUS_SUCCESS);
+    CHECK(id && WIs(id, "RDCUSER\\PORT"));
+    ExFreePool(id);
+    id = ChildId(child, BusQueryHardwareIDs, STATUS_SUCCESS);
+    CHECK(id && WIs(id, "RDCUSER\\PORT") && id[13] == 0);
+    ExFreePool(id);
+    CHECK(ChildId(child, BusQueryCompatibleIDs, STATUS_NOT_SUPPORTED) == NULL);
+    memset(&caps, 0, sizeof(caps));
+    caps.Size = sizeof(caps);
+    caps.Version = 1;
+    irp = NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_CAPABILITIES);
+    irp->Stack[0].Parameters.DeviceCapabilities.Capabilities = &caps;
+    CHECK(Send(child, irp) == STATUS_SUCCESS && caps.Removable && caps.SurpriseRemovalOK);
+    Check(caps.UniqueID, __FILE__, __LINE__, "a serial child qualifies its own instance id");
+    irp = NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_DEVICE_TEXT);
+    irp->Stack[0].Parameters.QueryDeviceText.DeviceTextType = DeviceTextDescription;
+    CHECK(Send(child, irp) == STATUS_SUCCESS);
+    friendly = (WCHAR *)irp->IoStatus.Information;
+    CHECK(friendly && WEq(friendly, hw->Friendly));
+    ExFreePool(friendly);
+    Check(g_rwBeforeStart == writes + 2 && hw->Port[0], __FILE__, __LINE__,
+          "enumeration writes the child's names before START");
+    CHECK(ChildMap(hw) && WEq(ChildMap(hw), hw->Port));
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+    CHECK(Send(child, NewIrp(IRP_MJ_POWER, IRP_MN_SET_POWER)) == STATUS_SUCCESS);
+    CHECK(g_rwBeforeStart == writes + 2 && passed == g_passedDown);
+    return hw;
+}
+
+static void DeleteMissingChild(PDEVICE_OBJECT child)
+{
+    int stops = g_stops;
+
+    CHECK(child->References == 1);
+    child->References--;
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(child->Deleted && g_stops == stops);
+}
+
+static void RemoveChild(PDEVICE_OBJECT child)
+{
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_SURPRISE_REMOVAL)) == STATUS_SUCCESS);
+    DeleteMissingChild(child);
+}
+
+/* VCOMM takes the name from the enumerated devnode's hardware key. */
+static const char *InitChildPort(const CHILD_KEY *hw, unsigned long devnode, int nameLast)
+{
+    char name[AC_COM_NAME_BYTES];
+    unsigned i;
+    int adds = g_vxAdds;
+
+    for (i = 0; i < sizeof(name) - 1 && hw->Port[i]; i++)
+        name[i] = (char)hw->Port[i];
+    name[i] = 0;
+    g_devnodeKeys[devnode] = hw;
+    if (nameLast)
+        RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, devnode, 0x0C, 0, 0, (unsigned long)name);
+    else
+        RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, devnode, 0x0C, (unsigned long)name, 0, 0);
+    Check(g_vxAdds == adds + 1, __FILE__, __LINE__, "VCOMM adds the name written on this devnode");
+    if (g_vxAdds != adds + 1)
+        return NULL;
+    CHECK(g_vxNamePointer[adds] != name && strcmp(g_vxName[adds], name) == 0);
+    return g_vxNamePointer[adds];
+}
+
+static void TestVcommStart(void)
+{
+    static const ULONG stored[] = { VCOMM_NONE, 0, 2 };
+    DEVICE_OBJECT other;
+    PDEVICE_OBJECT parent, second, child;
+    PDEVICE_RELATIONS children, more;
+    CHILD_KEY *kept, *moved, *secondPort, *serial;
+    char first[] = "COM5", next[] = "COM6", edited[] = "COM40";
+    const char *stable, *otherName;
+    void *vp;
+    unsigned long err = 0;
+    int i, scans = g_vxScans, invalidations = g_invalidations, closes, sleeps;
+
+    memset(&other, 0, sizeof(other));
+    other.Adapter = 1;
+    g_port[0].Caps = g_port[1].Caps = UCIF_CAP_LINE;
+    g_port[2].Handle.Index = 2;
+    g_port[3].Handle.Index = 3;
     for (i = 0; i < 3; i++) {
         g_vcommStored = stored[i];
-        CHECK(g_drvx.AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
-        g_fdo = g_devs[g_ndevs - 1];
-        CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
-        CHECK(g_vxRegs == 0 && g_vxAdds == 0);
-        CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
+        parent = StartAdapter(&g_pdo);
+        CHECK(g_devs[g_ndevs - 1] == parent);
+        CHECK(g_vxPublishes == 1 && g_vxAdds == 0 && g_vxKeys == 0 && g_vxScans == scans);
+        CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
     }
+
     g_vcommStored = 1;
     g_port[0].Gone = g_port[1].Gone = 0;
-    CHECK(g_drvx.AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
-    g_fdo = g_devs[g_ndevs - 1];
-    CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
-    CHECK(g_vxRegs == 1 && g_vxAdds == 2 && RdcuSrVpRegistered() == 1);
-    CHECK(strcmp(g_vxName[0], "COM3") == 0 && strcmp(g_vxName[1], "COM4") == 0);
-    /* VCOMM opens a name: the core's port opened, then closed */
-    vp = RdcuVpPortOpen(g_vxName[1], 1, &err);
-    CHECK(vp != NULL && g_port[1].Opens == 1 && g_port[1].SetStates == 1);
-    if (vp != NULL) {
-        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    g_locationPort[1] = g_locationPort[0];
+    for (i = 0; i < 4; i++) {
+        WCHAR *a, *b;
+
+        g_bus[1] = (ULONG)(i == 0);
+        g_noLocation = i >= 2;
+        g_legacyBus = i == 2;
+        parent = StartAdapter(&g_pdo);
+        second = StartAdapter(&other);
+        children = BusChildren(parent);
+        more = BusChildren(second);
+        a = children && children->Count ? ChildId(children->Objects[0], BusQueryInstanceID, STATUS_SUCCESS) : NULL;
+        b = more && more->Count ? ChildId(more->Objects[0], BusQueryInstanceID, STATUS_SUCCESS) : NULL;
+        Check(a && b && !WEq(a, b) && (i % 2 ? b[18] != 0 : b[18] == 0), __FILE__, __LINE__,
+              i == 0 ? "equal location text on different buses needs no suffix" :
+              i == 1 ? "duplicate identity receives an instance suffix" :
+              i == 2 ? "legacy bus identity distinguishes adapters without location" :
+                       "identical parents without properties get distinct instances");
+        if (i && a && b) {
+            CHILD_KEY *one = EnumerateChild(children->Objects[0]);
+            CHILD_KEY *two = EnumerateChild(more->Objects[0]);
+
+            Check(one && two && one != two && ChildMap(one) && ChildMap(two) &&
+                  !WEq(ChildMap(one), ChildMap(two)), __FILE__, __LINE__,
+                  "simultaneous adapters have separate hardware keys and COM numbers");
+        }
+        ExFreePool(a);
+        ExFreePool(b);
+        CHECK(Send(second, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+        CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+        while (more && more->Count)
+            DeleteMissingChild(more->Objects[--more->Count]);
+        while (children && children->Count)
+            DeleteMissingChild(children->Objects[--children->Count]);
+        ExFreePool(more);
+        ExFreePool(children);
     }
-    CHECK(g_port[1].Closes == 1 && g_port[1].Open == 0);
-    CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
-    CHECK(RdcuVpPortOpen(g_vxName[0], 1, &err) == NULL && err == (unsigned long)RDCUSR_VX_IE_HARDWARE);
-    /* the device back: its ports served by the names already added */
-    CHECK(g_drvx.AddDevice(&g_drv, &g_pdo) == STATUS_SUCCESS);
-    g_fdo = g_devs[g_ndevs - 1];
-    CHECK(Pnp(IRP_MN_START_DEVICE) == STATUS_SUCCESS);
-    CHECK(g_vxRegs == 1 && g_vxAdds == 2);
-    CHECK(Pnp(IRP_MN_REMOVE_DEVICE) == STATUS_SUCCESS);
-    CHECK(g_vxIrq == 0);
-    /* the NT tests begin from fresh ports */
+    memset(g_hw, 0, sizeof(g_hw));
+    g_noLocation = g_legacyBus = 0;
+    g_bus[1] = 1;
+    g_locationPort[1] = 2;
+    invalidations = g_invalidations;
+    g_port[0].Gone = g_port[1].Gone = g_port[2].Gone = g_port[3].Gone = 0;
+    parent = StartAdapter(&g_pdo);
+    Check(g_devs[g_ndevs - 1] != parent && g_invalidations == invalidations + 2,
+          __FILE__, __LINE__, "VCOMM start creates a child before BusRelations");
+    children = BusChildren(parent);
+    Check(children && children->Count == 2, __FILE__, __LINE__, "BusRelations reports both ports");
+    if (!children || children->Count != 2)
+        return;
+    kept = EnumerateChild(children->Objects[0]);
+    secondPort = EnumerateChild(children->Objects[1]);
+    CHECK(kept && secondPort && kept != secondPort);
+    if (!kept || !secondPort)
+        return;
+    CHECK(WIs(kept->Port, first) && WIs(secondPort->Port, next));
+    child = children->Objects[0];
+    Check(Send(child, NewIrp(IRP_MJ_POWER, IRP_MN_WAIT_WAKE)) == STATUS_NOT_SUPPORTED,
+          __FILE__, __LINE__, "serial child refuses WAIT_WAKE");
+    CHECK(Send(child, NewIrp(IRP_MJ_POWER, IRP_MN_SET_POWER)) == STATUS_SUCCESS);
+
+    i = g_vxAdds;
+    WSet(kept->Port, next);
+    g_devnodeKeys[11] = kept;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)next, 0, 0);
+    Check(g_vxAdds == i, __FILE__, __LINE__, "swapped first name cannot bind a different child");
+    g_devnodeKeys[11] = NULL;
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)first, 0, 0);
+    Check(g_vxAdds == i, __FILE__, __LINE__, "an unidentified devnode cannot bind by COM name");
+    WSet(kept->Port, first);
+    stable = InitChildPort(kept, 11, 1);
+    CHECK(stable && InitChildPort(kept, 11, 0) == stable);
+    CHECK(InitChildPort(secondPort, 12, 0) != NULL);
+    WSet(kept->Port, "COM4");
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)"COM4", 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "an edit cannot take a modem's PortName");
+    WSet(kept->Port, "COM3");
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)"COM3", 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "an edit cannot take a foreign SERIALCOMM name");
+    WSet(kept->Port, edited);
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)"COM41", 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "VCOMM rename must match the hardware key's PortName");
+    g_foreignTwin = kept;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)edited, 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "the same instance name under another enumerator owns its PortName");
+    g_foreignTwin = NULL;
+    CHECK(InitChildPort(kept, 11, 0) != NULL);
+    Check(ChildMap(kept) && WIs(ChildMap(kept), edited) &&
+          WIs(kept->Friendly, "USB Serial Port (RDC) (COM40)"), __FILE__, __LINE__,
+          "an edited number updates SERIALCOMM and FriendlyName");
+    CHECK(RdcuVpPortOpen(first, 1, &err) == NULL);
+    WSet(kept->Port, first);
+    CHECK(InitChildPort(kept, 11, 0) == stable);
+
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    more = BusChildren(parent);
+    Check(!child->Deleted && more && more->Count == 2 && more->Objects[0] == child,
+          __FILE__, __LINE__, "remove retains the child while its parent reports it");
+    if (more) {
+        for (i = 0; i < (int)more->Count; i++)
+            more->Objects[i]->References--;
+        ExFreePool(more);
+    }
+    if (!child->Deleted) {
+        CHECK(RdcuVpPortOpen(first, 1, &err) == NULL);
+        CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+        CHECK(InitChildPort(kept, 11, 0) == stable);
+    }
+
+    g_nports = 1;
+    second = StartAdapter(&other);
+    more = BusChildren(second);
+    CHECK(more && more->Count == 1);
+    if (!more || more->Count != 1)
+        return;
+    moved = EnumerateChild(more->Objects[0]);
+    Check(moved && moved != kept && !WEq(moved->Port, kept->Port), __FILE__, __LINE__,
+          "simultaneous serial-less adapters get separate instances and COM numbers");
+    if (moved) {
+        otherName = InitChildPort(moved, 13, 0);
+        CHECK(otherName && otherName != stable);
+        if (otherName) {
+            vp = RdcuVpPortOpen((char *)otherName, 1, &err);
+            CHECK(vp != NULL && !g_port[0].Open);
+            if (vp)
+                CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+        }
+    }
+    RemoveChild(more->Objects[0]);
+    ExFreePool(more);
+    CHECK(Send(second, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    if (moved) {
+        WSet(moved->Port, "COM41");
+        WSet(kept->Port, "COM41");
+        i = g_vxAdds;
+        RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)"COM41", 0, 0);
+        Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+              "an edit cannot take an unplugged adapter's PortName");
+        WSet(kept->Port, first);
+    }
+
+    child = children->Objects[0];
+    vp = RdcuVpPortOpen(first, 1, &err);
+    CHECK(vp != NULL && g_port[0].Open);
+    WSet(kept->Port, edited);
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)edited, 0, 0);
+    Check(g_vxAdds == i && WIs(ChildMap(kept), first), __FILE__, __LINE__,
+          "VCOMM cannot rename an open port");
+    WSet(kept->Port, first);
+    Check(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_REMOVE_DEVICE)) == STATUS_UNSUCCESSFUL,
+          __FILE__, __LINE__, "an open port vetoes child query-remove");
+    Check(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_STOP_DEVICE)) == STATUS_UNSUCCESSFUL,
+          __FILE__, __LINE__, "an open port vetoes child query-stop");
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    CHECK(g_port[0].Closes == 1 && !g_port[0].Open);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_STOP_DEVICE)) == STATUS_SUCCESS);
+    vp = RdcuVpPortOpen(first, 1, &err);
+    Check(vp == NULL, __FILE__, __LINE__, "child query-stop prevents new opens");
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_CANCEL_STOP_DEVICE)) == STATUS_SUCCESS);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_STOP_DEVICE)) == STATUS_SUCCESS);
+    vp = RdcuVpPortOpen(first, 1, &err);
+    Check(vp == NULL, __FILE__, __LINE__, "child stop prevents opens until start");
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+    CHECK(InitChildPort(kept, 11, 0) == stable);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_QUERY_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(RdcuVpPortOpen(first, 1, &err) == NULL);
+    i = g_vxAdds;
+    RdcuVpDriverControl(RDCUSR_VX_DC_INITIALIZE, 11, 0x0C, (unsigned long)first, 0, 0);
+    Check(g_vxAdds == i, __FILE__, __LINE__, "VCOMM cannot initialise during query-remove");
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_CANCEL_REMOVE_DEVICE)) == STATUS_SUCCESS);
+
+    vp = RdcuVpPortOpen(first, 1, &err);
+    CHECK(vp != NULL && g_port[0].Open);
+    closes = g_port[0].Closes;
+    sleeps = g_sleeps;
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    g_childClose = 1;
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    g_childClose = 0;
+    Check(g_port[0].Closes == closes && g_sleeps == sleeps, __FILE__, __LINE__,
+          "a reported child REMOVE defers PortClose");
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+    Check(RdcuVpPortOpen(first, 1, &err) == NULL && g_port[0].Closes == closes,
+          __FILE__, __LINE__, "child start leaves a deferred close for parent detach");
+    child = children->Objects[1];
+    vp = RdcuVpPortOpen(next, 1, &err);
+    CHECK(vp != NULL && g_port[1].Open);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_SURPRISE_REMOVAL)) == STATUS_SUCCESS);
+    g_childClose = 1;
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    g_childClose = 0;
+    Check(g_port[1].Open, __FILE__, __LINE__, "child removal defers close until the core detaches");
+    more = BusChildren(parent);
+    Check(more && more->Count == 1 && more->Objects[0] == children->Objects[0],
+          __FILE__, __LINE__, "a surprise removed child is absent from BusRelations");
+    if (more) {
+        for (i = 0; i < (int)more->Count; i++)
+            more->Objects[i]->References--;
+        ExFreePool(more);
+    }
+    DeleteMissingChild(child);
+    child = children->Objects[0];
+    child->References--;
+    ExFreePool(children);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(!child->Deleted);
+    Check(!ChildMap(secondPort), __FILE__, __LINE__,
+          "child removal unpublishes SERIALCOMM while the core session lives");
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    Check(child->Deleted && !ChildMap(kept), __FILE__, __LINE__,
+          "final parent REMOVE deletes the already removed serial-less child");
+    Check(g_port[0].Closes == closes + 1 && !g_port[0].Open && g_namesAtGone == 0, __FILE__, __LINE__,
+          "child removal defers close until the core detaches");
+
+    /* A kept number can be below the current minimum. Only the child
+       key can tell this replug from an allocation of a fresh number. */
+    g_minPortStored = 9;
+    g_port[0].Gone = 0;
+    parent = StartAdapter(&g_pdo);
+    children = BusChildren(parent);
+    CHECK(children && children->Count == 1);
+    if (!children || children->Count != 1)
+        return;
+    Check(EnumerateChild(children->Objects[0]) == kept && WIs(kept->Port, first) && !kept->Id[18], __FILE__, __LINE__,
+          "a serial-less replug keeps its hardware key and COM number");
+    CHECK(InitChildPort(kept, 14, 1) == stable && stable != NULL);
+    vp = RdcuVpPortOpen(first, 1, &err);
+    CHECK(vp != NULL && g_port[0].Open);
+    if (vp)
+        CHECK(((RDCUSR_VX_PD *)vp)->PDfunctions->Close((RDCUSR_VX_PORT *)vp) == 1);
+    child = children->Objects[0];
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_STOP_DEVICE)) == STATUS_SUCCESS);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+    more = BusChildren(parent);
+    Check(more && more->Count == 1 && more->Objects[0] == child, __FILE__, __LINE__,
+          "parent restart reclaims its reported child before final REMOVE");
+    if (more && more->Count == 1) {
+        Check(ChildMap(kept) && WIs(ChildMap(kept), first) && WIs(kept->Port, first), __FILE__, __LINE__,
+              "parent restart keeps the same COM number");
+        CHECK(ChildKey(more->Objects[0]) != NULL);
+        CHECK(Send(more->Objects[0], NewIrp(IRP_MJ_PNP, IRP_MN_START_DEVICE)) == STATUS_SUCCESS);
+        if (more->Objects[0] != child)
+            DeleteMissingChild(child);
+        else
+            child->References--;
+        RemoveChild(more->Objects[0]);
+    }
+    ExFreePool(more);
+    ExFreePool(children);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+
+    g_serialIndex[0] = 2;
+    parent = StartAdapter(&g_pdo);
+    children = BusChildren(parent);
+    CHECK(children && children->Count == 1);
+    if (!children || children->Count != 1)
+        return;
+    serial = EnumerateChild(children->Objects[0]);
+    CHECK(serial && serial != kept);
+    child = children->Objects[0];
+    child->References--;
+    ExFreePool(children);
+    CHECK(Send(child, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(!child->Deleted);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    Check(child->Deleted, __FILE__, __LINE__, "final parent REMOVE deletes the already removed child");
+
+    g_locationPort[0] = 2;
+    g_serialIndex[0] = 4;
+    g_minPortStored = 20;
+    parent = StartAdapter(&g_pdo);
+    children = BusChildren(parent);
+    CHECK(children && children->Count == 1);
+    if (!children || children->Count != 1)
+        return;
+    Check(EnumerateChild(children->Objects[0]) == serial && WIs(serial->Port, "COM9") && !serial->Id[18], __FILE__, __LINE__,
+          "the serial string keeps the number at a new location and descriptor index");
+
+    /* A split adapter presents the same serial string to both FDOs.
+       Each core's first port still has its own adapter interface. */
+    g_serialIndex[1] = g_serialIndex[0];
+    g_interfaceBase[1] = 2;
+    second = StartAdapter(&other);
+    more = BusChildren(second);
+    CHECK(more && more->Count == 1);
+    if (!more || more->Count != 1)
+        return;
+    secondPort = EnumerateChild(more->Objects[0]);
+    Check(secondPort && secondPort != serial && secondPort->Id[17] == '2', __FILE__, __LINE__,
+          "functions of the same adapter keep distinct port indices");
+    RemoveChild(more->Objects[0]);
+    ExFreePool(more);
+    CHECK(Send(second, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    g_serialIndex[1] = g_interfaceBase[1] = 0;
+    RemoveChild(children->Objects[0]);
+    ExFreePool(children);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+
+    g_serialIndex[0] = 0;
+    g_queryParentId = 1;
+    parent = StartAdapter(&g_pdo);
+    children = BusChildren(parent);
+    CHECK(children && children->Count == 1);
+    if (!children || children->Count != 1)
+        return;
+    child = children->Objects[0];
+    kept = EnumerateChild(child);
+    CHECK(kept != NULL);
+    ExFreePool(children);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(!child->Deleted);
+    parent = StartAdapter(&g_pdo);
+    children = BusChildren(parent);
+    CHECK(children && children->Count == 1);
+    if (!children || children->Count != 1)
+        return;
+    Check(EnumerateChild(children->Objects[0]) == kept && kept && !kept->Id[18], __FILE__, __LINE__,
+          "a retired PDO waiting for REMOVE does not reserve the instance");
+    DeleteMissingChild(child);
+    CHECK(kept && ChildMap(kept));
+    g_queryParentId = 0;
+    RemoveChild(children->Objects[0]);
+    ExFreePool(children);
+    CHECK(Send(parent, NewIrp(IRP_MJ_PNP, IRP_MN_REMOVE_DEVICE)) == STATUS_SUCCESS);
+    CHECK(g_vxIrq == 0 && g_vxKeys == 0);
+
+    /* The NT tests begin from fresh ports. */
     g_vcommStored = VCOMM_NONE;
+    g_minPortStored = 0;
+    g_nports = NPORTS;
     g_stops = 0;
     for (i = 0; i < NPORTS; i++) {
         memset(&g_port[i], 0, sizeof(g_port[i]));
@@ -1082,7 +1979,39 @@ static void TestSides(void)
 {
     int ndevs = g_ndevs;
 
+    WCHAR stale[] = L"COM5", large[280];
+    int i;
+
+    for (i = 0; i < 279; i++)
+        large[i] = 'X';
+    large[i] = 0;
+    CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+          L"RDCUSER\\PORT\\0123456789ABCDEF01", REG_SZ, large, sizeof(large)) == STATUS_SUCCESS);
+
+    CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+          L"RDCUSER\\PORT\\0123456789ABCDEF00", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
+    CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+          L"OtherPort", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
+    CHECK(RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+          L"RDCUSER\\PORT\\012AB", REG_SZ, stale, sizeof(stale)) == STATUS_SUCCESS);
+    g_entryKey = g_haveEntry = g_haveTag = 1;
+    g_published.BootTag = g_registryTag = g_now - 1;
     StartDriver(1, 0);
+    CHECK(g_ndevs == ndevs + 1 && g_published.BootTag == g_now && g_registryTag == g_now);
+    CHECK(!g_drv.DriverStart && !g_drv.DriverSize && !g_drv.DriverSection);
+    CHECK(RdcuPdLoadEntry() == VX_CONTROL_ADDRESS);
+    Check(ValueOf("RDCUSER\\PORT\\012AB") != NULL, __FILE__, __LINE__,
+          "Begin preserves a foreign value with a short hex name");
+    if (ValueOf("RDCUSER\\PORT\\012AB"))
+        CHECK(RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
+                                     L"RDCUSER\\PORT\\012AB") == STATUS_SUCCESS);
+    Check(!ValueOf("RDCUSER\\PORT\\0123456789ABCDEF00") && ValueOf("OtherPort"), __FILE__, __LINE__,
+          "Begin clears stale serial child values and preserves foreign entries");
+    Check(!ValueOf("RDCUSER\\PORT\\0123456789ABCDEF01"), __FILE__, __LINE__,
+          "Begin clears a stale child mapping with oversized data");
+    if (ValueOf("RDCUSER\\PORT\\0123456789ABCDEF01"))
+        (void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", L"RDCUSER\\PORT\\0123456789ABCDEF01");
+    CHECK(RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", L"OtherPort") == STATUS_SUCCESS);
     CHECK(strcmp(RdcuSrWdSide()->Name, "vcomm") == 0);
     CHECK(g_drv.DriverUnload == NULL);
     /* the named device that keeps the image, made at DriverEntry */
@@ -1103,6 +2032,20 @@ static void TestSides(void)
         g_nt = 0;
         CHECK(DriverEntry(&g_drv, &path) == STATUS_OBJECT_NAME_COLLISION);
     }
+    CHECK(RdcuPdLoadEntry() == VX_CONTROL_ADDRESS);
+    CHECK(g_vcommUnload != NULL);
+    if (g_vcommUnload)
+        g_vcommUnload(&g_drv);
+    Check(!g_haveEntry && !g_haveTag && RdcuPdLoadEntry() == 0, __FILE__, __LINE__,
+          "Unload removes both hand-over values");
+    g_failSetType = REG_DWORD;
+    CHECK(!RdcuVxPublishEntry(++g_now));
+    CHECK(!g_haveEntry && !g_haveTag && !g_entryHandles);
+    g_failSetType = REG_BINARY;
+    CHECK(!RdcuVxPublishEntry(++g_now));
+    Check(!g_haveEntry && !g_haveTag && !g_entryHandles, __FILE__, __LINE__,
+          "Failed callback write removes the partial tag");
+    g_failSetType = 0;
     StartDriver(0, 0);
     CHECK(strcmp(RdcuSrWdSide()->Name, "log") == 0);
     CHECK(g_drv.DriverUnload != NULL);

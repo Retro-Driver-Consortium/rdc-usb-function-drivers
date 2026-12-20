@@ -68,3 +68,297 @@ in its baseline run. With the correction, both returned IE_HARDWARE,
 PortWrite reported zero bytes written, and the transmit queue remained
 empty. `scripts/test-srnt.ps1 -NoMutants` passed 2,225 VCOMM checks on
 each of MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom 2.
+
+## Task 9.5 step 1
+
+On the build host, the old parser rejected COM03 and the old VCOMM
+side added ports at arrival before a per-devnode initialisation. Both
+new assertions failed before the implementation changed. The chooser
+input and entry format tests also failed to compile against the old
+interfaces.
+
+- `scripts/test-serial.ps1 -NoMutants` passed on MSVC 6.0, Open Watcom 2
+  and WDK 7.1 amd64. The chooser suite passed 200732 checks per build.
+  It covered a kept number below the minimum, a foreign claim, a modem's
+  COM name, an LPT name, stale own values, successive arrivals and COM255.
+  The additional MSVC 6.0 altered-copy run caught all four new chooser
+  copies. The existing run-beside-run copy hung and was stopped
+  manually. The script counted that termination as caught.
+- `scripts/test-srnt.ps1 -NoMutants` and `scripts/test-srnt.ps1` passed on
+  MSVC 6.0 /Od and /O2 and Open Watcom 2. Each build passed 2271 VCOMM,
+  2854 WDM front-end and 134 NT pure-side checks. All 97 altered copies
+  were caught. The fake VCOMM checked both argument orders, devnode zero,
+  per-call reference data, stable name pointers, renaming and adds with
+  interrupts enabled. The front-end fake checked the SERIALCOMM and Enum
+  scans and the entry handed to the VMM side at Begin. The pure reader
+  checked the record size, format, range and boot tag.
+- `python -B scripts/arrival-serial/serial_arrival.py check`,
+  `scripts/check-lists.ps1`, `scripts/check-text.ps1`,
+  `scripts/check-provenance.ps1`, `python -B scripts/check-suites.py` and
+  `python -B scripts/check-serinf.py` passed.
+- `scripts/build-srfe.ps1` built x86 with the 98 DDK VxD headers and
+  amd64. Both import lists passed, including both Windows 98 floors on
+  x86. The x86 image was 84480 bytes, SHA-256
+  `037a1c54bd75d7733facfe005bdd44fb232ed55181c65fa580e57355a8cc5489`.
+
+V4 reads BootTag (DWORD) and DriverControl (BINARY) from
+`HKEY_LOCAL_MACHINE\Software\Retro Driver Consortium\RdcUsbSerial` in
+ring 3, and observes publication before stub registration. The revised
+path awaits a guest reading. On Windows 98 SE the earlier HKEY_DYN_DATA
+path could not read either value in ring 0 or ring 3 (status 1011).
+
+The step 1 tests supplied the kept number and own registry values to
+the pure chooser.
+
+## Task 9.5 step 2a
+
+The build-host WDM test first failed on all three compiler legs because
+the VCOMM start had created no child before BusRelations. After the
+change, the test kernel saw the children reported with references and
+verified that the parent's lower stack handled no child request. It
+checked the device and hardware IDs, the absence of a compatible ID,
+the instance IDs, the capabilities, the friendly text and successful
+power completion.
+
+The fake Enum and SERIALCOMM registry held the assignments across
+removal. The test kept a COM number below the current minimum on a
+replug at the same location, distinguished two identical serial-less
+adapters at separate locations and kept the serial-numbered adapter's
+assignment at a different location. It also exercised a parent with
+no location property and a split adapter with the same serial string
+on two functions. The child key had PortName and FriendlyName before
+its START request. The test model verified the instance-named mapping,
+stale value cleanup and preservation of a foreign value.
+
+The open session vetoed QUERY_REMOVE. The model exercised a normal
+close before Leaving and a surprise removal with a session open. In
+the latter case child removal completed, the map entry disappeared
+and PortClose returned before Leaving. The core ran its one close
+after Detach. The installation file owns the loader, driver, property
+page, contention and DCB entries. The image supplies the dynamic names.
+
+The unaltered upper-side suite passed 4,923 WDM front-end checks,
+2,289 VCOMM checks and 134 NT pure-side checks on each of MSVC 6.0
+/Od, MSVC 6.0 /O2 and Open Watcom. All 115 altered copies were caught,
+including the ten PDO recipes. The unaltered serial core suite passed
+on MSVC 6.0, Open Watcom and WDK amd64. The MSVC 6.0 altered serial
+run caught 124 of 124 in the core and four of four in the upper side.
+The serial arrival, roadmap lists, text, provenance, suite inventory
+and INF checks passed.
+
+The x86 and amd64 images linked. The checked-in x86 import list still
+needs IoGetDeviceProperty, IoInvalidateDeviceRelations,
+ObfReferenceObject and ZwSetValueKey. A scratch list with those entries
+passed the checks against both Windows 98 export lists. The amd64
+import check passed. The PDO and registry behavior has host evidence.
+The 9x loader behavior, including the stability and controller scope
+of the parent's location, remains to be read in a guest.
+
+## The VCOMM port driver stub (task 9.5, step 2b)
+
+The red run of `scripts/test-srnt.ps1 -NoMutants` could not build
+`rdcusrvt` because the stub interface was absent. The green run passed
+2,289 checks in that suite on MSVC 6.0 /Od, MSVC 6.0 /O2 and Open Watcom.
+The stub vectors covered missing and malformed entries, short reads,
+address bounds and a mismatched tag. The stub-only altered-copy run
+caught 3 of 3 for the hand-over used in that build.
+The full upper-side altered-copy run caught 108 of 113. Five fragments
+from the parallel port and child changes were absent or repeated, and
+the old close-wait altered executable had to be stopped. The serial
+core's MSVC 6.0 run caught 124 of 124 and its upper-side leg caught 4 of 4.
+The unaltered serial core passed on MSVC 6.0, Open Watcom and WDK amd64.
+
+The Windows 98 DDK linker produced a 5,737-byte dynamic LE image
+`rdcusrpd.vxd`, SHA-256
+`97493ed891c4d862f8f1133d24d349935ee72be72ecb733fd84d5a51a11f8f55`.
+The DDB is export ordinal 1, with no device ID or service table.
+The build checked all inline dynalinks against the stub's list and both
+Windows 98 lists. The VxD build passed. The same invocation's x86 SYS
+import check reported four calls outside the SYS list
+(`IoInvalidateDeviceRelations`, `IoGetDeviceProperty`, `ObfReferenceObject`
+and `ZwSetValueKey`) from the child front end being developed alongside it.
+
+The floor lists use the retail Windows 98 first edition and Second
+Edition Setup CAB sets, starting at BASE4.CAB. For each edition, read the `VMM` module in
+`VMM32.VXD` and the standalone `VCOMM.VXD`. Follow the DDB service table
+pointer at offset 48 and its count at offset 52. Each listed slot is
+within the table and has a fixup to code. The public DDK gives the names
+for those VMM and VCOMM ordinals.
+
+| Edition | VMM32.VXD SHA-256 | VCOMM.VXD SHA-256 |
+| --- | --- | --- |
+| First | c243a63ab3e4b4c2ac20a93a3f80715e1f0cdacc24b392d0707dfd39866f7eec | f0c3ee591bca189d2b5fc84d4ff65675adca215d47cdd5a692b201fa831fc484 |
+| Second | c561abaf9510831a309bf587fc9973781277867f817ac4cc8a444450718486ad | 488dc5e0ec77daaa385036911f24ac70449392eeaffb273c12f5b2c33a7e0615 |
+
+The INF check passed. Five altered INFs each failed the check for the
+removed child model, destination, loader, driver or DCB entry.
+Registration through VCOMM, the DIOC result,
+unload refusal and registry hand-over behavior await a guest reading.
+
+## Child enumeration and VCOMM together
+
+The test kernel enumerated the PDOs with COM3 in SERIALCOMM and COM4
+under Enum already claimed. It read the name written in each child's
+hardware key and passed that name to DC_Initialize in both argument
+orders. VCOMM received one stable pointer for repeated adds of the same
+name. PortOpen reached the first adapter, the second adapter had its own
+number, and the first adapter recovered its number and opened again on
+the same USB port.
+
+The altered copies failed on the corresponding checks when the Enum
+scan counted the child's own claim as foreign, when DriverControl could
+not bind by the published name, when a bound devnode could adopt another
+slot's number, and when the entry validator accepted a tag with a subset
+of the published tag's bits. The unaltered upper-side suite passed
+134 NT, 2302 VCOMM and 5267 front-end checks per compiler leg.
+
+The upper-side run caught all 126 altered copies. The serial-core run
+caught all 125 core copies and its four upper-side copies. The x86
+and amd64 images and the port-driver VxD built. The x86 imports and
+VxD services passed the Windows 98 first edition and Second Edition
+checks, and the amd64 imports matched their list.
+
+## Child lifetime, COM identity and package contents
+
+The regressions failed on the original code. A child REMOVE deleted a
+PDO that BusRelations should still report. WAIT_WAKE succeeded. A
+first callback for a devnode whose COM5 had been edited to COM6 added
+the other child's port. An adopted edit left the old
+FriendlyName and SERIALCOMM value. Serial-less parents with equal
+location text collided, both across bus numbers and with identical
+reported properties. The aggregate collector omitted the stub from
+both the x86 image tree and its manifest.
+
+The corrected host tests repeat removal and start of the same live
+PDO, delete missing children after surprise removal or parent removal,
+and refuse WAIT_WAKE. They distinguish the two bus numbers and give
+colliding children separate instance ids and SERIALCOMM values. They
+refuse the edited first callback and unidentified devnodes, check the
+two registry values after a later edit, and reserve the adopted number
+against another allocation. The loader tests exercise the stub's
+registry reads.
+
+The unaltered upper-side suite passed 134 NT, 2325 VCOMM and 5934
+front-end checks per compiler leg, and caught all 130 altered copies.
+The serial suite caught all 125 core and 4 upper-side altered copies.
+The x86 and amd64 SYS images and the VxD built, and the applicable
+import and service checks passed.
+The aggregate self-test passed 11 cases, including rejection of a
+package missing the stub named by CopyFiles. A serial-only run of the
+collector with the built files staged both INFs, the SYS and the VxD
+with size and SHA-256 rows. The candidate 98 and ME and NT x86
+packages passed their CopyFiles and hash checks. The published release
+predates the port-driver stub. Guest behavior for these changes
+remains unread.
+
+## Child stop, restart and callback validation
+
+The fake kernel reproduced a blocking core close after a reported child's
+REMOVE, an open child's acceptance of QUERY_STOP, new opens after STOP,
+a duplicate claim through an edited COM number, a suffixed child after
+parent restart, and a stale mapping left behind with oversized data.
+The stub model accepted a callback when its image was absent. The INF
+check rejected the old INF header.
+
+The host tests pass for a closed child's QUERY_REMOVE, an active
+session's REMOVE and deferred close, child START, and final detach.
+They also cover the QUERY_STOP veto, reopening after START, reclaim of
+the same PDO and COM number before the child's final REMOVE, edits
+conflicting with SERIALCOMM or a modem or unplugged adapter, and
+name-only cleanup of stale mappings. The stub tests in that run covered absent callback pages and mismatched
+image identification. Question 1469 supersedes the callback validation
+used in that run. The upper-side suite passed 134 NT, 2339
+VCOMM and 6344 front-end checks per compiler leg. All 141 altered copies
+were caught, and the INF check caught an altered header.
+
+In both retail VMM images listed above, service slot 61h in device 1's
+table has a fixup to code. The Windows 98 DDK names that slot
+_CopyPageTable. The x86 and amd64 serial images and the VxD built and
+passed their import or service checks. The new checks were exercised
+on the build host.
+
+## Hand-over without a resident header (task 9.5, question 1469)
+
+Supplied Windows 98 SE and ME emulator logs showed zero `DriverStart`,
+`DriverSize` and `DriverSection`. No PE header was found below the callback.
+The loader retains the sections, so their flags and the image size are
+unavailable to the hand-over. The previous stub could not register the
+callback, and opening COM3 returned error 2.
+
+The host regression for a headerless image failed before the change on all
+three compiler legs. The front-end fixture starts with all three fields zero,
+checks the named device before publication, and feeds the resulting entry
+through the stub. The pure tests check entry version, size and magic, address
+bounds before page queries, absent probe and identity pages including spans
+across a page boundary, identity magic and relocated callback, changed probe
+bytes, an address reused by a different image, and a mismatched BootTag.
+
+The corrected host run passed 134 NT, 2394 VCOMM and 7406 front-end checks
+with zero failures on each of the three compiler legs. All 154 altered
+copies were caught. The serial core host suite also passed. The serial
+build produced the x86 and amd64 drivers and the VxD, passed the import
+and service checks, and placed `RdcuVpDriverControl` in `.text` and
+`VxIdentity` in `.rdata`. The corrected build has no guest reading.
+
+## Port driver LE object flags (task 9.5)
+
+The reported Windows 98 SE VXDLDR LoadDevice call returned error 11.
+The stub's prior LE object flags were 2045h, 2043h and 2041h. The
+serial build now uses the checked layout of record 0080. Its map lists
+.text, .data and .rdata in three objects.
+
+On the build host, test-vxd-link.ps1 reproduced acceptance of a stub
+fixture with 2043h on its data object. With the serial check in place,
+the same fixture was refused and the 2047h fixture passed. The serial
+upper-side suite with -NoMutants passed 134 NT, 2394 VCOMM and 7406
+front-end checks on each of three compiler legs.
+
+The serial build passed the service and import checks. The VxD linked
+with zero warnings. Reading its LE object table gave 2045h, 2047h and
+2045h, in that order. Loading this build and opening a port remain
+guest readings.
+
+## HKLM hand-over (task 9.5, question 1469)
+
+The new loader and front-end HKLM fixtures both failed on the previous
+implementation in each of the three host compiler legs. The corrected
+fixtures test the real publisher with a fake VMM registry. Begin clears
+the prior callback and tag, writes both values before the first child,
+and leaves no readable callback after either value write fails. The
+fixture calls the unload routine and observes both values removed. The
+stub refuses missing image pages, a reused address with different
+identity or probe bytes, and a prior tag even when the two registry
+values agree.
+
+Each of the three upper-side compiler legs passed 134 NT, 2435 VCOMM
+and 7462 front-end checks. All 156 altered copies were caught. The
+serial core suite passed all three compiler legs.
+
+The serial image build placed the callback in .text and the writable
+identity in .data. Both Windows 98 service floors and the x86 and amd64
+import checks passed. The updated rig built and its offline evidence
+selftest passed. The HKLM path still awaits a guest reading.
+
+## Guest readings on Windows 98 Second Edition and ME (task 9.5)
+
+Read in QEMU with UHCI and the base images w98se-nonusb and winme-stock-base, from the build of 74a3212d (the driver files `rdcuser.sys` 4205d246..., `rdcuser9.inf` 9e462dfe..., `rdcusrpd.vxd` 3ee75f56..., SHA-256 prefixes). An emulated FTDI adapter and two serial-less CDC adapters were plugged and removed by the host. Both systems gave the same result.
+
+- **Stock run, five boots (92 checks each):** the port driver stub loads, the Ports child starts with its friendly name and COM number, a 32-bit program opens it and echoes, the first and later opens, removal while open, replug identity (the same COM number returns, also for two serial-less adapters in the same socket), hold, remove and veto, and a 16-bit program: it opens the port, sets and reads the state, writes 22 bytes and reads them back, and closes it, with no fault.
+- **High COM number run (14 checks), no-continuity run (17) and trace run (38 checks):** passed.
+- **Collision run (15 checks):** a standard ISA COM3 is made by a registry import before the second boot (the system installs it from its own port INF); the adapter's port then takes another number, the echo works and the standard port keeps COM3.
+
+The first Windows 98 hand-over entries could not be read through the dynamic data key (values written there read back as error 1011), so the entry is published under the driver's own key in the local machine hive. The first 16-bit open froze the system with an invalid opcode at a low address: VCOMM calls `PortSetModemStatusShadow` with the port and the shadow address, and the side had read a third argument. In a 16-bit open on Windows 98 SE and ME, the shadow address was 35 bytes after the event word address in COMM.DRV's shared arena (record 0038, section 11.9).
+
+Host vectors cover the initial and later writes to a present shared page, fallback for NULL, a present page at the system boundary, a present page below the shared arena, and an absent shared page. They also check that the page query runs with interrupts enabled, that the client event mask is kept and that close detaches the old target.
+
+The shared-page initialization check failed with the old guard on all three
+upper-side compiler legs. With the fix, each leg passed 134 NT, 2517 VCOMM
+and 7462 front-end checks. All 162 altered copies were caught, including the
+copies that remove either bound, omit the page query, move it under the
+interrupt lock or leave the shadow attached at close. The serial core suite
+passed on MSVC 6.0, Open Watcom and WDK 7.1 amd64. The front-end and VCOMM probe
+builds passed their import checks.
+
+After the fix, from the build of 9a870f21 (`rdcuser.sys` SHA-256 prefix 809739c5), a 16-bit program on Windows 98 SE and ME opened a CDC adapter's port that mirrors DTR to DSR and RTS to DCD, took the event word from `SetCommEventMask` and read the modem status byte 35 bytes after it: with DTR set and cleared the byte was 176 and 146 on 98 SE and 186 and 146 on ME (bit 20h, DSR, followed), and with RTS set and cleared it was 146 and 24 on both (bit 80h, DCD, followed). Before the fix the byte stayed 0. The stock run (92 checks), the high COM number, no-continuity, trace and collision runs passed on both systems; one boot of the stock run on ME under software emulation (second phase) stopped with a page fault at 0187:BFF62170; it was seen once and not reproduced, and the same run repeated with hardware acceleration passed 92 of 92. Its log is kept with the job record of that run (`fdserial-me-stock-38`).
+
+A write fault on the standard COM1 seen on an earlier base image (win98-clean) came from that image, not from this driver; the two bases above do not show it.

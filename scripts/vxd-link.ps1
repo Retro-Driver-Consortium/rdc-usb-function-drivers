@@ -1,13 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
-function Assert-VxdLayout([string]$Image, [string]$Map) {
+function Assert-VxdObjectFlags([string]$Image, [byte[]]$Bytes, [long]$Table, [uint32]$Count) {
+    $flags = @(0x2045, 0x2047, 0x2045) # R X, R W X, R X; all preloaded and locked.
+    if ($Count -ne $flags.Count -or $Table -lt 0 -or $Table + 24 * $flags.Count -gt $Bytes.Length) {
+        throw "$Image does not have a three-object LE table"
+    }
+    for ($i = 0; $i -lt $flags.Count; $i++) {
+        if ([BitConverter]::ToUInt32($Bytes, $Table + 24 * $i + 8) -ne $flags[$i]) {
+            throw "$Image has unexpected flags for LE object $($i + 1)"
+        }
+    }
+}
+
+function Assert-VxdLayout([string]$Image, [string]$Map, [switch]$NoBss) {
     # LINK lists every segment under "Start Length Name Class". Check the
     # complete table, including each segment's extent in its LE object.
     $layout = @(
-        @{ Object = 1; Name = ".text"; Kind = "CODE" },
-        @{ Object = 2; Name = ".bss"; Kind = "DATA" },
-        @{ Object = 2; Name = ".data"; Kind = "DATA" },
+        @{ Object = 1; Name = ".text"; Kind = "CODE" }
+        if (-not $NoBss) { @{ Object = 2; Name = ".bss"; Kind = "DATA" } }
+        @{ Object = 2; Name = ".data"; Kind = "DATA" }
         @{ Object = 3; Name = ".rdata"; Kind = "DATA" }
     )
     $lines = [IO.File]::ReadAllLines($Map)
@@ -40,22 +52,17 @@ function Assert-VxdLayout([string]$Image, [string]$Map) {
     if ($le -lt 0x40 -or $le + 0xC4 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes, $le) -ne 0x454C) {
         throw "$Image has no LE header"
     }
-    $flags = @(0x2045, 0x2047, 0x2045) # R X, R W X, R X; all preloaded and locked.
     $table = $le + [BitConverter]::ToUInt32($bytes, $le + 0x40)
-    if ([BitConverter]::ToUInt32($bytes, $le + 0x44) -ne $flags.Count -or
-        $table -lt $le + 0xC4 -or $table + 24 * $flags.Count -gt $bytes.Length) {
-        throw "$Image does not have a three-object LE table"
-    }
-    for ($i = 0; $i -lt $flags.Count; $i++) {
-        $entry = $table + 24 * $i
-        if ([BitConverter]::ToUInt32($bytes, $entry + 8) -ne $flags[$i] -or
-            [BitConverter]::ToUInt32($bytes, $entry) -lt $ends[$i]) {
-            throw "$Image has unexpected flags or size for LE object $($i + 1)"
+    if ($table -lt $le + 0xC4) { throw "$Image has an invalid LE object table offset" }
+    Assert-VxdObjectFlags $Image $bytes $table ([BitConverter]::ToUInt32($bytes, $le + 0x44))
+    for ($i = 0; $i -lt $ends.Count; $i++) {
+        if ([BitConverter]::ToUInt32($bytes, $table + 24 * $i) -lt $ends[$i]) {
+            throw "$Image has unexpected size for LE object $($i + 1)"
         }
     }
 }
 
-function Link-CheckedVxd([string]$Linker, [string]$Image, [string]$Map, [string[]]$Arguments) {
+function Link-CheckedVxd([string]$Linker, [string]$Image, [string]$Map, [string[]]$Arguments, [switch]$NoBss) {
     $checked = $false
     $stem = Join-Path ([IO.Path]::GetDirectoryName($Image)) ([IO.Path]::GetFileNameWithoutExtension($Image))
     try {
@@ -66,7 +73,7 @@ function Link-CheckedVxd([string]$Linker, [string]$Image, [string]$Map, [string[
             "/MAP:$Map", "/OUT:$Image") + $Arguments))
         $warnings = @($diagnostics | Where-Object { $_ -match '\bwarning\s+LNK' })
         if ($warnings.Count) { throw ($warnings -join [Environment]::NewLine) }
-        Assert-VxdLayout $Image $Map
+        Assert-VxdLayout $Image $Map -NoBss:$NoBss
         $checked = $true
     } finally {
         foreach ($path in @("$stem.lib", "$stem.exp")) {

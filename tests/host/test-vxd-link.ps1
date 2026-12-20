@@ -43,6 +43,53 @@ function Reject([scriptblock]$Action, [string]$Reason) {
     throw "accepted fault: $Reason"
 }
 
+# Load the serial build's image check without running its build.
+$build = Join-Path $PSScriptRoot "..\..\scripts\build-srfe.ps1"
+$tokens = $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($build, [ref]$tokens, [ref]$errors)
+$check = $ast.Find({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq "Check-Vxd"
+}, $false)
+$checkStub = {
+    $buildScripts = Split-Path -Parent $build
+    . ([scriptblock]::Create($check.Extent.Text.Replace('$PSScriptRoot', '$buildScripts')))
+    Check-Vxd $image $sdkVersion
+}
+
+# A dynamic serial stub with the DDB in object 2 and one page per object.
+$pages = $table + 72
+$entry = $pages + 12
+$data = $entry + 10
+$pageSize = 128
+$stub = New-Object byte[] ($data + 3 * $pageSize)
+$good.CopyTo($stub, 0)
+foreach ($field in @{
+    0x10 = 0x38000; 0x28 = $pageSize; 0x48 = $pages - $le
+    0x5c = $entry - $le; 0x80 = $data
+}.GetEnumerator()) {
+    [BitConverter]::GetBytes([uint32]$field.Value).CopyTo($stub, $le + $field.Key)
+}
+$stub[$entry] = 1
+$stub[($entry + 1)] = 3
+$stub[($entry + 2)] = 2
+foreach ($i in 0, 1, 2) {
+    $stub[($table + 24 * $i)] = $pageSize
+    $stub[($table + 24 * $i + 12)] = $i + 1
+    $stub[($pages + 4 * $i + 2)] = $i + 1
+}
+$ddb = $data + $pageSize
+$sdkVersion = [uint16]0x040a
+[BitConverter]::GetBytes($sdkVersion).CopyTo($stub, $ddb + 4)
+[Text.Encoding]::ASCII.GetBytes("RDCUSRPD").CopyTo($stub, $ddb + 12)
+$at = $data
+foreach ($id in 0x00010061, 0x000100C2, 0x00010148, 0x00010149, 0x00010151, 0x002B0001) {
+    $stub[$at] = 0xcd
+    $stub[($at + 1)] = 0x20
+    [BitConverter]::GetBytes($id).CopyTo($stub, $at + 2)
+    $at += 6
+}
+
 # Stub the native link wrapper to exercise warning handling and cleanup.
 function Run([string]$Exe, [string[]]$Arguments) {
     if ($Exe -cne "fixture-link" -or $Arguments -notcontains "/OUT:$image" -or
@@ -55,10 +102,29 @@ function Run([string]$Exe, [string[]]$Arguments) {
 }
 
 try {
+    [IO.File]::WriteAllBytes($image, $stub)
+    & $checkStub
+    $bad = $stub.Clone()
+    foreach ($version in 0, 0x0400) {
+        [BitConverter]::GetBytes([uint16]$version).CopyTo($bad, $ddb + 4)
+        [IO.File]::WriteAllBytes($image, $bad)
+        Reject $checkStub "DDB_SDK_Version"
+    }
+
+    $stub[($table + 24 + 8)] = 0x43
+    [IO.File]::WriteAllBytes($image, $stub)
+    Reject $checkStub "flags for LE object 2"
+
     [IO.File]::WriteAllLines($map, $rows)
     $warn = $false
     Link-CheckedVxd "fixture-link" $image $map @()
     if (-not (Test-Path -LiteralPath $image)) { throw "accepted link lost the image" }
+
+    $stubRows = $rows[0..1] + ($rows[3] -replace '0002:00000008', '0002:00000000') + $rows[4..5]
+    [IO.File]::WriteAllLines($map, $stubRows)
+    Link-CheckedVxd "fixture-link" $image $map @() -NoBss
+    Reject { Assert-VxdLayout $image $map } "unexpected segment"
+    [IO.File]::WriteAllLines($map, $rows)
 
     $bad = $good.Clone()
     $bad[($le + 0x44)] = 2
@@ -68,7 +134,7 @@ try {
     $bad = $good.Clone()
     $bad[($table + 24 + 8)] = 0x43
     [IO.File]::WriteAllBytes($image, $bad)
-    Reject { Assert-VxdLayout $image $map } "flags or size for LE object 2"
+    Reject { Assert-VxdLayout $image $map } "flags for LE object 2"
 
     [IO.File]::WriteAllBytes($image, $good)
     [IO.File]::WriteAllLines($map, ($rows -replace '0003:', '0002:'))
@@ -83,7 +149,7 @@ try {
     foreach ($file in $image, $lib, $exp) {
         if (Test-Path -LiteralPath $file) { throw "failed link left $file" }
     }
-    Write-Host "VxD link checks: valid layout accepted, five faults caught"
+    Write-Host "VxD link checks: valid layout accepted, nine faults caught"
 } finally {
     foreach ($file in $image, $map, $lib, $exp) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
