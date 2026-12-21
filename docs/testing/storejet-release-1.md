@@ -6,7 +6,7 @@ The device was a physical Transcend StoreJet (`174C:5106`) passed
 through by QEMU's `usb-host` to Windows guests. Each row is a single
 emulator reading. The [maintainers' StoreJet decision](../roadmap.md#storejet-release-1-acceptance)
 accepted the Bulk-Only result and closed the StoreJet item for release 1.
-Streamed SuperSpeed UAS is deferred to [release 2 task 4.8](../roadmap-release-2.md#phase-4---uas).
+Streamed SuperSpeed UAS was to be read in release 2 task 4.8, dropped for release 2 by the maintainers ([roadmap](../roadmap.md)).
 Question 1341 closed task 4.3-R on the [S4 emulator readings with the StoreJet model](uas-front-end.md#guest-power-readings-task-43-r).
 
 ## Streamless UAS over USB 2.0

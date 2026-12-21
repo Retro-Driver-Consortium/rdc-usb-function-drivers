@@ -11,6 +11,7 @@ UCHAR   FakeSrDevice[18];
 UCHAR   FakeSrConfig[1024];
 ULONG   FakeSrConfigLength;
 FAKE_SR FakeSr;
+void (*FakeSrOnControl)(const UCHAR *setup);
 
 static void Dev(USHORT vid, USHORT pid, USHORT usb, USHORT bcd, UCHAR cls)
 {
@@ -89,6 +90,15 @@ void FakeSrFtdi(USHORT bcd)
     Ep(0x02, 2, 64, 0);
 }
 
+void FakeSrFtdiDual(USHORT bcd)
+{
+    FakeSrFtdi(bcd);
+    FakeSrDevice[10] = 0x10;
+    If(1, 0, 2, 0xFF, 0xFF);
+    Ep(0x82, 2, 64, 0);
+    Ep(0x03, 2, 64, 0);
+}
+
 void FakeSrPl2303(USHORT bcd_usb, USHORT bcd, UCHAR cls)
 {
     Dev(0x067B, 0x2303, bcd_usb, bcd, cls);
@@ -124,6 +134,47 @@ void FakeSrCh34x(UCHAR version)
     Ep(0x82, 2, 32, 0);
     Ep(0x02, 2, 32, 0);
     Ep(0x81, 3, 8, 1);
+}
+
+void FakeSrOti(void)
+{
+    static const UCHAR status[] = { 0x9C, 0, 3, 0x43, 0x4C, 9, 0x1A, 0 };
+    Dev(0x0EA0, 0x6858, 0x0110, 0x0100, 0);
+    If(0, 0, 3, 0xFF, 0);
+    Ep(0x81, 2, 64, 0);
+    Ep(0x02, 2, 64, 0);
+    Ep(0x83, 3, 8, 1);
+    memcpy(FakeSr.OtiStatus, status, sizeof(status));
+}
+
+void FakeSrMosAt(USHORT pid, UCHAR iface, UCHAR serialIndex)
+{
+    static const UCHAR in[] = { 0x81, 0x84, 0x85, 0x86 };
+    static const UCHAR out[] = { 0x02, 0x05, 0x06, 0x07 };
+    int i, pairs = pid == 0x7820 || pid == 0x7840 ? 4 : 2;
+
+    Dev(0x9710, pid, 0x0110, 0x0100, 0);
+    FakeSrDevice[16] = serialIndex;
+    If(iface, 0, (UCHAR)(2 * pairs + 1), 0xFF, 0);
+    for (i = 0; i < pairs; i++) {
+        Ep(in[i], 2, 64, 0);
+        Ep(out[i], 2, 64, 0);
+    }
+    Ep(0x83, 3, 8, 1);
+}
+
+void FakeSrMos(USHORT pid)
+{
+    FakeSrMosAt(pid, 0, 0);
+}
+
+void FakeSrMct(void)
+{
+    Dev(0x0711, 0x0230, 0x0110, 0x0102, 0);
+    If(0, 0, 3, 0, 0);
+    Ep(0x83, 3, 2, 2);
+    Ep(0x02, 2, 32, 0);
+    Ep(0x81, 3, 64, 2);
 }
 
 static void FakeSrCh34xControl(const UCHAR *setup)
@@ -183,16 +234,56 @@ void FakeSrControl(const UCHAR *setup, const void *buffer, ULONG length)
     if ((setup[0] & 0x80) == 0 && length != 0)
         memcpy(r->Data, buffer, length < 16 ? length : 16);
     FakeSr.Count++;
+    if (FakeSrOnControl != NULL)
+        FakeSrOnControl(setup);
     FakeLe.ControlInLength = length < sizeof(FakeLe.ControlIn) ? length : sizeof(FakeLe.ControlIn);
     memset(FakeLe.ControlIn, 0, sizeof(FakeLe.ControlIn));
     if (setup[0] == 0xC0 && setup[1] == 0xFF)
         FakeLe.ControlIn[0] = FakeSr.PartNum;
+    if (setup[0] == 0xC1 && setup[1] == 0x10) {
+        FakeLe.ControlIn[0] = FakeSr.CommErrors;
+        FakeSr.CommErrors = 0;
+    }
     if (setup[0] == 0xC1 && setup[1] == 0x08)
         FakeLe.ControlIn[0] = FakeSr.ModemStatus;
     if (FakeSrDevice[8] == 0x86 && FakeSrDevice[9] == 0x1A)
         FakeSrCh34xControl(setup);
-    if (FakeSr.FailAll || (FakeSr.FailAt != 0 && --FakeSr.FailAt == 0))
+    if (FakeSrDevice[8] == 0xA0 && FakeSrDevice[9] == 0x0E) {
+        if (setup[0] == 0xC0 && setup[1] == 1 && length == 8)
+            memcpy(FakeLe.ControlIn, FakeSr.OtiStatus, 8);
+        if (setup[0] == 0x40 && setup[1] == 0 && length == 8 && !FakeSr.OtiDelayEcho)
+            memcpy(FakeSr.OtiStatus, buffer, 8);
+        if (setup[0] == 0xC1 && setup[1] == 0 && length == 1) {
+            FakeLe.ControlIn[0] = FakeSr.OtiDeny;
+            if (FakeSr.OtiShortCheck)
+                FakeLe.ControlInLength = 0;
+        }
+    }
+    if (FakeSrDevice[8] == 0x10 && FakeSrDevice[9] == 0x97 && setup[4] == 8) {
+        if (setup[0] == 0x40 && setup[1] == 0x0E)
+            FakeSr.MosSp = setup[2];
+        if (setup[0] == 0xC0 && setup[1] == 0x0D)
+            FakeLe.ControlIn[0] = FakeSr.MosSp;
+    }
+    if (FakeSrDevice[8] == 0x10 && FakeSrDevice[9] == 0x97 &&
+        setup[0] == 0xC0 && setup[1] == 0x0D && setup[3] != 0 && setup[3] <= 4) {
+        if (setup[4] == 6)
+            FakeLe.ControlIn[0] = FakeSr.MosMsr[setup[3]];
+        if (setup[4] == 5)
+            FakeLe.ControlIn[0] = FakeSr.MosLsr[setup[3]];
+    }
+    if (setup[0] == 0x40 && setup[1] == 0xFE && setup[4] == 2)
+        FakeSr.ArkDma = (BOOLEAN)((setup[2] & 8) != 0);
+    if (FakeSr.FinShortClock && setup[0] == 0xC0 && setup[1] == 0xA0 &&
+        setup[2] == 6 && setup[3] == 1)
+        FakeLe.ControlInLength = 0;
+    if (FakeSr.DelayAt && --FakeSr.DelayAt == 0)
+        FakeLe.ControlDelay = 1;
+    if (FakeSr.FailAll || (FakeSr.FailAt != 0 && --FakeSr.FailAt == 0)) {
         FakeLe.ControlStatus = RDCUCL_E_STALL;
+        FakeSr.FailAt = FakeSr.FailAgain;
+        FakeSr.FailAgain = 0;
+    }
 }
 
 BOOLEAN FakeSrIs(ULONG n, ULONG type, ULONG req, ULONG value, ULONG index, ULONG length)

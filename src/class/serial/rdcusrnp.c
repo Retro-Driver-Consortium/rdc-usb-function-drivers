@@ -183,7 +183,8 @@ long RdcuSrNtSetHandflow(AC_DCB *dcb, unsigned long *mask, const RDCUSR_NT_HANDF
     unsigned long bits;
 
     if ((ctl & RDCUSR_NT_CONTROL_INVALID) != 0 || (flow & RDCUSR_NT_FLOW_INVALID) != 0 ||
-        (ctl & RDCUSR_NT_DTR_MASK) == RDCUSR_NT_DTR_MASK || hf->XonLimit < 0 || hf->XoffLimit < 0) {
+        (ctl & RDCUSR_NT_DTR_MASK) == RDCUSR_NT_DTR_MASK ||
+        (unsigned long)hf->XonLimit > RDCUSR_NT_RXRING || (unsigned long)hf->XoffLimit > RDCUSR_NT_RXRING) {
         return AC_IE_INVALIDPARAM;
     }
     bits = dcb->BitMask & ~(AC_U32)NP_HF_BITS;
@@ -343,7 +344,7 @@ void RdcuSrNtProps(const UCIF_LIMITS *l, unsigned long caps, RDCUSR_NT_COMMPROP 
     cp->ProvCapabilities = RDCUSR_NT_PCF_DTRDSR | RDCUSR_NT_PCF_CD | RDCUSR_NT_PCF_PARITY_CHECK |
                            RDCUSR_NT_PCF_XONXOFF | RDCUSR_NT_PCF_SETXCHAR | RDCUSR_NT_PCF_TOTALTIMEOUTS |
                            RDCUSR_NT_PCF_INTTIMEOUTS;
-    if (caps & UCIF_CAP_FLOW) {
+    if ((caps & (UCIF_CAP_FLOW | UCIF_CAP_NORTS)) == UCIF_CAP_FLOW) {
         cp->ProvCapabilities |= RDCUSR_NT_PCF_RTSCTS;
     }
     cp->SettableParams = RDCUSR_NT_SP_PARITY | RDCUSR_NT_SP_BAUD | RDCUSR_NT_SP_DATABITS |

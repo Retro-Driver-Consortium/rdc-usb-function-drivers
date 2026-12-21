@@ -30,6 +30,8 @@
  *                        after=N"): on Windows 95 the port is added when
  *                        the adapter starts, which may come after the
  *                        shell has started this program
+ *   rdcusrss ports PHASE [FILE]   read the Ports child and its class and map;
+ *                                optionally write its selected COM name
  *   rdcusrss note TEXT   "SR TEXT", the rig's mark
  *
  * A port is opened as \\.\NAME on Windows NT and as NAME on Windows 95,
@@ -482,6 +484,165 @@ static int CmdWait(const char *name, DWORD most)
     return 0;
 }
 
+/* A registry snapshot of the installer-owned Ports child on Windows 9x. */
+typedef DWORD (WINAPI *PORTLOCATE)(DWORD *, char *, DWORD);
+typedef DWORD (WINAPI *PORTSTATUS)(DWORD *, DWORD *, DWORD, DWORD);
+
+static const char PortsRoot[] = "System\\CurrentControlSet\\Services\\Class\\Ports";
+
+static int PortValue(HKEY key, const char *name, char *data, DWORD capacity)
+{
+    DWORD type, size = capacity - 1, i;
+    LONG rc = RegQueryValueExA(key, name, NULL, &type, (BYTE *)data, &size);
+
+    Put("VALUE "); Put(name);
+    if (rc) {
+        Kv("rc", rc); Put("\r\n");
+        data[0] = 0;
+        return 0;
+    }
+    Kv("type", type); Put(" data=");
+    data[size] = 0;
+    if (type == REG_SZ) Put(data);
+    else for (i = 0; i < size; i++) {
+        unsigned byte = (BYTE)data[i];
+        char hex[3];
+        hex[0] = "0123456789ABCDEF"[byte >> 4];
+        hex[1] = "0123456789ABCDEF"[byte & 15];
+        hex[2] = 0;
+        Put(hex);
+    }
+    Put("\r\n");
+    return type == REG_SZ;
+}
+
+static void PortValues(HKEY key)
+{
+    char name[256], data[512];
+    DWORD i, size;
+    LONG rc;
+
+    for (i = 0; ; i++) {
+        size = sizeof(name);
+        rc = RegEnumValueA(key, i, name, &size, NULL, NULL, NULL, NULL);
+        if (rc == ERROR_NO_MORE_ITEMS) break;
+        if (rc) { Put("ENUM-VALUE"); Kv("rc", rc); Put("\r\n"); break; }
+        PortValue(key, name, data, sizeof(data));
+    }
+}
+
+static int PortChild(HKEY key, const char *instance, PORTLOCATE locate, PORTSTATUS status, char *port)
+{
+    char id[280], path[340], data[256], driver[256];
+    DWORD node, flags, problem, rc;
+    HKEY software;
+    const char *digit;
+    int bound, isPorts, haveName;
+
+    lstrcpyA(id, "RDCUSER\\PORT\\");
+    lstrcatA(id, instance);
+    Put("DEV "); Put(id); Put("\r\n");
+    isPorts = PortValue(key, "Class", data, sizeof(data)) && !lstrcmpiA(data, "Ports");
+    haveName = PortValue(key, "PortName", port, 32);
+    PortValue(key, "FriendlyName", data, sizeof(data));
+    PortValue(key, "Problem", data, sizeof(data));
+    PortValue(key, "StatusFlags", data, sizeof(data));
+    rc = locate ? locate(&node, id, 0) : ERROR_PROC_NOT_FOUND;
+    Put("LOCATE"); Kv("rc", rc); Put("\r\n");
+    if (!rc) {
+        rc = status ? status(&flags, &problem, node, 0) : ERROR_PROC_NOT_FOUND;
+        if (!rc) { Put("STATUS "); PutU(flags); Kv("problem", problem); Put("\r\n"); }
+        else { Put("CM-STATUS"); Kv("rc", rc); Put("\r\n"); }
+    }
+    if (!PortValue(key, "Driver", driver, sizeof(driver)) ||
+        lstrlenA(driver) < 7 || driver[5] != '\\') return 0;
+    driver[5] = 0;
+    if (lstrcmpiA(driver, "Ports")) return 0;
+    lstrcpyA(path, PortsRoot);
+    lstrcatA(path, "\\");
+    lstrcatA(path, driver + 6);
+    rc = RegOpenKeyA(HKEY_LOCAL_MACHINE, path, &software);
+    Put("CLASS-OPEN"); Kv("rc", rc); Put("\r\n");
+    if (rc) return 0;
+    Put("CLASS-KEY "); Put(path); Put("\r\n");
+    bound = PortValue(software, "DevLoader", data, sizeof(data)) && !lstrcmpiA(data, "*vcomm");
+    bound = (PortValue(software, "PortDriver", data, sizeof(data)) && !lstrcmpiA(data, "rdcusrpd.vxd")) && bound;
+    PortValue(software, "InfPath", data, sizeof(data));
+    PortValue(software, "ProviderName", data, sizeof(data));
+    if (!haveName) {
+        haveName = PortValue(software, "PortName", port, 32);
+    }
+    RegCloseKey(software);
+    if (!isPorts || !bound || !haveName || lstrlenA(port) < 4 || lstrlenA(port) > 6)
+        return 0;
+    for (digit = port + 3; *digit >= '0' && *digit <= '9'; digit++) {}
+    return !*digit && (port[0] == 'C' || port[0] == 'c') &&
+           (port[1] == 'O' || port[1] == 'o') && (port[2] == 'M' || port[2] == 'm') &&
+           Number(port + 3) >= 3;
+}
+
+static int CmdPorts(const char *phase, const char *selection)
+{
+    HMODULE cfg = LoadLibraryA("CFGMGR32.DLL");
+    PORTLOCATE locate = cfg ? (PORTLOCATE)GetProcAddress(cfg, "CM_Locate_DevNodeA") : NULL;
+    PORTSTATUS status = cfg ? (PORTSTATUS)GetProcAddress(cfg, "CM_Get_DevNode_Status") : NULL;
+    char instance[256], port[32], selected[32];
+    DWORD i, written, length;
+    unsigned matches = 0;
+    HKEY root, key;
+    LONG rc;
+    HANDLE file;
+
+    if (selection) DeleteFileA(selection);
+    Put("SERPORTS "); Put(phase); Put(" BEGIN\r\n");
+    rc = RegOpenKeyA(HKEY_LOCAL_MACHINE, "Enum\\RDCUSER\\PORT", &root);
+    if (!rc) {
+        for (i = 0; ; i++) {
+            rc = RegEnumKeyA(root, i, instance, sizeof(instance));
+            if (rc) break;
+            rc = RegOpenKeyA(root, instance, &key);
+            if (rc) break;
+            if (PortChild(key, instance, locate, status, port)) {
+                lstrcpyA(selected, port);
+                matches++;
+            }
+            RegCloseKey(key);
+        }
+        RegCloseKey(root);
+    }
+    /* A missing branch represents an empty enumeration on a fresh system. */
+    Put("ENUM"); Kv("rc", rc == ERROR_FILE_NOT_FOUND || rc == ERROR_NO_MORE_ITEMS ? 0 : rc); Put("\r\n");
+    rc = RegOpenKeyA(HKEY_LOCAL_MACHINE, PortsRoot, &root);
+    Put("PORTS-CLASS"); Kv("rc", rc); Put("\r\n");
+    if (!rc) {
+        PortValues(root);
+        for (i = 0; !RegEnumKeyA(root, i, instance, sizeof(instance)); i++) {
+            if (!RegOpenKeyA(root, instance, &key)) {
+                Put("PORTS-KEY "); Put(instance); Put("\r\n");
+                PortValues(key);
+                RegCloseKey(key);
+            }
+        }
+        RegCloseKey(root);
+    }
+    rc = RegOpenKeyA(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM", &root);
+    Put("SERIALCOMM"); Kv("rc", rc); Put("\r\n");
+    if (!rc) { PortValues(root); RegCloseKey(root); }
+    Put("SERPORTS "); Put(phase); Put(" END\r\n");
+    if (cfg) FreeLibrary(cfg);
+    if (!selection || matches != 1) return 0;
+    file = CreateFileA(selection, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 1;
+    lstrcpyA(instance, "@SET RP=");
+    lstrcatA(instance, selected);
+    lstrcatA(instance, "\r\n");
+    length = lstrlenA(instance);
+    rc = WriteFile(file, instance, length, &written, NULL) && written == length;
+    CloseHandle(file);
+    if (!rc) DeleteFileA(selection);
+    return !rc;
+}
+
 void __cdecl mainCRTStartup(void)
 {
     int rc = 2, a = 1;
@@ -496,12 +657,14 @@ void __cdecl mainCRTStartup(void)
     if (g_Argc >= a + 2 && Eq(g_Argv[a], "sess")) rc = CmdSess(g_Argv[a + 1]);
     else if (g_Argc >= a + 2 && Eq(g_Argv[a], "gone")) rc = CmdGone(g_Argv[a + 1]);
     else if (g_Argc >= a + 3 && Eq(g_Argv[a], "wait")) rc = CmdWait(g_Argv[a + 1], Number(g_Argv[a + 2]));
+    else if (g_Argc >= a + 2 && Eq(g_Argv[a], "ports"))
+        rc = CmdPorts(g_Argv[a + 1], g_Argc >= a + 3 ? g_Argv[a + 2] : NULL);
     else if (g_Argc >= a + 2 && Eq(g_Argv[a], "note")) {
         Put("SR ");
         Put(g_Argv[a + 1]);
         Put("\r\n");
         rc = 0;
-    } else Put("usage: rdcusrss [-o NAME] sess NAME | gone NAME | wait NAME SECONDS | note TEXT\r\n");
+    } else Put("usage: rdcusrss [-o NAME] sess NAME | gone NAME | wait NAME SECONDS | ports PHASE [FILE] | note TEXT\r\n");
     if (g_Out != std) CloseHandle(g_Out);
     ExitProcess((UINT)rc);
 }

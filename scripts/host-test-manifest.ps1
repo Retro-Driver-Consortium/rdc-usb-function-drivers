@@ -16,6 +16,69 @@ function Assert-HostTestManifest([string]$Image) {
 # caught (with a "timed out" note), and the unaltered program fails.
 $HostTestTimedOutCode = -2
 
+# The ids of the processes below a process, from a snapshot of the system's
+# process table (no WMI and no taskkill /T, both of which a network logon, such
+# as a program started by the ssh service, may be refused). A process counts as
+# a descendant when its parent id names one already found and it started no
+# earlier than that parent, so an id the system has given out again is not taken.
+if (-not ("RdcuProcTree" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class RdcuProcTree {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PROCESSENTRY32 {
+        public uint dwSize, cntUsage, th32ProcessID; public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID, cntThreads, th32ParentProcessID; public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExeFile;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32First(IntPtr h, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool Process32Next(IntPtr h, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static Dictionary<uint, uint> Parents() {
+        var map = new Dictionary<uint, uint>();
+        IntPtr h = CreateToolhelp32Snapshot(2, 0);
+        if (h == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var e = new PROCESSENTRY32(); e.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+            for (bool ok = Process32First(h, ref e); ok; ok = Process32Next(h, ref e)) map[e.th32ProcessID] = e.th32ParentProcessID;
+        } finally { CloseHandle(h); }
+        return map;
+    }
+}
+"@
+}
+
+function Stop-HostTestTree([System.Diagnostics.Process]$Root) {
+    # Kills the children, grandchildren and so on of $Root, the deepest first,
+    # then $Root. A child that cannot be opened (already gone) is skipped.
+    $parents = [RdcuProcTree]::Parents()
+    $found = New-Object System.Collections.Generic.List[int]
+    $started = @{ [int]$Root.Id = $Root.StartTime }
+    $queue = New-Object System.Collections.Generic.Queue[int]
+    $queue.Enqueue([int]$Root.Id)
+    while ($queue.Count -gt 0) {
+        $at = $queue.Dequeue()
+        foreach ($pair in $parents.GetEnumerator()) {
+            if ([int]$pair.Value -ne $at -or $started.ContainsKey([int]$pair.Key)) { continue }
+            try {
+                $child = [System.Diagnostics.Process]::GetProcessById([int]$pair.Key)
+                try { $st = $child.StartTime } finally { $child.Dispose() }
+            } catch { continue }
+            if ($st -lt $started[$at]) { continue }
+            $started[[int]$pair.Key] = $st
+            $found.Add([int]$pair.Key)
+            $queue.Enqueue([int]$pair.Key)
+        }
+    }
+    for ($i = $found.Count - 1; $i -ge 0; $i--) {
+        try { $c = [System.Diagnostics.Process]::GetProcessById($found[$i]); try { $c.Kill() } finally { $c.Dispose() } } catch { }
+    }
+}
+
 # One argument of a command line, quoted as the C runtime reads it back.
 function ConvertTo-HostTestArgument([string]$Value) {
     if ($Value -ne "" -and $Value -notmatch '[\s"]') { return $Value }
@@ -81,12 +144,10 @@ function Invoke-HostTestImage {
         } else {
             $timedOut = $true
             $code = $HostTestTimedOutCode
-            # The program and its children, by its id alone; the tree kill has
-            # its own time, and the root is killed whatever it says.
-            try {
-                $tk = Start-Process -FilePath (Join-Path $env:SystemRoot "System32\taskkill.exe") -ArgumentList "/PID", $proc.Id, "/T", "/F" -WindowStyle Hidden -PassThru
-                if (-not $tk.WaitForExit(20000)) { try { $tk.Kill() } catch { } }
-            } catch { }
+            # The program's children first, found by their parent ids (the
+            # children of a program that ended are no longer found, and are not
+            # ours to find), then the program itself, whatever the tree kill says.
+            try { Stop-HostTestTree $proc } catch { }
             try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
             if (-not $proc.WaitForExit(10000)) {
                 throw "Invoke-HostTestImage: $(Split-Path -Leaf $Image) ran past $TimeoutSec seconds and could not be killed"

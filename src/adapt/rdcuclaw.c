@@ -3511,7 +3511,9 @@ static void AwUnmark(RDCUCL_PIPE *p)
     KIRQL irql;
 
     KeAcquireSpinLock(&dev->Lock, &irql);
-    if (p->Au.State == RDCUCL_AU_P_DRAINING) {
+    /* The device reset owns the drain mark from ResetBegin through close. */
+    if (p->Au.State == RDCUCL_AU_P_DRAINING &&
+        dev->Phase != AW_RESET_BEGIN && dev->Phase != AW_RESET_CLOSE) {
         p->Au.State = p->Kept ? RDCUCL_AU_P_HELD : RDCUCL_AU_P_OPEN;
     }
     KeReleaseSpinLock(&dev->Lock, irql);

@@ -793,6 +793,148 @@ static void TestCaptureFrames(void)
 /* WINUSB 1.4-pre's growing queue (record 0043, section 5): a schedule that
    ran dry keeps one more transfer queued, up to the most allocated; off,
    the queue stays as planned. */
+static RDCUAU_ES_PLAN HostPlan;
+static RDCUCL_STATUS AdmitPlan(PVOID context, RDCUAU_ES_PLAN *plan)
+{
+    CHECK(context == &HostPlan && ClFhMemLive == 1, "admit: correct context, buffer allocated");
+    CHECK(plan->DataPipe != NULL && plan->DataPipe == Es.DataPipe &&
+          plan->FbPipe == Es.FbPipe &&
+          PipesOpen() == (Es.Cfg.FbEp != NULL ? 2UL : 1UL) &&
+          (plan->FbPipe != NULL) == (Es.Cfg.FbEp != NULL),
+          "admit: open data and optional feedback handles");
+    CHECK(FakeLe.Dev.Alt[Es.Cfg.Interface] == 1 && FakeLe.Generation == 0,
+          "admit: alternate selected and nothing submitted");
+    HostPlan = *plan;
+    return RDCUCL_E_NOBW;
+}
+
+static void TestHostPlan(void)
+{
+    RDCUAU_ES_CFG c;
+    RDCUCL_PIPE *p;
+    UCHAR config[sizeof(Config)];
+    ULONG hs, iv, span, queue, wait;
+    static const ULONG HighPackets[] = { 32, 16, 8, 8 };
+
+    for (hs = 0; hs < 2; hs++) {
+        for (iv = 1; iv <= 4; iv++) {
+            Setup();
+            Cfg(&c, 1);
+            memcpy(config, Config, sizeof(config));
+            config[EP_IN + 6] = (UCHAR)iv;
+            FakeLe.Config = config;
+            c.DataEp = config + EP_IN;
+            c.HighSpeed = hs;
+            FakeLe.Dev.Speed = hs ? RDCUCL_SPEED_HIGH : RDCUCL_SPEED_FULL;
+            c.Admit = AdmitPlan;
+            c.Context = &HostPlan;
+            CHECK(Check1047(&c) == RDCUCL_OK && Start(&c) == RDCUCL_E_NOBW,
+                  "admit: callback status passes through");
+            span = ((hs ? HighPackets[iv - 1] * 125UL : 4000UL) << (iv - 1));
+            queue = (32000 + span - 1) / span;
+            if (queue < 2)
+                queue = 2;
+            CHECK(HostPlan.Packets == (hs ? HighPackets[iv - 1] : 4) &&
+                  HostPlan.SpanUs == span && HostPlan.Queue == queue && HostPlan.QueueMax == queue,
+                  "zero host knobs keep the original plan");
+            CHECK(HostPlan.TransferBytes == 200 * HostPlan.Packets &&
+                  HostPlan.MemoryBytes == queue * HostPlan.TransferBytes &&
+                  HostPlan.Interval == iv && HostPlan.HighSpeed == hs && HostPlan.Capacity == 200,
+                  "admit: plan describes the endpoint and all allocated bytes");
+            CHECK(ClFhMemLive == 0 && PipesOpen() == 0 && FakeLe.Generation == 0,
+                  "refusal frees the allocation, closes the pipe and submits nothing");
+            CHECK(Release(&wait) == RDCUCL_OK && wait == 2000 && FakeLe.Dev.Alt[2] == 1,
+                  "refusal paces the alternate release");
+            Advance(wait);
+            CHECK(Release(&wait) == RDCUCL_OK && wait == 0 && FakeLe.Dev.Alt[2] == 0,
+                  "refusal gives the alternate back");
+            Finish(__LINE__);
+        }
+    }
+
+    Setup();
+    Cfg(&c, 0);
+    c.Admit = AdmitPlan;
+    c.Context = &HostPlan;
+    CHECK(Start(&c) == RDCUCL_E_NOBW && HostPlan.FbPipe != NULL,
+          "refusal with feedback sees both handles");
+    CHECK(ClFhMemLive == 0 && PipesOpen() == 0 && FakeLe.Generation == 0,
+          "refusal with feedback closes both pipes and frees memory without submitting");
+    CHECK(Release(&wait) == RDCUCL_OK && wait == 2000 && FakeLe.Dev.Alt[1] == 1,
+          "refusal with feedback starts the paced release");
+    Advance(wait);
+    CHECK(Release(&wait) == RDCUCL_OK && wait == 0 && FakeLe.Dev.Alt[1] == 0,
+          "refusal with feedback gives the alternate back");
+    Finish(__LINE__);
+
+    Setup();
+    Cfg(&c, 1);
+    c.HighSpeed = 0;
+    FakeLe.Dev.Speed = RDCUCL_SPEED_FULL;
+    c.TargetMs = 150;
+    CHECK(Start(&c) == RDCUCL_OK && Es.Stats.Packets == 16 && Es.Queue == 10,
+          "150 ms at full speed: 16 packets and 10 transfers");
+    Finish(__LINE__);
+
+    Setup();
+    Cfg(&c, 1);
+    c.TargetMs = 150;
+    CHECK(Start(&c) == RDCUCL_OK && Es.Stats.Packets == 32 && Es.Queue == 32,
+          "150 ms at high speed: 32 transfers at the slot bound");
+    Finish(__LINE__);
+
+    Setup();
+    Cfg(&c, 1);
+    c.HighSpeed = 0;
+    FakeLe.Dev.Speed = RDCUCL_SPEED_FULL;
+    FakeLe.MaxTransfer = 1600;
+    c.TargetMs = 150;
+    CHECK(Start(&c) == RDCUCL_OK && Es.Stats.Packets == 8 && Es.Queue == 19,
+          "the lower edge's maximum transfer bounds doubling");
+    Finish(__LINE__);
+
+    Setup();
+    Cfg(&c, 1);
+    c.TargetMs = 150;
+    c.LimitMs = 13;
+    c.GrowMs = 8;
+    CHECK(Start(&c) == RDCUCL_OK && Es.Queue == 3 && Es.QueueMax == 3,
+          "limit holds the target and growth to whole spans");
+    Finish(__LINE__);
+
+    Setup();
+    Cfg(&c, 1);
+    c.TargetMs = 150;
+    c.RingBytes = 8192;
+    CHECK(Start(&c) == RDCUCL_OK && Es.Queue == 7,
+          "ring holds the target below the slot limit");
+    Finish(__LINE__);
+
+    Setup();
+    Cfg(&c, 1);
+    c.TargetMs = 12;
+    c.GrowMs = 5;
+    c.LimitMs = 24;
+    CHECK(Start(&c) == RDCUCL_OK && Es.Queue == 3 && Es.QueueMax == 6,
+          "host growth reserves slots with the old Grow flag off");
+    p = PipeOf(0x82);
+    if (p != NULL) {
+        (void)FakeLeCompleteIso(p, RDCUCL_E_IO, NULL, NULL);
+        (void)Work();
+        CHECK(Es.Queue == 5 && Es.Stats.Grown == 2 && p->Queued == 5,
+              "growth rounds up to two transfers");
+        (void)FakeLeCompleteIso(p, RDCUCL_E_IO, NULL, NULL);
+        (void)Work();
+        CHECK(Es.Queue == 5 && Es.Stats.Grown == 2, "consecutive losses count once");
+        DataOk(p);
+        (void)FakeLeCompleteIso(p, RDCUCL_E_IO, NULL, NULL);
+        (void)Work();
+        CHECK(Es.Queue == 6 && Es.Stats.Grown == 3 && p->Queued == 6,
+              "clean transfer re-arms growth, which stops at the limit");
+    }
+    Finish(__LINE__);
+}
+
 static void TestGrow(void)
 {
     RDCUAU_ES_CFG c;
@@ -827,6 +969,66 @@ static void TestGrow(void)
         } else {
             CHECK(st.Grown == 0 && st.Queue == 8 && out->Queued == 8, "grow: off, the queue as planned");
         }
+        Finish(__LINE__);
+    }
+}
+
+static RDCUCL_STATUS AdmitQueue(PVOID context, RDCUAU_ES_PLAN *plan)
+{
+    const ULONG *limits = (const ULONG *)context;
+
+    plan->Queue = limits[0];
+    plan->QueueMax = limits[1];
+    return RDCUCL_OK;
+}
+
+static void TestAdmitQueue(void)
+{
+    static const struct {
+        ULONG Reply[2];
+        ULONG TargetMs, Queue, QueueMax;
+        RDCUCL_STATUS Status;
+        const char *Check;
+    } cases[] = {
+        {{3, 3}, 0, 3, 3, RDCUCL_OK, "admit: lower the in-flight queue and growth limit to three"},
+        {{9, 12}, 0, 8, 12, RDCUCL_OK, "admit: cap a raised queue and adopt a lowered maximum"},
+        {{4, 33}, 0, 4, 32, RDCUCL_OK, "admit: cap a raised maximum and adopt a lowered queue"},
+        {{9, 33}, 0, 8, 32, RDCUCL_OK, "admit: cap both increases at the planned values"},
+        {{2, 2}, 8, 2, 2, RDCUCL_OK, "admit: accept the original two-transfer queue"},
+        {{1, 2}, 0, 0, 0, RDCUCL_E_PARAM, "admit: refuse a queue below the minimum"},
+        {{4, 2}, 0, 0, 0, RDCUCL_E_PARAM, "admit: refuse a maximum below the queue"},
+        {{3, 2}, 12, 0, 0, RDCUCL_E_PARAM, "admit: refuse a maximum below the planned queue of three"},
+        {{1, 2}, 8, 0, 0, RDCUCL_E_PARAM, "admit: refuse a queue below the planned queue of two"}
+    };
+    RDCUAU_ES_CFG c;
+    RDCUAU_ES_STATS stats;
+    RDCUCL_PIPE *p;
+    unsigned i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Setup();
+        Cfg(&c, 1);
+        c.Grow = 1;
+        c.TargetMs = cases[i].TargetMs;
+        c.Admit = AdmitQueue;
+        c.Context = (PVOID)cases[i].Reply;
+        if (cases[i].Status != RDCUCL_OK) {
+            CHECK(Start(&c) == cases[i].Status, cases[i].Check);
+            CHECK(Es.State == RDCUAU_ES_S_IDLE && ClFhMemLive == 0 &&
+                  PipesOpen() == 0 && FakeLe.Generation == 0,
+                  "invalid admission frees memory, closes the pipe and never starts");
+            if (c.TargetMs == 12)
+                CHECK(Es.Queue == 3, "admit: the original plan queues three transfers");
+            Finish(__LINE__);
+            continue;
+        }
+        CHECK(Start(&c) == RDCUCL_OK, "admit: adjusted plan starts");
+        p = PipeOf(0x82);
+        RdcuAuEsGetStats(&Es, &stats);
+        CHECK(p != NULL && p->Queued == cases[i].Queue &&
+              FakeLe.Generation == cases[i].Queue && stats.Queue == cases[i].Queue &&
+              Es.Queue == cases[i].Queue && Es.QueueMax == cases[i].QueueMax,
+              cases[i].Check);
         Finish(__LINE__);
     }
 }
@@ -1306,6 +1508,8 @@ RDCU_TEST_MAIN_VOID(rdcuautpBody)
     TestCapture();
     TestCaptureFrames();
     TestGrow();
+    TestHostPlan();
+    TestAdmitQueue();
     TestRing();
     TestPacing();
     TestNoFrame();

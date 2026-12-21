@@ -297,6 +297,9 @@ def comparer(R, rename_map):
 
 
 def range_check(args, R, map_path, text_of=read_dest):
+    if "_dir" in read_json(map_path):
+        print("FAIL %s: serialized loader directory" % os.path.basename(map_path))
+        return 1
     try:
         plan = R.read_plan(map_path, args.source_repo)
     except R.MapError as e:

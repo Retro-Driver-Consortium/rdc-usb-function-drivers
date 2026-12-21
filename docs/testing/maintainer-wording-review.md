@@ -116,6 +116,7 @@ Not marked:
 | `src/class/printer/rdcuprmn.rc` | USB Printer Port (RDC) |
 | `src/class/printer/rdcuprn.rc` | USB printing support (RDC) |
 | `src/class/serial/rdcuser.rc` | USB serial driver (RDC) |
+| `src/class/serial/rdcusrpd.rc` | USB serial VCOMM port driver (RDC) |
 | `src/class/uas/rdcuas.rc` | USB Attached SCSI Driver (RDC) |
 | `src/class/uas/rdcuasio.rc` | USB Attached SCSI I/O Supervisor port driver (RDC) |
 | `src/class/video/rdcucam.rc` | RDC Camera Viewer |

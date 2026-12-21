@@ -17,7 +17,7 @@ struct adevops {
     void (*set_src)(struct adev *a, int src);       /* AS_* input source */
     void (*poll)(struct adev *a);                   /* periodic work (jack sense, USB) */
     void (*shutdown)(struct adev *a);
-    void (*midi)(struct adev *a, const u8 *msg, int len);   /* USB MIDI out */
+    int (*midi)(struct adev *a, const u8 *msg, int len);   /* USB MIDI out: 0 taken, 1 busy, 2 too large */
     void (*mixed)(struct adev *a);                  /* out: the engine wrote the ring (fill / zeroed moved):
                                                        chips that play another format convert it here */
     int (*midiin)(struct adev *a, u8 *buf, int max, int cmd);  /* MIDI in: cmd 1 open, 2 close,

@@ -982,18 +982,6 @@
       "source": "src/serial/usbcom/chipcore.c",
       "kind": "replace",
       "lines": [
-        205,
-        205
-      ],
-      "sha1": "bafb17c3b080c415b19be77b09c3a7921e8d5d4f",
-      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(family);\n    return AcFindVendorPorts(cfg, len, m != 0 && m->NotifyFromFirst, out, max);",
-      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
-    },
-    {
-      "dest": "src/class/serial/rdcusrch.c",
-      "source": "src/serial/usbcom/chipcore.c",
-      "kind": "replace",
-      "lines": [
         210,
         210
       ],
@@ -1171,8 +1159,8 @@
         728
       ],
       "sha1": "22fe98ff6be456550380e075607bd54ce8d39147",
-      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, *step, s);",
-      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in."
+      "text": "    if (m != 0)\n        return m->Step(c, op, value, data, step, ok, in, inLen, s, state);\n    return StepCdc(c, op, value, data, step, ok, s);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in. Pass the mutable step and the previous request result to CDC."
     },
     {
       "dest": "src/class/serial/rdcusrch.c",
@@ -1235,18 +1223,6 @@
       "reason": "Record 0013, sections 2 and 3: the hook's header, its guard and what it includes."
     },
     {
-      "dest": "src/class/serial/rdcusrmd.h",
-      "source": "src/serial/usbcom/chipcore.c",
-      "kind": "insert",
-      "at": [
-        "after",
-        355
-      ],
-      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        Pad;\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify; 0: nothing is read from the interrupt endpoint. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
-      "reason": "Record 0013, section 3 (questions 174 and 371): the module's table, the list of a binary's modules, and the helpers the modules reach."
-    },
-    {
       "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
       "source": "src/serial/usbcom/chipcore.c",
       "kind": "insert",
@@ -1267,8 +1243,8 @@
         37
       ],
       "sha1": "e163cc654ce89b9bc45e94b11e2ef591978c3823",
-      "text": "    { 0, 0, 0 }\n};\n",
-      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+      "text": "    { 0x0403, 0x6006, AC_FAM_FTDI },      /* 8U232AM alternate id (INF) */\n    { 0x0403, 0x6040, AC_FAM_FTDI },      /* FT2233HP (INF) */\n    { 0x0403, 0x6041, AC_FAM_FTDI },      /* FT4233HP (INF) */\n    { 0x0403, 0x6042, AC_FAM_FTDI },      /* FT2232HP (INF) */\n    { 0x0403, 0x6043, AC_FAM_FTDI },      /* FT4232HP (INF) */\n    { 0x0403, 0x6044, AC_FAM_FTDI },      /* FT233HP (INF) */\n    { 0x0403, 0x6045, AC_FAM_FTDI },      /* FT232HP (INF) */\n    { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */\n    { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */\n    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the additional FTDI ids."
     },
     {
       "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
@@ -1355,18 +1331,6 @@
       "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
     },
     {
-      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
-      "source": "src/serial/usbcom/chipcore.c",
-      "kind": "insert",
-      "at": [
-        "after",
-        789
-      ],
-      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "const RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0\n};",
-      "reason": "Record 0013, section 3 (question 174): the module's table."
-    },
-    {
       "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
       "source": "src/serial/usbcom/chipcore.c",
       "kind": "insert",
@@ -1387,8 +1351,8 @@
         45
       ],
       "sha1": "f1d68fcfddbb149c856050a5edd302a0aca732cb",
-      "text": "    { 0, 0, 0 }\n};\n",
-      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174)."
+      "text": "    { 0x067B, 0xAAA0, AC_FAM_PL2303 },    /* ALDIGA (INF) */\n    { 0x0557, 0x2008, AC_FAM_PL2303 },    /* ATEN UC232A (INF) */\n    { 0x04BB, 0x0A03, AC_FAM_PL2303 },    /* IO-DATA USB-RSAQ2 (INF) */\n    { 0x0731, 0x0528, AC_FAM_PL2303 },    /* Susteen DCU-11 (INF) */\n    { 0x05AD, 0x0FBA, AC_FAM_PL2303 },    /* Y.C. Cable (INF) */\n    { 0, 0, 0 }\n};\n",
+      "reason": "Record 0013, section 3: the module's own file, on the hook; each module holds its own rows, ended by zeros (question 174). Record 0013, section 17: Bind the rebadged PL2303 devices."
     },
     {
       "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
@@ -1487,18 +1451,6 @@
       "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
     },
     {
-      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
-      "source": "src/serial/usbcom/chipcore.c",
-      "kind": "insert",
-      "at": [
-        "after",
-        800
-      ],
-      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
-      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0\n};",
-      "reason": "Record 0013, section 3 (question 174): the module's table."
-    },
-    {
       "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
       "source": "src/serial/usbcom/chipcore.c",
       "kind": "insert",
@@ -1571,18 +1523,6 @@
       "reason": "Record 0013, section 3 (question 174): the family's arm of the switch becomes a function of its module."
     },
     {
-      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
-      "source": "src/serial/usbcom/chipcore.c",
-      "kind": "insert",
-      "at": [
-        "after",
-        715
-      ],
-      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
-      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate\n};",
-      "reason": "Record 0013, section 3 (question 174): the module's table."
-    },
-    {
       "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
       "source": "src/serial/usbcom/chipcore.c",
       "kind": "replace",
@@ -1593,18 +1533,6 @@
       "sha1": "712ec44a8d6d1e8f160881244f103bfa01ccf415",
       "text": "                else if (max > 0)              /* full: the last one carries the newest */",
       "reason": "Record 0013, section 15.4, S9: with no room for a state the one before the first was read and written."
-    },
-    {
-      "dest": "src/class/serial/rdcusrac.c",
-      "source": "src/serial/usbcom/acmcore.c",
-      "kind": "replace",
-      "lines": [
-        39,
-        105
-      ],
-      "sha1": "36865e88c8f8f0114ce57adb05985359fa89b58b",
-      "text": "static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in);\nstatic int AcHasBulkPair(const AC_ALT *a);\n\n/* Whether the whole configuration walks: its length in *total, or -1. */\nstatic int AcCheck(const AC_U8 *cfg, AC_U32 len, AC_U32 *total)\n{\n    AC_U32 off;\n    int seen = 0;\n\n    if (cfg == 0 || len < 9 || cfg[0] < 9 || cfg[1] != AC_DT_CONFIG)\n        return -1;\n    *total = AcLe16(cfg + 2);\n    if (*total < 9 || *total > len)\n        return -1;\n    off = cfg[0];\n    while (off < *total) {\n        AC_U32 dlen;\n        if (*total - off < 2)\n            return -1;\n        dlen = cfg[off];\n        if (dlen < 2 || dlen > *total - off)\n            return -1;\n        if (cfg[off + 1] == AC_DT_INTERFACE) {\n            if (dlen < 9)\n                return -1;\n            seen = 1;\n        } else if (cfg[off + 1] == AC_DT_ENDPOINT && seen && dlen < 7) {\n            return -1;\n        }\n        off += dlen;\n    }\n    return 0;\n}\n\n/* Whether a port can be found in this alternate, or its notification. */\nstatic int AcUseful(const AC_ALT *a)\n{\n    return (a->If.Class == 0x02 && a->If.SubClass == 0x02) || AcHasBulkPair(a) ||\n           (a->If.Number == 0 && a->If.Alt == 0 && AcFindEp(a, 3, 1) >= 0);\n}\n\n/* Fills alts[]; returns the count, or -1 if malformed. A configuration of more\n   alternates than the table holds is not refused: those no port can be found\n   in give up their places, and past a table of useful ones the rest is left\n   out. Of an alternate's endpoints the first usable one of each type and\n   direction that a port uses is kept. */\nstatic int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max)\n{\n    AC_U32 total, off;\n    AC_ALT *a = 0;\n    int n = 0, i, k;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        if (cfg[off + 1] == AC_DT_INTERFACE) {\n            if (a != 0)\n                a->End = off;\n            a = 0;\n            if (n >= max) {\n                for (i = 0, k = 0; i < n; i++)\n                    if (AcUseful(&alts[i])) {\n                        if (k != i)\n                            alts[k] = alts[i];\n                        k++;\n                    }\n                n = k;\n            }\n            if (n >= max)\n                continue;\n            a = &alts[n++];\n            a->If.Number = cfg[off + 2];\n            a->If.Alt = cfg[off + 3];\n            a->If.NumEp = cfg[off + 4];\n            a->If.Class = cfg[off + 5];\n            a->If.SubClass = cfg[off + 6];\n            a->If.Protocol = cfg[off + 7];\n            a->Start = off;\n            a->End = total;\n            a->NumEps = 0;\n        } else if (cfg[off + 1] == AC_DT_ENDPOINT && a != 0) {\n            AC_U8 type = (AC_U8)(cfg[off + 3] & 3);\n            AC_U16 mp = (AC_U16)(AcLe16(cfg + off + 4) & 0x07FF);\n            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&\n                AcFindEp(a, type, cfg[off + 2] & 0x80) < 0) {\n                a->EpAddr[a->NumEps] = cfg[off + 2];\n                a->EpAttr[a->NumEps] = cfg[off + 3];\n                a->EpMax[a->NumEps] = mp;\n                a->EpInterval[a->NumEps] = cfg[off + 6];\n                a->NumEps++;\n            }\n        }\n    }\n    return n;\n}\n\nint AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max)\n{\n    AC_U32 total, off;\n    int n = 0;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        if (cfg[off + 1] != AC_DT_INTERFACE)\n            continue;\n        if (n >= max)\n            return -1;\n        out[n].Number = cfg[off + 2];\n        out[n].Alt = cfg[off + 3];\n        out[n].NumEp = cfg[off + 4];\n        out[n].Class = cfg[off + 5];\n        out[n].SubClass = cfg[off + 6];\n        out[n].Protocol = cfg[off + 7];\n        n++;\n    }\n    return n;\n}",
-      "reason": "Record 0013, section 16.3 (S4; question 376): a configuration of more alternates than the table, or an alternate of more endpoints, is not refused or lost; the walk stays bounded."
     },
     {
       "dest": "src/class/serial/rdcusrac.c",
@@ -1627,20 +1555,8 @@
         85
       ],
       "sha1": "3741ae9738d69070c1132569bc1759af9455de51",
-      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;",
-      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176)."
-    },
-    {
-      "dest": "src/class/serial/rdcusrif.h",
-      "source": "src/serial/usbcom/ucif.h",
-      "kind": "insert",
-      "at": [
-        "before",
-        139
-      ],
-      "sha1": "10fe4d8635ea3fb8c269881a984fd638fc71dec6",
-      "text": "/* A port's block, the core's: valid from RdcuSrPortInfo until Detach, and with\n   a session open until that session's close. */\ntypedef struct RdcuSrPort RDCUSR_PORT;\nstruct RdcuClInst;\nstruct AC_DCB;\n\n/* Statuses beside the contract's. */\n#define RDCUSR_E_BUSY   (-100L)     /* a session is open, or the last one's close still runs */\n#define RDCUSR_E_FULL   (-101L)     /* the queue is full: the caller keeps the operation */\n\ntypedef struct RDCUSR_PORT_INFO {\n    RDCUSR_PORT  *Port;\n    unsigned long Caps;             /* UCIF_CAP_* */\n    UCIF_LIMITS   Limits;\n    unsigned long Interface;        /* bInterfaceNumber */\n    unsigned long Family;           /* AC_FAM_* */\n    unsigned long Vendor, Product;\n    unsigned long SerialIndex;      /* iSerialNumber, 0 none */\n} RDCUSR_PORT_INFO;\n\n/*\n * The entries (record 0013, sections 5 and 5.1). Context work or deferred, the\n * core's lock not held; a callback may call them. None calls a callback, and\n * none waits but RdcuSrClose given RDCUSR_RUN_NONE (work). An entry begun is\n * waited for by Detach. A host calls Detach only once every entry it let\n * begin has returned, and lets none begin from then until Detach has\n * returned but from inside one of the core's callbacks (section 16.2).\n */\nunsigned long RdcuSrPortCount(struct RdcuClInst *inst);\nlong RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *info);\nlong RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb);\nlong RdcuSrClose(RDCUSR_PORT *port, unsigned long run);\nlong RdcuSrKick(RDCUSR_PORT *port, unsigned long flags);\nlong RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op);\n/* The settings the mask names; 0, a status, or AcApplyDcb's and AcCheckLine's\n   error (AC_IE_*), nothing changed. */\nlong RdcuSrSetState(RDCUSR_PORT *port, const struct AC_DCB *dcb, unsigned long mask);\n",
-      "reason": "Record 0013, section 5 (questions 173 and 375): the upper edge's entries."
+      "text": "/* The run a callback is made in (section 5.1): given to RdcuSrClose by a\n   callback that closes its own session. */\n#define RDCUSR_RUN_NONE      0UL            /* from work, outside every callback: may wait */\n#define RDCUSR_RUN_DEFERRED  0xFFFFFFFFUL   /* from deferred, outside every callback: refused */\n\ntypedef struct UCIF_CALLBACKS {\n    unsigned long Size;\n    void *Context;\n    /* Received bytes; returns how many were taken. The rest stays with\n       the core until UCK_RX. */\n    unsigned long (*RxData)(void *ctx, unsigned long run, const unsigned char *data,\n                            unsigned long len);\n    /* Fills buf with up to max bytes to send; returns the count. */\n    unsigned long (*TxPull)(void *ctx, unsigned long run, unsigned char *buf,\n                            unsigned long max);\n    /* `sent` bytes reached the device (0 on error); `idle` is 1 when no\n       OUT transfer is in flight any more. */\n    void (*TxDone)(void *ctx, unsigned long run, unsigned long sent, unsigned long idle);\n    /* A SERIAL_STATE notification (PSTN 1.2 6.5.4). */\n    void (*SerialState)(void *ctx, unsigned long run, unsigned short state);\n    /* The device is gone: RdcuSrClose is all that may be called after it. */\n    void (*Gone)(void *ctx, unsigned long run);\n} UCIF_CALLBACKS;\n\n/* Pass &Base to RdcuSrOpen with Base.Size set to sizeof(UCIF_FILTERED_RX).\n   In the same run context as RxData, compact the mutable span in place and\n   return its remaining length. Runs once per span, even behind a full queue. */\ntypedef unsigned long (*UCIF_RX_FILTER)(void *ctx, unsigned long run,\n                                       unsigned char *data, unsigned long len);\ntypedef struct UCIF_FILTERED_RX {\n    UCIF_CALLBACKS Base;\n    UCIF_RX_FILTER Filter;\n} UCIF_FILTERED_RX;\n\n/* Optional ordered status for bridges that carry it in the data packet.\n   Use Rx.Filter before delivery, as for plain data. Packet returns -1\n   when the initial status record cannot fit yet, or the bytes taken.\n   First is clear on subsequent calls for a partially delivered packet. */\n/* SerialState includes this bit for packet receivers when the core reports\n   a receive overrun of its own. Packet status never includes it. */\n#define UCIF_SS_RX_LOST 0x4000\n\ntypedef struct UCIF_PACKET_RX {\n    UCIF_FILTERED_RX Rx;\n    long (*Packet)(void *ctx, unsigned long run, unsigned short state,\n                   int first, const unsigned char *data, unsigned long len);\n    /* Optional filter for a packet with status, in place of Rx.Filter. */\n    unsigned long (*FilterPacket)(void *ctx, unsigned long run, unsigned short state,\n                                  unsigned char *data, unsigned long len);\n} UCIF_PACKET_RX;\n\n/* Extended callbacks for one automatic XON/XOFF byte. When the port\n   offers UCIF_CAP_FLOW_TX and FlowPull is present, TxPull leaves automatic\n   flow bytes for FlowPull. There is no separate completion for FlowPull. */\ntypedef struct UCIF_FLOW_TX {\n    UCIF_PACKET_RX Rx;\n    int (*FlowPull)(void *ctx, unsigned long run, unsigned char *byte);\n} UCIF_FLOW_TX;\n\n/* Return an unstaged flow byte to the upper side after an epoch change.\n   Called in the same run as FlowPull, with no core lock held. */\ntypedef struct UCIF_FLOW_REQUEUE {\n    UCIF_FLOW_TX Tx;\n    void (*FlowRequeue)(void *ctx, unsigned long run, unsigned char byte);\n} UCIF_FLOW_REQUEUE;\n",
+      "reason": "Record 0013, sections 5 and 5.1 (question 173): each callback has its run's token, and no calling convention, both sides being in one binary (question 176). FTDI packet status can be delivered in receive-stream order (record 0038). Identify a synthetic receive overrun for packet receivers. Extend the callbacks for independent flow-byte admission."
     },
     {
       "dest": "src/class/serial/rdcusrch.h",
@@ -1687,7 +1603,7 @@
         128
       ],
       "sha1": "ff16846b6fec16e7ae2c7dd58f68519b1b236957",
-      "text": "#define AC_STEP_FAIL   4     /* ORed in with DONE, at AC_OP_INIT alone: the part could not be set up, the port is not started */",
+      "text": "#define AC_STEP_FAIL   4     /* terminal failure: the port cannot safely transfer */",
       "reason": "Question 211: the step generator's answer that a part could not be set up at its initialization, so the port is not started."
     },
     {
@@ -1725,6 +1641,976 @@
       "sha1": "2ef0ff6afaa2c3f156980658fbb805153b36b1bc",
       "text": "        /* Protocol FF is a vendor's own. RNDIS presents its control\n           interface as 02/02/FF, and so do real ACM ports (a Nokia PC Suite\n           channel); only an RNDIS association tells them apart (design\n           record 0101). Grouped so, it is not a serial port; with no other\n           function the attach is refused. A plain 02/02/FF interface is\n           served: no class line of the INFs names it, so it is here by a\n           user's choice. */\n        if (c->If.Protocol == 0xFF && AcRndisIad(cfg, c->If.Number))\n            continue;",
       "reason": "Design record 0101: a control interface of protocol FF that an RNDIS association groups is not a serial port; one with no such association is served."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        36
+      ],
+      "sha1": "5dd35e812faee0ad9e0535440489b3a9fa2f75a3",
+      "text": "#define AC_FT_SIO    9",
+      "reason": "Record 0013, section 17: The SIO uses fixed rate codes."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        80
+      ],
+      "sha1": "d4f3da603702969f1a77748c90ec35cfcae2b024",
+      "text": "    AC_U8  InterfaceCount;",
+      "reason": "Record 0013, section 17: The configuration counts the interfaces of the whole device."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        151
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    if (bcd < 0x0200)\n        return AC_FT_SIO;",
+      "reason": "Record 0013, section 17: Select the SIO part for revisions below 0200h."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        160
+      ],
+      "sha1": "05084d7afe64e7ae2f8a1b695fb01667f20f4d3c",
+      "text": "    /* The HP and HA revisions use the same divisor and channel encoding\n       as the H parts. */\n    case 0x2800: case 0x2900: case 0x3000:\n    case 0x3100: case 0x3200: case 0x3300: case 0x3600:\n        return AC_FT_4232H;",
+      "reason": "Record 0013, section 17: Use high-speed encoding for the HP and HA revisions."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        186,
+        186
+      ],
+      "sha1": "5beb5684a4b162103c9436ae1bf87d3ada45bc2f",
+      "text": "    c->Channel = (AC_U8)((c->Part == AC_FT_AM || c->Part == AC_FT_BM ||\n                          c->Part == AC_FT_R || c->Part == AC_FT_SIO)",
+      "reason": "Record 0013, section 17: The SIO uses channel zero."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        188,
+        188
+      ],
+      "sha1": "58526104b08eaa317111e1193154cf52e8c69f4e",
+      "text": "    Limits(&c->Limits, c->Part == AC_FT_SIO ? 300 : 184,\n           c->Part == AC_FT_SIO ? 115200UL : FtHigh(c) ? 12000000UL : 3000000UL,\n           DB(7) | DB(8), SB_1 | SB_2, PAR_ALL);",
+      "reason": "Record 0013, section 17: The SIO rate codes cover 300 to 115200 baud."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        279
+      ],
+      "sha1": "74799086f6c57dc8521599150904d3d63d9a33a1",
+      "text": "    if (c->Part == AC_FT_SIO) {\n        /* SIO SET_BAUD_RATE takes a fixed code (serchip.h, ft_set_line). */\n        static const AC_U32 rates[] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };\n        AC_U32 code;\n        for (code = 0; rates[code] < rate; code++)\n            ;\n        return code;\n    }",
+      "reason": "Record 0013, section 17: Send the SIO's fixed rate code."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        419
+      ],
+      "sha1": "ba2d99d539bc8ba61f88c46c6b6c81d68101663d",
+      "text": "        /* Only the configuration can distinguish channel A from channel\n           zero on an unrecognised revision's first interface. */\n        if (c->InterfaceCount > 1 && FtPart(c->BcdDevice) == 0)\n            c->Channel = (AC_U8)(1 + c->Iface);",
+      "reason": "Record 0013, section 17: Use interface channels for unrecognised multi-interface chips."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        141
+      ],
+      "sha1": "8854fc267f03047dbd6c49b6325fc4631c5ce303",
+      "text": "        case 0x0905: case 0x1005:",
+      "reason": "Record 0013, section 17: Recognise the two G revisions from their descriptors."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        144,
+        144
+      ],
+      "sha1": "4912dd8d41ccec35496a12c676de481097647e8f",
+      "text": "            return AC_PL_PROBE;",
+      "reason": "Record 0013, section 17: Identify an unrecognised USB 2.0 revision by probing."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        518,
+        518
+      ],
+      "sha1": "f51df67595be4f836af22f7a833ebc98ae27bb91",
+      "text": "            /* G does not answer 0x8080, so a failed probe selects its\n               request set and skips the legacy initialization. */\n            if (!ok || inLen < 1)\n                c->Part = AC_PL_G;\n            else if (c->BcdDevice == 0x0300)\n                c->Part = AC_PL_TA;\n            else if (c->BcdDevice == 0x0500)\n                c->Part = AC_PL_TB;\n            else\n                c->Part = AC_PL_HX;",
+      "reason": "Record 0013, section 17: Use HX for an unrecognised revision that answers the legacy probe."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        49
+      ],
+      "sha1": "0b99674f7ca8cef08d60e9269cf6e5fce2a9fbaf",
+      "text": "    { 0x10C4, 0xEA61, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA63, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7A, AC_FAM_CP210X },    /* CP210x (INF) */\n    { 0x10C4, 0xEA7B, AC_FAM_CP210X },    /* CP210x (INF) */",
+      "reason": "Record 0013, section 17: Bind the additional CP210x ids."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        376,
+        376
+      ],
+      "sha1": "e068e7a0a66196da798ec53dfc248695333ad93c",
+      "text": "static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   AC_SETUP *s)",
+      "reason": "Pass the mutable step and the previous request result to the CDC step generator."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        379,
+        379
+      ],
+      "sha1": "bda04a4703d0e4c228a5508a85747c834636c6b7",
+      "text": "\n    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {\n        /* Cleanup can miss the break end. If it fails at close, the\n           next open must try again so break does not outlive its session. */\n        if (*step == 0 && (c->Flags & AC_CF_BREAK))\n            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);\n        if (*step == 1 && ok)\n            c->Flags &= (AC_U8)~AC_CF_BREAK;\n        if (op == AC_OP_CLOSE && *step <= 1 && !(c->Flags & AC_CF_CDC_NO_CONTROL)) {\n            *step = 1;\n            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);\n        }\n    }\n    if (*step == 1 && op == UCOP_BREAK && ok) {\n        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;\n        else c->Flags &= (AC_U8)~AC_CF_BREAK;\n    }\n    if (*step > 0)",
+      "reason": "Track completed break requests and clear an active break before dropping DTR and RTS on close. Skip the line drop for a device that cannot accept it."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "delete",
+      "lines": [
+        391,
+        393
+      ],
+      "sha1": "32c0c1cc7e187e3e65f3682dd8174812968e081d",
+      "reason": "The CDC close sequence handles the line drop before the ordinary step dispatch."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        372,
+        372
+      ],
+      "sha1": "72920447ae9adbc1e304f8583482424f6d3ec900",
+      "text": "long AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize)",
+      "reason": "Accept the receive queue size when applying a DCB."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        373
+      ],
+      "sha1": "60ba4b2daa4ed4d070fec06687e249e0e6f9ee45",
+      "text": "    if (((mask & AC_mXonLim) && req->XonLim > rxQueueSize) ||\n        ((mask & AC_mXoffLim) && req->XoffLim > rxQueueSize))\n        return AC_IE_INVALIDPARAM;",
+      "reason": "Reject requested XON or XOFF limits above the receive queue size before changing the DCB."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        405
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "\nlong AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask)\n{\n    return AcApplyDcbForQueue(cur, req, mask, 0xFFFFFFFFUL);\n}\n",
+      "reason": "Keep AcApplyDcb for callers that do not supply a queue size."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        531
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "    if (outX && used < len) {\n        AC_U32 end = len;\n\n        /* Legacy callers pass a read-only span. */\n        while (end > used) {\n            if (AcRxFlowChar(dcb, flow, data[--end], actions))\n                break;\n        }\n    }",
+      "reason": "Record 0013: keep the flow lookahead for hosts using read-only receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        41
+      ],
+      "sha1": "adf9afe1b46c67e6ca1c724fa888bb65ad676087",
+      "text": "#define AC_Q_REQUIRE_UNION     0x0080  /* communication interface and forward Union */",
+      "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        41
+      ],
+      "sha1": "adf9afe1b46c67e6ca1c724fa888bb65ad676087",
+      "text": "\n#define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */\n#define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */\n",
+      "reason": "Define the CDC control-line exception and the step for a timed NUL during simulated BREAK."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        199
+      ],
+      "sha1": "72a981cf0ff2d3abe4a2807e760de5787e65534f",
+      "text": "/* The upper side owns the receive queue and supplies its current byte size. */\nlong   AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize);",
+      "reason": "Declare the DCB entry that accepts the receive queue size."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        387
+      ],
+      "sha1": "ee191fe0a0bcae78513d54bd3ef1f7bf2e85938c",
+      "text": "        if (c->Flags & AC_CF_CDC_NO_CONTROL)\n            return AC_STEP_DONE;",
+      "reason": "Suppress SET_CONTROL_LINE_STATE on CDC devices that cannot accept it."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        464,
+        464
+      ],
+      "sha1": "b9e7d86dede9454b6155d64f81a1860d16e3e588",
+      "text": "        if (step == 1 && c->Part != AC_FT_SIO && c->Part != AC_FT_AM)\n            return Send(s, T_VENDOR_DEV_OUT, 9, 4, ch, 0); /* SET_LATENCY_TIMER */\n        if (step != 0) return AC_STEP_DONE;",
+      "reason": "Set a 4 ms latency timer after reset only on FTDI parts that have one."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        572,
+        572
+      ],
+      "sha1": "cacef050156d9a2aa9f197d719542bf9827c64c0",
+      "text": "        if (*step == 1) {\n            *step = 2;                      /* the fallback already writes the lines */\n            return Send(s, T_CLASS_IF_OUT, 0x22, LineBits(c), 0, 0);\n        }\n        if (*step == 2 && !BothFlow(c))",
+      "reason": "Write the modem lines once even when the flow register cannot be read."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        660,
+        661
+      ],
+      "sha1": "41d063ec4f552cfd24ec1a59653c2b386324f578",
+      "text": "        if (*step == 1 && (c->Flags & AC_CF_RTSFLOW) && !CpNoFlow(c)) {\n            if (ok && inLen >= 16)\n                return CpSetFlow(c, s, in, 1);\n            return Send(s, T_VENDOR_IF_OUT, 0x07, (AC_U16)(0x0300 | LineBits(c)), c->Iface, 0);\n        }",
+      "reason": "Fall back to SET_MHS when a control-line change cannot read GET_FLOW."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        688,
+        689
+      ],
+      "sha1": "958bfb8365fba2db69fb482597ef8d81a84ee93d",
+      "text": "        if (*step == 1) {\n            if (ok && inLen >= 16)\n                return CpSetFlow(c, s, in, 0);\n            return Send(s, T_VENDOR_IF_OUT, 0x07, 0x0300, c->Iface, 0);\n        }",
+      "reason": "Fall back to SET_MHS to drop DTR and RTS on close when GET_FLOW cannot be read."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        699,
+        706
+      ],
+      "sha1": "72650b801193f3a37e4bf38802114dc5feb2935a",
+      "text": "        if (*step == 1) {\n            c->Tries = 0;\n            if (ok && inLen >= 1) {\n                AC_U8 b = in[0];\n                st = (AC_U16)(((b & 0x80) ? AC_SS_DCD : 0) | ((b & 0x20) ? AC_SS_DSR : 0) |\n                              ((b & 0x40) ? AC_SS_RING : 0) | ((b & 0x10) ? 0 : AC_SS_NOCTS));\n                c->Tries = (AC_U8)(!(c->Flags & AC_CF_STATE) || st != c->LastState);\n                c->Flags |= AC_CF_STATE;\n                c->LastState = st;\n            }\n            return Send(s, T_VENDOR_IF_IN, 0x10, 0, c->Iface, 19);        /* GET_COMM_STATUS */\n        }\n        if (*step == 2) {\n            /* ulErrors is the first LE32 of the packed communication status. */\n            AC_U32 errors = ok && inLen >= 4 ? Le32(in) : 0;\n            st = (AC_U16)(((errors & 0x01) ? AC_SS_BREAK : 0) |\n                          ((errors & 0x02) ? AC_SS_FRAMING : 0) |\n                          ((errors & 0x0C) ? AC_SS_OVERRUN : 0) |\n                          ((errors & 0x10) ? AC_SS_PARITY : 0));\n            if (st || c->Tries) {\n                *state = (AC_U16)(st | ((c->Flags & AC_CF_STATE) ? c->LastState : AC_SS_NOCTS));",
+      "reason": "Read communication errors after modem status and report errors or a modem-state change with the last known modem lines."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        491,
+        492
+      ],
+      "sha1": "b21ab7ab8563b7298ec8ebabba5b9d32a1fa8a20",
+      "text": "static int AcRxFlowChar(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 b, AC_U32 *actions)\n{\n    if (b == (AC_U8)dcb->XoffChar) {\n        flow->Status |= AC_fXoffHold;\n        return 1;\n    }\n    if (b == (AC_U8)dcb->XonChar) {\n        if (flow->Status & AC_fXoffHold)\n            *actions |= AC_RX_KICK_TX;\n        flow->Status &= ~AC_fXoffHold;\n        return 1;\n    }\n    return 0;\n}\n\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions)\n{\n    AC_U32 from, to = 0;\n\n    if (!(dcb->BitMask & AC_fOutX))\n        return len;\n    for (from = 0; from < len; from++) {\n        if (!AcRxFlowChar(dcb, flow, data[from], actions))\n            data[to++] = data[from];\n    }\n    return to;\n}\n\nstatic AC_U32 AcRxPutSpan(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                         const AC_U8 *data, AC_U32 len, AC_U32 *events,\n                         AC_U32 *actions, int outX)",
+      "reason": "Record 0013: share flow handling with the filter that removes XON and XOFF from held receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        502,
+        515
+      ],
+      "sha1": "b875a3be3f8dd720738e7df7f868ec5dc7f67d46",
+      "text": "        if (outX && AcRxFlowChar(dcb, flow, b, actions)) {\n            used++;\n            continue;\n        }",
+      "reason": "Record 0013: use the shared flow handling for an unfiltered receive span."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        542
+      ],
+      "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
+      "text": "AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n               const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)\n{\n    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, (dcb->BitMask & AC_fOutX) != 0);\n}\n\nAC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions)\n{\n    return AcRxPutSpan(q, dcb, flow, data, len, events, actions, 0);\n}",
+      "reason": "Record 0013: separate delivery of prefiltered and legacy receive spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        324
+      ],
+      "sha1": "db56e8d20478922c51c54cd668be0271f70c5494",
+      "text": "AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,\n                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);\n\n/* Remove outgoing software flow characters from a mutable receive span. */\nAC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,\n                  AC_U32 *actions);",
+      "reason": "Record 0013: declare the flow filter and the delivery entry for prefiltered spans."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        191,
+        191
+      ],
+      "sha1": "2c999fa303398923dbf31a397ae8d875d845ea96",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook.",
+      "text": "    n = AcScan(cfg, len, alts, AC_MAX_ALTS,\n               (quirks & AC_Q_REQUIRE_UNION) ? AC_PORT_CDC_UNION : 0);"
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        160
+      ],
+      "sha1": "8c18e589e1cee4eb34fdab27ea46771038f58e29",
+      "text": "        if (flags & AC_PORT_INTERRUPT_RX) {\n            bi = ni < 0 ? -1 : AcFindEpAfter(a, 3, 1, ni);\n        }\n        if (bi < 0 || bo < 0 ||\n            (ni < 0 && (flags & (AC_PORT_INTERRUPT_RX | AC_PORT_REQUIRE_NOTIFY))))\n            continue;",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        155,
+        155
+      ],
+      "sha1": "97c3a330a84813bc9cb58639ce10f1a42aed77d8",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families.",
+      "text": "        if (a->If.Alt != 0 || AcClaimed(out, n, a->If.Number))"
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        141,
+        141
+      ],
+      "sha1": "0ea1cf83c64e4b4f3baf9c6b5d3064c626485419",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families.",
+      "text": "    nalts = AcScan(cfg, len, alts, AC_MAX_ALTS, flags);"
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        137
+      ],
+      "sha1": "5469bb861b24ff1578e7df7eeff598422ebf3785",
+      "text": "    return AcFindVendorPortsEx(cfg, len, notifyFromFirst, 0, out, max);\n}\n\nint AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,\n                        unsigned flags, AC_FUNC *out, int max)\n{",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        111,
+        111
+      ],
+      "sha1": "79a15d22d505ec50046187bd4351203368337cab",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families.",
+      "text": "    for (i = prev + 1; i < a->NumEps; i++) {"
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        110
+      ],
+      "sha1": "9a7c3cd07388a079cb3d19e0327281fed9f03da2",
+      "text": "    return AcFindEpAfter(a, xferType, in, -1);\n}\n\nstatic int AcFindEpAfter(const AC_ALT *a, AC_U8 xferType, int in, int prev)\n{",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        90
+      ],
+      "sha1": "991d33d876a9b6621d8fadef618387654bd5d038",
+      "text": "    AC_U16 Pid;\n    AC_U16 OutLimit;     /* optional maximum bytes in one OUT transfer */\n    AC_U16 UartDivisor;\n    AC_U8  UartLcr, UartMsr, LinePending, UartDlab, RxPoll;\n    AC_U8  RxThrottled;\n    AC_U8  UartAux;     /* a register value kept across setup steps */",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        27
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "\n#define AC_FAM_MCT     5\n#define AC_FAM_BELKIN  6\n#define AC_FAM_ARK     7\n#define AC_FAM_OTI     8\n#define AC_FAM_FINTEK  9\n#define AC_FAM_MCS78  10\n#define AC_FAM_MCS77  11\n#define AC_FAM_EXAR   12\n#define AC_FAM_MCS7715 13",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        731
+      ],
+      "sha1": "2a5d84c9d1ee7c158c098ccc38b2dbc88a250e6e",
+      "text": "/* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */\nAC_U8 AcChipUartLcr(const AC_LC *lc)\n{\n    static const AC_U8 parity[] = { 0, 0x08, 0x18, 0x28, 0x38 };\n    return (AC_U8)(((lc->Bits - 5) & 3) | (lc->Stop ? 4 : 0) |\n                   (lc->Parity < sizeof(parity) ? parity[lc->Parity] : 0));\n}\n\n/* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */\nAC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr)\n{\n    AC_U16 state = (AC_U16)(((msr & 0x80) ? AC_SS_DCD : 0) | ((msr & 0x20) ? AC_SS_DSR : 0) |\n                           ((msr & 0x40) ? AC_SS_RING : 0) | ((msr & 0x10) ? 0 : AC_SS_NOCTS));\n    if (lsr & 0x02) state |= AC_SS_OVERRUN;\n    if (lsr & 0x04) state |= AC_SS_PARITY;\n    if (lsr & 0x08) state |= AC_SS_FRAMING;\n    if (lsr & 0x10) state |= AC_SS_BREAK;\n    return state;\n}\n",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        178
+      ],
+      "sha1": "66f00179c88ddc7d98f8aad018e52d22000b6852",
+      "text": "    c->Pid = Le16(dev + 10);",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        25,
+        25
+      ],
+      "sha1": "d028b820868f1fc5602c38d71f097b7a44b6491b",
+      "text": "#define AC_MAX_EPS       5",
+      "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        204,
+        204
+      ],
+      "sha1": "b377cb95b15185daad9c1f2f0fb1cf10bf09837e",
+      "text": "        if (c->If.Class != 0x02 ||\n            (c->If.SubClass != 0x02 && !(quirks & AC_Q_REQUIRE_UNION)))",
+      "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        258
+      ],
+      "sha1": "2a9adda6eab309d96c58d0a8ff94a207ea46e653",
+      "text": "        if ((quirks & AC_Q_REQUIRE_UNION) && (!haveUnion || uCtl != c->If.Number))\n            continue;",
+      "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        279,
+        279
+      ],
+      "sha1": "1a09186c680bb98a518c91750524271253177d4e",
+      "text": "            if ((quirks & AC_Q_REQUIRE_UNION) || !AcHasBulkPair(c))",
+      "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        345,
+        345
+      ],
+      "sha1": "4ed5e19162d226c581100d450644dce5d3533696",
+      "text": "    if (stop > 2 || !(l->StopBits & (1UL << stop)) ||\n        ((l->StopBits & UCIF_STOP_UART) &&\n         ((stop == 1 && bits != 5) || (stop == 2 && bits == 5))))",
+      "reason": "Reject stop counts that the shared UART selector cannot encode for the requested width."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "before",
+        350
+      ],
+      "sha1": "bb5192e160e46ca22eb3dd4bf8cab980b779adac",
+      "text": "/* Any context. A paired mode cannot apply receive RTS on its own. */\nint AcFlowSupported(AC_U32 caps, AC_U32 flow)\n{\n    return !(flow & UCIF_FLOW_RTS) ||\n           (!(caps & UCIF_CAP_NORTS) &&\n            (!(caps & UCIF_CAP_PAIRFLOW) || (flow & UCIF_FLOW_CTS)));\n}",
+      "reason": "Validate that a requested receive RTS handshake is available."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        189
+      ],
+      "sha1": "f8e3d5dd48fc321bd89da9d8145e23326fc54e34",
+      "text": "int    AcFlowSupported(AC_U32 caps, AC_U32 flow); /* any context */",
+      "reason": "Declare the shared handshake check."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        45
+      ],
+      "sha1": "ac2397eb05d8b78c46beb3ff677726d7cbe62a8c",
+      "text": "#define UCK_TX_HOLD   0x10   /* software XOFF holds staged output */\n#define UCK_TX_RESUME 0x20   /* software XON releases staged output */",
+      "reason": "Let software XOFF hold a staged transmit packet."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        93
+      ],
+      "sha1": "6f5be550f826ccd2f28467210a63b361b14e4c08",
+      "text": "#define UCIF_CAP_FLOW_TX 0x0080 /* automatic flow bytes have their own admission */\n#define UCIF_CAP_NORTS 0x0040   /* no receive RTS handshake */",
+      "reason": "Expose lack of receive RTS handshake. Advertise independent flow-byte admission to the upper side."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        105
+      ],
+      "sha1": "c8ad51da2bd23896ae027eaf93c4da4812eea56c",
+      "text": "#define UCIF_STOP_UART 0x0100   /* stop selector depends on the data width */",
+      "reason": "Mark bridges with a width-dependent stop selector."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        78
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "/* Work, before the port is published. */\nvoid UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par)\n{\n    Limits(l, lo, hi, DB_5_TO_8, SB_1 | SB_15 | SB_2 | UCIF_STOP_UART, par);\n}",
+      "reason": "Share the setup of bridges with the UART stop selector."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        337,
+        337
+      ],
+      "sha1": "9e156c83557f03e8bb72195c6ed3dac212f1a6df",
+      "text": "    if (rate == 0 || rate < l->MinBaud || rate > l->MaxBaud ||\n        (rate != l->MinBaud && rate < l->MinOtherBaud))",
+      "reason": "Support a gap immediately above the lowest baud rate."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        111
+      ],
+      "sha1": "cd6c56c707925b75e5fec33429caff8d4d30f3d3",
+      "text": "    unsigned long MinOtherBaud; /* MinBaud itself is also supported */",
+      "reason": "Carry the lower boundary of the continuous baud range."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        77
+      ],
+      "sha1": "0117fa417841ce599aaabb4a6aa5563784b61187",
+      "text": "    l->MinOtherBaud = 0;",
+      "reason": "Default to a continuous baud range."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        581,
+        581
+      ],
+      "sha1": "90526ee27405da6260aa1ed3934ba05feb34511e",
+      "text": "int AcTxFlow(AC_FLOW *flow, AC_U8 *out)\n{\n    if (!flow->FlowPending || (flow->Status & AC_fCtsHold))\n        return 0;\n    *out = flow->FlowChar;\n    flow->FlowPending = 0;\n    return 1;\n}\n\nvoid AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte)\n{\n    /* A newer flow transition takes precedence over the returned byte. */\n    if (!flow->FlowPending) {\n        flow->FlowChar = byte;\n        flow->FlowPending = 1;\n    }\n}\n\nAC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)",
+      "reason": "Allow driven ports to pull an automatic flow byte independently of the application queue."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "delete",
+      "lines": [
+        589,
+        592
+      ],
+      "sha1": "9bd8cbde40fcc8a808a9dad783934b5108c98797",
+      "reason": "Leave automatic flow bytes for the separate pull."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        606
+      ],
+      "sha1": "c2b7df6201fdd3362399091f0a29550df3505b6a",
+      "text": "AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max)\n{\n    AC_U32 n;\n\n    if (max == 0)\n        return 0;\n    n = (AC_U32)AcTxFlow(flow, out);\n    return n + AcTxData(q, flow, out + n, max - n);\n}",
+      "reason": "Keep the combined pull for other ports."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "after",
+        328
+      ],
+      "sha1": "4777202e120149faeb7c1415d541e5f43ce53562",
+      "text": "int AcTxFlow(AC_FLOW *flow, AC_U8 *out);\nvoid AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte);\nAC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);",
+      "reason": "Declare separate pulls for automatic flow bytes and the rest of the output."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        629,
+        640
+      ],
+      "sha1": "28cf47d2a3b27c86e2e5a264954f0831a3fce8b8",
+      "text": "    if (len < 5)\n        return 0;\n    if ((s[0] | 0x20) != 'c' || (s[1] | 0x20) != 'o' || (s[2] | 0x20) != 'm')\n        return 0;\n    if (len > AC_COM_NAME_BYTES)\n        len = AC_COM_NAME_BYTES;\n    for (i = 3; i < len; i++) {\n        if (s[i] == 0)\n            return n;\n        if (s[i] < '0' || s[i] > '9')\n            return 0;\n        n = n * 10 + (AC_U32)(s[i] - '0');\n        if (n > AC_COM_MAX)\n            return 0;\n    }\n    return 0;",
+      "reason": "Record 0038, section 11.4: accept only decimal COM numbers in range, including a leading zero. Require a NUL within the name bound and the available bytes."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        654,
+        667
+      ],
+      "sha1": "5380971ed20a8d264658b5488d31fbbfb905f6dc",
+      "text": "void AcNotePortNumber(AC_PORT_CHOICE *choice, AC_U32 n, int own)\n{\n    AC_U8 *used = own ? choice->Own : choice->Foreign;\n\n    if (n >= 1 && n <= AC_COM_MAX)\n        used[n >> 3] |= (AC_U8)(1u << (n & 7));\n}\n\nvoid AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own)\n{\n    AcNotePortNumber(choice, AcParsePortName(name, len), own);\n}\n\nAC_U32 AcChoosePort(const AC_PORT_CHOICE *choice)\n{\n    AC_U32 n = choice->Kept;\n\n    if (n >= 1 && n <= AC_COM_MAX && !(choice->Foreign[n >> 3] & (1u << (n & 7))))\n        return n;\n    for (n = choice->Minimum < 1 ? 1 : choice->Minimum; n <= AC_COM_MAX; n++)\n        if (!((choice->Foreign[n >> 3] | choice->Own[n >> 3]) & (1u << (n & 7))))\n            return n;\n    return 0;\n}",
+      "reason": "Record 0038, section 11.4: classify registry names by ownership and prefer the kept number when no other port claims it. Record 0038, section 11: Collect numeric COM claims directly, check their bounds, and share the collector with the name parser."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        353,
+        358
+      ],
+      "sha1": "0f1b78b1c4cac04ed972976be17d33671617435d",
+      "text": "#define AC_COM_NAME_BYTES 8\n\ntypedef struct AC_PORT_CHOICE {\n    AC_U8 Foreign[32];    /* names held by other ports */\n    AC_U8 Own[32];        /* this child's hardware key and SERIALCOMM values */\n    AC_U32 Kept;\n    AC_U32 Minimum;\n} AC_PORT_CHOICE;\n\n/* Records a COM number of known ownership. Out-of-range numbers are ignored. */\nvoid AcNotePortNumber(AC_PORT_CHOICE *choice, AC_U32 n, int own);\n\n/* Records a COM name of known ownership. Other names are ignored. */\nvoid AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own);\n\n/* Keeps Kept if free of foreign claims, else finds the first free number\n   at or above Minimum. Returns 0 if the range is exhausted. */\nAC_U32 AcChoosePort(const AC_PORT_CHOICE *choice);",
+      "reason": "Record 0038, section 11.4: declare the port-number chooser input and the name collector. Record the shared name bound. Record 0038, section 11: Declare the numeric COM claim collector."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        205,
+        205
+      ],
+      "sha1": "bafb17c3b080c415b19be77b09c3a7921e8d5d4f",
+      "text": "    const RDCUSR_MODULE *m = RdcuSrModule(family);\n    if (m != 0 && m->Layout != 0) {\n        AC_PORT_LAYOUT layout;\n        if (AcReadPortLayout(cfg, len, &layout) < 0)\n            return -1;\n        return m->Layout(pid, &layout, out, max);\n    }\n    if (m != 0 && (m->PortFlags & AC_PORT_CDC_UNION)) {\n        int i, n = AcFindFunctions(cfg, len, AC_Q_REQUIRE_UNION, out, max);\n        for (i = 0; i < n; i++) {\n            out[i].Caps = AC_CAP_LINE | AC_CAP_BREAK;\n            out[i].NotifyEp = 0;\n            out[i].NotifyMax = 0;\n            out[i].NotifyInterval = 0;\n        }\n        return n;\n    }\n    return AcFindVendorPortsEx(cfg, len, m != 0 && m->NotifyFromFirst,\n                              m != 0 ? m->PortFlags : 0, out, max);",
+      "reason": "Record 0013, section 3 (question 174): the switch on the family becomes a look-up in the table of modules built in. Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrmd.h",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        355
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "/* The helpers of the step generator (rdcusrch.c): usb-wdm-free's names in the\n   code, a prefixed name outside it. */\n#define Le32                          AcChipLe32\n#define Put32                         AcChipPut32\n#define Limits(l, lo, hi, b, s, p)    AcChipLimits(l, lo, hi, b, s, p)\n#define Send                          AcChipSend\n#define Lc                            AcChipLc\n#define SetLines                      AcChipSetLines\n#define LineBits                      AcChipLineBits\n#define SetFlow                       AcChipSetFlow\n#define BothFlow                      AcChipBothFlow\n\nAC_U32 Le32(const AC_U8 *p);\nvoid   Put32(AC_U8 *p, AC_U32 v);\nvoid   Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_U32 par);\nvoid   UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par); /* setup, work */\nint    Send(AC_SETUP *s, AC_U8 type, AC_U8 req, AC_U16 value, AC_U16 index, AC_U16 len);\nvoid   Lc(const AC_U8 *d, AC_LC *lc);\nvoid   SetLines(AC_CHIP *c, AC_U32 value);\nAC_U16 LineBits(const AC_CHIP *c);\nvoid   SetFlow(AC_CHIP *c, AC_U32 value);\nint    BothFlow(const AC_CHIP *c);\nAC_U8  AcChipUartLcr(const AC_LC *lc);             /* 8250 layout; any context */\nAC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr);      /* 8250 layout; any context */\n\n/* One module: a constant table. A member that may be 0 says so. Every function\n   is pure: any context, no lock, the port's state being its caller's. */\ntypedef struct RDCUSR_MODULE {\n    AC_U8        Family;            /* AC_FAM_*, not AC_FAM_CDC */\n    AC_U8        NotifyFromFirst;   /* AcFindVendorPorts's notifyFromFirst */\n    AC_U8        Polls;             /* AC_OP_POLL while the port is open */\n    AC_U8        PortFlags;         /* AC_PORT_* endpoint requirements */\n    const AC_ID *Ids;               /* ends with a row of zeros */\n    /* The part and the limits, after AcChipSetup's common part. */\n    void   (*Setup)(AC_CHIP *c);\n    /* AcChipStep's rules; data is never 0. */\n    int    (*Step)(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,\n                   const AC_U8 *in, AC_U32 inLen, AC_SETUP *s, AC_U16 *state);\n    /* AcChipRx and AcChipStrip; 0: the bytes come with no framing. */\n    AC_U32 (*Rx)(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);\n    AC_U32 (*Strip)(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);\n    /* AcChipNotify returns a state or requests a deferred status poll. */\n    int    (*Notify)(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);\n    AC_U32 (*FlowCaps)(const AC_CHIP *c);               /* 0: none */\n    int    (*ResetsPipes)(const AC_CHIP *c);            /* 0: no */\n    int    (*Break)(const AC_CHIP *c);                  /* 0: yes */\n    AC_U32 (*Rate)(const AC_CHIP *c, AC_U32 rate);      /* of a rate within the limits; 0: as it is */\n    /* Fixed header bytes per OUT packet. A null buffer queries the size;\n       a non-null buffer receives the header for count payload bytes. 0: unframed. */\n    AC_U32 (*TxFrame)(const AC_CHIP *c, AC_U8 *header, AC_U32 count);\n    /* Optional status-driven I/O. IoReady returns received bytes available,\n       -1 for a transmit opportunity, or zero. TxCheck builds an admission\n       read when in is null and otherwise interprets its reply. */\n    int (*IoReady)(const AC_CHIP *c, const AC_U8 *buf, AC_U32 len);\n    int (*TxCheck)(AC_SETUP *s, AC_U32 count, const AC_U8 *in, AC_U32 len);\n    int (*Layout)(AC_U16 pid, const AC_PORT_LAYOUT *layout, AC_FUNC *out, int max);\n} RDCUSR_MODULE;\n\n/* The modules a binary is built with, ended by 0: defined by that binary. A\n   binary with none serves CDC-ACM alone. */\nextern const RDCUSR_MODULE *const RdcuSrModules[];\n\n/* The module of a family, 0 when none built in has it. Any context. */\nconst RDCUSR_MODULE *RdcuSrModule(int family);\n\n#endif /* RDCUSRMD_H */",
+      "reason": "Record 0013, section 3 (questions 174 and 371): the module's table, the list of a binary's modules, and the helpers the modules reach. Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/manufacturer/serial/ftdi/rdcusrft.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        789
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "/* SIO puts the byte count in every packet so the bridge can strip the header. */\nstatic AC_U32 FtTxFrame(const AC_CHIP *c, AC_U8 *header, AC_U32 count)\n{\n    if (c->Part != AC_FT_SIO)\n        return 0;\n    if (header != 0)\n        *header = (AC_U8)((count << 2) | 1);\n    return 1;\n}\n\nconst RDCUSR_MODULE RdcuSrFtdi = {\n    AC_FAM_FTDI, 0, 0, 0, g_Ids,\n    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0, FtTxFrame, 0\n};",
+      "reason": "Record 0013, section 17: Register the FTDI hooks including the SIO transmit header. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/manufacturer/serial/pl2303/rdcusrpl.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        800
+      ],
+      "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+      "text": "const RDCUSR_MODULE RdcuSrPl2303 = {\n    AC_FAM_PL2303, 1, 0, 0, g_Ids,\n    PlSetup, PlStep, 0, 0, PlNotify, PlFlowCaps, PlResetsPipes, 0, 0, 0, 0\n};",
+      "reason": "Record 0013, section 3 (question 174): the module's table. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/manufacturer/serial/cp210x/rdcusrcp.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        715
+      ],
+      "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+      "text": "const RDCUSR_MODULE RdcuSrCp210x = {\n    AC_FAM_CP210X, 0, 1, 0, g_Ids,\n    CpSetup, StepCp, 0, 0, 0, CpFlowCaps, 0, CpBreak, CpRate, 0, 0\n};",
+      "reason": "Record 0013, section 3 (question 174): the module's table. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        39,
+        105
+      ],
+      "sha1": "36865e88c8f8f0114ce57adb05985359fa89b58b",
+      "text": "static int AcFindEp(const AC_ALT *a, AC_U8 xferType, int in);\nstatic int AcHasBulkPair(const AC_ALT *a);\nstatic int AcFindEpAfter(const AC_ALT *a, AC_U8 xferType, int in, int prev);\n\n/* Whether the whole configuration walks: its length in *total, or -1. */\nstatic int AcCheck(const AC_U8 *cfg, AC_U32 len, AC_U32 *total)\n{\n    AC_U32 off;\n    int seen = 0;\n\n    if (cfg == 0 || len < 9 || cfg[0] < 9 || cfg[1] != AC_DT_CONFIG)\n        return -1;\n    *total = AcLe16(cfg + 2);\n    if (*total < 9 || *total > len)\n        return -1;\n    off = cfg[0];\n    while (off < *total) {\n        AC_U32 dlen;\n        if (*total - off < 2)\n            return -1;\n        dlen = cfg[off];\n        if (dlen < 2 || dlen > *total - off)\n            return -1;\n        if (cfg[off + 1] == AC_DT_INTERFACE) {\n            if (dlen < 9)\n                return -1;\n            seen = 1;\n        } else if (cfg[off + 1] == AC_DT_ENDPOINT && seen && dlen < 7) {\n            return -1;\n        }\n        off += dlen;\n    }\n    return 0;\n}\n\n/* Whether a port can be found in this alternate, or its notification. */\nstatic int AcUseful(const AC_ALT *a)\n{\n    return (a->If.Class == 0x02 && a->If.SubClass == 0x02) || AcHasBulkPair(a) ||\n           (a->If.Number == 0 && a->If.Alt == 0 && AcFindEp(a, 3, 1) >= 0);\n}\n\n/* Fills alts[]; returns the count, or -1 if malformed. A configuration of more\n   alternates than the table holds is not refused: those no port can be found\n   in give up their places, and past a table of useful ones the rest is left\n   out. Of an alternate's endpoints the first usable one of each type and\n   direction that a port uses is kept. */\nstatic int AcScan(const AC_U8 *cfg, AC_U32 len, AC_ALT *alts, int max, unsigned flags)\n{\n    AC_U32 total, off;\n    AC_ALT *a = 0;\n    int n = 0, i, k;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        if (cfg[off + 1] == AC_DT_INTERFACE) {\n            if (a != 0)\n                a->End = off;\n            a = 0;\n            if (n >= max) {\n                for (i = 0, k = 0; i < n; i++)\n                    if (AcUseful(&alts[i]) ||\n                        ((flags & AC_PORT_CDC_UNION) && alts[i].If.Class == 2) ||\n                        ((flags & AC_PORT_INTERRUPT_RX) &&\n                        AcFindEp(&alts[i], 2, 0) >= 0 &&\n                        AcFindEpAfter(&alts[i], 3, 1, AcFindEp(&alts[i], 3, 1)) >= 0)) {\n                        if (k != i)\n                            alts[k] = alts[i];\n                        k++;\n                    }\n                n = k;\n            }\n            if (n >= max)\n                continue;\n            a = &alts[n++];\n            a->If.Number = cfg[off + 2];\n            a->If.Alt = cfg[off + 3];\n            a->If.NumEp = cfg[off + 4];\n            a->If.Class = cfg[off + 5];\n            a->If.SubClass = cfg[off + 6];\n            a->If.Protocol = cfg[off + 7];\n            a->Start = off;\n            a->End = total;\n            a->NumEps = 0;\n        } else if (cfg[off + 1] == AC_DT_ENDPOINT && a != 0) {\n            AC_U8 type = (AC_U8)(cfg[off + 3] & 3);\n            AC_U16 mp = (AC_U16)(AcLe16(cfg + off + 4) & 0x07FF);\n            int in = cfg[off + 2] & 0x80;\n            int first = AcFindEp(a, type, in);\n            int second = type == 3 && in && (flags & AC_PORT_INTERRUPT_RX);\n            if (type >= 2 && mp != 0 && a->NumEps < AC_MAX_EPS &&\n                (first < 0 || (second && a->EpAddr[first] != cfg[off + 2] &&\n                 AcFindEpAfter(a, type, in, first) < 0))) {\n                a->EpAddr[a->NumEps] = cfg[off + 2];\n                a->EpAttr[a->NumEps] = cfg[off + 3];\n                a->EpMax[a->NumEps] = mp;\n                a->EpInterval[a->NumEps] = cfg[off + 6];\n                a->NumEps++;\n            }\n        }\n    }\n    return n;\n}\n\nint AcReadPortLayout(const AC_U8 *cfg, AC_U32 len, AC_PORT_LAYOUT *layout)\n{\n    AC_U32 total, off, seen = 0;\n    int active = 0, expected = -1, count = 0;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    layout->NumIn = layout->NumOut = 0;\n    layout->Notify.Address = 0;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        const AC_U8 *d = cfg + off;\n        if (d[1] == AC_DT_INTERFACE) {\n            active = d[3] == 0;\n            if (active) {\n                if (expected >= 0)\n                    return -1;\n                expected = d[4];\n                layout->Interface = d[2];\n            }\n        } else if (active && d[1] == AC_DT_ENDPOINT) {\n            AC_ENDPOINT *ep;\n            AC_U8 addr = d[2], type = (AC_U8)(d[3] & 3);\n            AC_U16 max = (AC_U16)(AcLe16(d + 4) & 0x07FF);\n            AC_U32 bit = 1UL << ((addr & 15) + ((addr & 0x80) ? 16 : 0));\n\n            if (max == 0 || (addr & 15) == 0 || (addr & 0x70) || (seen & bit))\n                return -1;\n            seen |= bit;\n            count++;\n            if (type == 2 && (addr & 0x80))\n                ep = &layout->In[layout->NumIn++];\n            else if (type == 2)\n                ep = &layout->Out[layout->NumOut++];\n            else if (type == 3 && (addr & 0x80) && layout->Notify.Address == 0)\n                ep = &layout->Notify;\n            else\n                return -1;\n            ep->Address = addr;\n            ep->Max = max;\n            ep->Interval = d[6];\n        }\n    }\n    return count == expected && layout->Notify.Address != 0 ? 0 : -1;\n}\n\nint AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max)\n{\n    AC_U32 total, off;\n    int n = 0;\n\n    if (AcCheck(cfg, len, &total) < 0)\n        return -1;\n    for (off = cfg[0]; off < total; off += cfg[off]) {\n        if (cfg[off + 1] != AC_DT_INTERFACE)\n            continue;\n        if (n >= max)\n            return -1;\n        out[n].Number = cfg[off + 2];\n        out[n].Alt = cfg[off + 3];\n        out[n].NumEp = cfg[off + 4];\n        out[n].Class = cfg[off + 5];\n        out[n].SubClass = cfg[off + 6];\n        out[n].Protocol = cfg[off + 7];\n        n++;\n    }\n    return n;\n}",
+      "reason": "Record 0013, section 16.3 (S4; question 376): a configuration of more alternates than the table, or an alternate of more endpoints, is not refused or lost; the walk stays bounded. Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrif.h",
+      "source": "src/serial/usbcom/ucif.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        139
+      ],
+      "sha1": "10fe4d8635ea3fb8c269881a984fd638fc71dec6",
+      "text": "/* A port's block, the core's: valid from RdcuSrPortInfo until Detach, and with\n   a session open until that session's close. */\ntypedef struct RdcuSrPort RDCUSR_PORT;\nstruct RdcuClInst;\nstruct AC_DCB;\n\n/* Statuses beside the contract's. */\n#define RDCUSR_E_BUSY   (-100L)     /* a session is open, or the last one's close still runs */\n#define RDCUSR_E_FULL   (-101L)     /* the queue is full: the caller keeps the operation */\n\ntypedef struct RDCUSR_PORT_INFO {\n    RDCUSR_PORT  *Port;\n    unsigned long Caps;             /* UCIF_CAP_* */\n    UCIF_LIMITS   Limits;\n    unsigned long Interface;\n    unsigned long PortIndex;        /* bInterfaceNumber */\n    unsigned long Family;           /* AC_FAM_* */\n    unsigned long Vendor, Product;\n    unsigned long SerialIndex;      /* iSerialNumber, 0 none */\n} RDCUSR_PORT_INFO;\n\n/*\n * The entries (record 0013, sections 5 and 5.1). Context work or deferred, the\n * core's lock not held; a callback may call them. None calls a callback, and\n * none waits but RdcuSrClose given RDCUSR_RUN_NONE (work). An entry begun is\n * waited for by Detach. A host calls Detach only once every entry it let\n * begin has returned, and lets none begin from then until Detach has\n * returned but from inside one of the core's callbacks (section 16.2).\n */\nunsigned long RdcuSrPortCount(struct RdcuClInst *inst);\nlong RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *info);\nlong RdcuSrOpen(RDCUSR_PORT *port, const UCIF_CALLBACKS *cb);\nlong RdcuSrClose(RDCUSR_PORT *port, unsigned long run);\nlong RdcuSrKick(RDCUSR_PORT *port, unsigned long flags);\n/* A session's ordered flow updates use the upper side's serial number. */\nlong RdcuSrKickOrdered(RDCUSR_PORT *port, unsigned long flags, unsigned long serial);\nlong RdcuSrControl(RDCUSR_PORT *port, const UCIF_OP *op);\n/* The settings the mask names; 0, a status, or AcApplyDcb's and AcCheckLine's\n   error (AC_IE_*), nothing changed. */\nlong RdcuSrSetState(RDCUSR_PORT *port, const struct AC_DCB *dcb, unsigned long mask);\n",
+      "reason": "Record 0013, section 5 (questions 173 and 375): the upper edge's entries. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "insert",
+      "at": [
+        "before",
+        84
+      ],
+      "sha1": "4b1b598d4879ccafecc65221162ab8489009debf",
+      "text": "#define AC_PORT_INTERRUPT_RX   0x01\n#define AC_PORT_REQUIRE_NOTIFY 0x02\n#define AC_PORT_SOFT_RTS       0x04\n#define AC_PORT_CDC_UNION      0x20\nint  AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,\n                         unsigned flags, AC_FUNC *out, int max);",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "replace",
+      "lines": [
+        61,
+        61
+      ],
+      "sha1": "f89325950dcc15076bd83a40434255db5d09b904",
+      "reason": "Record 0013, section 18: extend the shared serial module hook and its vectors for the additional bridge families. Record 0013, section 20: describe MosChip channels on one USB interface.",
+      "text": "#define AC_OP_POLL   0x104   /* modem status, every 100 ms while open */\n#define AC_OP_POLL_MSR 0x107\n#define AC_OP_POLL_LSR 0x108\n#define AC_OP_INIT_SHARED 0x106 /* once at attach and after device state loss */\n#define AC_OP_RX_FLOW 0x105  /* Value: host receive is backed up */"
+    },
+    {
+      "dest": "src/class/serial/rdcusrmd.h",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "insert",
+      "at": [
+        "after",
+        68
+      ],
+      "sha1": "694376ba6a8217bfafa53f96cd7f9c10abb610d9",
+      "text": "\n#define AC_NOTIFY_STATE 1\n#define AC_NOTIFY_POLL  2\n#define AC_POLL_MSR     1\n#define AC_POLL_LSR     2",
+      "reason": "Record 0013, section 19: bind Fintek, MosChip and Exar bridges through the serial module hook. Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        179,
+        179
+      ],
+      "sha1": "8b7e14a38687288b1751055371617896f69c5f38",
+      "text": "        f->Flags = AC_F_COMBINED;\n        f->PortIndex = f->UartSelector = 0;",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.c",
+      "source": "src/serial/usbcom/acmcore.c",
+      "kind": "replace",
+      "lines": [
+        218,
+        218
+      ],
+      "sha1": "6b45e4d07fbd259756a8770e8958678ce42cb528",
+      "text": "        f.Flags = 0;\n        f.PortIndex = f.UartSelector = 0;",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        32,
+        32
+      ],
+      "sha1": "b754d6b87750ff3718e006d309af8a3f2edd3cc9",
+      "text": "#define AC_F_COMBINED   0x10\n#define AC_F_SHARED_NOTIFY 0x20  /* control and data in one interface */",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        61,
+        61
+      ],
+      "sha1": "5645c6d02de1ec48c14f189c4461a1246d88f0f1",
+      "text": "AC_U8  PortIndex;\n    AC_U8  UartSelector;\n} AC_FUNC;",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrac.h",
+      "source": "src/serial/usbcom/acmcore.h",
+      "kind": "replace",
+      "lines": [
+        92,
+        92
+      ],
+      "sha1": "908f484883264cc015f4141cb3f9f2c69a200b09",
+      "text": "int  AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max);\n\ntypedef struct AC_ENDPOINT {\n    AC_U8 Address, Interval;\n    AC_U16 Max;\n} AC_ENDPOINT;\n\ntypedef struct AC_PORT_LAYOUT {\n    AC_ENDPOINT In[15], Out[15], Notify;\n    int NumIn, NumOut;\n    AC_U8 Interface;\n} AC_PORT_LAYOUT;\n\n/* One alternate-zero interface and its complete endpoint lists. Any context. */\nint AcReadPortLayout(const AC_U8 *cfg, AC_U32 len, AC_PORT_LAYOUT *layout);",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.h",
+      "source": "src/serial/usbcom/chipcore.h",
+      "kind": "replace",
+      "lines": [
+        123,
+        123
+      ],
+      "sha1": "0262fc76c52ab8be89c4203d53284fe957cfb63f",
+      "text": "int    AcChipFindPorts(int family, AC_U16 pid, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max);",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
+    },
+    {
+      "dest": "src/class/serial/rdcusrch.c",
+      "source": "src/serial/usbcom/chipcore.c",
+      "kind": "replace",
+      "lines": [
+        203,
+        203
+      ],
+      "sha1": "70e9a654d05005a23dbe2db22db6607feaced4e2",
+      "text": "int AcChipFindPorts(int family, AC_U16 pid, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max)",
+      "reason": "Record 0013, section 20: describe MosChip channels on one USB interface."
     }
   ]
 }

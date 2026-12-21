@@ -55,8 +55,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "arrival-test-uac1"))
 sys.dont_write_bytecode = True
 import uac1_arrival as base  # noqa: E402
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "arrival"))
-from candidate_history import candidate_bytes  # noqa: E402
-from snapshot import check_plan  # noqa: E402
+from candidate_history import candidate_bytes, git  # noqa: E402
+from snapshot import blob_id, check_plan  # noqa: E402
 
 PLAN = os.path.join(HERE, "audio-files.json")
 REWRITES = os.path.join(HERE, "candidate-rewrites.json")
@@ -64,6 +64,7 @@ CAPTURED = os.path.join(HERE, "captured-sets.json")
 RANGE_MAP = os.path.join(HERE, "audio-ranges.json")
 ENGINE_PLAN = os.path.join(HERE, "engine-files.json")
 ENGINE_MAP = os.path.join(HERE, "engine-ranges.json")
+BRIDGE_ARRIVAL = os.path.join(HERE, "usbwin13", "arrival.json")
 MAPS = [RANGE_MAP, ENGINE_MAP]
 ENGINE_HEAD = ["file_here", "source_path", "source_snapshot", "source_blob_sha1",
                "source_sha256", "lines", "held_lines", "lines_here", "sha256_here",
@@ -292,9 +293,60 @@ def engine_check(args):
 
 # -- the range maps -----------------------------------------------------------
 
+def bridge_bytes(item):
+    # The checkout carries a new arrival until there is an object to read.
+    name = item["candidate"]
+    raw = base.read_dest(name)
+    if raw is not None:
+        return raw
+    return base.crlf_bytes(base.lf_lines(
+        git(name, "cat-file", "blob", item["candidate_blob"])))
+
+
+def bridge_check(plan):
+    manifest = base.read_json(os.path.join(REPO_ROOT, plan["bridge_arrival"]))
+    rows = [r for r in held_rows(plan)
+            if [int(r[2]), int(r[3])] not in plan["superseded_held_ranges"]]
+    code = manifest["files"][0]
+    for h in plan["bridge_held"]:
+        rows.append([code["candidate"], code["source"], *map(str, h["lines"]),
+                     h["sha1"], str(h["question"]), h["what"]])
+    actual = base.lf_lines(base.read_dest(plan["current_held_list"]))
+    if actual != ["\t".join(HELD_HEAD)] + ["\t".join(r) for r in rows]:
+        raise ValueError("current bridge held list differs from the plan")
+    covered = [i for a, b in plan["superseded_held_ranges"] for i in range(a, b + 1)]
+    partition = [r["source_lines"] for r in code["ranges"]]
+    partition += [r["lines"] for r in plan["bridge_held"]]
+    if sorted(i for a, b in partition for i in range(a, b + 1)) != covered:
+        raise ValueError("bridge arrival and held ranges do not partition the historical ranges")
+    for item in manifest["files"]:
+        name = item["candidate"]
+        raw = bridge_bytes(item)
+        bad = base.text_rule_errors(name, raw)
+        lines = base.lf_lines(raw)
+        if hashlib.sha256(raw).hexdigest() != item["candidate_sha256"] or blob_id(raw.replace(b"\r\n", b"\n")) != item["candidate_blob"]:
+            bad.append(name + ": candidate digest differs")
+        last = 0
+        for r in item["ranges"]:
+            a, b = r["candidate_lines"]
+            x, y = r["source_lines"]
+            if (a != last + 1 or b < a or b > len(lines) or b - a != y - x
+                    or base.sha1_text("\n".join(lines[a - 1:b])) != r["sha1"]):
+                bad.append(name + ": candidate range differs")
+            last = b
+        if last != len(lines):
+            bad.append(name + ": candidate range coverage differs")
+        if bad:
+            raise ValueError("\n".join(bad))
+    print("USBWIN 1.3 audio bridge: %d excerpts, %d held ranges"
+          % (sum(len(item["ranges"]) for item in manifest["files"]), len(rows)))
+
+
 def read_sources(m):
     """Every file the map names, by its path from the root."""
-    return {name: base.lf_lines(candidate_bytes(name)) for name in m["files"]}
+    bridge = {item["candidate"]: item for item in base.read_json(BRIDGE_ARRIVAL)["files"]}
+    return {name: base.lf_lines(bridge_bytes(bridge[name]) if name in bridge else candidate_bytes(name))
+            for name in m["files"]}
 
 
 def map_errors(m, sources):
@@ -363,6 +415,11 @@ def cmd_check(args):
     rc = captured_check(args)
     rc |= base.candidate_check(args)
     rc |= engine_check(args)
+    try:
+        bridge_check(base.read_json(ENGINE_PLAN))
+    except ValueError as error:
+        print("FAIL " + str(error))
+        rc = 1
     for path in MAPS:
         if not os.path.isfile(path):
             continue

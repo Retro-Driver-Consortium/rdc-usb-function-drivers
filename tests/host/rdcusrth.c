@@ -113,10 +113,10 @@ static void BareSetup(AC_CHIP *c)
 
 static const RDCUSR_MODULE g_Full = {
     FAM_FULL, 1, 1, 0, g_FullIds, FullSetup, AnyStep, FullRx, FullStrip, FullNotify,
-    FullCaps, FullResets, FullBreak, FullRate
+    FullCaps, FullResets, FullBreak, FullRate, 0, 0, 0
 };
 static const RDCUSR_MODULE g_Bare = {
-    FAM_BARE, 0, 0, 0, g_BareIds, BareSetup, AnyStep, 0, 0, 0, 0, 0, 0, 0
+    FAM_BARE, 0, 0, 0, g_BareIds, BareSetup, AnyStep, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
 const RDCUSR_MODULE *const RdcuSrModules[] = { &g_Full, &g_Bare, 0 };
@@ -174,11 +174,11 @@ static void TestModules(void)
     CHECK(AcChipRate(&b, 1) == 10 && AcChipRate(&b, 15) == 15 && AcChipRate(&b, 50) == 20);
 
     /* The ports: the interrupt endpoint of the first interface by the flag. */
-    n = AcChipFindPorts(FAM_FULL, g_Hack, sizeof(g_Hack), f, 2);
+    n = AcChipFindPorts(FAM_FULL, 0, g_Hack, sizeof(g_Hack), f, 2);
     CHECK(n == 1 && f[0].CommIf == 1 && f[0].NotifyEp == 0x81);
-    n = AcChipFindPorts(FAM_BARE, g_Hack, sizeof(g_Hack), f, 2);
+    n = AcChipFindPorts(FAM_BARE, 0, g_Hack, sizeof(g_Hack), f, 2);
     CHECK(n == 1 && f[0].CommIf == 1 && f[0].NotifyEp == 0);
-    n = AcChipFindPorts(AC_FAM_CDC, g_Hack, sizeof(g_Hack), f, 2);
+    n = AcChipFindPorts(AC_FAM_CDC, 0, g_Hack, sizeof(g_Hack), f, 2);
     CHECK(n == 1 && f[0].NotifyEp == 0);
 
     /* A step: the module's, its data never 0, its step and state its own. */
@@ -235,6 +235,8 @@ static void TestCdc(void)
     int n = 9, i;
 
 #ifdef RDCUSRTH_FTDI
+    CHECK(AcChipFamily(0x0403, 0x8372) == AC_FAM_FTDI);
+    CHECK(AcChipFamily(0x067B, 0xAAA0) == AC_FAM_CDC);
     CHECK(AcChipFamily(0x0403, 0x6001) == AC_FAM_FTDI);
 #else
     CHECK(AcChipFamily(0x0403, 0x6001) == AC_FAM_CDC);

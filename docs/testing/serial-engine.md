@@ -33,3 +33,111 @@ Read with gcc, 32-bit, `-std=c89 -pedantic -Wall -Wextra`, no warning: `rdcusrte
 ## Not read
 
 Two processors or threads: a run in progress elsewhere is simulated by its mark, and a submit on its way by its count, so the orders of section 5.1 are read as the code takes them under the lock, not as they race. An entry that reaches the lock after Detach has let its port go (the let-go mark read again under the lock) and the order of what Detach writes as it lets a port go: the suite has one thread, so neither is read, and no altered copy of either is caught. The adapter over rdc-usb-core under this core, and the URB adapter (not written). Any simulator with a driver, guest, device or driver binary.
+
+## Session and bridge corrections
+
+The fake lower edge held a CDC OUT across close. It saw no close control
+request before successful OUT completion. A held OUT was cancelled at
+167 ms for five bytes at 300 baud in 8N1, and the longer case reached the
+one-second cap. The vectors also read a line-coding rejection, a raw coding
+update, break restored after resume, and CDC halt clearing before bulk IN.
+
+The CP210x test passed all communication error bits through the state
+callback with modem state. The pure vectors read the short-control fallback
+writes for CP210x and PL2303, the FTDI four-millisecond latency request,
+and flow characters behind a full receive queue. The restricted CH34x test
+read the NUL on bulk OUT and the later divisor restore. It also exercised
+cancellation and restore when the NUL transfer did not complete.
+
+Before correction, the full-queue vectors failed twice and the engine
+failed six close and CP210x checks. The restricted-break vector failed four
+checks before the pulse was implemented. The final fast runs passed on two
+x86 builds and one amd64 build, each with 200,710 pure checks and 2,231
+engine checks and zero build warnings. These were build-host readings.
+
+## SIO output and reset cases
+
+The fake lower edge received SIO writes of 4, 63, 64 and 200 payload
+bytes in transfers of 5, 64, 66 and 204 bytes. For 200 payload bytes
+the packet sizes were 64, 64, 64 and 12. The upper side received
+payload counts on full completions and on short completions ending
+after the header or inside the payload. The baseline before the fix
+failed the framing and completion checks. The pure baseline failed
+the CP2110 exclusion and six FTDI HP factory id checks.
+
+The fast serial run passed with 200,730 pure checks and 2,709 engine
+checks on each of the three host builds, with zero build warnings.
+Ten altered copies failed their host vectors. They cover the reset
+generation check, an eight-transfer IN halt, notification fragments
+and reset limits, stale modem state, ring preservation, the PL2303TB
+probe and divisor, and a failed CDC break-on.
+
+## Receive flow and restricted CH34x cancellation
+
+On the build host, `scripts/test-serial.ps1 -NoMutants` passed 2,753
+engine checks on MSVC 6.0, Open Watcom 2 and WDK 7.1 amd64, with zero
+build warnings. The baseline failed to release a held write when XON
+arrived behind a full head span. It also reapplied XOFF when that span
+was retried after SET_XON. The corrected run sent the write before a
+read and drained the retained data in order without reapplying XOFF.
+
+The original timeout restored the divisor while cancellation was
+pending. The corrected run held cancellation pending and observed no
+restore until completion. A separate run let the NUL complete
+successfully before cancellation was serviced. This exposed a missed
+timer wake during development. The corrected run restored the divisor
+when the successful NUL's pulse interval expired.
+
+## MosChip shared control and interrupt drain
+
+The host cases queue baud and hardware flow operations for separate
+live MCS7720 UARTs before entering the worker. They check the sequence
+of control requests with and without a failed divisor write, including
+DLAB restoration before the sibling's request. The MCS7720 SP checks
+start with unrelated bits set and verify the separate bit for each
+UART. The MCS7820 descriptor cases keep the raw pairs valid while
+removing each remap target in turn and check both endpoint addresses
+and packet sizes for every channel.
+
+A second flow case closes the first MCS7720 UART from inside its
+shared SP read while both UARTs have bulk OUT queued. The trace
+requires the first write to finish before the sibling's read. Both
+flow bits survive the drain, and the sibling's output stays queued.
+With the old drain gate, the sibling runs between that read and
+write and its update is lost.
+
+The MCS7820 lost-state resume starts with two live UARTs configured
+at 19200 and 38400 baud. It checks one shared setup before per-UART
+initialization, the ZLP registers for physical UARTs 1 and 3, the
+replayed divisors on those UARTs and one shared reader after replay.
+The pure and engine suites passed 201962 and 5276 checks, respectively,
+in each of the three host configurations.
+
+The shared interrupt case suspends with both sessions live and one
+shared read outstanding. With an ordinary drain it resumes both
+channels and the single shared reader, then detaches. With a kept
+read it checks that suspend does not report quiet and that detach
+preserves the transfer, its owner and its buffer contents. With late
+handback enabled, the case checks release on handback after detach and
+on detach after handback. Returning ownership while the binding is
+live leaves the kept pipe disabled and both bulk readers running. An
+altered copy leaves the detached owner allocated on handback.
+
+The sibling reopen case submits a read with both MCS7720 UARTs open,
+closes and reopens the first UART, and completes the submitted packet
+with both IIRs pending before the next periodic poll. The second UART
+alone gets an MSR read. The altered copy omits the per-UART generation
+check and reads both UARTs.
+
+The sibling reopen and both handback orders passed in each of the
+three host builds, with 5370 engine checks in each.
+The focused run caught both new altered copies and the copies that
+report quiet while kept or free the retained owner during detach.
+
+The engine passed 5205 checks and the pure vectors passed 201958
+checks in each of three host builds. The focused altered copies were
+caught, including the failed divisor
+write that skips DLAB recovery, the shared interrupt transfer that
+reports quiet while kept, and the detach that frees its storage.
+
+CDC-ACM at 115200 baud (record 0013, section 21) delivered 64- and 128-byte bursts in order at both endpoint packet sizes, plus 512- and 1024-byte bursts on the 512-byte endpoint. The fake device sent no trailing packet and all eight requests were replenished. The suite caught the altered copies that left CDC requests or the bridges at the slot size and the one that also applied the packet limit to FTDI. The CH340, PL2303, CP210x, MosChip, Belkin, ARK3116, Fintek and Exar parts get bursts of one to four full packets under the Windows 95, 98 and ME rule. Under the NT rule the CH340 and PL2303 keep RdcUsbSerialRxSize, CDC-ACM keeps one packet and FTDI keeps RdcUsbSerialRxSize under both; an altered copy that limits the bridges on NT is caught.

@@ -404,13 +404,28 @@ function Stop-AltParPrograms {
     # found, and a found parent that has ended cannot be told from another
     # process that took its number and ended too.
     param([DateTime]$Since)
+    if (-not ("RdcuProcTree" -as [type])) {
+        . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
+    }
     $known = @{}
     $left = @{}
     $until = (Get-Date).AddSeconds(10)
     for ($sweep = 0; $sweep -lt 3; $sweep++) {
         # a process list that cannot be read is an error, which the caller
         # turns into a warning
-        $all = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        $parents = [RdcuProcTree]::Parents()
+        $all = @(foreach ($pair in $parents.GetEnumerator()) {
+            try {
+                $process = Get-Process -Id ([int]$pair.Key) -ErrorAction Stop
+                try { $startTime = $process.StartTime } finally { $process.Dispose() }
+            } catch { continue }
+            if ($null -eq $startTime) { continue }
+            [pscustomobject]@{
+                ProcessId = $pair.Key
+                ParentProcessId = $pair.Value
+                CreationDate = $startTime
+            }
+        })
         $byId = @{}
         $kids = @{}
         foreach ($p in $all) {

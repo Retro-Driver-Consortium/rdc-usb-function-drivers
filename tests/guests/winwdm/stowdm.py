@@ -34,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import stochecks as sc   # noqa: E402
 import realmsc
+import serinf
 import uasburn
 
 TEST_INF = os.path.join(HERE, "RDCUMST.INF")
@@ -62,7 +63,8 @@ CASES = {"rtsx": ("RDCUMSC.SYS", "RDCUMST.INF", "cold", 1),
          # record 0038, section 10: rdcuser.sys on QEMU's usb-serial (FTDI), echoed, the adapter taken away and
          # given back; no LUN. The INF is this rig's own (RDCUSRT.INF: the FTDI id is no automatic match of the
          # shipped INFs), the session program rdcusrss.exe is in the package
-         "ser": ("RDCUSER.SYS", "RDCUSRT.INF", "cold", 0)}
+         "ser": ("RDCUSER.SYS", "RDCUSRT.INF", "cold", 0),
+         serinf.CASE: ("RDCUSER.SYS", "RDCUSER2.INF", "serial-hot", 0)}
 SER_PROGRAM = "RDCUSRSS.EXE"
 SER_INF = os.path.join(HERE, "RDCUSRT.INF")
 PT_PROGRAM = "RDCUSPT.EXE"
@@ -202,6 +204,8 @@ echo E0 CHECK install-cinf PASS>COM1
 
 def package_files(case, system=None):
     files = list(CASES[case][:2])
+    if case == serinf.CASE:
+        files.extend((serinf.CHILD_INF, SER_PROGRAM, serinf.PROGRAM))
     if case == "rtsx":
         files.append("RDCUMSIO.PDR")
     if case == "uasbig":
@@ -1089,7 +1093,14 @@ def leg_text(family, case, system, winpkg=False, real=False, winusb=None, winusb
         v["install_note"] = "nothing of this project's"
         v["install"] = ""
         v["probent"], v["probesub"], v["diskbase"] = "", "", ""
+    if case == serinf.CASE:
+        if system not in serinf.SYSTEMS or family != "nt":
+            raise ValueError("ser-inf is a native Windows 2000 or XP case")
+        v["install_note"] = "stage both shipped serial INFs through SetupAPI"
+        v["install"] = serinf.STAGE.format(child_inf=serinf.CHILD_INF, **v)
     text = (LEG9X if family == "9x" else LEGNT).format(**v)
+    if case == serinf.CASE:
+        text = sub_once(text, "call :stick st1 300 RAND1.BIN\ncall :snap st1\n", serinf.BODY)
     if real and system == "7" and not real_bot:
         text = sub_once(text, "if not exist %SystemRoot%\\system32\\pnputil.exe goto nopnp\n",
                         "if not exist %SystemRoot%\\system32\\pnputil.exe (\n"
@@ -1313,6 +1324,9 @@ def make_reading(run_e0, q):
         def __init__(self, a):
             run_e0.Reading.__init__(self, a)
             self.case = a.case
+            if self.case == serinf.CASE:
+                self.p = dict(self.p, signing_ignore=False)
+                self.max_boots = 2
             self.cleanup_proc = None
             self.controller = a.controller
             self.cut = None
@@ -1329,10 +1343,14 @@ def make_reading(run_e0, q):
             self.libusb_stopped = False
             self.speeds = {}
             self.real_storage = self.device in realmsc.DEVICES
-            self.quiet_limit = 300 if self.real_storage else QUIET
+            self.quiet_limit = 300 if self.real_storage or self.case == serinf.CASE else QUIET
             self.real_capture = None
             self.real_attach = {}
             self.echo = None
+            self.ser_inf_host = {"dialogs": [], "samples": 0, "stage_samples": {}, "steps": []}
+            self.ser_inf_stage = None
+            self.ser_inf_previous = {}
+            self.ser_inf_wizard_keys = 0
             self.ser_cold = False
             self.ser_taken = None
             self.ser_lock = threading.Lock()
@@ -1515,7 +1533,8 @@ def make_reading(run_e0, q):
             rdc-usb-windows's serial_lines keeps the E0 lines alone, so without this the SR lines reached
             neither the checks nor on_line."""
             return [l for l in q.serial_lines(path, "")
-                    if l.startswith("E0 ") or (self.case == "ser" and l.startswith("SR "))
+                    if l.startswith("E0 ") or (self.case in ("ser", serinf.CASE) and l.startswith("SR "))
+                    or (self.case == serinf.CASE and l.startswith("SI "))
                     or (self.case == "uasburn" and l.startswith(("BR ", "IM ")))]
 
         def all_lines(self):
@@ -1587,7 +1606,7 @@ def make_reading(run_e0, q):
             else:
                 a[i] = CONTROLLERS[self.controller]
             for t in TRACES + (("scsi_req_parsed",) if self.case in ("uasbig", "uasf2") else ()) \
-                    + (SER_TRACE if self.case == "ser" else ()):
+                    + (SER_TRACE if self.case in ("ser", serinf.CASE) else ()):
                 a += ["-trace", t]
             if self.policy:
                 a += ["-trace", "usb_xhci_xfer_start"]
@@ -1599,6 +1618,8 @@ def make_reading(run_e0, q):
                     for event in uasburn.HS_TRACES:
                         a += ["-trace", event]
             self.ser_cold = False
+            if self.case == serinf.CASE and tag not in ("setup", "<tag>") and self.installed():
+                a += self.serial_socket()
             if not self.policy and CASES[self.case][2] == "cold" and tag not in ("setup", "<tag>") and self.installed():
                 a += self.cold_devices(tag)
             return a
@@ -1632,6 +1653,90 @@ def make_reading(run_e0, q):
                       % (i, i, SERIAL[:-1], i)]
             return a
 
+        def serial_socket(self):
+            return ["-chardev", "socket,id=ser0,host=127.0.0.1,port=%d,server=on,wait=off" % (self.qmp + 2)]
+
+        def ser_inf_add(self, port):
+            q.qmp(self.qmp, "device_add", {"driver": "usb-serial", "id": "serdev", "bus": "xh.0",
+                                           "port": port, "chardev": "ser0", "serial": "RDCSERINF"})
+            usb = q.hmp(self.qmp, "info usb")
+            self.note(usb.strip())
+            return next((l.strip() for l in usb.splitlines()
+                         if "ID: serdev" in l and "Port %s," % port in l), None)
+
+        def ser_inf_removed(self):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                if "ID: serdev" not in q.hmp(self.qmp, "info usb"):
+                    return True
+                time.sleep(1)
+            return False
+
+        def leg(self, make_watcher=None):
+            if self.case != serinf.CASE:
+                return run_e0.Reading.leg(self, make_watcher)
+
+            screens = run_e0.screens
+            reading = self
+
+            class SerialInstallWatcher(screens.ModalWatcher):
+                def look(self):
+                    stage = reading.ser_inf_stage
+                    if stage is None:
+                        return super().look()
+                    screen = self.capture()
+                    if screen is None:
+                        return
+                    self.check_black_screen(screen)
+                    reading.ser_inf_host["samples"] += 1
+                    samples = reading.ser_inf_host["stage_samples"]
+                    samples[stage] = samples.get(stage, 0) + 1
+                    signing_kind, signing_key = serinf.SIGNING_KEYS[reading.a.guest]
+                    found = {}
+                    for kind in serinf.SCREEN_DIALOGS:
+                        origin = screens.window_match(screen, kind)
+                        if origin is None:
+                            continue
+                        identity = (kind, origin)
+                        previous = reading.ser_inf_previous.get(identity)
+                        if previous is not None:
+                            previous["samples"] += 1
+                        else:
+                            previous = {"kind": kind, "stage": stage,
+                                        "seconds": round(time.time() - reading.t0, 1),
+                                        "screen": os.path.basename(self.keep(screen, kind)), "samples": 1}
+                            reading.ser_inf_host["dialogs"].append(previous)
+                        found[identity] = previous
+                        keys = previous.get("keys", [])
+                        key = None
+                        if kind == signing_kind:
+                            key = signing_key
+                        elif kind in serinf.WIZARD_DIALOGS and reading.ser_inf_wizard_keys < serinf.WIZARD_KEY_LIMIT:
+                            page_keys = ()
+                            if stage == "first-install":
+                                page_keys = ("esc",)
+                            elif stage == "ports-child" and reading.a.guest == "xp":
+                                page_keys = serinf.XP_CHILD_KEYS.get(kind, ())
+                            if len(keys) < len(page_keys):
+                                key = page_keys[len(keys)]
+                                reading.ser_inf_wizard_keys += 1
+                        if key is not None:
+                            q.send_chord(self.port, key, self.layout)
+                            previous["keys"] = keys + [key]
+                            previous["key"] = key
+                            previous["key_attempts"] = len(previous["keys"])
+                            self.log("%s at %s: %s (%s)" % (kind, stage, key, previous["screen"]))
+                        if kind == "unsafe-removal" and stage in ("same-socket", "other-socket"):
+                            previous["expected_removal"] = True
+                            self.answer(screen, kind, "ret")
+                        # Specific wizard templates also match the generic title.
+                        # A signing dialog can appear over the wizard on the same sample.
+                        break
+                    reading.ser_inf_previous = found
+
+            return run_e0.Reading.leg(self, lambda mode: SerialInstallWatcher(
+                self.qmp, self.layout, mode, self.shots, self.note))
+
         def start(self, tag):
             if self.silent:
                 raise RuntimeError("the guest went silent (%s): no further start" % self.silent)
@@ -1641,14 +1746,16 @@ def make_reading(run_e0, q):
                 lines = self.com_lines(os.path.join(self.dir, "serial-setup.log"))
                 if not sc.com_check(lines, "ehci-usbd"):
                     raise RuntimeError("refusing to present EHCI without setup's ehci-usbd PASS")
+            self.ser_inf_stage = None
+            self.ser_inf_previous = {}
             p = run_e0.Reading.start(self, tag)
             self.cleanup_proc = p
-            if self.ser_cold and tag != "setup":
+            if tag != "setup" and (self.ser_cold or (self.case == serinf.CASE and self.installed())):
                 self.echo = Echo(self.qmp + 2, os.path.join(self.dir, "echo.log"))
                 self.echo.start()
             if tag != "setup":
                 threading.Thread(target=self.watch, args=(p, tag), daemon=True).start()
-                if self.case == "ser":
+                if self.case in ("ser", serinf.CASE):
                     with self.ser_lock:
                         if self.ser_timer is not None:
                             self.ser_timer.cancel()
@@ -1754,12 +1861,14 @@ def make_reading(run_e0, q):
             with self.ser_lock:
                 if self.ser_taken is not None or not self.ser_live(gen):
                     return
-                q.qmp(self.qmp, "device_del", {"id": "serdev"}, allow_error=True)
+                q.qmp(self.qmp, "device_del", {"id": "serdev"}, allow_error=self.case != serinf.CASE)
                 self.ser_taken = time.time()
             t = time.time()
             while time.time() - t < 30 and "ID: serdev" in q.hmp(self.qmp, "info usb"):
                 time.sleep(1)
             self.note("adapter taken away: %s" % q.hmp(self.qmp, "info usb").strip().replace("\r\n", " / "))
+            if self.case == serinf.CASE:
+                self.ser_inf_host["same_removed"] = "ID: serdev" not in q.hmp(self.qmp, "info usb")
             tm = threading.Timer(SER_REPLUG_AFTER, self.ser_give, args=(True, gen))
             tm.daemon = True
             with self.ser_lock:
@@ -1782,8 +1891,11 @@ def make_reading(run_e0, q):
                     return
                 taken = self.ser_taken
                 self.ser_taken = -taken
-                q.qmp(self.qmp, "device_add", {"driver": "usb-serial", "id": "serdev", "bus": "xh.0", "port": "1",
-                                               "chardev": "ser0"})
+                if self.case == serinf.CASE:
+                    self.ser_inf_host["same_socket"] = self.ser_inf_add("1")
+                else:
+                    q.qmp(self.qmp, "device_add", {"driver": "usb-serial", "id": "serdev", "bus": "xh.0", "port": "1",
+                                                   "chardev": "ser0"})
             self.note("adapter given back%s" % (" (timer: the program did not ask)" if late else ""))
 
         def cut_uas(self):
@@ -1896,6 +2008,22 @@ def make_reading(run_e0, q):
                 time.sleep(1)
 
         def on_line(self, l, w):
+            if self.case == serinf.CASE:
+                if l.startswith("E0 SI-WATCH "):
+                    self.ser_inf_stage = l.split()[-1]
+                    self.ser_inf_host["steps"].append({"stage": self.ser_inf_stage,
+                                                       "seconds": round(time.time() - self.t0, 1)})
+                    self.ser_inf_previous = {}
+                    return
+                if l == "E0 WANT plug ser-inf":
+                    self.ser_inf_host["first_socket"] = self.ser_inf_add("1")
+                    return
+                if l == "E0 WANT move ser-inf":
+                    q.qmp(self.qmp, "device_del", {"id": "serdev"})
+                    self.ser_inf_host["other_removed"] = self.ser_inf_removed()
+                    if self.ser_inf_host["other_removed"]:
+                        self.ser_inf_host["other_socket"] = self.ser_inf_add("2")
+                    return
             if self.real_bot and l == REAL_BOT_PLUG:
                 self.attach_storejet_bot()
                 return
@@ -1947,6 +2075,8 @@ def make_reading(run_e0, q):
         def texts(self):
             t = gather(self.dir, self.boots, self.all_lines(), self.logs(), self.cut, self.silent, self.ended())
             t["host"]["card"] = self.card
+            if self.case == serinf.CASE:
+                t["host"][serinf.CASE] = self.ser_inf_host
             if self.device != "model":
                 c = self.libusb_count()
                 t["host"].update({"device": self.device, "controller": self.controller,
@@ -2000,6 +2130,8 @@ def evaluate(system, controller, case, t):
 
 
 def case_checks(system, controller, case, t):
+    if case == serinf.CASE:
+        return serinf.checks(serinf.facts(t))
     if case == "rtsx":
         return sc.rtsx_checks(system, controller, t)
     device = (t.get("host") or {}).get("device")
@@ -2097,6 +2229,10 @@ def cmd_leg(a):
         a.msbv = os.path.abspath(a.msbv)
     if a.case == "rtsx" and (a.system not in ("98se", "me") or a.controller not in ("uhci", "ohci", "ehci")):
         print("rtsx requires --system 98se|me and --controller uhci|ohci|ehci")
+        return 4
+    if a.case == serinf.CASE and (a.system not in serinf.SYSTEMS or a.controller != "uhci"
+                                 or a.winpkg or a.winusb or getattr(a, "device", None)):
+        print("ser-inf needs native Windows 2000 or XP x86 on UHCI and the emulated FTDI adapter")
         return 4
     run_e0, q = load_windows(a.windows)
     if a.port is None and os.environ.get("GUESTQ_PORTBASE"):
@@ -2311,7 +2447,7 @@ def cmd_leg(a):
         if a.case != "uasburn":
             package_hashes = {f: sc_sha(os.path.join(a.pkg, f)) for f in sorted(os.listdir(a.pkg))
                               if os.path.isfile(os.path.join(a.pkg, f))}
-        code = sc.verdict(checks, ended)
+        code = serinf.verdict(checks, ended) if a.case == serinf.CASE else sc.verdict(checks, ended)
         rec.update({"rig": "tests/guests/winwdm/run_clswdm.py wdm", "case": a.case, "controller": a.controller,
                     "device": device,
                     "system": a.system, "log_e9": t["log_e9"], "checks": checks, "ended": ended, "exit": code,
@@ -2320,6 +2456,9 @@ def cmd_leg(a):
             rec.update(expect_bytes=a.expect_bytes, uas_bus_kb=bus_kb, uas_device_bytes=device_bytes)
             if a.system in NINE_X:
                 rec["uas_ios_log"] = [line for line in sc.image_lines(t["debugcon"]) if line.startswith("rdcuasfv:")]
+        if a.case == serinf.CASE:
+            rec["serial_inf"] = serinf.facts(t)
+            print(json.dumps(rec["serial_inf"], sort_keys=True))
         rec.update(msbv_result(a, t))
         with open(p, "w") as f:
             json.dump(rec, f, indent=1)
@@ -2583,7 +2722,7 @@ def selftest(windows, work, ok):
             "RTSXGON.BAT", "UASBIG.BAT", "E0CM.EXE", PT_PROGRAM, REAL_BOT_VOLUME}
     for system in SYSTEMS:
         fam = "9x" if system in NINE_X else "nt"
-        for case in (c for c in CASES if c != "uasburn"):
+        for case in (c for c in CASES if c not in ("uasburn", serinf.CASE)):
             if case == "rtsx" and system not in ("98se", "me"):
                 continue
             packages = (False, True, "rdcu") if fam == "nt" else (False, "rdcu") if case == "uasbig" else (False,)
@@ -2953,7 +3092,7 @@ def selftest(windows, work, ok):
     ok("vista and 7: NT profiles of the Vista and 7 guest steps",
        run_e0.PROFILES["vista"]["watch"] == "nt6" and run_e0.PROFILES["7"]["watch"] == "nt6")
     R = make_reading(run_e0, q)
-    from unittest.mock import patch, mock_open
+    from unittest.mock import call, patch, mock_open
     folder = os.path.join(work, "wdm-setup-%d" % time.time_ns())
     os.mkdir(folder)
     package = os.path.join(folder, "pkg")
@@ -3050,9 +3189,55 @@ def selftest(windows, work, ok):
     q.hmp = lambda port, line, **k: calls.append(("hmp", line)) or ""
     import argparse
     try:
+        for system in serinf.SYSTEMS:
+            ns = argparse.Namespace(guest=system, work=work, port=49190, qemu="qemu-system-i386", layout=None,
+                                    base="b", package="p", e0cm="e", case=serinf.CASE, controller="uhci", winpkg=None)
+            r = R(ns)
+            r.disk, r.medium = "d.qcow2", "m"
+            r.note = lambda text: None
+            r.all_lines = lambda: ["E0 EXIT install 0"]
+            args = r.qemu_args("b2")
+            ok("wdm %s ser-inf: keep the base signing policy and wait to attach" % system,
+               not r.p["signing_ignore"] and "usb_serial_*" in args and
+               any(arg.startswith("socket,id=ser0,") for arg in args) and
+               not any(arg.startswith("usb-serial,") for arg in args))
+            calls.clear()
+            with patch.object(q, "hmp", side_effect=["Device 0.0, Port 1, ID: serdev",
+                                                    "", "Device 0.0, Port 2, ID: serdev"]):
+                r.on_line("E0 WANT plug ser-inf", None)
+                r.on_line("E0 WANT move ser-inf", None)
+            ok("wdm %s ser-inf: attach on UHCI socket 1 and move the same adapter to socket 2" % system,
+               [cmd for cmd, _ in calls] == ["device_add", "device_del", "device_add"] and
+               [d["port"] for cmd, d in calls if cmd == "device_add"] == ["1", "2"] and
+               len({d["serial"] for cmd, d in calls if cmd == "device_add"}) == 1 and
+               r.ser_inf_host["other_removed"] and "Port 2" in r.ser_inf_host["other_socket"])
+            calls.clear()
+            screens = run_e0.screens
+            kind, key = serinf.SIGNING_KEYS[system]
+            with patch.object(run_e0.Reading, "leg") as leg, patch.object(q, "send_chord") as send:
+                r.leg()
+                watcher = leg.call_args.args[1]("xp")
+                watcher.capture = lambda: object()
+                watcher.keep = lambda screen, label: label + ".png"
+                r.on_line("E0 SI-WATCH stage", watcher)
+                with patch.object(screens, "window_match",
+                                  side_effect=lambda screen, label: (10, 20) if label == kind else None):
+                    watcher.look()
+                    watcher.look()
+                    r.on_line("E0 SI-WATCH ports-child", watcher)
+                    watcher.look()
+                with patch.object(screens, "window_match",
+                                  side_effect=lambda screen, label: (10, 20) if label == "xp-fnh" else None):
+                    watcher.look()
+            seen = r.ser_inf_host["dialogs"]
+            ok("wdm %s ser-inf: answer signing and record each stage and wizard" % system,
+               send.call_args_list == [call(watcher.port, key, watcher.layout)] * 3 +
+               ([call(watcher.port, "ret", watcher.layout)] if system == "xp" else [])
+               and [(d["kind"], d["stage"], d["samples"]) for d in seen] ==
+               [(kind, "stage", 2), (kind, "ports-child", 1), ("xp-fnh", "ports-child", 1)])
         for system in SYSTEMS:
             for ctl in CONTROLLERS:
-                for case in (c for c in CASES if c != "uasburn"):
+                for case in (c for c in CASES if c not in ("uasburn", serinf.CASE)):
                     if case == "rtsx" and (system not in ("98se", "me") or ctl == "xhci"):
                         continue
                     ns = argparse.Namespace(guest=system, work=work, port=49190, qemu="qemu-system-i386", layout=None,
@@ -3438,6 +3623,9 @@ def cmd_check(a):
         checks = storejet_checks(rec, t, a.dir)
     else:
         checks = evaluate(rec["system"], rec["controller"], rec["case"], t)
-    code = sc.verdict(checks, rec.get("ended", False))
+    if rec["case"] == serinf.CASE:
+        print(json.dumps(serinf.facts(t), sort_keys=True))
+    verdict = serinf.verdict if rec["case"] == serinf.CASE else sc.verdict
+    code = verdict(checks, rec.get("ended", False))
     report(checks, code)
     return code

@@ -33,7 +33,7 @@ another step writes, and what order the build itself needs.
 | Bytecode | Every Python step runs with `-B`. | no writes in the tree |
 | `out\arrival` | `candidate_history.simulator_file` writes the camera simulator file there; the camera viewer rig's self-test is the one step of the build that reaches it, and it replaces the file by an atomic rename. | none |
 | Kit folders | No step of the build runs a kit's `setenv.bat` or anything else that writes inside a kit folder (the compilers and kits are only read; the Windows 98 DDK's headers are copied out to a step's own folder; `test-testcache.ps1` writes in a stand-in kit it makes in its own temporary folder). | none |
-| `out\test\uac1` | `build-test.ps1` is not a step of `build.ps1`; its work folder of junctions is its own, and a folder a stopped run left is removed by the next run. | none |
+| `out\test\uac1` | `build-test.ps1` is not a step of `build.ps1`; it makes no work folder, junction or drive mapping, and compiles with the checkout as its working folder. | none |
 | `out\bin` | `check-imports.ps1` as a step scans `out\bin`, which a build does not fill; each image builder runs the same script on its own images, inside its step. | none |
 | The source tree | Suites, builders and altered copies write under `out\` (ignored by Git) and create no untracked file elsewhere. | none |
 
@@ -108,13 +108,11 @@ stream handling. The first failed step in step order ends the run. A parallel
 step's uncaught error is recorded beside the capture in `.err` and rethrown
 after its output as the error's text and position, with exit 1.
 
-The audio builder creates a work folder with an owner process ID and start
-time. A later run removes an abandoned folder only after checking that its
-root is an ordinary directory and its readable, complete owner record
-identifies an exited process. Cleanup unlinks only the known junctions
-(`checkout`, `ddk`, `msvc`) and deletes only `owner.txt` and `uacwdm.obj`.
-Unknown entries leave the folder in place and are reported. A creation
-failure rolls back the entries made in that attempt.
+The audio builder makes no work folder, junction or drive mapping: it
+compiles `uacwdm.cpp` with the checkout as the working folder, the source
+path relative to it and the kits' headers by their real paths, so it also
+builds in a session in which Windows refuses to follow junctions (a program
+started by the ssh service).
 
 `-StepTimes <file>` writes each finished step's seconds and exit code in
 parallel runs. `-ShowPlan` prints the plan. `-StepsFile` supplies fixtures for
@@ -147,10 +145,9 @@ line endings, UTF-8 Python and PowerShell children, and OEM bytes from cmd.exe.
 Path cases use relative, root-relative and drive-relative paths, the remembered
 location on another drive in both the setup Git call and a fixture worker,
 a standalone Watcom CD/DVD test with relative `-Out`, a rig checkout with percent
-signs, and Git clone paths ending in a backslash or plus sign. The audio builder
-fixtures cover
-live and stale owners, junction roots, unknown entries, incomplete or unreadable
-markers and rollback when a junction cannot be created. The real build's plan
+signs, and Git clone paths ending in a backslash or plus sign. A check finds
+no script of the build that makes a junction or a link, and that the audio
+builder compiles uacwdm.cpp from the checkout by a relative path. The real build's plan
 checks the serial barrier and the parallel step list.
 
 The saved comparison of a whole build with `-Jobs` at its default against a

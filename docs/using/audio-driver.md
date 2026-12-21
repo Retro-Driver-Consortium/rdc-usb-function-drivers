@@ -21,7 +21,7 @@ On Windows 2000, selecting audio in the installer stages `rdcuaud.inf` before th
 
 The hand-picked id is `RDCUAUD_BY_HAND`, shown as "USB Audio device, class compliant (RDC)". A device's own ids are the manufacturer set's: the Roland UM-ONE mk2, a class-compliant MIDI-only function, is listed by `rdcumidm.inf` and bound to this driver (record 0050, section 10). Release 0.1.1.0 excludes `rdcumidm.inf`.
 
-The playback mixer has volume and mute controls. The driver uses the device's controls where available and software attenuation for the remainder. The playback range stops at the highest device step at or below 0 dB; a device left above that step is lowered when it starts.
+The playback mixer has volume and mute controls. The driver uses the device's controls where available and software attenuation for the remainder. The playback range stops at the highest device step at or below 0 dB; a device left above that step is lowered when it starts. On Windows XP, 2000, ME and 98 SE, USB audio devices start at their own volume each time they are plugged in or Windows starts. Set the volume in Volume Control.
 
 The recording mixer offers hardware volume and mute when every selectable recording source has suitable controls. Its volume range includes the device's gain above 0 dB. A device with two or more selectable inputs offers a recording-source control, with inputs categorized by their terminal type (for example microphone, line or CD). A fixed recording input has no source chooser. The driver applies no software gain to recording and leaves unasked recording controls alone.
 

@@ -40,6 +40,7 @@ typedef unsigned long  AC_UPTR;
 #define AC_F_CALLMGMT   0x04  /* the pair came from Call Management */
 #define AC_F_NEXT       0x08  /* the pair is "the next interface" */
 #define AC_F_COMBINED   0x10  /* control and data in one interface */
+#define AC_F_SHARED_NOTIFY 0x20
 
 /* Quirks (subset named in design 6.1 item 4) */
 #define AC_Q_NO_UNION_NORMAL   0x0001
@@ -49,6 +50,10 @@ typedef unsigned long  AC_UPTR;
 #define AC_Q_CONTROL_LINE_STATE 0x0010
 #define AC_Q_CLEAR_HALT        0x0020
 #define AC_Q_SEND_ZERO_PACKET  0x0040
+#define AC_Q_REQUIRE_UNION     0x0080  /* communication interface and forward Union */
+
+#define AC_CF_CDC_NO_CONTROL   0x10  /* AC_CHIP.Flags, CDC only */
+#define AC_STEP_TX_ZERO        0x08  /* send one NUL, then wait s.Value ms */
 
 /* ACM functional descriptor bmCapabilities */
 #define AC_CAP_LINE   0x02    /* D1: line coding, control lines, SERIAL_STATE */
@@ -68,6 +73,8 @@ typedef struct AC_FUNC {
     AC_U16 OutMax;
     AC_U8  Caps;          /* ACM bmCapabilities, 0 if no ACM descriptor */
     AC_U8  Flags;
+    AC_U8  PortIndex;     /* connector index for a shared interface */
+    AC_U8  UartSelector;  /* module selector, zero for interface-based ports */
 } AC_FUNC;
 
 /* One interface alternate setting, as found in a configuration. */
@@ -93,6 +100,12 @@ int  AcFindFunctions(const AC_U8 *cfg, AC_U32 len, AC_U32 quirks,
  * endpoint, or with `notifyFromFirst` (the PL2303) the first one of
  * interface 0 when it has none. Returns the count or -1 if malformed.
  */
+#define AC_PORT_INTERRUPT_RX   0x01
+#define AC_PORT_REQUIRE_NOTIFY 0x02
+#define AC_PORT_SOFT_RTS       0x04
+#define AC_PORT_CDC_UNION      0x20
+int  AcFindVendorPortsEx(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
+                         unsigned flags, AC_FUNC *out, int max);
 int  AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
                        AC_FUNC *out, int max);
 
@@ -102,6 +115,20 @@ int  AcFindVendorPorts(const AC_U8 *cfg, AC_U32 len, int notifyFromFirst,
  * configuration request.
  */
 int  AcListInterfaces(const AC_U8 *cfg, AC_U32 len, AC_IFACE *out, int max);
+
+typedef struct AC_ENDPOINT {
+    AC_U8 Address, Interval;
+    AC_U16 Max;
+} AC_ENDPOINT;
+
+typedef struct AC_PORT_LAYOUT {
+    AC_ENDPOINT In[15], Out[15], Notify;
+    int NumIn, NumOut;
+    AC_U8 Interface;
+} AC_PORT_LAYOUT;
+
+/* One alternate-zero interface and its complete endpoint lists. Any context. */
+int AcReadPortLayout(const AC_U8 *cfg, AC_U32 len, AC_PORT_LAYOUT *layout);
 
 /* ---- Line coding and the 98 DCB (design 6.2, 7.5) ------------------ */
 
@@ -198,6 +225,7 @@ void   AcDcbToLine(const AC_DCB *dcb, AC_LINE *line);
 long   AcCheckLine(const UCIF_LIMITS *l, AC_U32 rate, AC_U8 bits, AC_U8 parity, AC_U8 stop);
 
 /* The UCOP_FLOW value a DCB asks for (ucif.h UCIF_FLOW_*). */
+int    AcFlowSupported(AC_U32 caps, AC_U32 flow); /* any context */
 AC_U32 AcDcbFlow(const AC_DCB *dcb);
 
 /* Default DCB for a new port: 9600 8N1, DTR and RTS enabled. */
@@ -209,6 +237,8 @@ void   AcDefaultDcb(AC_DCB *dcb, AC_U32 rxQueueSize);
  * unchanged; otherwise returns 0.
  */
 long   AcApplyDcb(AC_DCB *cur, const AC_DCB *req, AC_U32 mask);
+/* The upper side owns the receive queue and supplies its current byte size. */
+long   AcApplyDcbForQueue(AC_DCB *cur, const AC_DCB *req, AC_U32 mask, AC_U32 rxQueueSize);
 
 /* ---- SERIAL_STATE (design 6.2, 7.2) -------------------------------- */
 
@@ -334,6 +364,13 @@ AC_U32 AcRxPut(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
                AC_U32 *actions);
 
 /* PortRead: copies up to `len` bytes out; may owe the device an XON. */
+AC_U32 AcRxPutFiltered(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
+                       const AC_U8 *data, AC_U32 len, AC_U32 *events, AC_U32 *actions);
+
+/* Remove outgoing software flow characters from a mutable receive span. */
+AC_U32 AcRxFilter(const AC_DCB *dcb, AC_FLOW *flow, AC_U8 *data, AC_U32 len,
+                  AC_U32 *actions);
+
 AC_U32 AcRxGet(const AC_QUEUE *q, const AC_DCB *dcb, AC_FLOW *flow,
                AC_U8 *out, AC_U32 len, AC_U32 *actions);
 
@@ -345,6 +382,9 @@ AC_U32 AcTxPut(const AC_QUEUE *q, const AC_U8 *data, AC_U32 len);
  * TransmitCommChar byte, then the queue unless an XOFF or CTS (a chip's
  * fOutxCtsFlow done in the VxD, design 6.3) holds it.
  */
+int AcTxFlow(AC_FLOW *flow, AC_U8 *out);
+void AcTxFlowRequeue(AC_FLOW *flow, AC_U8 byte);
+AC_U32 AcTxData(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 AC_U32 AcTxPull(const AC_QUEUE *q, AC_FLOW *flow, AC_U8 *out, AC_U32 max);
 
 /* Discards a queue's contents. */
@@ -357,17 +397,30 @@ int    AcQueuePeek(const AC_QUEUE *q, AC_U8 *ch);
 
 #define AC_COM_MAX 255
 
-/* Parses "COMn" (case-insensitive, n = 1..255, no leading zero). 0 = not. */
+/* Parses COMn within len bytes, including the required NUL. Case insensitive,
+   one to four decimal digits, n = 1..255. Returns 0 for an invalid name. */
 AC_U32 AcParsePortName(const char *name, AC_U32 len);
 
 /* Formats "COMn" into out (at least 7 bytes); returns the length. */
 AC_U32 AcFormatPortName(AC_U32 n, char *out);
 
-/*
- * Picks the COM number: `remembered` if it is set and free, else the
- * lowest free n >= `minimum`. `used` is a 256-bit map (bit n = COMn in
- * use). Returns 0 if none is free.
- */
-AC_U32 AcChoosePort(const AC_U8 used[32], AC_U32 remembered, AC_U32 minimum);
+#define AC_COM_NAME_BYTES 8
+
+typedef struct AC_PORT_CHOICE {
+    AC_U8 Foreign[32];    /* names held by other ports */
+    AC_U8 Own[32];        /* this child's hardware key and SERIALCOMM values */
+    AC_U32 Kept;
+    AC_U32 Minimum;
+} AC_PORT_CHOICE;
+
+/* Records a COM number of known ownership. Out-of-range numbers are ignored. */
+void AcNotePortNumber(AC_PORT_CHOICE *choice, AC_U32 n, int own);
+
+/* Records a COM name of known ownership. Other names are ignored. */
+void AcNotePortName(AC_PORT_CHOICE *choice, const char *name, AC_U32 len, int own);
+
+/* Keeps Kept if free of foreign claims, else finds the first free number
+   at or above Minimum. Returns 0 if the range is exhausted. */
+AC_U32 AcChoosePort(const AC_PORT_CHOICE *choice);
 
 #endif /* ACMCORE_H */

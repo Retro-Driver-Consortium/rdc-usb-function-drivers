@@ -39,11 +39,18 @@
 # and the Windows 98 first edition and Second Edition lists, against the
 # Windows 98 DDK's own import libraries, and against
 # scripts\imports\winwdm-surface.exports; the amd64 imports against
-# scripts\imports\rdcuser.amd64.imports.
+# scripts\imports\rdcuser.amd64.imports. rdcusrpd.vxd: its LE layout, DDB
+# and service list (Check-Vxd), then the version resource of
+# src\class\serial\rdcusrpd.rc, attached by scripts\vxd-version.py as the
+# port driver files' are, with the LE checks run again on the result; both
+# x86 images' FileVersion and ProductVersion (string and fixed) by
+# scripts\check-image-version.py, which must refuse two altered copies of
+# the stub (no resource; another fixed FileVersion).
 #
-# What it makes, in -Out (default out\srfe-wdm): x86\rdcuser.sys and
-# amd64\rdcuser.sys with their maps and build logs. Exit 0 when both are
-# built and every check passed; 1 otherwise.
+# What it makes, in -Out (default out\srfe-wdm): rdcuser.sys for x86 and
+# amd64, and rdcusrpd.vxd and the three serial INFs for x86. The build leaves
+# maps and logs, and the stub as linked (rdcusrpd.le) and its compiled
+# resource (rdcusrpd.res). Exit 0 when all files and checks passed; 1 otherwise.
 #
 # -CoreDir is accepted so that callers that still pass it are not refused;
 # nothing of it is read (record 0051).
@@ -76,6 +83,8 @@ if (-not $Ddk98) { $Ddk98 = Join-Path $Root "tools\win98ddk-extracted" }
 if ($Wdk -eq "") { $Wdk = $env:RDCU_WDK71 }
 if (-not $Wdk) { $Wdk = Join-Path $Root "tools\WinDDK71" }
 if ($Out -eq "") { $Out = Join-Path $Root "out\srfe-wdm" }
+# An altered copy a killed earlier run left goes first, before any check can stop this run.
+if (Test-Path -LiteralPath (Join-Path $Out "x86-altered")) { Remove-Item -LiteralPath (Join-Path $Out "x86-altered") -Recurse -Force }
 $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Serial = Join-Path $Root "src\class\serial"
@@ -84,6 +93,8 @@ $Inc = Join-Path $Root "src\include"
 $Sources = @("$Serial\rdcusrwd.c", "$Serial\rdcusrac.c", "$Serial\rdcusrch.c", "$Serial\rdcusrpt.c", "$Serial\rdcusrcl.c",
              "$Serial\rdcusrml.c", "$Maker\ftdi\rdcusrft.c", "$Maker\ftdi\rdcusrfb.c", "$Maker\pl2303\rdcusrpl.c",
              "$Maker\cp210x\rdcusrcp.c", "$Maker\ch34x\rdcusrcx.c", "$Common\rdcuclut.c", "$Common\rdcuclsx.c", "$Common\rdcuplat.c",
+             "$Maker\mct_u232\rdcusrmt.c", "$Maker\belkin_sa\rdcusrbs.c", "$Maker\ark3116\rdcusrar.c", "$Maker\oti6858\rdcusrot.c",
+             "$Maker\f81232\rdcusrfn.c", "$Maker\moschip\rdcusrmc.c", "$Maker\xr_serial\rdcusrxr.c",
              "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
 $Sources86 = $Sources + @("$Serial\rdcusrnt.c", "$Serial\rdcusrnp.c", "$Serial\rdcusrvw.c", "$Serial\rdcusrvp.c")
 # The VCOMM side's int 20h part: VMM and VCOMM call it with the C
@@ -95,9 +106,12 @@ function Fail([string]$m) { Write-Host "build-srfe.ps1: $m"; exit 1 }
 
 if (-not $Msvc) { Fail "no MSVC 6.0: -Msvc or RDCU_MSVC6" }
 $W98Lib = "$Ddk98\all\LIBS_DDK"
-$VxIncs = @("BASEDEF", "VMM", "VCOMM")
+$python = if ($env:RDCU_PYTHON) { $env:RDCU_PYTHON } else { "python" }
+# The first match on PATH, as the shell would run it: more than one would join into one name.
+$python = @(Get-Command $python -CommandType Application -ErrorAction Stop)[0].Source
+$VxIncs = @("BASEDEF", "VMM", "VCOMM", "VMMREG")
 $need = @("$Msvc\VC98\BIN\CL.EXE", "$Msvc\VC98\BIN\LINK.EXE", "$Msvc\Common\MSDev98\Bin\MSPDB60.DLL",
-          "$Ddk98\incs\INC_WIN98_BASEDEF.H", "$Ddk98\incs\INC_WIN98_VMM.H", "$Ddk98\incs\INC_WIN98_VCOMM.H",
+          "$Ddk98\incs\INC_WIN98_BASEDEF.H", "$Ddk98\incs\INC_WIN98_VMM.H", "$Ddk98\incs\INC_WIN98_VCOMM.H", "$Ddk98\incs\INC_WIN98_VMMREG.H",
           "$Ddk\bin\rc.exe", "$Ddk\inc\wdm.h", "$Ddk\inc\usbdi.h", "$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib",
           "$W98Lib\LIB_I386_FREE_WDM.LIB", "$W98Lib\LIB_I386_FREE_HAL.LIB", "$W98Lib\LIB_I386_FREE_NTOSKRNL.LIB",
           "$Wdk\bin\x86\amd64\cl.exe", "$Wdk\bin\x86\rc.exe", "$Wdk\inc\ddk\wdm.h", "$Wdk\inc\ddk\usbbusif.h", "$Wdk\inc\api\usbdi.h",
@@ -109,9 +123,11 @@ $Wdk = (Resolve-Path -LiteralPath $Wdk).Path
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
+$altered = Join-Path $Out "x86-altered"
 $old = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
 $script:log = ""
+. (Join-Path $PSScriptRoot "vxd-link.ps1")
 
 function Run([string]$Exe, [string[]]$Arguments) {
     [System.IO.File]::AppendAllText($script:log, "$Exe " + ($Arguments -join " ") + "`r`n")
@@ -141,6 +157,29 @@ function Start-Dir([string]$Name) {
 function Check-Headers([string]$Exe, [string[]]$Pre, [string]$Sys, [string[]]$Want) {
     $headers = (Run $Exe ($Pre + @("/headers", $Sys))) -join "`n"
     foreach ($w in $Want) { if ($headers -notmatch $w) { throw "${Sys}: its headers do not read $w" } }
+}
+
+function Check-HandoverSections([string]$Map) {
+    # The 9x loader keeps the callback and its identity for the whole boot.
+    # Resolve both map symbols to their sections by segment and offset.
+    $lines = Get-Content -LiteralPath $Map
+    foreach ($name in @('_RdcuVpDriverControl', '_VxIdentity')) {
+        $symbol = @($lines | Select-String -Pattern ('^\s*([0-9a-f]+):([0-9a-f]+)\s+' + [regex]::Escape($name) + '\s'))
+        if ($symbol.Count -ne 1) { throw "${Map}: missing or ambiguous hand-over symbol $name" }
+        $segment, $offset = $symbol[0].Matches[0].Groups[1].Value, [Convert]::ToUInt32($symbol[0].Matches[0].Groups[2].Value, 16)
+        $section = @(foreach ($line in $lines) {
+            if ($line -match "^\s*${segment}:([0-9a-f]+)\s+([0-9a-f]+)H\s+(\S+)\s+(CODE|DATA)\s*$") {
+                $first = [Convert]::ToUInt32($Matches[1], 16)
+                $length = [Convert]::ToUInt32($Matches[2], 16)
+                if ($offset -ge $first -and $offset -lt ($first + $length)) { $Matches[3] }
+            }
+        })
+        $allowed = if ($name -eq '_VxIdentity') { '^\.(rdata|data)$' } else { '^\.text$' }
+        if ($section.Count -ne 1 -or $section[0] -notmatch $allowed) {
+            throw "${Map}: $name must be in a resident section, found '$section'"
+        }
+        Write-Host "$name is in $section"
+    }
 }
 
 function Declared-98([string]$Vc, [string]$List) {
@@ -180,6 +219,95 @@ function Surface([string]$List) {
     }
 }
 
+function Check-Vxd([string]$Path, [uint16]$SdkVersion) {
+    $d = [IO.File]::ReadAllBytes($Path)
+    $h = [BitConverter]::ToInt32($d, 0x3c)
+    $u32 = { param($at) [BitConverter]::ToUInt32($d, $at) }
+    if ($d[0] -ne 0x4d -or $d[1] -ne 0x5a -or
+        $d[$h] -ne 0x4c -or $d[$h + 1] -ne 0x45 -or (& $u32 ($h + 0x74)) -ne 0) {
+        throw "rdcusrpd.vxd: expected an LE image with inline services only"
+    }
+    $objects = $h + (& $u32 ($h + 0x40))
+    Assert-VxdObjectFlags $Path $d $objects (& $u32 ($h + 0x44))
+    $pages = $h + (& $u32 ($h + 0x48))
+    $pageSize = & $u32 ($h + 0x28)
+    $data = & $u32 ($h + 0x80)
+    # Ordinal 1 is the DDB, and the module flags identify a dynamic VxD.
+    $entry = $h + (& $u32 ($h + 0x5c))
+    if (((& $u32 ($h + 0x10)) -band 0x38000) -ne 0x38000 -or
+        $d[$entry] -ne 1 -or $d[$entry + 1] -ne 3) {
+        throw "rdcusrpd.vxd: expected a dynamic VxD with a 32-bit DDB export"
+    }
+    if ([BitConverter]::ToUInt16($d, $entry + 2) -ne 2) {
+        throw "rdcusrpd.vxd: expected the DDB in LE object 2"
+    }
+    $ddbObj = $objects + 24
+    $ddbOffset = & $u32 ($entry + 5)
+    $page = $pages + 4 * ((& $u32 ($ddbObj + 12)) - 1 + [Math]::Floor($ddbOffset / $pageSize))
+    $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
+    $ddb = $data + ($number - 1) * $pageSize + $ddbOffset % $pageSize
+    if (((& $u32 ($ddbObj + 8)) -band 2) -eq 0 -or
+        [Text.Encoding]::ASCII.GetString($d, $ddb + 12, 8) -cne "RDCUSRPD" -or
+        [BitConverter]::ToUInt16($d, $ddb + 6) -ne 0 -or
+        (& $u32 ($ddb + 48)) -ne 0 -or (& $u32 ($ddb + 52)) -ne 0) {
+        throw "rdcusrpd.vxd: expected the RDCUSRPD DDB with no device id or services"
+    }
+
+    # Windows 95's loader refuses an LE header stamped outside 0300h to 0400h.
+    foreach ($stamp in @(@("DDB_SDK_Version", ($ddb + 4)), @("the LE header's version", ($h + 0xc2)))) {
+        $actualVersion = [BitConverter]::ToUInt16($d, $stamp[1])
+        if ($actualVersion -lt 0x0300 -or $actualVersion -gt 0x0400) {
+            throw ("rdcusrpd.vxd: {0} is 0x{1:X4}, outside the 0x0300 to 0x0400 Windows 95 loads" -f
+                $stamp[0], $actualVersion)
+        }
+        if ($actualVersion -ne $SdkVersion) {
+            throw ("rdcusrpd.vxd: {0} is 0x{1:X4}, expected the source's 0x{2:X4}" -f
+                $stamp[0], $actualVersion, $SdkVersion)
+        }
+    }
+    # With 0400h the same loader refuses a DDB without 'Prev' in DDB_Prev.
+    # The size and the reserved words are VMM.INC's.
+    foreach ($field in @(@("DDB_Prev", 0x3c, 0x50726576), @("DDB_Size", 0x40, 80), @("DDB_Reserved1", 0x44, 0x52737631),
+                         @("DDB_Reserved2", 0x48, 0x52737632), @("DDB_Reserved3", 0x4c, 0x52737633))) {
+        $value = & $u32 ($ddb + $field[1])
+        if ($value -ne $field[2]) {
+            throw ("rdcusrpd.vxd: {0} is 0x{1:X8}, expected 0x{2:X8}" -f $field[0], $value, $field[2])
+        }
+    }
+
+    # Only object 1 holds code. The loader also requires execute permission
+    # on the data and const objects.
+    $services = @{}
+    $first = & $u32 ($objects + 12)
+    $length = & $u32 $objects
+    $code = New-Object byte[] $length
+    for ($offset = 0; $offset -lt $length; $offset += $pageSize) {
+        $page = $pages + 4 * ($first - 1 + $offset / $pageSize)
+        $number = ([int]$d[$page] -shl 16) + ([int]$d[$page + 1] -shl 8) + $d[$page + 2]
+        $src = $data + ($number - 1) * $pageSize
+        [Array]::Copy($d, $src, $code, $offset, [Math]::Min($pageSize, $length - $offset))
+    }
+    for ($offset = 0; $offset -lt $length - 1; $offset++) {
+        if ($code[$offset] -ne 0xcd -or $code[$offset + 1] -ne 0x20) { continue }
+        $id = [BitConverter]::ToUInt32($code, $offset + 2)
+        $services[("{0:X8}" -f $id)] = $true
+        $offset += 5
+    }
+    $lists = Join-Path $PSScriptRoot "imports"
+    $allow = @(Get-Content -LiteralPath "$lists\rdcusrpd.services" | Where-Object { $_ -match '^[0-9A-F]{8} ' })
+    $want = @($allow | ForEach-Object { ($_ -split ' ', 2)[0] })
+    if (Compare-Object @($services.Keys | Sort-Object) @($want | Sort-Object)) {
+        throw "rdcusrpd.vxd: service ids differ from rdcusrpd.services"
+    }
+    foreach ($edition in @("first", "second")) {
+        $floor = Get-Content -LiteralPath "$lists\win98-$edition.vxd-exports"
+        foreach ($name in $allow) {
+            if ($name -cnotin $floor) { throw "rdcusrpd.vxd: Windows 98 $edition has no $name" }
+        }
+    }
+    Write-Host "OK: LE services match the stub's list and both Windows 98 floors"
+}
+
 $Dir86 = Start-Dir "x86"
 try {
     foreach ($k in @("INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_")) { [Environment]::SetEnvironmentVariable($k, $null) }
@@ -205,11 +333,33 @@ try {
     $o = "$Dir86\rdcusrvx.obj"
     [void](Run "$vc\CL.EXE" ($cfvx + @("/Fo$o", $SourceVx)))
     $objs += $o
+    $stub = "$Dir86\rdcusrpd"
+    # Link the publisher's pure validator without the port engine.
+    [void](Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSR_ENTRY_ONLY", "/Fo$Dir86\rdcusrpe.obj", "$Serial\rdcusrvp.c")))
+    $stubCompile = Run "$vc\CL.EXE" ($cfvx + @("/DRDCUSRPD_VXD", "/Fo$stub.obj", "$Serial\rdcusrpd.c"))
+    $sdkLine = @($stubCompile -cmatch '^RDCUSRPD SDK_VERSION=0x[0-9A-Fa-f]+$')
+    if ($sdkLine.Count -ne 1) { throw "rdcusrpd.vxd: missing or ambiguous SDK_VERSION" }
+    $sdkVersion = [Convert]::ToUInt16(($sdkLine[0] -split '=')[1], 16)
+    Link-CheckedVxd "$vc\LINK.EXE" "$stub.vxd" "$stub.map" (
+        @("/OPT:REF", "/DEF:$Serial\rdcusrpd.def", "$stub.obj", "$Dir86\rdcusrpe.obj")) -NoBss
+    Check-Vxd "$stub.vxd" $sdkVersion
+    # The version resource the port driver files carry (docs/testing/vxd-version.md),
+    # by the same converter. It is appended after the pages, so the loader's
+    # tables are unchanged; the final image is checked again.
+    Move-Item -LiteralPath "$stub.vxd" -Destination "$stub.le"
+    [void](Run "$Ddk\bin\rc.exe" @("/fo$stub.res", "$Serial\rdcusrpd.rc"))
+    [void](Run $python @("-B", "$PSScriptRoot\vxd-version.py", "$stub.le", "$stub.res", "$stub.vxd"))
+    Check-Vxd "$stub.vxd" $sdkVersion
+    Write-Host ("  x86\rdcusrpd.vxd {0} bytes, SHA-256 {1}" -f
+        (Get-Item -LiteralPath "$stub.vxd").Length,
+        (Get-FileHash -Algorithm SHA256 -LiteralPath "$stub.vxd").Hash.ToLowerInvariant())
+
     [void](Run "$Ddk\bin\rc.exe" @("/fo$Dir86\$Image.res", "$Serial\$Image.rc"))
     [void](Run "$vc\LINK.EXE" (@("/nologo", "/DRIVER", "/SUBSYSTEM:NATIVE,4.00", "/ENTRY:DriverEntry@8", "/BASE:0x10000",
         "/ALIGN:0x20", "/NODEFAULTLIB", "/INCREMENTAL:NO", "/OPT:REF", "/OPT:ICF", "/MERGE:_PAGE=PAGE", "/MERGE:_TEXT=.text",
         "/MACHINE:IX86", "/RELEASE", "/MAP:$Dir86\$Image.map", "/OUT:$Dir86\$Image.sys") + $objs + @("$Dir86\$Image.res") + @("$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib")))
     Check-Headers "$vc\DUMPBIN.EXE" @() "$Dir86\$Image.sys" @("(?m)^\s*14C machine", "(?m)^\s*4\.00 subsystem version", "(?m)^\s*1 subsystem \(Native\)")
+    Check-HandoverSections "$Dir86\$Image.map"
     Declared-98 $vc "$Root\scripts\imports\$Image.imports"
     Surface "$Root\scripts\imports\$Image.imports"
 
@@ -242,7 +392,47 @@ $ps = (Get-Process -Id $PID).Path
 if ($LASTEXITCODE -ne 0) { Fail "the import check failed" }
 & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check-imports.ps1") -BinDir $Dir64 -Amd64
 if ($LASTEXITCODE -ne 0) { Fail "the amd64 import check failed" }
+# The release version in both x86 images' resources, as the release package
+# checks them. An altered copy of each kind must be refused: the stub as
+# linked, with no resource, and one whose fixed FileVersion differs.
+$versionCheck = Join-Path $PSScriptRoot "check-image-version.py"
+& $python -B $versionCheck $Dir86
+if ($LASTEXITCODE -ne 0) { Fail "the image version check failed" }
+try {
+    foreach ($case in @(@("missing version resource", $null), @("fixed FileVersion is", 8))) {
+        if (Test-Path -LiteralPath $altered) { Remove-Item -LiteralPath $altered -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $altered | Out-Null
+        if ($null -eq $case[1]) {
+            Copy-Item -LiteralPath "$Dir86\rdcusrpd.le" -Destination "$altered\rdcusrpd.vxd"
+        } else {
+            $bytes = [IO.File]::ReadAllBytes("$Dir86\rdcusrpd.vxd")
+            $h = [BitConverter]::ToInt32($bytes, 0x3c)
+            $res = [BitConverter]::ToInt32($bytes, $h + 0xb8)
+            # The record's 12-byte header, the block's 4, "VS_VERSION_INFO" and
+            # its NUL (16), then the signature and structure version (8): the
+            # fixed FileVersion's high word pair.
+            $at = $res + 12 + 4 + 16 + $case[1]
+            if ([BitConverter]::ToInt32($bytes, $at - 8) -ne 0xfeef04bd) { Fail "rdcusrpd.vxd: VS_FIXEDFILEINFO not where expected" }
+            $bytes[$at] = $bytes[$at] -bxor 1
+            [IO.File]::WriteAllBytes("$altered\rdcusrpd.vxd", $bytes)
+        }
+        $said = @(& $python -B $versionCheck $altered 2>&1 | ForEach-Object { "$_" })
+        $code = $LASTEXITCODE
+        if ($code -eq 0 -or ($said -join "`n") -notmatch ("FAIL rdcusrpd[.]vxd: " + [regex]::Escape($case[0]))) {
+            Fail "the image version check passed an altered rdcusrpd.vxd ($($case[0])): $($said -join ' ')"
+        }
+        Write-Host "OK: altered rdcusrpd.vxd refused ($($case[0]))"
+    }
+} finally {
+    # No altered copy outlives its check, whatever stopped the loop.
+    if (Test-Path -LiteralPath $altered) { Remove-Item -LiteralPath $altered -Recurse -Force }
+}
 foreach ($p in @("$Dir86\$Image.sys", "$Dir64\$Image.sys")) {
     Write-Host ("  {0} {1} bytes, SHA-256 {2}" -f $p.Substring($Out.Length + 1), (Get-Item -LiteralPath $p).Length, (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant())
+}
+# Stage the Windows 9x INF and both Windows 2000 and XP INFs for x86.
+. (Join-Path $PSScriptRoot "driverver.ps1")
+foreach ($inf in @("rdcuser9.inf", "rdcuser2.inf", "rdcuserc.inf")) {
+    Copy-InfStamped (Join-Path $Serial $inf) (Join-Path $Dir86 $inf)
 }
 exit 0

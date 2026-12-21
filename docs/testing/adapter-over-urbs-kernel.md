@@ -238,3 +238,11 @@ finished under their own control.
 The 13 arrival checks exited 0. The snapshot check verified 76 historical
 evidence rows, and the UAS check placed all 192 functions in the engine map.
 The provenance and text checks also exited 0.
+
+## Pipe reset overlapping device reset
+
+A fake bus held a pipe reset while the device entered ResetBegin.
+The entry let the older reset finish, then tried to submit on the old
+pipe. Before the fix the submit was accepted. After the fix the submit
+returned RDCUCL_E_REFUSED and both resets completed successfully.
+The adapter host suite passed in all fast configurations.

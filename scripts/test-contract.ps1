@@ -512,7 +512,7 @@ $Mutants = @(
     @{ Name = "op-open"; File = "rdcuclfl.c"; Rule = "a cut open opening its pipe";
        Edits = @(, @("    if (FakeLeOpWait(TRUE))$NL        return RDCUCL_E_CANCELLED;$NL    if (dev", "    FakeLeOpWait(TRUE);$NL    if (dev")) },
     @{ Name = "op-close-unmarked"; File = "rdcuclfl.c"; Rule = "a close parked with its pipe not marked";
-       Edits = @(, @("    pipe->Draining = TRUE;$NL    FakeLeOpWait(FALSE);$NL    if (FakeLeClosePipe", "    FakeLeOpWait(FALSE);$NL    if (FakeLeClosePipe")) },
+       Edits = @(, @("    pipe->Draining = TRUE;$NL    FakeLeOpWait(FALSE);$NL    FakeLe.PipeCloseCount++;$NL    if (FakeLeClosePipe", "    FakeLeOpWait(FALSE);$NL    FakeLe.PipeCloseCount++;$NL    if (FakeLeClosePipe")) },
     @{ Name = "op-cancel-unmarked"; File = "rdcuclfl.c"; Rule = "a pipe cancel parked with its pipe not marked";
        Edits = @(, @("    pipe->Draining = TRUE;$NL    FakeLeOpWait(FALSE);$NL    kept", "    FakeLeOpWait(FALSE);$NL    kept")) },
     @{ Name = "op-reset-unmarked"; File = "rdcuclfl.c"; Rule = "a pipe reset parked with its pipe not marked";

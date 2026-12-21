@@ -1,14 +1,77 @@
 # USB serial ports
 
-`rdcuser.sys`: USB serial adapters (CDC-ACM devices, and FTDI, Prolific PL2303 and Silicon Labs CP210x bridges) as COM ports. For a later release, rdc-winwdm loads it through `WDMHOST.SYS` on Windows NT 3.1 to 4.0 and through `WINWDM.386` on Windows 95. Windows 98 Second Edition and ME load it through its installation file `rdcuser9.inf`, which turns the VCOMM side on; Windows 2000 and XP, x86, through `rdcuser2.inf`, which lists the manual model alone. Windows 98 first edition support is for release 2.
+`rdcuser.sys`: USB serial adapters (CDC-ACM devices, and FTDI, Prolific PL2303, Silicon Labs CP210x, WCH CH340 and CH341, MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar XR21V141x bridges) as COM ports. On Windows 95, rdc-winwdm 1.6 or later loads it through `WINWDM.386`; it is installed there by rdc-usb-windows, not from this kit alone. For a later release, rdc-winwdm loads it through `WDMHOST.SYS` on Windows NT 3.1 to 4.0. Windows 98 first edition, Second Edition and ME load it through its installation file `rdcuser9.inf`, which turns the VCOMM side on; keep `rdcusrpd.vxd` beside it. On x86 Windows 2000 and XP, `rdcuser2.inf` installs the listed MosChip-family bridges and supplies a manual model for other adapters. The x86 package contains `rdcuser.sys`, `rdcuser2.inf` and `rdcuserc.inf`. Stage `rdcuserc.inf` from the same folder before installing the adapter so Windows can install the serial ports as they appear.
 
 | System | What it gives the system |
 |---|---|
 | Windows NT 3.1 to 4.0 (release 2) | Each port as a COM port: the device `\Device\RdcuSerial<n>`, the name `COM<m>` (the lowest free number from `RdcUsbSerialMinPort`), and its value under `HKEY_LOCAL_MACHINE\HARDWARE\DEVICEMAP\SERIALCOMM`, where terminal programs look for ports. A port is opened by one program at a time. When the adapter is removed, its COM name is free again at once; a program that still has the port open sees its reads, writes and changes of the port's settings fail until it closes it |
-| Windows 98 Second Edition and ME, plus Windows 95 and Windows 98 first edition in release 2 | With `RdcUsbSerialVcomm` 1: each port as a COM port of VCOMM, `COM<m>`, opened by name (Win32 `CreateFile`, a terminal program). A port is opened by one program at a time. The name stays with the system until it restarts: when the adapter is removed, a program that has the port open sees its writes fail and its reads give what was left, and the name is refused until an adapter is given it again (an adapter that arrives is given the lowest-numbered free name already given). Without the value, nothing to the system: ports are named in the debugger's log only |
-| Windows 2000 and XP, x86 | The COM ports of the Windows NT 3.1 to 4.0 row, for the adapter chosen by hand in its installation file's manual model. CDC-ACM devices stay with Windows' own `usbser.sys`, which `rdcucdc.inf` gives them |
+| Windows 95 with rdc-winwdm 1.6 or later, Windows 98 first edition, Second Edition and ME | With `RdcUsbSerialVcomm` 1, each channel appears under Ports and opens by its COM name through VCOMM. Each channel can be opened by one program at a time. Without the setting, the ports appear in the debugger's log only. |
+| Windows 2000 and XP, x86 | Device Manager lists the adapter under **Multi-port serial adapters** and its channels under **Ports (COM and LPT)**. Each channel opens by its own COM name. CDC-ACM devices use Windows' own `usbser.sys` through `rdcucdc.inf`. |
 
-On NT the COM number is not kept for an adapter: each arrival takes the lowest free number. On 95, 98 and ME a port takes the lowest-numbered name `rdcuser.sys` has already given that is free, else a new one, the lowest number from `RdcUsbSerialMinPort` it has not given. It does not yet look at the system's other COM ports there: a port can be given the number of a COM port the computer already has, so set `RdcUsbSerialMinPort` above the computer's own ports. Windows 98's HyperTerminal offers COM1 to COM4 only; a port above COM4 is reached there through a program that opens it by name.
+A supported multi-port adapter provides one COM port per serial channel.
+Windows 2000 and XP, and the VCOMM Ports path on Windows 95, 98 and ME,
+save a COM number for each channel. An adapter with a serial number
+keeps its channel assignments when moved to another USB socket. An adapter
+without one, or with one that cannot be read, is recognized in one of two
+ways:
+
+- On Windows 2000, XP and Windows 98 first edition, and on Windows 98
+  Second Edition and ME with the rdc-usb-windows drivers, by its USB
+  socket. It keeps its COM numbers in the same socket and gets others in
+  another socket.
+- On Windows 98 Second Edition and ME with Windows' own USB drivers, by
+  the number Windows gives it. A single adapter keeps its COM numbers in any socket.
+  Windows numbers two identical adapters in the order it finds them, so
+  their COM numbers can change places when they are plugged in the other
+  way round. If only one of them is plugged in, it can get the number the
+  other one had.
+
+If you change between Windows' own USB drivers and the rdc-usb-windows
+drivers, an adapter without a serial number gets another COM number. It
+gets its old number back if you change back.
+
+Each channel reuses its saved number when available. A new assignment
+uses the lowest available number at or above `RdcUsbSerialMinPort`.
+An adapter plugged in again while a program still holds its old port open
+can get another number for that connection.
+If Windows' own record of an adapter without a serial number cannot be
+read, the COM assignment lasts for the connection.
+On Windows 98 and ME, a previously installed single-port adapter with a
+readable serial number keeps its saved COM number on upgrade when the
+number is available.
+
+Windows 98's HyperTerminal offers COM1 to COM4 only. A program that
+opens ports by name can reach higher numbers.
+
+## Two adapters can share a saved COM number
+
+On the VCOMM Ports path, two single-channel adapters with different
+vendor/product ID pairs share one saved COM-number key if they have
+the same serial-number string and interface number. The driver keeps
+the key byte for byte from the previous release so upgrades keep
+their COM numbers. When one adapter is removed, the other can take
+the first adapter's saved number.
+
+If the adapters let you change their serial numbers, give them
+different serial numbers. Otherwise, follow these steps before
+plugging in the other adapter.
+
+1. Open Device Manager and choose **View > Show hidden devices**.
+2. Under **Ports (COM and LPT)**, remove the old entry for the
+   adapter you unplugged.
+3. Plug in the other adapter.
+
+## Known limits
+
+- On every Windows NT system, data from an adapter other than an FTDI or
+  CDC-ACM one that ends exactly at the end of a USB packet (a multiple of
+  32 bytes for a CH340 or CH341, of 64 bytes for most others) can wait
+  until the adapter sends more data, as in earlier releases.
+- On Windows 95, 98 and ME with Windows' own USB drivers on a USB 1.1 port,
+  an adapter other than an FTDI one can lose received data without flow
+  control above about 115200 baud for a CH340 or CH341, or about 230400
+  baud for other adapters. The rdc-usb-windows drivers on USB 2.0 and 3.x
+  ports carry at least 460800 baud.
 
 ## Settings
 
@@ -16,7 +79,7 @@ On NT the COM number is not kept for an adapter: each arrival takes the lowest f
 
 | Value | Default | Range | What it does |
 |---|---|---|---|
-| `RdcUsbSerialMinPort` | 3 | 1 to 255 | The lowest COM number a port is given |
+| `RdcUsbSerialMinPort` | 3 | 1 to 255 | The lowest COM number considered for a new assignment |
 | `RdcUsbSerialRxTransfers` | 8 | 1 to 16 | Reads from the adapter kept in flight for each port |
-| `RdcUsbSerialRxSize` | 4096 | 64 to 16384 | The bytes of each |
+| `RdcUsbSerialRxSize` | 4096 | 64 to 16384 | The bytes of each. A CDC-ACM device's reads are always one USB packet long, and on Windows 95, 98 and ME so are those of every adapter except an FTDI one. |
 | `RdcUsbSerialVcomm` | none | 1 | Windows 95, 98 and ME only: 1 gives the ports to VCOMM as COM ports; absent or any other value, they are not. Windows NT ignores it, whatever it holds |

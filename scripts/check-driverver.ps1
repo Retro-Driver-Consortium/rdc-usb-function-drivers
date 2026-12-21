@@ -8,7 +8,8 @@
 # What is read: every .inf and .inx under each -Path (relative to -Root, the
 # repository by default; default folder out\images, the staged images),
 # recursively. An INF with no DriverVer line carries no date and is not
-# counted. It fails when a staged INF still holds @DRIVERVER_DATE@, when a
+# counted. The x86 serial build stages rdcuser9.inf, rdcuser2.inf and
+# rdcuserc.inf, so all three are checked by the recursive scan. It fails when a staged INF still holds @DRIVERVER_DATE@, when a
 # DriverVer line is not a date written MM/dd/yyyy or there is more than one,
 # when the INFs carry different dates, when -Date is given and an INF carries
 # another, and with -Release when the common date is the placeholder date (a

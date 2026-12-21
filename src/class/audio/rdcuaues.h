@@ -44,6 +44,13 @@
 #define RDCUAU_ES_FB_PACKETS    8                   /* packets of one feedback transfer, as uacusb.c */
 #define RDCUAU_ES_PACKETS_MAX   32                  /* packets of one data transfer (RdcuUacPlanQueue) */
 
+/* The allocated plan, in the pipe's wire format. */
+typedef struct RdcuAuEsPlan {
+    ULONG Packets, SpanUs, Queue, QueueMax, TransferBytes, MemoryBytes;
+    ULONG Interval, Capacity, HighSpeed;
+    RDCUCL_PIPE *DataPipe, *FbPipe;
+} RDCUAU_ES_PLAN;
+
 /* What a start is given. The endpoints point into the configuration the
    lower edge answered (RDCUCL_DEV_INFO.Config): the data endpoint of
    Alternate, and its explicit feedback endpoint, an Audio 1.0 adaptive source's
@@ -87,6 +94,13 @@ typedef struct RdcuAuEsCfg {
        that holds fewer than three refuses the start (record 0043,
        section 12.5; question 1047). */
     ULONG           RingBytes;
+    ULONG           TargetMs, GrowMs, LimitMs;
+    /* Work context, outside the lock, after opening pipes and before submit. Never waits.
+       The host may lower Queue and QueueMax to fit its controller's packet
+       budget and may never raise them. A Queue below three transfers (or
+       below the plan's own Queue when it is smaller), or a QueueMax below
+       Queue, is refused with RDCUCL_E_PARAM. */
+    RDCUCL_STATUS (*Admit)(PVOID context, RDCUAU_ES_PLAN *plan);
 } RDCUAU_ES_CFG;
 
 /* Counted since the start. */
@@ -171,6 +185,7 @@ typedef struct RdcuAuEs {
     ULONG               DoneSeq;
     ULONG               Stamp;          /* completions, in the order they came back */
     ULONG               FbStamp;        /* the newest feedback retired */
+    BOOLEAN             GrowRun;       /* a late restart was counted in this failure run */
     ULONG               LostRun;
     ULONG               LostLimit;
     ULONG               FbRefusedRun;
@@ -186,6 +201,7 @@ typedef struct RdcuAuEs {
     UAC_RECOVERY        Rec;
     RDCUAU_ES_STATS     Stats;
     RDCUAU_ES_SLOT      Slot[RDCUAU_ES_FB_SLOTS + RDCUAU_ES_DATA_MAX];
+    BOOLEAN             Gone;           /* a retired transfer reported device removal */
 } RDCUAU_ES;
 
 /* Starts a stream: the alternate selected under the pacing of question 360

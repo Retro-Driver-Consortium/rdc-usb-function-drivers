@@ -153,6 +153,37 @@ typedef struct _UAS_CONFIG_INFO {
 
 ULONG UasParseConfig(const UCHAR *cfg, ULONG length, PUAS_CONFIG_INFO info);
 
+#define UAS_CFG_MORE            4   /* continue this alternate */
+#define UAS_CFG_STALE           5   /* device or configuration changed */
+
+typedef struct _UAS_ALTERNATE {
+    UAS_CONFIG_INFO Info;
+    const UCHAR *Config;
+    ULONG ConfigLength;
+    ULONG Generation;
+    const UCHAR *Endpoint[UAS_PIPES]; /* original descriptors, by pipe id - 1 */
+    ULONG Status;
+} UAS_ALTERNATE;
+
+typedef struct _UAS_ALT_SCAN {
+    UAS_ALTERNATE Alternate;
+    ULONG Offset;
+    ULONG Endpoints;
+    ULONG Addresses;
+    ULONG Streams;
+    const UCHAR *Pending;
+    BOOLEAN Companion;
+    UCHAR Companions;
+} UAS_ALT_SCAN;
+
+/* Any context, lock not held. offset is an interface boundary found by the
+ * host's configuration walk. generation identifies this live configuration.
+ * After a checkpoint, pass its current generation (zero if gone) before
+ * advancing the scan. Use Alternate only after UAS_CFG_OK. */
+ULONG UasAlternateBegin(UAS_ALT_SCAN *scan, const UCHAR *cfg, ULONG length,
+                        ULONG offset, ULONG generation);
+ULONG UasAlternateStep(UAS_ALT_SCAN *scan, ULONG generation);
+
 /* REPORT LUNS: the LUNs listed, at most max, each decodable and below 256.
  * Returns the count; an unparseable list returns 0. */
 ULONG UasParseReportLuns(const UCHAR *buf, ULONG length, PUCHAR luns,

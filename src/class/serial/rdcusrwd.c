@@ -36,10 +36,12 @@
 #include "rdcuclut.h"
 #include "rdcuplat.h"
 #if defined(_X86_)
+#include "rdcusrch.h"
 #include "rdcusrvp.h"
 #endif
 
 extern const RDCUCL_CLASS RdcuSrClass;
+extern BOOLEAN RdcuSrLongBridgeRx;      /* rdcusrpt.h */
 
 #define WD_TAG          0x64727352UL    /* 'Rsrd' */
 #define WD_NAME_MAX     64              /* a setting's name, in characters */
@@ -47,6 +49,7 @@ extern const RDCUCL_CLASS RdcuSrClass;
 #define WD_VCOMM        "RdcUsbSerialVcomm" /* the VCOMM side's switch (record 0013, section 7.1) */
 
 typedef struct WdDev {
+    ULONG                   Kind;           /* zero distinguishes the USB FDO from the serial children */
     PDEVICE_OBJECT          Self;
     PDEVICE_OBJECT          Pdo;
     PDEVICE_OBJECT          Lower;
@@ -57,14 +60,21 @@ typedef struct WdDev {
     KEVENT                  NoHolds;        /* notification: Holds reached 0 */
     ULONG                   MinPort;
     ULONG                   Vcomm;          /* RdcUsbSerialVcomm as read at the start */
+    BOOLEAN                 ChildPorts;
     BOOLEAN                 VcommRead;      /* a value of the setting's form was read */
-    UCHAR                   Reserved2[3];
+    UCHAR                   Reserved2[2];
     const RDCUSR_WD_SIDE   *Side;           /* the side the device's ports are given to */
     ULONG                   PortCount;
     RDCUSR_PORT            *Ports[RDCUSR_WD_PORTS];
+#if defined(_X86_)
+    WCHAR                   Identity[RDCUSR_WD_ADAPTER_ID_CHARS];
+#endif
 } WD_DEV;
 
 static const RDCUSR_WD_SIDE *WdSideNow;
+#if defined(_X86_)
+static BOOLEAN WdNtPnp;
+#endif
 static RDCUCL_CLASS WdClass;                /* RdcuSrClass with no match rows */
 
 /* ------------------------------------------------------------------ */
@@ -245,6 +255,8 @@ static NTSTATUS WdStatusOf(RDCUCL_STATUS s)
     }
 }
 
+static void WdUnbind(WD_DEV *d, int stopping);
+
 /* The serial core bound on the started device and its ports given to the
    side. Context: the start request, in the system process (rdcuclwh.h,
    RdcuClWhStart). */
@@ -258,6 +270,7 @@ static NTSTATUS WdBind(WD_DEV *d)
     ULONG n, i;
 #if defined(_X86_)
     int k;
+    NTSTATUS status;
 #endif
 
     values = WdSettings(d, &WdClass);
@@ -293,6 +306,8 @@ static NTSTATUS WdBind(WD_DEV *d)
         }
         d->Side = &WdLogSide;
     }
+    d->ChildPorts = (BOOLEAN)(d->Side == &RdcuSrVxSide ||
+                    (d->Side == &RdcuSrNtSide && WdNtPnp));
 #endif
     inst = RdcuClWhInst(host);
     n = RdcuSrPortCount(inst);
@@ -300,20 +315,52 @@ static NTSTATUS WdBind(WD_DEV *d)
     for (i = 0; i < n && d->PortCount < RDCUSR_WD_PORTS; i++) {
         if (RdcuSrPortInfo(inst, i, &info) == 0 && info.Port != NULL) {
             d->Ports[d->PortCount++] = info.Port;
+#if defined(_X86_)
+            if (d->ChildPorts) {
+                int mosChannels = n > 1 && (info.Family == AC_FAM_MCS78 ||
+                    info.Family == AC_FAM_MCS77 || info.Family == AC_FAM_MCS7715);
+
+                /* Read the USB identity before any child can open and
+                   start a control sequence on the shared binding. */
+                if (d->PortCount == 1) {
+                    if (d->Identity[0] != RDCUSR_WD_SESSION_ID)
+                        RdcuSrVwIdentity(d->Pdo, d->Lower, RdcuClWhDev(host), &info, mosChannels,
+                                         d->Side == &RdcuSrNtSide, d->Identity);
+                }
+                status = RdcuSrVwArrived(d, d->Self, d->Pdo, d->Identity, &info, mosChannels,
+                                         d->MinPort, d->Side == &RdcuSrNtSide);
+                if (!NT_SUCCESS(status)) {
+                    WdUnbind(d, 1);
+                    return status;
+                }
+                continue;
+            }
+#endif
             d->Side->Arrived(d, &info, d->MinPort);
         }
     }
+#if defined(_X86_)
+    if (d->ChildPorts && d->Side == &RdcuSrNtSide)
+        RdcuSrVwPublishNt(d, d->Pdo);
+#endif
     return STATUS_SUCCESS;
 }
 
 /* The ports taken from the side, the core detached, the side told, the
    host freed. Nothing when none is bound. Context: the stop or removal
    request, in the system process. */
-static void WdUnbind(WD_DEV *d)
+static void WdUnbind(WD_DEV *d, int stopping)
 {
     RDCUCL_HOST *host = d->Host;
     ULONG i;
 
+#if defined(_X86_)
+    if (d->ChildPorts) {
+        RdcuSrVwGone(d, d->Pdo, stopping);
+    }
+#else
+    (void)stopping;
+#endif
     if (host == NULL) {
         return;
     }
@@ -371,6 +418,12 @@ static BOOLEAN WdSideTakes(PDEVICE_OBJECT Dev, PIRP Irp, NTSTATUS *s)
 {
     long st = 0;
 
+#if defined(_X86_)
+    if (WdSideNow == &RdcuSrNtSide && RdcuSrVwRequest(Dev, Irp, &st)) {
+        *s = (NTSTATUS)st;
+        return TRUE;
+    }
+#endif
     if (WdSideNow->Request != NULL && WdSideNow->Request(Dev, Irp, &st)) {
         *s = (NTSTATUS)st;
         return TRUE;
@@ -403,13 +456,35 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
 
     case IRP_MN_STOP_DEVICE:
     case IRP_MN_SURPRISE_REMOVAL:
-        WdUnbind(d);
+        WdUnbind(d, sl->MinorFunction == IRP_MN_STOP_DEVICE);
         Irp->IoStatus.Status = STATUS_SUCCESS;
         s = WdDown(d, Irp);
         WdRelease(d);
         return s;
 
+#if defined(_X86_)
+    case IRP_MN_QUERY_DEVICE_RELATIONS:
+        if (sl->Parameters.QueryDeviceRelations.Type == BusRelations && d->ChildPorts) {
+            s = RdcuSrVwRelations(d, Irp);
+            if (!NT_SUCCESS(s)) {
+                WdRelease(d);
+                return WdComplete(Irp, s);
+            }
+        }
+        s = WdDown(d, Irp);
+        WdRelease(d);
+        return s;
+#endif
+
     case IRP_MN_QUERY_STOP_DEVICE:
+#if defined(_X86_)
+        if (d->ChildPorts && d->Side == &RdcuSrNtSide && RdcuSrVwNtChildStarted(d)) {
+            (void)WdComplete(Irp, STATUS_DEVICE_BUSY);
+            WdRelease(d);
+            return STATUS_DEVICE_BUSY;
+        }
+        /* fall through */
+#endif
     case IRP_MN_CANCEL_STOP_DEVICE:
     case IRP_MN_QUERY_REMOVE_DEVICE:
     case IRP_MN_CANCEL_REMOVE_DEVICE:
@@ -423,7 +498,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
            detached (98 sends no surprise removal), then the requests in
            flight waited for: this one's hold and the device's own */
         d->Removed = TRUE;
-        WdUnbind(d);
+        WdUnbind(d, 0);
         Irp->IoStatus.Status = STATUS_SUCCESS;
         s = WdDown(d, Irp);
         WdRelease(d);
@@ -496,6 +571,10 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
     UCHAR *b;
     ULONG n;
 
+#if defined(_X86_)
+    if (WdSideNow == &RdcuSrNtSide && RdcuSrVwIsNtChild(Pdo))
+        return (NTSTATUS)RdcuSrVwAddChild(Driver, Pdo);
+#endif
     s = IoCreateDevice(Driver, sizeof(WD_DEV), NULL, FILE_DEVICE_SERIAL_PORT, 0, FALSE, &fdo);
     if (!NT_SUCCESS(s)) {
         return s;
@@ -521,7 +600,41 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
 static VOID WdUnload(PDRIVER_OBJECT Driver)
 {
     (void)Driver;
+#if defined(_X86_)
+    if (WdSideNow == &RdcuSrVxSide)
+        RdcuVxClearEntry();
+#endif
 }
+
+#if defined(_X86_)
+static BOOLEAN WdNativeNtPnp(PUNICODE_STRING path)
+{
+    static const WCHAR hostKey[] = L"\\DRIVERS\\";
+    ULONG end, i;
+    WCHAR ch;
+
+    if (!path || !path->Buffer || !IoIsWdmVersionAvailable(1, 0x10))
+        return FALSE;
+
+    /* WDMHOST gives a hosted driver its Services\WDMHOST\Drivers\name
+       key, even when it advertises WDM 1.10 or higher. Native PnP gives
+       the image its service key directly. */
+    end = path->Length / sizeof(WCHAR);
+    while (end && path->Buffer[end - 1] != L'\\')
+        end--;
+    if (end < (sizeof(hostKey) / sizeof(hostKey[0])) - 1)
+        return TRUE;
+    end -= (sizeof(hostKey) / sizeof(hostKey[0])) - 1;
+    for (i = 0; hostKey[i]; i++) {
+        ch = path->Buffer[end + i];
+        if (ch >= L'a' && ch <= L'z')
+            ch = (WCHAR)(ch - L'a' + L'A');
+        if (ch != hostKey[i])
+            return TRUE;
+    }
+    return FALSE;
+}
+#endif
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 {
@@ -534,6 +647,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     RdcuPlatInit(Path != NULL ? (const unsigned short *)Path->Buffer : NULL,
                  Path != NULL ? (unsigned int)Path->Length : 0U);
     WdSideNow = WdSideFor(RdcuPlatIsVmm(), RdcuPlatIsNt());
+    /* 95, 98 and ME read one packet a request; NT keeps the long request
+       (record 0013, section 21). */
+    RdcuSrLongBridgeRx = (BOOLEAN)(RdcuPlatIsNt() != 0);
     RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrwd: platform facts %08lx, upper side %s\n",
                 (unsigned long)RdcuPlatFacts(), WdSideNow->Name);
     WdClass = RdcuSrClass;
@@ -547,6 +663,12 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     Driver->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = WdPassDown;
     Driver->DriverExtension->AddDevice = WdAddDevice;
     Driver->DriverUnload = WdUnload;
+#if defined(_X86_)
+    if (WdSideNow == &RdcuSrNtSide) {
+        WdNtPnp = WdNativeNtPnp(Path);
+        RdcuSrVwInit();
+    }
+#endif
     if (WdSideNow->Begin != NULL) {
         st = WdSideNow->Begin(Driver);
         if (st != 0) {

@@ -80,6 +80,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import serports  # noqa: E402
 import mkiso  # noqa: E402
 import stochecks  # noqa: E402
 import stowdm  # noqa: E402
@@ -228,9 +229,10 @@ W95["msc-depth1"] = dict(W95["msc-stick"])
 W95["msc-r55-release"] = dict(W95["msc-stick"])
 W95["msc-r55-order"] = dict(W95["msc-stick"])
 W95["uas-sj"] = {"kind": "msc", "hwid": "USB\\VID_174C&PID_5106", "uas": True}
+W95["ser-ports"] = dict(W95["ser-ftdi"])
 W95_CASES = tuple(sorted(W95))
 # the cases the other controllers (--controller uhci, ohci, ehci) are read with
-W95_ON_OTHERS = ("combo", "hid-kbd", "msc-stick", "ser-ftdi", "uas-sj")
+W95_ON_OTHERS = ("ser-ports", "combo", "hid-kbd", "msc-stick", "ser-ftdi", "uas-sj")
 W95_COMBO = [False]       # set while the combined case's checks run: every controller of the case is asked for
 # QEMU's usb-serial serial string, which the instance id begins with (the NT 4.0 ser-ftdi reading's
 # HOSTCTL tree: "instance 1-0000:00:05.0-1")
@@ -329,7 +331,7 @@ def w95_dropped(names):
     return [n for n in names if n.upper() not in drop]
 
 
-def package_names(kind, case):
+def package_names(kind, case, system=None):
     """The files a case's package must hold."""
     if kind == "nt":
         c = CASES[case]
@@ -357,6 +359,9 @@ def package_names(kind, case):
     if WINUSB95[0]:
         return list(WINUSB95_FILES)
     img = ctl()["image"]
+    if case == "ser-ports":
+        hosted = [] if system == "98fe" else ["WINWDM.386", img]
+        return hosted + list(serports.FILES) + (["RDE9.COM"] if system == "98fe" else [])
     if c["kind"] == "combo":
         return ["WINWDM.386", img, "rdcumsc.sys", "rdcumsio.pdr", "rdcuhdu.sys", "hidclass.sys", "rdcuser.sys",
                 "rdcusrss.exe"]
@@ -464,7 +469,7 @@ def first_stage(path):
 
 
 def check_package(pkg, kind, case, system=None):
-    names = package_names(kind, case)
+    names = package_names(kind, case, system)
     if kind == "w95" and w95_native_b3(case):
         names = names + ["RST95.EXE"]
     if kind == "nt" and system == "nt31" and case == "msc-boot":
@@ -1355,7 +1360,7 @@ def w95_instance(case, part=None):
     return "USB\\VID_0627&PID_0001\\%s-%s-%d" % (HID_SERIAL[c["device"]], addr, port)
 
 
-def w95_setup_reg(case, no_winwdm=False):
+def w95_setup_reg(case, no_winwdm=False, system=None):
     if WINUSB95[0]:
         return w95_setup_reg_winusb(case)
     """WINWDM.386 registered as rdc-winwdm's installer registers it, and
@@ -1382,11 +1387,11 @@ def w95_setup_reg(case, no_winwdm=False):
 
     def cls(n, image, extra=()):
         return ["[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\Class\\USB\\%04d]" % n,
-                "\"DriverDesc\"=\"%s hosted by WINWDM (RDC)\"" % image,
-                *([] if no_winwdm else ["\"DevLoader\"=\"*WDMKIT\""]),
+                '"DriverDesc"="%s%s (RDC)"' % (image, "" if system == "98fe" else " hosted by WINWDM"),
+                *([] if no_winwdm else ['"DevLoader"="%s"' % ("*ntkern" if system == "98fe" else "*WDMKIT")]),
                 "\"NTMPDriver\"=\"%s\"" % image] + list(extra) + [""]
     lines = ["REGEDIT4", ""]
-    if not no_winwdm:
+    if not no_winwdm and system != "98fe":
         lines += ["[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\VxD\\WDMKIT]",
                   "\"StaticVxD\"=\"C:\\\\WINDOWS\\\\WINWDM\\\\WINWDM.386\"", ""]
     lines += ["[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\Class\\USB]",
@@ -1394,7 +1399,7 @@ def w95_setup_reg(case, no_winwdm=False):
     # Each controller's key and its root hub's (0000 and 0001, the next two for a second controller), then one
     # key per device: the controllers' keys carry the INF's values for rdcuehci.sys, as the wizard leaves them.
     image = ctl()["image"]
-    ctls = w95_ctls(case)
+    ctls = () if system == "98fe" else w95_ctls(case)
     for i, k in enumerate(ctls):
         values = [] if k == "xhci" else list(W95_EHCI_VALUES)
         if c.get("uas"):
@@ -1402,7 +1407,7 @@ def w95_setup_reg(case, no_winwdm=False):
         lines += cls(2 * i, image, values) + cls(2 * i + 1, image)
     dev_cls = {}
     for part in w95_parts(case):
-        dev_cls[part] = 2 * len(ctls) + len(dev_cls)
+        dev_cls[part] = 999 if system == "98fe" else 2 * len(ctls) + len(dev_cls)
         if part == "ser":
             lines += cls(dev_cls[part], "rdcuser.sys", ["\"RdcUsbSerialVcomm\"=dword:00000001"])
         elif part == "msc":
@@ -1462,6 +1467,8 @@ def w95_setup_reg(case, no_winwdm=False):
                       "USB\\Class_03&SubClass_01,USB\\Class_03", "USB\\%04d" % dev_cls["hid"])
     run = {"hidin": "C:\\\\WINDOWS\\\\WINWDM\\\\RDCUHIT.EXE",
            "ser": "C:\\\\WINDOWS\\\\COMMAND.COM /C C:\\\\WINDOWS\\\\WINWDM\\\\SRRUN.BAT"}.get(c["kind"])
+    if case == "ser-ports":
+        run = W95_STRUN_CMD.replace(r"\ST\STRUN.BAT", r"\WINDOWS\WINWDM\SRRUN.BAT").replace("\\", "\\\\")
     if run:
         lines += ["[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Run]",
                   "\"RdcuRig\"=\"%s\"" % run, ""]
@@ -1635,6 +1642,8 @@ W95_PLACE = {"WINWDM.386": "WINWDM", "HIDCLASS.SYS": "WINWDM", "RDCUXHCI.SYS": "
              "RDCUH16.COM": "WINWDM", "RDCUSRSS.EXE": "WINWDM", "SRRUN.BAT": "WINWDM",
              "RDCUMSC.SYS": "SYSTEM32\\DRIVERS", "RDCUMSIO.PDR": "SYSTEM\\IOSUBSYS", "RDCUMSPC.INF": "INF",
              "WINUSB.VXD": "SYSTEM", "WIN4G.VXD": "SYSTEM", "WINDRVCI.DLL": "SYSTEM", "WINUSB.PDR": "SYSTEM\\IOSUBSYS"}
+W95_PLACE.update({n.upper(): "WINWDM" for n in serports.FILES if n.endswith(".exe")})
+W95_PLACE.update({"RDCUSER9.INF": "INF", "RDCUSRPD.VXD": "SYSTEM", "RDE9.COM": "WINWDM"})
 W95_PLACE["RDCUMSIO.INF"] = r"INF\OTHER"
 W95_PLACE.update({n: "INF" for n in ("WINUSB.INF", "WINUSBD.INF", "WINUSBH.INF", "WINUSBA.INF", "WINUSBV.INF",
                                      "WINUSBS.INF", "WINKBD.INF", "WINMOU.INF")})
@@ -1683,25 +1692,36 @@ def w95_native_b3(case):
     return case in ("msc-stick", "msc-r55-order") and not WINUSB95[0] and W95_CONTROL[0] == "none"
 
 
-def w95_files(case, no_winwdm=False, native_b3=False):
+def w95_files(case, no_winwdm=False, native_b3=False, system=None):
     if WINUSB95[0]:
         return [n for n in WINUSB95_FILES]
     if no_winwdm:
         return []
     k = W95[case]["kind"]
-    return [n.upper() for n in package_names("w95", case)] + (["SRRUN.BAT"] if k == "ser" else []) + \
+    return [n.upper() for n in package_names("w95", case, system)] + (["SRRUN.BAT"] if k == "ser" else []) + \
         w95_dropped(["RDCUMSPC.INF"] if k in ("msc", "combo") and case != "msc-r55-release" else []) + (["RST95.EXE"] if native_b3 else [])
 
 
 W95_APPROX_INI = b"\r\n[WINWDM]\r\nWdmApproximate=1\r\n"
 
 
-def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approximate=False):
+def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approximate=False, system=None):
     lines = ["@ECHO OFF", "C:", "ECHO ##SETUP %s## > COM1" % case, "MD C:\\WINDOWS\\SYSTEM32",
              "MD C:\\WINDOWS\\SYSTEM32\\DRIVERS", "MD C:\\WINDOWS\\WINWDM"]
     if case == "msc-r55-release":
         lines += [r"MD C:\WINDOWS\INF\OTHER"]
-    lines += ["COPY B:\\%s C:\\WINDOWS\\%s\\%s" % (n, W95_PLACE[n], n) for n in w95_files(case, no_winwdm, native_b3)]
+    if case == "ser-ports":
+        lines += [r"MD \E0", r"MD \WINDOWS\INF\OTHER"]
+    for n in w95_files(case, no_winwdm, native_b3, system):
+        lines += [r"COPY B:\%s C:\WINDOWS\%s\%s" % (n, W95_PLACE[n], n)]
+        if case == "ser-ports":
+            lines += ["IF ERRORLEVEL 1 GOTO SETUPFAIL"]
+    if case == "ser-ports":
+        lines += [r"COPY B:\RDCUSER9.INF \WINDOWS\INF\OTHER\RDCUSER9.INF",
+                  "IF ERRORLEVEL 1 GOTO SETUPFAIL"]
+        for directory in (r"\WINDOWS\INF", r"\WINDOWS\INF\OTHER"):
+            for n in ("RDCUSER.SYS", "RDCUSRPD.VXD"):
+                lines += [r"COPY B:\%s %s\%s" % (n, directory, n), "IF ERRORLEVEL 1 GOTO SETUPFAIL"]
     if W95[case]["kind"] in ("msc", "combo"):
         lines += ["MD C:\\ST",
                   "COPY B:\\STRUN.BAT C:\\ST\\STRUN.BAT",
@@ -1715,11 +1735,21 @@ def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approxi
                   "IF ERRORLEVEL 1 GOTO SETUPFAIL",
                   r"COPY /B C:\WDMTEST.INI C:\WINDOWS\SYSTEM.INI",
                   "IF ERRORLEVEL 1 GOTO SETUPFAIL"]
-    lines += ["C:\\WINDOWS\\REGEDIT.EXE /L:C:\\WINDOWS\\SYSTEM.DAT /R:C:\\WINDOWS\\USER.DAT B:\\SETUP.REG",
-              "DIR C:\\WINDOWS\\WINWDM > COM1",
+    if case == "ser-ports" and system == "95rtm":
+        # RTM's real-mode REGEDIT requires the installed disk's DOS.
+        lines += [r"COPY B:\SETUP.REG \PORTSET.REG", "IF ERRORLEVEL 1 GOTO SETUPFAIL",
+                  r"IF NOT EXIST \AUTOEXEC.BAT GOTO NOAUTO",
+                  r"COPY /B B:\PORTSET.BAT+\AUTOEXEC.BAT \P95START.BAT",
+                  "IF ERRORLEVEL 1 GOTO SETUPFAIL", "GOTO SETAUTO", ":NOAUTO",
+                  r"COPY B:\PORTSET.BAT \P95START.BAT", "IF ERRORLEVEL 1 GOTO SETUPFAIL",
+                  ":SETAUTO", r"COPY /Y \P95START.BAT \AUTOEXEC.BAT",
+                  "IF ERRORLEVEL 1 GOTO SETUPFAIL"]
+    else:
+        lines += ["C:\\WINDOWS\\REGEDIT.EXE /L:C:\\WINDOWS\\SYSTEM.DAT /R:C:\\WINDOWS\\USER.DAT B:\\SETUP.REG"]
+    lines += ["DIR C:\\WINDOWS\\WINWDM > COM1",
               "DIR C:\\WINDOWS\\SYSTEM32\\DRIVERS > COM1",
               "ECHO ##DONE## > COM1"]
-    if wdm_approximate:
+    if wdm_approximate or case == "ser-ports":
         lines += ["GOTO SETUPEND", ":SETUPFAIL", "ECHO ##SETUP-FAIL## > COM1", ":SETUPEND"]
     return "\n".join(lines) + "\n"
 
@@ -1727,7 +1757,7 @@ def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approxi
 BOOT_DROP = ["JO.SYS", "AUTOEXEC.BAT", "CONFIG.SYS"]
 
 
-def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=False, wdm_approximate=False):
+def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=False, wdm_approximate=False, system=None):
     """The set-up start's boot floppy and data floppy; with msbv (and the edited SYSTEM.INI, ini) the VxD of
     --msbv installed as well. With no_winwdm, only identification, marker and data files accompany it."""
     fs = ww.Fat12(open(boot, "rb").read())
@@ -1739,7 +1769,7 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
     native_b3 = (not no_winwdm and w95_native_b3(case) and
                  os.path.isfile(os.path.join(pkg, "RST95.EXE")))
     fs.add("AUTOEXEC.BAT", crlf(w95_autoexec(case, msbv=bool(msbv), no_winwdm=no_winwdm, native_b3=native_b3,
-                                            wdm_approximate=wdm_approximate)))
+                                            wdm_approximate=wdm_approximate, system=system)))
     fs.add("CONFIG.SYS", crlf("FILES=30\n"))
     if msbv:
         msbv_boot(fs, msbv)
@@ -1750,21 +1780,26 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
     stage = os.path.join(work, "floppy-files")
     os.makedirs(stage, exist_ok=True)
     files = []
-    names = [] if no_winwdm else package_names("w95", case)
+    names = [] if no_winwdm else package_names("w95", case, system)
     for n in names + (["RST95.EXE"] if native_b3 else []):
         shutil.copyfile(os.path.join(pkg, n), os.path.join(stage, n.upper()))
         files.append(os.path.join(stage, n.upper()))
     if not no_winwdm and W95[case].get("uas"):
         with open(os.path.join(stage, uas_controller_name().upper()), "wb") as f:
             f.write(uas_controller_inf(read(os.path.join(pkg, uas_controller_name()))))
-    made = {"SETUP.REG": w95_setup_reg(case, no_winwdm)}
+    made = {"SETUP.REG": w95_setup_reg(case, no_winwdm, system)}
+    if case == "ser-ports" and system == "95rtm":
+        made["PORTSET.BAT"] = "\n".join([
+            "@ECHO OFF", r"IF NOT EXIST \PORTSET.REG GOTO PORTSETEND",
+            r"\WINDOWS\REGEDIT.EXE \PORTSET.REG",
+            r"IF NOT ERRORLEVEL 1 DEL \PORTSET.REG", ":PORTSETEND", ""])
     if wdm_approximate:
         cap = os.path.join(stage, "CAP.INI")
         with open(cap, "wb") as f:
             f.write(W95_APPROX_INI)
         files.append(cap)
     if W95[case]["kind"] == "ser":
-        made["SRRUN.BAT"] = w95_srrun()
+        made["SRRUN.BAT"] = serports.batch(system == "98fe") if case == "ser-ports" else w95_srrun()
     if W95[case]["kind"] in ("msc", "combo"):
         topology = W95[case].get("topology")
         if topology:
@@ -1794,7 +1829,7 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
     return a, b
 
 
-def w95_run_args(ww, case, run, p, disk):
+def w95_run_args(ww, case, run, p, disk, system=None):
     """QEMU's arguments for the run start of an input or serial case, QMP
     left out (Guest adds it): run_wwusbd.py's Windows 95 machine with its
     VGA given an id, vga0, and the USB device bound to it (display=vga0).
@@ -1807,6 +1842,11 @@ def w95_run_args(ww, case, run, p, disk):
     id and registry key again."""
     c = W95[case]
     args = list(ww.W95_ARGS)
+    if system == "98fe":
+        args[args.index("-machine") + 1] += ",acpi=off"
+        args[args.index("-cpu") + 1] = "pentium3"
+        args[args.index("-m") + 1] = "256"
+        args[args.index("-icount") + 1] = "shift=1"
     i = args.index("-vga")
     args[i:i + 2] = ["-vga", "none", "-device", "VGA,id=vga0"]
     args += ["-drive", "file=%s,format=qcow2,if=ide,index=0" % disk, "-boot", "c"]
@@ -1995,22 +2035,27 @@ class Drive:
     def trace(self, name, on):
         self.qmp("trace-event-set-state", name=name, enable=on)
 
+    native_ports = False
+
     def tick(self):
         """The serial case's removal: when the session program waits on a read, the adapter
         is taken away; once it waits for the port again, plugged back on port 1."""
         if W95[self.case]["kind"] != "ser":
             return
-        com = self.serial()
+        com = self.debug() if self.native_ports else self.serial()
         since = time.time() - self.t_state
         bus, port, _, _ = w95_at(self.case, "ser")
-        if self.state == 0 and "SR GONE-WAIT" in com:
+        pull = "SERPORTS PULL-WAIT" if self.native_ports else "SR GONE-WAIT"
+        if self.state == 0 and pull in com:
             time.sleep(3)
-            self.say("adapter taken away")
-            self.qmp("device_del", id="dev1")
-            self.state, self.t_state = 1, time.time()
-        elif self.state == 1 and ("SR GONE-REOPEN-WAIT" in com and since > 10 or since > 60):
+            if self.qmp("device_del", id="dev1"):
+                self.say("adapter taken away")
+                self.state, self.t_state = 1, time.time()
+        elif self.state == 1 and ((self.native_ports or "SR GONE-REOPEN-WAIT" in com) and since > 10 or since > 60):
             self.say("adapter plugged again")
             if self.qmp("device_add", driver="usb-serial", id="dev1", bus=bus, port=str(port), chardev="ser0"):
+                if self.case == "ser-ports":
+                    self.say("adapter replugged")
                 self.state, self.t_state = 2, time.time()
             elif since > 90:
                 self.state = 9
@@ -2213,25 +2258,38 @@ def steps_tablet(d, seconds):
 
 def steps_serial(d, seconds):
     """S4: SRRUN.BAT's session to its end, the adapter taken away and plugged again on the way (tick)."""
-    d.wait(lambda: "SR RUN-END" in d.serial(), seconds + 600, "SR RUN-END")
+    if d.case == "ser-ports":
+        if not serports.drive(d, seconds):
+            raise Halt("no SR RUN-END in %d s; see the latest complete Ports snapshot" % seconds)
+    else:
+        d.wait(lambda: "SR RUN-END" in d.serial(), seconds + 600, "SR RUN-END")
     d.pause(5)
 
 
 STEPS = {"hid-keys": steps_keys, "hid-mouse": steps_mouse, "hid-buttons": steps_buttons,
-         "hid-middle": steps_middle, "hid-tablet": steps_tablet, "ser-ftdi": steps_serial}
+         "hid-middle": steps_middle, "hid-tablet": steps_tablet, "ser-ftdi": steps_serial, "ser-ports": steps_serial}
 
 
 def w95_drive(ww, a, run, disk):
+    if a.case == "ser-ports" and a.system != "98fe":
+        sys.path.insert(0, os.path.join(os.path.abspath(a.windows or
+                         os.environ.get("RDCU_WINDOWS") or os.path.join(REPO, "..", "rdc-usb-windows")),
+                         "tests", "guests", "installer"))
     p = ports(a.port)
     for n in ("run-serial.log", "run-debugcon.log"):
         open(os.path.join(run, n), "wb").close()
     g, echo, rc = None, None, 2
     try:
-        g = ww.Guest(a.qemu, w95_run_args(ww, a.case, run, p, disk), run, p["qmp"], "run")
+        g = ww.Guest(a.qemu, w95_run_args(ww, a.case, run, p, disk, a.system), run, p["qmp"], "run")
         if W95[a.case]["kind"] == "ser":
             echo = Echo(p["serial"], os.path.join(run, "echo.log"))
             echo.start()
         d = Drive(ww, g, run, a.case)
+        d.native_ports = a.case == "ser-ports" and a.system == "98fe"
+        if a.case == "ser-ports" and not d.native_ports:
+            import inst_w95
+
+            d.ports_installer = inst_w95
         t0 = time.time()
         try:
             STEPS[a.case](d, a.seconds)
@@ -2266,7 +2324,7 @@ def w95_go(ww, fl, a):
             os.remove(disk)
             return 4
     fa, fb = w95_media(ww, fl, a.pkg, a.boot, a.case, run, getattr(a, "msbv", None), ini,
-                       wdm_approximate=getattr(a, "wdm_approximate", False))
+                       wdm_approximate=getattr(a, "wdm_approximate", False), system=a.system)
     drive = ["-drive", "file=%s,format=qcow2,if=ide,index=0" % disk]
     try:
         ok = ww.w95_boot(a, run, "setup", drive + ["-drive", "file=%s,format=raw,if=floppy,index=0" % fa,
@@ -4158,6 +4216,8 @@ def check_case(kind, case):
 
 
 def evaluate(kind, case, t, system=None, rc=0):
+    if kind == "w95" and case == "ser-ports":
+        return serports.evaluate(t, rc, system == "98fe")
     if kind == "nt" and case in CASES and CASES[case]["kind"] == "combo":
         system = system or "nt40"
         storage_case = "msc-boot" if combo_boot(system, CONTROLLER[0]) else "msc-stick"
@@ -4245,7 +4305,7 @@ def finish(kind, a, rc, hashes):
     for c in ev["checks"]:
         print("%s  %s" % ("PASS" if c["passed"] else "FAIL", c["what"]))
     for c in ev["not_read"]:
-        print("NOT READ  %s: %s" % (c["what"], c["why"]))
+        print("%s  %s: %s" % ("NOT_READ" if a.case == "ser-ports" else "NOT READ", c["what"], c["why"]))
     for c in ev["observed"]:
         print("OBSERVED  %s: %s" % (c["what"], c["read"]))
     print("exit %d" % rc)
@@ -5515,7 +5575,7 @@ def selftest(a):
     selftest_r55_order(ok, ww, fl, a, work)
     for kind, cases in (("nt", NT_CASES), ("w95", W95_CASES)):
         for case in cases:
-            if case in ("msc-depth1", "msc-r55-release", "msc-r55-order") or (
+            if case in ("ser-ports", "msc-depth1", "msc-r55-release", "msc-r55-order") or (
                     case in CASES and CASES[case]["kind"] in ("msc", "combo")):
                 continue          # the storage checks' own test: test_stochecks.py; the combined case below
             t = made_up(kind, case)
@@ -5539,6 +5599,7 @@ def selftest(a):
             if t["ltrace"]:
                 ok("%s %s: no SET_REPORT in the light's trace fails a check" % (kind, case),
                    not evaluate(kind, case, dict(t, ltrace=""))["passed"])
+    serports.selftest(ok)
     selftest_wrong(ok)
     selftest_display_poll(ok, work)
     selftest_sj(ok, fl, ntvm, ww, work)
@@ -5763,6 +5824,39 @@ def selftest(a):
         ok("w95 %s requires the native B3 helper in its package" % case, "RST95.EXE" in missing_helper)
     ok("w95 native B3 boot setup installs the helper",
        r"COPY B:\RST95.EXE C:\WINDOWS\WINWDM\RST95.EXE" in w95_autoexec("msc-stick", native_b3=True))
+    original_controller = CONTROLLER[0]
+    try:
+        CONTROLLER[0] = "uhci"
+        case = "ser-ports"
+        for system in ("95rtm", "95osr2", "98fe"):
+            native = system == "98fe"
+            reg = w95_setup_reg(case, system=system)
+            ok(system + " ser-ports: parent loader and no preinstalled child",
+               w95_instance(case) in reg and "enum\\rdcuser" not in reg.lower() and
+               "class\\ports" not in reg.lower() and "*vcomm" not in reg.lower() and
+               (('"DevLoader"="*ntkern"' in reg and "WDMKIT" not in reg) if native else
+                ('"DevLoader"="*WDMKIT"' in reg and "WINWDM.386" in reg)))
+            auto = w95_autoexec(case, system=system)
+            ok(system + " ser-ports: both INF locations, stub destination and source files",
+               all(r"COPY B:\%s \WINDOWS\%s\%s" % (name, folder, name) in auto
+                   for folder in ("INF", r"INF\OTHER")
+                   for name in ("RDCUSER9.INF", "RDCUSRPD.VXD", "RDCUSER.SYS")
+                   if (folder, name) != ("INF", "RDCUSER9.INF")) and
+               r"COPY B:\RDCUSER9.INF C:\WINDOWS\INF\RDCUSER9.INF" in auto and
+               r"COPY B:\RDCUSRPD.VXD C:\WINDOWS\SYSTEM\RDCUSRPD.VXD" in auto)
+            if a.boot and a.pkg and not check_package(a.pkg, "w95", case, system)[1]:
+                fa, fb = w95_media(ww, fl, a.pkg, a.boot, case, os.path.join(work, system + "-ser-ports"),
+                                   system=system)
+                ok(system + " ser-ports: boot and data floppies stage the shipped files",
+                   fl.get(fb, "RDCUSER9.INF") == Path(a.pkg, "rdcuser9.inf").read_bytes() and
+                   fl.get(fb, "RDCUSRPD.VXD") == Path(a.pkg, "rdcusrpd.vxd").read_bytes() and
+                   fl.get(fb, "SRRUN.BAT") == crlf(serports.batch(native)) and
+                   (system != "95rtm" or (r"COPY B:\SETUP.REG \PORTSET.REG" in auto and
+                    rb"\WINDOWS\REGEDIT.EXE \PORTSET.REG" in fl.get(fb, "PORTSET.BAT"))) and
+                   ww.Fat12(Path(fa).read_bytes()).read("AUTOEXEC.BAT") ==
+                   crlf(w95_autoexec(case, system=system)))
+    finally:
+        CONTROLLER[0] = original_controller
     selftest_w95_controllers(ok, ww, fl, work, a)
     selftest_topology(ok, ntvm, work)
     stowdm.selftest(a.windows or os.path.join(REPO, "..", "rdc-usb-windows"), work, ok)
@@ -6259,7 +6353,7 @@ def main():
                            help="the controller (NT_CTL): xhci by default, uhci, ohci or ehci (ICH9's set)")
         else:
             p.add_argument("--case", required=True, choices=W95_CASES + USBBOOT_CASES)
-            p.add_argument("--system", choices=W95_SYSTEMS, help="95rtm or 95osr2 (the storage case's checks "
+            p.add_argument("--system", choices=W95_SYSTEMS + ("98fe",), help="95rtm, 95osr2 or 98fe for ser-ports (the storage case's checks "
                            "name A1-A5 or B1-B5 by it)")
             p.add_argument("--boot", required=True)
             p.add_argument("--seconds", type=int, default=None, help="the run start's limit: 3900 for msc-stick and combo "
@@ -6341,7 +6435,7 @@ def main():
     c.add_argument("kind", choices=["nt", "w95", "wdm"])
     c.add_argument("case", help="the case (any word for wdm: result.json names it)")
     c.add_argument("dir")
-    c.add_argument("--system", help="nt40, nt351, nt35, 95rtm or 95osr2, for a storage case")
+    c.add_argument("--system", help="system of the recorded run, including 98fe for ser-ports")
     c.add_argument("--controller", choices=sorted(NT_CTL), help="the nt run's controller (else result.json's)")
     s = sub.add_parser("selftest")
     s.add_argument("--pkg", default="")
@@ -6424,6 +6518,11 @@ def main():
     if a.cmd == "w95" and (a.wdm_approximate or a.control == "copy-only"):
         if a.case != "msc-stick" or a.winusb or a.msbv or a.control not in ("none", "nopull", "copy-only"):
             ap.error("--wdm-approximate and --control copy-only require hosted msc-stick with its storage driver")
+    if a.cmd == "w95" and a.case == "ser-ports":
+        if not a.system or a.controller != "uhci" or a.control != "none" or a.winusb:
+            ap.error("ser-ports requires 95rtm, 95osr2 or 98fe on UHCI with the shipped Ports INF")
+    elif a.cmd == "w95" and a.system == "98fe":
+        ap.error("98fe in w95 mode is for ser-ports")
     if a.cmd == "w95" and a.seconds is None:
         a.seconds = w95_seconds(a.case, a.controller)
     if a.cmd == "w95" and a.case == "msc-depth1" and (

@@ -809,7 +809,9 @@ RDCUCL_STATUS RdcuClPipeOpen(RDCUCL_DEV *dev, const UCHAR *endpoint,
     if (dev->Gone)
         return RDCUCL_E_GONE;
     type = endpoint[3] & 3;
-    if (FakeLe.OpenStatus != RDCUCL_OK) {
+    if (FakeLe.OpenSkip)
+        FakeLe.OpenSkip--;
+    else if (FakeLe.OpenStatus != RDCUCL_OK) {
         RDCUCL_STATUS refused = FakeLe.OpenStatus;
 
         FakeLe.OpenStatus = RDCUCL_OK;
@@ -861,6 +863,7 @@ RDCUCL_STATUS RdcuClPipeOpen(RDCUCL_DEV *dev, const UCHAR *endpoint,
         p->Type == 2 && (endpoint[10] & 0x1F) != 0)
         p->MaxStreams = 1UL << (endpoint[10] & 0x1F);
     *pipe = p;
+    FakeLe.PipeOpenCount++;
     return RDCUCL_OK;
 }
 
@@ -876,6 +879,7 @@ RDCUCL_STATUS RdcuClPipeClose(RDCUCL_PIPE *pipe)
         return RDCUCL_E_BUSY;
     pipe->Draining = TRUE;
     FakeLeOpWait(FALSE);
+    FakeLe.PipeCloseCount++;
     if (FakeLeClosePipe(pipe))
         return RDCUCL_E_KEPT;
     return RDCUCL_OK;

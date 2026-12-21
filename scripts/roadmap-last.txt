@@ -3,18 +3,18 @@
 # at the end of a phase, or a phase added, is written here in the same change;
 # scripts/check-lists.ps1 fails on a task past the last, on a phase or a last
 # task gone from the roadmap files, and on a gap.
-0 18
-1 4
+0 19
+1 7
 2 4
 3 7
 4 12
-5 9
+5 10
 6 5
 7 12
-8 8
-9 2
+8 9
+9 10
 10 5
-11 3
+11 4
 12 2
 13 1
 14 1

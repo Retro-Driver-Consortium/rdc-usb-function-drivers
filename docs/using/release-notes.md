@@ -4,9 +4,9 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1 (0.1.9.0), 2026-12-18
+Release 1 (0.2.0.0), 2026-12-21
 
-Every INF carries the shared version `0.1.9.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.1.9.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF carries the shared version `0.2.0.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.2.0.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -16,14 +16,14 @@ The USB class drivers of this repository, installed with the USB host controller
 
 The experimental USB audio driver is in `audio/`. Each driver kind has a folder with a subfolder for each OS family it supports: `98-me/` for Windows 98 SE and ME, `nt-x86/` for 32-bit Windows 2000 to 10, including Server 2003, and `nt-x64/` for x64 Windows XP to 10, including Server 2003 x64. Each driver's family subfolder is a complete Have Disk set for its systems, except under `video/`, which holds the webcam driver and uses the INF supplied by rdc-usb-windows' installer. The INF-only packages bind drivers Windows already has.
 
-Release 1 includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. Windows 98 first edition, Windows 95 retail and OSR2, Windows NT 3.1 to 4.0 and rdc-winwdm-based support are for release 2.
+Release 1 includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. The serial driver also serves Windows 98 first edition, and Windows 95 retail and OSR2 when rdc-usb-windows installs it with rdc-winwdm 1.6 or later. The other drivers on those systems, Windows NT 3.1 to 4.0 and other rdc-winwdm-based support are for release 2.
 
 | Driver | Systems |
 |---|---|
 | Mass storage, `rdcumsc.sys` | Windows 98 Second Edition without NUSB for mass storage class devices. Windows 98 Second Edition and ME for Realtek USB card readers 0BDA:0129, 0BDA:0139 and 0BDA:0140 through `rdcurtsm.inf` |
 | UAS, `rdcuas.sys` | On Windows 98 Second Edition and Windows ME, the driver exposes disk units through the I/O Supervisor. On Windows 2000 and later, x86 and x64, the system's own disk and CD drivers bind the units. Windows 8 and later have their own UAS driver |
 | Game pads, `rdcupad.sys` | Windows 98 Second Edition, ME and 2000, and XP and Vista in 32 and 64 bits |
-| Serial ports, `rdcuser.sys` | Windows 98 Second Edition and ME (VCOMM), and Windows 2000 and XP x86 |
+| Serial ports, `rdcuser.sys` | Windows 98 first edition, Second Edition and ME (VCOMM), and Windows 2000 and XP x86 |
 | Audio, `rdcuaud.sys` (experimental) | Windows 98 SE and ME, Windows 2000 to 10 x86, and Windows XP to 10 x64. Windows 10 uses the manual model. |
 | MIDI, `rdcumidi.sys` | Windows 98 Second Edition and later, x86 and x64 |
 | Printers, `rdcuprn.sys` and `rdcuprmn.dll` | Windows 98 Second Edition; Windows ME uses `rdcuprnm.inf` with its own `usbprint.sys` |
@@ -34,6 +34,15 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.2.0.0
+
+- **Serial ports of Windows' own kind (Windows 98 first edition, Second Edition and ME).** Each port is now listed under Ports (COM & LPT) in Device Manager, and 16-bit programs can open it. The number skips COM names the computer already uses, and an adapter keeps its number. A new port driver, `rdcusrpd.vxd`, comes with `rdcuser.sys` and `rdcuser9.inf` in `serial/98-me/`. Windows 98 first edition is new for this driver. See [USB serial ports](serial-ports.md) (record 0038, section 11).
+- **USB serial ports on Windows 95.** They work on Windows 95 with rdc-winwdm 1.6 or later, installed by rdc-usb-windows. This kit alone does not install them there.
+- **More USB serial adapters.** WCH CH340 and CH341, MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar XR21V141x adapters, and more FTDI and Prolific ids. The Silicon Labs id 10C4:80A9 is no longer listed.
+- **Multi-port MosChip adapters.** Each channel is a COM port of its own with its own kept number.
+- **Windows 2000 and XP x86, two serial installation files.** `rdcuser2.inf` installs the adapter under Multi-port serial adapters, and the new `rdcuserc.inf` installs its ports under Ports (COM & LPT). Keep both beside `rdcuser.sys`, and stage `rdcuserc.inf` before installing the adapter. Four MosChip-family adapters are now bound by their ids.
+- **Serial port behavior.** Fixes for hardware and software flow control, breaks, parity events, and the state after an unplug or a device reset.
 
 ### Release 0.1.9.0
 
@@ -149,14 +158,16 @@ These are the limits of the drivers as they stand in this release. What has not 
 
 ### Serial ports
 
-- On Windows 98 SE and ME the driver does not look at the computer's other COM ports, so a port can be given a number the computer already uses; set `RdcUsbSerialMinPort` above them.
+- On Windows 98 and ME, two single-port adapters of different makes that report the same serial number share one saved COM number. See [USB serial ports](serial-ports.md#two-adapters-can-share-a-saved-com-number).
+- On Windows 98 Second Edition and ME with Windows' own USB drivers, two identical adapters without serial numbers can exchange COM numbers when they are plugged in the other way round. If only one of them is plugged in, it can get the number the other one had. See [USB serial ports](serial-ports.md).
+- On Windows 98 SE and ME, receiving from a CDC-ACM device can stall after a burst whose length is a whole number of USB packets.
 - Windows 98's HyperTerminal offers COM1 to COM4 only; a higher port is reached through a program that opens it by name.
 - A port is opened by one program at a time.
-- On Windows 98 SE and ME the name stays with the system until it restarts: after the adapter is removed, a program that has the port open sees its writes fail and its reads give what was left, and the name is refused until an adapter is given it again.
-- On Windows 2000 and XP x86 only the manual model is listed; no bridge is bound by an id.
+- On Windows 2000 and XP x86, only four MosChip-family adapters are bound by their ids. Choose the manual model for the others.
 
 ### Audio (experimental)
 
+- On Windows XP, 2000, ME and 98 SE, USB audio devices start at their own volume each time they are plugged in or Windows starts. Set the volume in Volume Control.
 - With a Creative Sound Blaster X4 passed through to a virtual Windows XP SP3 machine, recording can stall and time out on EHCI or xHCI when the USB passthrough stops delivering audio data (F6).
 - Through Windows XP SP3's EHCI driver in a virtual machine, the X4 can deliver audio to the application at half the expected rate. A five-second capture can take about ten seconds (F9).
 - Windows XP SP3 with RDC xHCI in a virtual machine can leave the X4 without a playback or recording device in Windows audio applications.
@@ -213,7 +224,7 @@ The parts of the package not tried when the release was made are listed in `docs
 
 ## Other later-release support
 
-- On Windows 95 and Windows NT 3.1 to 4.0, rdc-winwdm loads the storage, HID and serial drivers. The storage driver also serves drives the bus presents as UAS. Serial uses VCOMM on Windows 95 and assigns the lowest free COM number on each arrival on Windows NT.
+- On Windows 95 and Windows NT 3.1 to 4.0, rdc-winwdm loads the storage and HID drivers, and on Windows NT 3.1 to 4.0 the serial driver. The storage driver also serves drives the bus presents as UAS. Serial assigns the lowest free COM number on each arrival on Windows NT.
 - **A HID class for Windows 95 and NT 3.1 to 4.0.** `HIDCLASS.SYS` gives those systems the HID class they lack, and `rdcuhdu.sys` drives USB HID devices on it. On Windows NT 3.1 to 4.0 a USB keyboard and pointer reach the system's own keyboard and mouse class drivers; on Windows 95 keys go to VKD and pointer events to VMOUSE. See [HID class stand-in](hid-class-stand-in.md) for its settings and limits.
 - The rdc-winwdm stream class, NDIS host, WPA and WDM 1.20 supplements are for a later release.
 

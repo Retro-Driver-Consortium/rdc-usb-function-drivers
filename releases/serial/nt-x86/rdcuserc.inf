@@ -1,0 +1,52 @@
+; SPDX-License-Identifier: GPL-2.0-or-later
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+;
+; Windows 2000 and XP, x86. Stage this INF beside rdcuser2.inf and
+; rdcuser.sys before installing the bridge. Each RDCUSER\PORT child
+; binds to the same service as the bridge (record 0038, section 3.1).
+[Version]
+Signature="$Windows NT$"
+Class=Ports
+ClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=12/21/2026,0.2.0.0
+
+[Manufacturer]
+%Provider%=Models,NTx86
+
+[Models]
+%Port%=RDCUSER,RDCUSER\PORT
+
+[Models.NTx86]
+%Port%=RDCUSER,RDCUSER\PORT
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuser.sys=1
+
+[DestinationDirs]
+RDCUSER.Copy=12
+
+[RDCUSER.NT]
+CopyFiles=RDCUSER.Copy
+
+[RDCUSER.Copy]
+rdcuser.sys
+
+[RDCUSER.NT.Services]
+AddService=rdcuser,0x00000002,RDCUSER.Service
+
+[RDCUSER.Service]
+DisplayName=%Service%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\rdcuser.sys
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium drivers"
+Service="USB serial driver (RDC)"
+Port="USB Serial Port (RDC)"

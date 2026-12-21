@@ -74,7 +74,7 @@
 #                                   then tests\guests\winwdm\build-rdcusrss.cmd when the
 #                                   file is in this tree, and build-rdcuhit.cmd likewise;
 #                                   the storage and UAS image versions are checked, then
-#                                   the images (.sys, .inf, .pdr, .com and .exe)
+#                                   the images (.sys, .inf, .pdr, .vxd, .com and .exe)
 #                                   are collected into out\images\<arch>
 #                                   with out\images\manifest.txt (arch, name, size,
 #                                   SHA-256 and set of each)
@@ -275,13 +275,16 @@ function Script-Step {
     if ($AlterJobs -gt 0 -and (Select-String -LiteralPath $path -Pattern '^\s*\[int\]\$AlterJobs = 0$' -Quiet)) {
         $Arguments = @($Arguments) + @("-AlterJobs", "$AlterJobs")
     }
-    return { Invoke-Native $PS (@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $path) + $Arguments) }.GetNewClosure()
+    $native = ${function:Invoke-Native}
+    $exe = $PS
+    return { & $native $exe (@("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $path) + $Arguments) }.GetNewClosure()
 }
 
 function Python-Step {
     param([string]$Script, [string[]]$Arguments)
     $path = Join-Path $PSScriptRoot $Script
-    return { Invoke-Native "python" (@("-B", $path) + $Arguments) }.GetNewClosure()
+    $native = ${function:Invoke-Native}
+    return { & $native "python" (@("-B", $path) + $Arguments) }.GetNewClosure()
 }
 
 
@@ -388,7 +391,7 @@ function Get-SetupMissing {
 $ImageSets = @{}
 foreach ($name in @("hidclass.sys", "rdcuhdu.sys", "rdcumsc.sys", "rdcumsc.inf", "rdcumsio.pdr", "rdcumsio.inf",
     "rdcuas.sys", "rdcuas.inf", "rdcuasio.pdr", "rdcuasio.inf")) { $ImageSets[$name] = "basic" }
-foreach ($name in @("rdcuser.sys", "rdcuser9.inf", "rdcuser2.inf",
+foreach ($name in @("rdcuser.sys", "rdcuser9.inf", "rdcuser2.inf", "rdcuserc.inf", "rdcusrpd.vxd",
     "rdcuaud.sys", "rdcuaud.inf", "rdcumidi.sys", "rdcumidi.inf", "rdcuvdu.sys", "rdcuvdu.inf", "rdcucam.exe", "rdcuprn.sys", "rdcuprn.inf", "rdcuprmn.dll",
     "rdcuflp9.inf", "rdcuflpm.inf", "rdcuflpn.inf", "rdcuprnm.inf", "rdcuptpm.inf", "rdcucdc.inf", "rdcurnds.inf")) { $ImageSets[$name] = "class" }
 foreach ($name in @("rdcupad.sys", "rdcupad9.inf", "rdcupad2.inf", "rdcupadx.inf", "rdcucdcm.inf", "rdcumidm.inf", "rdcurtsm.inf")) { $ImageSets[$name] = "manufacturer" }
@@ -400,8 +403,51 @@ function Get-ImageSet([string]$Name) {
     return $ImageSets[$key]
 }
 
+# Check the serial installation files against the files staged with them.
+function Test-SerialCopyFiles([string]$Dir) {
+    foreach ($name in @("rdcuser9.inf", "rdcuser2.inf", "rdcuserc.inf")) {
+        $inf = Join-Path $Dir $name
+        if (-not (Test-Path -LiteralPath $inf -PathType Leaf)) { continue }
+        $sections = @{}
+        $copies = @()
+        $section = ""
+        foreach ($source in Get-Content -LiteralPath $inf) {
+            $line = ($source -split ";", 2)[0].Trim()
+            if (!$line) { continue }
+            if ($line -match '^\[([^\]]+)\]$') {
+                $section = $Matches[1]
+                $sections[$section] = @()
+            } elseif ($section) {
+                $sections[$section] += $line
+                if ($line -match '^CopyFiles\s*=\s*(.+)$') { $copies += $Matches[1] -split "," }
+            }
+        }
+        foreach ($copy in $copies) {
+            $list = $copy.Trim()
+            if ($list.StartsWith("@")) {
+                $files = @($list.Substring(1))
+            } elseif ($sections.ContainsKey($list)) {
+                $files = $sections[$list]
+            } else {
+                Write-Host "images: $name names missing CopyFiles section $list"
+                return $false
+            }
+            foreach ($entry in $files) {
+                $fields = $entry -split ","
+                $file = $fields[0].Trim().Trim('"')
+                if ($fields.Count -gt 1 -and $fields[1].Trim()) { $file = $fields[1].Trim().Trim('"') }
+                if (-not (Test-Path -LiteralPath (Join-Path $Dir $file) -PathType Leaf)) {
+                    Write-Host "images: $name needs $file in its package"
+                    return $false
+                }
+            }
+        }
+    }
+    return $true
+}
+
 function Collect-Images {
-    # Copies the .sys, .inf and .exe files of each builder's work folder
+    # Copies the driver and installation files of each builder's work folder
     # (<work>\<name>\<arch>\) into out\images\<arch>\ and writes
     # out\images\manifest.txt. Returns 0, or 1 when a name would be written twice
     # or no image was found.
@@ -412,7 +458,7 @@ function Collect-Images {
     $rows = New-Object System.Collections.Generic.List[string]
     foreach ($arch in @("x86", "amd64")) {
         $seen = @{}
-        foreach ($f in @(Get-ChildItem -LiteralPath $work -Recurse -File | Where-Object { $_.Directory.Name -eq $arch -and @(".sys", ".inf", ".exe", ".pdr", ".com") -contains $_.Extension.ToLowerInvariant() } | Sort-Object FullName)) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $work -Recurse -File | Where-Object { $_.Directory.Name -eq $arch -and @(".sys", ".inf", ".exe", ".pdr", ".vxd", ".com") -contains $_.Extension.ToLowerInvariant() } | Sort-Object FullName)) {
             try { $set = Get-ImageSet $f.Name } catch { Write-Host $_.Exception.Message; return 1 }
             $key = $f.Name.ToLowerInvariant()
             if ($seen.ContainsKey($key)) { Write-Host "images: $($f.Name) is built twice for $arch ($($seen[$key]) and $($f.FullName))"; return 1 }
@@ -422,6 +468,7 @@ function Collect-Images {
             Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $to $f.Name)
             $rows.Add(("{0} {1} {2} {3} {4}" -f $arch, $f.Name, $f.Length, (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant(), $set))
         }
+        if (-not (Test-SerialCopyFiles (Join-Path $dest $arch))) { return 1 }
     }
     if (Test-Path -LiteralPath (Join-Path $work "SOURCE.txt")) { Copy-Item -LiteralPath (Join-Path $work "SOURCE.txt") -Destination (Join-Path $dest "SOURCE.txt") }
     if ($rows.Count -eq 0) { Write-Host "images: no image was built"; return 1 }
@@ -476,15 +523,38 @@ if ($SelfTest) {
         [System.IO.File]::WriteAllText((Join-Path $imageWork "uasfe\x86\rdcuas.sys"), "image")
         New-Item -ItemType Directory -Force -Path (Join-Path $imageWork "viewer\x86") | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $imageWork "viewer\x86\rdcucam.exe"), "viewer")
+        New-Item -ItemType Directory -Force -Path (Join-Path $imageWork "srfe\x86") | Out-Null
+        foreach ($name in @("rdcuser9.inf", "rdcuser2.inf", "rdcuserc.inf")) {
+            Copy-Item -LiteralPath (Join-Path $Root "src\class\serial\$name") -Destination (Join-Path $imageWork "srfe\x86")
+        }
+        [System.IO.File]::WriteAllText((Join-Path $imageWork "srfe\x86\rdcuser.sys"), "driver")
+        [System.IO.File]::WriteAllText((Join-Path $imageWork "srfe\x86\rdcusrpd.vxd"), "stub")
         $collected = Collect-Images $imageWork $imageDest
         $manifest = @(Get-Content -LiteralPath (Join-Path $imageDest "manifest.txt"))
         if ($collected -ne 0 -or $manifest[0] -cne "# arch name bytes sha256 set" -or
             $manifest[1] -notmatch '^x86 rdcuas[.]sys 5 [0-9a-f]{64} basic$' -or
             $manifest[2] -notmatch '^x86 rdcucam[.]exe 6 [0-9a-f]{64} class$' -or
             -not (Test-Path -LiteralPath (Join-Path $imageDest "x86\rdcucam.exe"))) { $failures++ }
+        if (-not ($manifest -match '^x86 rdcusrpd[.]vxd 4 [0-9a-f]{64} class$') -or
+            -not (Test-Path -LiteralPath (Join-Path $imageDest "x86\rdcusrpd.vxd"))) {
+            Write-Host "self-test FAILED: serial stub absent from images or manifest"
+            $failures++
+        }
+        if (-not ($manifest -match '^x86 rdcuserc[.]inf [0-9]+ [0-9a-f]{64} class$') -or
+            -not (Test-Path -LiteralPath (Join-Path $imageDest "x86\rdcuserc.inf"))) {
+            Write-Host "self-test FAILED: serial child INF absent from images or manifest"
+            $failures++
+        }
         [System.IO.File]::WriteAllText((Join-Path $imageWork "uasfe\x86\unknown.sys"), "image")
         $said = @(Collect-Images $imageWork $imageDest 6>&1)
         if ($said[-1] -ne 1 -or ($said -join "`n") -notmatch "unknown.sys has no set row") { $failures++ }
+        Remove-Item -LiteralPath (Join-Path $imageWork "uasfe\x86\unknown.sys")
+        Remove-Item -LiteralPath (Join-Path $imageWork "srfe\x86\rdcusrpd.vxd")
+        $said = @(Collect-Images $imageWork $imageDest 6>&1)
+        if ($said[-1] -ne 1 -or ($said -join "`n") -notmatch "rdcuser9.inf needs rdcusrpd.vxd") {
+            Write-Host "self-test FAILED: a missing serial CopyFiles source was accepted"
+            $failures++
+        }
     } finally {
         Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -500,7 +570,7 @@ if ($SelfTest) {
     $caught = $false
     try { Get-ImageSet "unknown.sys" | Out-Null } catch { $caught = $_.Exception.Message -match "unknown.sys.*no set row" }
     if (-not $caught) { $failures++ }
-    Write-Host "build self-test: 9 cases, $failures failures"
+    Write-Host "build self-test: 11 cases, $failures failures"
     if ($failures -gt 0) { exit 1 }
     exit 0
 }

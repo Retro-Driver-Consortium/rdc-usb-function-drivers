@@ -1,0 +1,78 @@
+{
+  "snapshot": "USBWIN 1.3",
+  "files": [
+    {
+      "source": "usbwin:src/core/aeng.c",
+      "sha256": "c6f7febd9401c44ccb60aa958ce5dc134b52994636d10a54e0ba3164fe88bdec",
+      "candidate": "scripts/arrival-audio/usbwin13/aeng.txt",
+      "candidate_sha256": "e400d94b499cc1deee98284efe5f13f9318f8cd72937cca7b9f8930649cc3b9f",
+      "candidate_blob": "b0f5fe70f21f3761a7bade478eea56a9b4f7d6f1",
+      "ranges": [
+        {
+          "source_lines": [
+            747,
+            748
+          ],
+          "candidate_lines": [
+            1,
+            2
+          ],
+          "sha1": "a49f6f9f63af8b080c49eba7af3d909f8d0627bc"
+        },
+        {
+          "source_lines": [
+            774,
+            777
+          ],
+          "candidate_lines": [
+            3,
+            6
+          ],
+          "sha1": "4d27c9b0726f251ef1fe20add9f8dc04fb93c08f"
+        },
+        {
+          "source_lines": [
+            1183,
+            1204
+          ],
+          "candidate_lines": [
+            7,
+            28
+          ],
+          "sha1": "71939c72fba68a776a73bd272ae6d5a725ac48f2"
+        },
+        {
+          "source_lines": [
+            1397,
+            1515
+          ],
+          "candidate_lines": [
+            29,
+            147
+          ],
+          "sha1": "e9baf2f1219c3c13bff7830af75ab22a4807459e"
+        }
+      ]
+    },
+    {
+      "source": "usbwin:src/inc/winapi.h",
+      "sha256": "d56a9219640a0fbe189de4d8b178d0d3e996c2ac22b3c54efdc9903284b2cb0f",
+      "candidate": "scripts/arrival-audio/usbwin13/winapi.txt",
+      "candidate_sha256": "e272d48c32ba1656a93ca2c8b29349a2b5dfc5c591eec9b9e5e362ab351fae91",
+      "candidate_blob": "999a1e0017204561b57b6d1108b210415f1c7a5b",
+      "ranges": [
+        {
+          "source_lines": [
+            374,
+            419
+          ],
+          "candidate_lines": [
+            1,
+            46
+          ],
+          "sha1": "09f906ebcd52ef34b30a230d6647ae459ab2d77d"
+        }
+      ]
+    }
+  ]
+}

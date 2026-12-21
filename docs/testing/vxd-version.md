@@ -1,6 +1,7 @@
 # Port driver version resources
 
-The storage and UAS PDRs use the Win9x version resource record addressed by
+The storage and UAS PDRs and the serial port driver stub `rdcusrpd.vxd`
+use the Win9x version resource record addressed by
 `IMAGE_VXD_HEADER.e32_winresoff` and `e32_winreslen` in the Windows 2000
 DDK's `winnt.h`. This lets the existing version reader find the resource
 without changing the LE loader's tables. The input from the native RC
@@ -37,3 +38,17 @@ python -B scripts/check-image-version.py out/vxdres/native-msfe
 python -B scripts/check-image-version.py out/vxdres/native-uasfe
 python -B tests/host/test_vxd_version.py
 ```
+
+## The serial port driver stub
+
+`scripts/build-srfe.ps1` links `rdcusrpd.vxd`, runs its LE checks (layout,
+the DDB in object 2, the 0400h stamps, `'Prev'` in `DDB_Prev`, the service
+list), keeps the linked file as `rdcusrpd.le`, compiles `src/class/serial/rdcusrpd.rc` and
+attaches it with `scripts/vxd-version.py`, then runs the same LE checks on
+the result. `scripts/check-image-version.py` then reads both x86 images of
+the build. Two altered copies must fail that check: the stub as linked, with
+no resource (the fault the release package reported before this step), and
+the stub with one bit of the fixed `FileVersion` changed. The resource is
+appended after the last page, so the linked bytes are unchanged apart from
+the eight bytes at LE + 0xb8: `rdcusrpd.le` is byte-identical to the stub
+built without the resource.

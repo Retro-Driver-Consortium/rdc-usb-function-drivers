@@ -31,8 +31,17 @@
 #include <vcomm.h>
 #include "rdcuvp.h"
 
+#define RDCUSR_VXCC __cdecl
+#include "../../src/class/serial/rdcusrvpg.h"
+
 #define VX_QSIZE     4096
 #define VX_LOGS      3          /* lines logged per port function per open */
+
+/* COMM.DRV keeps its 16-bit event structure in the shared arena.
+   The shadow must be in that arena, above or at its base and below the
+   system area at 0xc0000000. */
+#define VX_SHARED_BASE 0x80000000UL
+#define VX_KERNEL_BASE 0xc0000000UL
 
 typedef void (__cdecl *VX_NOTIFY)(DWORD hPort, DWORD ref, DWORD event, DWORD sub);
 
@@ -227,7 +236,10 @@ static BOOL __cdecl PortTransmitChar(VX_PORT *p, DWORD ch)
 
 static BOOL __cdecl PortClose(VX_PORT *p)
 {
-    (void)p;
+    DWORD f = VxIrqOff();
+
+    p->pMsr = &p->Pd.bMSRShadow;
+    VxIrqRestore(f);
     g_Closes++;
     VpLog("PortClose: close %u of the port (opens %u)", g_Closes, g_Opens);
     VpEventWork(4);
@@ -261,14 +273,23 @@ static BOOL __cdecl PortClearError(VX_PORT *p, _COMSTAT *cs, DWORD *errs)
     return VxOk();
 }
 
-static BOOL __cdecl PortSetModemStatusShadow(VX_PORT *p, DWORD mask, BYTE *msr)
+static BOOL __cdecl PortSetModemStatusShadow(VX_PORT *p, BYTE *msr)
 {
-    VpLog("PortSetModemStatusShadow mask %x at %x", mask, (DWORD)msr);
-    p->EvMask = mask;
-    if (msr) {
-        *msr = *p->pMsr;
-        p->pMsr = msr;
-    }
+    DWORD address = (DWORD)msr, f;
+    BYTE *target = &p->Pd.bMSRShadow;
+
+    VpLog("PortSetModemStatusShadow at %x", address);
+    /* The DDK does not list the page-table service as callable with
+       interrupts disabled. COMM.DRV keeps the event structure fixed until
+       CloseComm, and the Windows 98 DDK serial sample writes through this
+       address at interrupt time without another check. PortClose detaches it. */
+    if (address >= VX_SHARED_BASE && address < VX_KERNEL_BASE && VxPagePresent(address >> 12))
+        target = msr;
+
+    f = VxIrqOff();
+    p->pMsr = target;
+    *p->pMsr = p->Pd.bMSRShadow;
+    VxIrqRestore(f);
     return VxOk();
 }
 

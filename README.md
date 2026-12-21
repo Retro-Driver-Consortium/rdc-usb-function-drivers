@@ -10,7 +10,7 @@ They run on Windows 98 Second Edition and later, with Windows' own USB drivers o
 
 The easiest way is through rdc-usb-windows' Setup, which offers these drivers and installs the right ones for your Windows.
 
-To install by hand, use the [latest release](releases/): Release 1 (0.1.9.0), 2026-12-18. Pick the folder for your device, then the folder for your Windows, and point Device Manager's "Have Disk" at it:
+To install by hand, use the [latest release](releases/): Release 1 (0.2.0.0), 2026-12-21. Pick the folder for your device, then the folder for your Windows, and point Device Manager's "Have Disk" at it:
 
 | Folder | For |
 |---|---|
@@ -20,7 +20,7 @@ To install by hand, use the [latest release](releases/): Release 1 (0.1.9.0), 20
 
 On 64-bit Vista and later, first install the included certificate (`rdc-usb-function-drivers.cer`) and turn on Test Mode. Step-by-step instructions are in [README.TXT](releases/README.TXT); what changed in each release is in the [release notes](docs/using/release-notes.md).
 
-Windows 98 first edition, Windows 95 and Windows NT 3.1 to 4.0 are planned for release 2.
+On Windows 98 first edition only the serial driver is served. On Windows 95 the serial driver is served when rdc-usb-windows installs it with rdc-winwdm 1.6 or later. The other drivers on these two systems, and Windows NT 3.1 to 4.0, are planned for release 2.
 
 ## What is supported
 
@@ -32,7 +32,7 @@ Windows 98 first edition, Windows 95 and Windows NT 3.1 to 4.0 are planned for r
 | Sound cards and headsets (USB Audio 1.0, 2.0 and 3.0), experimental | 98 SE and ME; 2000 to 10 (64-bit from XP). Windows 10 is set up by hand |
 | MIDI keyboards and interfaces | 98 SE and later |
 | Webcams (UVC), with a small viewer program | 98 SE, ME, 2000 and XP before SP2 (32-bit) |
-| USB-to-serial adapters (FTDI, Prolific, Silicon Labs, standard CDC) as COM ports | 98 SE and ME; 2000 and XP (32-bit) |
+| USB-to-serial adapters (FTDI, Prolific, Silicon Labs, WCH, MosChip and others, standard CDC) as COM ports | 98, 98 SE and ME; 2000 and XP (32-bit) |
 | USB printers | 98 SE (ME uses its own driver with our INF) |
 | Xbox 360 controllers, wired or with the wireless receiver; Xbox One and Series wired controllers | 98 SE, ME and 2000; Xbox One and Series also XP and Vista |
 | Keyboards, mice and touchpads | Windows' own drivers on 98 and later; our own for Windows 95 and NT in release 2 |

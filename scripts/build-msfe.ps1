@@ -169,7 +169,8 @@ function Fail([string]$m) { Write-Host "build-msfe.ps1: $m"; exit 1 }
 if (-not $Msvc) { Fail "no MSVC 6.0: -Msvc or RDCU_MSVC6" }
 $W98Lib = "$Ddk98\all\LIBS_DDK"
 $python = if ($env:RDCU_PYTHON) { $env:RDCU_PYTHON } else { "python" }
-$python = (Get-Command $python -CommandType Application -ErrorAction Stop).Source
+# The first match on PATH, as the shell would run it: more than one would join into one name.
+$python = @(Get-Command $python -CommandType Application -ErrorAction Stop)[0].Source
 $need = @("$Msvc\VC98\BIN\CL.EXE", "$Msvc\VC98\BIN\LINK.EXE", "$Msvc\Common\MSDev98\Bin\MSPDB60.DLL",
           "$Ddk\bin\rc.exe", "$Ddk\inc\wdm.h", "$Ddk\inc\usbdi.h", "$Ddk\libfre\i386\wdm.lib", "$Ddk\libfre\i386\ntoskrnl.lib",
           "$W98Lib\LIB_I386_FREE_WDM.LIB", "$W98Lib\LIB_I386_FREE_HAL.LIB", "$W98Lib\LIB_I386_FREE_NTOSKRNL.LIB",

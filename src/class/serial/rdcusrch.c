@@ -60,6 +60,13 @@ void Limits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 bits, AC_U32 stops, AC_
     l->StopBits = stops;
     l->Parity = par;
     l->Max56Baud = 0;
+    l->MinOtherBaud = 0;
+}
+
+/* Work, before the port is published. */
+void UartLimits(UCIF_LIMITS *l, AC_U32 lo, AC_U32 hi, AC_U32 par)
+{
+    Limits(l, lo, hi, DB_5_TO_8, SB_1 | SB_15 | SB_2 | UCIF_STOP_UART, par);
 }
 
 void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 inMax)
@@ -76,6 +83,7 @@ void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 i
     c->MaxPacket0 = dev[7];
     c->SerialIndex = dev[16];
     c->BcdUsb = Le16(dev + 2);
+    c->Pid = Le16(dev + 10);
     c->BcdDevice = Le16(dev + 12);
     c->Flags = AC_CF_DTR | AC_CF_RTS;
     c->FtData = 8;                              /* 8N1 */
@@ -86,10 +94,27 @@ void AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface, AC_U16 i
     Limits(&c->Limits, 1, 0xFFFFFFFFUL, DB_5_TO_8 | DB(16), SB_1 | SB_15 | SB_2, PAR_ALL);
 }
 
-int AcChipFindPorts(int family, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max)
+int AcChipFindPorts(int family, AC_U16 pid, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max)
 {
     const RDCUSR_MODULE *m = RdcuSrModule(family);
-    return AcFindVendorPorts(cfg, len, m != 0 && m->NotifyFromFirst, out, max);
+    if (m != 0 && m->Layout != 0) {
+        AC_PORT_LAYOUT layout;
+        if (AcReadPortLayout(cfg, len, &layout) < 0)
+            return -1;
+        return m->Layout(pid, &layout, out, max);
+    }
+    if (m != 0 && (m->PortFlags & AC_PORT_CDC_UNION)) {
+        int i, n = AcFindFunctions(cfg, len, AC_Q_REQUIRE_UNION, out, max);
+        for (i = 0; i < n; i++) {
+            out[i].Caps = AC_CAP_LINE | AC_CAP_BREAK;
+            out[i].NotifyEp = 0;
+            out[i].NotifyMax = 0;
+            out[i].NotifyInterval = 0;
+        }
+        return n;
+    }
+    return AcFindVendorPortsEx(cfg, len, m != 0 && m->NotifyFromFirst,
+                              m != 0 ? m->PortFlags : 0, out, max);
 }
 
 int AcChipPolls(const AC_CHIP *c)
@@ -163,10 +188,28 @@ AC_U16 LineBits(const AC_CHIP *c)
     return (AC_U16)(((c->Flags & AC_CF_DTR) ? 1 : 0) | ((c->Flags & AC_CF_RTS) ? 2 : 0));
 }
 
-static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 step, AC_SETUP *s)
+static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32 *step, int ok,
+                   AC_SETUP *s)
 {
     AC_U32 i;
-    if (step > 0)
+
+    if (op == AC_OP_CLOSE || op == AC_OP_OPEN) {
+        /* Cleanup can miss the break end. If it fails at close, the
+           next open must try again so break does not outlive its session. */
+        if (*step == 0 && (c->Flags & AC_CF_BREAK))
+            return Send(s, T_CLASS_IF_OUT, 0x23, 0, c->Iface, 0);
+        if (*step == 1 && ok)
+            c->Flags &= (AC_U8)~AC_CF_BREAK;
+        if (op == AC_OP_CLOSE && *step <= 1 && !(c->Flags & AC_CF_CDC_NO_CONTROL)) {
+            *step = 1;
+            return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
+        }
+    }
+    if (*step == 1 && op == UCOP_BREAK && ok) {
+        if ((AC_U16)value) c->Flags |= AC_CF_BREAK;
+        else c->Flags &= (AC_U8)~AC_CF_BREAK;
+    }
+    if (*step > 0)
         return AC_STEP_DONE;
     switch (op) {
     case UCOP_LINE_CODING:
@@ -175,12 +218,11 @@ static int StepCdc(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U3
             s->Data[i] = data[i];
         return AC_STEP_SEND;
     case UCOP_CONTROL:
+        if (c->Flags & AC_CF_CDC_NO_CONTROL)
+            return AC_STEP_DONE;
         return Send(s, T_CLASS_IF_OUT, 0x22, (AC_U16)(value & 3), c->Iface, 0);
     case UCOP_BREAK:
         return Send(s, T_CLASS_IF_OUT, 0x23, (AC_U16)value, c->Iface, 0);
-    case AC_OP_CLOSE:
-        /* DTR and RTS low again: the VxD's own drop may not have fitted. */
-        return Send(s, T_CLASS_IF_OUT, 0x22, 0, c->Iface, 0);
     default:
         return AC_STEP_DONE;                 /* FLOW, INIT, OPEN, POLL */
     }
@@ -208,7 +250,29 @@ int AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
         data = zero;
     if (m != 0)
         return m->Step(c, op, value, data, step, ok, in, inLen, s, state);
-    return StepCdc(c, op, value, data, *step, s);
+    return StepCdc(c, op, value, data, step, ok, s);
+}
+
+/* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */
+/* Any context. */
+AC_U8 AcChipUartLcr(const AC_LC *lc)
+{
+    static const AC_U8 parity[] = { 0, 0x08, 0x18, 0x28, 0x38 };
+    return (AC_U8)(((lc->Bits - 5) & 3) | (lc->Stop ? 4 : 0) |
+                   (lc->Parity < sizeof(parity) ? parity[lc->Parity] : 0));
+}
+
+/* Linux 6.12 drivers/usb/serial/mct_u232.h, the UART register layout. */
+/* Any context. */
+AC_U16 AcChipUartState(AC_U8 msr, AC_U8 lsr)
+{
+    AC_U16 state = (AC_U16)(((msr & 0x80) ? AC_SS_DCD : 0) | ((msr & 0x20) ? AC_SS_DSR : 0) |
+                           ((msr & 0x40) ? AC_SS_RING : 0) | ((msr & 0x10) ? 0 : AC_SS_NOCTS));
+    if (lsr & 0x02) state |= AC_SS_OVERRUN;
+    if (lsr & 0x04) state |= AC_SS_PARITY;
+    if (lsr & 0x08) state |= AC_SS_FRAMING;
+    if (lsr & 0x10) state |= AC_SS_BREAK;
+    return state;
 }
 
 /* ---- status ----------------------------------------------------------------- */

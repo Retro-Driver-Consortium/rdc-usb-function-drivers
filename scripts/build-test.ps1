@@ -37,7 +37,6 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot "driverver.ps1")
-. (Join-Path $PSScriptRoot "linkwork.ps1")
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
@@ -97,39 +96,21 @@ function Run([string]$Exe, [string[]]$Arguments) {
 }
 
 function Build-UacWdm([string]$Obj, [string[]]$Flags) {
-    # The compiler runs in a work folder under the output folder that holds
-    # junctions named checkout, ddk and msvc, with paths relative to it, so the
-    # paths it sees are the same in every checkout but for the folder's own
-    # (MSVC 6 emits equivalent adjustor thunks in an order that depends on the
-    # absolute path, which no layout fixes without a fixed absolute path). No
-    # drive letter is mapped, as an earlier version did: a mapping lasts for the
-    # logon session, so a build that was stopped left one behind. Everything
-    # this makes is in the work folder (scripts\linkwork.ps1), which the next
-    # build removes when this one is ended without its cleanup, and removing a
-    # junction leaves its target alone.
-    # A folder an earlier build left when it was ended without its cleanup is removed first.
-    Clear-StaleLinkWork $Out "uacwdm-"
-    $buildFailed = $false
-    $work = New-LinkWork $Out "uacwdm-" @{ checkout = $Root; ddk = $Ddk; msvc = $Msvc }
+    # uacwdm.cpp is compiled with the checkout as the working folder and its own
+    # path given relative to it, the headers of the kits by their real paths.
+    # MSVC 6 emits equivalent adjustor thunks of this file in an order that
+    # depends on the path it is given and on the working folder's, so two
+    # checkouts' objects may list the same thunks in another order; the thunks
+    # are the same and the image's size is the same. No junction, no drive
+    # mapping and no work folder are made: a session that Windows does not
+    # trust to follow mount points (a program started by the ssh service) cannot
+    # compile through a junction, and a drive mapping would outlast a stopped
+    # build.
+    # $inc is the include list of the script's own sources, set before this is called.
+    Push-Location -LiteralPath $Root
     try {
-        $inc = @("/Icheckout\src\test\audio\uac1", "/Icheckout\src\test\audio\common", "/Icheckout\src\common",
-                 "/Iddk\inc\ddk", "/Iddk\inc", "/Imsvc\VC98\Include")
-        Push-Location -LiteralPath $work
-        try {
-            [void](Run "$Msvc\VC98\BIN\CL.EXE" ($Flags + $inc + @("/Fouacwdm.obj", "checkout\src\test\audio\common\uacwdm.cpp")))
-        } finally { Pop-Location }
-        Move-Item -LiteralPath (Join-Path $work "uacwdm.obj") -Destination $Obj -Force
-    } catch {
-        $buildFailed = $true
-        throw
-    } finally {
-        $cleanupErrors = @(Remove-LinkWork $work)
-        if ($cleanupErrors.Count -gt 0) {
-            $message = $cleanupErrors -join ", "
-            if (-not $buildFailed) { throw $message }
-            Write-Warning $message -WarningAction Continue
-        }
-    }
+        [void](Run "$Msvc\VC98\BIN\CL.EXE" ($Flags + $inc + @("/Fo$Obj", "src\test\audio\common\uacwdm.cpp")))
+    } finally { Pop-Location }
 }
 
 try {

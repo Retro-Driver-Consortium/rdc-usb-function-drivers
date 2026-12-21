@@ -641,7 +641,7 @@
    "line": 2597,
    "class": "E",
    "place": "core",
-   "carries": "uasAttach"
+   "carries": "uasAttachCore"
   },
   {
    "file": "uas_xport.c",
@@ -657,7 +657,7 @@
    "line": 2715,
    "class": "E",
    "place": "core",
-   "carries": "uasAttach"
+   "carries": "uasAttachCore"
   },
   {
    "file": "uas_xport.c",
@@ -1113,7 +1113,7 @@
    "line": 468,
    "class": "E",
    "place": "core",
-   "carries": "uasAttach",
+   "carries": "uasAttachCore",
    "note": "RdcuClIfSelect and RdcuClPipeOpen (record 0012, section 4.1, items 2 and 3)"
   },
   {
@@ -1146,7 +1146,7 @@
    "line": 616,
    "class": "E",
    "place": "core",
-   "carries": "uasAttach",
+   "carries": "uasAttachCore",
    "note": "the core part: the walk, the selection, the engine start, REPORT LUNS and INQUIRY; the streams open is the streamed sub-step; the descriptor reads, the policy, the serial and the logical unit devices are the front end"
   },
   {

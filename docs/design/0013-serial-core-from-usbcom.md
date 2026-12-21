@@ -118,7 +118,7 @@ The completions run in a context that does not wait (deferred, or a host's stall
 |---|---|---|
 | `RdcuSrPortCount(inst)`, `RdcuSrPortInfo(inst, n, *info)` | The ports of an instance: capabilities (`UCIF_CAP_*`), limits (`UCIF_LIMITS`), the interface number, the family, and an identity a host keeps a name by (vendor, product, serial number or the location, as `usbcom.c` 353-397 remembers a COM number by) | `UCIF_TABLE.Caps`, `Limits`, `PortNumber` |
 | `RdcuSrOpen(port, callbacks, ctx)` | A session begins (section 5.1): a reference on the port taken, the chip's `AC_OP_OPEN` queued ahead of this session's settings, the reads started once it has run (`ucio.c` 673-743). Never waits: `RDCUSR_E_BUSY` while a session is open or the previous session's close is still running, `RDCUCL_E_GONE` after `Gone` or detach | `Attach`, which waited up to two seconds for the previous session's I/O (`ucio.c` 653-672); the wait becomes the upper side's |
-| `RdcuSrClose(port, run)` | The session ends: the close's operations taken in order (`UCOP_F_CLOSING`, `ucif.h` 47-56), DTR and RTS dropped after a drain bounded by the upper side's write timeout (`serial.md` 7.6), the chip's `AC_OP_CLOSE`; `run` is the token of the callback it is called from, or `RDCUSR_RUN_NONE`; no callback of the session starts after it returns, and, called from outside a callback, none is still running (section 5.1); the session's reference dropped | `Detach` |
+| `RdcuSrClose(port, run)` | The session ends: the close's operations taken in order (`UCOP_F_CLOSING`, `ucif.h` 47-56), DTR and RTS dropped after the bounded drain in section 16.5, the chip's `AC_OP_CLOSE`; `run` is the token of the callback it is called from, or `RDCUSR_RUN_NONE`; no callback of the session starts after it returns, and, called from outside a callback, none is still running (section 5.1); the session's reference dropped | `Detach` |
 | `RdcuSrKick(port, flags)` | `UCK_TX`, `UCK_RX`, `UCK_PURGE_TX`, `UCK_PURGE_RX` | `Kick` |
 | `RdcuSrControl(port, op)` | One operation: control lines, break, flow (`UCOP_*`), queued in call order and never coalesced (`serial.md` 7.2: esptool's reset sequence depends on the order); `RDCUSR_E_FULL` when the queue is full, the operation kept by the caller | `Control` |
 | `RdcuSrSetState(port, dcb, mask)` | The settings changed: `AcApplyDcb` checks them against the port's limits, and the operations they owe are queued in order, line coding first, then flow, then control lines | New: the VxD's `UvQueueLine`, `UvQueueFlow`, `UvSettingsOwed`, `UvQueueControl` (`usbcomv.c` 394-465) |
@@ -198,9 +198,13 @@ The waits are those of the lower edge's work operations (`RdcuClDevControl`, `Rd
 
 **Emulator readings** (`docs/testing/serial-vcomm-probe.md`): on 98 first edition, 98 SE and ME, by name from a Win32 program and on 98 SE from HyperTerminal, with the removal while open; on 2000 and XP as a kernel service with the value absent, 1 and 0, the VCOMM side never entered. Not read: the CDC simulator (with the core's code), Windows 95 under the shim (it loads no WDM driver yet; question 189), NT 4.0 under the shim (its loader refuses the probe for four imports; question 188).
 
+**Amended by record 0038, section 11** (questions 1462 to 1465): the maintainers answered question 1462 with a separate stub VxD, `rdcusrpd.vxd`, which revises the answer to question 176 for VCOMM alone (the lines of this record that say there is no port driver file beside the image, here and in the status line, are read with that answer; all serial logic stays in `rdcuser.sys`). The ports are registered through the stub, named by each port's Ports-class devnode, with the number chosen against the system's own ports, in place of the one registration with devnode 0 read in unknowns 1 and 2 above; a port is added at every initialisation VCOMM makes (question 184 amended). Question 1469 gives the stub the HKLM callback entry and its page, probe, identity and boot tag checks (record 0038, section 11.2).
+
 **Windows 3.x** in 386 enhanced mode (Phase 12) and the Win16 `COMM.DRV` path are not designed here.
 
 ## 8. The upper side on DOS
+
+**Amended by record 0038, section 11.5** (task 9.6): the decode of the BIOS and FOSSIL functions into register values, and the function table, are one pure dispatcher in `src/class/serial`, shared by this handler and by the INT 14h hook of the Windows 9x DOS boxes; rdc-usb-dos keeps its front end, its rings and its compatibility tests, and calls the dispatcher. A BIOS-only program reaches COM1 to COM4 only (DX 0 to 3), as the BIOS has it; the FOSSIL numbers go further.
 
 In rdc-usb-dos, as its HID and storage front ends are (its `src/dos`), building the core with the adapter over rdc-usb-core (record 0008) (question 175): one **INT 14h** handler serving the BIOS functions and the **FOSSIL** functions of revision 5 (FidoNet document FSC-0015) on the same vector, for the port numbers (DX) the BIOS data area does not claim (its four UART bases at 40:00h), every other port number passed to the handler that was there before, in both modes. Each port of the handler is in one of two modes, as FSC-0015 sets them:
 
@@ -275,14 +279,14 @@ From draft 0.2 of `rdcuclle.h` (record 0008, section 6), relied on as that recor
 
 ## 14. Questions
 
-Each is a question of `docs/roadmap.md` with the same number. All but 176 are decided under the maintainers' standing instruction (Decided): the recommended option taken, not a pick of the maintainers; an independent review agreed with 170 to 172, 174 and 177 to 179, and 173 and 175 are revised to its findings in two rounds, the last in its final round. 176 is answered by the maintainers.
+Each is a question of `docs/roadmap.md` with the same number. All but 176 are decided under the maintainers' standing instruction (Decided): the recommended option taken, not a pick of the maintainers; an independent review agreed with 170 to 172, 174 and 177 to 179, and 173 and 175 incorporate its findings. 176 is answered by the maintainers.
 
 - **170. How usbcom arrives** (section 2). (a) A candidate, `candidate/usb-wdm-free/usbcom`, of its sources, host test, test tools and simulators, twenty-one dated comment lines rewritten and listed; the pure files by a range map into `src/class/serial`, the modules and `tests/host`; the engine, front end and upper sides written here, held to the candidate by a correspondence map; (b) range maps only, the front end and the VCOMM code taken token for token with every changed line an edit, no candidate; (c) everything written new, `usbcom` read as documentation. **Recommended: (a)**: it is record 0012's method for the same shape of source (question 127), keeps the comparison base whole for tasks 9.1 and 9.2's later slices, and (b) would make most lines of `ucio.c`, `usbcom.c` and `usbcomv.c` edits checking nothing, while (c) loses the trace parity is measured by. **Decided under the maintainers' standing instruction** (Decided): (a).
 - **171. The line between the core and the systems' sides** (section 3). (a) The pure parts, the modules and the port engine (the pump, the queue of operations, opens and closes, the poll, the generations, resets, suspend and resume, the settings turned into operations) in the core; the front end, VCOMM, NT and DOS sides holding only their system's interface; (b) only `acmcore` and `chipcore` in the core, each system's side running its own pump as `ucio.c` does; (c) the core as (a) without the settings-to-operations step, left in each upper side. **Recommended: (a)**: every row of the engine is needed as it is by the DOS front end and the NT upper side, and `AGENTS.md` puts device-kind logic in the core and none in a front end; (b) writes the pump three times, (c) the derivation three times. **Decided under the maintainers' standing instruction** (Decided): (a).
 - **172. The core's settings form** (section 3). (a) `acmcore`'s `AC_DCB`, the ring-0 DCB's layout and values, kept as the core's settings, with `AcApplyDcb`'s checks; each upper side fills it or hands its own; (b) a settings structure of the core's own, every upper side translating into it, VCOMM's included; (c) the queue and flow logic taken out of the core into each upper side, the core keeping only the line. **Recommended: (a)**: its members are those of the Win32 DCB, VCOMM's `_DCB` and NT's serial structures together and what INT 14h sets, it includes no system header, the arrived code stays token for token, and VCOMM's side hands VCOMM's own structure with no copy at interrupt time; (b) adds a translation on the one side that needs none; (c) writes XON and XOFF three times. **Decided under the maintainers' standing instruction** (Decided): (a).
-- **173. The core's upper edge** (section 5). (a) `ucif.h`'s shape as link-time functions of `rdcusrif.h`: open with callbacks, close, kick, one control operation, the settings, and the callbacks received bytes, bytes to send, sent, state and gone, with `ucif.h`'s rules in the contract's contexts and section 5.1's end of a session: the port a block of the core's with a reference for the instance and one for an open session, valid after `Gone` and `Detach` until the session's close, which then frees it; deliveries tagged by session; a session's callbacks in counted runs, one at a time, each with a token; a close from a callback (its token) marking the session closing with no wait, a close from outside a callback waiting in work context until no run is counted, refused in deferred context; `Detach` owing `Gone` only to sessions open and not closing, each run rechecking under the lock before every callback, so a close wins over a `Gone` not yet begun, and waiting for every run; no table between the VCOMM side and the core, both in one image (question 176); (b) a read and write interface with the queues inside the core; (c) an interface per system. **Recommended: (a)**: it is the boundary `usbcom` already runs on 98 SE and ME, lossless by withholding reads, VCOMM's queues staying VCOMM's; the counted runs are rdc-usb-core's answer to the same problem (its record 0041, question 203), and serialising a session's runs lets a close from a callback promise no callback after it without waiting for itself. **Decided under the maintainers' standing instruction** (Decided): (a), revised to the independent review's findings (the end of the callbacks; a close against `Detach`'s `Gone`), the last revision made in its final round.
+- **173. The core's upper edge** (section 5). (a) `ucif.h`'s shape as link-time functions of `rdcusrif.h`: open with callbacks, close, kick, one control operation, the settings, and the callbacks received bytes, bytes to send, sent, state and gone, with `ucif.h`'s rules in the contract's contexts and section 5.1's end of a session: the port a block of the core's with a reference for the instance and one for an open session, valid after `Gone` and `Detach` until the session's close, which then frees it; deliveries tagged by session; a session's callbacks in counted runs, one at a time, each with a token; a close from a callback (its token) marking the session closing with no wait, a close from outside a callback waiting in work context until no run is counted, refused in deferred context; `Detach` owing `Gone` only to sessions open and not closing, each run rechecking under the lock before every callback, so a close wins over a `Gone` not yet begun, and waiting for every run; no table between the VCOMM side and the core, both in one image (question 176); (b) a read and write interface with the queues inside the core; (c) an interface per system. **Recommended: (a)**: it is the boundary `usbcom` already runs on 98 SE and ME, lossless by withholding reads, VCOMM's queues staying VCOMM's; the counted runs are rdc-usb-core's answer to the same problem (its record 0041, question 203), and serialising a session's runs lets a close from a callback promise no callback after it without waiting for itself. **Decided under the maintainers' standing instruction** (Decided): (a), revised to the independent review's findings (the end of the callbacks; a close against `Detach`'s `Gone`).
 - **174. The bridges** (section 3). (a) FTDI, PL2303 and CP210x as modules in `src/manufacturer/serial/<bridge>` on a hook of constant tables, CDC-ACM's requests in the core, the modules a binary has chosen by its build; WCH's CH340 and CH341 not carried, their maker's driver serving 98 and ME; (b) the bridges kept inside the core's step generator as `chipcore.c` has them; (c) as (a), with a CH34x module written now. **Recommended: (a)**: record 0011 has chosen the hook and modules for these bridges (question 83), the split is along `chipcore.c`'s own family switch, and a CH34x module has no gap to fill on the systems this serves; one can be added on the same hook. **Decided under the maintainers' standing instruction** (Decided): (a).
-- **175. The DOS upper side** (section 8). (a) One INT 14h handler with FSC-0015's entry signature, in rdc-usb-dos, serving each port in BIOS mode (functions 00h to 03h as the BIOS has them, with its rate table and its timeouts) until FOSSIL function 04h and after 05h, and in FOSSIL mode between (00h's codes 000 and 001 as 19200 and 38400, 02h waiting, 03h's AL bit 3 set, the FOSSIL functions), for the port numbers the BIOS does not claim, others chained in both modes; a port's session opened by its first call and kept until a removal, 04h on an existing session initialising it in place (rings emptied, flow state reset, DTR raised, the line kept, 1954h answered, never busy), 05h returning to BIOS mode with DTR and the session left as they are; compatibility tests of both modes there; a program driving a UART's registers itself not served; (b) INT 14h only; (c) a virtual UART by trapping port I/O as well. **Recommended: (a)**: FOSSIL is how DOS communications software reaches a port it does not own, and FSC-0015's two modes keep a BIOS-only program working on the same vector; (b) leaves block transfers and flow control out; (c) needs an I/O-trapping monitor under every memory manager rdc-usb-dos supports, a design of its own. **Decided under the maintainers' standing instruction** (Decided): (a), revised to the independent review's findings (the modes before and after initialisation; 05h keeping DTR; 04h on an existing session), the last revision made in its final round.
+- **175. The DOS upper side** (section 8). (a) One INT 14h handler with FSC-0015's entry signature, in rdc-usb-dos, serving each port in BIOS mode (functions 00h to 03h as the BIOS has them, with its rate table and its timeouts) until FOSSIL function 04h and after 05h, and in FOSSIL mode between (00h's codes 000 and 001 as 19200 and 38400, 02h waiting, 03h's AL bit 3 set, the FOSSIL functions), for the port numbers the BIOS does not claim, others chained in both modes; a port's session opened by its first call and kept until a removal, 04h on an existing session initialising it in place (rings emptied, flow state reset, DTR raised, the line kept, 1954h answered, never busy), 05h returning to BIOS mode with DTR and the session left as they are; compatibility tests of both modes there; a program driving a UART's registers itself not served; (b) INT 14h only; (c) a virtual UART by trapping port I/O as well. **Recommended: (a)**: FOSSIL is how DOS communications software reaches a port it does not own, and FSC-0015's two modes keep a BIOS-only program working on the same vector; (b) leaves block transfers and flow control out; (c) needs an I/O-trapping monitor under every memory manager rdc-usb-dos supports, a design of its own. **Decided under the maintainers' standing instruction** (Decided): (a), revised to the independent review's findings (the modes before and after initialisation; 05h keeping DTR; 04h on an existing session). Amended: see the note at the head of section 8 (the dispatcher is shared with the Windows 9x DOS boxes, record 0038, section 11.5).
 - **176. The Windows binaries and upper sides** (section 7). `README.md` (its line 16) puts serial's upper side "part of the WDM class driver itself, in the one binary"; roadmap task 9.1 names `usbcom`'s VCOMM port driver, a separate VxD, as the upper side on 98 SE and ME; an independent review found this record's first proposal, the VxD, in conflict with the rule. (a) A separate VCOMM VxD beside `rdcuser.sys`, as `usbcom` has it; (b) the upper side inside the one WDM binary as `README.md` says. **Answered** (maintainers: "One binary (README rule)"): (b); the other option was the separate VxD. `rdcuser.sys` holds the core, modules, front end, the NT upper side for NT 3.1 to 4.0 and the VCOMM upper side for 95, 98 and ME; how it registers its ports with VCOMM is section 7.1; on 2000 and later CDC stays with `usbser.sys` through `rdcucdc.inf`, bridges only by a manufacturer INF for ids no maker serves. The file name is decided by the maintainers (maintainers: "Accept all (Recommended)") (`AGENTS.md`, "Names").
 - **177. The settings** (section 10). (a) `RdcUsbSerialMinPort` (3, 1 to 255), `RdcUsbSerialRxTransfers` (8, 1 to 16), `RdcUsbSerialRxSize` (4,096, 64 to 16,384) in the class table; the OUT count and the quirks fixed; (b) none, every value a constant; (c) as (a), with the quirks as a setting by ids. **Recommended: (a)**: the lowest COM number is a user's choice where other ports use COM3 and COM4, and the reads were the value a controller's behaviour moved (`usbcom.h` 50-60 for the OUT); (c) puts a table of ids in the registry for no device that needs one (`usbcom.c` 34-35 is empty). **Decided under the maintainers' standing instruction** (Decided): (a); the names then decided by the maintainers (maintainers: "Accept all (Recommended)").
 - **178. The names** (sections 2, 3, 7, 11). (a) `rdcu` + `sr` + two letters, within 8.3: `rdcusrac.c` and `.h`, `rdcusrch.c` and `.h`, `rdcusrmd.h`, `rdcusrif.h`, `rdcusrpt.c`, `rdcusrcl.c`, `rdcusrwd.c`, `rdcusrvx.c` (compiled into `rdcuser.sys`), `rdcusrnt.c`; the modules `rdcusrft.c`, `rdcusrfb.c`, `rdcusrpl.c`, `rdcusrcp.c`; the tests `rdcusrtv.c`, `rdcusrfd.c` and `.h`, `rdcusrte.c`, `rdcusrtn.c`; the arrived identifiers kept (`Ac`, `AC_`), new ones `RdcuSr` and `RDCUSR_`; (b) `usbcom`'s file names kept; (c) as (a), the arrived identifiers renamed as well. **Recommended: (a)**: the form the maintainers chose for question 36, one role per file; keeping the identifiers keeps the range map token for token, and none collides with the contract's `RdcuCl` names. **Decided under the maintainers' standing instruction** (Decided): (a); the names then decided by the maintainers (maintainers: "Accept all (Recommended)").
@@ -332,9 +336,9 @@ Read in the source, nothing run. WINUSB 1.4-pre's serial files: `src/core/serchi
 | S2 | XON owed only when the queue's count is below `XonLim` (`AcRxGet`, `acmcore.c` 556): with `XonLim` 0 never, so a sender stopped by XOFF stays stopped | Not solved: it has no XON/XOFF of its own for a chip that has none. `sc_set_flow` hands it to FTDI, PL2303 and CP210x and does nothing for CDC-ACM; `IOCTL_SERIAL_SET_XON` and `SET_XOFF` answer success and do nothing (`ntserial.c` 1101-1106) | Fixed with the engine (16.3; question 376) |
 | S3 | A CDC-ACM notification read with a 64-byte transfer whatever the endpoint's packet (`ucio.c` 495-500; the PL2303's is one packet): a 10-byte notification on an endpoint of exactly 10 bytes ends with no short packet, so it is delivered only when the buffer fills, where the seventh packet does not fit | Partly: the transfer is one packet (`ntserial.c` 524, `userial.c` 492), right for a packet of 10 bytes or more; but `sc_int_status` takes a notification only whole (10 bytes) and does not join packets, so on an 8-byte endpoint every `SERIAL_STATE` is dropped, which the arrived code reads | Fixed: the engine reads one packet a transfer and joins a notification's packets (16.3) |
 | S4 | The walk refuses a configuration with more than 32 alternate settings (`AcScan`, `acmcore.c` 65) and reads four endpoints of each (81), so a port of a large composite device is not found | Not affected: `ser_probe` and `SerialAttach` walk the descriptors with no table. They do not follow a Union that names the pair reversed, Call Management's data interface, or one interface with both, which the arrived walk does | Fixed: bounded without refusing (16.3; question 376) |
-| S5 | A CP210x's receive errors and received breaks are not reported (no `GET_COMM_STATUS`, no embedded events) | Not solved: `CP_GET_COMM_STATUS` is defined (`serchip.h` 330) and used nowhere | Open, a limit |
+| S5 | A CP210x's receive errors and received breaks are not reported (no `GET_COMM_STATUS`, no embedded events) | Poll `GET_COMM_STATUS` and report the error word alongside modem state (section 16.5) | Fixed in the core |
 | S6 | A CP2102N's flow control is never used, its early firmware reading the block wrongly (`chipcore.c` 213-218) | Not solved: `cp_set_flow` writes it to every part, the firmware not asked | Open, a limit; the safer of the two kept |
-| S7 | The ids of the bridges: FT232R's alternative 6006h, FT4232HA 6048h, the rebadged PL2303s, CP210x EA61h, EA63h, EA7Ah, EA7Bh, EA80h, 80A9h not in the table | Listed (`serchip.h`, `sc_ids`) | Facts for the INFs and modules (questions 174, 210); none added, an id being taken only where no maker's driver serves it (section 1) |
+| S7 | The ids of the bridges: 8U232AM's alternative 6006h, FT4232HA 6048h, the rebadged PL2303s, CP210x EA61h, EA63h, EA7Ah, EA7Bh, EA80h, 80A9h not in the table | Listed (`serchip.h`, `sc_ids`) | Facts for the INFs and modules (questions 174, 210); none added, an id being taken only where no maker's driver serves it (section 1) |
 | S9 | The FTDI framing given no room for a state (`max` 0) reads and writes the one before the first (`AcChipRx`, `chipcore.c` 763-766) | Not affected: `sc_rx_strip` (`serchip.h` 657-671) stores one modem and one line status, with no list | Fixed: with no room nothing is stored. No caller gives 0 (`ucio.c` 544 gives 64) |
 | S8 | CH340 and CH341 not covered | Covered (`serchip.h` 372-460) | Question 211's module, `src/manufacturer/serial/ch34x/rdcusrcx.c`, written here |
 
@@ -397,6 +401,587 @@ The front end, the VCOMM and NT upper sides, the INFs, `docs/using/` for the set
 - **376. S2 and S4** (16.3). (a) The least change: an empty queue owes the XON; the table compacted, the rest left out; (b) S2 as `<=` with the arrived vectors changed, S4 with a table sized by the descriptor; (c) left. **Recommended: (a)**: no arrived vector moves and the stack stays bounded. **Decided under the maintainers' standing instruction** (Decided): (a), an independent review agreeing.
 - **377. The buffers** (16.2). (a) Ordinary memory in the port's block; (b) `RdcuClDmaAlloc` for each. **Recommended: (a)**: draft 0.2 gives an adapter that needs device addresses the copy, and a transfer carries no device address to use. **Decided under the maintainers' standing instruction** (Decided): (a), an independent review agreeing.
 
+## 17. Additional serial bridge bindings and revisions
+
+Questions 1466 and 1467 record the maintainers' decision to bind the three
+formerly manual ids and the additional bridge ids on Windows 98 and ME.
+The maintainers later added the CH340 and CH341 module's seven ids to the
+9x INF, which until then reached the module through the manual model only
+(question 211 wrote the module; section 2 left the chips to their maker's
+driver). `scripts/check-serinf.py` holds the INF to that module's table.
+The 9x INF uses the same model strings. The NT INF retains the manual model
+and the CDC board lists retain their CDC ids. The CP2110 at 10C4:EA80
+uses HID to reach its UART and is left for the HID driver. The CP210x
+table in Linux 6.12 drivers/usb/serial/cp210x.c also omits it.
+The 10C4:80A9 binding is removed. Its only source was USBWIN 1.3's
+`serchip.h` (`sc_ids`), a snapshot of an id list without a primary
+source for this entry. Linux 6.12, Linux master and FreeBSD omit the id
+from their CP210x tables.
+
+The FT8U100AX uses the SIO part below bcdDevice 0200h. Its SET_BAUD_RATE
+value has ten fixed codes from 300 to 115200 baud, with an intermediate
+request using the next supported rate, as in USBWIN 1.3's serchip.h
+(ft_set_line). Its line setting permits seven or eight data bits. The FTDI
+HP and FT4232HA revisions use the high-speed divisor and interface channel.
+Linux 6.12 drivers/usb/serial/ftdi_sio_ids.h lists the six HP factory ids
+6040h through 6045h and identifies 6006h as the 8U232AM alternate id.
+The SIO and FT232AM skip the open-time latency timer request, as in
+write_latency_timer in Linux 6.12 drivers/usb/serial/ftdi_sio.c.
+
+On SIO, every bulk OUT packet begins with a byte holding the payload size
+in bits 7:2 and bit 0 set (Linux 6.12 drivers/usb/serial/ftdi_sio.c,
+ftdi_prepare_write_buffer). A module can supply a fixed-size header for
+each OUT packet. The core reserves header room before pulling data and
+counts only completed payload bytes toward the upper side. The host
+vectors check 4, 63, 64 and 200 payload bytes and partial completions.
+For unknown FTDI revisions, a multi-interface configuration selects the
+interface channel and a single-interface configuration uses channel zero.
+
+The PL2303 descriptors with bcdUSB 0200h and bcdDevice 0905h or 1005h
+select the G requests directly. Other unrecognised revisions at bcdUSB
+0200h probe register 8080h before choosing the legacy HX or G requests.
+The same probe still distinguishes TA and TB from G.
+
+The host vectors check the new ids, the SIO baud codes, high-speed
+divisors, interface channels and PL2303 requests for each probe outcome.
+The serial INF check compares the 9x model set against the module tables
+and verifies the NT manual model and CDC board lists.
+
+### Overlapping adapter resets
+
+The URB adapter keeps the old pipe draining from device ResetBegin until
+the reset closes it, even if an earlier pipe reset returns during
+ResetBegin. Otherwise a completion or deferred entry can submit to the
+old pipe. The adapter host test overlaps the two resets and checks that a
+submit after the old pipe reset returns is still refused.
+
 ## How its counts were taken
 
 Line numbers and blobs are usb-wdm-free's at `8f8ad83`, read with `git rev-parse 8f8ad83:src/serial/usbcom/<file>` and `git show` in a clone. Lines are `wc -l` of each file. The candidate's 11,257 lines are the sum over its 18 source files (`acmcore.c` 739, `acmcore.h` 372, `chipcore.c` 807, `chipcore.h` 188, `ftdibaud.c` 90, `ucif.h` 139, `ucio.c` 1,090, `usbcom.c` 1,321, `usbcom.h` 231, `usbcomv.c` 1,470, `usbcomv.def` 20, `acmhost.c` 1,306, `comtest.c` 1,048, `cdcprobe.c` 266, `acmemu.py` 519, `acmtest.py` 487, `chipemu.py` 818, `chiptest.py` 346); `boardids.txt` (201 lines) is listed apart. Functions are the lines at column 0 that begin a definition (a type or `static`, a name and `(`) whose header does not end in `;`. The dated lines are those matching a four-digit year, a hyphen and two digits, in those files and `boardids.txt`; the copyright notices those matching `Copyright` and the licence lines those matching `GPL-2.0-or-later`, over the 40 files; "audit" and "review" were searched case-insensitively. The `CHECK` sites of `acmhost.c` are the lines matching `CHECK(`. The 40 files of the folder are `git ls-tree` of `src/serial/usbcom` at the commit.
+
+### 16.5. Serial session corrections
+
+Close outside the session's callback gives an outstanding bulk OUT transfer
+one character frame per submitted byte at the configured line rate, rounded up
+to milliseconds and capped at one second. This bound needs no setting. The
+core accepts no more bytes from the upper side during this drain. It waits for
+the USB completion or requests cancellation at expiry before dropping the
+lines. A close from a callback may cancel at once. USB completion reports bridge
+acceptance, which does not establish that the last byte left the UART.
+
+Resume restores an indefinite break after line coding, flow and modem control.
+Raw line coding follows the same limits as DCB changes and retains the literal
+baud rate for subsequent settings. The receive queue is owned by the upper
+side. Where that size is available, the queue-aware DCB check rejects XON and
+XOFF thresholds greater than the queue before applying a setting.
+Software transmit flow
+control examines the retained tail of a delivered span even if data cannot be
+queued. CDC open applies the device's bulk halt quirk before any bulk I/O.
+FTDI opens request a four-millisecond latency. CP210x polls the communication
+error word as well as modem status. Failed bridge flow reads must still leave
+a path to the line write. On a restricted CH34x, a break emits a single NUL
+at 46 baud in 8N1 once prior OUT data is idle. The core holds its transmit
+queue through the pulse and restores the prior coding. Nine low bit times
+round up to 196 ms after bulk completion. A stalled pulse transfer is
+cancelled after one second before coding is restored. This produces a finite
+pulse because the restricted part cannot hold its hardware break indefinitely.
+Host vectors exercise the request sequences, full queue flow control, close
+ordering and the drain deadline.
+
+### Receive backpressure and restricted CH34x break
+
+An upper side that opts in can consume XON and XOFF from held receive
+spans in completion order, including completions behind the full head.
+It removes those bytes in place. Ordinary data stays queued in order,
+and the existing callback still serves hosts that use the original
+interface. Host vectors cover an XON in a later completion and SET_XON
+followed by a retry of data that arrived with XOFF.
+
+On a restricted CH34x, a timeout requests cancellation of the break
+byte. Normal line coding resumes after the OUT completion, including
+an asynchronous cancellation completion. The host holds cancellation
+pending and checks the control request order. It also completes the NUL
+before the cancel is serviced and checks that normal coding resumes
+after the pulse.
+
+## 18. MCT U232, Belkin and Peracom, ARK3116 and OTi6858
+
+Question 1468 adds these bridges as serial core modules. The Windows front
+end uses the same port interface. The Windows 98 and ME INF binds them by ID.
+
+| Module | IDs | Interface source |
+|---|---|---|
+| MCT U232 | 0711:0210, 0711:0230, 0711:0200, 050D:0109 | Linux 6.12 drivers/usb/serial/mct_u232.c and mct_u232.h |
+| Belkin and Peracom | 050D:0103, 056C:8007, 0565:0001, 0921:1000, 0921:1200, 050D:1203 | Linux 6.12 drivers/usb/serial/belkin_sa.c and belkin_sa.h |
+| ARK3116 | 6547:0232, 18EC:3118 | Linux 6.12 drivers/usb/serial/ark3116.c |
+| OTi6858 | 0EA0:6858 | Linux 6.12 drivers/usb/serial/oti6858.c |
+
+MCT uses the first interrupt IN endpoint for modem and line status and the
+second for data, including two-byte payloads. The port finder can require this layout. A module can impose an OUT
+transfer limit below the endpoint maximum, as the U232-P25 requires.
+Its CTS gate follows the baud request and the engine can ask the module to
+change RTS as receive backpressure starts and ends. A failed RTS request
+is retried while the receive state is unchanged. ARK3116 ends a line change
+if DMA cannot be disabled. It restores the normal register bank on a failed
+divisor sequence, and stops the port if the recovery write fails. Bridges
+with a shared UART stop selector accept 1.5 stop bits with 5 data bits or
+2 stop bits with 6 through 8 data bits. ARK3116 and Belkin require the
+interrupt endpoint and a successful pipe open so that modem transitions
+are observable after the initial state.
+
+OTi6858 advertises receive readiness through a status packet. The engine
+can consume one receive grant per status and stage one transmit packet
+while a module checks device buffer space by a control request. A denial
+holds the staged bytes for a later status. A newer poll can revoke the
+transmit grant, and software XOFF holds staged application data until XON.
+Automatic outgoing XON and XOFF have separate admission for one byte, so
+a local XON can reach a stopped peer while the application packet waits.
+The upper side supplies that byte independently of the outstanding pull
+and still observes the CTS policy. If a purge changes the transmit epoch
+between pull and staging, the engine returns the byte to the upper side
+for another pull. The upper side keeps any newer flow byte already owed.
+A host fixture purges inside the flow pull and checks that the original
+byte reaches bulk OUT once.
+
+OTi6858, Belkin revision 0x0206 and Fintek F81232 do not offer receive RTS
+handshake. A bridge that implements paired hardware flow rejects a request
+for receive RTS handshake alone.
+OTi6858 reports active-high CTS, DSR, RI and DCD, as Linux tiocmget
+interprets them. The first physical reading confirmed the polarity. The
+module retains the requested line settings across polls and waits for the
+device to report them before granting a write. Close, purge and suspend discard the staged transfer through the
+same session rules as the other transfers.
+
+Host vectors check the request sequences, rate encodings, revision and
+endpoint selection, handshake settings and status parsing. The front-end
+build checks the imports of the resulting image.
+
+## 19. Fintek F81232, MosChip and Exar
+
+Question 1468 adds these bridges through the existing serial module hook.
+
+| Module | IDs | Interface source |
+|---|---|---|
+| Fintek F81232 | 1934:0706 | Linux 6.12 drivers/usb/serial/f81232.c |
+| MosChip MCS7840 and MCS7820 | 9710:7840, 9710:7820 | Linux 6.12 drivers/usb/serial/mos7840.c |
+| MosChip MCS7720 and MCS7715 | 9710:7720, 9710:7715 | Linux 6.12 drivers/usb/serial/mos7720.c |
+| Exar | 04E2:1400, 04E2:1401, 04E2:1402, 04E2:1403, 04E2:1410, 04E2:1411, 04E2:1412, 04E2:1414, 04E2:1420, 04E2:1422, 04E2:1424 | Linux 6.12 drivers/usb/serial/xr_serial.c |
+
+The F81534A UART and global control IDs are in separate Linux driver
+tables. The F81232 module reads the UART modem register on status
+interrupts and strips the line status byte preceding each received byte.
+A module can request an immediate status poll from its interrupt parser.
+The core schedules the control read on its worker. A clock-register read
+must return one byte before a line change proceeds. A short read fails the
+line operation. Per character, break takes precedence over parity, and
+parity over framing. Overrun is independent.
+
+The port finder ordinarily makes one bridge port per USB interface.
+MosChip parts place multiple bulk pairs on one interface. These modules
+serve the first serial port only. A port selection flag chooses the
+second pair on the MCS7715 to skip its parallel port. The MCS7720 and
+MCS7715 use the documented divisor path up to 115200 baud. The Linux
+high-rate path marks its own clock programming as incorrect.
+OPEN writes SP1 on both parts and SP2 on the MCS7720. The shared Linux
+routine writes both, but its register table identifies SP2 as MCS7720-only.
+All four MosChip parts reset the two serial bulk pipes on OPEN, as the
+Linux mos7720 and mos7840 open paths do. The host vectors check both
+resets on each part. MosChip OUT transfers use the shared engine's limit
+of 4096 bytes. The host sends 33 bytes through one transfer. Linux's 32-byte allocation describes its own
+buffering.
+
+Exar reuses CDC Union pairing with its vendor register operations. Its
+register interface supplies line and break capabilities. The
+XR21V141x uses a fractional divisor and clock masks. The other three
+register maps use CDC line coding and vendor UART, FIFO and modem
+control. Port selection, control transfers, status and framing are
+checked on the host.
+
+## 20. MosChip channels on one USB interface
+
+Amendment to section 19, approved by the maintainers. Serve all four
+MCS7840 serial ports and both MCS7820 serial ports through the core.
+The MCS7720 also has two serial ports. The MCS7715 has one serial port
+and one parallel port. Linux 6.12 drivers/usb/serial/mos7720.c,
+`mos77xx_calc_num_ports` and `get_reg_value`, put the parallel port on
+the first bulk pair of the MCS7715 and the UART on the second. There is
+no parallel pair on the MCS7720. Keep the existing bindings and line
+capabilities. The parallel port remains outside the serial driver.
+
+### 20.1 Channel description and discovery
+
+Keep one serial core instance on one lower-edge device binding and one
+Windows USB parent stack. For these parts the instance yields N ports on
+the same interface and alternate setting. Each `AC_FUNC` carries its
+own `BulkIn`, `BulkOut`, `InMax` and `OutMax`, a zero-based
+`PortIndex` in physical connector order, and a UART register selector.
+Keep `CommIf`, `DataIf` and their alternate settings as USB interface
+coordinates. Give each function the common interrupt endpoint address,
+interval and maximum packet size in the existing notify fields, with an
+explicit shared-notify flag. These fields describe the endpoint. The
+instance owns its pipe, transfer and buffer and is also the sole owner
+of endpoint-zero control sequences. Each port owns its chip state,
+bulk pipes, queues, line settings and session. Deriving identity from
+the interface would make all sibling ports identical. Duplicating the
+USB binding for each UART would give each sibling its own view of
+configuration, power and shared pipe lifetime.
+
+| Part | PortIndex | UART selector in high byte of wValue | SP, control and DCR base offsets (hex) |
+|---|---|---|---|
+| MCS7840 | 0, 1, 2, 3 | 1, 2, 3, 4 | 00/01/04, 08/09/16, 0A/0B/19, 0C/0D/1C |
+| MCS7820 | 0, 1 | 1, 3 | 00/01/04, 0A/0B/19 |
+| MCS7720 | 0, 1 | 2, 3 | SP1 at 01, SP2 at 02, shared control at 08 |
+| MCS7715 | 0 | 2 | SP1 at 01, shared control at 08 |
+
+Linux 6.12 drivers/usb/serial/mos7840.c, `mos7840_port_probe` and the
+UART register accessors, distinguish the one-based `port_num` from
+the physical UART number. The second MCS7820 connector uses UART 3,
+including its SP, control, DCR and ZLP registers. The module derives
+these offsets from the selected UART and uses selector zero for
+device-register access. Select the MCS78 clock path by family. The
+current test on selector 1 would give the other MCS78 UARTs the MCS77
+divisor path. Use the selected offsets for FIFO reset, receiver control
+and baud clock programming. On MCS77, shared SP control updates must
+preserve the other UART's bits.
+
+Add an optional module layout callback to the section 15 hook.
+`AcChipFindPorts` supplies device identity as well as the configuration
+so the common MCS78 family can distinguish 7840 from 7820. The common
+bounded descriptor walker supplies the alternate-zero endpoint lists.
+The callback declares the expected count and maps directions, pairs
+and selectors within that interface. For 7840 and 7720 take the bulk
+IN and OUT lists in descriptor order within each direction. For 7715
+take only their second entries. In the 7820 paths that build the bulk
+IN request in `mos7840_open` and the bulk OUT request in
+`mos7840_write`, Linux adds 2 to the second assigned endpoint
+address in each direction. Resolve that remap against real endpoint
+descriptors of the same alternate and take the packet sizes from the
+resolved descriptors. Accept the MCS7820 and MCS7840 bulk ordering in
+Linux 6.12 mos7840.c (maintainers), with the shared interrupt IN and
+the endpoint validation below. Log a refusal if the mapping fails,
+including when a remap target is missing or aliases the lead channel.
+Counting endpoints alone would include the 7715 parallel pair and
+would miss the 7820 remap. Remove `AC_PORT_FIRST_ONLY` and the
+MosChip use of `AC_PORT_SECOND_BULK`. Modules without a layout
+callback keep the current interface walk and CDC Union behavior.
+
+For a MosChip binding, `AcChipFindPorts` returns the full channel list
+in ascending `PortIndex`, or no usable list on malformed, incomplete
+or ambiguous input. A short output array fails the whole list. Validate
+the single matching interface, endpoint types and directions, nonzero
+packet sizes, unique bulk assignments and one shared interrupt IN
+endpoint before emitting the list. Bind only if the interface belongs
+to this instance. Complete shared and per-channel setup before exposing
+any ports and unwind the group if setup fails. Partial success would make
+the set of connectors depend on caller capacity or attach order.
+rdc-usb-dos can enumerate the same list and obtain the bound ports in
+that order through `RdcuSrPortCount` and `RdcuSrPortInfo`. Enumerate once
+per successfully attached instance. For each index from zero through
+the count minus one, `RdcuSrPortInfo` returns the bound port and its
+`PortIndex`, the channel index within the adapter. Use `PortIndex` as
+the identity suffix. The `Interface` field is the USB interface number,
+which the siblings share. Global DOS port numbers belong to the DOS
+host.
+
+The MCS7843 uses the first three MCS7840 UARTs and three descriptor-
+ordered bulk pairs, with the same registers and selectors. ATEN UC2324
+(0557:2011) uses the MCS7840 layout. ATEN UC2322 (0557:7820) and Moxa
+UPort 2210 (110A:2210) use the MCS7820 layout, including UART 3 and the
+remapped second bulk pair. The mos7840 id table selects only the port
+count for these parts. Both bridge INFs list these four new IDs. The
+native NT INF also retains its manual model and its Ports child model.
+
+The MCS7810 (9710:7810) has one bulk pair and UART 1, with a separate
+MCS_LED flag. It allocates a control transfer and request for the LED
+and writes 0x0301 and 0x0300 to the modem control register index through
+endpoint zero for activity and off, with separate on and cooldown
+timers. The other MCS78 layouts lack this one-UART setup and LED
+sequence, so the MCS7810 stays unbound.
+
+### 20.2 Shared status, control and lifetime
+
+Run one interrupt IN transfer for the group while any port is open.
+Demultiplex MCS7720's four-byte packet using byte offsets 3 and 2 for
+channels 0 and 1, respectively. Test the pending bit of each IIR
+independently, so an idle sibling cannot suppress a pending channel.
+For MCS7715 use byte 0 and ignore the parallel status at byte 2.
+These offsets come from the reads in `mos7720_interrupt_callback`
+and `mos7715_interrupt_callback`. Discard malformed frames and keep
+the reader running. IIR bytes are reasons to read UART status, so the
+worker reads MSR or LSR as indicated and delivers the state or error
+only to that UART's current session.
+
+The Linux 6.12 MCS78 file calls out the common endpoint but has no
+interrupt decoder. Until a packet layout is verified, treat each
+nonempty successful MCS78 completion as a hint to read MSR and LSR
+from each open channel, using its selector, and split the resulting
+status by channel. Coalesce pending reads per channel and retain the
+bounded periodic status poll for initial state and recovery. Do not
+assign bytes to channels based on packet length or the 7720 format.
+One reader avoids competing consumers and still works with channel
+zero closed. Polling all ports on every worker pass would add control
+traffic even without a status indication. Snapshot the eligible sessions at submission so
+a packet already in flight cannot report status into a later session.
+The MosChip status reasons are coalesced per channel. A periodic poll
+reads both registers, even in the absence of an interrupt. MCS7720
+hardware flow enables the channel's SP bit in device register 08,
+using 02 for channel 0 and 01 for channel 1, and preserves the other
+bits. These values follow `change_port_settings` in `mos7720.c`.
+
+Use the instance host lock for short updates to shared admission,
+pending bits and generations. Interrupt completion only records work.
+A single instance worker owns endpoint zero for an entire module
+operation, including register read/modify/write, DLAB restoration and
+failure cleanup. Route attach initialization, open, close, status
+polls, line and flow changes and resume replay through the same
+ownership rule. Run shared initialization once before per-UART setup
+and once again after device state is lost. Preserve each port's
+operation order and service siblings fairly between whole sequences.
+Serializing individual requests could still interleave the read and
+write of a shared register. If close starts a bulk OUT drain while a
+UART operation is in flight, finish that operation before honoring the
+drain. The close's control sequences run after the drain. Release the host lock before issuing
+lower-edge calls, waiting or invoking upper callbacks. Snapshot work
+under the lock and validate the instance and port generations before
+committing results. Never nest the upper side's locks with the core
+lock.
+
+On first open arm the reader after the opening UART is ready. Opening
+or closing a sibling resets or drains only that UART's bulk pipes and
+operations. The last close retires the shared generation, drains the
+reader and control work, and clears pending status, retry state and
+volatile shared shadows before admitting a new first open. This is a
+software reset, with no USB device reset on close. A halt on the shared
+interrupt pipe has one reset owner and one retry budget. Suspend and
+removal bar new work and drain shared and per-port transfers before
+releasing their owners. On resume restore shared state before
+per-channel settings and rearm only for live sessions. Keep the owner
+or adapter-owned transfer storage alive until the lower edge's drain
+or kept-transfer rules permit release. Otherwise an old completion
+could reach a new session or a sibling could lose live I/O. A permanent
+keep retains the shared storage. A provisional keep retains it until
+the handback callback returns ownership and port teardown is complete,
+in either order. The kept pipe stays disabled until replaced. Live
+UARTs use the periodic poll while that pipe is disabled.
+
+### 20.3 Windows port objects and numbers
+
+`rdcusrwd.c` already walks the core's port list under one USB FDO.
+Pass the channel identity along with each port and use one serial
+object with its own admission and queues per function on NT. Keep the
+existing named objects from `rdcusrnt.c` on the NT 3.1 to 4.0 shim.
+On NT with PnP child enumeration, report one serial child PDO per
+function under the USB parent and bind one serial FDO to each PDO,
+backed by the existing NT port logic (maintainers). Use stable channel
+instance IDs. Child start or stop changes that channel's publication.
+On native NT, a started and named child vetoes the parent's query-stop,
+even with no open file. A parent restart alone does not restart its
+children. An accepted parent stop or removal withdraws all children
+and drains the shared binding once. Persist the COM number in the channel instance's
+`PortName` (maintainers). Reuse it when available, check live link
+collisions, and after a collision allocate the lowest free number at or
+above `RdcUsbSerialMinPort`. A link error other than a name collision
+fails child START and leaves the saved number available for retry.
+On x86 NT, the native PnP path uses WDM 1.10 and the native service
+key supplied to the image. WDMHOST supplies a hosted driver key under
+its Drivers branch and keeps the named-object path even when the shim
+reports WDM 1.10 or higher. A child FDO attaches to the serial PDO and owns its COM link. The link is created
+when the child starts, and its number is written to the PDO's hardware
+key before opening CREATE admission. If the key write fails, START
+withdraws the provisional link with admission still closed.
+Stop closes the child's admission and session. Queued requests
+end, and an open file retains its queue state until close. START can
+republish the FDO while that file is outstanding. The retired file
+cannot perform I/O, and exclusive open prevents a new session until
+it closes. A CREATE that drops admission to wait after a busy core
+open keeps its exclusive reservation while it waits. Each retry
+checks the original binding generation under the admission lock.
+A retry on a retired generation fails and releases that reservation. An accepted NT query-stop or query-remove blocks creates
+on that child until the matching cancel or a successful START. The
+number lock protects publication and child state. A child transition
+drops it before completing requests or draining a session. The USB
+parent retires the children before stopping the shared binding. The
+USB parent reads the adapter identity once, before publishing any
+child, so a sibling cannot open during the USB string requests. A
+failed serial-string read is retried once on native NT and VCOMM. If
+both reads fail, the parent logs and uses the serial-less identity from
+VID, PID and the available bus and location properties and parent
+instance id. Without usable location text or a parent instance id,
+both sides use an identity allocated once for the parent device and
+never recycled after PDO removal. The COM assignment is for the
+session. On native NT,
+allocate the whole set of child PDOs before reporting any to PnP.
+A PDO allocation failure fails parent START with the allocation
+status, withdraws any reclaimed children and deletes the unreported
+PDOs before releasing the core binding. A subsequent START can try
+again. A PDO reserves its
+instance until it leaves the child list, including after its parent
+has withdrawn it from BusRelations.
+
+On VCOMM use one Ports child per serial channel on the child-devnode
+path of record 0038, section 11.4. Keep the prior serial-byte hash and
+communication-interface suffix for single-channel adapters, including
+MosChip channel zero. Include VID and PID in the serial identity of
+MosChip multi-channel adapters and in location identities. A MosChip
+multi-channel suffix is the two-digit channel index. Other adapters
+use the communication interface number.
+Use the existing per-child `PortName` policy under the side-wide
+allocation lock, reusing a saved number when available and otherwise
+choosing the lowest free one, accounting for other claims. A serial
+identity follows the adapter to another socket. A serial-less identity
+follows the socket. A sibling cannot take another sibling's reservation
+or reuse a slot with an outstanding session. Each named child reserves
+its own slot, and an open child vetoes its own orderly removal. Surprise
+removal defers that child's open session to the USB parent's detach.
+A Ports PDO creation failure is logged on VCOMM. The direct registration
+path depended on an unverified VCOMM initialize callback with devnode
+zero and is removed.
+
+The VCOMM Ports path keeps the previous release's single-channel
+instance key byte for byte so adapters with readable serial numbers
+keep their saved PortName on upgrade. A known limit is that two
+single-channel adapters with different VID/PID pairs but the same
+serial-number string and communication interface number share one
+saved COM-number key. Concurrent matching children get distinct
+instances through the collision suffix. When one adapter is removed,
+the other can take the first adapter's saved number if it is free.
+
+### 20.4 Host checks to add with the implementation
+
+| Host vector | Checks | Altered copy that must fail |
+|---|---|---|
+| `MosChannelList` in `rdcusrtv.c` | All eight bound IDs, both endpoint addresses and packet sizes for every channel, 7820 remap and missing targets in otherwise valid descriptors, 7715 parallel exclusion, short output, missing pair, duplicate endpoint and wrong alternate. Keep a one-port module and CDC Union fixture. | `mos-first-channel-only`, `mos7820-unremapped-pair`, `mos7820-accepts-missing-remap`, `mos7715-parallel-pair` |
+| `MosChannelRegisters` in `rdcusrtv.c` | Every selector and MCS78 offset, separate shared initialization and per-port initialization, high-rate setup on a non-lead MCS78 UART, and both MCS7720 flow selectors with other SP bits set. | `mos7820-second-uart`, `mos78-lead-clock-only`, `mos77-clear-sibling-sp`, `mos7720-flow-selects-other-channel` |
+| `MosSharedNotify` in `rdcusrte.c` | One reader with channel zero closed, independent 7720 pending bits, 7715 byte selection, and MCS78 status readback with distinct lines and errors on all four channels. Include malformed frames and halt recovery. | `mos-notify-per-port`, `mos7720-idle-suppresses-peer`, `mos-status-to-lead` |
+| `MosSharedControlAndClose`, `MosSharedLiveControl` and `MosSharedSuspendAndRemove` in `rdcusrte.c` | Overlapping opens, queued baud and flow changes, failed divisor write and DLAB restoration, live sibling through close, last-close completion racing a reopen, suspend, surprise removal and retained shared transfer storage. | `mos-control-release-between-requests`, `mos-divisor-failure-skips-dlab-restore`, `mos-close-cancels-peer`, `mos-notify-old-generation`, `mos-shared-kept-reports-quiet`, `mos-shared-kept-frees-owner` |
+| `MosPortPublication`, `MosNtChildren`, `MosNtLocation` and `TestMosVcomm` in `rdcusrwt.c` | Four arrivals per parent, distinct identities and COM numbers for two active adapters, child and parent restart with old files open, query admission and cancellation, identity read retry and failure, same-socket and moved replug, overlapping PDO removal and arrival, and removal with an outstanding open. | `serial-child-shares-adapter-index`, `mos-vcomm-ignores-live-com`, `mos-nt-accepts-live-com-link`, `serial-child-restart-rejects-retired-file`, `serial-child-drains-under-number-lock`, `serial-child-query-keeps-admission-open`, `serial-child-identity-skips-retry`, `serial-child-reuses-retired-instance` |
+
+The close-during-control vector inserts a close into the first UART's
+SP read with both UARTs transmitting and checks that both flow bits
+survive. Its altered copy is mos-close-splits-control. The lost-state
+vector reads the MCS7820 physical UART ZLP writes and shared setup
+before checking distinct divisors and the shared reader after replay.
+The altered copies use the logical UART for ZLP, skip shared setup
+and skip the sibling's replay.
+
+Native NT allocation tests fail the sole PDO and the second of four,
+then retry START. The CREATE retry test inserts child STOP and START
+during the busy wait. Each has an altered copy that bypasses the
+respective error or generation check. The VCOMM test keeps both
+four-port adapters open and makes the allocator rely on live claims.
+The NT test requests a sibling's active COM link.
+
+Host vectors compute the pre-upgrade child ID from fixed serial bytes
+and the communication interface, including a single-channel MosChip
+adapter. They seed the existing hardware key and verify that VCOMM
+uses its saved number. They also cover an unreadable serial string and
+absent location data, sequential and simultaneous arrivals, reboot
+and equal-time collisions on native NT and VCOMM, and registration
+attempts during repeated Ports PDO allocation failures. Stock Windows 98
+SE and ME upgrade readings remain owed. On native Windows 2000 and XP,
+read single-port installation and child prompts, the parent's Ports
+class and COM claim, the child's ComDB and PortName agreement, replug,
+surprise removal with an open handle, and the query-remove veto.
+
+### 20.5 Open questions
+
+- Obtain descriptor and interrupt captures for 7820 and 7840 to read the
+  supported mapping on a device and determine whether the MCS78 interrupt
+  format can be decoded per UART. Until then use per-UART control readback.
+- Read the NT PnP and VCOMM child paths on the loaders that support them.
+
+## 21. Bulk receive request length and order
+
+An adapter can send a full bulk IN packet and then NAK every poll until
+more data is available. A larger request stays pending in that case, so
+the serial read waits even though the adapter sent data. With QEMU's CH341
+model on Windows 98 Second Edition, bursts of 32, 64, 96, 128 and 256 bytes
+reached the reader only after a later short packet, and other lengths at
+once. The length of a request is therefore:
+
+| Family | Windows 95, 98 and ME | Every NT system: NT 3.1 to 4.0, 2000, XP and x64 |
+|---|---|---|
+| CDC-ACM | One endpoint packet | One endpoint packet (2000 and XP give CDC-ACM to usbser.sys) |
+| FTDI | RdcUsbSerialRxSize | RdcUsbSerialRxSize |
+| Every other bridge | One endpoint packet | RdcUsbSerialRxSize |
+
+The FTDI chip puts two status bytes at the start of every packet and sends
+them alone when its latency timer ends (the driver sets 4 ms; the SIO and
+AM keep their fixed timer), so each burst ends with a short packet.
+
+The host sets `RdcuSrLongBridgeRx` (`rdcusrpt.h`) before the first attach:
+`rdcusrwd.c` sets it from `RdcuPlatIsNt` in DriverEntry, so every NT
+system takes the long request. A host that does not set it, rdc-usb-dos
+included, gets one packet a request.
+
+**Why NT keeps the long request.** On a Windows XP guest with two
+processors and Windows' UHCI driver, one-packet requests gave two adjacent
+32-byte CH341 packets swapped in a megabyte stream, already swapped in the
+data Windows returned with the transfers, below this driver. The same
+stream with 4096-byte requests read clean. Not settled whether XP's UHCI
+driver or QEMU's UHCI model swaps them; the cause is below this driver but
+not proven. No reading with one processor was made, and the other NT
+controllers were not read with one-packet requests. So a bridge on NT keeps the long
+request and its known limit: a burst of whole packets followed by NAKs
+waits in the host controller until the adapter sends more, as in earlier
+releases.
+
+The length is the endpoint's own maximum. The descriptor scan masks it to
+its 11 bits and takes no endpoint whose maximum is zero, for the bridges,
+the CDC functions and the MosChip pairs alike.
+
+**What one packet a request costs on 95, 98 and ME.** A megabyte echoed by the models, with 8 requests:
+
+| Windows 98 Second Edition | One packet a request | RdcUsbSerialRxSize |
+|---|---|---|
+| Windows' UHCI driver, CH341 (32 bytes) | 63 s, 17 kB/s | 15 s |
+| Windows' UHCI driver, PL2303 (64 bytes) | 33 s, 32 kB/s | 3 s |
+| Windows' UHCI driver, CDC-ACM (64 bytes) | 32 s, 32 kB/s | not read |
+| rdc-usb-windows 0.1.8.0 on xHCI, CH341 | 20 s, 53 kB/s | not read |
+| rdc-usb-windows 0.1.8.0 on xHCI, PL2303, CDC-ACM | 9 s and 8 s, about 120 kB/s | not read |
+
+Windows' UHCI driver finishes about one request every 2 ms, and 16 requests
+instead of 8 change nothing. On Windows' USB 1.1 drivers a CH340 or CH341
+therefore carries about 115200 baud (11.5 kB/s with 8N1) and the
+64-byte adapters about 230400 (23 kB/s); above that an adapter without
+flow control can overrun its own buffer and lose data. Known limit. With
+the rdc-usb-windows xHCI driver a megabyte took 12.7 s on a CH341 and 7.5 s
+on a PL2303 with one-packet requests, about 80 and 140 kB/s, enough for 460800 baud
+on both. The models do not pace, so these rates are lower bounds for real
+chips.
+
+**One submitter at a time.** `UcPump` runs in one context at a time;
+another one that finds it running asks it to look again. The adapter layer
+hands a completed transfer back only when its submit call has returned
+(`AwQueue`, `rdcuclaw.c`). With two contexts submitting, a transfer sent
+later could pass one whose submit had not returned yet. On a Windows XP
+guest with two processors a megabyte with one-packet requests came back
+with one packet handed over after the seven that followed it. The long
+requests had the same hole and seldom met it. The rule holds on every
+system.
+
+RdcUsbSerialRxSize still sets the per-slot buffer size and pipe limit,
+rounded to whole endpoint packets with a minimum of one packet. A
+one-packet request uses only one packet's worth of the slot. The upper
+sides keep their own receive rings. RdcUsbSerialRxTransfers still sets the
+number of receive slots and the existing single-request quirk still
+applies. The core replenishes requests as the upper side accepts the
+completed data. Windows 95, 98 first edition, 98 Second Edition and ME
+reach the core through VCOMM, Windows NT 3.1 to 4.0 through its NT side.
+Windows 2000 and XP use the core for bridges and give CDC-ACM to
+usbser.sys.
+
+The host cases send full-packet bursts at 8-, 16-, 64- and 512-byte
+packet sizes, as well as short-ending bursts. A bulk IN descriptor
+with a zero maximum packet size must be rejected before any bulk IN
+request is submitted. The device sends no extra
+packet when a burst ends. Check the bytes in order and the restored
+queue depth. Each bridge family with bulk receive requests gets bursts of
+one to four full packets under the 95, 98 and ME rule. The CH341, PL2303,
+CDC-ACM and FTDI parts have every queued request checked at the opening
+rate and at 921600 baud under both rules, and CDC-ACM bursts run under the
+NT rule too. A completion inside a submit checks that no second submit is
+made meanwhile. The MCT and OTi parts read one packet at a time by their
+own rule. Altered copies that must fail: CDC requests at the buffer size
+on NT, the bridges at the buffer size on 95, 98 and ME, FTDI limited to
+one packet, the bridges limited to one packet on NT, and two submitters.

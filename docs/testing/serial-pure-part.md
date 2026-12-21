@@ -55,3 +55,21 @@ In the candidate's folder, Python 3: `acmtest.py` 28 tests run, 2 of them skippe
 ## Not read
 
 A real bridge or board, or any device; a simulator with a driver; a guest; the NT 4.0 and Windows 2000 DDKs' kernel headers (the files include none); the engine, the front end and the upper sides, which are not written; whether the facts of the bridges' requests are right for a part, which no document of the makers was read for here.
+
+## Additional serial bridge revisions
+
+The revision vectors failed before the bridge changes on both x86
+compiler legs and on amd64. They exercised the additional id matches,
+the FT8U100AX line and baud requests, the HP and HA baud divisor, and
+the PL2303 G revisions and both outcomes of the legacy register probe.
+The separate FTDI interface-count vector failed on x86 for channels A
+and B before the fallback was added.
+
+After the changes, all five serial host executables passed on both
+x86 compiler legs and on amd64 with no build warnings. The pure vector
+suite reported 200698 checks on each leg. The FTDI-only hook checks
+also passed, exercising the new SIO id with just that module linked.
+
+The full host run caught all 98 altered copies on each compiler leg.
+On each leg the altered copy that lets a serial run start beside
+another was caught by its run timeout.

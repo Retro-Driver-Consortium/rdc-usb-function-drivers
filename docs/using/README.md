@@ -1,6 +1,6 @@
 # Using the drivers
 
-Documents for users: installation, settings, release notes and known limitations. Release 1 includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. Windows 98 first edition, Windows 95 retail and OSR2, Windows NT 3.1 to 4.0 and rdc-winwdm-based support are for release 2. Every value a driver reads is documented here (`AGENTS.md`).
+Documents for users: installation, settings, release notes and known limitations. Release 1 includes Windows 98 Second Edition and later, including the 32-bit editions of Windows Server 2003, Vista, 7, 8, 8.1 and 10, and every x64 target the kit supports. The serial driver also serves Windows 98 first edition, and Windows 95 retail and OSR2 through rdc-usb-windows with rdc-winwdm 1.6 or later. The other drivers on those systems, Windows NT 3.1 to 4.0 and other rdc-winwdm-based support are for release 2. Every value a driver reads is documented here (`AGENTS.md`).
 
 - [audio-driver.md](audio-driver.md): the experimental USB Audio driver: its systems, device bindings and settings.
 - [uac1-test-driver.md](uac1-test-driver.md): the USB Audio 1.0 driver for testing, Windows 98 Second Edition only: its settings.

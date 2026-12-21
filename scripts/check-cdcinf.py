@@ -6,7 +6,7 @@
 # serial bridge:
 #
 #   src/class/serial/rdcuser9.inf     98 first edition, SE and ME: rdcuser.sys
-#   src/class/serial/rdcuser2.inf     2000 and XP: rdcuser.sys, manual only
+#   src/class/serial/rdcuser2.inf     2000 and XP: rdcuser.sys bridge models
 #   src/class/inf/rdcucdc.inf         2000 and later: Windows' usbser.sys
 #   src/manufacturer/inf/rdcucdcm.inf 2000: composite boards whole
 #

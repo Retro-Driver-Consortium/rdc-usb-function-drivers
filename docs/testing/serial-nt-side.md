@@ -46,3 +46,110 @@ Earlier runs: builds with gcc under WSL while writing (`-m32`, C89, `-Wall -Wext
 The order of the names at a removal: the class guest rig's `ser-ftdi` reading on NT 4.0 (on the rig's own branch, single, with an x86 `rdcuser.sys` built before this change, SHA-256 `74b4e7e8ae12b0a528b45771c55d5ee7313fa2b5a9e1ed18bf5fd748b70f5423`, its source commit not recorded beside it) unplugged the adapter with a read pending and found `COM3` still naming `\Device\RdcuSerial0` after the read had ended, the `SERIALCOMM` value gone after the close. The side took the names at `Left`, after the core's `Gone` (record 0038, section 9, "Found by a guest reading"); they are now taken at `Leaving`. The check of the names standing when the fake core gives `Gone` (`rdcusrwt.c`, `g_namesAtGone`) fails on `aff7f10`'s `rdcusrnt.c` with this branch's test (one failure, under gcc in WSL while writing, not kept as a reading) and passes on `f4fc772`; the altered copy `names-at-left` is caught by it. Not read yet in a guest with the change: a rerun of the same reading is a job of the shared guest queue.
 
 **Not read:** any system; two threads at once (a callback on another processor beside a request; the cancel routine and an ender truly at once; a removal landing between the core's open and its record; a DPC of an old port running late after the device was reused, or of an old session after a close and an open; two line changes at once): the test runs one thread, so these rest on the code as written (record 0038, sections 4 and 5.4); the real serial core and WDM host under the side (their own suites, `docs/testing/serial-engine.md` and the URB adapter's); NT 3.1 to 4.0's programs and `serial.sys`'s own behaviour; `WDMHOST.SYS` loading the image. Each is a job of the shared guest queue (NT 4.0 and NT 3.51 with QEMU's FTDI adapter, NT 4.0 with a PL2303 by `chipemu.py`; record 0038, section 7), none read yet in a guest. The text check was not run on this branch.
+
+The upper-side corrections in record 0038 were read on the build host.
+Before the changes, the handflow limit checks failed in `rdcusrtn` and the
+new request checks failed in `rdcusrwt`. After the changes, `rdcusrtn`
+passed 134 checks and `rdcusrwt` passed 2639 checks on each of three builds.
+The test exercised the receive threshold and rejected mask, synthetic modem
+levels, transmit hold and release, error counts and their clearing, and refusal
+of manual line changes under handflow. The unsupported IOCTL responses
+were checked at the request entry.
+
+## Parity waits and receive statistics
+
+The host waits combine EV_ERR with EV_PERR, then wait for EV_PERR
+alone. Framing, overrun and parity satisfy EV_ERR. Parity leaves the
+printer-error-only wait pending. A receive above the 80 percent mark
+does not signal a second RX80FULL until the ring crosses it again.
+The receive statistics count the two payload bytes both before and
+after the read consumes them.
+
+## XOFF count and status insertion
+
+The host sends an earlier write before the XOFF byte, queues a second
+counter and checks a counter behind a pending immediate character. It
+checks countdown after transmit completion, finite timeouts including
+the maximum value, a zero timeout, interruption by a later write,
+cancellation, transmit abort and removal. It cancels a separate write
+while the XOFF transfer is in flight and checks that the byte is sent.
+The receive count skips consumed XON and XOFF bytes and includes
+inserted status and quoted escape bytes. Cleanup closes admission to
+reads, writes, waits and counters until the next open.
+
+The receive vectors check modem changes, line errors and a quoted escape
+byte. FTDI status follows the packet boundary, and parity and framing
+carry their affected data bytes. A BREAK quotes a final NUL. The host
+also checks synthetic overruns and rejects SET_CHARS when either flow
+character equals the escape byte. CDC status comes from separate
+notifications and takes effect in the stream as of arrival. The core host
+test carries two FTDI packets in one transfer, holds delivery partway
+through the first packet, then checks its compacted length and the
+position of the second packet's status and a standalone status packet.
+
+The NT host suite passed 134 helper, 2,225 VCOMM and 3,832 driver
+checks in each of its three configurations. Its altered-copy run
+caught all 91 copies, including the break on a nonzero packet tail,
+the counter left pending on transmit abort and flow characters
+equal to the escape byte. The serial core host suite passed 2,805
+engine checks in each of its three configurations. The copy that
+keeps the unfiltered FTDI packet length failed three checks.
+
+## Native NT multi-channel PnP
+
+The host cases exercise a child STOP with a queued read and a status
+callback during close. The number lock is free at request completion
+and core close. START restores the COM link before the old file closes.
+The old file cannot read, and its close leaves the link present. A
+native NT parent QUERY_STOP is vetoed while child ports are started,
+with and without open files. CANCEL_STOP leaves the live links and
+sessions active. After all children have stopped, the parent accepts
+QUERY_STOP and its STOP/START pair reports the same four PDOs with
+their links still withdrawn. The cases check that both accepted child
+PnP queries block creates, that cancelling one leaves the other in
+force, and that a sibling can open.
+
+A failed first USB serial string read is followed by a retry before
+any child is published. A stalling serial request and an empty serial
+descriptor each exhaust the retry. In both cases the native NT parent
+starts, reports the same instance ID as a serial-less adapter at that
+location, and the serial child starts. Two simultaneous four-channel units receive distinct instances, hardware
+keys and COM numbers. An overlapping same-socket replug receives new
+keys while the old PDOs still answer their instance queries. Their old
+files cannot access the replacement sessions. A later same-socket
+replug recovers its saved keys and numbers. Moving a serial-less unit
+changes its keys.
+
+The front-end host run passed 19130 front-end, 134 NT helper and 2632
+VCOMM checks in each of its three builds. It caught all 186 altered
+copies. The copy that discards the location identity reproduces the
+failed parent START. The copy that bypasses the veto fails the parent
+query-stop check.
+
+The busy CREATE vector stops and restarts the child during the retry
+wait. The old CREATE fails and a fresh one opens the restored child.
+The PDO allocation vector fails the only child of a one-port binding
+and the second child of a four-port binding. In both cases START
+returns the allocation status, the binding stops and BusRelations
+returns no serial children. A new START returns the full set.
+A BusRelations query between preparations sees no serial children on
+first START or when restart reclaims a PDO before allocating another.
+On both paths an altered copy that publishes the prepared PDO early
+exposes a partial set to the query.
+
+The COM link vector gives a sibling the first child's saved number
+and checks that each link belongs to its intended FDO. Other cases
+inject a one-shot link allocation failure for a free saved number and
+attempt CREATE through the provisional link during a failing PortName
+write. The allocation failure preserves the saved number for the next
+START. The write failure leaves no link or open session. The altered
+copies try a different number after the allocation failure or admit
+CREATE before the write completes.
+
+The front-end host builds passed 17865 driver checks in each of
+three configurations. All 180 altered copies failed their checks
+across the full run and the focused VCOMM notification rerun.
+
+The admission, COM retry and partial-publication cases passed in all
+three front-end builds, with 18219 driver checks in each. The full suite
+caught all 184 altered copies.

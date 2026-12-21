@@ -13,8 +13,15 @@
  */
 #include "rdcusrpt.h"
 
-/* Quirks by ids; none is known to be needed. */
+/* CDC ACM device exceptions from the cdc-acm device id table. */
 static const struct { AC_U16 Vid, Pid; ULONG Quirks; } g_Quirks[] = {
+    { 0x0870, 0x0001, AC_Q_NO_UNION_NORMAL },
+    { 0x0ACE, 0x1611, AC_Q_SINGLE_RX_URB },
+    { 0x16D8, 0x6512, AC_Q_CLEAR_HALT },
+    { 0x22B8, 0x7000, AC_Q_NO_CAP_LINE },
+    { 0x04E2, 0x1410, AC_Q_IGNORE_DEVICE },
+    { 0x04E2, 0x1412, AC_Q_IGNORE_DEVICE },
+    { 0x04E2, 0x1414, AC_Q_IGNORE_DEVICE },
     { 0, 0, 0 }
 };
 
@@ -51,12 +58,26 @@ static BOOLEAN UcMember(const RDCUCL_DEV_INFO *info, ULONG ifn)
 static void UcStopPorts(RDCUCL_INST *inst)
 {
     ULONG i;
+    UcSharedDrain(inst, TRUE);
     for (i = 0; i < inst->NumPorts; i++)
         UcPortStop(inst->Ports[i]);
     for (i = 0; i < inst->NumPorts; i++)
         while (!UcPortRelease(inst->Ports[i]))
             RdcuClStall(50);
     inst->NumPorts = 0;
+}
+
+/* Work, after the ports are released. The host lock hands off the
+   last reference to whichever of teardown and handback finishes second. */
+static void UcReleaseInst(RDCUCL_INST *inst)
+{
+    RDCUCL_TOKEN t = RdcuClLock(inst->Host);
+    BOOLEAN kept = inst->SharedKept;
+
+    inst->SharedDetached = TRUE;
+    RdcuClUnlock(inst->Host, t);
+    if (!kept)
+        RdcuClMemFree(inst);
 }
 
 static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interface_number,
@@ -67,6 +88,7 @@ static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interfac
     ULONG transfers = 8, size = 4096;
     RDCUCL_STATUS st;
     int nf, k;
+    AC_U16 pid;
 
     (void)interface_number;             /* the set is RDCUCL_DEV_INFO's */
     *out = NULL;
@@ -82,14 +104,21 @@ static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interfac
         goto fail;
     {
         const UCHAR *d = inst->Info.Device;
-        AC_U16 vid = (AC_U16)(d[8] | (d[9] << 8)), pid = (AC_U16)(d[10] | (d[11] << 8));
+        AC_U16 vid = (AC_U16)(d[8] | (d[9] << 8));
+        pid = (AC_U16)(d[10] | (d[11] << 8));
         inst->Quirks = UcLookupQuirks(vid, pid);
         inst->Family = AcChipFamily(vid, pid);
     }
     if (inst->Family == AC_FAM_CDC)
         nf = AcFindFunctions(inst->Info.Config, inst->Info.ConfigLength, inst->Quirks, funcs, AC_MAX_FUNCS);
     else
-        nf = AcChipFindPorts(inst->Family, inst->Info.Config, inst->Info.ConfigLength, funcs, AC_MAX_FUNCS);
+        nf = AcChipFindPorts(inst->Family, pid, inst->Info.Config, inst->Info.ConfigLength, funcs, AC_MAX_FUNCS);
+    if (nf < 0 && (inst->Family == AC_FAM_MCS78 || inst->Family == AC_FAM_MCS77 ||
+                   inst->Family == AC_FAM_MCS7715)) {
+        (void)RdcuClLogLine("rdcusr: unsupported MosChip endpoint layout");
+        st = RDCUCL_E_NOT_SUPPLIED;
+        goto fail;
+    }
     (void)RdcuClConfigGet(host, UC_SET_TRANSFERS, &transfers);
     (void)RdcuClConfigGet(host, UC_SET_SIZE, &size);
     if (transfers < 1 || transfers > UC_IN_MAX)
@@ -102,10 +131,17 @@ static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interfac
         st = UcPortCreate(inst, inst->NumPorts, &funcs[k], transfers, size, &p);
         if (st != RDCUCL_OK)
             break;
+        /* The full configuration also counts interfaces assigned to other cores. */
+        if (inst->Info.ConfigLength >= 9)
+            p->Chip.InterfaceCount = inst->Info.Config[4];
         inst->Ports[inst->NumPorts++] = p;
         st = UcPortOpenPipes(p);
+        if (st == RDCUCL_OK && (funcs[k].Flags & AC_F_SHARED_NOTIFY) && k == 0)
+            st = UcSharedOpen(inst);
+        if (st == RDCUCL_OK && (funcs[k].Flags & AC_F_SHARED_NOTIFY) && k == 0)
+            st = UcPortInit(p, AC_OP_INIT_SHARED);
         if (st == RDCUCL_OK)
-            st = UcPortInit(p);
+            st = UcPortInit(p, AC_OP_INIT);
     }
     if (st == RDCUCL_OK && inst->NumPorts == 0)
         st = RDCUCL_E_NOT_SUPPLIED;     /* no CDC-ACM function or port here */
@@ -117,7 +153,7 @@ static RDCUCL_STATUS SrAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG interfac
     return RDCUCL_OK;
 
 fail:
-    RdcuClMemFree(inst);
+    UcReleaseInst(inst);
     return st;
 }
 
@@ -127,15 +163,17 @@ fail:
 static void SrDetach(RDCUCL_INST *inst)
 {
     UcStopPorts(inst);
-    RdcuClMemFree(inst);
+    UcReleaseInst(inst);
 }
 
 static ULONG SrWork(RDCUCL_INST *inst, ULONG *not_before)
 {
     ULONG i;
     (void)not_before;
+    UcSharedWork(inst);
     for (i = 0; i < inst->NumPorts; i++)
         UcPortWork(inst->Ports[i]);
+    UcSharedWork(inst);
     return RDCUCL_WORK_IDLE;
 }
 
@@ -146,8 +184,8 @@ static void SrDeferred(RDCUCL_INST *inst)
         UcPortTick(inst->Ports[i]);
 }
 
-/* Every port suspended first, then no submit prepared before left on its way:
-   one held past the reset would name a pipe the reset has closed. */
+/* Suspend every port before waiting for calls with a pipe handle so
+   that none can still name a pipe when the device reset closes it. */
 static void SrResetBegin(RDCUCL_INST *inst)
 {
     ULONG i;
@@ -155,6 +193,7 @@ static void SrResetBegin(RDCUCL_INST *inst)
         UcPortSuspend(inst->Ports[i]);
     for (i = 0; i < inst->NumPorts; i++)
         UcPortSettle(inst->Ports[i]);
+    UcSharedDrain(inst, FALSE);
 }
 
 static RDCUCL_STATUS SrResetRestore(RDCUCL_INST *inst)
@@ -168,12 +207,21 @@ static RDCUCL_STATUS SrResetRestore(RDCUCL_INST *inst)
     }
     for (i = 0; i < inst->NumPorts && st == RDCUCL_OK; i++)
         st = UcPortOpenPipes(inst->Ports[i]);
+    inst->SharedPipe = NULL;            /* the reset closed it */
+    if (st == RDCUCL_OK && inst->NumPorts != 0)
+        st = UcSharedOpen(inst);
+    if (st == RDCUCL_OK && inst->SharedPipe != NULL)
+        st = UcPortInit(inst->Ports[0], AC_OP_INIT_SHARED);
+    for (i = 0; i < inst->NumPorts && st == RDCUCL_OK; i++)
+        st = UcPortInit(inst->Ports[i], AC_OP_INIT);
     return st;
 }
 
 static void SrResetEnd(RDCUCL_INST *inst, RDCUCL_STATUS result)
 {
     ULONG i;
+    if (result != RDCUCL_OK)
+        UcSharedDrain(inst, TRUE);
     for (i = 0; i < inst->NumPorts; i++) {
         RDCUSR_PORT *p = inst->Ports[i];
         if (result != RDCUCL_OK) {
@@ -201,22 +249,32 @@ static ULONG SrSuspend(RDCUCL_INST *inst)
         UcPortSuspend(inst->Ports[i]);
     for (i = 0; i < inst->NumPorts; i++)
         UcPortSettle(inst->Ports[i]);
+    UcSharedDrain(inst, FALSE);
     for (i = 0; i < inst->NumPorts; i++)
         UcPortQuiet(inst->Ports[i]);
     tok = RdcuClLock(inst->Host);
     for (i = 0; i < inst->NumPorts; i++)
         if (inst->Ports[i]->KeepMem)
             kept = TRUE;
+    kept = (BOOLEAN)(kept || inst->SharedKept);
     RdcuClUnlock(inst->Host, tok);
     return kept ? 0UL : RDCUCL_SUSPEND_QUIET;
 }
 
-/* As before whatever the hint: a device lost below shows by its transfers'
-   ends and the host's detach (record 0033, question 649). */
+/* Work. Restore the shared registers before admitting MosChip UART
+   replay after a loss of device state. Other bridges keep their existing
+   resume behavior (record 0033, question 649). */
 static RDCUCL_STATUS SrResume(RDCUCL_INST *inst, ULONG hint)
 {
     ULONG i;
-    (void)hint;
+    RDCUCL_STATUS st;
+    if (hint == RDCUCL_RESUME_LOST && inst->SharedPipe != NULL) {
+        st = UcPortInit(inst->Ports[0], AC_OP_INIT_SHARED);
+        for (i = 0; st == RDCUCL_OK && i < inst->NumPorts; i++)
+            st = UcPortInit(inst->Ports[i], AC_OP_INIT);
+        if (st != RDCUCL_OK)
+            return st;
+    }
     for (i = 0; i < inst->NumPorts; i++)
         UcPortResume(inst->Ports[i]);
     return RDCUCL_OK;
@@ -246,8 +304,9 @@ long RdcuSrPortInfo(struct RdcuClInst *inst, unsigned long n, RDCUSR_PORT_INFO *
     d = inst->Info.Device;
     info->Port = p;
     info->Caps = p->Caps;
-    info->Limits = p->Chip.Limits;
+    info->Limits = p->Limits;
     info->Interface = p->Func.CommIf;
+    info->PortIndex = (p->Func.Flags & AC_F_SHARED_NOTIFY) ? p->Func.PortIndex : n;
     info->Family = (unsigned long)inst->Family;
     info->Vendor = (unsigned long)(d[8] | (d[9] << 8));
     info->Product = (unsigned long)(d[10] | (d[11] << 8));

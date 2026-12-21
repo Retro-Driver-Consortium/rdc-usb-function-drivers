@@ -749,6 +749,23 @@ RDCUCL_STATUS RdcuAuClMixer(RDCUCL_INST *inst, ULONG capture, ULONG control,
     return st;
 }
 
+BOOLEAN RdcuAuClHwVolume(RDCUCL_INST *inst)
+{
+    return (BOOLEAN)(inst->Mixer != NULL && inst->Mixer->Render.Map.VolumeMode != UAC_VOL_NONE);
+}
+
+BOOLEAN RdcuAuClGone(RDCUCL_INST *inst)
+{
+    ULONG i;
+
+    if (inst->Gone)
+        return TRUE;
+    for (i = 0; i < inst->Slots; i++)
+        if (inst->Slot[i].Es != NULL && inst->Slot[i].Es->Gone)
+            return TRUE;
+    return FALSE;
+}
+
 void RdcuAuClGains(RDCUCL_INST *inst, unsigned long *gain)
 {
     ULONG n;
@@ -1227,6 +1244,10 @@ static RDCUCL_STATUS AuStart(RDCUCL_INST *inst, const RDCUAU_CL_START *start,
     cfg.Ended = start->Ended;
     cfg.Context = start->Context;
     cfg.RingBytes = start->RingBytes;
+    cfg.TargetMs = start->TargetMs;
+    cfg.GrowMs = start->GrowMs;
+    cfg.LimitMs = start->LimitMs;
+    cfg.Admit = start->Admit;
     /* what the engine would refuse before sending anything, the host's
        ring among it, refused here before the clock or the alternate is
        asked (record 0043, section 12.5) */

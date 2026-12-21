@@ -1,5 +1,5 @@
 RDC USB function drivers (rdc-usb-function-drivers), Retro Driver Consortium
-Release 1 (0.1.9.0), 2026-12-18
+Release 1 (0.2.0.0), 2026-12-21
 
 The USB class drivers of the Retro Driver Consortium for Windows 98 Second
 Edition and later, x86 and x64. They are normally installed by the installer
@@ -45,70 +45,72 @@ these commands, then restart Windows.
 The x86 files are unsigned.
 
 Files (bytes, SHA-256)
-  audio\98-me\rdcuaud.inf          11763  e22957e6b4d146044b2da160e9342b296fc15cf3a9fcdcc550763e982927203d
-  audio\98-me\rdcuaud.sys         134240  6a69a0cf283a3aa731e2ef712b9007bf34a132f510ac1b0607ce044bc2972666
-  audio\nt-x64\rdcuaud.cat          2377  15be5bfec7aec1212199828fcf21b52bb541c5e715f96923e4b0ea6f72c96a52
-  audio\nt-x64\rdcuaud.inf         11763  e22957e6b4d146044b2da160e9342b296fc15cf3a9fcdcc550763e982927203d
-  audio\nt-x64\rdcuaud.sys        172616  877dab4395144dc741187e6314d605b85d5778f83f8e2a35cf1f1b580c303096
-  audio\nt-x86\rdcuaud.inf         11763  e22957e6b4d146044b2da160e9342b296fc15cf3a9fcdcc550763e982927203d
-  audio\nt-x86\rdcuaud.sys        134240  6a69a0cf283a3aa731e2ef712b9007bf34a132f510ac1b0607ce044bc2972666
-  cdc\nt-x64\rdcucdc.inf            9625  ec84d5a20e309b73b0557d5caaa729282431afb83bb4efbc9ca51f7076742146
-  cdc\nt-x86\rdcucdc.inf            9625  ec84d5a20e309b73b0557d5caaa729282431afb83bb4efbc9ca51f7076742146
-  cdc\nt-x86\rdcucdcm.inf           8450  1a75bde22040b26909117940c1811cd26645202112d0dd997ba7a49e21bbb8ec
-  floppy\98-me\rdcuflp9.inf         1332  e331962333c837f4098984702b0e39cb87803a828a6e2abcf2e38fb997f88a27
-  floppy\98-me\rdcuflpm.inf         1240  c0fbbc532e0bec6b6a82126d04ffe36726392a7b314e77ebfa8e057b48d937f3
-  floppy\nt-x64\rdcuflpn.inf        1291  ee194bc7cda3e738538e586f154529a6bb74c298da2073f3a1157232019cf0d6
-  floppy\nt-x86\rdcuflpn.inf        1291  ee194bc7cda3e738538e586f154529a6bb74c298da2073f3a1157232019cf0d6
-  gamepad\98-me\rdcupad.sys        27136  243acdf1f3eb9801136a86f12826d66de2ca53f769f8e12a07e2743ea8848861
-  gamepad\98-me\rdcupad9.inf       11079  a831e0ba3ba57730e2a73025a39c1c6ba06b229143b71788b26a7f927112bea6
-  gamepad\nt-x64\rdcupad.cat        2379  3d50a5ea5529eea02382d66f2cee653e531630e1b02ff6870992ea53f9062abc
-  gamepad\nt-x64\rdcupad.sys       36936  257660d852eac5eb3fe0f646dddd74f15de5618c5dbe6cbd9f6fd6167bf29090
-  gamepad\nt-x64\rdcupadx.inf       7889  05bd9ad544858764b3ebab81794cf79f524328cfb4fcf2e9c771ba53d21bc659
-  gamepad\nt-x86\rdcupad.sys       27136  243acdf1f3eb9801136a86f12826d66de2ca53f769f8e12a07e2743ea8848861
-  gamepad\nt-x86\rdcupad2.inf      11063  5e627df5bff27912f9ed3de3a343678dbf31f61eefb5b7b7dc3afd9406cbf90c
-  gamepad\nt-x86\rdcupadx.inf       7889  05bd9ad544858764b3ebab81794cf79f524328cfb4fcf2e9c771ba53d21bc659
+  audio\98-me\rdcuaud.inf          11763  e011faef7ba02c82817c457dc63a1b911b97682ed9b4f3a02a492c9171921d71
+  audio\98-me\rdcuaud.sys         134848  7d55e7ba5a0c763c02411f131c91d0f955b7cdccb7519da629106ad1b4fdf88b
+  audio\nt-x64\rdcuaud.cat          2377  779d0fce3e320c9f343c7382a45f47af0912c9c8b16e1f205009dc447c5f5403
+  audio\nt-x64\rdcuaud.inf         11763  e011faef7ba02c82817c457dc63a1b911b97682ed9b4f3a02a492c9171921d71
+  audio\nt-x64\rdcuaud.sys        173128  4cc2db88c99af0a7439a5c8c08c197622f08f5321a409ed74900bcd6f018ee15
+  audio\nt-x86\rdcuaud.inf         11763  e011faef7ba02c82817c457dc63a1b911b97682ed9b4f3a02a492c9171921d71
+  audio\nt-x86\rdcuaud.sys        134848  7d55e7ba5a0c763c02411f131c91d0f955b7cdccb7519da629106ad1b4fdf88b
+  cdc\nt-x64\rdcucdc.inf            9625  bbadbbf3eaa9ff69bdd60473bd3957798bea62ed244f97b7d1ed3f5226b62bf0
+  cdc\nt-x86\rdcucdc.inf            9625  bbadbbf3eaa9ff69bdd60473bd3957798bea62ed244f97b7d1ed3f5226b62bf0
+  cdc\nt-x86\rdcucdcm.inf           8450  45a9027122338cefb2d37d4fd870e3572720ca49993355ed9b35ff2ae5edaa3e
+  floppy\98-me\rdcuflp9.inf         1332  87251df6443b9cb94de15eadb26b720d2df1aef844a4a9affa3b2f201ad1c683
+  floppy\98-me\rdcuflpm.inf         1240  5cf695ef7f0d28c3707732d1277e6b0964fe5921bcfe3277a60bbbb2e09b1400
+  floppy\nt-x64\rdcuflpn.inf        1291  9ac389c173d370d6b475f0d56e66f05e08149b8fc2700672d9fb237aa54417e3
+  floppy\nt-x86\rdcuflpn.inf        1291  9ac389c173d370d6b475f0d56e66f05e08149b8fc2700672d9fb237aa54417e3
+  gamepad\98-me\rdcupad.sys        27136  a0af4c1ac0f9640efea8bd5cc9fa235fb586fd12c0512bee6d6a0d77f2991fdd
+  gamepad\98-me\rdcupad9.inf       11079  2ca0b9c3a3fd27e81805667bd736e8f6d639d1d406f4b0c5c9ed11a3c8f8b7e4
+  gamepad\nt-x64\rdcupad.cat        2379  578fd414d21383a61d509e430acd1aa3ffba4bea0c9e77875e418e7b275474b7
+  gamepad\nt-x64\rdcupad.sys       36936  db4c7a35fd63ebe56e30e5a5a229feadf21cb7e665f9d4d9c8c7acc9e5973350
+  gamepad\nt-x64\rdcupadx.inf       7889  db931cf0b0997a3406dad41026513dd796e4139215d9b250aff4817d50594ab3
+  gamepad\nt-x86\rdcupad.sys       27136  a0af4c1ac0f9640efea8bd5cc9fa235fb586fd12c0512bee6d6a0d77f2991fdd
+  gamepad\nt-x86\rdcupad2.inf      11063  f8cdc9d7b5c9d92e2763682d055d2a226c8bc216abe7b50ff2a2e5a91ae58c2d
+  gamepad\nt-x86\rdcupadx.inf       7889  db931cf0b0997a3406dad41026513dd796e4139215d9b250aff4817d50594ab3
   LICENSE                          18431  189b1af95d661151e054cea10c91b3d754e4de4d3fecfb074c1fb29476f7167b
   LICENSE-docs.md                   1705  7732c021c65850fa5eacc828dca5987004720bb7df4038a12b6c5f251e759946
-  midi\98-me\rdcumidi.inf           5356  52225fdb29d828026632ee9d4f39038160b156c023f01ecef02fcb7f803dbc21
-  midi\98-me\rdcumidi.sys          58944  186096577d59dcf039fd05c12ecb5553d0113380b7962c4212e4a48a508bc48f
-  midi\nt-x64\rdcumidi.cat          2381  25f907264e979a58bd75382cbe10b0226cfbcc779541ab2737655b02f21ad671
-  midi\nt-x64\rdcumidi.inf          5356  52225fdb29d828026632ee9d4f39038160b156c023f01ecef02fcb7f803dbc21
-  midi\nt-x64\rdcumidi.sys         71752  2ff543bf030409c9218cda837623ac9ed5ee6a1cae089d188d0a19502853d382
-  midi\nt-x86\rdcumidi.inf          5356  52225fdb29d828026632ee9d4f39038160b156c023f01ecef02fcb7f803dbc21
-  midi\nt-x86\rdcumidi.sys         58944  186096577d59dcf039fd05c12ecb5553d0113380b7962c4212e4a48a508bc48f
-  network\nt-x64\rdcurnds.inf       2873  964813e7ef5affc7a3fa4f7d314a88ca0180522c292dbbaa4fba878690b581ee
-  network\nt-x86\rdcurnds.inf       2873  964813e7ef5affc7a3fa4f7d314a88ca0180522c292dbbaa4fba878690b581ee
-  printer\98-me\rdcuprmn.dll       28672  ed84d7312a813775ee97c72303d9333c8a871c6368c751a69bf5c5a54296347d
-  printer\98-me\rdcuprn.inf         2655  ae0ab63f7b0be92a7cf2dfe179d2b2de40df8f6ccd57b745c385ed5eb8785c9e
-  printer\98-me\rdcuprn.sys        47968  70fcc016343e2d952b9551e8a39424c4bcf64733dd1cefcf37d5f415ae2c4860
-  printer\98-me\rdcuprnm.inf        1114  3a8a677e599011d7285b10dc92798c261063753dc630b1b1e247b35615b42990
-  ptp\98-me\rdcuptpm.inf            1965  c796250918fb94bf540b8b0be8c5fa86418888644695073b22bd75e164938a7d
+  midi\98-me\rdcumidi.inf           5356  b06503725db763c5431463c1a91f10a42075f8b4b3a0aad3f844ccbe15c453aa
+  midi\98-me\rdcumidi.sys          58944  81d4b7002607a638c6f25bb96358855e68e8013f979e93c4d19f27e7f9cbf059
+  midi\nt-x64\rdcumidi.cat          2381  95c73bcbc0cfc3a9c1a03b2a714c2f78d4fe7d587a9342bbb75f22c280f5772a
+  midi\nt-x64\rdcumidi.inf          5356  b06503725db763c5431463c1a91f10a42075f8b4b3a0aad3f844ccbe15c453aa
+  midi\nt-x64\rdcumidi.sys         71752  7c0326e79644ed2b8f180bab588dddaf97c4b12b5f2769dcfb0166b8f58a0ae9
+  midi\nt-x86\rdcumidi.inf          5356  b06503725db763c5431463c1a91f10a42075f8b4b3a0aad3f844ccbe15c453aa
+  midi\nt-x86\rdcumidi.sys         58944  81d4b7002607a638c6f25bb96358855e68e8013f979e93c4d19f27e7f9cbf059
+  network\nt-x64\rdcurnds.inf       2873  13ef94a5dc02e8d6d5d087104836960a2d3970ec88385d89f67f00b82f1b3fc6
+  network\nt-x86\rdcurnds.inf       2873  13ef94a5dc02e8d6d5d087104836960a2d3970ec88385d89f67f00b82f1b3fc6
+  printer\98-me\rdcuprmn.dll       28672  2e69584739b7172e8bfe337c35a9b159a0395b2cfa3dda9772e9bd6fe626ab04
+  printer\98-me\rdcuprn.inf         2655  8029e17dd462b44a2be701c2a02be209c968909718fc9c6143114fb400ac1a69
+  printer\98-me\rdcuprn.sys        48000  6d034e57e9be23d5b77ebe6eba5f02a58829684214539a89557a74f8ab5901ec
+  printer\98-me\rdcuprnm.inf        1114  2c1d8379d446c3b3083a7d4f80fced6a09ce7cc9ab5a813ad6a5b885c5d00899
+  ptp\98-me\rdcuptpm.inf            1965  0200bf4959a449b76cc0793a08fe6393f6173f4a977570d2322c5c2c84383367
   rdc-usb-function-drivers.cer       936  f1184b06ba9b03804bcb20a1df0a4519831e3a20f03524665face9be7fdd1904
-  README.md                         9698  87d64e798bb671f5117d92678785db28edecbf0f4ee291648a935b15fe11c207
-  release-notes.md                 39449  dd4fc534efed374126a028b124b34cb1ac1b6d045a1938defa4504b94984f19d
-  serial\98-me\rdcuser.sys         76256  47e18292856a8986e7518131a0ffb170e6906e29f05bc260d841f8be29b6616a
-  serial\98-me\rdcuser9.inf        11967  b86b4cd003751bfdf4b225e4ca1305377a0468817cff7f54f96174bfaca386d6
-  serial\nt-x86\rdcuser.sys        76256  47e18292856a8986e7518131a0ffb170e6906e29f05bc260d841f8be29b6616a
-  serial\nt-x86\rdcuser2.inf        2644  6c455f0576182aed08079b81a9271cf06aa8b1b10a28e7b76ab5da84f8d46b2b
-  storage\98-me\rdcumsc.inf         3899  f7edb5a3e456c225693a51f6158de29b0d3b29c78ea04ab0e6cce78e23c0eacb
-  storage\98-me\rdcumsc.sys       253792  1c9b697d235a86bf4dd18f955d2f3524d547d61bb71911bcb037dac364494281
-  storage\98-me\rdcumsio.inf        2004  4e86e6def19356bc002ccb10e88664c145cfbf1a4670f32d4a74d9683f6e6c6f
-  storage\98-me\rdcumsio.pdr       15251  8b082f7e8274bdbc27123b4549c96b8a44a6b392a32144c5391290052922880a
-  storage\98-me\rdcurtsm.inf        2692  9672099a615be0fd8dcf528050291ea78c07b9c036ea7cfc6799ca3e22a8867a
-  test\uac1\98-me\rdcuuac1.inf      4085  6232ae02838f41aec28277de7dd68b77a788821e67cddcc90153bd753ab9c2b1
-  test\uac1\98-me\rdcuuac1.sys     68928  5c9ebaec43b5f3b00f52aa800b92a36febf7982f3aa8d152c6314898d21f9fdf
+  README.md                         9898  c8278dc74f7e28cf27746fba3a877196ea6e7cf063aeaf8256c356812065aae4
+  release-notes.md                 41545  94f88ef6137bd08db83180c3dc78efa5bd252bc585cb777b8f18801b6215fde4
+  serial\98-me\rdcuser.sys        119232  b64edec69587c82f70aacd36116b658de575368fdf87889233f2ac16f515a729
+  serial\98-me\rdcuser9.inf        15072  ffa8f841b358eb3e926892f3b427d1851a8993d076d7dfaefb6834ed347b0695
+  serial\98-me\rdcusrpd.vxd         6821  2c12136d9f3ce7e1078610a3a3ad98d7b79068bf69dd92b21c501830de836d6c
+  serial\nt-x86\rdcuser.sys       119232  b64edec69587c82f70aacd36116b658de575368fdf87889233f2ac16f515a729
+  serial\nt-x86\rdcuser2.inf        2795  f1aaf723ef68040eb7deadc220aec9b0ed69b552c5b21582a15f69bd3e6b0ee2
+  serial\nt-x86\rdcuserc.inf        1145  c2b38a7127edcf6bd0c106658ff36ba73e829e305c706d942080e7d6bb31f40e
+  storage\98-me\rdcumsc.inf         3899  5fe177b68221ba683ff5dfea879fa8c5a493f756083319fe5dd9a1fca23c9f07
+  storage\98-me\rdcumsc.sys       253888  ec11595ea86f320576d373e7263876b8d6adeb7c3011f5f8465f27e448eeb7c9
+  storage\98-me\rdcumsio.inf        2004  b316cbe732e1f315b975df0a1c3af26c322ec32ea0bb02feae663fde009cfaac
+  storage\98-me\rdcumsio.pdr       15251  81d3d27c0841adca639277e8ad6d250dbdf3781388368ae67eb6ec683d7f6c3c
+  storage\98-me\rdcurtsm.inf        2692  be0a88095aee7718a16ebbd1babfd1ecb1a3c3a79726408e9a7bf594063a9abc
+  test\uac1\98-me\rdcuuac1.inf      4085  e44c0cc575b1ae66f8183761f703893b0f94297a26fa2b35c66ae1e74104ae57
+  test\uac1\98-me\rdcuuac1.sys     68928  7ddd7a5e607d8f7d57d6f2b0322bc648e31743dc9d5550b0a8b1499d62c22be0
   test\uac1\98-me\README.TXT        1330  7a6ee9402a5f10010a28c92a88599a5fd7bb9ec3bf2fbb9151b38134553f006c
-  tools\rdcucam.exe                28672  20a98963655320259ac7977ce923df29f7a355f0d02e5497efe7056bd6479ab5
-  uas\98-me\rdcuas.inf              5968  e8045a6448e6a4379eabea958079b25468dbf40224b05b4e2f314c41814971a7
-  uas\98-me\rdcuas.sys            195168  f5bd30a5670f76ff7a055cd37d3bb47c39a9df50725aecc1a55668d5e738b484
-  uas\98-me\rdcuasio.inf            2089  6253ba9a67a834c2058be130cd96f5934833c8f0bddbf93b4fa994cebaf33671
-  uas\98-me\rdcuasio.pdr            7849  bc3570f50d7deb88ea56305af62c98066ad8d4dc318a6c178c2de4a21bc05d21
-  uas\nt-x64\rdcuas.cat             2373  184fecca947f32ba65bd238fb120518a47d9369d9db9d4a1ca6a6d97c9c8e493
-  uas\nt-x64\rdcuas.inf             5968  e8045a6448e6a4379eabea958079b25468dbf40224b05b4e2f314c41814971a7
-  uas\nt-x64\rdcuas.sys           144968  db3f326c00723ff9eba6b38d4b49e963e4156474a1ad4f62d373415d57588cbd
-  uas\nt-x86\rdcuas.inf             5968  e8045a6448e6a4379eabea958079b25468dbf40224b05b4e2f314c41814971a7
-  uas\nt-x86\rdcuas.sys           195168  f5bd30a5670f76ff7a055cd37d3bb47c39a9df50725aecc1a55668d5e738b484
-  video\98-me\rdcuvdu.sys          62208  48ba232cc4bb6ac1f4fedb8b4d3ad4abd1b6fd3f568d6b7c842cccd2840a7eb1
-  video\nt-x86\rdcuvdu.sys         62208  48ba232cc4bb6ac1f4fedb8b4d3ad4abd1b6fd3f568d6b7c842cccd2840a7eb1
+  tools\rdcucam.exe                28672  20417c1731d29d1a77ed72f42af42837e416c367e716a5887dcc71221ded2665
+  uas\98-me\rdcuas.inf              5968  610f0563dc06363ff6c3d12837fb4a58111d785abc33f7f6fccf84e1ca2a6bc8
+  uas\98-me\rdcuas.sys            195296  6db84d2d09e3095927067ce67978f1a03038a1401f28c4c5441c975822466312
+  uas\98-me\rdcuasio.inf            2089  78191151c4e10c9bce3a3add105a4e3b9996deaf62d56b07f71411f90b195604
+  uas\98-me\rdcuasio.pdr            7849  54ed181662c1729c9b72ca6a65393d3dc6ee0de4e4e0f70362af657f2ef5e21d
+  uas\nt-x64\rdcuas.cat             2373  9c276866b53bd02896d4e9163742e4f4c694a5971c7843ece113763a83307099
+  uas\nt-x64\rdcuas.inf             5968  610f0563dc06363ff6c3d12837fb4a58111d785abc33f7f6fccf84e1ca2a6bc8
+  uas\nt-x64\rdcuas.sys           144968  47fa6a6168a07aca51e4bc59137363a5d4e6fd2905f334a5cc99ab66322be465
+  uas\nt-x86\rdcuas.inf             5968  610f0563dc06363ff6c3d12837fb4a58111d785abc33f7f6fccf84e1ca2a6bc8
+  uas\nt-x86\rdcuas.sys           195296  6db84d2d09e3095927067ce67978f1a03038a1401f28c4c5441c975822466312
+  video\98-me\rdcuvdu.sys          62208  fee3fa2992601899d6f53ff897a40c9e0c2a0705dfbe245df969bce5fa9c5050
+  video\nt-x86\rdcuvdu.sys         62208  fee3fa2992601899d6f53ff897a40c9e0c2a0705dfbe245df969bce5fa9c5050
 
 Copyright (c) 2026 Retro Driver Consortium. GPL-2.0-or-later; documents CC BY 4.0 (LICENSE, LICENSE-docs.md).

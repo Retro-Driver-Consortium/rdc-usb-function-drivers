@@ -109,13 +109,6 @@ AC_U32 AcCh341DivisorLimited(AC_U32 rate)
     return CxDivisorValue(rate, 1);
 }
 
-/* BREAK only where the part's BREAK register answers. A restricted part has
-   none; Linux sends a simulated break there, which this module does not. */
-static int CxBreak(const AC_CHIP *c)
-{
-    return !(c->Flags & AC_CF_CHLIMIT);
-}
-
 static void CxLimits(AC_CHIP *c)
 {
     if (c->Part < CH341_VER_LCR) {
@@ -336,6 +329,24 @@ static int CxStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
             return AC_STEP_DONE;
         return CxModem(c, s, value);
     case UCOP_BREAK:
+        if (c->Flags & AC_CF_CHLIMIT) {
+            /* A NUL in 8N1 holds the line low for nine bit times. */
+            if (!value)
+                return AC_STEP_DONE;
+            if (*step == 0)
+                return CxDivisor(c, s, CH341_MIN_BPS);
+            if (*step == 1 && ok && c->Part >= CH341_VER_LCR)
+                return CxLine(c, s, 8, 0, 0);
+            if (*step <= 2 && ok) {
+                *step = 2;
+                s->Value = (9000 + CH341_MIN_BPS - 1) / CH341_MIN_BPS;
+                return AC_STEP_TX_ZERO;
+            }
+            if (*step < 3)
+                *step = 3;              /* restore even after a timed-out write */
+            Lc(data, &lc);
+            return CxCodingX(c, *step - 3, &lc, s);
+        }
         /* Read LCR and BREAK, clear BREAK and the transmitter, write both back. */
         if (*step == 0)
             return Send(s, T_VENDOR_DEV_IN, CH341_REQ_READ_REG,
@@ -362,6 +373,8 @@ static int CxStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
            can be refused by a full queue. A failed read writes nothing. */
         if (*step == 0)
             return CxModem(c, s, 0);
+        if (c->Flags & AC_CF_CHLIMIT)
+            return AC_STEP_DONE;
         if (*step == 1)
             return Send(s, T_VENDOR_DEV_IN, CH341_REQ_READ_REG,
                         (AC_U16)(CH341_REG_LCR << 8 | CH341_REG_BREAK), 0, 2);
@@ -380,5 +393,5 @@ static int CxStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U32
 
 const RDCUSR_MODULE RdcuSrCh34x = {
     AC_FAM_CH341, 0, 0, 0, g_Ids,
-    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, CxBreak, 0
+    CxSetup, CxStep, 0, 0, CxNotify, 0, 0, 0, 0, 0, 0
 };

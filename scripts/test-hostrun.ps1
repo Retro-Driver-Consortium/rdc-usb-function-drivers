@@ -61,6 +61,9 @@ try {
 
     # A program past its time, with a sibling that must live.
     $sibling = Start-Process -FilePath $ping -ArgumentList "-n", $mark, "127.0.0.1" -PassThru -WindowStyle Hidden
+    # The pings there are before the program runs; one that is new afterwards, and still running, is the program's child.
+    # (No process query by command line: a network logon is refused WMI.)
+    $pingsBefore = @(Get-Process -Name ([System.IO.Path]::GetFileNameWithoutExtension($ping)) -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $text = @(Invoke-HostTestImage $cmd -RdcuTimeoutSec 4 /d /c "echo partial&$ping -n $mark 127.0.0.1 >nul")
     $clock.Stop()
@@ -68,7 +71,7 @@ try {
     Check "the kill comes at the time, not at the program's end" ($clock.Elapsed.TotalSeconds -lt 60)
     Check "a killed program leaves a TIMED OUT line last" ($text.Count -gt 0 -and $text[$text.Count - 1] -match "^TIMED OUT after 4 seconds: ")
     Check "the killed program's partial output is kept" (@($text | Where-Object { $_ -eq "partial" }).Count -eq 1)
-    Check "the kill takes the program's child with it" (@(Get-CimInstance Win32_Process -Filter "Name='PING.EXE'" | Where-Object { $_.CommandLine -like "*-n $mark*" -and $_.ProcessId -ne $sibling.Id }).Count -eq 0)
+    Check "the kill takes the program's child with it" (@(Get-Process -Name ([System.IO.Path]::GetFileNameWithoutExtension($ping)) -ErrorAction SilentlyContinue | Where-Object { $pingsBefore -notcontains $_.Id -and $_.Id -ne $sibling.Id -and -not $_.HasExited }).Count -eq 0)
     Check "the kill leaves another program alone" (-not $sibling.HasExited)
 
     # The longer time wins when the program takes a few seconds.

@@ -32,6 +32,16 @@
 #define AC_FAM_CP210X  3
 #define AC_FAM_CH341   4     /* the CH340 and CH341, written here (question 211) */
 
+#define AC_FAM_MCT     5
+#define AC_FAM_BELKIN  6
+#define AC_FAM_ARK     7
+#define AC_FAM_OTI     8
+#define AC_FAM_FINTEK  9
+#define AC_FAM_MCS78  10
+#define AC_FAM_MCS77  11
+#define AC_FAM_EXAR   12
+#define AC_FAM_MCS7715 13
+
 /* Parts (AC_CHIP.Part) */
 #define AC_FT_AM     1
 #define AC_FT_BM     2
@@ -41,6 +51,7 @@
 #define AC_FT_4232H  6
 #define AC_FT_232H   7
 #define AC_FT_X      8
+#define AC_FT_SIO    9
 
 #define AC_PL_H      1
 #define AC_PL_HX     2
@@ -48,7 +59,7 @@
 #define AC_PL_TB     4
 #define AC_PL_HXD    5
 #define AC_PL_G      6
-#define AC_PL_PROBE  7       /* TA/TB or G: decided by the 0x8080 read */
+#define AC_PL_PROBE  7       /* earlier part or G: decided by the 0x8080 read */
 
 /* CP210x: Part is the part number GET_PARTNUM returns (0 = not read).
    CH341: Part is the version READ_VERSION returns (0 = not read). */
@@ -63,10 +74,14 @@
 #define AC_CP_2102N_20 0x22
 
 /* Operations the SYS adds to the VxD's UCOP_* (ucif.h). */
-#define AC_OP_INIT   0x101   /* FDO start, synchronous, before the ports run */
+#define AC_OP_INIT   0x101   /* synchronous at attach and after device reset */
 #define AC_OP_OPEN   0x102   /* each Attach, at the head of the FIFO */
 #define AC_OP_CLOSE  0x103   /* each Detach, after the DTR drop */
-#define AC_OP_POLL   0x104   /* CP210x modem status, every 100 ms while open */
+#define AC_OP_POLL   0x104   /* modem status, every 100 ms while open */
+#define AC_OP_POLL_MSR 0x107
+#define AC_OP_POLL_LSR 0x108
+#define AC_OP_INIT_SHARED 0x106 /* once at attach and after device state loss */
+#define AC_OP_RX_FLOW 0x105  /* Value: host receive is backed up */
 
 /* AC_CHIP.Flags */
 #define AC_CF_CTSFLOW 0x01   /* UCOP_FLOW bit 0: transmit held by CTS */
@@ -86,6 +101,7 @@ typedef struct AC_CHIP {
     AC_U8  Family;
     AC_U8  Part;
     AC_U8  Iface;        /* bInterfaceNumber of the port (CDC: CommIf) */
+    AC_U8  InterfaceCount; /* bNumInterfaces, supplied before AC_OP_INIT */
     AC_U8  Channel;      /* FTDI wIndex low byte: 0, or 1 + interface */
     AC_U8  Flags;
     AC_U8  Stalled;      /* the previous step's transfer ended in a STALL (set by the core) */
@@ -98,6 +114,12 @@ typedef struct AC_CHIP {
     AC_U16 LastState;    /* the state last reported (FTDI, CP210x) */
     AC_U8  PlLine[7];    /* PL2303: the line coding the part has */
     AC_U8  PlNext[7];    /* PL2303: the one being sent */
+    AC_U16 Pid;
+    AC_U16 OutLimit;     /* optional maximum bytes in one OUT transfer */
+    AC_U16 UartDivisor;
+    AC_U8  UartLcr, UartMsr, LinePending, UartDlab, RxPoll;
+    AC_U8  RxThrottled;
+    AC_U8  UartAux;     /* a register value kept across setup steps */
     UCIF_LIMITS Limits;
 } AC_CHIP;
 
@@ -126,18 +148,18 @@ void   AcChipSetup(AC_CHIP *c, int family, const AC_U8 *dev, AC_U8 iface,
                    AC_U16 inMax);
 
 /*
- * A chip's ports: every interface at alternate setting 0 with a bulk IN and
- * a bulk OUT endpoint, in interface order. Fills up to `max` functions
- * (CommIf = DataIf, AC_F_COMBINED, Caps AC_CAP_LINE | AC_CAP_BREAK, the
- * interrupt IN as NotifyEp); returns the count or -1 if malformed.
+ * Finds the functions of a bridge. A layout module uses the product ID
+ * and returns a complete group in channel order, or -1 if the layout
+ * is malformed, unsupported or will not fit. Other modules use the
+ * interface order and fill up to max functions. Any context.
  */
-int    AcChipFindPorts(int family, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max);
+int    AcChipFindPorts(int family, AC_U16 pid, const AC_U8 *cfg, AC_U32 len, AC_FUNC *out, int max);
 
 /* AcChipStep results */
 #define AC_STEP_DONE   0     /* the operation is finished */
 #define AC_STEP_SEND   1     /* send *s, then call again with *step + 1 */
 #define AC_STEP_STATE  2     /* ORed in: *state is a new SERIAL_STATE */
-#define AC_STEP_FAIL   4     /* ORed in with DONE, at AC_OP_INIT alone: the part could not be set up, the port is not started */
+#define AC_STEP_FAIL   4     /* terminal failure: the port cannot safely transfer */
 
 /*
  * The step generator. For operation `op` (UCOP_* or AC_OP_*) with `value`
@@ -153,11 +175,9 @@ int    AcChipStep(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data,
                   AC_SETUP *s, AC_U16 *state);
 
 /*
- * Receive framing, in place: removes the FTDI status bytes from a bulk IN
- * transfer of `len` bytes and returns the data length left (other families
- * return `len`). Stores, in order, a SERIAL_STATE for each packet whose
- * lines changed or whose data came with a line error, up to `max` (the
- * last one then carries the newest lines), and their count in *nstates.
+ * Strip bridge framing from the receive buffer and return the data length.
+ * The module writes up to max SERIAL_STATE readings in order and returns
+ * their count in *nstates. Unframed ports return len.
  */
 AC_U32 AcChipRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates, int max);
 
@@ -166,9 +186,9 @@ AC_U32 AcChipRx(AC_CHIP *c, AC_U8 *buf, AC_U32 len, AC_U16 *states, int *nstates
 AC_U32 AcChipStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len);
 
 /*
- * An interrupt IN transfer: CDC's SERIAL_STATE notifications (as
- * AcNextNotify, for c->Iface) or the PL2303's UART state at byte 8.
- * Same iterator contract as AcNextNotify.
+ * Iterate over interrupt IN notifications. A CDC or bridge state advances
+ * off and returns 1 with *state set. A bridge notification that needs a
+ * control read advances off and returns AC_NOTIFY_POLL. Zero ends the walk.
  */
 int    AcChipNotify(AC_CHIP *c, const AC_U8 *buf, AC_U32 len, AC_U32 *off, AC_U16 *state);
 

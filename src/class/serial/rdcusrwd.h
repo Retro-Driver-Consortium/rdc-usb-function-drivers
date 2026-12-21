@@ -59,4 +59,38 @@ extern const RDCUSR_WD_SIDE RdcuSrNtSide;
    section 7.1; record 0038, section 10). */
 extern const RDCUSR_WD_SIDE RdcuSrVxSide;
 
+struct _DEVICE_OBJECT;
+struct _IRP;
+struct RdcuClDev;
+
+void RdcuSrVwInit(void);
+int RdcuSrVwRequest(void *Device, void *Request, long *Status);
+int RdcuSrVwIsNtChild(struct _DEVICE_OBJECT *Pdo);
+long RdcuSrVwAddChild(struct _DRIVER_OBJECT *Driver, struct _DEVICE_OBJECT *Pdo);
+struct AC_PORT_CHOICE;
+long RdcuSrNtChildStart(const RDCUSR_PORT_INFO *Info, struct AC_PORT_CHOICE *Choice,
+                        struct _DEVICE_OBJECT *Fdo, const unsigned short *Name, unsigned long *Number);
+void RdcuSrNtChildCommit(RDCUSR_PORT *Port);
+int RdcuSrNtChildQuery(RDCUSR_PORT *Port, int Stop, int Query);
+void RdcuSrNtChildStop(RDCUSR_PORT *Port);
+
+/* PASSIVE_LEVEL, from the USB parent's start and unbind. */
+#define RDCUSR_WD_SESSION_ID L'S'
+#define RDCUSR_WD_ADAPTER_ID_CHARS 42
+void RdcuSrVwIdentity(struct _DEVICE_OBJECT *Pdo, struct _DEVICE_OBJECT *Lower,
+                      struct RdcuClDev *Dev, const RDCUSR_PORT_INFO *Info, int MosChannels, int Nt, unsigned short *Id);
+long RdcuSrVwArrived(void *Fe, struct _DEVICE_OBJECT *Fdo, struct _DEVICE_OBJECT *Pdo,
+                     const unsigned short *AdapterId, const RDCUSR_PORT_INFO *Info, int MosChannels,
+                     unsigned long MinPort, int Nt);
+void RdcuSrVwGone(void *Fe, struct _DEVICE_OBJECT *Pdo, int stopping);
+
+/* PASSIVE_LEVEL, when all the native NT children are ready. */
+void RdcuSrVwPublishNt(void *Fe, struct _DEVICE_OBJECT *Pdo);
+
+/* PASSIVE_LEVEL, on the native NT parent's query-stop. */
+int RdcuSrVwNtChildStarted(void *Fe);
+
+/* PASSIVE_LEVEL, before passing the parent's BusRelations request down. */
+long RdcuSrVwRelations(void *Fe, struct _IRP *Irp);
+
 #endif /* RDCUSRWD_H */

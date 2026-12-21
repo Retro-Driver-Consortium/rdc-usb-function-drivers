@@ -116,6 +116,14 @@
    RDCUCL_E_GONE otherwise. */
 extern const RDCUCL_CLASS RdcuUasClass;
 
+/* Work context, lock not held, with the class table Attach lifetime rules.
+ * Pass a successful, unmodified UasAlternate result and the host's current
+ * generation (zero if departed). The host pins the configuration and
+ * serializes attach admission with departure and configuration changes. */
+RDCUCL_STATUS RdcuUasAttachAlternate(RDCUCL_HOST *host, RDCUCL_DEV *dev,
+                                     const UAS_ALTERNATE *alternate,
+                                     ULONG generation, RDCUCL_INST **inst);
+
 #define RDCUUAS_MAX_LUNS        8       /* xHCI98's UAS_MAX_LUNS */
 #define RDCUUAS_INQUIRY_LENGTH  36      /* xHCI98's UAS_INQUIRY_LENGTH */
 #define RDCUUAS_COMMAND_MAX     0x200000UL

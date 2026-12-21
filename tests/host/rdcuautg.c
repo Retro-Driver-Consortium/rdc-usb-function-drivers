@@ -55,18 +55,19 @@ static struct {
     u32 Vol[MX_COUNT], VolCalls;
     int Src;
     u8 Midi[8];
-    int MidiLen;
+    int MidiLen, MidiAnswer;
 } F;
 
 static int FStart(void *ctx, int dir) { (void)ctx; F.Started[dir]++; return F.Refuse; }
 static void FStop(void *ctx, int dir) { (void)ctx; F.Stopped[dir]++; }
 static void FVol(void *ctx, int ctl, u32 lr) { (void)ctx; F.Vol[ctl] = lr; F.VolCalls++; }
 static void FSrc(void *ctx, int src) { (void)ctx; F.Src = src; }
-static void FMidi(void *ctx, const u8 *m, int n)
+static int FMidi(void *ctx, const u8 *m, int n)
 {
     (void)ctx;
     F.MidiLen = n;
     memcpy(F.Midi, m, (size_t)(n < 8 ? n : 8));
+    return F.MidiAnswer;
 }
 
 static const RDCU_AUGL_FUNC Func = { NULL, FStart, FStop, FVol, FSrc, FMidi };
@@ -75,7 +76,7 @@ static s16 Bus[4096 * 2];
 
 static void Begin(void)
 {
-    static const struct aehost host = { Ms, RingAt, NULL, 70, 70, 25, 25, 0 };
+    static const struct aehost host = { Ms, RingAt, NULL, 70, 70, 25, 25, 0, 0, NULL, NULL, NULL };
     aeng_shutdown();
     aeng_init(&host);
     memset(&F, 0, sizeof(F));
@@ -196,7 +197,8 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
     RdcuAuGlDetach(&G);
     CK(F.Stopped[0] == 1 && F.Stopped[1] == 1 && G.Dev.gone);
     CK(R[2].h.flags & RF_GONE);
-    CK(aeng_ctl(id, AC_START, 0) == WINE_OK && !G.Dev.in.running);   /* nothing plays to it */
+    CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV && !G.Dev.in.running);
+    CK(aeng_ctl(id, AC_CLOSE, 0) == WINE_OK);
     Bus[0] = 1;
     RdcuAuGlFill(&G, Bus, 1);
     CK(Bus[0] == 0);
@@ -247,12 +249,19 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
     {
         static const u8 m[3] = { 0x90, 60, 100 };
         CK(aeng_dev_midi(0, m, 3) == WINE_OK && F.MidiLen == 3 && F.Midi[1] == 60);
+        F.MidiAnswer = 1;
+        CK(aeng_dev_midi(0, m, 3) == WINE_BUSY);
+        F.MidiAnswer = 2;
+        CK(aeng_dev_midi(0, m, 3) == WINE_BADFN);
+        G2.Func.MidiOut = NULL;
+        F.MidiAnswer = 0;
+        CK(aeng_dev_midi(0, m, 3) == WINE_BADFN);
     }
     CK(aeng_mix(0, MX_MUTE, 1, 1, &v) == WINE_OK && F.Vol[MX_MASTER] == 0);
-    /* a function that does not start: the engine does not run the direction */
+    /* The glue passes the function's refusal back to the engine. */
     F.Refuse = 1;
     NewRing(3, 0x1000);
-    CK(aeng_open(0, 0, 3, 44100, 16, 2, 0, &id) == WINE_OK);
+    CK(aeng_open(0, 0, 3, 44100, 16, 2, 0, &id) == WINE_BUSY);
     CK(F.Started[0] == 1 && !G2.Dev.out.running);
 
     /* -- a stream kept open while its side went away ---------------------------- */
@@ -262,6 +271,10 @@ RDCU_TEST_MAIN_VOID(rdcuautgBody)
     CK(RdcuAuGlAttach(&G, &info, &Func) == 0);
     NewRing(1, 0x1000);
     CK(aeng_open(0, 0, 1, 48000, 16, 2, 0, &id) == WINE_OK);
+    /* Exercise the direction check while the handle is still live. */
+    G.Dev.caps &= ~WINAC_OUT;
+    CK(aeng_ctl(id, AC_START, 0) == WINE_NODEV);
+    G.Dev.caps |= WINAC_OUT;
     RdcuAuGlDetach(&G);
     info.Rate[0] = 0;                           /* back with its capture side alone */
     CK(RdcuAuGlAttach(&G, &info, &Func) == 0);

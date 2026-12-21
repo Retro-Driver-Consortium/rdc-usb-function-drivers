@@ -23,9 +23,52 @@
 #include "rdcusrac.h"
 #include "rdcusrvh.h"
 
+/* The registry hand-over (record 0038, section 11.2). */
+#define RDCUSR_VX_ENTRY_MAGIC   0x45565352UL /* 'RSVE' */
+#define RDCUSR_VX_ENTRY_VERSION 3UL
+#define RDCUSR_VX_ENTRY_KEY     "Software\\Retro Driver Consortium\\RdcUsbSerial"
+#define RDCUSR_VX_ENTRY_VALUE   "DriverControl"
+#define RDCUSR_VX_BOOT_VALUE    "BootTag"
+
+typedef struct RDCUSR_VX_ENTRY {
+    AC_U32 Magic, Version, Size;
+    AC_U32 DriverControl, IdentityAddress, BootTag;
+    AC_U8 CodeProbe[32];
+} RDCUSR_VX_ENTRY;
+
+/* Stable diagnostic numbers. A, B and C are the operands of the refusal.
+   A null output is allowed. On success only Reason is defined, as zero. */
+typedef struct RDCUSR_VX_WHY {
+    AC_U32 Reason, A, B, C;
+} RDCUSR_VX_WHY;
+
+enum {
+    RDCUSR_VP_ENTRY_SIZE = 1,
+    RDCUSR_VP_MAGIC = 2,
+    RDCUSR_VP_VERSION = 3,
+    RDCUSR_VP_TAG = 4,
+    RDCUSR_VP_CONTROL_RANGE = 8,
+    RDCUSR_VP_IDENTITY_RANGE = 9,
+    RDCUSR_VP_PAGE = 11,
+    RDCUSR_VP_IDENTITY_MAGIC = 24,
+    RDCUSR_VP_IDENTITY_CONTROL = 25,
+    RDCUSR_VP_CODE_PROBE = 29
+};
+
+typedef int (RDCUSR_VXCC *RDCUSR_VX_PAGE_QUERY)(unsigned long page);
+/* Synchronous at Begin and at stub initialization. */
+int RdcuVpCheckEntry(const RDCUSR_VX_ENTRY *entry, AC_U32 bytes, AC_U32 tag,
+                     RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
+int RDCUSR_VXCC RdcuVpFormatEntry(RDCUSR_VX_ENTRY *entry, AC_U32 control, AC_U32 identity,
+                      AC_U32 tag, RDCUSR_VX_PAGE_QUERY present, RDCUSR_VX_WHY *why);
+
+/* WDM error log, callable by the int 20h wrapper. */
+void RDCUSR_VXCC RdcuVwLogRefusal(const char *stage, const RDCUSR_VX_WHY *why);
+void RDCUSR_VXCC RdcuVwLogRegistry(const char *step, AC_U32 result);
+
 /* ---- The side's sizes ------------------------------------------------ */
 
-#define RDCUSR_VX_NAMES        16           /* names one image adds (usbcomv.c UV_NAMES) */
+#define RDCUSR_VX_NAMES        16           /* concurrent ports and sessions (usbcomv.c UV_NAMES) */
 #define RDCUSR_VX_OPS          UCIF_VXD_OPS /* operations kept for the event */
 #define RDCUSR_VX_RX_DEFAULT   16384UL      /* the side's own queues (usbcomv.c 289-291) */
 #define RDCUSR_VX_TX_DEFAULT   65536UL
@@ -70,6 +113,8 @@
 #define RDCUSR_VX_CLRRTS           4UL
 #define RDCUSR_VX_SETDTR           5UL
 #define RDCUSR_VX_CLRDTR           6UL
+#define RDCUSR_VX_RESETDEV         7UL
+#define RDCUSR_VX_GETMAXCOM        9UL
 #define RDCUSR_VX_GETCOMBASEIRQ    10UL
 #define RDCUSR_VX_GETCOMBASEIRQ1   11UL
 #define RDCUSR_VX_SETBREAK         12UL
@@ -99,7 +144,10 @@
 #define RDCUSR_VX_SP_HANDSHAKING   0x0010UL
 #define RDCUSR_VX_SP_PARITY_CHECK  0x0020UL
 #define RDCUSR_VX_SP_RLSD          0x0040UL
+#define RDCUSR_VX_BAUD_115200      0x00020000UL
+#define RDCUSR_VX_BAUD_57600       0x00040000UL
 #define RDCUSR_VX_BAUD_USER        0x10000000UL
+#define RDCUSR_VX_CE_TXFULL        0x00000100UL
 #define RDCUSR_VX_DATABITS_5       0x0001U
 #define RDCUSR_VX_DATABITS_6       0x0002U
 #define RDCUSR_VX_DATABITS_7       0x0004U
@@ -167,7 +215,7 @@ typedef struct RDCUSR_VX_FUNCS {            /* PortFunctions, in its order */
     int (RDCUSR_VXCC *Close)(RDCUSR_VX_PORT *p);
     int (RDCUSR_VXCC *GetQueueStatus)(RDCUSR_VX_PORT *p, RDCUSR_VX_COMSTAT *cs);
     int (RDCUSR_VXCC *ClearError)(RDCUSR_VX_PORT *p, RDCUSR_VX_COMSTAT *cs, AC_U32 *errs);
-    int (RDCUSR_VXCC *SetModemStatusShadow)(RDCUSR_VX_PORT *p, AC_U32 mask, AC_U8 *msr);
+    int (RDCUSR_VXCC *SetModemStatusShadow)(RDCUSR_VX_PORT *p, AC_U8 *msr);
     int (RDCUSR_VXCC *GetProperties)(RDCUSR_VX_PORT *p, RDCUSR_VX_COMMPROP *cp);
     int (RDCUSR_VXCC *EscapeFunction)(RDCUSR_VX_PORT *p, AC_U32 fn, AC_U32 in, AC_U32 *out);
     int (RDCUSR_VXCC *Purge)(RDCUSR_VX_PORT *p, AC_U32 which);
@@ -244,15 +292,25 @@ int RdcuSrVxDecide(int vmm, int nt, int present, unsigned long value);
 
 /* ---- The side's entries (rdcusrvw.c's side table calls them) ---------- */
 
-/* A port of a started function: registered with VCOMM at the first one,
-   given a name, added once (record 0013, questions 181 and 184). Passive,
-   in the start request. */
-void RdcuSrVpArrived(const RDCUSR_PORT_INFO *info, unsigned long minPort);
+/* Passive. Returns the chosen number, or 0. The slot stays closed
+   until the PDO publishes its name. DriverControl then binds the devnode. */
+AC_U32 RdcuSrVpReserve(const RDCUSR_PORT_INFO *info, const AC_PORT_CHOICE *choice);
+/* The Ports child could not be made. Number lock held by the caller. */
 /* No entry of the port admitted from now; returns once those admitted
    have returned. Passive. */
 void RdcuSrVpLeaving(RDCUSR_PORT *port);
+
+/* Query/cancel removal and child disappearance. Neither waits for a
+   session. Parent Leaving still drains admitted calls before Detach. */
+int RdcuSrVpQueryPnp(RDCUSR_PORT *port, int stop, int query);
+void RdcuSrVpChildGone(RDCUSR_PORT *port);
+void RdcuSrVpChildStarted(RDCUSR_PORT *port);
+void RdcuSrVpChildStopped(RDCUSR_PORT *port, int removing);
+void *RdcuSrVwControlChild(unsigned long devnode, RDCUSR_PORT **port);
+int RdcuSrVwRename(void *child, unsigned long number);
+void RdcuSrVwControlDone(void);
 /* The core detached: the name stays with VCOMM, with no port behind it;
-   a close held since Leaving goes on. Passive. */
+   a close deferred before detach goes on. Passive. */
 void RdcuSrVpLeft(RDCUSR_PORT *port);
 
 /* A wait of ms, passive, outside interrupt time (rdcusrvw.c). */
@@ -260,8 +318,6 @@ void RdcuSrVwSleep(unsigned long ms);
 
 /* ---- For the log and the host test ------------------------------------ */
 
-/* 0: not registered yet; 1: registered with reference data; 2: refused. */
-unsigned long RdcuSrVpRegistered(void);
 /* The name of slot n ("" for none) and whether a port is behind it. */
 const char *RdcuSrVpName(unsigned long n, int *bound);
 

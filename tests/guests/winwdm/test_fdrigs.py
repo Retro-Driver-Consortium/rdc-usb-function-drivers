@@ -20,6 +20,7 @@ from unittest.mock import Mock, call, patch
 
 import hubtopo as h
 import run_clswdm as cls
+import serinf
 import stochecks as sc
 import stowdm as sw
 import uasburn as burn
@@ -1572,11 +1573,155 @@ def source_ids(core, windows, model):
     assert re.search(r"\.super\s*=\s*&", (model / "hw/usb/dev-storage.c").read_text())
 
 
+def shipped_serial():
+    usb = r"USB\VID_0403&PID_6001\RDCSERINF"
+    child = r"RDCUSER\PORT\001"
+    target = r"\Device\RdcuSerialPnp00000000"
+    before = "SI db 0|03\nSI snapshot-end"
+    first = "\n".join((
+        "SI node %s|-|USB serial bridge|rdcuser|0|8|0|0|-" % usb,
+        "SI node %s|COM3|USB Serial Port (COM3)|rdcuser|0|8|0|0|%s" % (child, usb),
+        "SI map %s|COM3" % target, "SI link COM3|%s" % target,
+        "SI db 0|07", "SI snapshot-end"))
+    com = ["SI staged RDCUSER2.INF|oem0.inf", "SI staged RDCUSERC.INF|oem1.inf",
+           "SI installed " + usb, "SR GONE-WAIT",
+           "SR GONE-READ ok=0 error=31 got=0 ms=4000",
+           "SR GONE-LINK COM3 absent error=2", "SR GONE-CLOSE ok=1",
+           "SR GONE-SERIALCOMM values=2", "SR GONE-REOPEN-WAIT", "SR GONE-REOPEN ok=1 after=10",
+           "SI disable-open " + child + "|COM3", "SI change held|0|5|0|0|8|0",
+           "SI disable-close 1", "SI change closed|1|0|0|0|0|22"]
+    logs = {"si-before": before, "si-first": first, "si-same": first,
+            "si-other": first, "si-dialogs": "SI dialogs-end"}
+    screen = {"samples": 4, "stage_samples": {"ports-child": 1}, "same_socket": "Port 1", "other_socket": "Port 2",
+              "same_removed": True, "other_removed": True}
+
+    def verify(logs=logs, com=com, screen=screen):
+        result = sw.evaluate("xp", "uhci", "ser-inf", {"com": com, "logs": logs, "host": {"ser-inf": screen}})
+        return {c["check"]: c["verdict"] for c in result}
+
+    full = verify()
+    assert len(full) == 8 and set(full.values()) == {"pass"}, full
+    assert set(verify({}, [], {}).values()) == {"NOT_READ"}
+    assert verify(com=com[:1] + com[2:])["shipped-inf-install"] == "fail"
+    assert verify(dict(logs, **{"si-first": first.replace("|-|USB serial bridge", "|COM3|USB serial bridge")}))[
+        "parent-com-number"] == "fail"
+    assert verify(dict(logs, **{"si-first": first.replace("07", "03")}))["child-com-agreement"] == "fail"
+    assert verify(dict(logs, **{"si-other": first.replace("COM3", "COM4")}))["replug-other-socket"] == "fail"
+    assert verify(com=com + ["SR GONE-SERIALCOMM %s=COM3" % target])["surprise-removal-open"] == "fail"
+    assert verify(com=com[:-3] + ["SI change held|1|0|0|0|0|22"])["disable-open-veto"] == "fail"
+    recovered = com[:-3] + ["SI change held|1|0|1|0|25190666|0",
+                            "SI change recover|1|0|0|0|25190666|0"] + com[-2:]
+    assert verify(com=recovered)["disable-open-veto"] == "pass"
+    assert verify(com=recovered[:-1] + ["SI change closed|1|0|0|0|25190666|0"])[
+        "disable-open-veto"] == "fail"
+    signing = {"kind": "xp-logo", "stage": "first-install", "key": "alt-c", "samples": 2}
+    staging_signing = dict(signing, stage="stage")
+    child_signing = dict(signing, stage="ports-child")
+    parent_wizard = {"kind": "xp-fnh-internet", "stage": "first-install", "key": "esc"}
+    internet, method, finish = [{"kind": kind, "stage": "ports-child", "key": "ret"}
+                                for kind in ("xp-fnh-internet", "xp-fnh-next", "xp-fnh-finish")]
+    answered = [staging_signing, dict(staging_signing), parent_wizard, signing,
+                internet, method, child_signing, finish]
+    covered = dict(screen, dialogs=answered)
+    assert verify(screen=covered)["install-prompts"] == "pass"
+    counts = serinf.facts({"logs": logs, "com": com, "host": {serinf.CASE: covered}})
+    assert counts["parent_signing_prompt_count"] == 3
+    assert counts["child_signing_prompt_count"] == 1
+    assert verify(com=com[:1] + com[2:], screen=covered)["install-prompts"] == "fail"
+    assert verify(screen=dict(screen, dialogs=answered[1:]))["install-prompts"] == "pass"
+    assert counts["child_wizard_run_count"] == 1
+    for excess in ([signing], [child_signing], [internet, method, finish]):
+        assert verify(screen=dict(screen, dialogs=answered + excess))["install-prompts"] == "fail"
+    assert verify(screen=dict(screen, dialogs=[{"kind": "xp-fnh", "samples": 1}]))["install-prompts"] == "fail"
+    assert verify(screen=dict(screen, dialogs=[dict(internet, key="alt-t")]))["install-prompts"] == "fail"
+    assert verify(screen=dict(screen, dialogs=[dict(signing, key=None)]))["install-prompts"] == "fail"
+    assert verify(screen=dict(screen, stage_samples={}, dialogs=[signing]))["install-prompts"] == "NOT_READ"
+    assert verify(dict(logs, **{"si-dialogs": "SI dialog Copy Error\nSI dialogs-end"}))["install-prompts"] == "fail"
+
+    for system in ("2000", "xp"):
+        batch = sw.leg_text("nt", "ser-inf", system)
+        assert "RDCUSRT.INF" not in batch and "system32\\drivers\\RDCUSER.SYS" not in batch
+        assert 'for %%i in (RDCUSER2.INF RDCUSERC.INF) do (' in batch
+        assert batch.index('stage "%XL%') < batch.index("E0 EXIT install 0") < batch.index("E0 WANT plug ser-inf")
+        assert batch.index('install "%XL%') < batch.index("E0 SI-WATCH ports-child") < batch.index("si-first")
+        assert batch.index('install "%XL%') < batch.index("gone %SIPORT%") < batch.index("E0 WANT move ser-inf")
+        assert set(sw.package_files("ser-inf", system)) == {
+            "RDCUSER.SYS", "RDCUSER2.INF", "RDCUSERC.INF", "RDCUSRSS.EXE", "RDCUSRSI.EXE"
+        }
+    print("Shipped serial INF batch and verdict fixtures passed")
+
+
+def shipped_serial_watcher():
+    class Parent:
+        def __init__(self, a):
+            self.a, self.p = a, {}
+            self.qmp, self.layout, self.shots = 49190, "qwerty", None
+            self.note, self.t0 = Mock(), sw.time.time()
+
+        def leg(self, make_watcher):
+            return make_watcher("xp")
+
+    class ModalWatcher:
+        def __init__(self, port, layout, mode, shots, log):
+            self.port, self.layout, self.log = port, layout, log
+            self.capture, self.check_black_screen = Mock(), Mock()
+            self.keep = lambda screen, kind: kind + ".png"
+
+    for system, wizard in (("xp", "xp-fnh-internet"), ("2000", "w2k-fnh-page")):
+        signing, key = serinf.SIGNING_KEYS[system]
+        screens = SimpleNamespace(ModalWatcher=ModalWatcher, window_match=Mock())
+        q = Mock()
+        reading = sw.make_reading(SimpleNamespace(Reading=Parent, screens=screens), q)(
+            SimpleNamespace(guest=system, case=serinf.CASE, controller="uhci"))
+        watcher = reading.leg()
+        def sample(stage, kind, expected_key):
+            if reading.ser_inf_stage != stage:
+                reading.on_line("E0 SI-WATCH " + stage, watcher)
+            matches = {kind: (10, 20)}
+            if kind and kind.startswith("xp-fnh-"):
+                matches["xp-fnh"] = (10, 19)
+            screens.window_match.side_effect = lambda screen, label: matches.get(label)
+            q.send_chord.reset_mock()
+            watcher.look()
+            assert q.send_chord.call_args_list == (
+                [call(watcher.port, expected_key, watcher.layout)] if expected_key else [])
+
+        parent = [("first-install", wizard, "esc"), ("first-install", signing, key)]
+        child = [("ports-child", wizard, None), ("ports-child", signing, key)]
+        if system == "xp":
+            child = [("ports-child", wizard, "alt-t"), ("ports-child", wizard, "ret"),
+                     ("ports-child", wizard, None), ("ports-child", "xp-fnh-next", "ret"),
+                     ("ports-child", "xp-fnh-next", None), ("ports-child", signing, key),
+                     ("ports-child", "xp-fnh-finish", "ret")]
+        for step in parent + child:
+            sample(*step)
+
+        seen = reading.ser_inf_host["dialogs"]
+        if system == "xp":
+            assert [d["kind"] for d in seen] == [wizard, signing, wizard, "xp-fnh-next", signing, "xp-fnh-finish"]
+            assert [(d["stage"], d["keys"]) for d in seen] == [
+                ("first-install", ["esc"]), ("first-install", ["alt-c"]), ("ports-child", ["alt-t", "ret"]),
+                ("ports-child", ["ret"]), ("ports-child", ["alt-c"]), ("ports-child", ["ret"])]
+            assert seen[2]["samples"] == 3 and seen[3]["samples"] == 2
+            for other in ("xp-fnh", "xp-fnh-no-driver"):
+                sample("ports-child", other, "ret")
+            assert reading.ser_inf_wizard_keys == 7
+            for step in range(8):
+                sample("ports-child", None, None)
+                sample("ports-child", "xp-fnh-next", "ret" if step < 5 else None)
+            assert reading.ser_inf_wizard_keys == 12 and "key" not in seen[-1]
+        else:
+            assert [(d["stage"], d["kind"], d.get("key")) for d in seen] == parent + child
+    print("Shipped serial INF watcher fixtures passed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sources", type=Path, nargs=3, metavar=("CORE", "WINDOWS", "MODEL"),
                         help="check hub IDs against these source checkouts")
     args = parser.parse_args()
+    shipped_serial()
+    shipped_serial_watcher()
     storejet()
     topology()
     work = Path.cwd().resolve()

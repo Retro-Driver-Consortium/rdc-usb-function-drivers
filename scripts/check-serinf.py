@@ -3,14 +3,12 @@
 #
 # check-serinf.py - the serial installation files against their sources:
 # src/class/serial/rdcuser9.inf (Windows 98 first edition, Second Edition and
-# ME) and rdcuser2.inf (Windows 2000 and XP, x86), design records 0013 and
-# 0038. Each model section lists exactly the ids its system's part serves:
-# the board ids of usb-wdm-free's boardids.txt and the Uno and the Pico, with
-# the class and manual models, and the rows marked INF in the module tables
-# of src/manufacturer/serial, for the 9x file; the manual model alone in both
-# the NT file's undecorated [Models] (Windows 2000) and [Models.NTx86]
-# (XP, x86). No row marked manual only, no bridge id, board, class or 9x
-# switch in the NT file. rdcucdc.inf's [Models] holds the single-function
+# ME), rdcuser2.inf (Windows 2000 and XP x86 bridges) and rdcuserc.inf
+# (the NT Ports child), design records 0013 and 0038. The 9x models come
+# from boardids.txt, the Uno and Pico, and the module tables. The NT
+# sections hold the manual and MosChip-family bridge models in the
+# MultiPortSerial INF and the child model in the Ports INF.
+# rdcucdc.inf's [Models] holds the single-function
 # boards whole and a composite board's CDC function by &MI_00 where its
 # descriptors fix that function at interface 0; the arduino-esp32 composite
 # boards, whose descriptors compose the interfaces at run time, are listed
@@ -28,7 +26,7 @@
 # board list if supplied. Otherwise the board list comes from Git history.
 # --selftest runs the %key% reading and the split's cases and stops.
 #
-# Exit 0 when both files pass; 1 otherwise.
+# Exit 0 when all three files pass; 1 otherwise.
 import argparse
 import os
 import re
@@ -38,7 +36,28 @@ sys.dont_write_bytecode = True
 from arrival.candidate_history import candidate_bytes
 
 CLASS_GUID = "{4D36E978-E325-11CE-BFC1-08002BE10318}"
-MODULES = ("ftdi/rdcusrft.c", "pl2303/rdcusrpl.c", "cp210x/rdcusrcp.c")
+MULTIPORT_GUID = "{50906CB8-BA12-11D1-BF5D-0000F805F530}"
+PORT_ID = r"RDCUSER\PORT"
+MODULES = ("ftdi/rdcusrft.c", "pl2303/rdcusrpl.c", "cp210x/rdcusrcp.c", "ch34x/rdcusrcx.c",
+           "mct_u232/rdcusrmt.c", "belkin_sa/rdcusrbs.c", "ark3116/rdcusrar.c", "oti6858/rdcusrot.c",
+           "f81232/rdcusrfn.c", "moschip/rdcusrmc.c", "xr_serial/rdcusrxr.c")
+# The accepted device IDs from design record 0013. The INF and module
+# tables can both be edited, so compare them to an independent list.
+BRIDGE_IDS = frozenset("USB\\VID_%s&PID_%s" % tuple(pair.split(":")) for pair in """
+0403:6001 0403:6006 0403:6010 0403:6011 0403:6014 0403:6015 0403:6040
+0403:6041 0403:6042 0403:6043 0403:6044 0403:6045 0403:6048 0403:8372
+04BB:0A03 04E2:1400 04E2:1401 04E2:1402 04E2:1403 04E2:1410 04E2:1411
+04E2:1412 04E2:1414 04E2:1420 04E2:1422 04E2:1424 050D:0103 050D:0109
+050D:1203 0557:2008 0565:0001 056C:8007 05AD:0FBA 067B:2303 067B:2304
+067B:23A3 067B:23B3 067B:23C3 067B:23D3 067B:23E3 067B:23F3 067B:AAA0
+0711:0200 0711:0210 0711:0230 0731:0528 0921:1000 0921:1200 0EA0:6858
+10C4:EA60 10C4:EA61 10C4:EA63 10C4:EA70 10C4:EA71 10C4:EA7A 10C4:EA7B
+18EC:3118 1934:0706 6547:0232 9710:7715 9710:7720 9710:7820 9710:7840
+9710:7843 0557:2011 0557:7820 110A:2210 1A86:5523 1A86:7522 1A86:7523
+1A86:E523 2184:0057 4348:5523 9986:7523
+""".split())
+NT_BRIDGE_IDS = frozenset("USB\\VID_%s&PID_%s" % tuple(pair.split(":"))
+                          for pair in "9710:7843 0557:2011 0557:7820 110A:2210".split())
 MANUAL_ID = "RDCUSER\\MANUAL_SERIAL"
 # The ACM subclass with each protocol an ACM port uses (00, 01 to 06, FE);
 # no line without a protocol, which would reach RNDIS (02/02/FF).
@@ -71,7 +90,7 @@ def sections(path):
     check(data.count(b"\r\n") == data.count(b"\n") == data.count(b"\r"),
           "%s: not CRLF" % path)
     check(all(b < 0x80 for b in data), "%s: not ASCII" % path)
-    check(all(b >= 0x20 or b in (9, 10, 13) for b in data),
+    check(all(0x20 <= b < 0x7F or b in (9, 10, 13) for b in data),
           "%s: a control byte" % path)
     out, cur = {}, None
     for raw in data.decode("ascii", "replace").split("\r\n"):
@@ -194,26 +213,33 @@ def check_cdcm(man, man_path, composite):
              " ".join(sorted(man_ids - composite))))
 
 
-def common(root, boards):
-    """The source lists both files are held to, and the split of rdcucdc.inf."""
-    mod = os.path.join(root, "src", "manufacturer", "serial")
-    inf_ids, manual_ids = set(), set()
-    for rel in MODULES:
-        p = os.path.join(mod, rel.replace("/", os.sep))
-        text = read(p).decode("ascii", "replace")
-        m = re.search(r"static const AC_ID g_Ids\[\] = \{(.*?)\};", text, re.S)
-        check(m is not None, "%s: no module table" % p)
+def bridge_ids(sources):
+    inf_ids, manual_ids, claimed = set(), set(), {}
+    for p, text in sources:
+        m = re.findall(r"static const AC_ID g_Ids\d*\[\] = \{(.*?)\};", text, re.S)
+        check(bool(m), "%s: no module table" % p)
         if not m:
             continue
-        for line in m.group(1).split("\n"):
+        for line in "\n".join(m).splitlines():
             r = re.search(r"\{\s*0x([0-9A-Fa-f]{4}),\s*0x([0-9A-Fa-f]{4})\s*,", line)
             if not r:
                 continue
             i = "USB\\VID_%s&PID_%s" % (r.group(1).upper(), r.group(2).upper())
+            check(i not in claimed, "%s: %s also claimed by %s" % (p, i, claimed.get(i)))
+            claimed[i] = p
             (manual_ids if "manual only" in line else inf_ids).add(i)
-    check(len(inf_ids) == 13, "%d INF-marked bridge ids, not 13" % len(inf_ids))
-    check(len(manual_ids) == 3, "%d manual-only bridge ids, not 3" % len(manual_ids))
+    check(inf_ids == BRIDGE_IDS, "bridge IDs missing [%s] extra [%s]"
+          % (" ".join(sorted(BRIDGE_IDS - inf_ids)), " ".join(sorted(inf_ids - BRIDGE_IDS))))
+    check(not manual_ids, "%d manual-only bridge ids, expected none" % len(manual_ids))
     check(not (inf_ids & manual_ids), "an id is both INF and manual only")
+    return inf_ids, manual_ids
+
+
+def common(root, boards):
+    """The source lists both files are held to, and the split of rdcucdc.inf."""
+    mod = os.path.join(root, "src", "manufacturer", "serial")
+    paths = [os.path.join(mod, rel.replace("/", os.sep)) for rel in MODULES]
+    inf_ids, manual_ids = bridge_ids((p, read(p).decode("ascii", "replace")) for p in paths)
 
     single, composite, esp32 = classify_boards(
         boards.decode("ascii", "replace").splitlines())
@@ -257,6 +283,11 @@ def strings_defined(s, path):
                 check(key in st, "%s: [%s] uses %%%s%% with no [Strings] entry" % (path, name, key))
 
 
+def documents_child(text, child_id):
+    header = text.split("[Version]", 1)[0]
+    return any(child_id in line for line in header.splitlines() if line.startswith(";"))
+
+
 def inf9(path, inf_ids, manual_ids, cdc_ids):
     s = sections(path)
     for name in ("Version", "Manufacturer", "Models", "SourceDisksNames",
@@ -271,8 +302,14 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
         check(value(s["Version"], "ClassGuid=" + CLASS_GUID) is not None,
               "%s: ClassGuid" % path)
     check(s.get("Manufacturer") == ["%Provider%=Models"], "%s: Manufacturer" % path)
+    child_model = r"%Port%=RDCUSER.Port,RDCUSER\PORT"
+    child_id = child_model.split(",")[1]
+    check(documents_child(read(path).decode("ascii"), child_id),
+          "%s: header must identify the child model" % path)
+    usb_models = [line for line in s.get("Models", []) if line != child_model]
+    check(s.get("Models", []).count(child_model) == 1, "%s: child model" % path)
     if "Models" in s:
-        m = model_ids(s["Models"], path, "Models", "RDCUSER")
+        m = model_ids(usb_models, path, "Models", "RDCUSER")
         ids = set(i for k, i in m)
         want = cdc_ids | inf_ids | CDC_CLASS | {MANUAL_ID}
         check(ids == want, "%s: model ids; missing [%s] extra [%s]"
@@ -283,12 +320,26 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
               % (path, ", ".join(sorted(ids & manual_ids))))
         check(CDC_CLASS <= ids and MANUAL_ID in ids, "%s: class or manual model" % path)
         check("USB\\VID_2E8A&PID_000A" in ids, "%s: the Pico's whole id" % path)
-    check(s.get("SourceDisksFiles") == ["rdcuser.sys=1"], "%s: SourceDisksFiles" % path)
-    check(s.get("DestinationDirs") == ["RDCUSER.Copy=10,system32\\drivers"],
+    check(s.get("SourceDisksFiles") == ["rdcuser.sys=1", "rdcusrpd.vxd=1"], "%s: SourceDisksFiles" % path)
+    check(s.get("DestinationDirs") == [r"RDCUSER.Copy=10,system32\drivers", "RDCUSER.Port.Copy=11"],
           "%s: DestinationDirs" % path)
     check(s.get("RDCUSER") == ["CopyFiles=RDCUSER.Copy", "AddReg=RDCUSER.AddReg"],
           "%s: install section" % path)
     check(s.get("RDCUSER.Copy") == ["rdcuser.sys"], "%s: Copy" % path)
+    check(s.get("RDCUSER.Port") ==
+          ["CopyFiles=RDCUSER.Port.Copy", "AddReg=RDCUSER.Port.AddReg"],
+          "%s: child install section" % path)
+    check(s.get("RDCUSER.Port.Copy") == ["rdcusrpd.vxd"], "%s: child Copy" % path)
+    check(s.get("RDCUSER.Port.AddReg") == [
+        "HKR,,DevLoader,,*vcomm",
+        "HKR,,PortDriver,,rdcusrpd.vxd",
+        "HKR,,PortSubClass,1,01",
+        "HKR,,ConfigDialog,,serialui.dll",
+        'HKR,,EnumPropPages,,"serialui.dll,EnumPropPages"',
+        "HKR,,Contention,,*vcd",
+        "HKR,,DCB,3,1C,00,00,00,80,25,00,00,11,10,00,00,00,00,00,01,"
+        "00,01,08,00,00,11,13,00,00,00,00,00",
+    ], "%s: child registry values" % path)
     add = s.get("RDCUSER.AddReg", [])
     check("HKR,,DevLoader,,*ntkern" in add, "%s: DevLoader" % path)
     check("HKR,,NTMPDriver,,rdcuser.sys" in add, "%s: NTMPDriver" % path)
@@ -301,7 +352,7 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
     strings_defined(s, path)
     if "Strings" in s:
         st = strings_of(s["Strings"])
-        for key, i in model_ids(s.get("Models", []), path, "Models", "RDCUSER"):
+        for key, i in model_ids(usb_models, path, "Models", "RDCUSER"):
             check(key in st, "%s: no string %s" % (path, key))
         check(st.get("Provider") == '"Retro Driver Consortium"', "%s: Provider" % path)
         for k, v in st.items():
@@ -309,60 +360,81 @@ def inf9(path, inf_ids, manual_ids, cdc_ids):
                 check(v.endswith('(RDC)"'), "%s: %s has no (RDC)" % (path, k))
 
 
-def inf2(path, inf_ids, manual_ids, cdc_ids):
-    s = sections(path)
-    for name in ("Version", "Manufacturer", "Models", "Models.NTx86",
-                 "SourceDisksNames", "SourceDisksFiles", "DestinationDirs",
-                 "RDCUSER.NT", "RDCUSER.Copy", "RDCUSER.AddReg",
-                 "RDCUSER.NT.Services", "RDCUSER.Service", "Strings"):
-        check(name in s, "%s: no [%s]" % (path, name))
-    check("Models.NTamd64" not in s, "%s: an amd64 model section" % path)
-    if "Version" in s:
-        check(value(s["Version"], "Signature=") == 'Signature="$Windows NT$"',
-              "%s: Signature" % path)
-        check((value(s["Version"], "Class=") or "").upper() == "CLASS=PORTS",
-              "%s: Class" % path)
-        check(value(s["Version"], "ClassGuid=" + CLASS_GUID) is not None,
-              "%s: ClassGuid" % path)
-    check(s.get("Manufacturer") == ["%Provider%=Models,NTx86"],
-          "%s: Manufacturer" % path)
-    for name in ("Models", "Models.NTx86"):
-        if name in s:
-            m = model_ids(s[name], path, name, "RDCUSER")
-            ids = set(i for k, i in m)
-            check(ids == {MANUAL_ID},
-                  "%s: [%s] ids; the manual model alone, got [%s]"
-                  % (path, name, " ".join(sorted(ids))))
-            check(len(m) == 1, "%s: [%s] %d model lines" % (path, name, len(m)))
-    check(s.get("SourceDisksFiles") == ["rdcuser.sys=1"], "%s: SourceDisksFiles" % path)
-    check(s.get("DestinationDirs") == ["RDCUSER.Copy=12"], "%s: DestinationDirs" % path)
-    check(s.get("RDCUSER.NT") == ["CopyFiles=RDCUSER.Copy", "AddReg=RDCUSER.AddReg"],
-          "%s: install section" % path)
-    check(s.get("RDCUSER.Copy") == ["rdcuser.sys"], "%s: Copy" % path)
-    add = s.get("RDCUSER.AddReg", [])
-    reg = {x.split(",")[2].lower(): x for x in add if len(x.split(",")) > 2}
-    for low, name, bytes9, dword in SETTINGS:
-        check(reg.get(low) == "HKR,,%s,0x00010003,%s" % (name, dword),
-              "%s: %s" % (path, name))
-    check("rdcusbserialvcomm" not in reg, "%s: Vcomm written on NT" % path)
-    check(s.get("RDCUSER.NT.Services") ==
-          ["AddService=rdcuser,0x00000002,RDCUSER.Service"], "%s: Services" % path)
-    svc = s.get("RDCUSER.Service", [])
-    check("DisplayName=%Service%" in svc, "%s: DisplayName" % path)
-    check("ServiceType=1" in svc, "%s: ServiceType" % path)
-    check("StartType=3" in svc, "%s: StartType" % path)
-    check("ErrorControl=1" in svc, "%s: ErrorControl" % path)
-    check("ServiceBinary=%12%\\rdcuser.sys" in svc, "%s: ServiceBinary" % path)
+def nt_inf(s, path, *, child):
+    klass, guid = ("Ports", CLASS_GUID) if child else ("MultiPortSerial", MULTIPORT_GUID)
+    version = s.get("Version", [])
+    check(value(version, "Signature=") == 'Signature="$Windows NT$"', "%s: Signature" % path)
+    check((value(version, "Class=") or "").upper() == "CLASS=" + klass.upper(),
+          "%s: Class must be %s" % (path, klass))
+    check(value(version, "ClassGuid=") == "ClassGuid=" + guid, "%s: ClassGuid" % path)
+    check(re.fullmatch(r"DriverVer=@DRIVERVER_DATE@,\d+\.\d+\.\d+\.\d+",
+                       value(version, "DriverVer=") or ""), "%s: DriverVer" % path)
+    check(s.get("Manufacturer") == ["%Provider%=Models,NTx86"], "%s: Manufacturer" % path)
+    want = {PORT_ID} if child else {MANUAL_ID} | NT_BRIDGE_IDS
+    models = ("Models", "Models.NTx86")
+    check({name for name in s if name.lower().startswith("models")} == set(models),
+          "%s: expected only [Models] and [Models.NTx86]" % path)
+    for name in models:
+        entries = model_ids(s.get(name, []), path, name, "RDCUSER")
+        ids = {i for _, i in entries}
+        check(ids == want and len(entries) == len(want),
+              "%s: [%s] expected %s model ids, got [%s]"
+              % (path, name, "child" if child else "manual and MosChip bridge",
+                 " ".join(sorted(ids))))
+    install = ["CopyFiles=RDCUSER.Copy"]
+    if child:
+        check("RDCUSER.AddReg" not in s, "%s: adapter settings in child INF" % path)
+    else:
+        install.append("AddReg=RDCUSER.AddReg")
+        add = s.get("RDCUSER.AddReg", [])
+        check(add == ["HKR,,%s,0x00010003,%s" % (name, dword)
+                      for _, name, _, dword in SETTINGS], "%s: adapter settings" % path)
+    expected = {
+        "SourceDisksNames": ["1=%Disk%,,,"],
+        "SourceDisksFiles": ["rdcuser.sys=1"],
+        "DestinationDirs": ["RDCUSER.Copy=12"],
+        "RDCUSER.NT": install,
+        "RDCUSER.Copy": ["rdcuser.sys"],
+        "RDCUSER.NT.Services": ["AddService=rdcuser,0x00000002,RDCUSER.Service"],
+        "RDCUSER.Service": ["DisplayName=%Service%", "ServiceType=1", "StartType=3",
+                            "ErrorControl=1", r"ServiceBinary=%12%\rdcuser.sys"],
+    }
+    for name, lines in expected.items():
+        check(s.get(name) == lines, "%s: [%s]" % (path, name))
     strings_defined(s, path)
-    if "Strings" in s:
-        st = strings_of(s["Strings"])
-        for name in ("Models", "Models.NTx86"):
-            for key, i in model_ids(s.get(name, []), path, name, "RDCUSER"):
-                check(key in st, "%s: no string %s" % (path, key))
-        check(st.get("Provider") == '"Retro Driver Consortium"', "%s: Provider" % path)
-        for k, v in st.items():
-            if k not in ("Provider", "Disk", "Service"):
-                check(v.endswith('(RDC)"'), "%s: %s has no (RDC)" % (path, k))
+    st = strings_of(s.get("Strings", []))
+    check(st.get("Provider") == '"Retro Driver Consortium"', "%s: Provider" % path)
+    check(st.get("Disk") == '"Retro Driver Consortium drivers"', "%s: Disk" % path)
+    check(st.get("Service") == '"USB serial driver (RDC)"', "%s: Service" % path)
+    for key, label in st.items():
+        if key not in ("Provider", "Disk", "Service"):
+            check(label.endswith('(RDC)"'), "%s: %s has no (RDC)" % (path, key))
+
+
+def nt_selftest(root):
+    serial = os.path.join(root, "src", "class", "serial")
+    parent = sections(os.path.join(serial, "rdcuser2.inf"))
+    child = sections(os.path.join(serial, "rdcuserc.inf"))
+    cases = (
+        (parent, False, "Version", "Class=MultiPortSerial", "Class=Ports", "Class must be MultiPortSerial"),
+        (parent, False, "Models", None, r"%Manual%=RDCUSER,RDCUSER\PORT", "manual and MosChip bridge"),
+        (child, True, "Version", "Class=Ports", "Class=MultiPortSerial", "Class must be Ports"),
+        (child, True, "Models.NTx86", r"%Port%=RDCUSER,RDCUSER\PORT",
+         r"%Port%=RDCUSER,RDCUSER\MANUAL_SERIAL", "expected child model ids"),
+        (child, True, "RDCUSER.NT.Services", "AddService=rdcuser,0x00000002,RDCUSER.Service",
+         "AddService=rdcuser,0,RDCUSER.Service", "[RDCUSER.NT.Services]"),
+    )
+    bad = len(fails)
+    del fails[:]
+    for source, is_child, name, old, new, expected in cases:
+        changed = dict(source)
+        changed[name] = [line for line in source[name] if line != old] + [new]
+        nt_inf(changed, "case", child=is_child)
+        if not any(expected in msg for msg in fails):
+            print("FAIL selftest: expected " + expected)
+            bad += 1
+        del fails[:]
+    return bad, len(cases)
 
 
 def split_selftest():
@@ -427,6 +499,35 @@ def split_selftest():
     return bad, total
 
 
+def bridge_selftest():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    mod = os.path.join(root, "src", "manufacturer", "serial")
+    sources = [(rel, read(os.path.join(mod, rel)).decode("ascii")) for rel in MODULES]
+    expected, _ = bridge_ids(sources)
+    if fails:
+        for msg in fails:
+            print("FAIL selftest: " + msg)
+        return len(fails), 0
+    mct = "USB\\VID_0711&PID_0230"
+    oti = "USB\\VID_0EA0&PID_6858"
+    other = "USB\\VID_0EA0&PID_6958"
+    cases = (
+        (sources + [("another module", "static const AC_ID g_Ids[] = {\n"
+                     "    { 0x0711, 0x0230, AC_FAM_MCT },\n};")], expected, mct, "duplicate"),
+        ([(p, text.replace("0x0EA0, 0x6858", "0x0EA0, 0x6958")) for p, text in sources],
+         expected - {oti} | {other}, other, "substitution"),
+    )
+    bad = 0
+    for changed, inf, changed_id, name in cases:
+        ids, _ = bridge_ids(changed)
+        check(ids == inf, "INF and module IDs differ")
+        if not any(changed_id in msg for msg in fails):
+            print("FAIL selftest: missed bridge ID " + name)
+            bad += 1
+        del fails[:]
+    return bad, len(cases)
+
+
 def selftest():
     """The %key% reading and the split's cases, on lines that must pass and
     lines that must fail."""
@@ -449,9 +550,20 @@ def selftest():
             bad += 1
     del fails[:]
     split_bad, split_cases = split_selftest()
-    bad += split_bad
+    bridge_bad, bridge_cases = bridge_selftest()
+    bad += split_bad + bridge_bad
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    nt_bad, nt_cases = nt_selftest(root)
+    bad += nt_bad
+    child_id = PORT_ID
+    serial_inf = read(os.path.join(root, "src", "class", "serial", "rdcuser9.inf")).decode("ascii")
+    header, body = serial_inf.split("[Version]", 1)
+    if header.count(child_id) != 1 or documents_child(
+            header.replace(child_id, "the USB adapter", 1) + "[Version]" + body, child_id):
+        print("FAIL selftest: an altered header must fail to document the child model")
+        bad += 1
     print("check-serinf self-test: %d cases, %d failures"
-          % (len(cases) + split_cases, bad))
+          % (len(cases) + split_cases + bridge_cases + nt_cases + 1, bad))
     return 1 if bad else 0
 
 
@@ -470,14 +582,17 @@ def main():
     p9 = os.path.join(root, "src", "class", "serial", "rdcuser9.inf")
     p2 = os.path.join(root, "src", "class", "serial", "rdcuser2.inf")
     inf9(p9, inf_ids, manual_ids, cdc_ids)
-    inf2(p2, inf_ids, manual_ids, cdc_ids)
+    pc = os.path.join(root, "src", "class", "serial", "rdcuserc.inf")
+    check(NT_BRIDGE_IDS <= inf_ids, "%s: NT bridge ids missing from module tables" % p2)
+    nt_inf(sections(p2), p2, child=False)
+    nt_inf(sections(pc), pc, child=True)
     if fails:
         for f in fails:
             print("FAIL " + f)
         print("check-serinf: %d failures" % len(fails))
         return 1
     print("PASS check-serinf: rdcuser9 %d board ids, %d bridge ids and the class and manual"
-          " models; rdcuser2 the manual model alone"
+          " models; rdcuser2 MultiPortSerial bridges; rdcuserc Ports child"
           % (len(cdc_ids), len(inf_ids)))
     return 0
 

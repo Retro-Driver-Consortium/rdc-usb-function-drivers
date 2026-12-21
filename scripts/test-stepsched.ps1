@@ -981,87 +981,12 @@ $steps | Where-Object { $_.Name -eq "rig program: rdcusrss.exe" }
             $rigCode -eq 1 -and $rigLog -contains ('no VC98\BIN\CL.EXE under "' + $rigVc + '"'))
     } finally { [Environment]::SetEnvironmentVariable("RDCU_MSVC6", $savedVc) }
 
-    # The audio builder's work folder: a folder an ended build left is removed by the next one, the junctions
-    # unlinked and the folders they name left as they were; a folder of a build that is running is left alone.
-    . (Join-Path $PSScriptRoot "linkwork.ps1")
-    $lwParent = New-Case "linkwork"
-    $targets = @{}
-    foreach ($n in "checkout", "ddk", "msvc") {
-        $t = New-Case "target-$n"
-        [System.IO.File]::WriteAllText((Join-Path $t "keep.txt"), "kept", (New-Object System.Text.ASCIIEncoding))
-        $targets[$n] = $t
-    }
-    $alive = New-LinkWork $lwParent "uacwdm-" $targets
-    $lwDriver = Join-Path $lwParent "make work.ps1"
-    [System.IO.File]::WriteAllText($lwDriver, ". '$(Join-Path $PSScriptRoot "linkwork.ps1")'`r`n`$w = New-LinkWork '$lwParent' 'uacwdm-' @{ checkout = '$($targets.checkout)'; ddk = '$($targets.ddk)'; msvc = '$($targets.msvc)' }`r`nSet-Content -LiteralPath '$(Join-Path $lwParent "ready.txt")' -Value `$w`r`nStart-Sleep -Seconds 600`r`n", (New-Object System.Text.ASCIIEncoding))
-    $maker = Start-Process -FilePath $ps -ArgumentList @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ('"' + $lwDriver + '"')) -PassThru -WindowStyle Hidden
-    $null = $maker.Handle
-    for ($k = 0; $k -lt 300 -and -not (Test-Path -LiteralPath (Join-Path $lwParent "ready.txt")); $k++) { Start-Sleep -Milliseconds 100 }
-    $dead = (Get-Content -LiteralPath (Join-Path $lwParent "ready.txt")).Trim()
-    try { $maker.Kill() } catch { }
-    $maker.WaitForExit()
-    $deadOwner = [IO.File]::ReadAllText((Join-Path $dead "owner.txt"))
-    $had = @(Get-ChildItem -LiteralPath $dead -Force | Where-Object { $_.Attributes -band [System.IO.FileAttributes]::ReparsePoint }).Count
-    Clear-StaleLinkWork $lwParent "uacwdm-"
-    $kept = @($targets.Values | Where-Object { Test-Path -LiteralPath (Join-Path $_ "keep.txt") }).Count
-    Report "a work folder left by a killed build is removed, its junctions unlinked and their targets untouched; the running build's folder stays" ($had -eq 3 -and -not (Test-Path -LiteralPath $dead) -and (Test-Path -LiteralPath $alive) -and $kept -eq 3)
-    $left = @(Remove-LinkWork $alive)
-    $kept = @($targets.Values | Where-Object { Test-Path -LiteralPath (Join-Path $_ "keep.txt") }).Count
-    Report "the build's own removal of its work folder unlinks the junctions and leaves their targets" ($left.Count -eq 0 -and -not (Test-Path -LiteralPath $alive) -and $kept -eq 3)
-    $linkedTarget = New-Case "linked-root-target"
-    [IO.File]::WriteAllText((Join-Path $linkedTarget "owner.txt"), $deadOwner)
-    [IO.File]::WriteAllText((Join-Path $linkedTarget "uacwdm.obj"), "keep")
-    $linkedRoot = Join-Path $lwParent ("uacwdm-" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Junction -Path $linkedRoot -Target $linkedTarget | Out-Null
-    try {
-        Clear-StaleLinkWork $lwParent "uacwdm-"
-        Report "the stale sweep and direct cleanup reject a junction root and leave its target files intact" (
-            @(Remove-LinkWork $linkedRoot).Count -gt 0 -and [IO.Directory]::Exists($linkedRoot) -and
-            [IO.File]::ReadAllText((Join-Path $linkedTarget "owner.txt")) -eq $deadOwner -and
-            [IO.File]::ReadAllText((Join-Path $linkedTarget "uacwdm.obj")) -eq "keep")
-    } finally { [IO.Directory]::Delete($linkedRoot) }
-
-    $unknown = New-LinkWork $lwParent "uacwdm-" @{}
-    [IO.File]::WriteAllText((Join-Path $unknown "owner.txt"), $deadOwner)
-    $unexpected = Join-Path $unknown "extra"
-    New-Item -ItemType Directory -Path $unexpected | Out-Null
-    [IO.File]::WriteAllText((Join-Path $unexpected "keep.txt"), "keep")
-    $warnings = @(Clear-StaleLinkWork $lwParent "uacwdm-" 3>&1)
-    Report "an unknown work entry is reported and its contents and owner marker survive" (
-        ($warnings -join " ") -like "*Unexpected work entry*" -and
-        [IO.File]::Exists((Join-Path $unknown "owner.txt")) -and [IO.File]::Exists((Join-Path $unexpected "keep.txt")))
-
-    $partial = New-LinkWork $lwParent "uacwdm-" @{}
-    [IO.File]::WriteAllText((Join-Path $partial "owner.txt"), $deadOwner.Substring(0, $deadOwner.Length - 1))
-    $unmarked = Join-Path $lwParent ("uacwdm-" + [guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $unmarked | Out-Null
-    $unreadable = New-LinkWork $lwParent "uacwdm-" @{}
-    [IO.File]::WriteAllText((Join-Path $unreadable "owner.txt"), $deadOwner)
-    $locked = [IO.File]::Open((Join-Path $unreadable "owner.txt"), "Open", "Read", "None")
-    try {
-        Clear-StaleLinkWork $lwParent "uacwdm-" 3>$null
-        Report "missing, partial and unreadable owner markers fail closed" (
-            [IO.Directory]::Exists($unmarked) -and [IO.Directory]::Exists($partial) -and [IO.Directory]::Exists($unreadable))
-    } finally { $locked.Dispose() }
-
-    $rollback = New-Case "link-rollback"
-    $creationFailed = $false
-    try {
-        $null = New-LinkWork $rollback "uacwdm-" @{ checkout = $targets.checkout; ddk = (Join-Path $rollback "missing") }
-    } catch { $creationFailed = $true }
-    Report "failed junction creation removes the partial folder and leaves the first target intact" (
-        $creationFailed -and @(Get-ChildItem -LiteralPath $rollback -Force).Count -eq 0 -and
-        [IO.File]::Exists((Join-Path $targets.checkout "keep.txt")))
-
-    $markerFailed = & {
-        function Get-LinkWorkOwner { throw "planted owner marker failure" }
-        try { $null = New-LinkWork $rollback "uacwdm-" $targets; $false }
-        catch { $_.Exception.Message -eq "planted owner marker failure" }
-    }
-    Report "failure to create the owner marker rolls back the new folder" (
-        $markerFailed -and @(Get-ChildItem -LiteralPath $rollback -Force).Count -eq 0)
-
-    Report "the audio builder clears stale work folders and maps no drive" ((Select-String -LiteralPath (Join-Path $PSScriptRoot "build-test.ps1") -Pattern "Clear-StaleLinkWork" -Quiet) -and -not (Select-String -LiteralPath (Join-Path $PSScriptRoot "build-test.ps1") -Pattern 'subst' -Quiet))
+    # The audio builder compiles through real paths: a junction is refused to a program started by the ssh service, so no script of the build makes one.
+    $junctions = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter *.ps1 -Recurse | Where-Object { @(Select-String -LiteralPath $_.FullName -Pattern '-(Item)?Type[:\s]+(Junction|SymbolicLink)|\bmklink\b|(?<![A-Za-z])CreateSymbolicLink' | Where-Object { $_.Line -notmatch 'Report "no script|\$junctions = ' }).Count -gt 0 })
+    Report "no script of the build makes a junction" ($junctions.Count -eq 0)
+    $bt = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "build-test.ps1"))
+    Report "the audio builder compiles uacwdm.cpp from the checkout with a relative source path" (
+        $bt -match 'Push-Location -LiteralPath \$Root' -and $bt.Contains('"src\test\audio\common\uacwdm.cpp"') -and $bt -notmatch '(?m)^\s*[^#\s].*\bsubst\b')
 
     Remove-Item Env:\RDCU_FIXTURE_DIR -ErrorAction SilentlyContinue
 

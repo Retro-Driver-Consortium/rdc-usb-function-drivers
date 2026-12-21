@@ -15,13 +15,21 @@
  */
 #include "rdcusrmd.h"
 
-/* usbcom's INF lists the ids marked "INF"; the others only its manual model. */
 static const AC_ID g_Ids[] = {
-    { 0x0403, 0x6001, AC_FAM_FTDI },     /* FT232AM/BM/R (manual only) */
-    { 0x0403, 0x6010, AC_FAM_FTDI },     /* FT2232C/D/H (manual only) */
+    { 0x0403, 0x6001, AC_FAM_FTDI },     /* FT232AM/BM/R (INF) */
+    { 0x0403, 0x6010, AC_FAM_FTDI },     /* FT2232C/D/H (INF) */
     { 0x0403, 0x6011, AC_FAM_FTDI },     /* FT4232H (INF) */
     { 0x0403, 0x6014, AC_FAM_FTDI },     /* FT232H (INF) */
     { 0x0403, 0x6015, AC_FAM_FTDI },     /* FT-X (INF) */
+    { 0x0403, 0x6006, AC_FAM_FTDI },      /* 8U232AM alternate id (INF) */
+    { 0x0403, 0x6040, AC_FAM_FTDI },      /* FT2233HP (INF) */
+    { 0x0403, 0x6041, AC_FAM_FTDI },      /* FT4233HP (INF) */
+    { 0x0403, 0x6042, AC_FAM_FTDI },      /* FT2232HP (INF) */
+    { 0x0403, 0x6043, AC_FAM_FTDI },      /* FT4232HP (INF) */
+    { 0x0403, 0x6044, AC_FAM_FTDI },      /* FT233HP (INF) */
+    { 0x0403, 0x6045, AC_FAM_FTDI },      /* FT232HP (INF) */
+    { 0x0403, 0x6048, AC_FAM_FTDI },      /* FT4232HA (INF) */
+    { 0x0403, 0x8372, AC_FAM_FTDI },      /* FT8U100AX (INF) */
     { 0, 0, 0 }
 };
 
@@ -32,6 +40,8 @@ static int FtHigh(const AC_CHIP *c)
 
 static AC_U8 FtPart(AC_U16 bcd)
 {
+    if (bcd < 0x0200)
+        return AC_FT_SIO;
     switch (bcd) {
     case 0x0200: return AC_FT_AM;
     case 0x0400: return AC_FT_BM;
@@ -41,6 +51,11 @@ static AC_U8 FtPart(AC_U16 bcd)
     case 0x0800: return AC_FT_4232H;
     case 0x0900: return AC_FT_232H;
     case 0x1000: return AC_FT_X;
+    /* The HP and HA revisions use the same divisor and channel encoding
+       as the H parts. */
+    case 0x2800: case 0x2900: case 0x3000:
+    case 0x3100: case 0x3200: case 0x3300: case 0x3600:
+        return AC_FT_4232H;
     default:     return 0;
     }
 }
@@ -49,10 +64,13 @@ static void FtSetup(AC_CHIP *c)
 {
     c->Part = FtPart(c->BcdDevice);
     if (c->Part == 0)
-        c->Part = AC_FT_BM;                 /* SIO and unknown parts: as the BM */
-    c->Channel = (AC_U8)((c->Part == AC_FT_AM || c->Part == AC_FT_BM || c->Part == AC_FT_R)
+        c->Part = AC_FT_BM;                 /* Unknown clock: use the BM divisor. */
+    c->Channel = (AC_U8)((c->Part == AC_FT_AM || c->Part == AC_FT_BM ||
+                          c->Part == AC_FT_R || c->Part == AC_FT_SIO)
                  ? 0 : 1 + c->Iface);
-    Limits(&c->Limits, 184, FtHigh(c) ? 12000000UL : 3000000UL, DB(7) | DB(8), SB_1 | SB_2, PAR_ALL);
+    Limits(&c->Limits, c->Part == AC_FT_SIO ? 300 : 184,
+           c->Part == AC_FT_SIO ? 115200UL : FtHigh(c) ? 12000000UL : 3000000UL,
+           DB(7) | DB(8), SB_1 | SB_2, PAR_ALL);
 }
 
 static AC_U32 FtFlowCaps(const AC_CHIP *c)
@@ -64,6 +82,14 @@ static AC_U32 FtFlowCaps(const AC_CHIP *c)
 AC_U32 AcFtdiDivisor(const AC_CHIP *c, AC_U32 rate)
 {
     rate = AcChipRate(c, rate);
+    if (c->Part == AC_FT_SIO) {
+        /* SIO SET_BAUD_RATE takes a fixed code (serchip.h, ft_set_line). */
+        static const AC_U32 rates[] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200 };
+        AC_U32 code;
+        for (code = 0; rates[code] < rate; code++)
+            ;
+        return code;
+    }
     if (c->Part == AC_FT_AM)
         return AcFtdi232amDivisor(rate, 48000000UL);
     if (FtHigh(c) && rate >= 1200)
@@ -80,6 +106,10 @@ static int StepFtdi(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U
 
     switch (op) {
     case AC_OP_INIT:
+        /* Only the configuration can distinguish channel A from channel
+           zero on an unrecognised revision's first interface. */
+        if (c->InterfaceCount > 1 && FtPart(c->BcdDevice) == 0)
+            c->Channel = (AC_U8)(1 + c->Iface);
         /* An FT232BM without a serial number reports 0x0200, as the AM;
            its latency timer reads, the AM's does not (Linux). */
         if (c->Part != AC_FT_AM || c->SerialIndex != 0)
@@ -124,7 +154,9 @@ static int StepFtdi(AC_CHIP *c, AC_U32 op, AC_U32 value, const AC_U8 *data, AC_U
             return Send(s, T_VENDOR_DEV_OUT, 1, (AC_U16)(0x0300 | LineBits(c)), ch, 0);
         return AC_STEP_DONE;
     case AC_OP_OPEN:
-        if (step > 0) return AC_STEP_DONE;
+        if (step == 1 && c->Part != AC_FT_SIO && c->Part != AC_FT_AM)
+            return Send(s, T_VENDOR_DEV_OUT, 9, 4, ch, 0); /* SET_LATENCY_TIMER */
+        if (step != 0) return AC_STEP_DONE;
         c->Flags &= (AC_U8)~(AC_CF_BREAK | AC_CF_STATE);
         return Send(s, T_VENDOR_DEV_OUT, 0, 0, ch, 0);        /* RESET */
     case AC_OP_CLOSE:
@@ -207,7 +239,17 @@ static AC_U32 FtStrip(const AC_CHIP *c, AC_U8 *buf, AC_U32 len)
     return put;
 }
 
+/* SIO puts the byte count in every packet so the bridge can strip the header. */
+static AC_U32 FtTxFrame(const AC_CHIP *c, AC_U8 *header, AC_U32 count)
+{
+    if (c->Part != AC_FT_SIO)
+        return 0;
+    if (header != 0)
+        *header = (AC_U8)((count << 2) | 1);
+    return 1;
+}
+
 const RDCUSR_MODULE RdcuSrFtdi = {
     AC_FAM_FTDI, 0, 0, 0, g_Ids,
-    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0
+    FtSetup, FtStep, FtRx, FtStrip, 0, FtFlowCaps, 0, 0, 0, FtTxFrame, 0
 };

@@ -125,4 +125,7 @@ A record carries no date, copies no code of another project, names no review too
 | [0102](0102-worker-joins-on-9x-and-nt.md) | Worker joins on Windows 9x and NT | Proposed under the blanket agreement | 1.4, 4.3, 5.1, 8.2 |
 | [0103](0103-storage-dirty-on-write-issue.md) | Mark storage dirty when a write is issued | Directed for the storage flush defect | - |
 | [0104](0104-uas-idle-timer-and-paths.md) | UAS and storage on Windows 98 SE and ME: the watchdog timer left armed while idle and no wake asked for a due action in the turn preamble; the private (own-client map pump) and normal paths | Proposed | - |
+| [0105](0105-audio-engine-for-the-dos-host.md) | The sound engine, the stream engine and USB MIDI for rdc-usb-dos's host: the ring's magic from the host's table, a host-set queue with growth and a plan before the first request, the bridge from the glue to the class table, and USB MIDI ports through the engine | Proposed | - |
 | [0110](0110-keyboard-input-never-logged.md) | Keyboard input stays out of logs | Proposed under the blanket agreement | - |
+| [0111](0111-uas-validated-alternate.md) | Bounded validation and attach from the selected UAS alternate | Proposed under the blanket agreement | 4.2 |
+| [0112](0112-class-cores-in-a-no-thread-host.md) | The storage, CD and HID class code in a host with no thread: contexts, waits, completion and status | Proposed under the blanket agreement, review pending | 1.5, 1.6, 1.7 |

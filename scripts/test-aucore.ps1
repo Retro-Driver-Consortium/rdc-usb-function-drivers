@@ -14,10 +14,12 @@
 # The test: tests\host\rdcuautt.c, the class table with the stream engine
 # under it on the fake lower edge (tests\host\rdcuclfl.c, its class requests
 # answered by the test's device model) bound to the fake host
-# (tests\host\rdcuclfh.c by rdcuclfb.c, with its stacks rdcuclfw.c). Then the
-# mutants: copies of rdcuaucl.c, and one of rdcuaues.c for the call the
-# table added to the engine, each with one rule broken, each built and run
-# with rdcuautt.c, and caught when a test fails. The base types are in src/include/rdcutypes.h. Exit 0
+# (tests\host\rdcuclfh.c by rdcuclfb.c, with its stacks rdcuclfw.c). The
+# DOS host's audio and MIDI bridges (record 0105) use the same fake lower
+# edge. rdcuaubq.c supplies a stand-in producer for the sound bridge.
+# Each altered copy runs its corresponding test with one rule broken.
+# The sound bridge copies must fail their expected check. The missing
+# peer callback is exercised in a separate process. Exit 0
 # when the test built without a warning and passed, and every mutant was
 # caught; 1 otherwise.
 #
@@ -46,6 +48,7 @@ if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path 
 . (Join-Path $PSScriptRoot "testcache.ps1")
 if ($Out -eq "") { $Out = Join-Path $Root "out\aucore-test" }
 $Out = Resolve-HostTestOut $Out
+$MissingPeerMarker = "rdcuaubq: polling without a peer callback"
 
 $Audio = "$Root\src\class\audio"
 $H = "$Root\tests\host"
@@ -54,15 +57,200 @@ $Core = @("$Audio\rdcuaucl.c", "$Audio\rdcuaues.c", "$Audio\rdcuaupl.c", "$Audio
           "$Audio\rdcuaufb.c", "$Audio\rdcuaupc.c", "$Audio\rdcuaucv.c", "$Audio\rdcuauck.c",
           "$Audio\rdcuaudv.c", "$Audio\rdcuaudd.c", "$Audio\rdcuaud1.c", "$Audio\rdcuaum1.c",
           "$Audio\rdcuaufm.c", "$Audio\rdcuaud3.c", "$Audio\rdcuaulv.c", "$Audio\rdcuaucp.c", "$Audio\rdcuauca.c", "$Audio\rdcuauvo.c", "$Audio\rdcuauct.c")
+$Midi = "$Root\src\class\midi"
+$Fake = @("$H\rdcuclfl.c", "$H\rdcuclfb.c", "$H\rdcuclfh.c", "$H\rdcuclfw.c")
+$Sound = @("$Audio\rdcuauen.c", "$Audio\rdcuausy.c")
+$MidiCore = @("$Midi\rdcumden.c", "$Midi\rdcumdpk.c", "$Midi\rdcumdds.c", "$Midi\rdcumdum.c")
 $Tests = [ordered]@{
-    "rdcuautt" = @("$H\rdcuautt.c", "$H\rdcuclfl.c", "$H\rdcuclfb.c", "$H\rdcuclfh.c", "$H\rdcuclfw.c") + $Core
+    "rdcuautt" = @("$H\rdcuautt.c") + $Fake + $Core
+    "rdcuautb" = @("$H\rdcuautb.c", "$Audio\rdcuaubr.c", "$Audio\rdcuaugl.c", "$Audio\rdcuaufe.c") + $Fake + $Core + $Sound
+    "rdcuaubq" = @("$H\rdcuaubq.c") + $Sound
+    "rdcuautm" = @("$H\rdcuautm.c", "$Audio\rdcuaumb.c") + $Fake + $MidiCore + $Sound
 }
-$Inc = @("$Audio", "$Root\src\include", "$H")
+$Inc = @("$Audio", "$Midi", "$Root\src\include", "$H")
 
 $NL = "`r`n"
 # Each mutant: a name, the rule it breaks, the file it alters (rdcuaucl.c
-# unless File says rdcuaues.c), and its edits (fragment, replacement).
+# unless File gives another), and its edits (fragment, replacement).
 $Mutants = @(
+    @{ Name = "start-ignores-device-failure"; Rule = "START succeeds when the device refuses"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed START returns busy";
+       Edits = @(, @("        if (hw_start(a, s->dir) != 0) {$NL            s->running = 0;$NL            return WINE_BUSY;$NL        }", "        (void)hw_start(a, s->dir);")) },
+    @{ Name = "start-leaves-stream-running"; Rule = "START failure keeps the stream running"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed START delivers no audio after hardware recovers";
+       Edits = @(, @("        if (hw_start(a, s->dir) != 0) {$NL            s->running = 0;", "        if (hw_start(a, s->dir) != 0) {")) },
+    @{ Name = "open-ignores-device-failure"; Rule = "OPEN succeeds when the device refuses"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed OPEN returns busy";
+       Edits = @(, @("        s->used = 0;$NL        return WINE_BUSY;", "        s->used = 0;$NL        return WINE_OK;")) },
+    @{ Name = "open-leaks-stream-number"; Rule = "OPEN failure consumes a stream number"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "failed OPEN releases the first stream number";
+       Edits = @(, @("        s->used = 0;$NL        return WINE_BUSY;", "        return WINE_BUSY;")) },
+    @{ Name = "playback-running-offset"; Rule = "a running offset disagrees with the shared counter at rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "playback preserves exact PCM through counter wrap";
+       Edits = @( @("avail, i, bs", "avail, i, running, bs"),
+                  @("    for (i = 0; i < (u32)n; i++) {", "    running = rd % size;$NL    for (i = 0; i < (u32)n; i++) {"),
+                  @("u32 off = rd % size, tail = size - off;", "u32 off = running, tail = size - off;"),
+                  @("        rd += s->fsz;", "        running = (running + s->fsz) % size;") ) },
+    @{ Name = "playback-no-split"; Rule = "a frame is read past the physical ring end"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "playback preserves exact PCM through counter wrap";
+       Edits = @(, @("u32 off = rd % size, tail = size - off;", "u32 off = rd % size, tail = s->fsz;")) },
+    @{ Name = "capture-no-split"; Rule = "a frame is written past the physical ring end"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Wave.After[i] == 0xA5";
+       Edits = @(, @("u32 off = wr % size, tail = size - off;", "u32 off = wr % size, tail = s->fsz;")) },
+    @{ Name = "padding-no-split"; Rule = "a silence frame is written past the physical ring end"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Wave.After[i] == 0xA5";
+       Edits = @(, @("u32 off = wr % r->size, tail = r->size - off;", "u32 off = wr % r->size, tail = s->fsz;")) },
+    @{ Name = "open-leaves-gone"; Rule = "a reopened ring stays marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.flags == RF_OVERRUN";
+       Edits = @(, @("    r->flags &= ~RF_GONE;", "")) },
+    @{ Name = "start-ignores-gone-device"; Rule = "start accepts a device marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "start refuses a removed device with playback capability";
+       Edits = @(, @("if (s->removed || !a || a->gone || !AE_HAS(a, s->dir) ||", "if (s->removed || !a || !AE_HAS(a, s->dir) ||")) },
+    @{ Name = "start-ignores-gone-ring"; Rule = "start accepts a ring marked gone"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "start refuses a ring marked gone";
+       Edits = @(, @(" ||${NL}            (r && (r->flags & RF_GONE))", "")) },
+    @{ Name = "start-revives-stale-handle"; Rule = "re-registration revives an old stream"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "start refuses a stale handle after re-registration";
+       Edits = @(, @("if (s->removed || !a || a->gone", "if (!a || a->gone")) },
+    @{ Name = "sound-no-peer-check"; Rule = "a peer with the wrong magic is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!aeng_busy(&Output[0], 0) && !Published.state && Published.beat == 2";
+       Edits = @(, @("p && p->magic == WINBR_MAGIC", "p != NULL")) },
+    @{ Name = "sound-no-size-check"; Rule = "a mismatched ring size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "mismatched ring size";
+       Edits = @(, @(" || r->size != size", "")) },
+    @{ Name = "sound-tick-bad-size"; Rule = "timer service reads a ring whose size changed"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.rd == 0";
+       Edits = @(, @("r->size == s->bridge_size ? r : NULL", "r->size ? r : NULL")) },
+    @{ Name = "sound-no-ring-magic"; Rule = "a ring with the wrong magic is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "wrong ring magic";
+       Edits = @(, @("r->magic != WINRING_MAGIC || ", "")) },
+    @{ Name = "sound-no-direct-ring"; Rule = "playback does not use the producer ring"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.rd == Producer.Ring.wr";
+       Edits = @(, @("        s->direct = r;${NL}        s->bridge_size = size;", "        s->bridge_size = size;")) },
+    @{ Name = "sound-no-rate-conversion"; Rule = "the device rate replaces the producer rate"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "count >= 4797 && count <= 4815";
+       Edits = @(, @("rs_init(&s->rs, p->rate, adevs[d]->out.rate);", "rs_init(&s->rs, adevs[d]->out.rate, adevs[d]->out.rate);")) },
+    @{ Name = "sound-no-seq-restart"; Rule = "a changed producer sequence keeps the old stream"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.rd == 512 * 4";
+       Edits = @(, @("p != brc_peer || p->seq != brc_seq ||", "p != brc_peer ||")) },
+    @{ Name = "sound-no-state-check"; Rule = "a stopped producer keeps playing"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!aeng_busy(&Output[0], 0) && !Published.state && Published.beat == 1";
+       Edits = @(, @(" || p->state != 1", "")) },
+    @{ Name = "sound-no-close"; Rule = "the stream remains after the peer or output disappears"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!aeng_busy(&Output[0], 0) && !Published.state && Published.beat == 3";
+       Edits = @(, @("        brc_close();${NL}        return;${NL}    }${NL}    if (brc_sid", "        return;${NL}    }${NL}    if (brc_sid")) },
+    @{ Name = "sound-no-beat"; Rule = "the consumer heartbeat never advances"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Published.beat == 21";
+       Edits = @(, @("    brc_own.beat++;", "")) },
+    @{ Name = "sound-no-output-count"; Rule = "the consumer omits its output count"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Published.outs == (2 | WINBR_HASMIDI)";
+       Edits = @(, @("MIN(n, 0x7F) | (mo ? WINBR_HASMIDI : 0)", "(n & 0x80) | (mo ? WINBR_HASMIDI : 0)")) },
+    @{ Name = "sound-no-midi-bit"; Rule = "the consumer omits MIDI from outs"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Published.outs == WINBR_HASMIDI";
+       Edits = @(, @("(mo ? WINBR_HASMIDI : 0)", "0")) },
+    @{ Name = "sound-last-midi-out"; Rule = "the last MIDI output gets the bytes"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "a == &Midi[0]";
+       Edits = @(, @("if (!mo && adevs[i]->midiout", "if (adevs[i]->midiout")) },
+    @{ Name = "sound-midi-reordered"; Rule = "MIDI output bytes are taken in reverse within each chunk"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Sent[i] == (u8)i";
+       Edits = @(, @("(q->rd + n) % WINBR_MQ", "(q->rd + chunk - 1 - n) % WINBR_MQ")) },
+    @{ Name = "sound-midi-stall-on-gone"; Rule = "a gone MIDI output stalls the producer's queue"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "a MIDI output that answers gone does not stall the queue";
+       Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) == 1) break;", "if (a && a->ops->midi(a, b, (int)chunk) != 0) break;")) },
+    @{ Name = "sound-midi-drop-busy"; Rule = "busy MIDI output loses the queued bytes"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!SentCount && Producer.Midi.rd == WINBR_MQ - 4";
+       Edits = @(, @("if (a && a->ops->midi(a, b, (int)chunk) == 1) break;", "if (a) a->ops->midi(a, b, (int)chunk);")) },
+    @{ Name = "sound-midi-unrequested"; Rule = "MIDI input is opened without a MIDN request"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "MIDI input without MIDN stays closed";
+       Edits = @(, @(" || q->rsv != WINBR_MIDIIN", "")) },
+    @{ Name = "sound-midi-overrun"; Rule = "a full input queue requests a byte from the device"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "full MIDI input queue does not read the device";
+       Edits = @(, @("    pending = iq->wr - iq->rd;", "    pending = iq->wr - iq->rd;$NL    if (pending == WINBR_MQ) mi->ops->midiin(mi, b, 1, 0);")) },
+    @{ Name = "sound-no-missing-peer-call-guard"; Rule = "a missing peer callback is called"; File = "rdcuauen.c"; Test = "rdcuaubq"; MissingPeer = $true;
+       Edits = @(, @("return host.bridge_peer && host.bridge_ring && host.bridge_publish;", "return host.bridge_ring && host.bridge_publish;")) },
+    @{ Name = "sound-no-shutdown-report"; Rule = "shutdown leaves the last consumer report visible"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!Published.state && !Published.outs";
+       Edits = @(, @("if (brc_enabled()) host.bridge_publish(&brc_own);", "")) },
+    @{ Name = "sound-zero-pcm"; Rule = "a zero PCM size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "zero PCM size";
+       Edits = @(, @("if (size >= 4 &&", "if ((!size || size >= 4) &&")) },
+    @{ Name = "sound-non-power-of-two-pcm"; Rule = "a non-power-of-two PCM size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "PCM size is not a power of two";
+       Edits = @(, @("!(size & (size - 1))", "!(size & 3)")) },
+    @{ Name = "sound-exclusive-pcm-bound"; Rule = "exactly 1 MiB of PCM is rejected"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "exactly 1 MiB of mapped PCM is accepted";
+       Edits = @(, @("size <= WINBR_PCM_MAX", "size < WINBR_PCM_MAX")) },
+    @{ Name = "sound-no-pcm-bound"; Rule = "a mapped PCM ring beyond the supported size is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "PCM exceeds the supported bound";
+       Edits = @(, @(" && size <= WINBR_PCM_MAX", "")) },
+    @{ Name = "sound-short-header"; Rule = "a partial ring header is accepted"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "truncated ring header";
+       Edits = @(, @("mapped < sizeof(*r) || ", "")) },
+    @{ Name = "sound-short-pcm"; Rule = "equal PCM sizes are accepted despite a short mapping"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "equal claims exceed the mapping";
+       Edits = @(, @(" || size > mapped - sizeof(*r)", "")) },
+    @{ Name = "sound-short-midi-out"; Rule = "a partial output queue is read"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "aeng_busy(&Output[0], 0) && !SentCount && !Opens";
+       Edits = @(, @(" || tail < sizeof(*q)", "")) },
+    @{ Name = "sound-short-midi-in"; Rule = "a partial input queue is filled"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "SentCount == 1 && !Opens && !InputRead";
+       Edits = @(, @("tail - sizeof(*q) < sizeof(*iq) || ", "")) },
+    @{ Name = "sound-unaligned-pcm"; Rule = "a misaligned cursor is decoded"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.rd == RING_SIZE - 1";
+       Edits = @(, @("    if (s->bridge_size && (rd & 3)) return 0;", "")) },
+    @{ Name = "sound-excess-pcm"; Rule = "overwritten PCM remains in the reported backlog"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Ring.wr - Producer.Ring.rd <= RING_SIZE";
+       Edits = @(, @("    if (pending > size) {", "    if (!pending) {")) },
+    @{ Name = "sound-pcm-recovery-rounds-down"; Rule = "recovery plays a partially overwritten frame"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "first decoded frame survives the one-byte overwrite";
+       Edits = @(, @("skip += (s->fsz - skip % s->fsz) % s->fsz;", "skip -= skip % s->fsz;")) },
+    @{ Name = "sound-midi-out-wide-counter"; Rule = "output slot arithmetic fails at 32-bit rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Sent[i] == 0x70 + i";
+       Edits = @(, @("(q->rd + n) % WINBR_MQ", "((u64)q->rd + n) % WINBR_MQ")) },
+    @{ Name = "sound-midi-in-wide-counter"; Rule = "input slot arithmetic fails at 32-bit rollover"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Producer.Input.q[(start + i) % WINBR_MQ] == 0x80 + i";
+       Edits = @(, @("(iq->wr + n) % WINBR_MQ", "((u64)iq->wr + n) % WINBR_MQ")) },
+    @{ Name = "sound-midi-out-bad-occupancy"; Rule = "invalid output queue occupancy is drained"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!SentCount && Producer.Midi.rd == start";
+       Edits = @(, @("pending <= WINBR_MQ", "pending <= WINBR_MQ + 1")) },
+    @{ Name = "sound-midi-in-bad-occupancy"; Rule = "invalid input queue occupancy is filled"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "!InputRead && Producer.Input.wr == start + WINBR_MQ + 1";
+       Edits = @(, @("while (pending < WINBR_MQ)", "while (pending != WINBR_MQ)")) },
+    @{ Name = "sound-shutdown-input"; Rule = "shutdown leaves the MIDI input open"; File = "rdcuauen.c"; Test = "rdcuaubq";
+       Assertion = "Closes == Opens && Opens == 1";
+       Edits = @(, @("    brc_in_close();${NL}    brc_own.outs = 0;", "    brc_own.outs = 0;")) },
+    @{ Name = "bridge-no-retry-hold"; Rule = "a failed stream can be restarted immediately"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("            if (elapsed < RDCU_AUBR_RETRY_MS) {", "            if (elapsed == RDCU_AUBR_RETRY_MS) {")) },
+    @{ Name = "bridge-no-auto-restart"; Rule = "a held stream is never restarted by work"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);", "        if (d->Held) continue;${NL}        st = RdcuAuClStart(br->Audio, &d->Start, &d->Stream);")) },
+    @{ Name = "bridge-retry-gone"; Rule = "a gone device is retried after a failed start"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("        if (st == RDCUCL_E_GONE || br->Gone || RdcuAuClGone(br->Audio)) {", "        if (st == RDCUCL_E_CANCELLED) {")) },
+    @{ Name = "bridge-ended-clears-running"; Rule = "an ended stream bypasses the engine's idle stop"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("    d->FailedAt = aeng_ms();${NL}}", "    d->FailedAt = aeng_ms();${NL}    if (d->Start.Capture) d->Bridge->Glue.Dev.in.running = 0;${NL}    else d->Bridge->Glue.Dev.out.running = 0;${NL}}")) },
+    @{ Name = "bridge-no-mixer-gone-stop"; Rule = "removal during a mixer write waits for another work pass"; File = "rdcuaubr.c"; Test = "rdcuautb";
+       Edits = @(, @("    if (br->Gone || RdcuAuClGone(br->Audio))${NL}        goto stops;${NL}", "")) },
+    @{ Name = "stream-stop-ignores-gone"; Rule = "a stopping stream misses device removal"; File = "rdcuaues.c"; Test = "rdcuautb";
+       Edits = @(@("    if (st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    if (es->Feedforward)", "    if (!stop && st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    if (es->Feedforward)"),
+                 @("    if (st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    es->Stats.DataXfers++;", "    if (!stop && st == RDCUCL_E_GONE)${NL}        es->Gone = TRUE;${NL}    es->Stats.DataXfers++;")) },
+    @{ Name = "bridge-midi-publish-before-run"; Rule = "a failed reattach exposes the new MIDI instance"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(@("        p->Output = output;${NL}        if", "        p->Output = output;${NL}        a->gone = 0;${NL}        p->Ops.midi = output ? MbMidi : NULL;${NL}        p->Ops.midiin = input ? MbMidiIn : NULL;${NL}        a->ops = &p->Ops;${NL}        a->priv = p;${NL}        if"),
+                   @("                p->Midi = NULL;${NL}                RdcuAuMbDetach", "                RdcuAuMbDetach")) },
+    @{ Name = "bridge-midi-unprobed-revive"; Rule = "RUN clears the retry without checking the pipe"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("            if (st == RDCUCL_OK)${NL}                st = RdcuMdWrite(p->Midi, p->Index, p->Queue, 0, &used);${NL}", "")) },
+    @{ Name = "admission-keeps-clock"; Rule = "a refused admission keeps the clock claim"; Test = "rdcuautb";
+       Edits = @(, @("fail:${NL}    if (st == RDCUCL_E_GONE)${NL}        inst->Gone = TRUE;${NL}    if (slot->Claimed)", "fail:${NL}    if (st == RDCUCL_E_GONE)${NL}        inst->Gone = TRUE;${NL}    if (slot->Claimed && cfg.Admit == NULL)")) },
+    @{ Name = "bridge-midi-busy-loop"; Rule = "a full core ring asks for immediate work"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("            wait = RDCU_AUMB_POLL_MS;", "            wait = 0;")) },
+    @{ Name = "bridge-midi-latch-write-gone"; Rule = "a write marks the device gone"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("        p->ReviveOwed = TRUE;", "        p->Gone = TRUE;")) },
+    @{ Name = "bridge-midi-no-revive-hold"; Rule = "a port is revived before the retry deadline"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("        if (p->ReviveOwed && aeng_ms() - p->FailedAt >= MB_RETRY_MS) {", "        if (p->ReviveOwed) {")) },
+    @{ Name = "bridge-midi-prefix"; Rule = "bytes already accepted stay at the head"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("p->Queue[i] = p->Queue[i + used];", "p->Queue[i] = p->Queue[i + 0];")) },
+    @{ Name = "bridge-midi-open"; Rule = "MIDI input reads before the deferred open"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @(" || !p->InRunning || max < 0", " || max < 0")) },
+    @{ Name = "bridge-midi-ump-directions"; Rule = "UMP input-only blocks are given outputs"; File = "rdcuaumb.c"; Test = "rdcuautm";
+       Edits = @(, @("info.Ump ? (info.OutputMask & (1UL << i)) != 0 : i < info.Outputs", "i < info.Outputs")) },
     @{ Name = "v1-version-not-passed"; Rule = "Audio 1.0 version not passed to engine";
        Edits = @(, @("    cfg.Version = inst->Info.Version;", "    cfg.Version = 0;")) },
     @{ Name = "v1-d7-not-passed"; Rule = "MPO control not passed to engine";
@@ -107,15 +295,8 @@ $Mutants = @(
     @{ Name = "ring-checked-late"; Rule = "a ring under three transfers found only after the clock and the alternate";
        Edits = @(, @("    st = RdcuAuEsCheck(&cfg);$NL    if (st != RDCUCL_OK)$NL        return st;", "    st = RDCUCL_OK;")) },
     @{ Name = "clock-not-set"; Rule = "a 2.0 start sets no clock";
-       Edits = @(, @(("    if (inst->Info.Version != 1 && !inst->Desc->Listed) {",
-                 "        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,",
-                 "                             &slot->Path);",
-                 "        if (rc != UAC_OK)",
-                 "            return AuClockStatus(inst, rc);",
-                 "        slot->Claimed = TRUE;",
-                 "        slot->Rate = start->Rate;",
-                 "    }",
-                 "" -join $NL), "")) },
+       Edits = @(, @("        rc = RdcuUacClockSet(&inst->Clocks, &inst->Walk, alt->Terminal, (unsigned int)start->Rate,$NL                             &slot->Path);",
+                     "        (void)alt; rc = UAC_OK;")) },
     @{ Name = "clock-not-released"; Rule = "a stop keeps the clock's claim";
        Edits = @(, @("    if (slot->Claimed) {$NL        RdcuUacClockRelease(&inst->Clocks, &slot->Path, (unsigned int)slot->Rate);$NL        slot->Claimed = FALSE;$NL    }$NL    AuHold(inst, slot);$NL    return st;", "    AuHold(inst, slot);$NL    return st;")) },
     @{ Name = "release-never"; Rule = "the alternate never put back to 0";
@@ -155,11 +336,9 @@ $Mutants = @(
     @{ Name = "reset-not-told"; Rule = "a stream a reset ended not told";
        Edits = @(, @("            AuTell(slot, told, RDCUCL_E_CANCELLED);$NL        }$NL        RdcuUacPaceAltInit", "        }$NL        RdcuUacPaceAltInit")) },
     @{ Name = "uac1-no-preselect"; Rule = "a 1.0 endpoint's rate set before its alternate";
-       Edits = @(@("    ULONG n;$NL    int rc;$NL$NL", "    ULONG n;$NL    int rc;$NL$NL    (void)AuPreSelect;$NL"),
-                 @("        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);$NL", "        st = RDCUCL_OK;$NL")) },
+       Edits = @(, @("        st = AuPreSelect(inst, slot, alt->Interface, alt->Alternate);", "        (void)AuPreSelect; st = RDCUCL_OK;")) },
     @{ Name = "uac1-no-rate"; Rule = "a 1.0 endpoint's rate never set";
-       Edits = @(@("    unsigned int index = 0, actual = 0;$NL", "    unsigned int index = 0;$NL"),
-                 @("            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);$NL", "            rc = UAC_OK;$NL")) },
+       Edits = @(, @("            rc = RdcuUacEndpointRate(AuRequest, inst, alt, (unsigned int)start->Rate, &actual);", "            (void)&actual; rc = UAC_OK;")) },
     @{ Name = "request-recipient"; Rule = "an endpoint's request sent to the interface";
        Edits = @(, @("0x20 | (inst->CtlEndpoint ? 0x02 : 0x01));", "0x20 | 0x01);")) },
     @{ Name = "request-index"; Rule = "an entity's request with the interface and entity swapped";
@@ -252,7 +431,10 @@ function Build-Test {
 
 $bad = $false
 $Sources = @{
+    "rdcuauen.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuauen.c"))
     "rdcuaucl.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaucl.c"))
+    "rdcuaubr.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaubr.c"))
+    "rdcuaumb.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaumb.c"))
     "rdcuaues.c" = [System.IO.File]::ReadAllText((Join-Path $Audio "rdcuaues.c"))
 }
 foreach ($c in $Compiler) {
@@ -285,7 +467,18 @@ foreach ($c in $Compiler) {
                 $bad = $true
                 continue
             }
-            try { $outText = Invoke-HostTestImage $exe 2>&1; $rc = $LASTEXITCODE } finally { Exit-TestLock $exe }
+            try {
+                $outText = Invoke-HostTestImage $exe 2>&1
+                $rc = $LASTEXITCODE
+                if ($t -eq "rdcuaubq") {
+                    $peerText = @(Invoke-HostTestImage $exe -RdcuTimeoutSec 10 missing-peer 2>&1)
+                    $peerCode = $LASTEXITCODE
+                    $peerText | ForEach-Object { Write-Host "   $_" }
+                    Write-Host "$c ${t} missing-peer: exit $peerCode"
+                    if ($peerCode -ne 0 -or $peerText.Count -ne 1 -or
+                        $peerText[0] -cne $MissingPeerMarker) { $bad = $true }
+                }
+            } finally { Exit-TestLock $exe }
             $outText | ForEach-Object { Write-Host "   $_" }
             Write-Host ("{0} {1}: exit {2}, {3} build warnings" -f $c, $t, $rc, $script:Warn.Count)
             $script:Warn | ForEach-Object { Write-Host "   $_" }
@@ -312,8 +505,10 @@ foreach ($c in $Compiler) {
             New-Item -ItemType Directory -Force -Path $mdir | Out-Null
             $mfile = Join-Path $mdir $file
             [System.IO.File]::WriteAllText($mfile, $text, (New-Object System.Text.ASCIIEncoding))
-            $msrc = @($Tests["rdcuautt"] | ForEach-Object { if ($_ -eq "$Audio\$file") { $mfile } else { $_ } })
-            $mexe = Build-Test $c $mdir "rdcuautt" $msrc
+            $test = "rdcuautt"
+            if ($mu.ContainsKey("Test")) { $test = $mu.Test }
+            $msrc = @($Tests[$test] | ForEach-Object { if ($_ -eq "$Audio\$file") { $mfile } else { $_ } })
+            $mexe = Build-Test $c $mdir $test $msrc
             if ($mexe -eq "") {
                 Write-Host ("{0} mutant {1}: BUILD FAILED" -f $c, $mu.Name)
                 return "build failed"
@@ -321,11 +516,27 @@ foreach ($c in $Compiler) {
             # a broken copy may fault, and its runtime's report on standard
             # error must not stop this script
             $ErrorActionPreference = "Continue"
-            try { $mout = @(Invoke-HostTestImage $mexe 2>&1 | ForEach-Object { "$_" }); $mrc = $LASTEXITCODE } finally { Exit-TestLock $mexe }
+            try {
+                $runArgs = @("-RdcuTimeoutSec", 10)
+                if ($mu.ContainsKey("MissingPeer")) { $runArgs += "missing-peer" }
+                $mout = @(Invoke-HostTestImage $mexe @runArgs 2>&1 | ForEach-Object { "$_" })
+                $mrc = $LASTEXITCODE
+            } finally { Exit-TestLock $mexe }
             $ErrorActionPreference = "Stop"
-            $summary = ($mout | Where-Object { $_ -match "^(rdcuautt:|FAIL)" } | Select-Object -Last 1)
-            if ($mrc -eq 0) {
-                Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT" -f $c, $mu.Name, $mu.Rule)
+            $summary = ($mout | Where-Object { $_ -match "^(${test}:|FAIL)" } | Select-Object -Last 1)
+            $caught = $mrc -ne 0
+            if ($mu.ContainsKey("MissingPeer")) {
+                # The isolated poll's SIGSEGV handler exits with code 3.
+                $caught = $mrc -eq 3 -and $mout.Count -eq 1 -and $mout[0] -ceq $MissingPeerMarker
+            } elseif ($mu.ContainsKey("Assertion")) {
+                $expected = "^FAIL line [0-9]+: " + [regex]::Escape($mu.Assertion) + "$"
+                $assertion = $mout | Where-Object { $_ -cmatch $expected } | Select-Object -First 1
+                $caught = $mrc -eq 1 -and $null -ne $assertion
+                if ($caught) { $summary = $assertion }
+            }
+            if (-not $caught) {
+                Write-Host ("{0} mutant {1} ({2}): NOT CAUGHT, exit {3}, {4}" -f $c, $mu.Name, $mu.Rule, $mrc, $summary)
+                if ($mu.ContainsKey("Assertion")) { Write-Host "   Expected assertion: $($mu.Assertion)" }
                 return "not caught"
             }
             Write-Host ("{0} mutant {1}: caught, exit {2}, {3}" -f $c, $mu.Name, $mrc, $summary)
