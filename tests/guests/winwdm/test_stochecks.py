@@ -144,6 +144,35 @@ def ser(system, controller="uhci", logged=True):
             "host": {"cut": None, "silent": None}, "ended": True}
 
 
+def ser_acm(system):
+    import stochecks as sc
+    t = ser(system)
+    t["debugcon"] = t["debugcon"].replace("COM3", "COM4")
+    t["com"] = [line.replace("COM3", "COM4") for line in t["com"]]
+    t["com"].insert(2, "E0 CHECK install-port-driver PASS")
+    i = next(i for i, line in enumerate(t["com"]) if line.startswith("SR GONE-READ"))
+    t["com"][i:i] = [
+        "SR BURST baud=115200 bytes=64 block=64 sent=64 got=64 sumsent=00001fe0 sumgot=00001fe0 bad=0 ms=50 ok",
+        "SR BURST baud=115200 bytes=128 block=128 sent=128 got=128 sumsent=00003fc0 sumgot=00003fc0 bad=0 ms=55 ok",
+        "SR STREAM baud=115200 bytes=65536 block=64 sent=65536 got=65536 "
+        "sumsent=007f8000 sumgot=007f8000 bad=0 ms=1500 bps=43690 ok",
+        "SR STREAM baud=4294967295 bytes=524288 block=64 sent=524288 got=524288 "
+        "sumsent=03fc0000 sumgot=03fc0000 bad=0 ms=2000 bps=262144 ok",
+    ]
+    i = next(i for i, line in enumerate(t["com"]) if line.startswith("SR GONE-READ"))
+    t["com"][i:i] = ["SR GONE-OPEN COM4 ok=1", "SR GONE-WAIT"]
+    i = t["com"].index("SR GONE-CLOSE ok=1") + 1
+    t["com"].insert(i, "SR GONE-REOPEN-WAIT")
+    t["acm"] = ["userial: line %d 8N1" % rate for rate in (9600, 115200, 4294967295)]
+    t["acm"] += ["userial: dtr=%d rts=%d" % p for p in ((1, 1), (1, 1), (0, 1), (0, 0), (1, 0), (1, 1))]
+    t["com"] = [line.replace("GONE-REFUSED error=31", "GONE-REFUSED error=2") for line in t["com"]]
+    t["trace"] = ""
+    t["echo"] = "echoed 598208 bytes in all\n"
+    t["tree"]["tree-ser"] = t["tree"]["tree-ser"].replace(sc.SER_IDS, sc.ACM_IDS)
+    t["tree"]["tree-ser"] += "7 | status=0180600A | problem=0 | RDCUSER\\PORT\\ACM | USB Serial Port (COM4)\n"
+    return t
+
+
 def uas2rm():
     """A full U2 reading on XP and EHCI: the uas case's two units, then the removal."""
     t = uas("xp", "ehci", 2)
@@ -224,6 +253,31 @@ def nt(system, case):
         com[1] = "ST DRIVE E ok"
     if case == "msc-stick" and system == "nt40":
         log.append("rdcumsnp: disk rescan issued for SCSI port 1, status 00000000")
+    if case == "msc-stick" and system in ("nt31", "nt35"):
+        log += ["rdcumsnp: Harddisk1 Partition0 appeared after disk class load",
+                "rdcumsnp: Harddisk1 is SCSI port 1 target 0"]
+    if case.startswith("msc-cd"):
+        log[4] = "msc 0 lun 0: slot 4, type 5, 'QEMU     QEMU CD-ROM     '"
+        com = com[:3]
+        service = "Cdrom" if system == "nt40" else "Scsicdrm"
+        n = 0
+        if case == "msc-cd-nocd":
+            log += ["rdcumsnp: CD class %s load status 00000000" % service]
+        else:
+            n = 0 if case == "msc-cd-ide-only" else 1
+            log += ["rdcumsnp: CD class %s load status c000010e" % service,
+                    "rdcumsnp: CD class alias %s result 00000000" % service]
+        if not n:
+            log += ["rdcumsnp: CD file system load status 00000000"]
+        log += ["rdcumsnp: CdRom%d serves slot 4 (SCSI port 1 target 4)" % n,
+                "rdcumsnp: DOS letter D: assigned to CdRom%d" % n]
+        if n:
+            com += ["ST ATAPI E ok", "RDC class rig CD"]
+        if case.startswith("msc-cd-autorun"):
+            log.append("rdcumsnp: CD class alias Autorun status 00000000")
+            host = "x TEST UNIT READY at POLL-BEGIN: 7\nx TEST UNIT READY at POLL-END: %d\n" % (
+                16 if case.endswith("1") else 7)
+            return {"debugcon": "\n".join(log) + "\n", "com": com + ["ST END"], "rc": 0, "host-log": host}
     if case == "msc-replug":
         log += ["slot 0: device removed", "msc 0 lun 0: slot 0, type 0, 'QEMU     QEMU HARDDISK   '",
                 "slot 0: medium changed, 1 mounted volume(s) marked for verification"]
@@ -341,9 +395,92 @@ def run(sc, say):
         readings.append(("ser %s %s" % (system, ctl),
                          (lambda s=system, c=ctl: lambda t: sc.ser_checks(s, c, t))(), ser(system, ctl)))
     for system in ("nt40", "nt351"):
-        for case in ("msc-stick", "msc-replug", "msc-pass", "msc-boot"):
+        for case in ("msc-stick", "msc-replug", "msc-pass", "msc-boot", "msc-cd", "msc-cd-nocd", "msc-cd-ide-only"):
             readings.append(("nt %s %s" % (system, case),
                              (lambda s=system, c=case: lambda t: sc.nt_msc_checks(s, c, t))(), nt(system, case)))
+    for system in ("nt31", "nt35"):
+        readings.append(("nt %s msc-stick" % system,
+                         (lambda s=system: lambda t: sc.nt_msc_checks(s, "msc-stick", t))(), nt(system, "msc-stick")))
+        bare = nt(system, "msc-stick")
+        bare["debugcon"] = "\n".join(l for l in bare["debugcon"].splitlines() if "appeared after" not in l) + "\n"
+        expect(("N1", "late-disk-class") in failed(sc.nt_msc_checks(system, "msc-stick", bare)),
+               "nt %s msc-stick: a letter without the late Scsidisk discovery passed" % system)
+        lines = nt(system, "msc-stick")["debugcon"].splitlines()
+        early = [l for l in lines if "appeared after" in l] + [l for l in lines if "appeared after" not in l]
+        expect(("N1", "late-disk-class") in failed(sc.nt_msc_checks(system, "msc-stick",
+                                                                    dict(bare, debugcon="\n".join(early) + "\n"))),
+               "nt %s msc-stick: a discovery before the slot was ready passed" % system)
+        for old, new, what in (("Harddisk1 is SCSI", "Harddisk2 is SCSI", "another disk's address"),
+                               ("port 1 target 0", "port 0 target 0", "another port's address"),
+                               ("port 1 target 0", "port 1 target 1", "another slot's address")):
+            t = nt(system, "msc-stick")
+            t["debugcon"] = t["debugcon"].replace(old, new)
+            expect(("N1", "late-disk-class") in failed(sc.nt_msc_checks(system, "msc-stick", t)),
+                   "nt %s msc-stick: %s passed" % (system, what))
+        readings.append(("nt %s msc-cd-nocd" % system, (lambda s=system: lambda t: sc.nt_msc_checks(
+            s, "msc-cd-nocd", t))(), nt(system, "msc-cd-nocd")))
+    for case in ("msc-cd", "msc-cd-nocd", "msc-cd-ide-only"):
+        t = nt("nt40", case)
+        disk_slot = dict(t, debugcon=t["debugcon"].replace("type 5, 'QEMU     QEMU CD-ROM     '",
+                                                           "type 0, 'QEMU     QEMU HARDDISK   '"))
+        expect(("N1", "slot") in failed(sc.nt_msc_checks("nt40", case, disk_slot)),
+               "nt %s: a disk slot passed as the optical drive" % case)
+        expect(verdicts(sc.nt_msc_checks("nt40", case, t))[("N1", "write-read-back")] == "not_read",
+               "nt %s: the read-only medium's write is not read" % case)
+        expect(("N1", "drive") in failed(sc.nt_msc_checks("nt40", case, dict(t, com=["ST BEGIN", "ST DRIVE none"]))),
+               "nt %s: no letter passed" % case)
+        expect(("N1", "drive") in failed(sc.nt_msc_checks("nt40", case, dict(t, com=["ST BEGIN", "ST DRIVE C fail",
+                                                                                    "ST READ ok"]))),
+               "nt %s: a drive line without ok passed" % case)
+        for old, new, check in (
+                ("class Cdrom load", "class Scsicdrm load", "cd-class"),
+                ("load status c000010e", "load status c0000034", "cd-class") if case != "msc-cd-nocd" else
+                ("load status 00000000", "load status c0000034", "cd-class"),
+                ("SCSI port 1 target 4", "SCSI port 0 target 4", "cd-device"),
+                ("serves slot 4 (SCSI port 1 target 4)", "serves slot 5 (SCSI port 1 target 5)", "cd-device"),
+                ("DOS letter D: assigned to CdRom", "DOS letter F: assigned to CdRom", "cd-letter"),
+                ("assigned to CdRom", "assigned to CdRom2", "cd-letter")):
+            wrong = dict(t, debugcon=t["debugcon"].replace(old, new))
+            expect(("N1", check) in failed(sc.nt_msc_checks("nt40", case, wrong)),
+                   "nt %s: %r read as %r passed %s" % (case, old, new, check))
+        lines = t["debugcon"].splitlines()
+        served = [l for l in lines if "serves slot" in l]
+        early = dict(t, debugcon="\n".join(served + [l for l in lines if l not in served]) + "\n")
+        expect(("N1", "cd-device") in failed(sc.nt_msc_checks("nt40", case, early)),
+               "nt %s: a CD device before the load passed" % case)
+        away = dict(t, debugcon="slot 4: device removed\n" + t["debugcon"])
+        expect(("N1", "slot") in failed(sc.nt_msc_checks("nt40", case, away)),
+               "nt %s: an optical slot read only after a removal passed" % case)
+        line = "rdcumsnp: CD file system load status 00000000\n"
+        other = t["debugcon"] + line if case == "msc-cd" else t["debugcon"].replace(line, "")
+        expect(("N1", "cd-file-system") in failed(sc.nt_msc_checks("nt40", case, dict(t, debugcon=other))),
+               "nt %s: the CD file system's load read wrongly passed" % case)
+        other = t["debugcon"].replace(line, "") + "rdcumsnp: CD file system not loaded (c0000034)\n"
+        expect(("N1", "cd-file-system") in failed(sc.nt_msc_checks("nt40", case, dict(t, debugcon=other))),
+               "nt %s: a failed load of the CD file system passed" % case)
+        twice = dict(t, debugcon=t["debugcon"] + "rdcumsnp: DOS letter G: assigned to CdRom0\n")
+        expect(("N1", "cd-letter") in failed(sc.nt_msc_checks("nt40", case, twice)),
+               "nt %s: a second CD letter passed" % case)
+    t = nt("nt40", "msc-cd")
+    for log, com, check, what in (
+            (t["debugcon"].replace("CdRom1", "CdRom0"), t["com"], "cd-device", "CdRom0 beside an ATAPI drive"),
+            (t["debugcon"].replace("load status c000010e", "load status 00000000"), t["com"], "cd-class",
+             "a class that had no drive at boot"),
+            (t["debugcon"], [l.replace("ATAPI E", "ATAPI D") for l in t["com"]], "atapi-cd-read", "one letter for both"),
+            (t["debugcon"], [l for l in t["com"] if l != "RDC class rig CD"], "atapi-cd-read", "an unread ATAPI medium")):
+        expect(("N1", check) in failed(sc.nt_msc_checks("nt40", "msc-cd", dict(t, debugcon=log, com=com))),
+               "nt msc-cd: %s passed" % what)
+    for case, wrong in (("msc-cd-autorun0", "msc-cd-autorun1"), ("msc-cd-autorun1", "msc-cd-autorun0")):
+        t = nt("nt40", case)
+        readings.append(("nt nt40 %s" % case, (lambda c=case: lambda t: sc.nt_msc_checks("nt40", c, t))(), t))
+        for other in (nt("nt40", wrong)["host-log"], ""):
+            expect(("N1", "cd-autorun-polls") in failed(sc.nt_msc_checks("nt40", case, dict(t, **{"host-log": other}))),
+                   "nt %s: polls that do not follow the value passed" % case)
+    expect(sc.unit_ready_count("scsi_req_parsed target 0 lun 0 tag 1 command 0 dir 0 length 0\n"
+                               "scsi_req_parsed target 0 lun 0 tag 2 command 40 dir 1 length 2048\n") == 1,
+           "TEST UNIT READY alone is counted")
+    expect(("N1", "slot") in failed(sc.nt_msc_checks("nt40", "msc-stick", dict(t, com=nt("nt40", "msc-stick")["com"]))),
+           "nt msc-stick: an optical slot passed as the stick")
     for system in ("nt31", "nt35", "nt351", "nt40"):
         for ctl in ("xhci", "ehci", "uhci", "ohci"):
             t = nt(system, "msc-boot")
@@ -984,9 +1121,38 @@ rdcumsnp: DOS letter D: assigned to Harddisk1 Partition1
                "%s: an image declared to log to 0xE9 with no log passed" % system)
         v = verdicts(chk(dict(t, debugcon="")))
         expect(v[("S5" if nine else "-", "image-log")] == "not_read", "%s: no image log is not read, not failed" % system)
+    read = "SR OVL read ret=1 error=0 got=64 pending=0"
+    match = "SR OVL payload match=1"
+    expect(sc.serial_overlapped_sync([read, match]), "synchronous matching overlapped read failed")
+    for lines in ([read], [read, "SR OVL payload match=0"], [read, match, match],
+                  [read.replace("got=64", "got=63"), match]):
+        expect(not sc.serial_overlapped_sync(lines), "unproven overlapped payload passed")
     t = ser("98se")
     t2 = dict(t, com=[l.replace("SR GONE-REFUSED error=31", "SR GONE-REFUSED error=2") for l in t["com"]])
     expect(("S5", "gone-refused") in failed(sc.ser_checks("98se", "uhci", t2)), "a name refused with another error passed on 98 SE")
+    for system in ("98se", "me"):
+        ta = ser_acm(system)
+        chk = lambda sample: sc.ser_checks(system, "uhci", sample, acm=True)
+        expect(not failed(chk(ta)), "a complete CDC reading failed on %s" % system)
+        for change, check in (
+            (("GONE-OPEN COM4", "GONE-OPEN COM5"), "removal-sequence"),
+            (("SR GONE-WAIT", "SR IGNORED"), "removal-sequence"),
+            (("sumgot=00001fe0", "sumgot=00001fe1"), "burst-64"),
+            (("ms=55", "ms=501"), "burst-128"),
+            (("bps=43690", "bps=43691"), "stream-65536"),
+            (("524288 block=64 sent=524288", "524288 block=64 sent=524287"), "stream-524288"),
+        ):
+            bad_reading = dict(ta, com=[line.replace(*change) for line in ta["com"]])
+            expect(("S5", check) in failed(chk(bad_reading)), "bad CDC %s passed on %s" % (check, system))
+        swapped = ta["com"].copy()
+        wait, gone = swapped.index("SR GONE-WAIT"), swapped.index("SR GONE-CLOSE ok=1")
+        swapped[wait], swapped[gone] = swapped[gone], swapped[wait]
+        expect(("S5", "removal-sequence") in failed(chk(dict(ta, com=swapped))),
+               "reordered CDC removal passed on %s" % system)
+        for bad in ("31", "5"):
+            t2 = dict(ta, com=[l.replace("GONE-REFUSED error=2", "GONE-REFUSED error=" + bad) for l in ta["com"]])
+            expect(("S5", "gone-refused") in failed(sc.ser_checks(system, "uhci", t2, acm=True)),
+                   "a CDC port's name refused with %s passed on %s" % (bad, system))
     t2 = dict(t, trace=t["trace"].replace("value 0x100", "value 0x303"))
     expect(("S5", "device-lines") in failed(sc.ser_checks("98se", "uhci", t2)),
            "line requests that never dropped DTR alone passed on 98 SE")
@@ -1189,6 +1355,28 @@ ALTERED = [
     ("IDE-only ignores the assigned letter", 'link.group(1) == drive.group(1)', 'True'),
     ("IDE-only accepts a letter logged before discovery", 'loads[0][0] < j < i', 'loads[0][0] < j'),
     ("IDE-only rejects serial padding", '(d or "").strip()', 'd or ""'),
+    ("the optical drive check accepts any drive line", '"drive", drive is not None,', '"drive", True,'),
+    ("the optical slot is read as a disk's", "slot = (4, 5) if optical else (0, 0)", "slot = (0, 0)"),
+    ("the optical slot's removal is read from the disk's", 'l == "slot %d: device removed" % slot[0]', 'l == "slot 0: device removed"'),
+    ("the CD class load is not checked", '"cd-class", len(loads) == 1', '"cd-class", True or len(loads) == 1'),
+    ("the CD device's port is not checked", "made < i and int(m.group(2)) in port and", "made < i and"),
+    ("the CD device is accepted before the load", "made is not None and made < i and", "made is not None and"),
+    ("CdRom0 is accepted beside an ATAPI drive", '(not atapi or int(m.group(1)) > 0)', "True"),
+    ("the CD file system's load is not read", '"cd-file-system", not tried if atapi else len(fs) == 1 and', '"cd-file-system", True or'),
+    ("a failed CD file system load beside an ATAPI drive is accepted", "not tried if atapi else", "not fs if atapi else"),
+    ("the Autorun polls are not compared", '"cd-autorun-polls", value[1],', '"cd-autorun-polls", True,'),
+    ("the alias's Autorun line is not read", '"cd-autorun-value", value[0],', '"cd-autorun-value", True,'),
+    ("a second CD letter is accepted", "len(letters) == 1 and bool(good and drive)", "bool(letters and good and drive)"),
+    ("another CD device's letter is accepted", "letters[0][1].group(2) == good[0][1] and", ""),
+    ("the batch's letter is not compared", "== good[0][1] and letters[0][1].group(1) == drive.group(1)", "== good[0][1]"),
+    ("the ATAPI drive's letter is not compared", "old.group(1) != drive.group(1) and", ""),
+    ("the ATAPI medium's file is not checked", 'any(l.strip() == "RDC class rig CD" for l in com)', "True"),
+    ("the NT 3.1 and 3.50 stick accepts another port's disk", "address.group(1) in late and int(address.group(2)) in port",
+     "address.group(1) in late"),
+    ("the NT 3.1 and 3.50 stick accepts another disk's address", "address.group(1) in late and int", "int"),
+    ("the NT 3.1 and 3.50 stick accepts a discovery after removal", "range(first_slot + 1, min(first_removal, len(img)))",
+     "range(0, len(img))"),
+    ("the NT 3.1 and 3.50 stick ignores the late Scsidisk discovery", '"late-disk-class", bool(ours),', '"late-disk-class", True,'),
     ("IDE-only accepts an Atdisk letter", "link.group(2) not in ide_disks", "True"),
     ("IDE-only accepts a missing Atdisk owner", "any(slots[0] < disk < no_target[0] for disk in skipped)", "True"),
     ("IDE-only accepts a missing insertion acknowledgement",
@@ -1233,11 +1421,17 @@ ALTERED = [
     ("F2: an ATA command in QEMU's trace", "bad = [c for c in cmds if c in ATA_OPCODES]", "bad = []"),
     ("F2: the setting in the key", "bool(re.search(r\"RdcUsbUasNoAtaPassThrough\\s+REG_DWORD\\s+0x0*1\\b\", rq))", "True"),
     ("F2: the setting in the log", "yes(\"F2\", \"setting-logged\", last == 1,", "yes(\"F2\", \"setting-logged\", True,"),
-    ("S5: the echo side's count", "any(int(m) >= 8192 for m in re.findall(r\"echoed (\\d+) bytes\", t.get(\"echo\", \"\")))",
+    ("S5: the echo side's count", "any(int(m) >= expected_echo for m in re.findall(r\"echoed (\\d+) bytes\", t.get(\"echo\", \"\")))",
      "True"),
     ("S5: the pending read ended", "vcomm_gone_read(com),", "True,"),
     ("the NT pending read's error", "sr_has(com, r\"SR GONE-READ ok=0 error=[1-9]\\d* got=0 \")", "True"),
-    ("S5: the name refused with error 31", "sr_has(com, r\"SR GONE-REFUSED error=31$\")", "True"),
+    ("overlapped payload matches", 'payload == ["SR OVL payload match=1"]', 'True'),
+    ("CDC removal sequence", 'yes(job, "removal-sequence", ordered,', 'yes(job, "removal-sequence", True,'),
+    ("CDC transfer checksums", r"sumgot=\1 bad=0 ms=", r"sumgot=[0-9a-f]{8} bad=0 ms="),
+    ("CDC burst bound", "valid = ms <= 500", "valid = True"),
+    ("CDC throughput", "ms > 0 and int(reading[3]) == size * 1000 // ms", "ms > 0"),
+    ("CDC complete byte count", r"sent=%d got=%d sumsent=", r"sent=(?:%d|\d+) got=%d sumsent="),
+    ("S5: the name refused with error 31", "sr_has(com, r\"SR GONE-REFUSED error=%d$\" % gone)", "True"),
     ("S5: the line requests' order on 98 and ME", "run_in(ftdi_line_states(trace), [(1, 1), (0, 1), (0, 0), (1, 0), (1, 1)])",
      "True"),
     ("the xHCI package's exit", "ok = bool(hits) and len(hits[-1]) == 4 and hits[-1][3] in WINPKG_OK", "ok = bool(hits)"),

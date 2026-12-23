@@ -7,7 +7,8 @@ import stochecks as sc
 CASE = "ser-inf"
 PROGRAM = "RDCUSRSI.EXE"
 CHILD_INF = "RDCUSERC.INF"
-SYSTEMS = ("2000", "xp")
+SYSTEMS = ("2000", "xp", "xp64")
+XP_LINE = ("xp", "xp64")      # the systems with XP's hardware wizard and signing question
 
 STAGE = r"""echo E0 SI-WATCH stage>COM1
 if not exist "%XL%\SERPKG" md "%XL%\SERPKG"
@@ -36,6 +37,8 @@ ping -n 13 127.0.0.1 >NUL
 "%SI%" snapshot >"%XL%\SIREG.TXT"
 call :send si-first "%XL%\SIREG.TXT"
 if not defined SIPORT goto si_done
+echo E0 SI-WATCH session>COM1
+"%SS%" sess %SIPORT% >COM1
 echo E0 SI-WATCH same-socket>COM1
 "%SS%" gone %SIPORT% >COM1
 "%SI%" port >"%XL%\SIPORT.TXT"
@@ -56,7 +59,7 @@ ping -n 11 127.0.0.1 >NUL
 call :send si-dialogs "%XL%\SIDLG.TXT"
 """
 
-SIGNING_KEYS = {"xp": ("xp-logo", "alt-c"), "2000": ("sig2k", "ret")}
+SIGNING_KEYS = {"xp": ("xp-logo", "alt-c"), "xp64": ("xp-logo", "alt-c"), "2000": ("sig2k", "ret")}
 SIGNING_DIALOGS = {kind for kind, key in SIGNING_KEYS.values()}
 WIZARD_DIALOGS = ("xp-fnh-internet", "xp-fnh-finish", "xp-fnh-next", "xp-fnh-no-driver",
                   "w2k-fnh-page", "xp-fnh")
@@ -143,7 +146,50 @@ def facts(t):
             "final_dialogs": [l[10:] for l in dialog_log if l.startswith("SI dialog ")],
             "dialog_probe_ended": "SI dialogs-end" in dialog_log,
             "session": [l for l in com if l.startswith("SR GONE-")],
+            "data": [l for l in com if l.startswith("SR ") and not l.startswith("SR GONE-")],
+            "trace": "\n".join(l for l in t.get("trace", "").splitlines()
+                               if "usb_serial_set_baud" in l or "usb_serial_handle_control" in l),
+            "echo": t.get("echo", ""),
             "operations": [l for l in com if l.startswith(("SI ", "E0 SI-INSTALL "))]}
+
+
+def session_lines(data, number):
+    """The one session's lines, from its successful open to its end; none when the end is missing or repeated or any other open is there."""
+    opened = [i for i, l in enumerate(data) if l.startswith("SR OPEN ")]
+    ends = [i for i, l in enumerate(data) if l == "SR SESS-END"]
+    if len(opened) != 1 or len(ends) != 1 or ends[0] < opened[0] or data[opened[0]] != "SR OPEN COM%s ok=1" % number:
+        return []
+    return data[opened[0]:ends[0] + 1]
+
+
+def session_trace(trace):
+    """What QEMU's FTDI model was asked by the one open that set 115200, which only the session does.
+    Each open resets the device first. Two opens come before the change, the port probe's and the
+    session's, so there are two resets and the session begins at the second. Returned:
+    the rate that open set before 115200, or None; the first five (DTR, RTS) states in order from
+    that reset on, a repeat of the state before left out, the first set before 115200; and the states after those, up to the next rate
+    change (the close). An open that is not whole up to
+    115200 (another number of resets, no rate, or line states other
+    than both on) gives nothing.
+    The states are what the lines did: a request that changes neither line is not in them, as in the ser cases,
+    and its answer is read from the guest's own lines."""
+    nothing = None, [], []
+    lines = trace.splitlines()
+    rates = [(i, int(m[1])) for i, l in enumerate(lines) if (m := re.search(r"usb_serial_set_baud\b.*?baud rate (\d+)", l))]
+    fast = [n for n, (i, rate) in enumerate(rates) if abs(rate - 115200) <= 3456]
+    if len(fast) != 1:
+        return nothing
+    at = rates[fast[0]][0]
+    resets = [i for i, l in enumerate(lines[:at])
+              if re.search(r"usb_serial_handle_control\b.*?0x4000\b.*?value 0x0\s*$", l)]
+    if len(resets) != 2:
+        return nothing
+    opened = [rate for i, rate in rates if resets[-1] < i < at]
+    if not opened or sc.ftdi_line_states("\n".join(lines[resets[-1]:at])) != [(1, 1)]:
+        return nothing
+    end = next((i for i, rate in rates if i > at), len(lines))
+    states = sc.ftdi_line_states("\n".join(lines[resets[-1]:end]))
+    return opened[-1], states[:5], states[5:]
 
 
 def checks(reading):
@@ -228,6 +274,27 @@ def checks(reading):
         ran = number and removed and snap["complete"] and not snap["errors"] and host.get(key)
         check("replug-" + stage + "-socket", after == number if ran else None,
               "initial=%s after=%s; %s" % (number, after, host.get(key) or "socket change or snapshot unavailable"))
+
+    # The Win32 session on the child's port. A session that never opened the port is not read.
+    data = session_lines(reading["data"], number)
+    before, changes, after = session_trace(reading["trace"])
+    ran = any(l.startswith("SR OPEN COM%s " % number) for l in reading["data"])
+    echoed = [int(n) for n in re.findall(r"echoed (\d+) bytes", reading["echo"])]
+    echoes = all(sc.sr_has(data, r"SR ECHO baud=%d sent=4096 got=4096 sumsent=([0-9a-f]+) sumgot=\1 bad=0 .* ok$" % r)
+                 for r in (9600, 115200))
+    check("session-echo", (echoes and before is not None and abs(before - 9600) <= 288
+                           and max(echoed, default=0) >= 8192 and sc.sr_has(data, r"SR CLOSE ok=1$")) if ran else None,
+          "4,096 bytes echoed at 9600 and 115200 with equal sums, the device set to 115200 from %s; far end %s; %s" %
+          (before, max(echoed, default=0), [l for l in data if l.startswith(("SR OPEN", "SR ECHO", "SR CLOSE"))]))
+    check("session-lines", (all(sc.sr_has(data, r"SR ESCAPE %s ok=1$" % op) for op in sc.SER_ESCAPES)
+                            and all(sc.sr_has(data, r"SR MODEM after=%s read=1 " % op)
+                                    for op in ("open",) + sc.SER_ESCAPES)
+                            and changes == [(1, 1), (0, 1), (0, 0), (1, 0), (1, 1)]) if ran else None,
+          "six line requests answered, the modem status after the open and each; the (DTR, RTS) states on "
+          "the device in order, repeats left out, from the session's open: %s, then %s" % (changes, after))
+    check("session-timed-read", (sc.sr_has(data, r"SR TIMEOUT-SET ok=1$")
+                                 and sc.sr_has(data, r"SR TIMEOUT ok=1 got=0 ms=(1[5-9]\d\d|2\d\d\d)$")) if ran else None,
+          str([l for l in data if l.startswith("SR TIMEOUT")]))
 
     session = reading["session"]
     removed = host.get("same_removed")

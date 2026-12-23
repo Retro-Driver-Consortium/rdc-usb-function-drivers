@@ -421,20 +421,12 @@ static void UcPump(RDCUSR_PORT *p)
             if (idle && (!p->DrivenIo || p->IoGrant > 0) &&
                 !p->RxHalted && !p->OpenPending && p->InPipe != NULL) {
                 ULONG limit = (p->Quirks & AC_Q_SINGLE_RX_URB) ? 1 : p->RxTransfers;
-                /* A full packet may be followed only by NAKs, and a longer
-                   request would then keep it from the reader. The FTDI ends
-                   every burst with a short packet: its latency timer sends
-                   the two status bytes alone. On NT the other bridges keep
-                   the long request (record 0013, section 21). */
-                ULONG length = p->Chip.Family == AC_FAM_CDC ||
-                               (p->Chip.Family != AC_FAM_FTDI && !RdcuSrLongBridgeRx) ?
-                               p->Func.InMax : p->RxSize;
                 for (i = 0; i < limit; i++) {
                     UC_XFER *x = &p->In[i];
                     if (x->Busy || x->Going || x->Held || x->Kept)
                         continue;
                     x->Gen = p->RxGen;
-                    UcGo(p, x, p->InPipe, length, RDCUCL_XF_SHORT_OK);
+                    UcGo(p, x, p->InPipe, p->RxSize, RDCUCL_XF_SHORT_OK);   /* UcRxOnePacket */
                     go[n++] = x;
                     if (p->DrivenIo) {
                         p->IoGrant = 0;
@@ -1727,6 +1719,18 @@ long RdcuSrSetState(RDCUSR_PORT *p, const struct AC_DCB *dcb, unsigned long mask
 
 /* ---- lifetime ----------------------------------------------------------------- */
 
+/* Whether each bulk IN request of a port is one endpoint packet. A full
+   packet may be followed only by NAKs, and a longer request would then keep
+   it from the reader. The FTDI ends every burst with a short packet: its
+   latency timer sends the two status bytes alone. On NT the other bridges
+   keep the long request (record 0013, section 21). The receive slots and the
+   pipe's limit are sized by this rule too, so no slot is larger than the
+   request made of it. */
+static BOOLEAN UcRxOnePacket(int family)
+{
+    return (BOOLEAN)(family == AC_FAM_CDC || (family != AC_FAM_FTDI && !RdcuSrLongBridgeRx));
+}
+
 static void UcXferInit(RDCUSR_PORT *p, UC_XFER *x, UCHAR kind, UCHAR index, PUCHAR *at, ULONG size)
 {
     x->Port = p;
@@ -1748,6 +1752,8 @@ RDCUCL_STATUS UcPortCreate(RDCUCL_INST *inst, ULONG index, const AC_FUNC *f,
     *out = NULL;
     if (m != NULL && (m->IoReady != NULL || (m->PortFlags & AC_PORT_INTERRUPT_RX))) {
         rx_transfers = 1;
+        rx_size = f->InMax;
+    } else if (UcRxOnePacket(inst->Family)) {
         rx_size = f->InMax;
     }
     /* A bulk IN transfer is whole packets: the FTDI's framing is by them. */

@@ -469,7 +469,7 @@ def make_reading(run_e0, q):
             if self.a.case == "devnode":
                 kwargs = dict(system=self.a.guest, hwid=self.a.hwid, service=self.a.service,
                               infs=() if self.a.inbox else package_infs(self.a.package),
-                              binding=self.a.expect_binding, inbox=self.a.inbox)
+                              binding=self.a.expect_binding, inbox=self.a.inbox, hid_status=self.a.hid_status)
             files = guest_files(self.a.case, **kwargs)
             for n, text in files.items():
                 with open(os.path.join(m, n), "wb") as f:
@@ -506,6 +506,12 @@ def make_reading(run_e0, q):
                 self.plugged.add(what)
                 self.device_actions.append("HOST DEV plug OK")
                 self.note("plugged dev on " + self.a.controller)
+                return
+            if what == "dev2" and self.a.case == "devnode" and self.a.hid_status:
+                q.qmp(self.qmp, "device_add", dict(devnode.HID2))
+                self.plugged.add(what)
+                self.device_actions.append("HOST DEV2 plug OK")
+                self.note("plugged dev2 on " + self.a.controller)
                 return
             if what not in DEVICES:
                 self.note("unknown device " + what)
@@ -568,6 +574,7 @@ def check(a):
     # Only the signing case sets sign_uas; the devnode case does not expect it.
     options["sign_uas"] = rec.get("sign_uas", False)
     options["cycle_count"] = rec.get("device_cycle_boots")
+    options["hid_status"] = rec.get("hid_status") is True
     items = checks_of(case, logs, lines + rec.get("device_actions", []), options)
     ended = any(l.startswith("E0 END") for l in lines)
     if case != "devnode":
@@ -602,8 +609,14 @@ def leg(a):
         raise SystemExit("--inbox requires a 32-bit devnode case")
     if a.sign_uas and (a.case != "sign" or a.controller != "ehci" or a.system == "xp64"):
         raise SystemExit("--sign-uas requires the signing case on EHCI with PnPUtil")
+    if a.hid_status and (a.case != "devnode" or a.system != "98se" or a.inbox):
+        raise SystemExit("--hid-status requires a 98se devnode case with a package")
     if a.case == "devnode":
         try:
+            if a.hid_status:
+                hid_status_package(a.pkg)
+                if (a.hwid, a.service) != (devnode.HID1_HWID, devnode.HID1_SERVICE):
+                    raise ValueError("--hid-status takes --hwid %s and --service %s" % (devnode.HID1_HWID, devnode.HID1_SERVICE))
             devnode.device_args(a.device_args)
             devnode.validate(a.hwid, a.service, a.expect_binding)
             if not a.inbox:
@@ -637,7 +650,8 @@ def leg(a):
                             qemu=a.qemu, layout=None, cdrom=a.cdrom, uac1=a.pkg if a.case == "uac1" else None,
                             case=a.case, controller=a.controller, windows=a.windows,
                             device_args=a.device_args, hwid=a.hwid, service=a.service,
-                            expect_binding=a.expect_binding, inbox=a.inbox, sign_uas=a.sign_uas)
+                            expect_binding=a.expect_binding, inbox=a.inbox, sign_uas=a.sign_uas,
+                            hid_status=a.hid_status)
     os.makedirs(os.path.join(run, a.system), exist_ok=True)
     os.rmdir(os.path.join(run, a.system))
     r = make_reading(run_e0, q)(ns)
@@ -660,6 +674,7 @@ def leg(a):
     if a.case == "devnode":
         rec.update({k: getattr(a, k) for k in ("device_args", "hwid", "service", "expect_binding")})
         rec["inbox"] = a.inbox
+        rec["hid_status"] = a.hid_status
         rec["device_actions"] = r.device_actions
         rec["device_cycle_boots"] = sum(
             any(dc.DEVNODE_CYCLE.match(line) for line in q.serial_lines(
@@ -711,6 +726,9 @@ def checks_of(case, logs, lines, options=None):
                                       cycle_count=options.get("cycle_count"))
             if options.get("system") in SIGN_PROFILES:
                 items += dc.sign_checks(logs, lines)[:3]
+            if options.get("hid_status"):
+                items += dc.hid_status_checks(logs, lines, ((devnode.HID1_ID, devnode.HID1_SERVICE + ".sys"),
+                                                            (devnode.HID2_ID, devnode.HID2_DRIVER)), devnode.HID_CLASS_SIZE)
             return items
         return dc.devnode_checks(logs, lines)
     if case == "sign":
@@ -830,6 +848,7 @@ def selftest(a):
     n += dc.sign_selftest(want)
     n += dc.devnode_selftest(want)
     n += devnode_selftest(want)
+    n += hid_status_selftest(want)
     print("devleg selftest: %d checks, %d failed" % (n, len(failed)))
     for f in failed:
         print("FAILED: " + f)
@@ -840,6 +859,18 @@ def package_infs(folder):
     if not names or any(not re.fullmatch(r'[A-Za-z0-9_.-]+', n) for n in names):
         raise ValueError('devnode package needs plainly named flat INFs')
     return names
+
+
+def hid_status_package(folder):
+    """--hid-status: the reader is in the package and the stand-in is not (98 SE has its own HID class)."""
+    names = {n.upper() for n in os.listdir(folder)}
+    missing = [n for n in devnode.HID_PACKAGE if n not in names]
+    if missing:
+        raise ValueError("--hid-status needs in the package: " + ", ".join(missing))
+    if [n for n in names if n.endswith(".INF")] != ["RDCUHDT.INF"]:
+        raise ValueError("--hid-status takes a package of RDCUHDT.INF alone")
+    if "HIDCLASS.SYS" in names:
+        raise ValueError("--hid-status refuses a package with hidclass.sys: the system's own class is read")
 
 
 def storage_bridge(folder, system):
@@ -885,6 +916,168 @@ def query_selftest(query, want):
                  'DEVQ.VBS %s: exit %s, output %r, errors %r' %
                  (mode, result.returncode, result.stdout, result.stderr))
     return len(cases)
+
+
+def hid_query_selftest(query, tree, want):
+    """HIDQ.VBS under cscript on a tree file, the registry and the class file's folder given by a table."""
+    import subprocess
+    import tempfile
+    query, n = re.subn(r"shell\.RegRead\(", "fixture_read(", query)
+    query, m = re.subn(r'fso\.GetSpecialFolder\(0\) & "[^"]+"', "WScript.Arguments(3)", query)
+    assert (n, m) == (2, 1)
+    query += r'''Function fixture_read(name)
+    fixture_read = ""
+    If name = "HKLM\Enum\USB\VID_0627&PID_0001\1\Driver" Then fixture_read = "HID\0001"
+    If name = "HKLM\Enum\USB\VID_056A&PID_0000\2\Driver" Then fixture_read = "HID\0002"
+    If name = "HKLM\System\CurrentControlSet\Services\Class\HID\0001\NTMPDriver" Then fixture_read = "RDCUHDU.SYS"
+    If name = "HKLM\System\CurrentControlSet\Services\Class\HID\0002\NTMPDriver" Then fixture_read = WScript.Arguments(2)
+End Function
+'''
+    lines = tree.splitlines()
+    status = "status=00000008 | problem=0 | "
+
+    def off(prefix):
+        return tree.replace(status + prefix, status.replace("8", "0") + prefix)
+    alone = "\n".join(lines[:3]) + "\n"
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "HIDQ.VBS"), "wb") as f:
+            f.write(crlf(query))
+        with open(os.path.join(d, "CLASS.SYS"), "wb") as f:
+            f.write(bytes(23520))
+
+        def run(text, which, driver, image="CLASS.SYS"):
+            if text is not None:
+                with open(os.path.join(d, "TREE.TXT"), "wb") as f:
+                    f.write(crlf(text))
+            p = subprocess.run(["cscript.exe", "//nologo", os.path.join(d, "HIDQ.VBS"),
+                                os.path.join(d, "NONE.TXT" if text is None else "TREE.TXT"), which, driver,
+                                os.path.join(d, image)], capture_output=True, text=True, timeout=60)
+            return p.returncode, p.stdout.splitlines()
+        for name, text, which, driver, rc in (
+                ("ready", tree, "both", "hidusb.sys", 0), ("the wrong driver", tree, "both", "other.sys", 1),
+                ("a hex mark in the status", tree.replace("status=0", "status=0x0"), "both", "hidusb.sys", 0),
+                ("the first device alone, both wanted", alone, "both", "hidusb.sys", 1),
+                ("the first device alone, the first wanted", alone, "first", "hidusb.sys", 0),
+                ("the first device with no HID node, the first wanted", "\n".join(lines[:2]) + "\n", "first", "hidusb.sys", 1),
+                ("no HID node of the second", "\n".join(lines[:4]) + "\n", "both", "hidusb.sys", 1),
+                ("a device not started", off("USB\\VID_056A"), "both", "hidusb.sys", 1),
+                ("a HID node not started", off("HID\\VID_056A"), "both", "hidusb.sys", 1),
+                ("readiness split over two instances", off("USB\\VID_056A") + "1 | " + status
+                 + "USB\\VID_056A&PID_0000\\2 | x\n", "both", "hidusb.sys", 1),
+                ("a HID node outside its device", tree.replace("2 | " + status + "HID\\VID_056A",
+                                                               "1 | " + status + "HID\\VID_056A"), "both", "hidusb.sys", 1)):
+            got, out = run(text, which, driver)
+            want(got == rc and out[-2:] == ["CLASS|23520", "QUERY|OK"],
+                 "hid-status: the readiness query, %s: exit %s, %s" % (name, got, out[-2:]))
+        want(run(None, "both", "x")[0] == 2, "hid-status: the readiness query with no tree")
+        got, out = run(tree, "both", "hidusb.sys", "NONE.SYS")
+        want(not [l for l in out if l.startswith("CLASS")] and out[-1:] == ["QUERY|OK"],
+             "hid-status: the readiness query with no class file")
+
+
+def hid_status_selftest(check):
+    import tempfile
+    seen = []
+
+    def want(ok, what):
+        seen.append(what)
+        check(ok, what)
+    files = devnode.guest_files(system="98se", hwid=devnode.HID1_HWID, service="rdcuhdu", hid_status=True)
+    bat = files["E0LEG.BAT"]
+    order = [bat.find(x) for x in ("E0 WANT plug dev>COM1", "TREE.TXT first ", ":first1\n", "E0 WANT plug dev2>COM1",
+                                   "TREE.TXT both ", ":have2\nC:\\DEVPKG\\RDCUHCRD.EXE 5 >%XL%\\HS.TXT\n", "E0SEND.BAT hs ",
+                                   ":read2\ncscript //nologo %XC%:\\DEVQ.VBS \"USB\\VID_0627&PID_0001\" 9x %XL%\\TREE.TXT",
+                                   "E0SEND.BAT hidq ", "E0SEND.BAT tree ", "E0 WANT unplug dev>COM1")]
+    want(-1 not in order and order == sorted(order), "hid-status: the guest's steps in order")
+    labels = re.findall(r"^:(\w+)$", bat, re.M)
+    # COMMAND.COM reads eight characters of a label.
+    want(len(labels) == len({l[:8].lower() for l in labels}) and set(re.findall(r"goto (\w+)", bat)) <= set(labels),
+         "hid-status: every label once and every goto to one")
+    want("@" not in bat.replace("@echo off", ""), "hid-status: no placeholder left")
+    want(bat.count("HIDQ.VBS %XL%\\TREE.TXT first ") == 20 and bat.count("HIDQ.VBS %XL%\\TREE.TXT both ") == 40 and "@" not in files["HIDQ.VBS"],
+         "hid-status: the readiness query")
+    want("DEVQ.VBS" not in bat.split("E0 WANT plug dev2")[0], "hid-status: no other query before the second plug")
+    plain = devnode.guest_files(system="98se")
+    want("dev2" not in plain["E0LEG.BAT"] and "RDCUHCRD" not in plain["E0LEG.BAT"] and "HIDQ.VBS" not in plain,
+         "hid-status: off by default")
+    options = dict(hwid=devnode.HID1_HWID, service="rdcuhdu", expect_binding="(RDC)", system="98se", hid_status=True)
+
+    def result(logs, lines):
+        items = checks_of("devnode", logs, lines, options)
+        return reading_verdict("devnode", "98se", items, True), {k for k, v, _ in items if v != dc.PASS} - {"service-running"}
+    logs, lines = dc.hid_status_sample()
+    want(devnode.HID1_HWID in logs["nodes"] and devnode.HID1_HWID not in "HID\\VID_0627&PID_0001\\3",
+         "hid-status: the binding query's id leaves the HID node out")
+    want(result(logs, lines) == (0, set()), "hid-status: the sample passes")
+    tree = logs["tree"]
+    usb1, usb2, hid1, hid2 = "USB\\VID_0627", "USB\\VID_056A", "HID\\VID_0627", "HID\\VID_056A"
+    moved = [l for l in tree.splitlines() if hid1 in l]
+    apart = "\n".join([l for l in tree.splitlines() if hid1 not in l] + [l.replace("2 |", "1 |", 1) for l in moved]) + "\n"
+    said = "HS tried direct %d gate %d\nHS absent %d\nHS END\n"
+    for name, changed, seen_lines, bad in (
+            ("a record answered", dict(logs, hs="HS open direct after=0\nHS answer 1 0 556\nHS END\n"), lines, "no-status-record"),
+            ("no reader output", dict(logs, hs=""), lines, "no-status-record"),
+            ("a reader cut short", dict(logs, hs="HS tried direct 2 gate 2\n"), lines, "no-status-record"),
+            ("absent with no error", dict(logs, hs=said % (0, 0, 0)), lines, "no-status-record"),
+            ("access denied on both names", dict(logs, hs=said % (5, 5, 5)), lines, "no-status-record"),
+            ("access denied on the link", dict(logs, hs=said % (5, 2, 2)), lines, "no-status-record"),
+            ("an absent of another error", dict(logs, hs=said % (2, 2, 5)), lines, "no-status-record"),
+            ("a record after an absent", dict(logs, hs=logs["hs"].replace("HS END", "HS answer 1 0 556\nHS END")), lines,
+             "no-status-record"),
+            ("the second device not started", dict(logs, tree=tree.replace(
+                "00000008 | problem=0 | " + usb2, "00000000 | problem=0 | " + usb2)), lines, "two-minidrivers"),
+            ("the second device with a problem", dict(logs, tree=tree.replace(
+                "problem=0 | " + usb2, "problem=10 | " + usb2)), lines, "two-minidrivers"),
+            ("the second device under the first's driver", dict(logs, hidq=logs["hidq"].replace("hidusb", "rdcuhdu")), lines,
+             "two-minidrivers"),
+            ("the first device under Windows' own driver", dict(logs, hidq=logs["hidq"].replace("rdcuhdu", "hidusb")), lines,
+             "two-minidrivers"),
+            ("this project's class on the guest", dict(logs, hidq=logs["hidq"].replace("|23520", "|58912")), lines, "system-class"),
+            ("a class row with more than the size", dict(logs, hidq=logs["hidq"].replace("|23520", "|23520|0|0|0")), lines,
+             "system-class"),
+            ("a class row with no size", dict(logs, hidq=logs["hidq"].replace("|23520", "")), lines, "system-class"),
+            ("two class files read", dict(logs, hidq="CLASS|23520\n" + logs["hidq"]), lines, "system-class"),
+            ("the class file not read", dict(logs, hidq=logs["hidq"].replace("CLASS|23520\n", "")), lines, "system-class"),
+            ("two drivers named for one device", dict(logs, hidq="HID|USB\\VID_056A&PID_0000\\2|other.sys\n" + logs["hidq"]), lines,
+             "two-minidrivers"),
+            ("the second plug not asked for", logs, [l for l in lines if l != "E0 WANT plug dev2"], "two-minidrivers"),
+            ("two instances of the first", dict(logs, tree=tree + "1 | status=00000008 | problem=0 | " + usb1 + "&PID_0001\\9 | x\n"),
+             lines, "two-minidrivers"),
+            ("no driver named", dict(logs, hidq=logs["hidq"].replace("hidusb.sys", "")), lines, "two-minidrivers"),
+            ("the second device absent", dict(logs, tree=tree.replace(usb2, "USB\\VID_056B")), lines, "two-minidrivers"),
+            ("the query cut short", dict(logs, hidq=logs["hidq"].replace("QUERY|OK\n", "")), lines, "two-minidrivers"),
+            ("the second plug not confirmed", logs, [l for l in lines if l != "HOST DEV2 plug OK"], "two-minidrivers"),
+            ("no HID node of the first", dict(logs, tree=tree.replace(hid1, "HIX\\VID_0627")), lines, "registered"),
+            ("no HID node of the second", dict(logs, tree=tree.replace(hid2, "HIX\\VID_056A")), lines, "registered"),
+            ("a HID node outside its device", dict(logs, tree=apart), lines, "registered"),
+            ("a HID node not started", dict(logs, tree=tree.replace(
+                "00000008 | problem=0 | " + hid1, "00000000 | problem=0 | " + hid1)), lines, "registered")):
+        rc, failed = result(changed, seen_lines)
+        want(rc != 0 and bad in failed, "hid-status: %s is not a pass" % name)
+    rc, failed = result(dict(logs, **{"hs#2": logs["hs"]}), lines)
+    want(rc != 0 and "no-status-record" in failed, "hid-status: two readers' outputs are not a pass")
+    with tempfile.TemporaryDirectory() as d:
+        for names, good in (((), False), (("rdcuhcrd.exe",), False), (("rdcuhcrd.exe", "RDCUHDT.INF"), False),
+                            (("rdcuhdu.sys",), True), (("other.inf",), False)):
+            for n in names:
+                open(os.path.join(d, n), "wb").close()
+            try:
+                hid_status_package(d)
+                got = True
+            except ValueError:
+                got = False
+            want(got == good, "hid-status: a package with %s added" % (names,))
+        os.remove(os.path.join(d, "other.inf"))
+        open(os.path.join(d, "hidclass.sys"), "wb").close()
+        try:
+            hid_status_package(d)
+            got = True
+        except ValueError:
+            got = False
+        want(not got, "hid-status: a package with hidclass.sys")
+    if os.name == "nt":
+        hid_query_selftest(files["HIDQ.VBS"], tree, want)
+    return len(seen)
 
 
 def devnode_selftest(want):
@@ -1070,6 +1263,8 @@ def main():
     o.add_argument("--expect-binding", default="(RDC)")
     o.add_argument("--inbox", action="store_true", help="exercise the system driver without staging INFs")
     o.add_argument("--sign-uas", action="store_true", help="start the signed rdcuas driver through PnP")
+    o.add_argument("--hid-status", action="store_true",
+                   help="98se devnode: a second HID device under Windows' own minidriver, then the status record's reader")
     o.add_argument("--cdrom")
     o.add_argument("--port", type=int, default=int(os.environ.get("GUESTQ_PORTBASE") or 0) or None)
     c = sub.add_parser("check")

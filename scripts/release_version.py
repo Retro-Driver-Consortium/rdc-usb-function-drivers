@@ -23,7 +23,7 @@ DDB_FIELDS = "0, 0x400, 0, RDCU_VERSION_MAJOR, RDCU_VERSION_MINOR,"
 UNVERSIONED_INFS = {
     "src/class/net/rdcutnet/rdcutnet.inf", "tests/guests/msprobe/RDCUMSP.INF",
     "tests/guests/msprobe/RDCUMSPC.INF", "tests/guests/winwdm/RDCUMST.INF",
-    "tests/guests/winwdm/RDCUSRT.INF",
+    "tests/guests/winwdm/RDCUSRT.INF", "tests/guests/devleg/RDCUHDT.INF",
 }
 DDBS = {
     "src/basic/storage/rdcumsbv.c": "RDCUMSBV_DDB",

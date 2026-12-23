@@ -4,11 +4,13 @@
 # with a WDM host and a USB half for a minidriver of the test's, by
 # tests\host\rdcuhmwt.c with src\common\rdcuclut.c; and the HID core's USB
 # half for a minidriver (RdcuHidPassClass in src\basic\hid\rdcuhdco.c) on a
-# fake lower edge and host, by tests\host\rdcuhdtm.c, and the report half
-# by tests\host\rdcuhdth.c. Both link the core's three files and
+# fake lower edge and host, by tests\host\rdcuhdtm.c, the report half
+# by tests\host\rdcuhdth.c, and the core's device reset on a host with no
+# thread (record 0112, section 7, I1) by tests\host\rdcuhdts.c. The
+# three link the core's three files and
 # src\common\rdcuclut.c. Built with MSVC 6.0 (x86: rdcuhmwt.c at /W4 /WX,
 # as C with /Za (not with the WDK 7.1), unoptimized and with /O2;
-# rdcuhdtm.c and rdcuhdth.c at /W3 /WX,
+# rdcuhdtm.c, rdcuhdth.c and rdcuhdts.c at /W3 /WX,
 # as scripts\test-hid.ps1 builds the core's suites, unoptimized and with
 # /O2), with Open Watcom 2's wcl386 and, where RDCU_WDK71 (else tools\WinDDK71) holds the WDK 7.1,
 # with its amd64 compiler; run on the build host; then the altered copies of
@@ -69,6 +71,9 @@ $Tests = [ordered]@{
     "rdcuhdth" = @{ Test = (Join-Path $Root "tests\host\rdcuhdth.c");
                     Units = [ordered]@{ "rdcuhdco.c" = $Hid; "rdcuhdrp.c" = $Hid; "rdcuhdtp.c" = $Hid; "rdcuclut.c" = $Common };
                     Incs = @($Hid, $Inc, $Common, $Inc); Warn = @("/W3", "/WX"); Za = @() }
+    "rdcuhdts" = @{ Test = (Join-Path $Root "tests\host\rdcuhdts.c");
+                    Units = [ordered]@{ "rdcuhdco.c" = $Hid; "rdcuhdrp.c" = $Hid; "rdcuhdtp.c" = $Hid; "rdcuclut.c" = $Common };
+                    Incs = @($Hid, $Inc, $Common, $Inc); Warn = @("/W3", "/WX"); Za = @() }
 }
 
 $m = $env:RDCU_MSVC6
@@ -114,7 +119,17 @@ $Mutants = @(
     @{ Name = "protocol-to-any"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "    if (h->Subclass == 1) {`r`n        r = HidClassReq(Dev, HID_REQ_SET_PROTOCOL, 1,"; New = "    if (h->Subclass <= 1) {`r`n        r = HidClassReq(Dev, HID_REQ_SET_PROTOCOL, 1," },
     @{ Name = "completion-past-reset"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "            if (h->Gone || h->Paused) {`r`n                /* a reset or the detach began since the look above"; New = "            if (0) {`r`n                /* a reset or the detach began since the look above" },
     @{ Name = "short-endpoint-read"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "        if (ep[0] < 7) {"; New = "        if (ep[0] < 2) {" },
-    @{ Name = "buffer-one-packet"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "    if (mp != 0 && mp <= 1024 && longest > h->BufSize) {"; New = "    if (0) {" }
+    @{ Name = "buffer-one-packet"; File = "rdcuhdco.c"; Test = "rdcuhdtm"; Old = "    if (mp != 0 && mp <= 1024 && longest > h->BufSize) {"; New = "    if (0) {" },
+    @{ Name = "reset-wait-unbounded"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "        if (waited >= HID_RESET_WAIT_MS) {"; New = "        if (0) {"; Expected = "the reset's wait ended within the harness limit of 1,000,000 sleeps" },
+    @{ Name = "stale-arm-active-left"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "    if (r != RDCUCL_OK || crossed) {"; New = "    if (r != RDCUCL_OK) {"; Expected = "the arm owed: once, on the restored pipe (Active was cleared)" },
+    @{ Name = "stale-reset-result-kept"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "        if (r == RDCUCL_E_KEPT && !again) {"; New = "        if (r == RDCUCL_E_KEPT) {"; Expected = "the restored pipe armed once" },
+    @{ Name = "stale-reset-goes-on"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "        if (again) {`r`n            /* a reset began inside or beside the pipe's reset"; New = "        if (0) {`r`n            /* a reset began inside or beside the pipe's reset"; Expected = "the stale Work sends no LED request" },
+    @{ Name = "stale-arm-not-gated"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "|| h->Kept || h->Stale || h->In == NULL ||"; New = "|| h->Kept || h->In == NULL ||"; Expected = "the reset's end arms nothing while the holder is unsettled" },
+    @{ Name = "cancelled-turn-uncounted"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "            RdcuClStall(100);"; New = "            RdcuClStall(100);`r`n            waited -= HID_RESET_TURN_MS;"; Expected = "the reset's wait ended within the harness limit of 1,000,000 sleeps" },
+    @{ Name = "stale-waited-again"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "    busy = (BOOLEAN)(h->PipeUsers != 0 && !h->Stale);"; New = "    busy = (BOOLEAN)(h->PipeUsers != 0);"; Expected = "a reset while the holder is stale makes no sleep" },
+    @{ Name = "stale-never-ends"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "        h->Stale = 0;`r`n"; New = ""; Expected = "the restored pipe armed once" },
+    @{ Name = "passrun-past-reset"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "        q = (h->Gone || h->Paused || h->Kept || h->Stale || h->ResetGen != gen) ? NULL : h->PassHead;"; New = "        q = h->PassHead;"; Expected = "the second request not sent while the reset runs" },
+    @{ Name = "passrun-gen-unchecked"; File = "rdcuhdco.c"; Test = "rdcuhdts"; Old = "|| h->Stale || h->ResetGen != gen) ? NULL : h->PassHead;"; New = "|| h->Stale) ? NULL : h->PassHead;"; Expected = "the second request not sent in the pass the reset crossed" }
 )
 
 function Invoke-Quiet {

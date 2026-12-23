@@ -319,3 +319,128 @@ ULONG RdcuHcLogText(char *Buf, ULONG Size, const char *Text)
     Buf[n] = 0;
     return n;
 }
+
+/* ------------------------------------------------------------------ */
+/* The entries of a driver object the stand-in takes                  */
+/* ------------------------------------------------------------------ */
+
+void RdcuHcTake(const void *Entries[], const void *Prev[], const void *Self)
+{
+    ULONG m;
+
+    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {
+        Prev[m] = Entries[m] != Self ? Entries[m] : 0;
+        Entries[m] = Self;
+    }
+}
+
+ULONG RdcuHcRoute(ULONG Kind, UCHAR Major)
+{
+    switch (Kind) {
+    case RDCUHC_DV_PORT:
+        return RDCUHC_RT_PORT;
+    case RDCUHC_DV_STATUS:
+        return RDCUHC_RT_STATUS;
+    case RDCUHC_DV_FDO:
+        switch (Major) {
+        case RDCUHC_MJ_PNP:
+            return RDCUHC_RT_FDO_PNP;
+        case RDCUHC_MJ_POWER:
+            return RDCUHC_RT_FDO_POWER;
+        case RDCUHC_MJ_INTERNAL_CONTROL:
+            /* no collection is given to clients (question 505): nothing above sends here */
+            return RDCUHC_RT_REFUSE;
+        default:
+            return RDCUHC_RT_PREV;
+        }
+    default:
+        switch (Major) {
+        case RDCUHC_MJ_INTERNAL_CONTROL:
+        case RDCUHC_MJ_PNP:
+        case RDCUHC_MJ_POWER:
+            return RDCUHC_RT_MINI;
+        default:
+            return RDCUHC_RT_PREV;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The status record                                                  */
+/* ------------------------------------------------------------------ */
+
+int RdcuHcStSet(RDCUHC_STKEEP *K, const USHORT *Path, ULONG PathBytes, ULONG Flags, ULONG StoredMs,
+                ULONG AppliedMs)
+{
+    RDCUHC_STATUS *r = &K->Rec;
+    UCHAR *b = (UCHAR *)r;
+    ULONG i, n;
+
+    if (K->Set) {
+        return 0;
+    }
+    for (i = 0; i < (ULONG)sizeof(*r); i++) {
+        b[i] = 0;
+    }
+    r->Size = (ULONG)sizeof(*r);
+    r->Version = RDCUHC_ST_VERSION;
+    r->Flags = Flags & (RDCUHC_STF_KEY | RDCUHC_STF_READ);
+    r->AppliedMs = AppliedMs;
+    r->DefaultMs = RDCUHC_POLL_DEFAULT;
+    r->MinMs = RDCUHC_POLL_MIN;
+    r->MaxMs = RDCUHC_POLL_MAX;
+    if (r->Flags & RDCUHC_STF_READ) {
+        r->StoredMs = StoredMs;
+        /* the stored number is in force only where the part took it as it is */
+        if (StoredMs >= RDCUHC_POLL_MIN && StoredMs <= RDCUHC_POLL_MAX && StoredMs == AppliedMs) {
+            r->Flags |= RDCUHC_STF_STORED_USED;
+        }
+    }
+    n = Path != 0 ? PathBytes / 2 : 0;
+    if (n != 0) {
+        r->Flags |= RDCUHC_STF_PATH;
+        r->PathBytes = n * 2;
+        if (n > RDCUHC_ST_PATH_CHARS - 1) {
+            n = RDCUHC_ST_PATH_CHARS - 1;
+            r->Flags |= RDCUHC_STF_PATH_CUT;
+        }
+        for (i = 0; i < n; i++) {
+            r->Path[i] = Path[i];
+        }
+    }
+    K->Set = 1;
+    return 1;
+}
+
+int RdcuHcStAfter(RDCUHC_STKEEP *K, int Making, int Taken)
+{
+    if (!K->Set || K->Shown || !Taken) {
+        return 0;
+    }
+    if (Making) {
+        K->Rec.Flags |= RDCUHC_STF_REGISTERED;
+    }
+    K->Shown = 1;
+    return 1;
+}
+
+LONG RdcuHcStAnswer(const RDCUHC_STKEEP *K, ULONG Code, void *Out, ULONG OutLength, ULONG *Info)
+{
+    const UCHAR *from = (const UCHAR *)&K->Rec;
+    UCHAR *to = (UCHAR *)Out;
+    ULONG i, n;
+
+    *Info = 0;
+    if (Code != RDCUHC_IOCTL_STATUS || !K->Shown) {
+        return RDCUHC_E_INVALID_REQUEST;
+    }
+    if (Out == 0 || OutLength < RDCUHC_ST_HEAD) {
+        return RDCUHC_E_SMALL;
+    }
+    n = OutLength < K->Rec.Size ? OutLength : K->Rec.Size;
+    for (i = 0; i < n; i++) {
+        to[i] = from[i];
+    }
+    *Info = n;
+    return RDCUHC_S_OK;
+}

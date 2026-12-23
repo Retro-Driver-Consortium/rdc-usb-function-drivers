@@ -25,6 +25,8 @@
  *              larger than the buffer, the newest frame given, a read cut short, a bulk
  *              payload that spans transfers with its end bit held to its last; the host told
  *              of each frame, in a completion's context with no lock held;
+ *   DOS host   queue duration and limits, plan and refusal before submit, ordered completion
+ *              and reset of a long queue, and piece reads that keep only good frames;
  *   stream     a refused resubmit tried again by Work, 10 ms on while refused; a kept
  *              transfer: no stream again, the memory kept at the detach; a close refused by a
  *              reset's gate leaving the pipe and the buffers; a device reset with the stream
@@ -46,6 +48,7 @@
 #include "rdcuclfw.h"
 #include "rdcuvdco.h"
 #include "rdcuvdfm.h"
+#include "rdcuvdtx.h"
 
 static int Checks, Fails;
 #define CHECK(c, what) do { Checks++; if (!(c)) { Fails++; printf("FAIL: %s (line %d)\n", what, __LINE__); } } while (0)
@@ -103,6 +106,7 @@ static struct {
 /* Run once, at the camera's next control transfer: something that happens while a call is in
    the middle of one (a peer's reset, a stop from another thread). */
 static void (*OnControl)(void);
+static void (*OnCommit)(void);
 
 static RDCUCL_STATUS Answer(const UCHAR *setup, PVOID buffer, ULONG *n)
 {
@@ -145,6 +149,7 @@ static RDCUCL_STATUS Answer(const UCHAR *setup, PVOID buffer, ULONG *n)
         }
     } else if (index == 1 && type == 0x21 && req == 0x01 && value == 0x0200) {
         if (Cam.CommitFail) r = RDCUCL_E_STALL;
+        else if (OnCommit != NULL) OnCommit();
     } else if (index == 0x0200 && value == 0x0200 && type == 0x21 && req == 0x01) {
         if (Cam.PuSetFail) r = RDCUCL_E_STALL;
         else Cam.Bright = (LONG)G16(d);                         /* the processing unit (2) of interface 0 */
@@ -336,7 +341,7 @@ static void Begin(int bulk)
     Cam.MaxFrame = 16UL;
     Cam.Payload = 64UL;
     NLog = 0; Readies = 0; ReadyBad = 0;
-    OnControl = NULL; OnFrame = NULL;
+    OnControl = NULL; OnCommit = NULL; OnFrame = NULL;
     ClFhSetContext(CLFH_CTX_WORK);
 }
 
@@ -941,7 +946,11 @@ static void TestFrames(void)
 static int StartLossBulk(ULONG payload, ULONG limit)
 {
     WINUSB_VID_STATUS st;
+    RDCUVD_HOSTCFG cfg;
     int ok = Setup(0x0100, 1);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.Pieces = 1;
+    ok = ok && RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK;
     Cam.MaxFrame = 0;
     Cam.Payload = payload;
     FakeLe.MaxTransfer = limit;
@@ -966,22 +975,36 @@ static ULONG ReadLossFrame(ULONG last, int bad, const UCHAR *image, ULONG bytes,
     return n > 0 ? Hdr->Sequence : last;
 }
 
+ULONG RdcuVdTestErrors(RDCUCL_INST *u);
+
+static const UCHAR LossJpeg[] = { 0xFF, 0xD8, 0x42, 0xFF, 0xD9 };
+
+static void ReadLossPiece(const UCHAR *image, ULONG bytes, const char *what)
+{
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[1042];
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == (LONG)bytes &&
+          h.Bytes == bytes && h.Flags == 0 && memcmp(out, image, bytes) == 0, what);
+}
+
+static void RestartAfterBulkLoss(void)
+{
+    Work();
+    CHECK(FakeLe.PipeResets == 1 && Queued() == 6, "bulk loss: Work clears the halt and restarts");
+}
+
 static void TestBulkMiddleLoss(RDCUCL_STATUS status)
 {
-    ULONG seq;
     if (StartLossBulk(64, 64)) {
-        BulkImage(0, 0, Pat, 8);
+        BulkImage(0, 0, LossJpeg, 3);
         CompleteBulk(NULL, 0, status);
-        BulkImage(0, 0, Pat + 8, 8);                 /* discarded at the short completion */
-        BulkImage(0, 1, Pat + 16, 8);
-        {
-            UCHAR image[16];
-            memcpy(image, Pat, 8);
-            memcpy(image + 8, Pat + 16, 8);
-            seq = ReadLossFrame(0, 1, image, sizeof(image), "bulk loss: damaged frame flagged");
-        }
-        BulkImage(1, 1, Pat + 24, 8);
-        ReadLossFrame(seq, 0, Pat + 24, 8, "bulk loss: next whole frame clean");
+        CHECK(RdcuVdTestErrors(Inst) == 1 && Readies == 0, "bulk loss: damaged frame counted and withheld");
+        RestartAfterBulkLoss();
+        BulkImage(0, 0, LossJpeg + 3, 2);
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0, "bulk loss: short boundary and first FID are withheld");
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "bulk loss: next whole frame clean");
         CHECK(Queued() == 6, "bulk loss: the transfers are still resubmitted");
     }
     Teardown();
@@ -1009,7 +1032,6 @@ static void CameraBulk(BULK_PAYLOAD *payload, ULONG packets, RDCUCL_STATUS statu
 static void TestBulkSplitLoss(int failed, int partial)
 {
     BULK_PAYLOAD payload;
-    ULONG seq;
     int i;
     if (StartLossBulk(sizeof(payload.Data), 1024)) {
         memset(payload.Data, 0x5A, sizeof(payload.Data));
@@ -1026,17 +1048,18 @@ static void TestBulkSplitLoss(int failed, int partial)
         for (i = 0; payload.Cursor < payload.Length; i++) {
             CameraBulk(&payload, i == failed && partial ? 1 : 2,
                        i == failed ? RDCUCL_E_IO : RDCUCL_OK);
-            CHECK(Get(0, sizeof(FrameBuf)) == 0, "split loss: no continuation published as a frame");
+CHECK(Readies == 0, "split loss: no continuation published as a frame");
+            if (i == failed) {
+                CHECK(RdcuVdTestErrors(Inst) == 1, "split loss: interrupted payload counted");
+                RestartAfterBulkLoss();
+            }
         }
-        if (failed == 3) BulkImage(0, 0, Pat, 8);   /* first proved end after the failed tail */
-        BulkImage(0, 1, Pat + 8, 8);
-        {
-            LONG n = Get(0, sizeof(FrameBuf));
-            CHECK(n > 0 && (Hdr->Flags & 1), "split loss: unfinished MJPEG frame flagged");
-            seq = n > 0 ? Hdr->Sequence : 0;
-        }
-        BulkImage(1, 1, Pat + 16, 8);
-        ReadLossFrame(seq, 0, Pat + 16, 8, "split loss: a later camera frame arrives whole and clean");
+        if (failed == 3) BulkImage(0, 0, Pat, 8);
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0, "split loss: unfinished MJPEG frame withheld");
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "split loss: a later camera frame arrives whole and clean");
+
     }
     Teardown();
 }
@@ -1044,20 +1067,17 @@ static void TestBulkSplitLoss(int failed, int partial)
 static void TestBulkShortCompletion(ULONG bytes)
 {
     UCHAR data[1024];
-    ULONG seq;
     memset(data, 0xA5, sizeof(data));
     data[0] = 2; data[1] = 2;
     if (StartLossBulk(sizeof(data), sizeof(data))) {
         CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        RestartAfterBulkLoss();
         CompleteBulk(data, bytes, RDCUCL_OK);
-        CHECK(Get(0, sizeof(FrameBuf)) == 0, "skip: the short completion is discarded");
-        DeliverBulk(data, sizeof(data));
-        seq = ReadLossFrame(0, 1, data + 2, 1022, bytes ?
-                            "skip: a 512-byte completion ends the discard" :
-                            "skip: a zero-byte completion ends the discard");
-        data[1] = 3;
-        DeliverBulk(data, sizeof(data));
-        ReadLossFrame(seq, 0, data + 2, 1022, "skip: the following whole-packet frame is clean");
+        CHECK(Readies == 0, "skip: the short completion proves the boundary and is discarded");
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0, "skip: the first FID after the boundary is withheld");
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "skip: the following frame is clean");
     }
     Teardown();
 }
@@ -1066,35 +1086,29 @@ static void TestBulkSkipUnaligned(void)
 {
     BULK_PAYLOAD payload;
     UCHAR data[1024];
-    ULONG seq;
     int i;
     if (StartLossBulk(sizeof(data), sizeof(data))) {
         memset(payload.Data, 0xA5, sizeof(payload.Data));
         payload.Length = sizeof(data);
         payload.Cursor = 0;
         payload.Data[0] = 2; payload.Data[1] = 2;
-        payload.Data[512] = 2; payload.Data[513] = 2;
+        payload.Data[512] = 3; payload.Data[513] = 2;
         CameraBulk(&payload, 1, RDCUCL_E_IO);
         CHECK(payload.Cursor == 512, "unaligned skip: the failed transfer consumed one packet");
-        /* Each request now takes the tail of one payload and the start of
-           the next, with no short packet. The tail mimics a header. */
+        RestartAfterBulkLoss();
         memcpy(data, payload.Data + 512, 512);
         memcpy(data + 512, payload.Data, 512);
-        for (i = 0; i < (65536 + 16 + 4096 + 1023) / 1024; i++) {
+        for (i = 0; i <= (65536 + 16 + 4096 + 1023) / 1024; i++) {
             data[1] = (UCHAR)(2 | (i & 1));
             data[513] = data[1] ^ 1;
             DeliverBulk(data, sizeof(data));
         }
-        CHECK(Get(0, sizeof(FrameBuf)) == 0, "unaligned skip: the completion at the bound is discarded");
-        /* Frame delivery resumes. The payload starts inside the request,
-           so these frames can be damaged regardless of the error flag. */
-        DeliverBulk(data, sizeof(data));
-        CHECK(Get(0, sizeof(FrameBuf)) > 0, "unaligned skip: frame delivery resumes at the bound");
-        seq = Hdr->Sequence;
-        data[1] ^= 1;
-        data[513] ^= 1;
-        DeliverBulk(data, sizeof(data));
-        CHECK(Get(seq, sizeof(FrameBuf)) > 0, "unaligned skip: frames continue with no short packet");
+        CHECK(Readies == 0, "unaligned skip: crossing a frame buffer does not prove alignment");
+        DeliverBulk(data, 18);
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0, "unaligned skip: short end proves position but does not prove the first frame");
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "unaligned skip: clean delivery after proof");
     }
     Teardown();
 }
@@ -1138,7 +1152,7 @@ static void TestBulkStallDuringStop(void)
             CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0,
                   "bulk stop stall: stop answers done");
             CHECK(ClFhStallHook == NULL && FakeLe.PipeResets == 1,
-                  "bulk stop stall: clear the halt from the completion during the stop");
+                  "bulk stop stall: Stop clears the halt before closing");
             ClFhStallHook = NULL;
             FakeLe.SubmitHook = NULL;
             ClFwDestroy(BulkSubmitStack);
@@ -1154,15 +1168,17 @@ static void TestBulkStopReset(void)
     if (StartLossBulk(64, 64)) {
         CompleteBulk(NULL, 0, RDCUCL_E_STALL);
         CompleteBulk(NULL, 0, RDCUCL_E_IO);
-        CHECK(FakeLe.PipeResets == 0, "bulk stop reset: no reset while streaming");
+        CHECK(FakeLe.PipeResets == 0, "bulk stop reset: completion does not clear the halt");
         CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 1,
               "bulk stop reset: one reset before the pipe closes");
         resets = FakeLe.PipeResets;
         if (Start(1, 1, 0, &st) == RDCUCL_OK) {
-            BulkImage(1, 1, Pat, 8);
-            ReadLossFrame(0, 0, Pat, 8, "bulk stop reset: restart delivers a clean frame");
-            CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == resets,
-                  "bulk stop reset: no new reset without a new failure");
+            BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+            BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+            BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+            ReadLossPiece(LossJpeg, sizeof(LossJpeg), "bulk stop reset: restart delivers a clean frame after proof");
+            CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == resets + 1,
+                  "bulk stop reset: each bulk stop clears the halt once");
         } else {
             CHECK(0, "bulk stop reset: restart");
         }
@@ -1171,8 +1187,10 @@ static void TestBulkStopReset(void)
 
     if (StartLossBulk(64, 64)) {
         CompleteBulk(NULL, 0, RDCUCL_E_SHORT);
-        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 0,
-              "bulk stop reset: a short-transfer error needs no reset");
+        Work();
+        CHECK(FakeLe.PipeResets == 0 && Queued() == 6, "bulk stop reset: a short-transfer error does not restart");
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 1,
+              "bulk stop reset: the ordinary stop still clears the halt");
     }
     Teardown();
 
@@ -1192,8 +1210,8 @@ static void TestBulkStopReset(void)
         CHECK(RdcuVdStop(Inst) == RDCUCL_E_BUSY && PipesOpen() == 1 && FakeLe.PipeResets == 0,
               "bulk stop reset: the device reset gate refuses reset and close");
         FakeLe.ResetPhase = FAKE_RESET_NONE;
-        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 0,
-              "bulk stop reset: after the gate, close without a second reset attempt");
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 1,
+              "bulk stop reset: after the gate, retry clears the halt once and closes");
     }
     Teardown();
 }
@@ -1201,38 +1219,34 @@ static void TestBulkStopReset(void)
 static void TestBulkSkipEnds(void)
 {
     UCHAR data[1024];
-    ULONG seq;
-    int i;
     memset(data, 0xA5, sizeof(data));
     data[0] = 2; data[1] = 2;
     if (StartLossBulk(520, 520)) {
         CompleteBulk(NULL, 0, RDCUCL_E_IO);
-        data[1] = 3;
-        DeliverBulk(data, 520);                     /* full request with a short packet */
-        CHECK(Get(0, sizeof(FrameBuf)) == 0, "skip: the full completion ending at a short packet is discarded");
-        data[1] = 2;
+        RestartAfterBulkLoss();
         DeliverBulk(data, 520);
-        seq = ReadLossFrame(0, 1, data + 2, 518, "skip: the next full request is parsed");
-        data[1] = 3;
-        DeliverBulk(data, 520);
-        ReadLossFrame(seq, 0, data + 2, 518, "skip: full requests give clean frames again");
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0, "skip: a full request ending short proves position and the first FID is withheld");
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "skip: full request ending short permits clean frames");
     }
     Teardown();
 
     if (StartLossBulk(sizeof(data), sizeof(data))) {
+        int i;
+        memcpy(data + 2, LossJpeg, 3);
+        memcpy(data + sizeof(data) - 2, LossJpeg + 3, 2);
         CompleteBulk(NULL, 0, RDCUCL_E_IO);
-        /* The 8x8 MJPEG buffer is 65536 + 16 + 4096 bytes. */
-        for (i = 0; i < (65536 + 16 + 4096 + 1023) / 1024; i++) {
-            data[1] = (UCHAR)(2 | (i & 1));
+        RestartAfterBulkLoss();
+        for (i = 0; i <= (65536 + 16 + 4096 + 1023) / 1024; i++)
             DeliverBulk(data, sizeof(data));
-        }
-        CHECK(Get(0, sizeof(FrameBuf)) == 0, "skip: the completion reaching the bound is still discarded");
-        data[1] = (UCHAR)(2 | (i & 1));
+        CHECK(Readies == 0, "skip: same-FID headers beyond the old discard bound are withheld");
+        data[1] = 3;
         DeliverBulk(data, sizeof(data));
-        seq = ReadLossFrame(0, 1, data + 2, 1022, "skip: frames resume at the bound without a short packet");
-        data[1] ^= 1;
+        ReadLossPiece(data + 2, 1022, "skip: a toggle at the committed spacing proves position without a short packet");
+        data[1] = 2;
         DeliverBulk(data, sizeof(data));
-        ReadLossFrame(seq, 0, data + 2, 1022, "skip: whole-packet frames are clean again");
+        ReadLossPiece(data + 2, 1022, "skip: whole-packet frames remain clean");
     }
     Teardown();
 }
@@ -1241,17 +1255,17 @@ static void TestVideoGap(void)
 {
     WINUSB_VID_STATUS st;
     ULONG seq;
-    if (StartLossBulk(64, 64)) {
-        BulkImage(0, 0, Pat, 8);
-        CompleteBulk(NULL, 0, RDCUCL_E_IO);          /* end of frame 0 */
-        CompleteBulk(NULL, 0, RDCUCL_E_IO);          /* start of frame 1 */
-        BulkImage(1, 0, Pat + 8, 8);                 /* the skip ends here */
-        BulkImage(1, 0, Pat + 16, 8);
-        seq = ReadLossFrame(0, 1, Pat, 8, "bulk gap: frame before the toggle flagged");
-        BulkImage(1, 1, Pat + 24, 8);
-        seq = ReadLossFrame(seq, 1, Pat + 16, 16, "bulk gap: frame after the toggle flagged");
-        BulkImage(0, 1, Pat + 32, 8);
-        ReadLossFrame(seq, 0, Pat + 32, 8, "bulk gap: the next frame is clean");
+if (StartLossBulk(64, 64)) {
+        BulkImage(0, 0, LossJpeg, 3);
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1, "bulk gap: old-pipe failures coalesce");
+        RestartAfterBulkLoss();
+        BulkImage(1, 0, LossJpeg, 3);
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0, "bulk gap: frame across the gap and first FID after proof withheld");
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "bulk gap: the next frame is clean");
     }
     Teardown();
 
@@ -1282,43 +1296,45 @@ static void TestVideoGap(void)
 static void TestBulkLostEnd(void)
 {
     BULK_PAYLOAD p;
-    ULONG seq;
     WINUSB_VID_STATUS st;
     memset(p.Data, 0xA5, sizeof(p.Data));
     p.Data[0] = 2; p.Data[1] = 2;
+    memcpy(p.Data + 2, LossJpeg, 3);
     if (StartLossBulk(1042, 1024)) {
-        DeliverBulk(p.Data, 1024);                  /* EOF deferred */
-        CompleteBulk(NULL, 0, RDCUCL_E_IO);         /* the continuation failed */
-        BulkImage(1, 0, Pat, 8);                    /* ends the skip */
-        p.Data[1] = 1;
         DeliverBulk(p.Data, 1024);
-        seq = ReadLossFrame(0, 1, p.Data + 2, 1022, "lost EOF: the frame ends at the next header's toggle");
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1, "lost EOF: failed continuation withholds the frame");
+        RestartAfterBulkLoss();
+        BulkImage(1, 0, Pat, 8);
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        p.Data[1] = 0;
+        DeliverBulk(p.Data, 1024);
         DeliverBulk(p.Data + 1024, 18);
-        CHECK(Get(seq, sizeof(FrameBuf)) == 0, "lost EOF: the new payload's continuation cannot take the old EOF");
-        BulkImage(1, 1, Pat, 8);
-        CHECK(Get(seq, sizeof(FrameBuf)) > 0 && Hdr->Bytes == 1048 && (Hdr->Flags & 1),
-              "lost EOF: the new frame ends at its own EOF");
+        CHECK(Readies == 0, "lost EOF: the new payload's continuation cannot take the old EOF");
+        BulkImage(0, 1, LossJpeg + 3, 2);
+        memcpy(p.Data + 1042, LossJpeg + 3, 2);
+        ReadLossPiece(p.Data + 2, 1042, "lost EOF: the new frame ends at its own EOF");
     }
     Teardown();
 
     if (StartLossBulk(1042, 1024)) {
         p.Data[1] = 0;
-        DeliverBulk(p.Data, 1024);                  /* payload bytes still owed */
+        DeliverBulk(p.Data, 1024);
         CompleteBulk(p.Data + 1024, 18, RDCUCL_E_SHORT);
-        BulkImage(0, 1, Pat, 8);
-        CHECK(Get(0, sizeof(FrameBuf)) > 0 && Hdr->Bytes == 1030 && Hdr->Flags == 1 &&
-              memcmp(FrameBuf + sizeof(*Hdr) + 1022, Pat, 8) == 0,
-              "short error: the next header is taken at once, with no bytes owed");
-        seq = Hdr->Sequence;
-        BulkImage(1, 1, Pat + 8, 8);
-        ReadLossFrame(seq, 0, Pat + 8, 8, "short error: the following frame is clean");
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1 && FakeLe.PipeResets == 0,
+              "short error: the next header is taken at once and the damaged FID is withheld");
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "short error: the following frame is clean");
 
         BulkImage(0, 0, Pat, 8);
         CompleteBulk(NULL, 0, RDCUCL_E_IO);
         CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(1, 1, 0, &st) == RDCUCL_OK,
               "loss restart: stop and start");
-        BulkImage(1, 1, Pat + 16, 8);
-        ReadLossFrame(0, 0, Pat + 16, 8, "loss restart: the first frame is whole and clean");
+        BulkImage(0, 0, Pat, 8);
+        BulkImage(0, 1, LossJpeg, sizeof(LossJpeg));
+        BulkImage(1, 1, LossJpeg, sizeof(LossJpeg));
+        ReadLossPiece(LossJpeg, sizeof(LossJpeg), "loss restart: a whole clean frame follows proof");
     }
     Teardown();
 }
@@ -1405,6 +1421,435 @@ static void TestDeviceResetDuringBulkStop(void)
     Teardown();
 }
 
+/* Stop runs on a separate fake-host stack so its stall can let Work finish. */
+static void *ScanStopStack;
+static int ScanUnlocks, ScanStopDone;
+static RDCUCL_STATUS ScanStopStatus;
+
+static void ParkScanStop(void)
+{
+    ClFwLeave(ScanStopStack);
+}
+
+static void StopDuringScan(void *context)
+{
+    (void)context;
+    ScanStopStatus = RdcuVdStop(Inst);
+    ScanStopDone = 1;
+    ClFwLeave(ScanStopStack);
+}
+
+static void RunScanStop(void)
+{
+    ClFhStallHook = ParkScanStop;
+    ClFwEnter(ScanStopStack);
+    ClFhStallHook = NULL;
+}
+
+static void StopAtScanUnlock(void)
+{
+    int live;
+
+    if (--ScanUnlocks != 0) return;
+    ClFhAfterUnlock = NULL;
+    live = ClFhMemLive;
+    RunScanStop();
+    CHECK(!ScanStopDone, "Work scan: Stop waits before the first resubmit");
+    CHECK(ClFhMemLive == live && PipesOpen() == 1, "Work scan: Stop leaves the table and pipe live while waiting");
+    /* If Stop returned early, the scan's table may already be gone. */
+    if (ScanStopDone) exit(1);
+}
+
+static int StartLossBulkDef(ULONG payload, ULONG limit)
+{
+    WINUSB_VID_STATUS st;
+    int ok = Setup(0x0100, 1);
+    Cam.MaxFrame = 0;
+    Cam.Payload = payload;
+    FakeLe.MaxTransfer = limit;
+    ok = ok && Start(1, 1, 0, &st) == RDCUCL_OK && Head() != NULL &&
+         Head()->Length == limit && G16(PipeOf(0x82)->Endpoint + 4) == 512;
+    CHECK(ok, "loss: MJPEG bulk stream with 512-byte packets and the requested transfer limit");
+    return ok;
+}
+
+static void TestBulkMiddleLossDef(RDCUCL_STATUS status)
+{
+    ULONG seq;
+    if (StartLossBulkDef(64, 64)) {
+        BulkImage(0, 0, Pat, 8);
+        CompleteBulk(NULL, 0, status);
+        BulkImage(0, 0, Pat + 8, 8);                 /* discarded at the short completion */
+        BulkImage(0, 1, Pat + 16, 8);
+        {
+            UCHAR image[16];
+            memcpy(image, Pat, 8);
+            memcpy(image + 8, Pat + 16, 8);
+            seq = ReadLossFrame(0, 1, image, sizeof(image), "bulk loss: damaged frame flagged");
+        }
+        BulkImage(1, 1, Pat + 24, 8);
+        ReadLossFrame(seq, 0, Pat + 24, 8, "bulk loss: next whole frame clean");
+        CHECK(Queued() == 6, "bulk loss: the transfers are still resubmitted");
+    }
+    Teardown();
+}
+
+static void TestBulkSplitLossDef(int failed, int partial)
+{
+    BULK_PAYLOAD payload;
+    ULONG seq;
+    int i;
+    if (StartLossBulkDef(sizeof(payload.Data), 1024)) {
+        memset(payload.Data, 0x5A, sizeof(payload.Data));
+        payload.Length = sizeof(payload.Data);
+        payload.Cursor = 0;
+        payload.Data[0] = 2;
+        payload.Data[1] = 0;
+        /* Every continuation, including one displaced by a packet, looks
+           like the end of the other frame if mistaken for a header. */
+        for (i = 512; (ULONG)i < payload.Length; i += 512) {
+            payload.Data[i] = 2;
+            payload.Data[i + 1] = 3;
+        }
+        for (i = 0; payload.Cursor < payload.Length; i++) {
+            CameraBulk(&payload, i == failed && partial ? 1 : 2,
+                       i == failed ? RDCUCL_E_IO : RDCUCL_OK);
+            CHECK(Get(0, sizeof(FrameBuf)) == 0, "split loss: no continuation published as a frame");
+        }
+        if (failed == 3) BulkImage(0, 0, Pat, 8);   /* first proved end after the failed tail */
+        BulkImage(0, 1, Pat + 8, 8);
+        {
+            LONG n = Get(0, sizeof(FrameBuf));
+            CHECK(n > 0 && (Hdr->Flags & 1), "split loss: unfinished MJPEG frame flagged");
+            seq = n > 0 ? Hdr->Sequence : 0;
+        }
+        BulkImage(1, 1, Pat + 16, 8);
+        ReadLossFrame(seq, 0, Pat + 16, 8, "split loss: a later camera frame arrives whole and clean");
+    }
+    Teardown();
+}
+
+static void TestBulkShortCompletionDef(ULONG bytes)
+{
+    UCHAR data[1024];
+    ULONG seq;
+    memset(data, 0xA5, sizeof(data));
+    data[0] = 2; data[1] = 2;
+    if (StartLossBulkDef(sizeof(data), sizeof(data))) {
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        CompleteBulk(data, bytes, RDCUCL_OK);
+        CHECK(Get(0, sizeof(FrameBuf)) == 0, "skip: the short completion is discarded");
+        DeliverBulk(data, sizeof(data));
+        seq = ReadLossFrame(0, 1, data + 2, 1022, bytes ?
+                            "skip: a 512-byte completion ends the discard" :
+                            "skip: a zero-byte completion ends the discard");
+        data[1] = 3;
+        DeliverBulk(data, sizeof(data));
+        ReadLossFrame(seq, 0, data + 2, 1022, "skip: the following whole-packet frame is clean");
+    }
+    Teardown();
+}
+
+static void TestBulkSkipUnalignedDef(void)
+{
+    BULK_PAYLOAD payload;
+    UCHAR data[1024];
+    ULONG seq;
+    int i;
+    if (StartLossBulkDef(sizeof(data), sizeof(data))) {
+        memset(payload.Data, 0xA5, sizeof(payload.Data));
+        payload.Length = sizeof(data);
+        payload.Cursor = 0;
+        payload.Data[0] = 2; payload.Data[1] = 2;
+        payload.Data[512] = 2; payload.Data[513] = 2;
+        CameraBulk(&payload, 1, RDCUCL_E_IO);
+        CHECK(payload.Cursor == 512, "unaligned skip: the failed transfer consumed one packet");
+        /* Each request now takes the tail of one payload and the start of
+           the next, with no short packet. The tail mimics a header. */
+        memcpy(data, payload.Data + 512, 512);
+        memcpy(data + 512, payload.Data, 512);
+        for (i = 0; i < (65536 + 16 + 4096 + 1023) / 1024; i++) {
+            data[1] = (UCHAR)(2 | (i & 1));
+            data[513] = data[1] ^ 1;
+            DeliverBulk(data, sizeof(data));
+        }
+        CHECK(Get(0, sizeof(FrameBuf)) == 0, "unaligned skip: the completion at the bound is discarded");
+        /* Frame delivery resumes. The payload starts inside the request,
+           so these frames can be damaged regardless of the error flag. */
+        DeliverBulk(data, sizeof(data));
+        CHECK(Get(0, sizeof(FrameBuf)) > 0, "unaligned skip: frame delivery resumes at the bound");
+        seq = Hdr->Sequence;
+        data[1] ^= 1;
+        data[513] ^= 1;
+        DeliverBulk(data, sizeof(data));
+        CHECK(Get(seq, sizeof(FrameBuf)) > 0, "unaligned skip: frames continue with no short packet");
+    }
+    Teardown();
+}
+
+static void TestBulkStallDuringStopDef(void)
+{
+    if (StartLossBulkDef(64, 64)) {
+        /* Work retries a refused resubmit. Park it inside the lower edge
+           so the stop waits for it with another bulk transfer queued. */
+        FakeLe.RefuseNext = RDCUCL_E_REFUSED;
+        CompleteBulk(NULL, 0, RDCUCL_OK);
+        BulkSubmitStack = ClFwCreate(RetryBulkSubmit, NULL);
+        CHECK(BulkSubmitStack != NULL, "bulk stop stall: work stack");
+        if (BulkSubmitStack != NULL) {
+            FakeLe.SubmitHook = HoldBulkSubmit;
+            ClFwEnter(BulkSubmitStack);
+            CHECK(FakeLe.SubmitHook == NULL, "bulk stop stall: submit parked");
+            ClFhStallHook = StallBulkDuringStop;
+            CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0,
+                  "bulk stop stall: stop answers done");
+            CHECK(ClFhStallHook == NULL && FakeLe.PipeResets == 1,
+                  "bulk stop stall: clear the halt from the completion during the stop");
+            ClFhStallHook = NULL;
+            FakeLe.SubmitHook = NULL;
+            ClFwDestroy(BulkSubmitStack);
+        }
+    }
+    Teardown();
+}
+
+static void TestBulkStopResetDef(void)
+{
+    WINUSB_VID_STATUS st;
+    ULONG resets;
+    if (StartLossBulkDef(64, 64)) {
+        CompleteBulk(NULL, 0, RDCUCL_E_STALL);
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        CHECK(FakeLe.PipeResets == 0, "bulk stop reset: no reset while streaming");
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 1,
+              "bulk stop reset: one reset before the pipe closes");
+        resets = FakeLe.PipeResets;
+        if (Start(1, 1, 0, &st) == RDCUCL_OK) {
+            BulkImage(1, 1, Pat, 8);
+            ReadLossFrame(0, 0, Pat, 8, "bulk stop reset: restart delivers a clean frame");
+            CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == resets,
+                  "bulk stop reset: no new reset without a new failure");
+        } else {
+            CHECK(0, "bulk stop reset: restart");
+        }
+    }
+    Teardown();
+
+    if (StartLossBulkDef(64, 64)) {
+        CompleteBulk(NULL, 0, RDCUCL_E_SHORT);
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 0,
+              "bulk stop reset: a short-transfer error needs no reset");
+    }
+    Teardown();
+
+    if (StartLossBulkDef(64, 64)) {
+        CompleteBulk(NULL, 0, RDCUCL_E_STALL);
+        FakeLe.PipeResetStatus = RDCUCL_E_IO;
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0,
+              "bulk stop reset: a refused reset leaves the close and stop answer intact");
+        CHECK(FakeLe.PipeResetStatus == RDCUCL_OK && FakeLe.PipeResets == 0,
+              "bulk stop reset: the fake refused the reset");
+    }
+    Teardown();
+
+    if (StartLossBulkDef(64, 64)) {
+        CompleteBulk(NULL, 0, RDCUCL_E_STALL);
+        FakeLe.ResetPhase = FAKE_RESET_RESTORE;
+        CHECK(RdcuVdStop(Inst) == RDCUCL_E_BUSY && PipesOpen() == 1 && FakeLe.PipeResets == 0,
+              "bulk stop reset: the device reset gate refuses reset and close");
+        FakeLe.ResetPhase = FAKE_RESET_NONE;
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 0,
+              "bulk stop reset: after the gate, close without a second reset attempt");
+    }
+    Teardown();
+}
+
+static void TestBulkSkipEndsDef(void)
+{
+    UCHAR data[1024];
+    ULONG seq;
+    int i;
+    memset(data, 0xA5, sizeof(data));
+    data[0] = 2; data[1] = 2;
+    if (StartLossBulkDef(520, 520)) {
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        data[1] = 3;
+        DeliverBulk(data, 520);                     /* full request with a short packet */
+        CHECK(Get(0, sizeof(FrameBuf)) == 0, "skip: the full completion ending at a short packet is discarded");
+        data[1] = 2;
+        DeliverBulk(data, 520);
+        seq = ReadLossFrame(0, 1, data + 2, 518, "skip: the next full request is parsed");
+        data[1] = 3;
+        DeliverBulk(data, 520);
+        ReadLossFrame(seq, 0, data + 2, 518, "skip: full requests give clean frames again");
+    }
+    Teardown();
+
+    if (StartLossBulkDef(sizeof(data), sizeof(data))) {
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        /* The 8x8 MJPEG buffer is 65536 + 16 + 4096 bytes. */
+        for (i = 0; i < (65536 + 16 + 4096 + 1023) / 1024; i++) {
+            data[1] = (UCHAR)(2 | (i & 1));
+            DeliverBulk(data, sizeof(data));
+        }
+        CHECK(Get(0, sizeof(FrameBuf)) == 0, "skip: the completion reaching the bound is still discarded");
+        data[1] = (UCHAR)(2 | (i & 1));
+        DeliverBulk(data, sizeof(data));
+        seq = ReadLossFrame(0, 1, data + 2, 1022, "skip: frames resume at the bound without a short packet");
+        data[1] ^= 1;
+        DeliverBulk(data, sizeof(data));
+        ReadLossFrame(seq, 0, data + 2, 1022, "skip: whole-packet frames are clean again");
+    }
+    Teardown();
+}
+
+static void TestVideoGapDef(void)
+{
+    WINUSB_VID_STATUS st;
+    ULONG seq;
+    if (StartLossBulkDef(64, 64)) {
+        BulkImage(0, 0, Pat, 8);
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);          /* end of frame 0 */
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);          /* start of frame 1 */
+        BulkImage(1, 0, Pat + 8, 8);                 /* the skip ends here */
+        BulkImage(1, 0, Pat + 16, 8);
+        seq = ReadLossFrame(0, 1, Pat, 8, "bulk gap: frame before the toggle flagged");
+        BulkImage(1, 1, Pat + 24, 8);
+        seq = ReadLossFrame(seq, 1, Pat + 16, 16, "bulk gap: frame after the toggle flagged");
+        BulkImage(0, 1, Pat + 32, 8);
+        ReadLossFrame(seq, 0, Pat + 32, 8, "bulk gap: the next frame is clean");
+    }
+    Teardown();
+
+    Setup(0x0100, 0);
+    CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "iso gap: start MJPEG");
+    Pay(0, 0, 0, 0, Pat, 8);
+    Lost(1);
+    Lost(2);
+    Pay(3, 1, 0, 0, Pat + 8, 8);
+    DeliverIso(4);
+    seq = ReadLossFrame(0, 1, Pat, 8, "iso gap: frame before the toggle flagged");
+    Pay(0, 1, 1, 0, Pat + 16, 8);
+    DeliverIso(1);
+    seq = ReadLossFrame(seq, 1, Pat + 8, 16, "iso gap: frame after the toggle flagged");
+    Pay(0, 0, 0, 0, Pat + 24, 8);
+    Lost(1);
+    Pay(2, 0, 1, 0, Pat + 32, 8);
+    DeliverIso(3);
+    seq = ReadLossFrame(seq, 1, Pat + 24, 16, "iso gap: a single lost packet flags its frame");
+    Pay(0, 1, 1, 0, Pat + 40, 8);
+    DeliverIso(1);
+    ReadLossFrame(seq, 0, Pat + 40, 8, "iso gap: same-id header after the loss kept the next frame clean");
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && FakeLe.PipeResets == 0,
+          "iso gap: stop closes without a pipe reset");
+    Teardown();
+}
+
+static void TestBulkLostEndDef(void)
+{
+    BULK_PAYLOAD p;
+    ULONG seq;
+    WINUSB_VID_STATUS st;
+    memset(p.Data, 0xA5, sizeof(p.Data));
+    p.Data[0] = 2; p.Data[1] = 2;
+    if (StartLossBulkDef(1042, 1024)) {
+        DeliverBulk(p.Data, 1024);                  /* EOF deferred */
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);         /* the continuation failed */
+        BulkImage(1, 0, Pat, 8);                    /* ends the skip */
+        p.Data[1] = 1;
+        DeliverBulk(p.Data, 1024);
+        seq = ReadLossFrame(0, 1, p.Data + 2, 1022, "lost EOF: the frame ends at the next header's toggle");
+        DeliverBulk(p.Data + 1024, 18);
+        CHECK(Get(seq, sizeof(FrameBuf)) == 0, "lost EOF: the new payload's continuation cannot take the old EOF");
+        BulkImage(1, 1, Pat, 8);
+        CHECK(Get(seq, sizeof(FrameBuf)) > 0 && Hdr->Bytes == 1048 && (Hdr->Flags & 1),
+              "lost EOF: the new frame ends at its own EOF");
+    }
+    Teardown();
+
+    if (StartLossBulkDef(1042, 1024)) {
+        p.Data[1] = 0;
+        DeliverBulk(p.Data, 1024);                  /* payload bytes still owed */
+        CompleteBulk(p.Data + 1024, 18, RDCUCL_E_SHORT);
+        BulkImage(0, 1, Pat, 8);
+        CHECK(Get(0, sizeof(FrameBuf)) > 0 && Hdr->Bytes == 1030 && Hdr->Flags == 1 &&
+              memcmp(FrameBuf + sizeof(*Hdr) + 1022, Pat, 8) == 0,
+              "short error: the next header is taken at once, with no bytes owed");
+        seq = Hdr->Sequence;
+        BulkImage(1, 1, Pat + 8, 8);
+        ReadLossFrame(seq, 0, Pat + 8, 8, "short error: the following frame is clean");
+
+        BulkImage(0, 0, Pat, 8);
+        CompleteBulk(NULL, 0, RDCUCL_E_IO);
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(1, 1, 0, &st) == RDCUCL_OK,
+              "loss restart: stop and start");
+        BulkImage(1, 1, Pat + 16, 8);
+        ReadLossFrame(0, 0, Pat + 16, 8, "loss restart: the first frame is whole and clean");
+    }
+    Teardown();
+}
+
+static void TestDeviceResetDuringBulkStopDef(void)
+{
+    WINUSB_VID_STATUS st;
+    if (StartLossBulkDef(64, 64)) {
+        CompleteBulk(NULL, 0, RDCUCL_E_STALL);
+        Host.WaitHook = ResetDuringPipeReset;
+        FakeLe.OpWait = 1;
+        ClFhEnter(&Host, CLFH_ENT_WORK);
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && CamOf().Streaming == 0,
+              "bulk stop peer reset: stop answers done");
+        ClFhLeave(&Host, CLFH_ENT_WORK);
+        CHECK(!Host.WaitHook && FakeLe.PipeResets == 0,
+              "bulk stop peer reset: the invalidated pipe was not reset");
+        CHECK(FakeLe.Dev.Selected[1] && AltSelected() == 0 && FakeLe.InvalidPipeCloses == 0,
+              "bulk stop peer reset: select alternate 0 by number without a dead handle");
+        Host.WaitHook = NULL;
+        FakeLe.OpWait = 0;
+        CHECK(Start(1, 1, 0, &st) == RDCUCL_OK && CamOf().Streaming && Queued() != 0,
+              "bulk stop peer reset: the next start streams");
+    }
+    Teardown();
+}
+
+static void TestStopDuringScan(void)
+{
+    WINUSB_VID_STATUS st;
+    int attached = Setup(0x0100, 0);
+    RDCUCL_STATUS started;
+    ULONG wakes;
+
+    CHECK(attached, "Work scan: attach");
+    if (!attached) exit(1);
+    started = Start(0, 2, 0, &st);
+    CHECK(started == RDCUCL_OK && Queued() == 6, "Work scan: start");
+    if (started != RDCUCL_OK) exit(1);
+    wakes = Host.Wakes;
+    FakeLe.RefuseNext = RDCUCL_E_BUSY;
+    DeliverIso(0);
+    CHECK(Queued() == 5 && Host.Wakes > wakes, "Work scan: refused resubmit asks for Work");
+
+    ScanStopStack = ClFwCreate(StopDuringScan, NULL);
+    CHECK(ScanStopStack != NULL, "Work scan: create Stop stack");
+    if (ScanStopStack == NULL) exit(1);
+    ScanStopDone = 0;
+    /* The first unlock ends the recovery check. The second admits
+       the retry scan, before Submit can raise its own count. */
+    ScanUnlocks = 2;
+    ClFhAfterUnlock = StopAtScanUnlock;
+    Work();
+    ClFhAfterUnlock = NULL;
+    CHECK(ScanUnlocks == 0, "Work scan: Stop ran at scan admission");
+    if (ScanUnlocks != 0) exit(1);
+    RunScanStop();
+    ClFwDestroy(ScanStopStack);
+    CHECK(ScanStopDone, "Work scan: Stop returns after the scan instead of stalling again");
+    if (!ScanStopDone) exit(1);
+    CHECK(ScanStopStatus == RDCUCL_OK && PipesOpen() == 0 && AltSelected() == 0 &&
+          ClFhMemLive == 1, "Work scan: Stop closes the pipe and frees the stream allocations");
+    Teardown();
+}
+
 static void TestStream(void)
 {
     WINUSB_VID_STATUS st;
@@ -1450,7 +1895,8 @@ static void TestStream(void)
     CHECK(RdcuVdStop(Inst) == RDCUCL_E_KEPT && PipesOpen() == 0 && AltSelected() != 0,
           "kept: the stop closes the pipe and answers kept, not done, the streaming alternate still selected");
     CHECK(RdcuVdStop(Inst) == RDCUCL_E_KEPT && AltSelected() != 0, "kept: asked again, the same, never done");
-    CHECK(ClFhMemLive == live, "kept: the stop frees no buffer a kept transfer may hold");
+    CHECK(RdcuVdSetHost(Inst, NULL) == RDCUCL_E_BUSY, "host: settings refused while a transfer is kept");
+    CHECK(ClFhMemLive == live, "kept: the stop frees neither the transfer table nor a buffer");
     CHECK(Start(0, 2, 0, &st) == RDCUCL_E_KEPT && NLog == 0, "kept: no stream again, nothing sent");
     live = ClFhMemLive;
     Finish(__LINE__, 1);
@@ -1463,6 +1909,7 @@ static void TestStream(void)
     FakeLe.ResetPhase = FAKE_RESET_RESTORE;
     CHECK(RdcuVdStop(Inst) == RDCUCL_E_BUSY, "gate: the stop answers busy, not done, while the gate refuses its close");
     CHECK(PipeOf(0x81) != NULL && ClFhMemLive == live && CamOf().Streaming == 0, "gate: the pipe and the buffers left as they were");
+    CHECK(RdcuVdSetHost(Inst, NULL) == RDCUCL_E_BUSY, "host: settings refused while a stopped stream still has its pipe");
     FakeLe.ResetPhase = FAKE_RESET_NONE;
     CHECK(RdcuVdStop(Inst) == RDCUCL_OK && PipesOpen() == 0 && ClFhMemLive < live, "gate: the next stop closes and frees them");
     Teardown();
@@ -1591,7 +2038,11 @@ static void EndTheReset(void)
     ResetEnd(NULL, RDCUCL_OK);
     StreamingAtResetEnd = (int)CamOf().Streaming;
 }
-static void GateEnds(void) { FakeLe.ResetPhase = FAKE_RESET_NONE; }
+static void GateEnds(void)
+{
+    CHECK(RdcuVdSetHost(Inst, NULL) == RDCUCL_E_GONE, "host: settings refused after detach begins");
+    FakeLe.ResetPhase = FAKE_RESET_NONE;
+}
 static void NestedDone(void) { Pay(0, 1, 1, 0, Pat + 32, 8); DeliverIso(1); }
 
 static void TestOrder(void)
@@ -1651,6 +2102,7 @@ static void TestOrder(void)
     ClFhEnter(&Host, CLFH_ENT_WORK);
     CHECK(ClFhDevResetBegin(&Host), "reset stop: the reset begun");
     ResetBegin(NULL);
+    CHECK(RdcuVdSetHost(Inst, NULL) == RDCUCL_E_BUSY, "host: settings refused during a reset with no open pipe");
     ResetRestore(NULL);                 /* the camera restarted, the reset held before its end */
     StreamingAtResetEnd = -1;
     ClFhStallHook = EndTheReset;
@@ -1687,8 +2139,10 @@ static void TestOrder(void)
     Cam.Bright = 0;
     CHECK(DevReset() == RDCUCL_OK && FakeLe.DevResets == 2, "held: a second reset before Work, not held up by the pipe the first marked");
     CHECK(Cam.Bright == 77 && PipesOpen() == 1 && Queued() == 6 && CamOf().Streaming == 1, "held: the second reset's end recovers the controls and the stream, its transfers given");
+    NLog = 0;
     Work();
-    CHECK(Queued() == 6 && PipesOpen() == 1, "held: Work has nothing more to recover");
+    CHECK(Queued() == 6 && PipesOpen() == 1 && NLog == 0,
+          "held: ResetEnd consumed the mark and Work has nothing more to recover");
     Cam.Bright = 0;
     OnControl = PeerReset;
     CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK && FakeLe.DevResets == 3, "held: a third reset under a call");
@@ -3038,10 +3492,2839 @@ static void TestStillMore(void)
     Teardown();
 }
 
+/* The plan runs after the commit and allocations, while the pipe is still empty. */
+typedef struct _PLAN_READING {
+    RDCUVD_PLAN Plan;
+    RDCUCL_STATUS Answer;
+    int Calls;
+} PLAN_READING;
+
+static RDCUCL_STATUS HearPlan(PVOID context, const RDCUVD_PLAN *plan)
+{
+    PLAN_READING *seen = (PLAN_READING *)context;
+    RDCUCL_PIPE *pipe = PipeOf((UCHAR)(plan->Iso ? 0x81 : 0x82));
+    CHECK(ClFhContext() == CLFH_CTX_WORK && ClFhLocksHeld() == 0, "plan: work outside the lock");
+    CHECK(NLog > 0 && Log[NLog - 1].Value == 0x0200 && Log[NLog - 1].Req == 1, "plan: commit sent");
+    CHECK(pipe != NULL && plan->Pipe == pipe && pipe->Queued == 0 &&
+          (ULONG)AltSelected() == plan->Alternate, "plan: selected pipe open, nothing submitted");
+    CHECK((ULONG)ClFhMemLive == 1 + plan->Frames + plan->Transfers +
+          (plan->Transfers > 6 || plan->Packets > 32),
+          "plan: instance, frames, transfer buffers and a table for a larger queue");
+    seen->Plan = *plan;
+    seen->Calls++;
+    return seen->Answer;
+}
+
+static void SetVideoHost(ULONG queueMs, ULONG pieces, PLAN_READING *seen)
+{
+    RDCUVD_HOSTCFG cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.QueueMs = queueMs;
+    cfg.Pieces = pieces;
+    cfg.Plan = seen != NULL ? HearPlan : NULL;
+    cfg.Context = seen;
+    CHECK(RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK, "host: settings copied while stopped");
+}
+
+static void CheckQueue(ULONG transfers, ULONG packets, ULONG bytes)
+{
+    RDCUCL_PIPE *p = PipeOf((UCHAR)(packets ? 0x81 : 0x82));
+    RDCUCL_XFER *x = Head();
+    ULONG i;
+    int rows = x != NULL;
+    CHECK(p != NULL && p->Caps.Transfers == transfers && p->Caps.MaxPackets == packets &&
+          p->Caps.MaxLength == bytes && p->Caps.Interval == 0, "queue: pipe capabilities");
+    CHECK(Queued() == transfers, "queue: number of submits");
+    for (i = 0; i < transfers && rows; i++, x = (RDCUCL_XFER *)x->Lower[0]) {
+        ULONG k, packetBytes = packets ? bytes / packets : 0;
+        if (x == NULL) { rows = 0; break; }
+        rows = x->Length == bytes && x->PacketCount == packets && (!packets || x->Packets != NULL);
+        for (k = 0; rows && k < packets; k++)
+            rows = x->Packets[k].Offset == k * packetBytes && x->Packets[k].Length == packetBytes;
+    }
+    CHECK(rows && x == NULL, "queue: every submitted transfer has the planned length and packet rows");
+}
+
+static void TestHostQueue(void)
+{
+    static const struct {
+        ULONG Speed, QueueMs, MaxTransfer, Transfers, Packets;
+        UCHAR EpInterval;
+    } cases[] = {
+        { RDCUCL_SPEED_FULL,   0,    0,  6, 16, 1 },
+        { RDCUCL_SPEED_HIGH,   0,    0,  6, 32, 1 },
+        { RDCUCL_SPEED_HIGH,   0, 2048,  6, 16, 1 },
+        { RDCUCL_SPEED_FULL, 150,    0, 10, 16, 1 },
+        { RDCUCL_SPEED_HIGH, 150,    0, 16, 64, 1 },
+        { RDCUCL_SPEED_HIGH, 150, 2048, 16, 16, 1 },
+        { RDCUCL_SPEED_HIGH, 150, 4096, 16, 32, 1 },
+        { RDCUCL_SPEED_HIGH, 150,    0, 10, 32, 3 },
+        { RDCUCL_SPEED_HIGH, 150,    0, 16, 64, 0 },
+        { RDCUCL_SPEED_FULL, 150,    0, 10, 16, 17 },
+        { RDCUCL_SPEED_HIGH,   1,    0,  6, 32, 1 },
+        { RDCUCL_SPEED_HIGH, 0xFFFFFFFFUL, 0, 16, 64, 1 }
+    };
+    WINUSB_VID_STATUS st;
+    ULONG i;
+    int d;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        Begin(0);
+        FakeLe.Dev.Speed = cases[i].Speed;
+        if (cases[i].MaxTransfer) FakeLe.MaxTransfer = cases[i].MaxTransfer;
+        else FakeLe.NoMaxTransfer = TRUE;
+        for (d = 0; d < CfgLen; d += Cfg[d])
+            if (Cfg[d + 1] == 5) Cfg[d + 6] = cases[i].EpInterval;
+        CHECK(Attach(0) == RDCUCL_OK, "queue: attach");
+        if (cases[i].QueueMs) SetVideoHost(cases[i].QueueMs, 0, NULL);
+        CHECK(Start(0, 2, 0, &st) == RDCUCL_OK, "queue: start");
+        CheckQueue(cases[i].Transfers, cases[i].Packets, cases[i].Packets * 128);
+        CHECK((ULONG)ClFhMemLive == 4 + cases[i].Transfers +
+              (cases[i].Transfers > 6 || cases[i].Packets > 32),
+              "queue: only a larger plan allocates a transfer table");
+        Teardown();
+    }
+}
+
+static void TestHostXferMax(void)
+{
+    static const struct {
+        ULONG QueueMs, XferMax, Transfers;
+    } cases[] = {
+        { 320,  40, 40 },
+        { 320,  16, 16 },
+        { 320,   0, 16 },
+        { 320, 200, 64 },
+        { 100,  40, 39 },
+        { 320,   2,  2 },
+        {   0,   2,  2 }
+    };
+    WINUSB_VID_STATUS st;
+    RDCUVD_HOSTCFG cfg;
+    PLAN_READING seen;
+    ULONG i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CHECK(Setup(0x0100, 0), "transfer limit: attach");
+        Cam.Payload = 800;
+        FakeLe.MaxTransfer = 21UL * 3072;
+        memset(&cfg, 0, sizeof(cfg));
+        memset(&seen, 0, sizeof(seen));
+        cfg.QueueMs = cases[i].QueueMs;
+        cfg.XferMax = cases[i].XferMax;
+        cfg.Plan = HearPlan;
+        cfg.Context = &seen;
+        CHECK(RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK, "transfer limit: configure host");
+        CHECK(Start(0, 0, 0, &st) == RDCUCL_OK, "transfer limit: start");
+        CheckQueue(cases[i].Transfers, 21, 21UL * 3072);
+        CHECK(seen.Calls == 1 && seen.Plan.Iso && seen.Plan.Speed == RDCUCL_SPEED_HIGH &&
+              seen.Plan.PacketBytes == 3072 && seen.Plan.EpInterval == 1 &&
+              seen.Plan.Transfers == cases[i].Transfers && seen.Plan.Packets == 21 &&
+              seen.Plan.QueuedUs == cases[i].Transfers * 21UL * 125,
+              "transfer limit: plan reports the allocated queue at one microframe");
+        Teardown();
+    }
+}
+
+static void SawSubmit(RDCUCL_XFER *x) { (void)x; CHECK(0, "plan: refused before any submit"); }
+
+static void TestPlan(void)
+{
+    WINUSB_VID_STATUS st;
+    PLAN_READING seen;
+    const RDCUVD_PLAN *p = &seen.Plan;
+    int d;
+
+    CHECK(Setup(0x0100, 0), "plan: attach");
+    memset(&seen, 0, sizeof(seen));
+    SetVideoHost(150, 1, &seen);
+    Cam.ChooseFmt = 2; Cam.ChooseFrame = 2; Cam.Payload = 500;
+    Cam.CurInterval = 333333; Cam.CurIntervalSet = 1;
+    ClFhMemFailAt = 14;                         /* three frames, table, nine transfers, then failure */
+    CHECK(Start(0, 0, 666666, &st) == RDCUCL_OK && seen.Calls == 1, "plan: start with a short allocation");
+    CHECK(G32(Log[1].Data + 4) == 666666 && Log[1].Data[2] == 1 &&
+          G32(Log[NLog - 1].Data + 22) == 500, "plan: camera changed format, interval and payload");
+    CHECK(p->FourCC == WINUSB_FCC_MJPG && p->Width == 8 && p->Height == 8 && p->Interval == 333333,
+          "plan: negotiated picture");
+    CHECK(p->FrameBytes == 65552 && p->FrameAlloc == 69648 && p->Frames == 3, "plan: frame and allocation sizes");
+    CHECK(p->Payload == 500 && p->Iso == 1 && p->Alternate == 2 && p->EpInterval == 1 && p->PacketBytes == 512,
+          "plan: negotiated payload and endpoint");
+    CHECK(p->Packets == 64 && p->Transfers == 9 && p->TransferBytes == 32768 &&
+          p->QueuedUs == 72000 && p->Speed == RDCUCL_SPEED_HIGH && Queued() == 9, "plan: actual queue and device speed");
+    CHECK(RdcuVdSetHost(Inst, NULL) == RDCUCL_E_BUSY, "host: a running stream keeps its settings");
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && ClFhMemLive == 1, "plan: partial allocation freed");
+    CHECK(RdcuVdSetHost(Inst, NULL) == RDCUCL_OK, "host: NULL restores defaults");
+    CHECK(Start(0, 0, 666666, &st) == RDCUCL_OK && seen.Calls == 1, "host: no plan after clearing the settings");
+    CheckQueue(6, 32, 16384);
+    Teardown();
+
+    CHECK(Setup(0x0100, 0), "refusal: attach");
+    memset(&seen, 0, sizeof(seen));
+    seen.Answer = RDCUCL_E_NOBW;
+    FakeLe.SubmitHook = SawSubmit;
+    SetVideoHost(150, 0, &seen);
+    ClFhMemFailAt = 4;                          /* three frames, then the table fails */
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_E_NOMEM && seen.Calls == 0, "table: allocation failure precedes the plan");
+    CHECK(ClFhMemLive == 1 && AltSelected() == 0 && PipesOpen() == 0 &&
+          FakeLe.SubmitHook == SawSubmit, "table: failure frees frames and closes the unused pipe");
+    CHECK(Start(0, 2, 0, &st) == seen.Answer && seen.Calls == 1, "refusal: Start returns the host's status");
+    CHECK(FakeLe.SubmitHook == SawSubmit && AltSelected() == 0 && PipesOpen() == 0 &&
+          ClFhMemLive == 1 && !CamOf().Streaming, "refusal: no submits, pipe closed, alternate 0 and no buffers");
+    FakeLe.SubmitHook = NULL;
+    seen.Answer = RDCUCL_OK;
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK && seen.Calls == 2 && Queued() == 16, "refusal: a new start can succeed");
+    Teardown();
+
+    Begin(1);
+    Cfg[CfgLen - 1] = 5;                           /* bulk bInterval is still part of the plan */
+    CHECK(Attach(0) == RDCUCL_OK, "bulk plan: attach");
+    memset(&seen, 0, sizeof(seen));
+    SetVideoHost(150, 0, &seen);
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK && seen.Calls == 1, "bulk plan: start");
+    CHECK(p->Payload == 64 && p->Iso == 0 && p->Alternate == 0 && p->EpInterval == 5 &&
+          p->PacketBytes == 0 && p->Packets == 0 && p->Transfers == 6 && p->TransferBytes == 64 &&
+          p->QueuedUs == 0, "bulk plan: queue time does not apply");
+    CheckQueue(6, 0, 64);
+    Teardown();
+
+    Begin(0);
+    FakeLe.Dev.Speed = RDCUCL_SPEED_FULL;
+    for (d = 0; d < CfgLen; d += Cfg[d])
+        if (Cfg[d + 1] == 5) Cfg[d + 6] = 16;
+    CHECK(Attach(0) == RDCUCL_OK, "wide queue time: attach");
+    memset(&seen, 0, sizeof(seen));
+    SetVideoHost(0xFFFFFFFFUL, 0, &seen);
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK && seen.Calls == 1, "wide queue time: start");
+    CHECK(p->Transfers == 16 && p->Packets == 64 && p->EpInterval == 16 &&
+          p->QueuedUs == 0xFFFFFFFFUL, "wide queue time: saturation at the API field's bound");
+    Teardown();
+}
+
+static void TestRestartPlan(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_CONTROL ctl;
+    WINUSB_VID_FRAME_HDR hdr;
+    PLAN_READING seen;
+    int work;
+
+    for (work = 0; work <= 1; work++) {
+        CHECK(Setup(0x0100, 0), "restart plan: attach");
+        memset(&ctl, 0, sizeof(ctl));
+        ctl.Selector = WINUSB_VCTL_BRIGHTNESS;
+        memset(&seen, 0, sizeof(seen));
+        SetVideoHost(0, 1, &seen);
+        CHECK(Start(0, 2, 0, &st) == RDCUCL_OK && seen.Calls == 1, "restart plan: initial start");
+        seen.Answer = RDCUCL_E_NOBW;
+        FakeLe.SubmitHook = SawSubmit;
+        if (work) {
+            OnControl = PeerReset;
+            CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK && seen.Calls == 1 && PipesOpen() == 0,
+                  "restart plan: the reset under a call leaves recovery to Work");
+        } else {
+            CHECK(DevReset() == RDCUCL_OK && seen.Calls == 2, "restart plan: a refusal does not fail reset restore");
+        }
+        Work();
+        CHECK(seen.Calls == 2 && FakeLe.SubmitHook == SawSubmit && !CamOf().Streaming &&
+              PipesOpen() == 0 && AltSelected() == 0 && ClFhMemLive == 1,
+              "restart plan: the refusal leaves the stream stopped and frees its allocations");
+        CHECK(RdcuVdReadFrame(Inst, 0, NULL, 0, &hdr) == RDCUCL_E_PARAM &&
+              RdcuVdControl(Inst, &ctl) == RDCUCL_OK, "restart plan: stopped reads and controls are available");
+
+        seen.Answer = RDCUCL_OK;
+        CHECK(DevReset() == RDCUCL_OK && seen.Calls == 2, "restart plan: a second reset does not try to restart");
+        Work();
+        CHECK(FakeLe.SubmitHook == SawSubmit && PipesOpen() == 0, "restart plan: no transfers after the second reset");
+        FakeLe.SubmitHook = NULL;
+        SetVideoHost(0, 1, &seen);
+        CHECK(Start(0, 2, 0, &st) == RDCUCL_OK && seen.Calls == 3 && Queued() == 6,
+              "restart plan: an explicit start succeeds");
+        Teardown();
+    }
+}
+
+static void TestLongQueueOrder(void)
+{
+    WINUSB_VID_STATUS st;
+    RDCUCL_PIPE *p;
+    RDCUCL_XFER *x;
+    ULONG i;
+
+    CHECK(Setup(0x0100, 0), "long queue: attach");
+    SetVideoHost(150, 0, NULL);
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK && Queued() == 16, "long queue: start");
+    p = PipeOf(0x81);
+    if (p == NULL || p->Queued != 16) { Teardown(); return; }
+    x = p->Head;
+    while (x->Lower[0] != p->Tail) x = (RDCUCL_XFER *)x->Lower[0];
+    /* Complete slot 15 first so it must wait past the original six slots. */
+    x->Lower[0] = NULL;
+    p->Tail->Lower[0] = p->Head;
+    p->Head = p->Tail;
+    p->Tail = x;
+    Pay(0, 0, 1, 0, Pat + 8, 8);
+    DeliverIso(1);
+    for (i = 0; i < 14; i++) DeliverIso(0);
+    CHECK(Readies == 0, "long queue: the last transfer waits for its predecessor");
+    Pay(0, 0, 0, 0, Pat, 8);
+    FakeLe.RefuseNext = RDCUCL_E_NOBW;
+    DeliverIso(1);
+    CHECK(Get(0, 4000) == sizeof(*Hdr) + 16 && memcmp(FrameBuf + sizeof(*Hdr), Pat, 16) == 0,
+          "long queue: both halves assembled in submit order");
+    CHECK(Queued() == 15, "long queue: refused resubmit in slot 14");
+    Work();
+    CHECK(Queued() == 16, "long queue: Work retries beyond the first six slots");
+    CHECK(DevReset() == RDCUCL_OK && Queued() == 0, "long queue: reset drains the pipe");
+    Work();
+    CHECK(Queued() == 16, "long queue: reset restore resubmits all transfers");
+    Teardown();
+}
+
+static void TestPieces(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h, saved;
+    UCHAR out[24];
+    ULONG seq;
+
+    CHECK(Setup(0x0100, 0), "pieces: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == RDCUCL_E_PARAM, "pieces: stopped");
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK, "pieces: start");
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 3, &h) == RDCUCL_E_BUSY &&
+          RdcuVdReadFrame(Inst, 3, out, 5, NULL) == RDCUCL_E_BUSY, "pieces: no new frame and no hold");
+    ClFhAdvance(50);
+    Pay(0, 0, 1, 0, Pat, 16);
+    StillBit(0);
+    DeliverIso(1);
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 0, NULL) == RDCUCL_E_PARAM, "pieces: offset zero requires a header");
+    CHECK(RdcuVdReadFrame(Inst, 0, NULL, 1, &h) == RDCUCL_E_PARAM, "pieces: a nonzero size requires output");
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 3, &h) == 3 && h.Bytes == 16 && h.Sequence == 1 &&
+          h.FourCC == WINUSB_FCC_YUY2 && h.Width == 4 && h.Height == 2 &&
+          h.TimeMs == RdcuClClockMs() && h.Flags == WINUSB_VID_FRAME_HDR_STILL,
+          "pieces: first slice and whole frame header");
+    saved = h;
+    Pay(0, 1, 1, 0, Pat + 16, 16);
+    Pay(1, 0, 1, 0, Pat + 32, 16);
+    DeliverIso(2);
+    CHECK(RdcuVdReadFrame(Inst, 3, NULL, 1, NULL) == RDCUCL_E_PARAM, "pieces: a later slice also requires output");
+    CHECK(RdcuVdReadFrame(Inst, 3, NULL, 0, NULL) == 0, "pieces: a zero-length slice needs no output");
+    CHECK(RdcuVdReadFrame(Inst, 17, out, 1, &h) == 0, "pieces: past the end copies zero");
+    CHECK(RdcuVdReadFrame(Inst, 3, out + 3, 5, &h) == 5 &&
+          RdcuVdReadFrame(Inst, 8, out + 8, 16, &h) == 8 && memcmp(out, Pat, 16) == 0,
+          "pieces: the held frame survives two new frames");
+    CHECK(h.Bytes == saved.Bytes && h.Sequence == saved.Sequence && h.Flags == saved.Flags &&
+          h.TimeMs == saved.TimeMs, "pieces: nonzero offsets leave the header alone");
+    CHECK(RdcuVdReadFrame(Inst, 8, out, 1, NULL) == RDCUCL_E_BUSY, "pieces: the last slice releases the hold");
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 5, &h) == 5 && h.Sequence == 3 &&
+          memcmp(out, Pat + 32, 5) == 0, "pieces: the next reader takes the newest frame");
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 5, &h) == RDCUCL_E_BUSY &&
+          RdcuVdReadFrame(Inst, 5, out, 1, NULL) == RDCUCL_E_BUSY, "pieces: a new offset zero drops an abandoned hold");
+
+    Pay(0, 1, 1, 0, Pat, 16);
+    Pay(1, 0, 1, 0, Pat + 16, 8);
+    StillBit(1);
+    DeliverIso(2);
+    CHECK(Readies == 4, "pieces: a still frame of the wrong length did not notify the host");
+    Pay(0, 1, 0, 0, Pat + 16, 8);
+    Lost(1);
+    Pay(2, 1, 1, 0, Pat + 24, 8);
+    DeliverIso(3);
+    CHECK(Readies == 4, "pieces: the frame with a lost packet did not notify the host");
+    Lost(0);
+    Pay(1, 0, 1, 0, Pat + 16, 16);
+    DeliverIso(2);
+    CHECK(Readies == 4, "pieces: a lost packet before the new FID still spoils the frame");
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 4, &h) == 4 && memcmp(out, Pat, 4) == 0 && h.Flags == 0,
+          "pieces: the last good frame remains ready");
+    seq = h.Sequence;
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK &&
+          RdcuVdReadFrame(Inst, 4, out, 4, NULL) == RDCUCL_E_PARAM, "pieces: stop during a hold");
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK &&
+          RdcuVdReadFrame(Inst, 4, out, 4, NULL) == RDCUCL_E_BUSY, "pieces: restart has no old hold");
+    Pay(0, 0, 1, 0, Pat, 16);
+    DeliverIso(1);
+    CHECK(RdcuVdReadFrame(Inst, 0, out, 16, &h) == 16 && h.Sequence > seq, "pieces: restart delivers a new frame");
+    Teardown();
+}
+
+static void TestPieceJpeg(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR jpeg[70], out[70];
+
+    CHECK(Setup(0x0100, 0), "piece JPEG: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "piece JPEG: start");
+    memset(jpeg, 0x55, sizeof(jpeg));
+    jpeg[6] = 0xFF; jpeg[7] = 0xD9;
+    Pay(0, 0, 1, 0, jpeg, sizeof(jpeg));
+    DeliverIso(1);
+    CHECK(Readies == 0 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == RDCUCL_E_BUSY,
+          "piece JPEG: missing SOI");
+    jpeg[0] = 0xFF; jpeg[1] = 0xD8; jpeg[7] = 0x55;
+    Pay(0, 1, 1, 0, jpeg, sizeof(jpeg));
+    DeliverIso(1);
+    CHECK(Readies == 0, "piece JPEG: missing EOI");
+    jpeg[5] = 0xFF; jpeg[6] = 0xD9;
+    Pay(0, 0, 1, 0, jpeg, sizeof(jpeg));
+    DeliverIso(1);
+    CHECK(Readies == 0, "piece JPEG: EOI starts just outside the last 64 bytes");
+    jpeg[6] = 0xFF; jpeg[7] = 0xD9;
+    Pay(0, 1, 1, 0, jpeg, sizeof(jpeg));
+    DeliverIso(1);
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 8 &&
+          h.Bytes == 8 && h.Flags == 0 && memcmp(out, jpeg, 8) == 0, "piece JPEG: padding after EOI cut");
+    Teardown();
+}
+
+
+static void TestBulkLoss(void)
+{
+    static const UCHAR sameFid[] = { 2, 1 };
+    static const UCHAR good[] = { 2, 2, 0xFF, 0xD8, 0x33, 0xFF, 0xD9 };
+    static const UCHAR next[] = { 2, 2, 0xFF, 0xD8, 0x44, 0xFF, 0xD9 };
+    static const UCHAR tail[] = { 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0xFF, 0xD9 };
+    static const RDCUCL_STATUS loss[] = { RDCUCL_E_IO, RDCUCL_E_SHORT };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR first[16], out[24];
+    ULONG i;
+    int pieces;
+
+    memset(first, 0x55, sizeof(first));
+    first[0] = 2; first[1] = 3; first[2] = 0xFF; first[3] = 0xD8;
+    for (i = 0; i < sizeof(loss) / sizeof(loss[0]); i++) {
+        for (pieces = 0; pieces <= 1; pieces++) {
+            if (pieces && loss[i] != RDCUCL_E_SHORT) continue;
+            CHECK(Setup(0x0100, 1), "bulk loss: attach");
+            if (pieces) SetVideoHost(0, 1, NULL);
+            FakeLe.MaxTransfer = sizeof(first);
+            Cam.Payload = 3 * sizeof(first);
+            CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "bulk loss: start");
+            DeliverBulk(good, sizeof(good));
+            DeliverBulk(first, sizeof(first));
+            CHECK(Readies == 1 && FakeLeComplete(PipeOf(0x82), loss[i], 0), "bulk loss: middle transfer failed");
+            DeliverBulk(tail, sizeof(tail));
+            if (pieces) {
+                CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+                      h.Sequence == 1 && memcmp(out, good + 2, 5) == 0,
+                      "bulk loss: only the previous good frame is ready");
+                DeliverBulk(sameFid, sizeof(sameFid));
+                DeliverBulk(next, sizeof(next));
+                CHECK(Readies == 2 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+                      h.Sequence == 2 && memcmp(out, next + 2, 5) == 0,
+                      "bulk loss: a new FID and successful short payload resume delivery");
+                DeliverBulk(first, sizeof(first));
+                CHECK(FakeLeComplete(PipeOf(0x82), loss[i], 0), "bulk loss: failed transfer ended its payload");
+                DeliverBulk(sameFid, sizeof(sameFid));
+                DeliverBulk(next, sizeof(next));
+                CHECK(Readies == 3 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+                      h.Sequence == 3 && memcmp(out, next + 2, 5) == 0,
+                      "bulk loss: the first header after failure is not taken as continuation data");
+            } else {
+                /* The default reader keeps issue 0008: the damaged frame is delivered flagged and
+                   so is the frame after the failed transfer, whose start the loss may have taken. */
+                CHECK(Readies == 1, "bulk loss: default reader holds back nothing before the next frame ID");
+                DeliverBulk(next, sizeof(next));
+                CHECK(Readies == 3 && RdcuVdTestErrors(Inst) == 2,
+                      "bulk loss: default reader flags the damaged frame and the one after the gap");
+                CHECK(Get(0, 4000) == (LONG)(sizeof(*Hdr) + 5) && Hdr->Flags == 1 && Hdr->Sequence == 3 &&
+                      memcmp(FrameBuf + sizeof(*Hdr), next + 2, 5) == 0,
+                      "bulk loss: default reader delivers the frame after the gap flagged");
+            }
+            Teardown();
+        }
+    }
+}
+
+static void TestBulkLossBoundary(void)
+{
+    static const UCHAR sameFid[] = { 2, 1 };
+    static const UCHAR good[] = { 2, 2, 0xFF, 0xD8, 0x33, 0xFF, 0xD9 };
+    static const UCHAR falseHeader[] = { 2, 2, 0xFF, 0xD8, 0x55, 0xFF, 0xD9 };
+    static const UCHAR next[] = { 2, 2, 0xFF, 0xD8, 0x44, 0xFF, 0xD9 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR first[16], out[8];
+
+    CHECK(Setup(0x0100, 1), "bulk resync: attach");
+    SetVideoHost(0, 1, NULL);
+    FakeLe.MaxTransfer = sizeof(first);
+    Cam.Payload = 3 * sizeof(first);
+    CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "bulk resync: start");
+
+    memset(first, 0x55, sizeof(first));
+    first[0] = 2; first[1] = 3; first[2] = 0xFF; first[3] = 0xD8;
+    DeliverBulk(good, sizeof(good));
+    DeliverBulk(first, sizeof(first));
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "bulk resync: middle transfer failed");
+    DeliverBulk(falseHeader, sizeof(falseHeader));
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+          h.Sequence == 1 && memcmp(out, good + 2, 5) == 0,
+          "bulk restart: header-shaped tail leaves the previous frame ready before Work");
+    Work();
+    CHECK(FakeLe.PipeResets == 1 && Queued() == 6, "bulk restart: short tail cannot prevent restart");
+    DeliverBulk(falseHeader, sizeof(falseHeader));   /* the first short tail on the restarted pipe */
+    DeliverBulk(sameFid, sizeof(sameFid));
+    CHECK(Readies == 1, "bulk restart: first FID after proof is still lost");
+    DeliverBulk(next, sizeof(next));
+    CHECK(Readies == 2 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+          h.Sequence == 2 && h.Flags == 0 && memcmp(out, next + 2, 5) == 0,
+          "bulk restart: the next FID delivers a frame");
+    Teardown();
+}
+
+static void TestBulkLossEmpty(void)
+{
+    static const UCHAR header[] = { 2, 0x21 };       /* still, FID 1, no frame bytes */
+    static const UCHAR sameFid[] = { 2, 1 };
+    static const UCHAR good[] = { 2, 2, 0xFF, 0xD8, 0x44, 0xFF, 0xD9 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+
+    CHECK(Setup(0x0100, 1), "empty bulk loss: attach");
+    SetVideoHost(0, 1, NULL);
+    FakeLe.MaxTransfer = 16;
+    Cam.Payload = 48;
+    CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "empty bulk loss: start");
+
+    DeliverBulk(header, sizeof(header));
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "empty bulk loss: short error ends payload");
+    DeliverBulk(sameFid, sizeof(sameFid));
+    DeliverBulk(good, sizeof(good));
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+          h.Flags == 0 && memcmp(out, good + 2, 5) == 0,
+          "empty bulk loss: the next FID delivers a clean frame");
+    Teardown();
+}
+
+static void TestIsoLossEmptyEof(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[16];
+
+    CHECK(Setup(0x0100, 0), "empty iso EOF: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_OK, "empty iso EOF: start");
+    Pay(0, 0, 0, 0, NULL, 0);  /* establish FID before the loss */
+    Lost(1);
+    Lost(2);
+    Pay(3, 0, 1, 0, NULL, 0);
+    StillBit(3);
+    DeliverIso(4);
+    CHECK(Readies == 0, "empty iso EOF: no frame published");
+    Pay(0, 1, 1, 0, Pat, sizeof(out));
+    DeliverIso(1);
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(out) &&
+          h.Sequence == 1 && h.Flags == 0 && memcmp(out, Pat, sizeof(out)) == 0,
+          "empty iso EOF: the next FID delivers a clean frame");
+    Teardown();
+}
+
+ULONG RdcuVdTestFlags(RDCUCL_INST *u);
+
+#define TEST_PENDING_EOF 1UL
+#define TEST_FID_VALID 2UL
+#define TEST_LOSS_OPEN 4UL
+#define TEST_RETRY_START 8UL
+#define TEST_BULK_PACED 16UL
+#define TEST_ALT_ERROR 32UL
+
+static void TestLossAfterEof(int bulk)
+{
+    static const UCHAR good[] = { 2, 2, 0xFF, 0xD8, 0x33, 0xFF, 0xD9 };
+    static const UCHAR soi[] = { 2, 1, 0xFF, 0xD8, 0x55 };
+    static const UCHAR eoi[] = { 2, 3, 0xFF, 0xD9 };
+    static const UCHAR next[] = { 2, 2, 0xFF, 0xD8, 0x44, 0xFF, 0xD9 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+
+    CHECK(Setup(0x0100, bulk), "loss after EOF: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "loss after EOF: start");
+    if (bulk) {
+        DeliverBulk(good, sizeof(good));
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "loss after EOF: bulk transfer failed");
+        DeliverBulk(soi, sizeof(soi));
+        DeliverBulk(eoi, sizeof(eoi));
+    } else {
+        Pay(0, 0, 1, 0, good + 2, sizeof(good) - 2);
+        Lost(1);
+        Pay(2, 1, 0, 0, soi + 2, sizeof(soi) - 2);
+        Pay(3, 1, 1, 0, eoi + 2, sizeof(eoi) - 2);
+        DeliverIso(4);
+    }
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+          h.Sequence == 1 && h.Flags == 0 && memcmp(out, good + 2, 5) == 0,
+          bulk ? "loss after EOF: bulk keeps the previous good frame" :
+                 "loss after EOF: iso keeps the previous good frame");
+    CHECK(RdcuVdTestErrors(Inst) == 1, "loss after EOF: the lost frame counts once");
+    /* The intact EOF ended the damaged frame, even when the FID stays. */
+    if (bulk) {
+        DeliverBulk(soi, sizeof(soi));
+        DeliverBulk(eoi, sizeof(eoi));
+    } else {
+        Pay(0, 1, 0, 0, soi + 2, sizeof(soi) - 2);
+        Pay(1, 1, 1, 0, eoi + 2, sizeof(eoi) - 2);
+        DeliverIso(2);
+    }
+    CHECK(Readies == 2 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+          h.Sequence == 2 && h.Flags == 0 && memcmp(out, soi + 2, 3) == 0 &&
+          memcmp(out + 3, eoi + 2, 2) == 0,
+          "loss after EOF: a complete frame with the same FID is clean");
+    if (bulk) {
+        DeliverBulk(next, sizeof(next));
+    } else {
+        Pay(0, 0, 1, 0, next + 2, sizeof(next) - 2);
+        DeliverIso(1);
+    }
+    CHECK(Readies == 3 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 5 &&
+          h.Sequence == 3 && h.Flags == 0 && memcmp(out, next + 2, 5) == 0,
+          bulk ? "loss after EOF: bulk recovers on the following FID" :
+                 "loss after EOF: iso recovers on the following FID");
+    Teardown();
+}
+
+/* This camera uses FID 0 for every frame. */
+static void FixedFidPayload(int bulk, int eof, int loss)
+{
+    UCHAR p[] = { 2, 0, 0x33 };
+    p[1] = (UCHAR)(eof ? 2 : 0);
+    if (bulk) {
+        if (loss) CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "fixed FID: bulk loss");
+        else DeliverBulk(p, sizeof(p));
+    } else {
+        if (loss) Lost(0);
+        else Pay(0, 0, eof, 0, p + 2, 1);
+        DeliverIso(1);
+    }
+}
+
+static void TestFixedFid(int bulk)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+    int cycle, where, clean = 0;
+    static const int payloads = 3;
+
+    CHECK(Setup(0x0100, bulk), "fixed FID: attach");
+    SetVideoHost(0, 1, NULL);
+    for (cycle = 0; cycle <= 1; cycle++) {
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "fixed FID: start");
+        if (cycle && bulk) {
+            FixedFidPayload(bulk, 0, 0);   /* proves the boundary */
+            FixedFidPayload(bulk, 1, 0);   /* retires the uncertain FID */
+        }
+        FixedFidPayload(bulk, 1, 0);
+        CHECK(Readies == ++clean, "fixed FID: frame after start");
+        for (where = 0; where < payloads; where++) {
+            int i;
+            ULONG errors = RdcuVdTestErrors(Inst);
+            for (i = 0; i < payloads; i++)
+                FixedFidPayload(bulk, i == payloads - 1, i == where);
+            if (where == payloads - 1) {
+                /* The missing EOF leaves the loss open through the next frame. */
+                FixedFidPayload(bulk, 0, 0);
+                FixedFidPayload(bulk, 1, 0);
+            }
+            CHECK(Readies == clean && RdcuVdTestErrors(Inst) == errors + 1,
+                  "fixed FID: damaged frame stays out and counts once");
+            FixedFidPayload(bulk, 1, 0);
+            CHECK(Readies == ++clean &&
+                  RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+                  h.Flags == 0 && out[0] == 0x33, "fixed FID: intact EOF restores delivery");
+        }
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK, "fixed FID: stop");
+    }
+    Teardown();
+}
+
+static void TestFrameBasedLoss(int bulk)
+{
+    static const UCHAR good[] = { 2, 2, 0x11 };
+    static const UCHAR a[] = { 2, 1, 0x22 };
+    static const UCHAR boundary[] = { 2, 1, 0x22 };
+    static const UCHAR bTail[] = { 2, 0, 0x33 };
+    static const UCHAR bEnd[] = { 2, 2, 0x44 };
+    static const UCHAR next[] = { 2, 3, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+
+    CHECK(Setup(0x0100, bulk), "frame-based loss: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "frame-based loss: start H264");
+    if (bulk) {
+        DeliverBulk(good, sizeof(good));
+        DeliverBulk(a, sizeof(a));
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "frame-based bulk loss: A's EOF missing");
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "frame-based bulk loss: B's start missing");
+        DeliverBulk(boundary, sizeof(boundary));   /* ignored on the failed pipe */
+    } else {
+        Pay(0, 0, 1, 0, good + 2, sizeof(good) - 2);
+        Pay(1, 1, 0, 0, a + 2, sizeof(a) - 2);
+        Lost(2);    /* A's EOF */
+        Lost(3);    /* B's first payload */
+        Pay(4, 0, 0, 0, bTail + 2, sizeof(bTail) - 2);
+        Pay(5, 0, 1, 0, bEnd + 2, sizeof(bEnd) - 2);
+        DeliverIso(6);
+    }
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+          h.Sequence == 1 && h.Flags == 0 && out[0] == good[2],
+          bulk ? "frame-based bulk loss: incomplete B leaves the previous good frame ready" :
+                 "frame-based iso loss: incomplete B leaves the previous good frame ready");
+    if (bulk) {
+        Work();
+        DeliverBulk(boundary, sizeof(boundary));   /* short tail proves the payload end */
+        DeliverBulk(bTail, sizeof(bTail));
+        DeliverBulk(bEnd, sizeof(bEnd));
+        CHECK(Readies == 1, "frame-based bulk loss: B's tail is not a frame");
+        DeliverBulk(next, sizeof(next));
+    } else {
+        Pay(0, 1, 1, 0, next + 2, sizeof(next) - 2);
+        DeliverIso(1);
+    }
+    CHECK(Readies == 2 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+          h.Sequence == 2 && h.Flags == 0 && out[0] == next[2],
+          bulk ? "frame-based bulk loss: the frame after B is clean" :
+                 "frame-based iso loss: the frame after B is clean");
+    Teardown();
+}
+
+static void TestFrameBasedLossWithinFid(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+
+    CHECK(Setup(0x0100, 0), "frame-based middle loss: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "frame-based middle loss: start H264");
+    Pay(0, 0, 0, 0, Pat, 1);
+    Lost(1);
+    Pay(2, 0, 0, 0, Pat + 2, 1);
+    Pay(3, 0, 1, 0, Pat + 3, 1);
+    DeliverIso(4);
+    CHECK(Readies == 0, "frame-based middle loss: A remains lost after intact A headers");
+    Pay(0, 1, 1, 0, Pat + 4, 1);
+    DeliverIso(1);
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+          h.Sequence == 1 && h.Flags == 0 && out[0] == Pat[4],
+          "frame-based middle loss: B is delivered");
+    Teardown();
+}
+
+static void ResetBeforePlan(const char *log)
+{
+    if (strstr(log, "setting ") == NULL) return;
+    ClFhLogHook = NULL;
+    CHECK(PipesOpen() == 1, "plan reset: pipe opened before reset");
+    PeerReset();
+}
+
+static void TestResetBeforePlan(void)
+{
+    WINUSB_VID_STATUS st;
+    PLAN_READING seen;
+
+    CHECK(Setup(0x0100, 0), "plan reset: attach");
+    memset(&seen, 0, sizeof(seen));
+    SetVideoHost(0, 1, &seen);
+    ClFhLogHook = ResetBeforePlan;
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_E_BUSY && FakeLe.DevResets == 1, "plan reset: overlapping start is busy");
+    CHECK(seen.Calls == 0, "plan reset: lost pipe never reaches the plan");
+    CHECK(PipesOpen() == 0 && AltSelected() == 0 && ClFhMemLive == 1 && !CamOf().Streaming,
+          "plan reset: start unwinds");
+    Work();
+    CHECK(seen.Calls == 0 && Queued() == 0, "plan reset: failed start leaves no stream wanted");
+    Teardown();
+}
+
+typedef struct _PLAN_SELECT_REFUSAL {
+    PLAN_READING Seen;
+    ULONG SelectFailures;
+} PLAN_SELECT_REFUSAL;
+
+static RDCUCL_STATUS RefusePlanAndSelect(PVOID context, const RDCUVD_PLAN *plan)
+{
+    PLAN_SELECT_REFUSAL *refusal = (PLAN_SELECT_REFUSAL *)context;
+    FakeLe.SelectFails = refusal->SelectFailures;
+    return HearPlan(&refusal->Seen, plan);
+}
+
+static void TestRetryAlternateZero(void)
+{
+    WINUSB_VID_STATUS st;
+    PLAN_SELECT_REFUSAL refusal;
+    RDCUVD_HOSTCFG cfg;
+    ULONG failures;
+
+    for (failures = 1; failures <= 2; failures++) {
+        CHECK(Setup(0x0100, 0), "alternate retry: attach");
+        memset(&refusal, 0, sizeof(refusal));
+        refusal.Seen.Answer = RDCUCL_E_NOBW;
+        refusal.SelectFailures = failures;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.Context = &refusal;
+        cfg.Plan = RefusePlanAndSelect;           /* also exercises a host with Pieces 0 */
+        CHECK(RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK, "alternate retry: configure host");
+        CHECK(Start(0, 2, 0, &st) == RDCUCL_E_NOBW && refusal.Seen.Calls == 1 && AltSelected() != 0 &&
+              PipesOpen() == 0 && ClFhMemLive == 1, "alternate retry: plan refused and alternate 0 select failed");
+        CHECK(Host.Wakes != 0, "alternate retry: start requests Work");
+        Work();
+        CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == RdcuClClockMs() + 10UL &&
+              FakeLe.SelectFails == failures - 1 && AltSelected() != 0,
+              "alternate retry: an early Work pass does not consume the retry");
+        ClFhSetClock(RdcuClClockMs() + 10UL);
+        Work();
+        if (failures == 2) {
+            CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == RdcuClClockMs() + 10UL &&
+                  AltSelected() != 0, "alternate retry: continued refusal schedules a paced retry");
+            ClFhSetClock(NotBefore);
+            Work();
+        }
+        CHECK(AltSelected() == 0 && WorkResult == RDCUCL_WORK_IDLE && refusal.Seen.Calls == 1 && Queued() == 0,
+              "alternate retry: Work selects alternate 0 without restarting");
+        Teardown();
+    }
+}
+
+static void RefuseOpenCleanup(void)
+{
+    static int unlocks;
+    if (FakeLe.OpenStatus == RDCUCL_OK) {
+        ClFhAfterUnlock = NULL;
+        FakeLe.SelectFails = 1;
+        unlocks = 0;
+    } else if (++unlocks > 2) {
+        ClFhAfterUnlock = NULL;
+        unlocks = 0;
+        CHECK(0, "open retry: expected the pipe open before cleanup");
+    }
+}
+
+static void RefuseStreamOpen(void)
+{
+    FakeLe.OpenStatus = RDCUCL_E_NOBW;
+    ClFhAfterUnlock = RefuseOpenCleanup;
+}
+
+static void TestRetryOpenCleanup(void)
+{
+    WINUSB_VID_STATUS st;
+    RDCUVD_HOSTCFG cfg;
+    ULONG wakes;
+    int xferOnly;
+
+    /* QueueMs alone, then XferMax alone, each enables the host settings */
+    for (xferOnly = 0; xferOnly <= 1; xferOnly++) {
+        CHECK(Setup(0x0100, 0), "open retry: attach");
+        memset(&cfg, 0, sizeof(cfg));
+        if (xferOnly) cfg.XferMax = RDCUVD_XFER_MAX;
+        else cfg.QueueMs = 1;
+        CHECK(RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK, "open retry: configure host");
+        OnCommit = RefuseStreamOpen;
+        wakes = Host.Wakes;
+        CHECK(Start(0, 2, 0, &st) == RDCUCL_E_NOBW && AltSelected() != 0 &&
+              PipesOpen() == 0 && ClFhMemLive == 1 && Host.Wakes > wakes,
+              "open retry: failed open and cleanup leave Work a retry");
+        OnCommit = NULL;
+        ClFhAfterUnlock = NULL;
+        Work();
+        CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == RdcuClClockMs() + 10,
+              "open retry: Work observes the deadline");
+        ClFhSetClock(RdcuClClockMs() + 10);
+        Work();
+        CHECK(AltSelected() == 0 && Queued() == 0, "open retry: Work selects alternate 0");
+        Teardown();
+    }
+}
+
+/* Full payloads need a second header at the committed spacing, with the
+   learned shape and a new FID. */
+static void TestFullSplitBulkLoss(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    PLAN_READING seen;
+    UCHAR first[512], tail[512], falseHdr[512], out[1024];
+
+    CHECK(Setup(0x0100, 1), "full split bulk: attach");
+    memset(&seen, 0, sizeof(seen));
+    SetVideoHost(0, 1, &seen);
+    FakeLe.MaxTransfer = sizeof(first);
+    Cam.Payload = 1024;
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && seen.Plan.Payload == 1024 &&
+          seen.Plan.TransferBytes == 512, "full split bulk: start H264");
+    memset(first, 0x33, sizeof(first));
+    memset(tail, 0x44, sizeof(tail));
+    memset(falseHdr, 0x55, sizeof(falseHdr));
+    first[0] = 7; first[1] = 0x86;               /* PTS with a padded header */
+    falseHdr[0] = 6; falseHdr[1] = 0x87;         /* PTS, flipped FID, wrong learned length */
+    DeliverBulk(first, sizeof(first));
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "full split bulk: failed continuation");
+    DeliverBulk(first, sizeof(first));
+    DeliverBulk(tail, sizeof(tail));
+    CHECK(Readies == 0, "full split bulk: completions on the failed pipe are withheld");
+    Work();
+    CHECK(seen.Calls == 2 && Queued() == 6, "full split bulk: Work restarts the wanted stream");
+
+    DeliverBulk(first, sizeof(first));
+    first[1] ^= 1;
+    DeliverBulk(first, sizeof(first));            /* otherwise matching header too early */
+    DeliverBulk(falseHdr, sizeof(falseHdr));      /* right place, wrong length */
+    DeliverBulk(tail, sizeof(tail));
+    CHECK(Readies == 0, "full split bulk: early and wrong-length headers cannot prove alignment");
+
+    DeliverBulk(first, sizeof(first));
+    DeliverBulk(tail, sizeof(tail));
+    DeliverBulk(first, sizeof(first));            /* same FID */
+    DeliverBulk(tail, sizeof(tail));
+    CHECK(Readies == 0, "full split bulk: matching same-FID headers are withheld");
+
+    falseHdr[1] ^= 1;
+    DeliverBulk(falseHdr, sizeof(falseHdr));      /* toggles FID, still has the wrong shape */
+    DeliverBulk(tail, sizeof(tail));
+    CHECK(Readies == 0, "full split bulk: same FID did not admit a wrong-shape toggle");
+    DeliverBulk(first, sizeof(first));
+    DeliverBulk(tail, sizeof(tail));
+    first[1] ^= 1;
+    DeliverBulk(first, sizeof(first));
+    DeliverBulk(tail, sizeof(tail));
+    CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1017 &&
+          h.Sequence == 1 && h.Flags == 0 && memcmp(out, first + 7, 505) == 0 &&
+          memcmp(out + 505, tail, 512) == 0, "full split bulk: intact new FID proves alignment");
+    Teardown();
+}
+
+static void TestBulkUnlearnedHeader(void)
+{
+    WINUSB_VID_STATUS st;
+    UCHAR full[512];
+
+    CHECK(Setup(0x0100, 1), "unlearned bulk header: attach");
+    SetVideoHost(0, 1, NULL);
+    Cam.Payload = sizeof(full);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "unlearned bulk header: start");
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "unlearned bulk header: loss before a header");
+    Work();
+
+    memset(full, 0x55, sizeof(full));
+    full[0] = 3; full[1] = 2;
+    DeliverBulk(full, sizeof(full));
+    full[1] ^= 1;
+    DeliverBulk(full, sizeof(full));
+    CHECK(Readies == 0, "unlearned bulk header: length must exactly match optional fields");
+
+    full[0] = 2;
+    DeliverBulk(full, sizeof(full));
+    full[1] ^= 1;
+    DeliverBulk(full, sizeof(full));
+    CHECK(Readies == 1, "unlearned bulk header: two exact shapes with a toggle prove alignment");
+    Teardown();
+}
+
+static void TestBulkPacketEnd(void)
+{
+    static const UCHAR a[] = { 2, 2, 0x11, 0x11 };
+    static const UCHAR b[] = { 2, 3, 0x22, 0x22 };
+    static const UCHAR c[] = { 2, 2, 0x33, 0x33 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+    int shortError;
+
+    for (shortError = 0; shortError <= 1; shortError++) {
+        CHECK(Setup(0x0100, 1), "bulk packet end: attach");
+        SetVideoHost(0, 1, NULL);
+        Cam.Payload = sizeof(a);
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk packet end: start");
+        DeliverBulk(a, sizeof(a));
+        CHECK(Readies == 1 && RdcuVdStop(Inst) == RDCUCL_OK &&
+              Start(2, 0, 0, &st) == RDCUCL_OK, "bulk packet end: host restart");
+        if (shortError)
+            CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "bulk packet end: short error proves end");
+        else DeliverBulk(a, sizeof(a));          /* full transfer, short USB packet */
+        DeliverBulk(b, sizeof(b));               /* first FID after proof is lost */
+        CHECK(Readies == 1, "bulk packet end: no frame given during proof");
+        DeliverBulk(c, sizeof(c));
+        CHECK(Readies == 2 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 2 &&
+              h.Flags == 0 && memcmp(out, c + 2, 2) == 0, "bulk packet end: clean FID after proof");
+        Teardown();
+    }
+}
+
+static void TestBulkSplitBoundaries(void)
+{
+    static const UCHAR sameFid[] = { 2, 0 };
+    static const UCHAR frame[] = { 2, 3, 0x33 };
+    static const UCHAR eof[] = { 2, 2, 0x44 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR data[513], out[1100];
+    int which;
+
+    for (which = 0; which < 4; which++) {
+        CHECK(Setup(0x0100, 1), "split boundary: attach");
+        SetVideoHost(0, 1, NULL);
+        FakeLe.MaxTransfer = which == 2 ? 513 : 512;
+        Cam.Payload = 1536;
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && Head() != NULL &&
+              Head()->Length == FakeLe.MaxTransfer, "split boundary: start");
+        memset(data, 0x55, sizeof(data));
+        data[0] = (UCHAR)(which == 1 ? 1 : 2);
+        data[1] = 2;
+        DeliverBulk(data, (int)FakeLe.MaxTransfer);
+        switch (which) {
+        case 0:
+            CHECK((RdcuVdTestFlags(Inst) & 7) == (TEST_PENDING_EOF | TEST_FID_VALID),
+                  "split boundary: EOF is held on a known FID");
+            CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "split boundary: short error");
+            CHECK((RdcuVdTestFlags(Inst) & 7) == (TEST_FID_VALID | TEST_LOSS_OPEN),
+                  "split boundary: short error drops the held EOF and opens a loss on its FID");
+            DeliverBulk(sameFid, sizeof(sameFid));
+            DeliverBulk(frame, sizeof(frame));
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 && out[0] == frame[2],
+                  "split boundary: a short error clears the remainder before the first header");
+            break;
+        case 1:
+            DeliverBulk(eof, sizeof(eof));       /* short continuation looks like EOF */
+            DeliverBulk(eof, sizeof(eof));       /* the actual EOF retires the lost frame */
+            CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1,
+                  "split boundary: a malformed header keeps its continuation out of the parser");
+            DeliverBulk(eof, sizeof(eof));
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 && out[0] == eof[2],
+                  "split boundary: an intact frame follows the lost split payload");
+            break;
+        case 2:
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 511,
+                  "split boundary: a full request with a short packet at its end finishes EOF");
+            break;
+        case 3: {
+            /* Use the fake descriptor to end a full-size continuation on
+               a short packet without ending the first transfer that way. */
+            ULONG off = (ULONG)(PipeOf(0x82)->Endpoint - Cfg);
+            CHECK(Readies == 0, "split boundary: EOF is held");
+            Cfg[off + 5] = 4;                  /* 512-byte request, 1024-byte packet */
+            DeliverBulk(data, 512);
+            Cfg[off + 5] = 2;
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1022,
+                  "split boundary: packet end releases a held EOF before the commitment");
+            break;
+        }
+        }
+        Teardown();
+    }
+}
+
+static void TestLossMarksAtStart(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x33 };
+    WINUSB_VID_STATUS st;
+
+    CHECK(Setup(0x0100, 0), "loss marks: attach iso");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "loss marks: iso start");
+    Pay(0, 0, 0, 0, Pat, 1);
+    Lost(1);
+    DeliverIso(2);
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(2, 0, 0, &st) == RDCUCL_OK,
+          "loss marks: iso stop and start with a loss still open");
+    CHECK(!(RdcuVdTestFlags(Inst) & TEST_LOSS_OPEN), "loss marks: start closes the old run");
+    Pay(0, 0, 0, 0, Pat, 1);
+    Pay(1, 1, 1, 0, Pat + 1, 1);
+    DeliverIso(2);
+    CHECK(Readies == 2 && RdcuVdTestErrors(Inst) == 0,
+          "loss marks: a new stream clears the old open loss run");
+    Teardown();
+
+    CHECK(Setup(0x0100, 1), "loss marks: attach bulk");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "loss marks: bulk start");
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) && RdcuVdTestErrors(Inst) == 1,
+          "loss marks: old bulk failure counted");
+    CHECK(DevReset() == RDCUCL_OK, "loss marks: reset after bulk failure");
+    Work();
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "loss marks: new short error");
+    DeliverBulk(frame, sizeof(frame));
+    CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 2,
+          "loss marks: a new stream clears the old error count mark");
+    Teardown();
+}
+
+/* Model the wire independently of the host transfer queue. In particular,
+   closing a pipe cannot discard bytes still on the camera's side. */
+#define CAMERA_PACKET 512
+#define CAMERA_TRANSFER (2 * CAMERA_PACKET)
+#define CAMERA_PAYLOAD_UNEVEN (3 * CAMERA_PACKET)
+#define CAMERA_PAYLOAD_MAX (3 * CAMERA_TRANSFER)
+#define CAMERA_FRAMES 24
+#define CAMERA_HEADER 6
+
+static struct {
+    UCHAR Payloads[CAMERA_FRAMES * 2][CAMERA_PAYLOAD_MAX];
+    int Lengths[CAMERA_FRAMES * 2];
+    int Payload, Offset;
+    int Restarts, Short;
+    ULONG HaltClears;
+} Wire;
+
+static void WireCommit(void)
+{
+    if (Wire.Restarts && FakeLe.PipeResets != Wire.HaltClears) {
+        /* This camera reacts to a halt clear followed by a commit. */
+        Wire.Payload += 2 - Wire.Payload % 2;
+        Wire.Offset = 0;
+    }
+    Wire.HaltClears = FakeLe.PipeResets;
+}
+
+static void WireHeader(int i, int fid, int eof, int variable, int first)
+{
+    UCHAR *data = Wire.Payloads[i];
+    data[0] = (UCHAR)(variable ? (first ? 12 : 2) : CAMERA_HEADER);
+    data[1] = (UCHAR)(0x80 | (variable ? (first ? 0x0C : 0) : 4) | fid | (eof ? 2 : 0));
+}
+
+static void WireInit(int restarts, int payload, int shortEnd, int variable)
+{
+    int i, j, len;
+    /* One grayscale pixel, with DC zero and an end-of-block AC code. */
+    static const UCHAR jpeg[] = {
+        0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0xFF,
+        0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00,
+        0xFF, 0xC4, 0x00, 0x26, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00,
+        0x3F, 0x00, 0x3F, 0xFF, 0xD9
+    };
+    memset(&Wire, 0, sizeof(Wire));
+    Wire.Restarts = restarts;
+    Wire.Short = shortEnd && payload != CAMERA_PAYLOAD_UNEVEN;
+    FakeLe.MaxTransfer = CAMERA_TRANSFER;
+    Cam.Payload = payload;
+    for (i = 0; i < CAMERA_FRAMES * 2; i++) {
+        UCHAR *data = Wire.Payloads[i];
+        int fid = (i / 2) & 1;
+        if (payload == CAMERA_PAYLOAD_UNEVEN) {
+            /* A full first payload spills into the last one every fourth frame. */
+            len = i % 8 == 2 ? payload : CAMERA_TRANSFER - 17;
+        } else {
+            /* Alternate a nonzero short packet with a separate ZLP. */
+            len = payload - (shortEnd && !(i & 1) ? 17 : 0);
+        }
+        Wire.Lengths[i] = len;
+        memset(data, 0x30 + i, payload);
+        WireHeader(i, fid, i & 1, variable, !(i & 1));
+        for (j = CAMERA_PACKET; j < payload; j += CAMERA_PACKET) {
+            int hl = payload == CAMERA_PAYLOAD_UNEVEN ? CAMERA_HEADER : 2;
+            /* A changed FID and EOF in continuation bytes and an embedded
+               JPEG. The uneven payloads even match the real header shape. */
+            data[j] = (UCHAR)hl;
+            data[j + 1] = (UCHAR)((hl == CAMERA_HEADER ? 0x86 : 0x82) | (fid ^ 1));
+            memcpy(data + j + hl, jpeg, sizeof(jpeg));
+        }
+    }
+    OnCommit = WireCommit;
+}
+
+static int WirePacket(UCHAR *out)
+{
+    int n;
+    if (Wire.Payload >= CAMERA_FRAMES * 2) {
+        CHECK(0, "camera model: payload supply exhausted");
+        return 0;
+    }
+    n = Wire.Lengths[Wire.Payload] - Wire.Offset;
+    if (n > CAMERA_PACKET) n = CAMERA_PACKET;
+    if (n && out != NULL) memcpy(out, Wire.Payloads[Wire.Payload] + Wire.Offset, n);
+    Wire.Offset += n;
+    if (n < CAMERA_PACKET || (!Wire.Short && Wire.Offset == Wire.Lengths[Wire.Payload])) {
+        Wire.Payload++;
+        Wire.Offset = 0;
+    }
+    return n;
+}
+
+static void WireTransfer(RDCUCL_STATUS status, int packets)
+{
+    RDCUCL_XFER *x = Head();
+    ULONG len = 0;
+    int n;
+    if (x == NULL) {
+        CHECK(0, "camera model: expected a queued transfer");
+        return;
+    }
+    while (packets-- > 0 && len < x->Length) {
+        n = WirePacket((UCHAR *)x->Buffer + len);
+        len += (ULONG)n;
+        if (n < CAMERA_PACKET) break;
+    }
+    CHECK(FakeLeComplete(PipeOf(0x82), status, len), "camera model: transfer completes");
+}
+
+static int WireRead(void)
+{
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[CAMERA_PAYLOAD_MAX * 2];
+    LONG n = RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h);
+    int i, sent = Wire.Payload;
+    if (sent < CAMERA_FRAMES * 2 && Wire.Offset == Wire.Lengths[sent]) sent++;
+    if (n == RDCUCL_E_BUSY) return 0;
+    CHECK(n > 0 && h.Flags == 0 && h.Bytes == (ULONG)n, "camera model: frame has clean metadata");
+    for (i = 0; i < sent / 2 && i < CAMERA_FRAMES; i++) {
+        const UCHAR *a = Wire.Payloads[2 * i], *b = Wire.Payloads[2 * i + 1];
+        int first = Wire.Lengths[2 * i] - a[0];
+        int last = Wire.Lengths[2 * i + 1] - b[0];
+        if (n == first + last && memcmp(out, a + a[0], first) == 0 &&
+            memcmp(out + first, b + b[0], last) == 0)
+            return 1;
+    }
+    CHECK(0, "camera model: every byte belongs to one complete frame sent");
+    return 0;
+}
+
+/* Honor host wakes and timed Work passes. An incidental call must not make
+   a recovery test pass if the completion forgot to wake Work. */
+static int WorkOnWake(ULONG *seen)
+{
+    if (Host.Wakes == *seen) return 0;
+    *seen = Host.Wakes;
+    Work();
+    return 1;
+}
+
+static void TestWireCameraCase(int restarts, int payload, int shortEnd, int fault, int packets,
+                               int hostStop, int variable)
+{
+    WINUSB_VID_STATUS st;
+    ULONG wakes;
+    int i, reads = 0, aligned;
+
+    CHECK(Setup(0x0100, 1), "camera model: attach");
+    WireInit(restarts, payload, shortEnd, variable);
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "camera model: start");
+    while (Wire.Payload < 2 && Head() != NULL) {
+        WireTransfer(RDCUCL_OK, 2);
+        reads += WireRead();
+    }
+    CHECK(reads == 1, "camera model: initial start takes the first frame");
+    for (i = 0; payload > CAMERA_TRANSFER && i < fault; i++) WireTransfer(RDCUCL_OK, 2);
+    wakes = Host.Wakes;
+    if (hostStop) {
+        /* One packet on the wire in a transfer the host cancels. */
+        WirePacket(NULL);
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(2, 0, 0, &st) == RDCUCL_OK,
+              "camera model: host stops mid-payload and starts again");
+    } else {
+        WireTransfer(RDCUCL_E_IO, packets);
+        CHECK(Host.Wakes > wakes && Queued() == 5, "camera model: loss wakes Work without resubmitting");
+        CHECK(WorkOnWake(&wakes) && Queued() == 6 && FakeLe.PipeResets == 1,
+              "camera model: wake restarts the pipe");
+    }
+    aligned = Wire.Offset % CAMERA_TRANSFER == 0;
+    reads = 0;
+    for (i = 0; i < 24 && Head() != NULL; i++) {
+        WireTransfer(RDCUCL_OK, 2);
+        reads += WireRead();
+    }
+    if (variable && !shortEnd)
+        CHECK(reads == 0, "camera model: varying headers and no short packet cannot prove alignment");
+    else if (restarts || shortEnd || aligned)
+        CHECK(reads > 0, "camera model: frames resume within 24 transfers");
+    else
+        CHECK(reads == 0, "camera model: offset full packets cannot prove alignment");
+
+    if (hostStop) {
+        Wire.Payload = 0;
+        Wire.Offset = 0;
+        Wire.HaltClears = FakeLe.PipeResets;
+        CHECK(DevReset() == RDCUCL_OK && WorkOnWake(&wakes) && Queued() == 6,
+              "camera model: reset restores the stream and queues transfer work");
+        reads = 0;
+        while (Wire.Payload < 2 && Head() != NULL) {
+            WireTransfer(RDCUCL_OK, 2);
+            reads += WireRead();
+        }
+        CHECK(reads == 1, "camera model: first start after a device reset takes the first frame");
+    }
+    Teardown();
+}
+
+/* The usb-uvc test camera's bulk stream as the DOS reading saw it: the probe gives a 32,768
+   byte payload and each payload carries its own 12 byte header (EOH, SCR and PTS), so a frame
+   is full payloads of exactly 32,768 bytes, which end on no short packet, and a last,
+   shorter one with the end bit. Two frames: the test camera's first, 640 by 480 YUY2 (614,400
+   bytes, 19 payloads), and the 160 by 120 mode the usb-uvc model offers (38,400 bytes, two
+   payloads), the frame descriptor changed to it. The host's transfers are the payload's size
+   or a layer below's smaller limit. */
+#define UVC_PAYLOAD 32768UL
+#define UVC_HDR 12UL
+#define UVC_PAYLOADS_MAX 19
+static UCHAR UvcData[UVC_PAYLOADS_MAX][UVC_PAYLOAD];
+static ULONG UvcLen[UVC_PAYLOADS_MAX];
+static int UvcPayload, UvcCount;
+static ULONG UvcOffset;
+
+static void UvcInit(ULONG frame)
+{
+    int i;
+    ULONG left = frame;
+    memset(UvcData, 0, sizeof(UvcData));
+    UvcCount = (int)((frame + UVC_PAYLOAD - UVC_HDR - 1) / (UVC_PAYLOAD - UVC_HDR));
+    for (i = 0; i < UvcCount; i++) {
+        ULONG n = left > UVC_PAYLOAD - UVC_HDR ? UVC_PAYLOAD - UVC_HDR : left;
+        UvcData[i][0] = (UCHAR)UVC_HDR;
+        UvcData[i][1] = (UCHAR)(0x8C | 1 | (i == UvcCount - 1 ? 2 : 0));
+        memset(UvcData[i] + UVC_HDR, 0x40 + i, n);
+        UvcLen[i] = n + UVC_HDR;
+        left -= n;
+    }
+    UvcPayload = 0;
+    UvcOffset = 0;
+}
+
+static ULONG UvcFill(UCHAR *out, ULONG room)
+{
+    ULONG len = 0;
+    while (len < room) {
+        ULONG n = UvcLen[UvcPayload] - UvcOffset;
+        if (n > CAMERA_PACKET) n = CAMERA_PACKET;
+        if (n > room - len) break;
+        memcpy(out + len, UvcData[UvcPayload] + UvcOffset, n);
+        len += n;
+        UvcOffset += n;
+        if (UvcOffset == UvcLen[UvcPayload]) {
+            int k;
+            UvcOffset = 0;
+            if (++UvcPayload == UvcCount) {
+                UvcPayload = 0;
+                for (k = 0; k < UvcCount; k++) UvcData[k][1] ^= 1;          /* the next frame's FID */
+            }
+        }
+        if (n < CAMERA_PACKET) break;
+    }
+    return len;
+}
+
+/* the test camera with its first frame descriptor (640 by 480) changed to w by h, maxframe bytes */
+static int UvcSetup(int w, int h, ULONG frame)
+{
+    int k, hit = 0;
+    Begin(1);
+    Build(0x0110, 1);
+    for (k = 0; k + 22 < CfgLen; k++) {
+        if (Cfg[k + 1] == 0x24 && Cfg[k + 2] == 5 && Cfg[k + 3] == 1 && Cfg[k + 5] == 0x80 && Cfg[k + 6] == 0x02 &&
+            Cfg[k + 7] == 0xE0 && Cfg[k + 8] == 0x01) {
+            Cfg[k + 5] = (UCHAR)w; Cfg[k + 6] = (UCHAR)(w >> 8);
+            Cfg[k + 7] = (UCHAR)h; Cfg[k + 8] = (UCHAR)(h >> 8);
+            Cfg[k + 17] = (UCHAR)frame; Cfg[k + 18] = (UCHAR)(frame >> 8);
+            Cfg[k + 19] = (UCHAR)(frame >> 16); Cfg[k + 20] = (UCHAR)(frame >> 24);
+            hit++;
+        }
+    }
+    CHECK(hit == 1, "usb-uvc bulk: the first frame descriptor found");
+    FakeLe.ConfigLength = (ULONG)CfgLen;
+    return Attach(0) == RDCUCL_OK && Inst != NULL;
+}
+
+static void TestUvcBulkFrame(int w, int h, ULONG frame, ULONG limit)
+{
+    WINUSB_VID_STATUS st;
+    int i, frames = 0;
+    static UCHAR out[614400UL + 64];
+    CHECK(UvcSetup(w, h, frame), "usb-uvc bulk: attach");
+    UvcInit(frame);
+    Cam.MaxFrame = frame;
+    Cam.Payload = UVC_PAYLOAD;
+    FakeLe.MaxTransfer = limit;
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(0, 0, 0, &st) == RDCUCL_OK, "usb-uvc bulk: start");
+    for (i = 0; i < 1500 && Head() != NULL && frames < 3; i++) {
+        RDCUCL_XFER *x = Head();
+        ULONG len = UvcFill((UCHAR *)x->Buffer, x->Length);
+        WINUSB_VID_FRAME_HDR hdr;
+        LONG n;
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_OK, len), "usb-uvc bulk: transfer completes");
+        n = RdcuVdReadFrame(Inst, 0, out, sizeof(out), &hdr);
+        if (n > 0) {
+            frames++;
+            CHECK((ULONG)n == frame && out[0] == 0x40 && out[frame - 1] == 0x40 + UvcCount - 1,
+                  "usb-uvc bulk: the frame is every payload's data without its header");
+        }
+    }
+    CHECK(frames == 3, "usb-uvc bulk: frames of whole payloads arrive from the first start");
+    Teardown();
+}
+
+static void TestWireCamera(void)
+{
+    static const int payloads[] = { CAMERA_TRANSFER, CAMERA_PAYLOAD_MAX, CAMERA_PAYLOAD_UNEVEN };
+    int restarts, pi, shortEnd, fault, packets, variable;
+    for (variable = 0; variable <= 1; variable++)
+        for (restarts = 0; restarts <= 1; restarts++)
+            for (pi = 0; pi < (int)(sizeof(payloads) / sizeof(payloads[0])); pi++)
+                for (shortEnd = payloads[pi] == CAMERA_PAYLOAD_UNEVEN; shortEnd <= 1; shortEnd++) {
+                    TestWireCameraCase(restarts, payloads[pi], shortEnd, 1, 0, 1, variable);
+                    for (fault = 0; fault < 3; fault++)
+                        for (packets = 0; packets <= 2; packets++)
+                            TestWireCameraCase(restarts, payloads[pi], shortEnd, fault, packets, 0, variable);
+                }
+}
+
+static void WireRefuseSecondSubmit(RDCUCL_XFER *x)
+{
+    CHECK(Head() == x && Queued() == 1, "camera model: first submit accepted");
+    CHECK(WirePacket(NULL) == CAMERA_PACKET, "camera model: first transfer consumed a packet");
+    FakeLe.RefuseNext = RDCUCL_E_BUSY;
+}
+
+static void TestWirePartialStart(void)
+{
+    WINUSB_VID_STATUS st;
+    int i, reads = 0;
+
+    CHECK(Setup(0x0100, 1), "camera model: attach for partial start");
+    WireInit(0, CAMERA_TRANSFER, 1, 1);
+    SetVideoHost(0, 1, NULL);
+    FakeLe.AcceptedHook = WireRefuseSecondSubmit;
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_E_BUSY && Queued() == 0 && FakeLe.PipeResets == 1,
+          "camera model: second submit refused and first drained");
+    CHECK(Wire.Payload == 0 && Wire.Offset == CAMERA_PACKET &&
+          Start(2, 0, 0, &st) == RDCUCL_OK, "camera model: start again mid-payload");
+    WireTransfer(RDCUCL_OK, 2);
+    CHECK(WireRead() == 0 && Readies == 0, "camera model: partial start requires alignment proof");
+    for (i = 0; i < 8; i++) {
+        WireTransfer(RDCUCL_OK, 2);
+        reads += WireRead();
+    }
+    CHECK(reads > 0, "camera model: complete frames follow a partial start");
+    Teardown();
+}
+
+static void TestWireFullPayloads(int payload)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4 * CAMERA_PAYLOAD_MAX];
+    int i, before, frame = 0;
+    LONG n;
+    ULONG offset;
+
+    CHECK(Setup(0x0100, 1), "camera model: attach for several full payloads");
+    WireInit(0, payload, 0, 1);
+    for (i = 0; i < 24; i++) {
+        int last = i % 4 == 3;
+        Wire.Lengths[i] = last ? CAMERA_PACKET - 17 : payload;
+        WireHeader(i, (i / 4) & 1, last, 1, i % 4 == 0);
+    }
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && Head() != NULL &&
+          Head()->Length == CAMERA_TRANSFER,
+          "camera model: several full payloads use 1024-byte transfers");
+    for (i = 0; i < 80 && Wire.Payload < 24 && Head() != NULL; i++) {
+        before = Wire.Payload / 4;
+        WireTransfer(RDCUCL_OK, 2);
+        n = RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h);
+        if (Wire.Payload / 4 == before) {
+            CHECK(n == RDCUCL_E_BUSY && Readies == frame,
+                  "camera model: no frame before the last short payload");
+        } else {
+            int j;
+            offset = 0;
+            CHECK(n == (LONG)(3 * payload + CAMERA_PACKET - 17 - 12 - 3 * 2) &&
+                  h.Bytes == (ULONG)n && h.Flags == 0 && h.Sequence == (ULONG)(frame + 1),
+                  "camera model: every frame is delivered in order with clean metadata");
+            for (j = 4 * before; j < 4 * before + 4; j++) {
+                const UCHAR *data = Wire.Payloads[j];
+                int bytes = Wire.Lengths[j] - data[0];
+                CHECK(n > 0 && (ULONG)n >= offset + bytes &&
+                      memcmp(out + offset, data + data[0], bytes) == 0,
+                      "camera model: all bytes of the payload are delivered");
+                offset += bytes;
+            }
+            frame++;
+        }
+    }
+    CHECK(frame == 6 && Readies == 6 && RdcuVdTestErrors(Inst) == 0,
+          "camera model: six complete frames and no errors");
+    Teardown();
+}
+
+static void TestWireOverrun(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR data[CAMERA_TRANSFER], out[32];
+
+    CHECK(Setup(0x0100, 1), "camera overrun: attach");
+    Cam.Payload = CAMERA_PAYLOAD_UNEVEN;
+    FakeLe.MaxTransfer = CAMERA_TRANSFER;
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "camera overrun: start");
+    memset(data, 0x55, sizeof(data));
+    data[0] = CAMERA_HEADER;
+    data[1] = 0x84;
+    DeliverBulk(data, sizeof(data));
+    memset(data, 0x66, sizeof(data));
+    /* The tail has a length that neither its flags nor the camera imply. */
+    data[CAMERA_PACKET] = 3;
+    data[CAMERA_PACKET + 1] = 0x83;
+    DeliverBulk(data, CAMERA_PACKET + 7);
+    CHECK(Readies == 0 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == RDCUCL_E_BUSY,
+          "camera overrun: extra bytes do not give a frame the camera never sent");
+    Teardown();
+}
+
+static void TestWireEofSpill(int shortEnd, int valid)
+{
+    WINUSB_VID_STATUS st;
+    int i, reads = 0;
+
+    CHECK(Setup(0x0100, 1), "camera model: attach for EOF spill");
+    WireInit(0, CAMERA_PAYLOAD_UNEVEN, 1, valid == 1);
+    Wire.Lengths[1] = CAMERA_PAYLOAD_UNEVEN;     /* held EOF */
+    Wire.Lengths[2] = shortEnd ? CAMERA_PACKET - 17 : CAMERA_PAYLOAD_UNEVEN;
+    Wire.Lengths[3] = shortEnd ? CAMERA_TRANSFER - 17 : CAMERA_PAYLOAD_UNEVEN;
+    if (!valid) Wire.Payloads[2][0] = 7;        /* plausible padding, unknown length */
+    if (valid == 2) Wire.Payloads[2][1] &= (UCHAR)~4;  /* learned length without PTS */
+    /* At the rounded spacing, the continuation looks like a new FID. */
+    if (!shortEnd) Wire.Payloads[3][CAMERA_TRANSFER + 1] = Wire.Payloads[3][1];
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "camera model: start for EOF spill");
+    for (i = 0; i < 3; i++) {
+        WireTransfer(RDCUCL_OK, 2);
+        reads += WireRead();
+    }
+    CHECK(reads == 1 && Readies == 1, "camera model: held EOF gives the complete frame before the spill");
+    for (i = 0; i < 5 && Wire.Payload < 4; i++) {
+        WireTransfer(RDCUCL_OK, 2);
+        reads += WireRead();
+    }
+    if (valid) {
+        CHECK(Wire.Payload == 4 && reads == 2 && Readies == 2 &&
+              RdcuVdTestErrors(Inst) == 0 && FakeLe.PipeResets == 0 && Queued() == 6,
+              "camera model: the next frame follows a held EOF on the same pipe");
+        Teardown();
+        return;
+    }
+    CHECK(Wire.Payload >= 4 && reads == 1 && Readies == 1 && RdcuVdTestErrors(Inst) == 1,
+          "camera model: spill loses the next frame once");
+    for (i = 0; i < 8 && reads == 1; i++) {
+        WireTransfer(RDCUCL_OK, 2);
+        reads += WireRead();
+    }
+    CHECK(reads == 2 && Wire.Payload == (shortEnd ? 6 : 8) &&
+          RdcuVdTestErrors(Inst) == 1 && FakeLe.PipeResets == 0 && Queued() == 6,
+          "camera model: EOF spill recovers on the same pipe");
+    Teardown();
+}
+
+static FAKE_LE_HOST ObservedLe;
+static int StopWaits, HaltAtClose;
+static BOOLEAN ObserveBulkStop(ULONG ms, BOOLEAN cancellable)
+{
+    (void)ms;
+    (void)cancellable;
+    StopWaits++;
+    if (FakeLe.PipeResets) HaltAtClose++;
+    return FALSE;
+}
+
+static BOOLEAN PeerDuringHaltClear(ULONG ms, BOOLEAN cancellable)
+{
+    (void)ms;
+    (void)cancellable;
+    if (++StopWaits == 1) PeerReset();
+    return FALSE;
+}
+
+static void TestResetDuringHaltClear(void)
+{
+    WINUSB_VID_STATUS st;
+
+    CHECK(Setup(0x0100, 1), "bulk halt clear and peer reset: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk halt clear and peer reset: start");
+    ObservedLe = *FakeLe.Host;
+    ObservedLe.Wait = PeerDuringHaltClear;
+    FakeLe.Host = &ObservedLe;
+    FakeLe.OpWait = 1;
+    StopWaits = 0;
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && FakeLe.DevResets == 1 &&
+          FakeLe.PipeResets == 0 && PipesOpen() == 0 && Queued() == 0,
+          "bulk halt clear and peer reset: the port reset invalidates the pipe");
+    CHECK(FakeLe.Dev.Selected[1] && ClFhMemLive == 1,
+          "bulk halt clear and peer reset: Stop selects alternate zero and frees stream buffers");
+    Work();
+    CHECK(PipesOpen() == 0, "bulk halt clear and peer reset: Work leaves the stream stopped");
+    Teardown();
+}
+
+static BOOLEAN BulkFailureDuringStop(ULONG ms, BOOLEAN cancellable)
+{
+    ULONG wakes = Host.Wakes;
+    (void)ms;
+    (void)cancellable;
+    if (++StopWaits == 1)
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) && Queued() == 5 &&
+              Host.Wakes == wakes && RdcuVdTestErrors(Inst) == 0,
+              "bulk halt clear: failure while stopping neither resubmits nor asks for recovery");
+    return FALSE;
+}
+
+static ULONG BulkControlWakes;
+static void BulkLossDuringOwnedControl(void)
+{
+    ULONG locks, wakes = Host.Wakes;
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) && Queued() == 4,
+          "bulk Work scan: loss leaves the refused and failed slots vacant");
+    locks = Host.Locks;
+    CHECK(WorkOnWake(&wakes) && Host.Locks - locks == 2 && Queued() == 4,
+          "bulk Work scan: an owned failed pipe admits neither recovery nor retry scan");
+    BulkControlWakes = Host.Wakes;
+}
+
+static void TestBulkLostWorkScan(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_CONTROL ctl;
+    ULONG wakes;
+    CHECK(Setup(0x0100, 1), "bulk Work scan: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk Work scan: start");
+    FakeLe.RefuseNext = RDCUCL_E_BUSY;
+    DeliverBulk((const UCHAR *)"", 0);
+    CHECK(Queued() == 5, "bulk Work scan: one resubmit already owed");
+    memset(&ctl, 0, sizeof(ctl));
+    ctl.Selector = WINUSB_VCTL_BRIGHTNESS;
+    OnControl = BulkLossDuringOwnedControl;
+    CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK, "bulk Work scan: the owning call returns");
+    wakes = BulkControlWakes;
+    CHECK(WorkOnWake(&wakes) && Queued() == 6, "bulk Work scan: Leave wakes Work again");
+    Teardown();
+}
+
+static void TestBulkPipeReset(void)
+{
+    WINUSB_VID_STATUS st;
+    int pieces, bulk;
+    for (bulk = 0; bulk <= 1; bulk++) {
+        for (pieces = 0; pieces <= 1; pieces++) {
+            CHECK(Setup(0x0100, bulk), "bulk halt clear: attach");
+            SetVideoHost(0, (ULONG)pieces, NULL);
+            CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk halt clear: start");
+            CHECK(DevReset() == RDCUCL_OK && FakeLe.PipeResets == 0,
+                  "bulk halt clear: device reset does not clear halt in its gate");
+            Work();
+            ObservedLe = *FakeLe.Host;
+            ObservedLe.Wait = ObserveBulkStop;
+            FakeLe.Host = &ObservedLe;
+            FakeLe.OpWait = 1;
+            StopWaits = HaltAtClose = 0;
+            CHECK(RdcuVdStop(Inst) == RDCUCL_OK && FakeLe.PipeResets == (ULONG)(bulk && pieces) &&
+                  PipesOpen() == 0, "bulk halt clear: only a piece-mode bulk stop clears halt before close");
+            if (bulk)
+                CHECK(StopWaits == 1 + pieces && HaltAtClose == pieces,
+                      "bulk halt clear: at the close wait, the halt has already been cleared");
+            Teardown();
+        }
+    }
+
+    CHECK(Setup(0x0100, 1), "refused bulk halt clear: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "refused bulk halt clear: start");
+    ObservedLe = *FakeLe.Host;
+    ObservedLe.Wait = BulkFailureDuringStop;
+    FakeLe.Host = &ObservedLe;
+    FakeLe.OpWait = 1;
+    StopWaits = 0;
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && FakeLe.PipeResets == 1 && PipesOpen() == 0,
+          "bulk halt clear: Stop clears halt after a failure while stopping");
+    FakeLe.OpWait = 0;
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "refused bulk halt clear: restart");
+    FakeLe.PipeResetStatus = RDCUCL_E_IO;
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && FakeLe.PipeResetStatus == RDCUCL_OK &&
+          FakeLe.PipeResets == 1 && PipesOpen() == 0,
+          "refused bulk halt clear: refusal consumed and close still succeeds");
+    Teardown();
+}
+
+#ifdef RDCUVD_HOST_TEST
+static void TestBulkHostStartErrors(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+
+    CHECK(Setup(0x0100, 1), "bulk host restart errors: attach");
+    SetVideoHost(0, 1, NULL);
+    ClFhSetClock(100);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && RdcuVdStop(Inst) == RDCUCL_OK &&
+          Start(2, 0, 0, &st) == RDCUCL_OK, "bulk host restart errors: start without proof");
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) &&
+          RdcuVdTestErrors(Inst) == 1, "bulk host restart errors: first failure counts");
+    Work();
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) &&
+          RdcuVdTestErrors(Inst) == 1, "bulk host restart errors: second failure before proof does not count");
+    ClFhSetClock(110);
+    Work();
+    DeliverBulk(frame, sizeof(frame));               /* short payload proves alignment */
+    DeliverBulk(frame, sizeof(frame));               /* first FID may be incomplete */
+    CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1,
+          "bulk host restart errors: withheld frame adds no error");
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) &&
+          RdcuVdTestErrors(Inst) == 2, "bulk host restart errors: failure after proof counts");
+    Work();
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(2, 0, 0, &st) == RDCUCL_OK &&
+          FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) &&
+          RdcuVdTestErrors(Inst) == 3, "bulk host restart errors: explicit start clears an old counted failure");
+    Teardown();
+}
+
+static void CheckBulkStartDeadline(RDCUCL_XFER *x)
+{
+    CHECK(Head() == x && !(RdcuVdTestFlags(Inst) & TEST_BULK_PACED),
+          "bulk host restart deadline: clear when the first submit is accepted");
+}
+
+static void TestBulkHostStartDeadline(void)
+{
+    WINUSB_VID_STATUS st;
+
+    CHECK(Setup(0x0100, 1), "bulk host restart deadline: attach");
+    SetVideoHost(0, 1, NULL);
+    ClFhSetClock(0xFFFFFFF0UL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK &&
+          FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "bulk host restart deadline: first stream fails");
+    Work();
+    CHECK(Queued() == 6 && (RdcuVdTestFlags(Inst) & TEST_BULK_PACED),
+          "bulk host restart deadline: Work arms a retry");
+    /* The signed clock difference can see the old deadline as future again. */
+    ClFhSetClock(0x7FFFFFFAUL);
+    FakeLe.AcceptedHook = CheckBulkStartDeadline;
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && FakeLe.AcceptedHook == NULL,
+          "bulk host restart deadline: explicit start submits a new stream");
+    CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "bulk host restart deadline: new stream fails");
+    Work();
+    CHECK(Queued() == 6 && FakeLe.PipeResets == 3,
+          "bulk host restart deadline: Work restarts without waiting for the old deadline");
+    Teardown();
+}
+
+static void TestBulkPaceAndErrors(void)
+{
+    static const UCHAR header[] = { 2, 0, 0x11 };
+    static const UCHAR next[] = { 2, 3, 0x22 };
+    static const UCHAR last[] = { 2, 2, 0x33 };
+    WINUSB_VID_STATUS st;
+    PLAN_READING seen;
+    UCHAR full[512];
+    ULONG wakes;
+    int fill;
+
+    for (fill = 0; fill < 3; fill++) {
+        CHECK(Setup(0x0100, 1), "bulk pace: attach");
+        memset(&seen, 0, sizeof(seen));
+        SetVideoHost(0, 1, &seen);
+        FakeLe.MaxTransfer = sizeof(full);
+        Cam.Payload = 1024;
+        ClFhSetClock(100);
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk pace: start");
+        memset(full, 0x55, sizeof(full));
+        full[0] = 2; full[1] = 2;
+        if (fill == 1) DeliverBulk(header, sizeof(header));  /* nonempty frame */
+        if (fill == 2) DeliverBulk(full, sizeof(full));      /* EOF held until payload ends */
+        wakes = Host.Wakes;
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) && Queued() == 5 &&
+              RdcuVdTestErrors(Inst) == 1, "bulk pace: the failed transfer counts once and stays off queue");
+        DeliverBulk(full, sizeof(full));
+        CHECK(Readies == 0 && Queued() == 4 && RdcuVdTestErrors(Inst) == 1,
+              "bulk pace: completions on the failed pipe neither count nor resubmit");
+        CHECK(WorkOnWake(&wakes) && seen.Calls == 2, "bulk pace: first loss wakes an immediate restart");
+
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) && RdcuVdTestErrors(Inst) == 1,
+              "bulk pace: another failure before proof does not count again");
+        CHECK(WorkOnWake(&wakes) && WorkResult == RDCUCL_WORK_PASS_DONE &&
+              NotBefore == 110 && seen.Calls == 2, "bulk pace: second restart due in 10 ms");
+        ClFhSetClock(109);
+        Work();
+        CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == 110 && seen.Calls == 2,
+              "bulk pace: an early timed pass keeps the restart deadline");
+        ClFhSetClock(110);
+        Work();
+        CHECK(seen.Calls == 3 && FakeLe.PipeResets == 2, "bulk pace: restart at deadline");
+        DeliverBulk(full, 0);
+        DeliverBulk(next, sizeof(next));
+        DeliverBulk(last, sizeof(last));
+        CHECK(Readies == 1 && RdcuVdTestErrors(Inst) == 1, "bulk pace: discarded FID adds no errors");
+        wakes = Host.Wakes;
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) && WorkOnWake(&wakes) &&
+              seen.Calls == 4 && RdcuVdTestErrors(Inst) == 2, "bulk pace: proof clears the deadline");
+        CHECK(RdcuVdTestFlags(Inst) & TEST_BULK_PACED, "bulk pace: restart arms the next deadline");
+        CHECK(DevReset() == RDCUCL_OK && !(RdcuVdTestFlags(Inst) & TEST_BULK_PACED),
+              "bulk pace: device reset clears the old deadline");
+        Work();
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0) &&
+              RdcuVdTestErrors(Inst) == 3, "bulk pace: first loss after reset counts again");
+        Work();
+        CHECK(seen.Calls == 6 && Queued() == 6, "bulk pace: first failure after reset restarts at once");
+        Teardown();
+    }
+}
+#endif
+
+/* The peer runs on its own thread. TxRun/TxYield hand off by semaphore,
+   so the fake host and lower edge only run on one thread at a time. */
+static RDCUCL_HOST PeerHost;
+static int PeerThread, PeerDone, PeerWaited, PeerParkInBegin;
+static RDCUCL_STATUS PeerResult;
+
+static void PeerBegin(PVOID context)
+{
+    ResetBegin(context);
+    if (PeerParkInBegin) TxYield();
+}
+
+static void PeerResetThread(void *context)
+{
+    (void)context;
+    ClFhEnter(&PeerHost, CLFH_ENT_WORK);
+    if (ClFhDevResetBegin(&PeerHost)) {
+        PeerResult = RdcuClDevReset(FakeLeDev(), RDCUCL_RESET_PORT);
+        ClFhDevResetEnd(&PeerHost);
+    }
+    ClFhLeave(&PeerHost, CLFH_ENT_WORK);
+    PeerDone = 1;
+}
+
+static void StartPeerThread(int park)
+{
+    ClFhHostInit(&PeerHost, NULL, 0);
+    FakeLe.ResetBegin = PeerBegin;
+    FakeLe.ResetRestore = ResetRestore;
+    FakeLe.ResetEnd = ResetEnd;
+    PeerParkInBegin = park;
+    PeerDone = 0;
+    PeerWaited = 0;
+    PeerResult = RDCUCL_E_PARAM;
+    PeerThread = TxStart(PeerResetThread, NULL);
+    CHECK(PeerThread != 0, "peer reset: thread created");
+    if (PeerThread == 0) exit(1);
+}
+
+static void PeerAtStall(void)
+{
+    StopBound();
+    if (TxCurrent() == PeerThread) {
+        PeerWaited = 1;
+        TxYield();
+    } else if (!PeerDone) TxRun(PeerThread);
+}
+
+static RDCUCL_STATUS PlanWithPeer(PVOID context, const RDCUVD_PLAN *plan)
+{
+    RDCUCL_STATUS r = HearPlan(context, plan);
+    TxRun(PeerThread);
+    CHECK(PeerWaited && !PeerDone && PipesOpen() == 1 && PipeOf(0x82) == plan->Pipe,
+          "plan lifetime: peer stalls and the same pipe is open when the plan returns");
+    return r;
+}
+
+static void TestPlanLifetime(void)
+{
+    WINUSB_VID_STATUS st;
+    RDCUVD_HOSTCFG cfg;
+    PLAN_READING seen;
+    RDCUCL_STATUS result;
+    int refuse;
+    for (refuse = 0; refuse <= 1; refuse++) {
+        CHECK(Setup(0x0100, 1), "plan lifetime: attach");
+        memset(&seen, 0, sizeof(seen));
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.QueueMs = 0; cfg.Pieces = 1; cfg.Plan = PlanWithPeer; cfg.Context = &seen;
+        CHECK(RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK, "plan lifetime: set the plan");
+        if (refuse) seen.Answer = RDCUCL_E_NOBW;
+        StartPeerThread(0);
+        ClFhStallHook = PeerAtStall;
+        result = Start(2, 0, 0, &st);
+        ClFhStallHook = NULL;
+        CHECK(result == (refuse ? RDCUCL_E_NOBW : RDCUCL_E_BUSY),
+              "plan lifetime: reset makes Start busy and preserves any plan refusal");
+        CHECK(PeerDone && PeerResult == RDCUCL_OK && seen.Calls == 1 &&
+              PipesOpen() == 0 && ClFhMemLive == 1 && !CamOf().Streaming,
+              "plan lifetime: peer and Start unwind the pipe and allocations");
+        if (!PeerDone) exit(1);                  /* an altered Start can leave the peer parked */
+        Teardown();
+    }
+}
+
+static int PeerControlSkip, PeerUnlocks, PeerControlHit;
+static ULONG PeerWakes;
+
+static void FinishPeerAtUnlock(void)
+{
+    if (--PeerUnlocks != 0) return;
+    ClFhAfterUnlock = NULL;
+    TxRun(PeerThread);
+    PeerWakes = Host.Wakes;
+}
+
+static void PeerDuringControl(void)
+{
+    if (PeerControlSkip > 0) {
+        PeerControlSkip--;
+        OnControl = PeerDuringControl;
+        return;
+    }
+    PeerControlHit = 1;
+    TxRun(PeerThread);
+    /* Hold the gate through the refused operation. The commit reaches the
+       two opening-state locks before Recover handles the refusal. */
+    ClFhAfterUnlock = FinishPeerAtUnlock;
+}
+
+static BOOLEAN PeerDuringOpen(ULONG ms, BOOLEAN cancellable)
+{
+    if (ms != 0 && cancellable) {
+        FakeLe.OpWait = 0;
+        TxRun(PeerThread);
+        PeerControlHit = 1;
+        ClFhAfterUnlock = FinishPeerAtUnlock;
+        return TRUE;                             /* a peer reset interrupts the open */
+    }
+    return FALSE;
+}
+
+static void TestBulkRestartReset(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x33 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    PLAN_READING seen;
+    UCHAR out[4];
+    ULONG wakes;
+    int where;
+
+    /* The bulk path has no streaming alternate to select. The open case
+       interrupts before the plan or any submit can use the new pipe. */
+    for (where = 0; where < 7; where++) {
+        CHECK(Setup(0x0100, 1), "bulk restart reset: attach");
+        memset(&seen, 0, sizeof(seen));
+        SetVideoHost(0, 1, &seen);
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk restart reset: start");
+        wakes = Host.Wakes;
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "bulk restart reset: loss");
+        PeerControlHit = 0;
+        if (where < 4 || where == 5) {
+            StartPeerThread(1);
+            PeerControlSkip = where == 5 ? 1 : where;
+            PeerUnlocks = where == 3 ? 3 : 1;
+            if (where == 5) FakeLe.PortResetStatus = RDCUCL_E_IO;
+            OnControl = PeerDuringControl;
+        } else if (where == 4) {
+            StartPeerThread(1);
+            ObservedLe = *FakeLe.Host;
+            ObservedLe.Wait = PeerDuringOpen;
+            FakeLe.Host = &ObservedLe;
+            FakeLe.OpWait = 1;
+            PeerUnlocks = 2;                     /* opening cleanup, then failed recovery */
+            ClFhAfterUnlock = NULL;
+        } else {
+            seen.Answer = RDCUCL_E_NOBW;
+        }
+        ClFhStallHook = PeerAtStall;
+        CHECK(WorkOnWake(&wakes), "bulk restart reset: loss starts recovery");
+        ClFhStallHook = NULL;
+        ClFhLogHook = NULL;
+        ClFhAfterUnlock = NULL;
+        OnControl = NULL;
+        if (where < 6) {
+            CHECK(PeerControlHit && PeerDone &&
+                  PeerResult == (where == 5 ? RDCUCL_E_IO : RDCUCL_OK),
+                  "bulk restart reset: peer reset overlapped the restart");
+            if (!PeerDone && PeerControlHit) exit(1);
+        }
+        if (where < 5) {
+            CHECK(Host.Wakes > PeerWakes, "bulk restart reset: Work wakes again after releasing ownership");
+            CHECK(WorkOnWake(&wakes) && CamOf().Streaming && Queued() == 6,
+                  "bulk restart reset: Work restores a still-wanted stream");
+            DeliverBulk(frame, sizeof(frame));
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+                  h.Flags == 0 && out[0] == frame[2], "bulk restart reset: clean first frame after reset");
+        } else {
+            WorkOnWake(&wakes);
+            CHECK(!CamOf().Streaming && PipesOpen() == 0 && RdcuVdStop(Inst) == RDCUCL_OK,
+                  "bulk restart reset: failed reset or refused plan leaves a stoppable stream");
+        }
+        Teardown();
+    }
+}
+
+static void PeerBeforeFirstSubmit(void)
+{
+    ClFhAfterUnlock = NULL;
+    CHECK(PipesOpen() == 1 && Queued() == 0, "restart submit: pipe open and empty before reset");
+    TxRun(PeerThread);
+}
+
+static RDCUCL_STATUS PlanBeforePeerSubmit(PVOID context, const RDCUVD_PLAN *plan)
+{
+    RDCUCL_STATUS r = HearPlan(context, plan);
+    PLAN_READING *seen = (PLAN_READING *)context;
+    /* Let the plan's final generation check finish before ResetBegin. */
+    if (seen->Calls == 2) ClFhAfterUnlock = PeerBeforeFirstSubmit;
+    return r;
+}
+
+static RDCUCL_STATUS PeerControlIo(const UCHAR *setup, PVOID buffer, ULONG *n)
+{
+    if (setup[1] != 0x81 || G16(setup + 2) != 0x0100)
+        return Answer(setup, buffer, n);
+    FakeLe.Answer = Answer;
+    TxRun(PeerThread);
+    PeerUnlocks = 1;
+    ClFhAfterUnlock = FinishPeerAtUnlock;
+    *n = 0;
+    return RDCUCL_E_IO;
+}
+
+static void TestRestartFailureDuringReset(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x33 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    RDCUVD_HOSTCFG cfg;
+    PLAN_READING seen;
+    UCHAR out[4];
+    ULONG wakes;
+    int control;
+
+    for (control = 0; control <= 1; control++) {
+        CHECK(Setup(0x0100, 1), "restart failure during reset: attach");
+        memset(&seen, 0, sizeof(seen));
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.QueueMs = 0; cfg.Pieces = 1; cfg.Plan = PlanBeforePeerSubmit; cfg.Context = &seen;
+        CHECK(RdcuVdSetHost(Inst, &cfg) == RDCUCL_OK, "restart failure during reset: set host");
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "restart failure during reset: start");
+        wakes = Host.Wakes;
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "restart failure during reset: bulk loss");
+        StartPeerThread(1);
+        if (control) FakeLe.Answer = PeerControlIo;
+        FakeLe.SubmitHook = SawSubmit;
+        ClFhStallHook = PeerAtStall;
+        CHECK(WorkOnWake(&wakes), "restart failure during reset: Work attempts restart");
+        CHECK(PeerDone && PeerResult == RDCUCL_OK &&
+              seen.Calls == (control ? 1 : 2) && !CamOf().Streaming && Queued() == 0 &&
+              FakeLe.SubmitHook == SawSubmit,
+              "restart failure during reset: the interrupted start submitted nothing");
+        FakeLe.SubmitHook = NULL;
+        ClFhAfterUnlock = NULL;
+        FakeLe.Answer = Answer;
+        ClFhStallHook = NULL;
+        if (!PeerDone) exit(1);
+        CHECK(WorkOnWake(&wakes) && CamOf().Streaming && Queued() == 6,
+              control ? "restart control IO: reset restores the wanted stream" :
+                        "restart first submit GONE: reset restores the wanted stream");
+        if (Queued() != 0) {
+            DeliverBulk(frame, sizeof(frame));
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+                  h.Flags == 0 && out[0] == frame[2], "restart failure during reset: clean first frame");
+        }
+        Teardown();
+    }
+}
+
+static void GateRefusesProbe(void)
+{
+    FakeLe.RefuseControl = RDCUCL_E_REFUSED;
+}
+
+static void CheckWantedReaders(PLAN_READING *seen)
+{
+    WINUSB_VID_FRAME_HDR h;
+    RDCUVD_HOSTCFG cfg;
+    CHECK(RdcuVdReadFrame(Inst, 0, NULL, 0, &h) == RDCUCL_E_BUSY &&
+          RdcuVdReadFrame(Inst, 1, NULL, 0, NULL) == RDCUCL_E_BUSY,
+          "wanted stream: piece reads report busy");
+    CHECK(Get(0, sizeof(FrameBuf)) == RDCUCL_E_PARAM, "wanted stream: GetFrame reports stopped");
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.Pieces = seen != NULL;
+    cfg.Plan = seen != NULL ? HearPlan : NULL;
+    cfg.Context = seen;
+    CHECK(RdcuVdSetHost(Inst, seen != NULL ? &cfg : NULL) == RDCUCL_E_BUSY, "wanted stream: host settings report busy");
+}
+
+static void TestRecoveryBeforeResetBegin(void)
+{
+    WINUSB_VID_STATUS st;
+    PLAN_READING seen;
+    ULONG wakes, deadline;
+    int which;
+    for (which = 0; which < 6; which++) {
+        CHECK(Setup(0x0100, 1), "recovery gate: attach");
+        memset(&seen, 0, sizeof(seen));
+        SetVideoHost(0, 1, &seen);
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "recovery gate: start");
+        wakes = Host.Wakes;
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "recovery gate: bulk loss");
+        if (which < 2) FakeLe.ResetPhase = FAKE_RESET_BEGIN;
+        else if (which == 2 || which == 5) OnControl = GateRefusesProbe;
+        else seen.Answer = which == 3 ? RDCUCL_E_BUSY : RDCUCL_E_REFUSED;
+        CHECK(WorkOnWake(&wakes), "recovery gate: loss starts recovery");
+        if (which < 3 || which == 5) {
+            deadline = RdcuClClockMs() + 10;
+            CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == deadline && seen.Calls == 1,
+                  "recovery gate: a lower refusal leaves a paced retry");
+            CheckWantedReaders(&seen);
+            if (which == 1) {
+                ClFhSetClock(deadline);
+                Work();
+                deadline += 10;
+                CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == deadline && seen.Calls == 1,
+                      "recovery gate: a continued refusal sets a new deadline");
+            }
+            FakeLe.ResetPhase = FAKE_RESET_NONE;
+            if (which == 0) {
+                CHECK(DevReset() == RDCUCL_OK, "recovery gate: ResetBegin arrives after the refusal");
+                Work();
+                CHECK(seen.Calls == 2 && Queued() == 6,
+                      "recovery gate: reset restore starts the wanted stream immediately");
+            } else if (which == 5) {
+                CHECK(RdcuVdTestFlags(Inst) & TEST_RETRY_START, "recovery gate: retry is armed");
+                CHECK(Start(2, 0, 0, &st) == RDCUCL_OK &&
+                      !(RdcuVdTestFlags(Inst) & TEST_RETRY_START),
+                      "recovery gate: explicit start clears the retry");
+                CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_IO, 0), "recovery gate: new stream fails");
+                Work();
+                CHECK(seen.Calls == 3 && Queued() == 6, "recovery gate: new failure restarts without old deadline");
+            } else {
+                Work();
+                CHECK(WorkResult == RDCUCL_WORK_PASS_DONE && NotBefore == deadline && seen.Calls == 1,
+                      "recovery gate: an early wake honors the retry deadline");
+                ClFhSetClock(deadline);
+                Work();
+                CHECK(seen.Calls == 2 && Queued() == 6,
+                      "recovery gate: Work restarts after the refusal goes away");
+            }
+        } else {
+            CHECK(WorkResult == RDCUCL_WORK_IDLE && !CamOf().Streaming && seen.Calls == 2 &&
+                  PipesOpen() == 0, "recovery gate: a plan refusal ends the stream");
+            ClFhSetClock(RdcuClClockMs() + 10);
+            Work();
+            CHECK(seen.Calls == 2 && Queued() == 0, "recovery gate: Work never retries a refused plan");
+        }
+        Teardown();
+    }
+}
+
+static void ResetAtRecoveryAdmission(void)
+{
+    ClFhAfterUnlock = NULL;
+    TxRun(PeerThread);
+    Cam.CommitFail = 1;
+}
+
+static void TestSecondResetAtRecovery(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_CONTROL ctl;
+    ULONG wakes;
+    CHECK(Setup(0x0100, 0), "second reset: attach with default host");
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "second reset: start");
+    memset(&ctl, 0, sizeof(ctl));
+    ctl.Selector = WINUSB_VCTL_BRIGHTNESS;
+    OnControl = PeerReset;
+    CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK && FakeLe.DevResets == 1 &&
+          PipesOpen() == 0, "second reset: first reset leaves Work a restore");
+    StartPeerThread(0);
+    ClFhAfterUnlock = ResetAtRecoveryAdmission;
+    Work();
+    ClFhAfterUnlock = NULL;
+    CHECK(FakeLe.DevResets == 2 && PipesOpen() == 0, "second reset: interrupts Work's recovery");
+    CheckWantedReaders(NULL);
+    Cam.CommitFail = 0;
+    wakes = Host.Wakes;
+    /* The reset and Leave each woke Work during the previous pass. */
+    Work();
+    CHECK(CamOf().Streaming && Queued() == 6 && Host.Wakes == wakes,
+          "second reset: Work sees the fresh mark and restarts the wanted stream");
+    Teardown();
+}
+
+static void ResetAfterBulkOpen(const char *log)
+{
+    if (strstr(log, "bulk stream") == NULL) return;
+    ClFhLogHook = NULL;
+    PeerReset();
+}
+
+static void TestBulkRanAfterReset(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+    CHECK(Setup(0x0100, 1), "bulk generation: attach");
+    SetVideoHost(0, 1, NULL);
+    ClFhLogHook = ResetAfterBulkOpen;
+    CHECK(Start(2, 0, 0, &st) != RDCUCL_OK && FakeLe.DevResets == 1,
+          "bulk generation: reset interrupts start after open");
+    ClFhLogHook = NULL;
+    Work();
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk generation: first start after reset");
+    DeliverBulk(frame, sizeof(frame));
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 && out[0] == frame[2],
+          "bulk generation: the interrupted start does not mark the new generation");
+    Teardown();
+}
+
+static void TestBulkRefusedFirstSubmit(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+
+    CHECK(Setup(0x0100, 1), "bulk refused first submit: attach");
+    SetVideoHost(0, 1, NULL);
+    FakeLe.RefuseNext = RDCUCL_E_BUSY;
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_E_BUSY && FakeLe.RefuseNext == RDCUCL_OK &&
+          Queued() == 0, "bulk refused first submit: no transfer accepted");
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk refused first submit: next start");
+    DeliverBulk(frame, sizeof(frame));
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 && h.Flags == 0 && out[0] == frame[2],
+          "bulk refused first submit: first frame is given without alignment proof");
+    Teardown();
+}
+
+static void PeerAfterBulkSubmit(RDCUCL_XFER *x)
+{
+    CHECK(Head() == x && Queued() == 1, "bulk submit generation: first transfer accepted");
+    TxRun(PeerThread);
+    CHECK(PeerWaited && !PeerDone, "bulk submit generation: ResetBegin waits for the accepted submit to return");
+}
+
+static void TestBulkSubmitGeneration(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+    RDCUCL_STATUS result;
+
+    CHECK(Setup(0x0100, 1), "bulk submit generation: attach");
+    SetVideoHost(0, 1, NULL);
+    StartPeerThread(0);
+    ClFhStallHook = PeerAtStall;
+    FakeLe.AcceptedHook = PeerAfterBulkSubmit;
+    result = Start(2, 0, 0, &st);
+    ClFhStallHook = NULL;
+    CHECK(result == RDCUCL_E_GONE && PeerDone && PeerResult == RDCUCL_OK && Queued() == 0,
+          "bulk submit generation: reset interrupts the start and drains the old transfer");
+    if (!PeerDone) exit(1);
+    Work();
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "bulk submit generation: first start after reset");
+    DeliverBulk(frame, sizeof(frame));
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 && h.Flags == 0 && out[0] == frame[2],
+          "bulk submit generation: the accepted old transfer leaves the new generation aligned");
+    Teardown();
+}
+
+static void TestBulkStopBeforeRestoreWork(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+
+    CHECK(Setup(0x0100, 1), "bulk restore before Work: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && Queued() == 6, "bulk restore before Work: start");
+    CHECK(DevReset() == RDCUCL_OK && CamOf().Streaming && PipesOpen() == 1 && Queued() == 0,
+          "bulk restore before Work: reset restores the stream without submitting");
+    CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(2, 0, 0, &st) == RDCUCL_OK,
+          "bulk restore before Work: stop the restored stream and start again");
+    DeliverBulk(frame, sizeof(frame));
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 && h.Flags == 0 && out[0] == frame[2],
+          "bulk restore before Work: the first frame is given");
+    Teardown();
+}
+
+static void TestBulkStartClearsSearch(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR data[512], out[1024];
+    int split;
+
+    for (split = 0; split < 2; split++) {
+        CHECK(Setup(0x0100, 1), "bulk start search: attach");
+        SetVideoHost(0, 1, NULL);
+        FakeLe.MaxTransfer = sizeof(data);
+        Cam.Payload = (split + 1) * sizeof(data);
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && RdcuVdStop(Inst) == RDCUCL_OK &&
+              Start(2, 0, 0, &st) == RDCUCL_OK, "bulk start search: start without proof");
+        memset(data, 0x55, sizeof(data));
+        data[0] = 2; data[1] = 2;
+        DeliverBulk(data, sizeof(data));             /* pending candidate from the previous stream */
+        CHECK(RdcuVdStop(Inst) == RDCUCL_OK && Start(2, 0, 0, &st) == RDCUCL_OK,
+              "bulk start search: stop and start during the search");
+        data[1] = 3;
+        DeliverBulk(data, sizeof(data));             /* first candidate of this stream */
+        CHECK(Readies == 0, "bulk start search: previous header does not prove alignment");
+        if (split) {
+            data[0] = 0x55;
+            DeliverBulk(data, sizeof(data));
+        }
+        data[0] = 2; data[1] = 2;
+        DeliverBulk(data, sizeof(data));             /* new FID at the committed spacing */
+        if (split) {
+            data[0] = 0x55;
+            DeliverBulk(data, sizeof(data));
+        }
+        CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == (LONG)Cam.Payload - 2 &&
+              h.Flags == 0 && h.Sequence == 1 && out[0] == 0x55,
+              "bulk start search: new headers prove alignment at their own spacing");
+        Teardown();
+    }
+}
+
+static void TestMalformedHeader(int bulk)
+{
+    static const UCHAR first[] = { 2, 0, 0x11 };
+    static const UCHAR end[] = { 2, 2, 0x22 };
+    static const UCHAR next[] = { 2, 3, 0x33 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR bad[] = { 1, 0, 0x44 };
+    UCHAR out[8];
+    int i;
+
+    CHECK(Setup(0x0100, bulk), "malformed header: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "malformed header: start H264");
+    for (i = 0; i < 2; i++) {
+        bad[0] = (UCHAR)(i ? 4 : 1);
+        if (bulk) {
+            DeliverBulk(first, sizeof(first));
+            DeliverBulk(bad, sizeof(bad));
+            DeliverBulk(end, sizeof(end));
+        } else {
+            Pay(0, 0, 0, 0, first + 2, 1);
+            Pay(1, 0, 0, 0, bad + 2, 1);
+            Pk[1].Data[0] = bad[0];
+            Pay(2, 0, 1, 0, end + 2, 1);
+            DeliverIso(3);
+        }
+        CHECK(Readies == i && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == RDCUCL_E_BUSY,
+              bulk ? "malformed bulk header: damaged frame withheld" : "malformed iso header: damaged frame withheld");
+        if (bulk) {
+            DeliverBulk(next, sizeof(next));
+        } else {
+            Pay(0, 1, 1, 0, next + 2, 1);
+            DeliverIso(1);
+        }
+        CHECK(Readies == i + 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+              h.Sequence == (ULONG)(i + 1) && h.Flags == 0 && out[0] == next[2],
+              bulk ? "malformed bulk header: next frame clean" : "malformed iso header: next frame clean");
+    }
+    Teardown();
+}
+
+static ULONG IsoReported, IsoRequested;
+static int IsoOverride;
+
+static void IsoTimedPackets(RDCUCL_XFER *x)
+{
+    IsoReported = x->StartFrame;
+    if (IsoOverride) x->StartFrame = IsoRequested;
+    IsoPackets(x);
+}
+
+static void DeliverTimedIso(int n, int override, ULONG frame)
+{
+    RDCUCL_PIPE *p = PipeOf(0x81);
+    NPk = n;
+    IsoOverride = override;
+    IsoRequested = frame;
+    FakeLe.IsoPackets = IsoTimedPackets;
+    CHECK(p != NULL && FakeLeCompleteIso(p, RDCUCL_OK, NULL, NULL), "iso timing: completion");
+    FakeLe.IsoPackets = NULL;
+}
+
+static void TestIsoQueueGap(int jpeg, int pieces)
+{
+    static const UCHAR frame[] = { 0xFF, 0xD8, 0x44, 0xFF, 0xD9 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+    int i;
+
+    CHECK(Setup(0x0100, 0), "iso queue gap: attach");
+    SetVideoHost(0, pieces, NULL);
+    CHECK(Start(jpeg ? 1 : 2, jpeg ? 1 : 0, 0, &st) == RDCUCL_OK, "iso queue gap: start");
+    ClFhSetClock(100);
+    for (i = 0; i < 6; i++) {
+        if (i == 0) Pay(0, 0, 0, 0, frame, 3);
+        FakeLe.RefuseNext = RDCUCL_E_BUSY;
+        DeliverTimedIso(i == 0, TRUE, RDCUCL_FRAME_UNKNOWN);
+    }
+    CHECK(Queued() == 0 && Readies == 0, "iso queue gap: six refused resubmits drain the queue");
+    ClFhSetClock(110);
+    Work();
+    CHECK(Queued() == 6, "iso queue gap: Work refills the queue 10 ms later");
+    Pay(0, 0, 1, 0, frame + 3, 2);
+    DeliverTimedIso(1, TRUE, RDCUCL_FRAME_UNKNOWN);
+    if (pieces) {
+        CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1 &&
+              RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == RDCUCL_E_BUSY,
+              "iso queue gap: the frame across the gap is withheld and counted once");
+    } else {
+        CHECK(Readies == 1 && Get(0, sizeof(FrameBuf)) > 0 && Hdr->Flags == 0 &&
+              Hdr->Bytes == sizeof(frame), "iso queue gap: the default host gives the spanning frame");
+    }
+    Pay(0, 1, 1, 0, frame, sizeof(frame));
+    DeliverTimedIso(1, TRUE, RDCUCL_FRAME_UNKNOWN);
+    CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(frame) &&
+          h.Flags == 0 && memcmp(out, frame, sizeof(frame)) == 0 &&
+          RdcuVdTestErrors(Inst) == (ULONG)pieces, "iso queue gap: next frame is clean");
+    Teardown();
+}
+
+static void TestIsoStartFrames(void)
+{
+    static const UCHAR frame[] = { 0x11, 0x22 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+    int i, which;
+
+    for (which = 0; which < 5; which++) {
+        CHECK(Setup(0x0100, 0), "iso frames: attach");
+        SetVideoHost(0, which != 4, NULL);
+        FakeLe.FrameBase = which == 1 ? 0xFFFFFFF8UL : 100;
+        if (which == 2) FakeLe.MaxTransfer = 128;   /* one high-speed service interval */
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && Queued() == 6 &&
+              Head()->PacketCount == (ULONG)(which == 2 ? 1 : 32), "iso frames: start");
+        CHECK(Head()->StartFrame == (which == 4 ? 0 : RDCUCL_FRAME_UNKNOWN),
+              "iso frames: only piece mode asks for a known ASAP start");
+        for (i = 0; i < 4; i++) {
+            ULONG expected = FakeLe.FrameBase + 1 + i * (which == 2 ? 1 : 4);
+            Pay(0, i & 1, 1, 0, frame, sizeof(frame));
+            DeliverTimedIso(1, FALSE, 0);
+            CHECK(IsoReported == expected, "iso frames: fake reports the placed ASAP frame at completion");
+            CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(frame) &&
+                  h.Sequence == (ULONG)i + 1 && h.Flags == 0 &&
+                  memcmp(out, frame, sizeof(frame)) == 0, "iso frames: contiguous frame delivered");
+        }
+        if (which == 2) {
+            Pay(0, 0, 0, 0, frame, 1);
+            DeliverTimedIso(1, TRUE, 105);
+            Pay(0, 0, 1, 0, frame + 1, 1);
+            DeliverTimedIso(1, TRUE, 105);
+            CHECK(Readies == 5 && RdcuVdTestErrors(Inst) == 0 && Queued() == 6 &&
+                  RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(frame) &&
+                  h.Sequence == 5 && h.Flags == 0 && memcmp(out, frame, sizeof(frame)) == 0,
+                  "iso frames: contiguous microframes in one frame deliver the spanning frame");
+        }
+        Pay(0, 0, 0, 0, frame, 1);
+        DeliverTimedIso(1, which == 2, 106);
+        Pay(0, 0, 1, 0, frame + 1, 1);
+        DeliverTimedIso(1, TRUE, which == 3 ? Head()->StartFrame : 1000);
+        if (which < 3)
+            CHECK(Readies == (which == 2 ? 5 : 4) && RdcuVdTestErrors(Inst) == 1 && Queued() == 6,
+                  "iso frames: a start-frame jump loses the spanning frame with a full queue");
+        else
+            CHECK(Readies == 5 && RdcuVdTestErrors(Inst) == 0,
+                  "iso frames: an unknown placement or default host preserves the frame");
+        Pay(0, 1, 1, 0, frame, sizeof(frame));
+        DeliverTimedIso(1, TRUE, which < 3 ? (which == 2 ? 1001 : 1004) : 2000);
+        CHECK(Readies == (which < 2 ? 5 : 6), "iso frames: the next frame is clean");
+        CHECK(DevReset() == RDCUCL_OK, "iso frames: device reset");
+        Work();
+        Pay(0, 0, 1, 0, frame, sizeof(frame));
+        DeliverTimedIso(1, TRUE, 3000);
+        CHECK(RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(frame) &&
+              h.Flags == 0, "iso frames: first transfer after reset has no gap");
+        Teardown();
+    }
+}
+
+static void TestLossBeforeFirstHeader(void)
+{
+    static const UCHAR frame[] = { 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[4];
+
+    CHECK(Setup(0x0100, 0), "first header loss: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "first header loss: start");
+    Lost(0);
+    Pay(1, 0, 0, 0, frame, sizeof(frame));
+    Pay(2, 1, 1, 0, frame, sizeof(frame));
+    DeliverIso(3);
+    CHECK(Readies == 1 && RdcuVdTestErrors(Inst) == 1 &&
+          RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(frame) &&
+          h.Flags == 0 && out[0] == frame[0], "first header loss: only the first FID is lost");
+    Teardown();
+}
+
+static void TestBulkFalseProof(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR data[128], out[256] = { 0 };
+    ULONG resets;
+    int d, which;
+
+    for (which = 0; which < 3; which++) {
+        Begin(1);
+        for (d = 0; d < CfgLen; d += Cfg[d]) {
+            if (Cfg[d + 1] == 5) {
+                Cfg[d + 4] = 64;
+                Cfg[d + 5] = 0;
+            }
+        }
+        CHECK(Attach(0) == RDCUCL_OK, "bulk false proof: attach");
+        SetVideoHost(0, 1, NULL);
+        FakeLe.MaxTransfer = sizeof(data);
+        Cam.Payload = 2 * sizeof(data);
+        CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && RdcuVdStop(Inst) == RDCUCL_OK &&
+              Start(2, 0, 0, &st) == RDCUCL_OK, "bulk false proof: start with alignment unknown");
+        resets = FakeLe.PipeResets;
+        memset(data, 0x66, sizeof(data));
+        data[0] = 2; data[1] = 0;
+        DeliverBulk(data, sizeof(data));
+        data[0] = 0x66;
+        DeliverBulk(data, sizeof(data));
+        data[0] = 2; data[1] = 1;
+        DeliverBulk(data, sizeof(data));       /* picture bytes satisfy the two-header rule */
+        data[0] = 0x66;
+        DeliverBulk(data, sizeof(data));
+        data[0] = (UCHAR)(which ? 129 : 2); data[1] = 4;
+        DeliverBulk(data, sizeof(data));       /* misplaced boundary has a malformed header */
+        if (which == 2) {
+            CHECK((RdcuVdTestFlags(Inst) & 7) == (TEST_FID_VALID | TEST_LOSS_OPEN),
+                  "bulk false proof: old FID stays lost while searching");
+            CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0) &&
+                  (RdcuVdTestFlags(Inst) & 7) == 0, "bulk false proof: short error clears the old FID and loss run");
+            data[0] = 2; data[1] = 3;
+            DeliverBulk(data, 3);
+            data[1] = 2;
+            DeliverBulk(data, 3);
+            CHECK(Readies == 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+                  h.Flags == 0 && out[0] == data[2], "bulk false proof: a clean frame follows the damaged FID");
+            Teardown();
+            continue;
+        }
+        data[0] = 2; data[1] = 1;
+        DeliverBulk(data, sizeof(data));       /* true headers are one transfer out of phase */
+        data[0] = 0x66;
+        DeliverBulk(data, sizeof(data));
+        CHECK(Readies == 0, "bulk false proof: no frame before true alignment");
+        memset(data, 0x72, sizeof(data));
+        data[0] = 2; data[1] = 2;
+        DeliverBulk(data, sizeof(data));
+        memset(data, 0x73, sizeof(data));
+        DeliverBulk(data, sizeof(data));
+        CHECK(Readies == 1 &&
+              RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == sizeof(out) - 2 &&
+              h.Flags == 0 && h.Sequence == 1 && FakeLe.PipeResets == resets && Queued() == 6,
+              "bulk false proof: true headers deliver a frame on the same pipe");
+        for (d = 0; d < (int)sizeof(out) - 2; d++)
+            if (out[d] != (d < 126 ? 0x72 : 0x73)) break;
+        CHECK(d == (int)sizeof(out) - 2, "bulk false proof: only the true frame's bytes");
+        Teardown();
+    }
+}
+
+static void BeginResetDuringControl(void)
+{
+    CHECK(ClFhDevResetBegin(&Host), "alternate retry: device reset begins");
+    ResetBegin(NULL);
+}
+
+static void TestAlternateRetryGate(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_CONTROL ctl;
+    ULONG wakes;
+    int pieces;
+
+    for (pieces = 0; pieces < 2; pieces++) {
+        CHECK(Setup(0x0100, 0), "alternate retry gate: attach");
+        if (pieces) SetVideoHost(0, 1, NULL);
+        CHECK(Start(0, 2, 0, &st) == RDCUCL_OK, "alternate retry gate: start");
+        FakeLe.SelectFails = 1;
+        wakes = Host.Wakes;
+        CHECK(RdcuVdStop(Inst) != RDCUCL_OK && AltSelected() != 0,
+              "alternate retry gate: stop leaves alternate zero refused");
+        CHECK((Host.Wakes != wakes) == pieces, "alternate retry gate: only a configured host gets a retry");
+        ClFhSetClock(RdcuClClockMs() + 10);
+        if (pieces) {
+            memset(&ctl, 0, sizeof(ctl));
+            ctl.Selector = WINUSB_VCTL_BRIGHTNESS;
+            OnControl = BeginResetDuringControl;
+            ClFhEnter(&Host, CLFH_ENT_WORK);
+            CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK, "alternate retry gate: reset starts under control");
+            ClFhLeave(&Host, CLFH_ENT_WORK);
+            FakeLe.SelectFails = 1;
+            Work();
+            CHECK(FakeLe.SelectFails == 1 && AltSelected() != 0,
+                  "alternate retry gate: no select while reset runs");
+            FakeLe.SelectFails = 0;
+            ClFhEnter(&Host, CLFH_ENT_WORK);
+            ResetEnd(NULL, RDCUCL_OK);
+            ClFhDevResetEnd(&Host);
+            ClFhLeave(&Host, CLFH_ENT_WORK);
+        }
+        Work();
+        CHECK((AltSelected() == 0) == pieces, "alternate retry gate: Work retries only for the configured host");
+        Teardown();
+    }
+}
+
+static void TestDefaultHostRecoveryGates(void)
+{
+    WINUSB_VID_CONTROL ctl;
+    WINUSB_VID_STATUS st;
+
+    CHECK(Setup(0x0100, 0), "default host recovery: attach");
+    OnCommit = RefuseStreamOpen;
+    CHECK(Start(0, 2, 0, &st) == RDCUCL_E_NOBW && AltSelected() != 0,
+          "default host recovery: open and cleanup refused");
+    OnCommit = NULL;
+    ClFhAfterUnlock = NULL;
+    ClFhSetClock(RdcuClClockMs() + 10);
+    Work();
+    CHECK(AltSelected() != 0 && WorkResult == RDCUCL_WORK_IDLE && !(RdcuVdTestFlags(Inst) & TEST_ALT_ERROR),
+          "default host recovery: failed open neither records the select status nor schedules a retry");
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "default host recovery: start");
+    memset(&ctl, 0, sizeof(ctl));
+    ctl.Selector = WINUSB_VCTL_BRIGHTNESS;
+    OnControl = PeerReset;
+    CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK && PipesOpen() == 0,
+          "default host recovery: peer reset leaves restore owed");
+    OnControl = GateRefusesProbe;
+    Work();
+    CHECK(WorkResult == RDCUCL_WORK_IDLE && Queued() == 0,
+          "default host recovery: a gated restart schedules no retry");
+    ClFhSetClock(RdcuClClockMs() + 10);
+    Work();
+    CHECK(Queued() == 0, "default host recovery: the gated restart stays stopped");
+    Teardown();
+}
+
+static void TestReadWhileRestoreOwed(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_CONTROL ctl;
+    WINUSB_VID_FRAME_HDR h;
+
+    CHECK(Setup(0x0100, 1), "restore read: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "restore read: start");
+    DeliverBulk(frame, sizeof(frame));
+    memset(&ctl, 0, sizeof(ctl));
+    ctl.Selector = WINUSB_VCTL_BRIGHTNESS;
+    OnControl = PeerReset;
+    CHECK(RdcuVdControl(Inst, &ctl) == RDCUCL_OK && CamOf().Streaming && PipesOpen() == 0,
+          "restore read: reset closes the pipe and leaves restore owed");
+    CHECK(RdcuVdReadFrame(Inst, 0, NULL, 0, &h) == RDCUCL_E_BUSY && Get(0, sizeof(FrameBuf)) > 0,
+          "restore read: the piece reader waits for restore even with an old frame ready");
+    Work();
+    CHECK(Queued() == 6, "restore read: Work restores the stream");
+    Teardown();
+}
+
+static void TestDefaultBulkFraming(void)
+{
+    static const UCHAR malformed[] = { 1, 0, 0x55 };
+    static const UCHAR tail[] = { 0x72, 0x73 };
+    WINUSB_VID_STATUS st;
+    UCHAR data[513];
+
+    CHECK(Setup(0x0100, 1), "default framing: attach");
+    FakeLe.MaxTransfer = sizeof(data);
+    Cam.Payload = 1536;
+    CHECK(Start(1, 1, 0, &st) == RDCUCL_OK, "default framing: start JPEG with split payloads");
+    DeliverBulk(malformed, sizeof(malformed));
+    memset(data, 0x71, sizeof(data));
+    data[0] = 2; data[1] = 2;
+    DeliverBulk(data, sizeof(data));
+    CHECK(Readies == 0, "default framing: full request still holds EOF");
+    DeliverBulk(tail, sizeof(tail));
+    CHECK(Get(0, sizeof(FrameBuf)) > 0 && Hdr->Bytes == 513 && Hdr->Flags == 0,
+          "default framing: short continuation ends a frame without JPEG markers");
+    Teardown();
+}
+
+static void TestDefaultBulkRestart(void)
+{
+    static const UCHAR frame[] = { 2, 2, 0x55 };
+    WINUSB_VID_STATUS st;
+    CHECK(Setup(0x0100, 1), "default bulk restart: attach");
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK && RdcuVdStop(Inst) == RDCUCL_OK &&
+          Start(2, 0, 0, &st) == RDCUCL_OK, "default bulk restart: stop and start");
+    DeliverBulk(frame, sizeof(frame));
+    CHECK(Get(0, sizeof(FrameBuf)) > 0 && Hdr->Bytes == 1 && Hdr->Flags == 0 &&
+          FrameBuf[sizeof(*Hdr)] == frame[2] && FakeLe.PipeResets == 0,
+          "default bulk restart: first frame still delivered");
+    Teardown();
+}
+
+static void TestHeaderFields(void)
+{
+    static const UCHAR flags[] = { 0x04, 0x08, 0x0C };
+    static const UCHAR lengths[] = { 6, 8, 12 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out[8];
+    int i;
+
+    CHECK(Setup(0x0100, 0), "payload header fields: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "payload header fields: start H264");
+    for (i = 0; i < 3; i++) {
+        Pay(0, 0, 0, 0, Pat, 1);
+        Pay(1, 0, 0, 0, Pat + 1, 1);
+        Pk[1].Data[1] |= flags[i];       /* declares fields with a two-byte header */
+        Pay(2, 0, 1, 0, Pat + 2, 1);
+        DeliverIso(3);
+        CHECK(Readies == i && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == RDCUCL_E_BUSY,
+              "payload header fields: short optional fields spoil the frame");
+
+        Pay(0, 1, 1, 0, Pat, lengths[i] - 1);
+        Pk[0].Data[0] = lengths[i];
+        Pk[0].Data[1] |= flags[i];
+        Pk[0].Data[lengths[i]] = Pat[3];
+        DeliverIso(1);
+        CHECK(Readies == i + 1 && RdcuVdReadFrame(Inst, 0, out, sizeof(out), &h) == 1 &&
+              h.Sequence == (ULONG)(i + 1) && h.Flags == 0 && out[0] == Pat[3],
+              "payload header fields: next frame with complete optional fields is clean");
+    }
+    Teardown();
+
+    CHECK(Setup(0x0100, 0), "legacy payload header fields: attach");
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "legacy payload header fields: start H264");
+    Pay(0, 0, 0, 0, Pat, 1);
+    Pay(1, 0, 0, 0, Pat + 1, 1);
+    Pk[1].Data[1] |= 0x04;
+    Pay(2, 0, 1, 0, Pat + 2, 1);
+    DeliverIso(3);
+    CHECK(Readies == 1 && Get(0, 4000) == sizeof(*Hdr) + 3 && Hdr->Flags == 0 &&
+          memcmp(FrameBuf + sizeof(*Hdr), Pat, 3) == 0, "legacy payload header fields: short PTS is accepted");
+    Teardown();
+}
+
+#ifdef RDCUVD_HOST_TEST
+void RdcuVdTestSequence(RDCUCL_INST *u, ULONG Seed);
+static void TestEmptyFrameErrors(int bulk)
+{
+    static const UCHAR empty[] = { 2, 0 };
+    static const UCHAR eof[] = { 2, 0x22 };        /* still, FID 0 */
+    static const UCHAR next[] = { 2, 3, 0x44 };
+    static const UCHAR damaged[] = { 2, 0x62, 0x55 };
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out;
+
+    CHECK(Setup(0x0100, bulk), "empty frame errors: attach");
+    SetVideoHost(0, 1, NULL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "empty frame errors: start H264");
+    if (bulk) {
+        DeliverBulk(empty, sizeof(empty));
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "empty frame errors: bulk payload lost");
+        DeliverBulk(eof, sizeof(eof));
+    } else {
+        Pay(0, 0, 0, 0, NULL, 0);
+        Lost(1);
+        Lost(2);
+        Pay(3, 0, 1, 0, NULL, 0);
+        StillBit(3);
+        DeliverIso(4);
+    }
+    CHECK(Readies == 0 && RdcuVdTestErrors(Inst) == 1, "empty frame errors: damaged still counts at EOF");
+    if (bulk) {
+        DeliverBulk(next, sizeof(next));
+    } else {
+        Pay(0, 1, 1, 0, next + 2, 1);
+        DeliverIso(1);
+    }
+    CHECK(Readies == 1 && RdcuVdTestErrors(Inst) == 1, "empty frame errors: FID toggle does not count the still twice");
+    CHECK(RdcuVdReadFrame(Inst, 0, &out, 1, &h) == 1 && h.Flags == 0 && out == next[2],
+          "empty frame errors: following frame is clean");
+    if (bulk) {
+        DeliverBulk(damaged, sizeof(damaged));
+    } else {
+        Pay(0, 0, 1, 1, damaged + 2, 1);
+        StillBit(0);
+        DeliverIso(1);
+    }
+    CHECK(Readies == 1 && RdcuVdTestErrors(Inst) == 2, "empty frame errors: damaged nonempty still also counts once");
+    if (bulk) {
+        DeliverBulk(next, sizeof(next));
+        CHECK(Readies == 2 && RdcuVdTestErrors(Inst) == 2, "empty frame errors: nonempty still counted only at EOF");
+
+        DeliverBulk(empty, sizeof(empty));
+        CHECK(FakeLeComplete(PipeOf(0x82), RDCUCL_E_SHORT, 0), "empty frame errors: bulk payload lost without EOF");
+        DeliverBulk(empty, sizeof(empty));
+        DeliverBulk(next, sizeof(next));
+        CHECK(Readies == 3 && RdcuVdTestErrors(Inst) == 3, "empty frame errors: empty bulk frame counts at FID toggle");
+    }
+    Teardown();
+}
+
+static void TestPieceSequenceWrap(void)
+{
+    WINUSB_VID_STATUS st;
+    WINUSB_VID_FRAME_HDR h;
+    UCHAR out;
+    ULONG i;
+
+    CHECK(Setup(0x0100, 0), "piece wrap: attach");
+    SetVideoHost(0, 1, NULL);
+    RdcuVdTestSequence(Inst, 0xFFFFFFFEUL);
+    CHECK(Start(2, 0, 0, &st) == RDCUCL_OK, "piece wrap: start H264");
+    for (i = 0; i < 3; i++) {
+        Pay(0, (int)(i & 1), 1, 0, Pat + i, 1);
+        DeliverIso(1);
+        CHECK(RdcuVdReadFrame(Inst, 0, &out, 1, &h) == 1 && h.Sequence == 0xFFFFFFFFUL + i && out == Pat[i],
+              "piece wrap: each new sequence is readable");
+        CHECK(RdcuVdReadFrame(Inst, 0, &out, 1, &h) == RDCUCL_E_BUSY, "piece wrap: a frame is read once");
+    }
+    /* Model a full cycle since reading sequence 1. */
+    RdcuVdTestSequence(Inst, 0);
+    Pay(0, 1, 1, 0, Pat + 3, 1);
+    DeliverIso(1);
+    CHECK(RdcuVdReadFrame(Inst, 0, &out, 1, &h) == 1 && h.Sequence == 1 && out == Pat[3],
+          "piece wrap: a pending frame with the last read sequence is readable");
+    CHECK(RdcuVdReadFrame(Inst, 0, &out, 1, &h) == RDCUCL_E_BUSY, "piece wrap: repeated sequence is read once");
+    Teardown();
+}
+#endif
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuvdtcBody)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* A leaked scan count would also hang later cases at Stop or detach. */
+    TestStopDuringScan();
     TestFormats();
     TestShort();
     TestOverrun();
@@ -3063,6 +6346,21 @@ RDCU_TEST_MAIN_VOID(rdcuvdtcBody)
     TestDeviceResetDuringBulkStop();
     TestVideoGap();
     TestBulkLostEnd();
+    TestBulkMiddleLossDef(RDCUCL_E_IO);
+    TestBulkMiddleLossDef(RDCUCL_E_STALL);
+    TestBulkSplitLossDef(0, 0);
+    TestBulkSplitLossDef(1, 0);
+    TestBulkSplitLossDef(3, 0);
+    TestBulkSplitLossDef(1, 1);
+    TestBulkSkipEndsDef();
+    TestBulkShortCompletionDef(512);
+    TestBulkShortCompletionDef(0);
+    TestBulkSkipUnalignedDef();
+    TestBulkStopResetDef();
+    TestBulkStallDuringStopDef();
+    TestDeviceResetDuringBulkStopDef();
+    TestVideoGapDef();
+    TestBulkLostEndDef();
     TestStream();
     TestOrder();
     TestControls();
@@ -3073,6 +6371,85 @@ RDCU_TEST_MAIN_VOID(rdcuvdtcBody)
     TestProbeMore();
     TestStill();
     TestStillMore();
+    TestHostQueue();
+    TestHostXferMax();
+    TestPlan();
+    TestRestartPlan();
+    TestLongQueueOrder();
+    TestPieces();
+    TestPieceJpeg();
+    TestBulkLoss();
+    TestBulkLossBoundary();
+    TestBulkLossEmpty();
+    TestIsoLossEmptyEof();
+    TestLossAfterEof(1);
+    TestLossAfterEof(0);
+    TestFixedFid(0);
+    TestFixedFid(1);
+    TestFrameBasedLoss(0);
+    TestFrameBasedLoss(1);
+    TestFrameBasedLossWithinFid();
+    TestResetBeforePlan();
+    TestRetryAlternateZero();
+    TestRetryOpenCleanup();
+    TestFullSplitBulkLoss();
+    TestBulkUnlearnedHeader();
+    TestBulkPacketEnd();
+    TestWireCamera();
+    TestUvcBulkFrame(640, 480, 614400UL, UVC_PAYLOAD);
+    TestUvcBulkFrame(640, 480, 614400UL, 20480);
+    TestUvcBulkFrame(640, 480, 614400UL, 4096);
+    TestUvcBulkFrame(160, 120, 38400UL, UVC_PAYLOAD);
+    TestUvcBulkFrame(160, 120, 38400UL, 20480);
+    TestUvcBulkFrame(160, 120, 38400UL, 16384);
+    TestUvcBulkFrame(160, 120, 38400UL, 4096);
+    TestBulkSplitBoundaries();
+    TestLossMarksAtStart();
+    TestWirePartialStart();
+    TestWireFullPayloads(CAMERA_PAYLOAD_UNEVEN);
+    TestWireFullPayloads(5 * CAMERA_PACKET);
+    TestWireOverrun();
+    TestWireEofSpill(0, 0);
+    TestWireEofSpill(1, 0);
+    TestWireEofSpill(0, 1);
+    TestWireEofSpill(1, 1);
+    TestWireEofSpill(0, 2);
+    TestWireEofSpill(1, 2);
+    TestResetDuringHaltClear();
+    TestBulkPipeReset();
+    TestBulkLostWorkScan();
+    TestPlanLifetime();
+    TestBulkRestartReset();
+    TestRestartFailureDuringReset();
+    TestRecoveryBeforeResetBegin();
+    TestSecondResetAtRecovery();
+    TestBulkRanAfterReset();
+    TestBulkRefusedFirstSubmit();
+    TestBulkSubmitGeneration();
+    TestBulkStopBeforeRestoreWork();
+    TestBulkStartClearsSearch();
+    TestMalformedHeader(0);
+    TestMalformedHeader(1);
+    TestHeaderFields();
+    TestIsoQueueGap(1, 1);
+    TestIsoQueueGap(0, 1);
+    TestIsoQueueGap(0, 0);
+    TestIsoStartFrames();
+    TestLossBeforeFirstHeader();
+    TestBulkFalseProof();
+    TestDefaultBulkRestart();
+    TestDefaultBulkFraming();
+    TestReadWhileRestoreOwed();
+    TestAlternateRetryGate();
+    TestDefaultHostRecoveryGates();
+#ifdef RDCUVD_HOST_TEST
+    TestBulkHostStartErrors();
+    TestBulkHostStartDeadline();
+    TestBulkPaceAndErrors();
+    TestEmptyFrameErrors(0);
+    TestEmptyFrameErrors(1);
+    TestPieceSequenceWrap();
+#endif
     printf("rdcuvdtc: %d checks, %d failures\n", Checks, Fails);
     return Fails ? 1 : 0;
 }

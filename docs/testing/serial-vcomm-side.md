@@ -471,6 +471,34 @@ child `829E0094E37592D400` and COM3 over an upgrade from an older build.
 
 Not read in a guest: a MosChip adapter.
 
+## One-packet receive slots and the shared identity (tasks 9.8 to 9.10)
+
+Emulator readings, one run each, with the x86 `rdcuser.sys` built from the
+sources of `ccebbdb6` (SHA-256
+`5226f703ee4599fc40b82497839a1cff80d281bdc7841dc7451392efa194a9a5`; the
+full build's image at that commit differs from it in the link time and the
+checksum alone) and the unchanged `rdcusrpd.vxd`
+(`2c12136d9f3ce7e1078610a3a3ad98d7b79068bf69dd92b21c501830de836d6c`). The
+Windows 95 runs read both hashes in the guest, and the result file of each
+other run holds them.
+
+- **Windows 95, RTM and OSR2,** under rdc-winwdm 1.6, installed by
+  rdc-usb-windows' Setup from a build of its 0.2.0.0 package with this image in
+  place of the package's. A first installation with an FTDI adapter passed 47
+  checks on RTM and 46 on OSR2. An upgrade from 0.1.9.0 with a CDC-ACM
+  adapter installed passed 52 and 51. In each: one Ports child, COM3 at the
+  first plug, after a replug and after a restart, 4,096 bytes returned at
+  9600 and at 115200, and after the uninstall no adapter or
+  Ports devnode, no COM entry, and none of the serial files and INF copies.
+- **Windows 98 SE and ME,** Windows' own UHCI drivers: the stock run passed
+  its 92 checks on each, 16-bit program and two CDC-ACM adapters without a
+  serial number included.
+- **Windows 98 SE, the CH340 model without a serial number:** 47 checks
+  passed.
+
+Not read: Windows 98 first edition with this image, a real adapter, and a
+stream at high rates.
+
 ## MosChip sibling Ports children
 
 The VCOMM host fake reports four UARTs on one nonzero USB interface.

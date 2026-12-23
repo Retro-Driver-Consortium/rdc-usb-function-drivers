@@ -33,6 +33,11 @@
  *     its values used as checked (question 662);
  *   - hosted disk discovery and lettering use the slot's media generation
  *     and refresh the class geometry after synthetic capacity (section 11.3);
+ *   - a slot's CD or DVD drive is served by the CD class loaded late, or
+ *     by a CD class alias, its device found by its SCSI address and given a
+ *     letter for as long as the drive is in the slot; the CD class's devices
+ *     are marked for verification as the disk class's are (section 11.3,
+ *     task 5.11);
  *   - not carried: the page lists (the unit core takes an address,
  *     record 0016, section 19), the Windows 2000 and XP branches, the
  *     control device's eject (NtCtlEject) (question 663).
@@ -658,7 +663,7 @@ enum NtScanState {
     NtScanOff, NtScanReady, NtScanQueued, NtScanRunning, NtScanRunningAgain
 };
 static enum NtScanState NtScan;        /* under the slot gate after Begin */
-enum { NtScanDisk = 1, NtScanLoad = 2 };
+enum { NtScanDisk = 1, NtScanLoad = 2, NtScanCd = 4 };
 static ULONG NtScanWork;              /* pending reasons, under the slot gate */
 /* Allow the boot Software hive to appear between class load attempts. */
 #define NT_HIVE_RETRY_MS 2000UL
@@ -671,18 +676,43 @@ static ULONG NtHiveWaitStart;
 static ULONG NtHiveWaitNext;
 static UCHAR NtSkipLogged[NT_DISKS_MAX];
 #define NT_CLASS_ALIAS_LEAF L"RdcUsbDiskClassAlias"
-/* Use the volatile HARDWARE hive. A volatile subkey under Services
- * makes the NT 3.50 and 3.51 loader trap at the next boot (record 0098). */
-#define NT_CLASS_ALIAS_KEY_BASE L"\\Registry\\Machine\\Hardware\\" NT_CLASS_ALIAS_LEAF
-static ULONG NtAliasNumber;
-static BOOLEAN NtAliasLoaded;
-static WCHAR NtAliasOwner[48];
+#define NT_CD_ALIAS_LEAF    L"RdcUsbCdClassAlias"
+/* Where the alias service key is made depends on the class (record 0098).
+ * Scsidisk (NT 3.1 to 3.51): the volatile HARDWARE hive, because a volatile
+ * subkey under Services makes the NT 3.50 and 3.51 loader trap at the next
+ * boot. Disk (NT 4.0): Services, where NT 4.0 loaded the alias before;
+ * with the key under HARDWARE its alias load answered C0000034h. Its loader
+ * starts with a volatile Services subkey. */
+#define NT_CLASS_ALIAS_KEY_HARDWARE L"\\Registry\\Machine\\Hardware\\" NT_CLASS_ALIAS_LEAF
+#define NT_CLASS_ALIAS_KEY_SERVICES \
+    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" NT_CLASS_ALIAS_LEAF
+/* The CD class's alias keys stand where the disk class's of the same
+   version stand: Scsicdrm's under HARDWARE, Cdrom's under Services. */
+#define NT_CD_ALIAS_KEY_HARDWARE L"\\Registry\\Machine\\Hardware\\" NT_CD_ALIAS_LEAF
+#define NT_CD_ALIAS_KEY_SERVICES \
+    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\" NT_CD_ALIAS_LEAF
+/* A class's aliases for this boot: the number the next takes, how many
+   are retained and, for an alias written without ObjectName, the name of
+   each retained alias's driver object. The disk class retains one; the CD
+   class one for each load that served a slot, at most one for each slot. */
+#define NT_ALIASES_MAX SCSI_MAX_SLOTS
+typedef struct NtAliasState {
+    ULONG Number;
+    ULONG Loaded;
+    WCHAR Owner[NT_ALIASES_MAX][48];
+} NT_ALIAS_STATE;
+static NT_ALIAS_STATE NtDiskAlias, NtCdAlias;
 static UCHAR NtAliasVacant[NT_DISKS_MAX];
+#define NT_CDROMS_MAX 64
+static UCHAR NtCdLate[NT_CDROMS_MAX];     /* the CdRom numbers a load of ours made: only the scan thread writes */
+static BOOLEAN NtCdfsWanted;              /* the CD file system still to be loaded: only the scan thread writes */
+static UCHAR NtCdServed[SCSI_MAX_SLOTS];  /* 1 + the CdRom number last logged serving each slot */
+static UCHAR NtDiskTarget[NT_DISKS_MAX];  /* 1 + the target last logged for each late disk */
 static ULONG NtScanErrors;            /* only the active attempt writes this */
 enum {
     NtScanNoDisk = 1, NtScanNoIrp = 2, NtScanNoThread = 4,
     NtScanVersionRead = 8, NtScanVersionMalformed = 16, NtScanVersionUnsupported = 32,
-    NtScanAliasNoDisk = 64
+    NtScanAliasNoDisk = 64, NtScanCdAliasFull = 128
 };
 
 /* rdc-winwdm record 0056. Kept local so the storage image needs no
@@ -769,6 +799,10 @@ static void NtArrived(PVOID Fe, RDCUMS_UNIT *Unit)
             NtMakeChild(Fe, Unit, (ULONG)slot);
         }
         NtQueueRescan(NtScanDisk | NtScanLoad);
+    } else if (ui.Type == 5) {
+        /* a CD or DVD drive: the CD class's devices looked for, the class
+           loaded for it (record 0029, section 11.3) */
+        NtQueueRescan(NtScanCd);
     }
     if (took) {
         r->Held = FALSE;
@@ -842,17 +876,18 @@ void RdcuMsNtTurn(void)
     NtGateTake(NULL);
     NtRunner = &NtSelf;
     RdcuMsSlService();
-    if (NtHiveWait) {
+    /* A pass that runs decides whether the wait goes on (NtRescan). */
+    if (NtHiveWait && NtScan == NtScanReady) {
         now = RdcuClClockMs();
         if ((LONG)(now - NtHiveWaitNext) >= 0) {
             if (!NtHiveWaitSlow && now - NtHiveWaitStart >= NT_HIVE_WAIT_MS) {
                 NtHiveWaitSlow = TRUE;
                 RdcuClUtLog(RDCUCL_UT_INFO,
                             "rdcumsnp: Software hive still not loaded after 120 s; "
-                            "disk class load retried every 30 s while a disk is present\n");
+                            "storage class load retried every 30 s while a disk or CD drive is present\n");
             }
             NtHiveWaitNext = now + (NtHiveWaitSlow ? NT_HIVE_SLOW_RETRY_MS : NT_HIVE_RETRY_MS);
-            NtQueueRescan(NtScanDisk | NtScanLoad);
+            NtQueueRescan(NtScanDisk | NtScanLoad | NtScanCd);
         }
     }
     queued = (BOOLEAN)(NtScan == NtScanQueued);
@@ -1046,25 +1081,42 @@ static void NtQueueRescan(ULONG Work)
 
 /* Only the port and a snapshot of slot readiness survive this check.
    The slot gate must be free when Disk calls back into our dispatch. */
-static BOOLEAN NtScanReadyNow(void)
+static BOOLEAN NtSlotsOfType(UCHAR Type, UCHAR *Present)
 {
     SCSI_SLOT_INFO slot;
     ULONG i;
     BOOLEAN ready = FALSE;
 
+    if (Present != NULL) {
+        RdcuClUtSet(Present, 0, SCSI_MAX_SLOTS);
+    }
     NtGateTake(NULL);
     NtRunner = &NtSelf;
     if (NtBegun && NtPort != NULL) {
         for (i = 0; i < UsbScsiSlotCount; i++) {
             UsbScsiGetSlot((int)i, &slot);
-            if (slot.Present && slot.DevIndex != 0xFF && slot.DeviceType == 0) {
+            if (slot.Present && slot.DevIndex != 0xFF && slot.DeviceType == Type) {
                 ready = TRUE;
-                break;
+                if (Present == NULL) {
+                    break;
+                }
+                Present[i] = TRUE;
             }
         }
     }
     NtGateGive();
     return ready;
+}
+
+static BOOLEAN NtScanReadyNow(void)
+{
+    return NtSlotsOfType(0, NULL);
+}
+
+/* A CD or DVD drive (type 5) in a slot, as the CD class claims it. */
+static BOOLEAN NtCdReadyNow(void)
+{
+    return NtSlotsOfType(5, NULL);
 }
 
 static void NtPartitionName(WCHAR *Path, ULONG Disk, ULONG Part)
@@ -1091,14 +1143,14 @@ static BOOLEAN NtIsClassDisk(PUNICODE_STRING Owner)
 {
     UNICODE_STRING disk, scsidisk, alias;
 
-    RtlInitUnicodeString(&alias, NtAliasOwner);
+    RtlInitUnicodeString(&alias, NtDiskAlias.Owner[0]);
 
     RtlInitUnicodeString(&disk, L"\\Driver\\Disk");
     RtlInitUnicodeString(&scsidisk, L"\\Driver\\Scsidisk");
     return (BOOLEAN)(Owner->Buffer != NULL &&
                      (RtlEqualUnicodeString(Owner, &disk, TRUE) ||
                      RtlEqualUnicodeString(Owner, &scsidisk, TRUE) ||
-                      (NtAliasLoaded && NtAliasOwner[0] != 0 &&
+                      (NtDiskAlias.Loaded != 0 && NtDiskAlias.Owner[0][0] != 0 &&
                        RtlEqualUnicodeString(Owner, &alias, TRUE))));
 }
 
@@ -1173,20 +1225,46 @@ typedef struct NtClassService {
     const WCHAR *File;
     BOOLEAN UseObjectName;
     const char *Name;
+    const WCHAR *AliasKey;
+    const WCHAR *AliasLink;         /* the drivers directory's link for the alias's image path */
+    const WCHAR *AliasDriver;       /* an alias's driver object when it has no ObjectName */
+    const char *Label;              /* the class in the log lines: disk or CD */
+    const char *Unit;               /* what a load waits for */
+    BOOLEAN (*Ready)(void);
+    NT_ALIAS_STATE *Alias;
+    const WCHAR *Setting;           /* a DWORD of the service the class reads from its registry path, or NULL */
 } NT_CLASS_SERVICE;
 
 #define NT_CLASS_DIRECTORY L"\\SystemRoot\\System32\\Drivers"
 #define NT_CLASS_ALIAS     L"\\Device\\RdcUsbDiskClassImage"
+#define NT_CD_ALIAS        L"\\Device\\RdcUsbCdClassImage"
 
 static const NT_CLASS_SERVICE NtDiskService = {
     L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk",
     L"\\Driver\\Disk", NT_CLASS_DIRECTORY L"\\disk.sys",
-    L"\\disk.sys", TRUE, "Disk"
+    L"\\disk.sys", TRUE, "Disk", NT_CLASS_ALIAS_KEY_SERVICES,
+    NT_CLASS_ALIAS, L"\\Driver\\" NT_CLASS_ALIAS_LEAF, "disk", "a disk", NtScanReadyNow, &NtDiskAlias, NULL
 };
 static const NT_CLASS_SERVICE NtScsidiskService = {
     L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsidisk",
     L"\\Driver\\Scsidisk", NT_CLASS_DIRECTORY L"\\scsidisk.sys",
-    L"\\scsidisk.sys", FALSE, "Scsidisk"
+    L"\\scsidisk.sys", FALSE, "Scsidisk", NT_CLASS_ALIAS_KEY_HARDWARE,
+    NT_CLASS_ALIAS, L"\\Driver\\" NT_CLASS_ALIAS_LEAF, "disk", "a disk", NtScanReadyNow, &NtDiskAlias, NULL
+};
+/* The CD class of each version (record 0029, section 11.3): NT 4.0's cdrom.sys
+   over CLASS2.SYS, NT 3.1 to 3.51's scsicdrm.sys. Neither alias writes
+   ObjectName: the running class can hold \Driver\Cdrom or \Driver\Scsicdrm. */
+static const NT_CLASS_SERVICE NtCdromService = {
+    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Cdrom",
+    L"\\Driver\\Cdrom", NT_CLASS_DIRECTORY L"\\cdrom.sys",
+    L"\\cdrom.sys", FALSE, "Cdrom", NT_CD_ALIAS_KEY_SERVICES,
+    NT_CD_ALIAS, L"\\Driver\\" NT_CD_ALIAS_LEAF, "CD", "a CD drive", NtCdReadyNow, &NtCdAlias, L"Autorun"
+};
+static const NT_CLASS_SERVICE NtScsicdrmService = {
+    L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsicdrm",
+    L"\\Driver\\Scsicdrm", NT_CLASS_DIRECTORY L"\\scsicdrm.sys",
+    L"\\scsicdrm.sys", FALSE, "Scsicdrm", NT_CD_ALIAS_KEY_HARDWARE,
+    NT_CD_ALIAS, L"\\Driver\\" NT_CD_ALIAS_LEAF, "CD", "a CD drive", NtCdReadyNow, &NtCdAlias, NULL
 };
 
 static BOOLEAN NtScsidisk31;
@@ -1262,25 +1340,22 @@ static NTSTATUS NtReadDiskClassVersion(const NT_CLASS_SERVICE **Selected, BOOLEA
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected, BOOLEAN *HiveMissing)
+/* The installed service, loaded as it stands: never enabled or changed. */
+static NTSTATUS NtLoadClassService(const NT_CLASS_SERVICE *Service)
 {
-    const NT_CLASS_SERVICE *service;
     UNICODE_STRING key;
     ULONG start, type;
     NTSTATUS st;
 
-    st = NtReadDiskClassVersion(&service, HiveMissing);
-    if (!NT_SUCCESS(st)) {
-        return st;
-    }
-    RtlInitUnicodeString(&key, service->Key);
+    RtlInitUnicodeString(&key, Service->Key);
     st = NtClassServiceValue(&key, L"Start", &start);
     if (!NT_SUCCESS(st)) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s service Start unavailable (%x)\n", service->Name, (unsigned)st);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s service Start unavailable (%x)\n",
+                    Service->Label, Service->Name, (unsigned)st);
         return st;
     }
     if (start == 4) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s service disabled\n", service->Name);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s service disabled\n", Service->Label, Service->Name);
         return STATUS_INVALID_PARAMETER;
     }
     st = NtClassServiceValue(&key, L"Type", &type);
@@ -1288,16 +1363,30 @@ static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected, BOOLEAN *Hive
         st = STATUS_INVALID_PARAMETER;
     }
     if (!NT_SUCCESS(st)) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s service unusable (%x)\n", service->Name, (unsigned)st);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s service unusable (%x)\n",
+                    Service->Label, Service->Name, (unsigned)st);
         return st;
     }
-    if (!NtScanReadyNow()) {
+    if (!Service->Ready()) {
         return STATUS_NO_SUCH_DEVICE;
     }
-    *Selected = service;
     st = ZwLoadDriver(&key);
-    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class %s load status %08lx\n", service->Name, (unsigned long)st);
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: %s class %s load status %08lx\n",
+                Service->Label, Service->Name, (unsigned long)st);
     return st;
+}
+
+static NTSTATUS NtLoadDiskClass(const NT_CLASS_SERVICE **Selected, BOOLEAN *HiveMissing)
+{
+    const NT_CLASS_SERVICE *service;
+    NTSTATUS st;
+
+    st = NtReadDiskClassVersion(&service, HiveMissing);
+    if (!NT_SUCCESS(st)) {
+        return st;
+    }
+    *Selected = service;
+    return NtLoadClassService(service);
 }
 
 /* A configured replacement belongs to its service. Only the inbox
@@ -1334,7 +1423,8 @@ static BOOLEAN NtClassAliasDefault(HANDLE Key, const WCHAR *ValueName,
     return FALSE;
 }
 
-static NTSTATUS NtClassAliasValue(HANDLE Key, const WCHAR *Name, ULONG Type, PVOID Data, ULONG Bytes)
+static NTSTATUS NtClassAliasValue(const NT_CLASS_SERVICE *Service, HANDLE Key, const WCHAR *Name,
+                                  ULONG Type, PVOID Data, ULONG Bytes)
 {
     UNICODE_STRING name;
     char value[16];
@@ -1344,7 +1434,7 @@ static NTSTATUS NtClassAliasValue(HANDLE Key, const WCHAR *Name, ULONG Type, PVO
     st = ZwSetValueKey(Key, &name, 0, Type, Data, Bytes);
     (void)NtNarrowName(&name, value, sizeof(value));
     RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                "rdcumsnp: disk class alias %s status %08lx\n", value, (unsigned long)st);
+                "rdcumsnp: %s class alias %s status %08lx\n", Service->Label, value, (unsigned long)st);
     return st;
 }
 
@@ -1353,42 +1443,59 @@ static NTSTATUS NtLoadClassAlias(const NT_CLASS_SERVICE *Service)
     WCHAR aliasKey[96], aliasLink[48], aliasImage[64];
     WCHAR *end;
     const WCHAR *file;
+    NT_ALIAS_STATE *alias = Service->Alias;
     UNICODE_STRING key, link, dir, image, owner;
     OBJECT_ATTRIBUTES attrs;
-    ULONG disposition, type = 1, start = 3, errorControl = 0;
+    ULONG disposition, type = 1, start = 3, errorControl = 0, setting = 0;
     HANDLE handle;
     NTSTATUS st, cleanup;
-    BOOLEAN imageDefault, ownerDefault, retryName = FALSE;
+    BOOLEAN imageDefault, ownerDefault, haveSetting = FALSE, retryName = FALSE;
 
+    if (alias->Loaded >= NT_ALIASES_MAX) {
+        if (NtFirstScanError(NtScanCdAliasFull)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s alias not made: %u aliases retained\n",
+                        Service->Label, Service->Name, (unsigned)alias->Loaded);
+        }
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
     RtlInitUnicodeString(&key, Service->Key);
     InitializeObjectAttributes(&attrs, &key, OBJ_CASE_INSENSITIVE, NULL, NULL);
     st = ZwOpenKey(&handle, KEY_QUERY_VALUE, &attrs);
     if (!NT_SUCCESS(st)) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s alias native key open status %08lx\n",
-                    Service->Name, (unsigned long)st);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s alias native key open status %08lx\n",
+                    Service->Label, Service->Name, (unsigned long)st);
         return st;
     }
     imageDefault = NtClassAliasDefault(handle, L"ImagePath", Service->Image, TRUE);
     ownerDefault = NtClassAliasDefault(handle, L"ObjectName", Service->Owner, FALSE);
     (void)ZwClose(handle);
     if (!imageDefault) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s alias refused by native ImagePath\n", Service->Name);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s alias refused by native ImagePath\n",
+                    Service->Label, Service->Name);
         return STATUS_NOT_SUPPORTED;
     }
     if (!ownerDefault) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class %s alias refused by native ObjectName\n", Service->Name);
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class %s alias refused by native ObjectName\n",
+                    Service->Label, Service->Name);
         return STATUS_NOT_SUPPORTED;
     }
-    if (!NtScanReadyNow()) {
-        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class %s alias deferred until a disk is present\n", Service->Name);
+    /* The user's setting as it stands now, for the key this load makes; an
+       absent one is left to the class's default. No key of an earlier load
+       is used again, so no older copy of it is either. */
+    if (Service->Setting != NULL) {
+        haveSetting = (BOOLEAN)NT_SUCCESS(NtClassServiceValue(&key, Service->Setting, &setting));
+    }
+    if (!Service->Ready()) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: %s class %s alias deferred until %s is present\n",
+                    Service->Label, Service->Name, Service->Unit);
         return STATUS_NO_SUCH_DEVICE;
     }
-    if (NtAliasNumber == 0) {
-        RtlInitUnicodeString(&key, NT_CLASS_ALIAS_KEY_BASE);
-        RtlInitUnicodeString(&link, NT_CLASS_ALIAS);
+    if (alias->Number == 0) {
+        RtlInitUnicodeString(&key, Service->AliasKey);
+        RtlInitUnicodeString(&link, Service->AliasLink);
     } else {
-        MakeName(aliasKey, NT_CLASS_ALIAS_KEY_BASE, NtAliasNumber);
-        MakeName(aliasLink, NT_CLASS_ALIAS, NtAliasNumber);
+        MakeName(aliasKey, Service->AliasKey, alias->Number);
+        MakeName(aliasLink, Service->AliasLink, alias->Number);
         RtlInitUnicodeString(&key, aliasKey);
         RtlInitUnicodeString(&link, aliasLink);
     }
@@ -1399,71 +1506,80 @@ static NTSTATUS NtLoadClassAlias(const NT_CLASS_SERVICE *Service)
     InitializeObjectAttributes(&attrs, &key, OBJ_CASE_INSENSITIVE, NULL, NULL);
     st = ZwCreateKey(&handle, KEY_SET_VALUE | DELETE, &attrs, 0, NULL, REG_OPTION_VOLATILE, &disposition);
     RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                "rdcumsnp: disk class alias key create status %08lx\n", (unsigned long)st);
+                "rdcumsnp: %s class alias key create status %08lx\n", Service->Label, (unsigned long)st);
     if (!NT_SUCCESS(st)) {
         return st;
     }
     if (disposition != REG_CREATED_NEW_KEY) {
-        NtAliasNumber++;
+        alias->Number++;
         (void)ZwClose(handle);
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: disk class alias key already exists\n");
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: %s class alias key already exists\n", Service->Label);
         return STATUS_OBJECT_NAME_COLLISION;
     }
     RtlInitUnicodeString(&image, aliasImage);
     RtlInitUnicodeString(&owner, Service->Owner);
-    st = NtClassAliasValue(handle, L"Type", REG_DWORD, &type, sizeof(type));
+    st = NtClassAliasValue(Service, handle, L"Type", REG_DWORD, &type, sizeof(type));
     if (NT_SUCCESS(st)) {
-        st = NtClassAliasValue(handle, L"Start", REG_DWORD, &start, sizeof(start));
+        st = NtClassAliasValue(Service, handle, L"Start", REG_DWORD, &start, sizeof(start));
     }
     if (NT_SUCCESS(st)) {
-        st = NtClassAliasValue(handle, L"ErrorControl", REG_DWORD, &errorControl, sizeof(errorControl));
+        st = NtClassAliasValue(Service, handle, L"ErrorControl", REG_DWORD, &errorControl, sizeof(errorControl));
     }
     if (NT_SUCCESS(st)) {
-        st = NtClassAliasValue(handle, L"ImagePath", REG_SZ, image.Buffer, image.MaximumLength);
+        st = NtClassAliasValue(Service, handle, L"ImagePath", REG_SZ, image.Buffer, image.MaximumLength);
     }
     if (NT_SUCCESS(st) && Service->UseObjectName) {
-        st = NtClassAliasValue(handle, L"ObjectName", REG_SZ, owner.Buffer, owner.MaximumLength);
+        st = NtClassAliasValue(Service, handle, L"ObjectName", REG_SZ, owner.Buffer, owner.MaximumLength);
+    }
+    if (NT_SUCCESS(st) && haveSetting) {
+        /* logged when it fails; the class loads without it */
+        (void)NtClassAliasValue(Service, handle, Service->Setting, REG_DWORD, &setting, sizeof(setting));
     }
     RtlInitUnicodeString(&dir, NT_CLASS_DIRECTORY);
     if (NT_SUCCESS(st)) {
         st = IoCreateSymbolicLink(&link, &dir);
         retryName = (BOOLEAN)(st == STATUS_OBJECT_NAME_COLLISION);
         RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                    "rdcumsnp: disk class alias link create status %08lx\n", (unsigned long)st);
+                    "rdcumsnp: %s class alias link create status %08lx\n", Service->Label, (unsigned long)st);
         if (NT_SUCCESS(st)) {
             st = STATUS_NO_SUCH_DEVICE;
-            if (NtScanReadyNow()) {
+            if (Service->Ready()) {
                 st = ZwLoadDriver(&key);
             }
             RdcuClUtLog(NT_SUCCESS(st) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                        "rdcumsnp: disk class alias %s result %08lx\n", Service->Name, (unsigned long)st);
+                        "rdcumsnp: %s class alias %s result %08lx\n", Service->Label, Service->Name,
+                        (unsigned long)st);
             if (st == STATUS_SUCCESS) {
-                NtAliasLoaded = TRUE;
                 if (!Service->UseObjectName) {
-                    if (NtAliasNumber == 0) {
-                        RdcuClUtCopy(NtAliasOwner, L"\\Driver\\" NT_CLASS_ALIAS_LEAF,
-                                     sizeof(L"\\Driver\\" NT_CLASS_ALIAS_LEAF));
+                    WCHAR *name = alias->Owner[alias->Loaded];
+
+                    if (alias->Number == 0) {
+                        RtlInitUnicodeString(&owner, Service->AliasDriver);
+                        RdcuClUtCopy(name, owner.Buffer, owner.MaximumLength);
                     } else {
-                        MakeName(NtAliasOwner, L"\\Driver\\" NT_CLASS_ALIAS_LEAF, NtAliasNumber);
+                        MakeName(name, Service->AliasDriver, alias->Number);
                     }
                 }
-                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class alias retained for this boot\n");
+                alias->Loaded++;
+                /* the next alias of the class takes the next names */
+                alias->Number++;
+                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: %s class alias retained for this boot\n", Service->Label);
                 (void)ZwClose(handle);
                 return st;
             }
             cleanup = IoDeleteSymbolicLink(&link);
             retryName = (BOOLEAN)!NT_SUCCESS(cleanup);
             RdcuClUtLog(NT_SUCCESS(cleanup) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                        "rdcumsnp: disk class alias link delete status %08lx\n",
+                        "rdcumsnp: %s class alias link delete status %08lx\n", Service->Label,
                         (unsigned long)cleanup);
         }
     }
     cleanup = ZwDeleteKey(handle);
     RdcuClUtLog(NT_SUCCESS(cleanup) ? RDCUCL_UT_INFO : RDCUCL_UT_ERR,
-                "rdcumsnp: disk class alias key delete status %08lx\n", (unsigned long)cleanup);
+                "rdcumsnp: %s class alias key delete status %08lx\n", Service->Label, (unsigned long)cleanup);
     (void)ZwClose(handle);
     if (!NT_SUCCESS(cleanup) || retryName) {
-        NtAliasNumber++;
+        alias->Number++;
     }
     return st;
 }
@@ -1502,11 +1618,12 @@ static NTSTATUS NtDiskControl(PFILE_OBJECT File, PDEVICE_OBJECT Disk, ULONG Code
 
 static UCHAR NtLateDisks[NT_DISKS_MAX]; /* only the scan thread writes these */
 typedef struct NtLetter {
-    ULONG Disk;
+    ULONG Disk;                 /* HarddiskN, or CdRomN for a CD letter */
     ULONG Part;
     PVOID Object;
     ULONG Slot;
-    ULONG MediaGen;
+    ULONG MediaGen;             /* a partition's medium; a CD letter outlives its media */
+    BOOLEAN Cd;
 } NT_LETTER;
 static NT_LETTER NtLetters[NT_LETTERS];
 static KSPIN_LOCK NtLetterLock; /* the scan writes, the volume thread snapshots */
@@ -1537,6 +1654,34 @@ static BOOLEAN NtSlotMedium(ULONG Slot, PULONG Gen)
     return NtSlotState(Slot, Gen, NULL);
 }
 
+/* The slot holds a CD or DVD drive, with or without a medium. */
+static BOOLEAN NtSlotCd(ULONG Slot)
+{
+    SCSI_SLOT_INFO info;
+    BOOLEAN live = FALSE;
+
+    NtGateTake(NULL);
+    NtRunner = &NtSelf;
+    if (NtBegun && NtPort != NULL && Slot < UsbScsiSlotCount) {
+        UsbScsiGetSlot((int)Slot, &info);
+        live = (BOOLEAN)(info.Present && info.DevIndex != 0xFF && info.DeviceType == 5);
+    }
+    NtGateGive();
+    return live;
+}
+
+/* A letter stays while what it names stays in its slot: a partition's
+   medium, a CD letter's drive (an eject or a new medium keeps it). */
+static BOOLEAN NtLetterLive(const NT_LETTER *Link)
+{
+    ULONG gen;
+
+    if (Link->Cd) {
+        return NtSlotCd(Link->Slot);
+    }
+    return (BOOLEAN)(NtSlotMedium(Link->Slot, &gen) && gen == Link->MediaGen);
+}
+
 static void NtForgetLetter(NT_LETTER *Link)
 {
     PVOID object;
@@ -1556,7 +1701,7 @@ static void NtCleanLetters(void)
     WCHAR path[] = L"\\DosDevices\\C:";
     UNICODE_STRING name;
     OBJECT_ATTRIBUTES attrs;
-    ULONG i, gen;
+    ULONG i;
     NTSTATUS st;
     HANDLE handle;
     PVOID object;
@@ -1569,7 +1714,7 @@ static void NtCleanLetters(void)
     for (i = 0; i < NT_LETTERS; i++) {
         NT_LETTER *link = &NtLetters[i];
 
-        if (link->Object == NULL || (NtSlotMedium(link->Slot, &gen) && gen == link->MediaGen)) {
+        if (link->Object == NULL || NtLetterLive(link)) {
             continue;
         }
         path[12] = (WCHAR)(L'C' + i);
@@ -1599,8 +1744,13 @@ static void NtCleanLetters(void)
                 st = NtLinkRoutines.MakeTemporary(handle);
                 (void)ZwClose(handle);
                 if (NT_SUCCESS(st)) {
-                    RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: released from Harddisk%u Partition%u\n",
-                                (unsigned)path[12], (unsigned)link->Disk, (unsigned)link->Part);
+                    if (link->Cd) {
+                        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: released from CdRom%u\n",
+                                    (unsigned)path[12], (unsigned)link->Disk);
+                    } else {
+                        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: released from Harddisk%u Partition%u\n",
+                                    (unsigned)path[12], (unsigned)link->Disk, (unsigned)link->Part);
+                    }
                     NtForgetLetter(link);
                 } else {
                     RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot delete DOS letter %c: (%x)\n",
@@ -1615,43 +1765,24 @@ static void NtCleanLetters(void)
     }
 }
 
-static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIVER_OBJECT Owner)
+#define NT_LETTER_STALE  NT_LETTERS         /* what the letter would name left its slot */
+#define NT_LETTER_FAILED (NT_LETTERS + 1)   /* refused, and logged */
+#define NT_LETTER_NONE   (NT_LETTERS + 2)   /* every letter taken */
+
+/* The first free letter, C to Z, made to Target and kept as Record says;
+   the record is looked at again before each letter is tried. The create
+   both claims the name and identifies the object it created. */
+static ULONG NtMakeLetter(PUNICODE_STRING Target, const NT_LETTER *Record)
 {
-    WCHAR path[] = L"\\DosDevices\\C:", part[64];
-    UNICODE_STRING name, target;
+    WCHAR path[] = L"\\DosDevices\\C:";
+    UNICODE_STRING name;
     OBJECT_ATTRIBUTES attrs;
-    ULONG i, current;
+    ULONG i;
     KIRQL irql;
     NTSTATUS st;
-    PFILE_OBJECT file;
-    PDEVICE_OBJECT device, partition;
     HANDLE handle;
     PVOID object = NULL;
 
-    if (NtLinkRoutines.Create == NULL) {
-        return;
-    }
-    for (i = 0; i < NT_LETTERS; i++) {
-        if (NtLetters[i].Object != NULL && NtLetters[i].Part == Part && NtLetters[i].Disk == Disk) {
-            return;
-        }
-    }
-    if (!NtSlotMedium(Slot, &current) || current != Gen) {
-        return;
-    }
-    NtPartitionName(part, Disk, Part);
-    RtlInitUnicodeString(&target, part);
-    st = IoGetDeviceObjectPointer(&target, FILE_READ_ATTRIBUTES, &file, &device);
-    if (!NT_SUCCESS(st)) {
-        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot open Harddisk%u Partition%u for a DOS letter (%x)\n",
-                    (unsigned)Disk, (unsigned)Part, (unsigned)st);
-        return;
-    }
-    partition = file->DeviceObject;
-    if (partition->DriverObject != Owner || file->FileName.Length != 0) {
-        ObDereferenceObject(file);
-        return;
-    }
     RtlInitUnicodeString(&name, path);
     InitializeObjectAttributes(&attrs, &name, OBJ_CASE_INSENSITIVE | OBJ_PERMANENT, NULL, NULL);
     for (i = 0; i < NT_LETTERS; i++) {
@@ -1660,13 +1791,11 @@ static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIV
         if (link->Object != NULL) {
             continue;
         }
-        if (!NtSlotMedium(Slot, &current) || current != Gen) {
-            ObDereferenceObject(file);
-            return;
+        if (!NtLetterLive(Record)) {
+            return NT_LETTER_STALE;
         }
         path[12] = (WCHAR)(L'C' + i);
-        /* The create both claims the name and identifies the object it created. */
-        st = NtLinkRoutines.Create(&handle, DELETE, &attrs, &target);
+        st = NtLinkRoutines.Create(&handle, DELETE, &attrs, Target);
         if (st == STATUS_OBJECT_NAME_COLLISION) {
             continue;
         }
@@ -1682,26 +1811,69 @@ static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIV
             }
             (void)ZwClose(handle);
         }
-        ObDereferenceObject(file);
         if (st != STATUS_SUCCESS) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot create DOS letter %c: (%x)\n",
                         (unsigned)path[12], (unsigned)st);
-            return;
+            return NT_LETTER_FAILED;
         }
         KeAcquireSpinLock(&NtLetterLock, &irql);
-        link->Disk = Disk;
-        link->Part = Part;
-        link->Slot = Slot;
-        link->MediaGen = Gen;
+        *link = *Record;
         link->Object = object;
         KeReleaseSpinLock(&NtLetterLock, irql);
-        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: assigned to Harddisk%u Partition%u\n",
-                    (unsigned)path[12], (unsigned)Disk, (unsigned)Part);
+        return i;
+    }
+    return NT_LETTER_NONE;
+}
+
+static void NtLinkPartition(ULONG Disk, ULONG Part, ULONG Slot, ULONG Gen, PDRIVER_OBJECT Owner)
+{
+    WCHAR part[64];
+    UNICODE_STRING target;
+    NT_LETTER record;
+    ULONG i;
+    NTSTATUS st;
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device, partition;
+
+    if (NtLinkRoutines.Create == NULL) {
         return;
     }
+    for (i = 0; i < NT_LETTERS; i++) {
+        if (NtLetters[i].Object != NULL && !NtLetters[i].Cd && NtLetters[i].Part == Part &&
+            NtLetters[i].Disk == Disk) {
+            return;
+        }
+    }
+    RdcuClUtSet(&record, 0, sizeof(record));
+    record.Disk = Disk;
+    record.Part = Part;
+    record.Slot = Slot;
+    record.MediaGen = Gen;
+    if (!NtLetterLive(&record)) {
+        return;
+    }
+    NtPartitionName(part, Disk, Part);
+    RtlInitUnicodeString(&target, part);
+    st = IoGetDeviceObjectPointer(&target, FILE_READ_ATTRIBUTES, &file, &device);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: cannot open Harddisk%u Partition%u for a DOS letter (%x)\n",
+                    (unsigned)Disk, (unsigned)Part, (unsigned)st);
+        return;
+    }
+    partition = file->DeviceObject;
+    if (partition->DriverObject != Owner || file->FileName.Length != 0) {
+        ObDereferenceObject(file);
+        return;
+    }
+    i = NtMakeLetter(&target, &record);
     ObDereferenceObject(file);
-    RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no free DOS letter for Harddisk%u Partition%u\n",
-                (unsigned)Disk, (unsigned)Part);
+    if (i < NT_LETTERS) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: assigned to Harddisk%u Partition%u\n",
+                    (unsigned)('C' + i), (unsigned)Disk, (unsigned)Part);
+    } else if (i == NT_LETTER_NONE) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no free DOS letter for Harddisk%u Partition%u\n",
+                    (unsigned)Disk, (unsigned)Part);
+    }
 }
 
 static BOOLEAN NtLetterType(PPARTITION_INFORMATION Part)
@@ -1826,6 +1998,11 @@ static void NtReadLetters(ULONG N, PFILE_OBJECT File, PDEVICE_OBJECT Disk)
                     (unsigned)addr.TargetId, (unsigned)addr.Lun);
         return;
     }
+    if (NtDiskTarget[N] != addr.TargetId + 1) {
+        NtDiskTarget[N] = (UCHAR)(addr.TargetId + 1);
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: Harddisk%u is SCSI port %u target %u\n",
+                    (unsigned)N, (unsigned)addr.PortNumber, (unsigned)addr.TargetId);
+    }
     if (!NtSlotState(addr.TargetId, &gen, &placeholderSeen)) {
         return;
     }
@@ -1941,37 +2118,35 @@ static PFILE_OBJECT NtFindClassDisk(PDEVICE_OBJECT *Disk, UCHAR *Vacant, const c
     return file;
 }
 
-static void NtSetHiveWait(BOOLEAN HiveMissing)
+static void NtSetHiveWait(void)
 {
-    NtGateTake(NULL);
-    if (HiveMissing) {
-        ULONG now = RdcuClClockMs();
+    ULONG now = RdcuClClockMs();
 
-        if (!NtHiveWait) {
-            NtHiveWait = TRUE;
-            NtHiveWaitSlow = FALSE;
-            NtHiveWaitStart = now;
-            RdcuClUtLog(RDCUCL_UT_INFO,
-                        "rdcumsnp: Software hive not loaded; disk class load retried every 2 s for the first 120 s\n");
-        }
-        NtHiveWaitNext = now + (NtHiveWaitSlow ? NT_HIVE_SLOW_RETRY_MS : NT_HIVE_RETRY_MS);
-    } else {
-        NtHiveWait = FALSE;
+    NtGateTake(NULL);
+    if (!NtHiveWait) {
+        NtHiveWait = TRUE;
+        NtHiveWaitSlow = FALSE;
+        NtHiveWaitStart = now;
+        RdcuClUtLog(RDCUCL_UT_INFO,
+                    "rdcumsnp: Software hive not loaded; storage class load retried every 2 s for the first 120 s\n");
     }
+    NtHiveWaitNext = now + (NtHiveWaitSlow ? NT_HIVE_SLOW_RETRY_MS : NT_HIVE_RETRY_MS);
     NtGateGive();
 }
 
-static void NtEndHiveWait(BOOLEAN NoDisk)
+static void NtEndHiveWait(BOOLEAN NoUnit)
 {
     NtGateTake(NULL);
-    if (NtHiveWait && NoDisk) {
-        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk class load wait cancelled, no disk present\n");
+    if (NtHiveWait && NoUnit) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: storage class load wait cancelled, no disk or CD drive present\n");
     }
     NtHiveWait = FALSE;
     NtGateGive();
 }
 
-static void NtRescan(ULONG Work)
+/* The disk work of a pass: TRUE when it needs the Software hive, which is
+   not loaded yet. */
+static BOOLEAN NtRescanDisk(ULONG Work)
 {
     PFILE_OBJECT file;
     PDEVICE_OBJECT disk;
@@ -1982,32 +2157,26 @@ static void NtRescan(ULONG Work)
     BOOLEAN dispatched, hiveMissing = FALSE;
     const NT_CLASS_SERVICE *service = NULL;
 
-    /* A removal can queue only letter cleanup and still end the wait. */
     if (!NtScanReadyNow()) {
-        NtEndHiveWait(TRUE);
-        return;
+        return FALSE;
     }
-    if (!(Work & NtScanDisk)) {
-        return;
-    }
-    if (NtAliasLoaded) {
+    if (NtDiskAlias.Loaded != 0) {
         vacant = NtAliasVacant;
         file = NtFindClassDisk(&disk, vacant, "retained disk class lookup");
     } else {
         RdcuClUtSet(vacant, 0, sizeof(initiallyVacant));
         file = NtFindClassDisk(&disk, vacant, NULL);
     }
-    if (file == NULL && !NtAliasLoaded) {
+    if (file == NULL && NtDiskAlias.Loaded == 0) {
         if (NtFirstScanError(NtScanNoDisk)) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no SCSI class disk to rescan\n");
         }
         if (!(Work & NtScanLoad)) {
-            return;
+            return FALSE;
         }
         st = NtLoadDiskClass(&service, &hiveMissing);
-        NtSetHiveWait(hiveMissing);
         if (!(st == STATUS_SUCCESS || st == STATUS_IMAGE_ALREADY_LOADED)) {
-            return;
+            return hiveMissing;
         }
         file = NtFindClassDisk(&disk, vacant, "disk class load");
         if (file == NULL && st == STATUS_IMAGE_ALREADY_LOADED) {
@@ -2021,28 +2190,22 @@ static void NtRescan(ULONG Work)
         }
         if (file != NULL) {
             RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: SCSI class disk found after disk class load\n");
-        } else if (!NtAliasLoaded) {
+        } else if (NtDiskAlias.Loaded == 0) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no SCSI class disk after disk class load\n");
         }
     } else if (file != NULL && !NtVersionKnown) {
         (void)NtReadDiskClassVersion(&service, &hiveMissing);
     }
     if (file == NULL) {
-        if (NtAliasLoaded && NtFirstScanError(NtScanAliasNoDisk)) {
+        if (NtDiskAlias.Loaded != 0 && NtFirstScanError(NtScanAliasNoDisk)) {
             RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: disk alias loaded, waiting for a class disk\n");
         }
-        return;
+        return hiveMissing;
     }
     /* A pull during the lookup may have removed every real disk unit. */
     if (!NtScanReadyNow()) {
-        NtEndHiveWait(TRUE);
         ObDereferenceObject(file);
-        return;
-    }
-    if (hiveMissing) {
-        NtSetHiveWait(TRUE);
-    } else {
-        NtEndHiveWait(FALSE);
+        return FALSE;
     }
     st = NtDiskControl(file, disk, IOCTL_DISK_FIND_NEW_DEVICES, NULL, 0, &bytes, &dispatched);
     ObDereferenceObject(file);
@@ -2059,7 +2222,7 @@ static void NtRescan(ULONG Work)
         }
     }
     if (hiveMissing) {
-        return;
+        return TRUE;
     }
     for (n = 0; n < NT_DISKS_MAX; n++) {
         if (NtLateDisks[n] && NT_SUCCESS(NtOpenPartition(n, 0, &file, &disk))) {
@@ -2068,6 +2231,269 @@ static void NtRescan(ULONG Work)
             }
             ObDereferenceObject(file);
         }
+    }
+    return FALSE;
+}
+
+/* ------------------------------------------------------------------ */
+/* The CD class loaded late (record 0029, section 11.3; task 5.11)      */
+/* ------------------------------------------------------------------ */
+
+/* The CD classes name each device \Device\CdRom<n>, n the configuration's
+   CD-ROM count, and raise the count only once the device is made, so the
+   names in use run from CdRom0 with no gap; the lookup ends at the first
+   name not found, and at NT_CDROMS_MAX. */
+
+static BOOLEAN NtIsCdClass(PUNICODE_STRING Owner)
+{
+    UNICODE_STRING name;
+    ULONG i;
+
+    if (Owner->Buffer == NULL) {
+        return FALSE;
+    }
+    RtlInitUnicodeString(&name, NtCdromService.Owner);
+    if (RtlEqualUnicodeString(Owner, &name, TRUE)) {
+        return TRUE;
+    }
+    RtlInitUnicodeString(&name, NtScsicdrmService.Owner);
+    if (RtlEqualUnicodeString(Owner, &name, TRUE)) {
+        return TRUE;
+    }
+    for (i = 0; i < NtCdAlias.Loaded && i < NT_ALIASES_MAX; i++) {
+        RtlInitUnicodeString(&name, NtCdAlias.Owner[i]);
+        if (RtlEqualUnicodeString(Owner, &name, TRUE)) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* A letter for CdRomN, which serves Slot: none when one is already held
+   for it; made while the slot holds the drive; released when the drive
+   leaves the slot (NtCleanLetters), kept over an eject or a new medium. */
+static void NtLinkCd(ULONG N, ULONG Slot)
+{
+    WCHAR path[32];
+    UNICODE_STRING target;
+    NT_LETTER record;
+    ULONG i;
+
+    if (NtLinkRoutines.Create == NULL) {
+        return;
+    }
+    for (i = 0; i < NT_LETTERS; i++) {
+        if (NtLetters[i].Object != NULL && NtLetters[i].Cd && NtLetters[i].Disk == N) {
+            return;
+        }
+    }
+    RdcuClUtSet(&record, 0, sizeof(record));
+    record.Disk = N;
+    record.Slot = Slot;
+    record.Cd = TRUE;
+    MakeName(path, L"\\Device\\CdRom", N);
+    RtlInitUnicodeString(&target, path);
+    i = NtMakeLetter(&target, &record);
+    if (i < NT_LETTERS) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: DOS letter %c: assigned to CdRom%u\n",
+                    (unsigned)('C' + i), (unsigned)N);
+    } else if (i == NT_LETTER_NONE) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no free DOS letter for CdRom%u\n", (unsigned)N);
+    }
+}
+
+/* The CD class devices on this port: each asked for its SCSI address,
+   one at this port's path 0, LUN 0 and a slot's target serving that slot.
+   One made by a load of ours (a number from Late on, kept in NtCdLate) is
+   lettered while the slot holds a CD drive; the system letters those its
+   own start of the class made. Served is filled and Count takes the names
+   in use; TRUE when a slot in Present has no device. */
+static BOOLEAN NtFindCdDevices(const UCHAR *Present, UCHAR *Served, ULONG Late, ULONG *Count)
+{
+    WCHAR path[32];
+    UNICODE_STRING name;
+    PFILE_OBJECT file;
+    PDEVICE_OBJECT device, cd;
+    SCSI_ADDRESS addr;
+    ULONG n, i, bytes;
+    BOOLEAN missing = FALSE;
+    NTSTATUS st;
+
+    RdcuClUtSet(Served, 0, SCSI_MAX_SLOTS);
+    for (n = 0; n < NT_CDROMS_MAX; n++) {
+        MakeName(path, L"\\Device\\CdRom", n);
+        RtlInitUnicodeString(&name, path);
+        st = IoGetDeviceObjectPointer(&name, FILE_READ_ATTRIBUTES, &file, &device);
+        if (st == STATUS_OBJECT_NAME_NOT_FOUND || st == STATUS_OBJECT_PATH_NOT_FOUND) {
+            break;
+        }
+        if (!NT_SUCCESS(st)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: CdRom%u open status %08lx\n", (unsigned)n, (unsigned long)st);
+            continue;
+        }
+        cd = file->DeviceObject;
+        if (!NtIsCdClass(&cd->DriverObject->DriverName)) {
+            ObDereferenceObject(file);
+            continue;
+        }
+        if (n >= Late) {
+            NtCdLate[n] = TRUE;
+        }
+        /* A mounted volume can answer the open; the address is the class device's. */
+        if (device->DeviceType == FILE_DEVICE_CD_ROM_FILE_SYSTEM) {
+            device = cd;
+        }
+        RdcuClUtSet(&addr, 0, sizeof(addr));
+        st = NtDiskControl(file, device, IOCTL_SCSI_GET_ADDRESS, &addr, sizeof(addr), &bytes, NULL);
+        if (!NT_SUCCESS(st) || bytes != sizeof(addr) || addr.Length != sizeof(addr)) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: CdRom%u SCSI address unreadable (%08lx), bytes %u length %u\n",
+                        (unsigned)n, (unsigned long)st, (unsigned)bytes, (unsigned)addr.Length);
+        } else if (addr.PortNumber == NtPortNumber && addr.PathId == 0 && addr.Lun == 0 &&
+                   addr.TargetId < UsbScsiSlotCount) {
+            i = addr.TargetId;
+            Served[i] = TRUE;
+            if (NtCdServed[i] != n + 1) {
+                NtCdServed[i] = (UCHAR)(n + 1);
+                RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: CdRom%u serves slot %u (SCSI port %u target %u)\n",
+                            (unsigned)n, (unsigned)i, (unsigned)addr.PortNumber, (unsigned)addr.TargetId);
+            }
+            if (Present[i] && NtCdLate[n]) {
+                NtLinkCd(n, i);
+            }
+        }
+        ObDereferenceObject(file);
+    }
+    *Count = n;
+    for (i = 0; i < UsbScsiSlotCount; i++) {
+        if (Present[i] && !Served[i]) {
+            missing = TRUE;
+        }
+    }
+    return missing;
+}
+
+/* The CD file system, for the first CD device of the boot when a load of
+   the side's made it. The system's recognizer (Cdfs_Rec on NT 3.1, Fs_Rec
+   later) starts with the system and registers for CD volumes only when the
+   configuration counts a CD drive then; without it nothing loads Cdfs and
+   the drive's letter leads to no volume. The recognizer loads the service
+   whatever its Start value, 4 as installed, and so does this (record 0029,
+   section 11.3). */
+#define NT_CDFS_TYPE 2UL                /* a file system driver */
+
+static void NtLoadCdfs(void)
+{
+    UNICODE_STRING key;
+    ULONG type = 0;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&key, L"\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Cdfs");
+    st = NtClassServiceValue(&key, L"Type", &type);
+    if (NT_SUCCESS(st) && type != NT_CDFS_TYPE) {
+        st = STATUS_INVALID_PARAMETER;
+    }
+    if (NT_SUCCESS(st)) {
+        st = ZwLoadDriver(&key);
+    }
+    if (st == STATUS_IMAGE_ALREADY_LOADED || st == STATUS_SUCCESS) {
+        NtCdfsWanted = FALSE;
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: CD file system load status %08lx\n", (unsigned long)st);
+    } else {
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: CD file system not loaded (%08lx)\n", (unsigned long)st);
+    }
+}
+
+/* A CD drive in a slot no CD class device serves: the CD class of the
+   installed version loaded as its service stands, and, when its image is
+   already loaded (running for another drive, or left by a load that found
+   none), a CD alias (record 0029, section 11.3; record 0098). TRUE when
+   it needs the Software hive, which is not loaded yet. */
+static BOOLEAN NtRescanCd(void)
+{
+    UCHAR present[SCSI_MAX_SLOTS], served[SCSI_MAX_SLOTS];
+    const NT_CLASS_SERVICE *disk = NULL, *service;
+    BOOLEAN hiveMissing = FALSE;
+    NTSTATUS st;
+    ULONG i, count;
+    BOOLEAN first, unserved;
+
+    if (!NtSlotsOfType(5, present)) {
+        return FALSE;
+    }
+    unserved = NtFindCdDevices(present, served, NT_CDROMS_MAX, &count);
+    /* a load that failed on an earlier pass, whichever drive arrived now */
+    if (NtCdfsWanted) {
+        NtLoadCdfs();
+    }
+    if (!unserved) {
+        return FALSE;
+    }
+    first = (BOOLEAN)(count == 0);
+    st = NtReadDiskClassVersion(&disk, &hiveMissing);
+    if (!NT_SUCCESS(st)) {
+        return hiveMissing;
+    }
+    service = disk == &NtDiskService ? &NtCdromService : &NtScsicdrmService;
+    st = NtLoadClassService(service);
+    if (st != STATUS_SUCCESS && st != STATUS_IMAGE_ALREADY_LOADED) {
+        return FALSE;
+    }
+    /* the file system before the letter that leads to it */
+    if (st == STATUS_SUCCESS && first) {
+        NtCdfsWanted = TRUE;
+        NtLoadCdfs();
+    }
+    /* Only a load that succeeded made the devices it is followed by. The
+       drive may leave during a load: its device is found and noted all the
+       same, for the next drive in its slot. */
+    (void)NtSlotsOfType(5, present);
+    if (NtFindCdDevices(present, served, st == STATUS_SUCCESS ? count : NT_CDROMS_MAX, &count) &&
+        st == STATUS_IMAGE_ALREADY_LOADED) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcumsnp: CD class image already loaded, a CD drive unserved\n");
+        if (NtLoadClassAlias(service) == STATUS_SUCCESS) {
+            if (first) {
+                NtCdfsWanted = TRUE;
+                NtLoadCdfs();
+            }
+            (void)NtSlotsOfType(5, present);
+            (void)NtFindCdDevices(present, served, count, &count);
+        }
+    }
+    for (i = 0; i < UsbScsiSlotCount; i++) {
+        if (present[i] && !served[i]) {
+            RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: no CD class device for slot %u\n", (unsigned)i);
+        }
+    }
+    return FALSE;
+}
+
+static void NtRescan(ULONG Work)
+{
+    BOOLEAN waiting, missing = FALSE;
+
+    /* A removal can queue only letter cleanup and still end the wait. */
+    if (!NtScanReadyNow() && !NtCdReadyNow()) {
+        NtEndHiveWait(TRUE);
+        return;
+    }
+    /* One wait serves both classes: a pass during it does the work of both,
+       and it goes on only while one of them still needs the hive. */
+    NtGateTake(NULL);
+    waiting = NtHiveWait;
+    NtGateGive();
+    if (waiting && Work != 0) {
+        Work |= NtScanDisk | NtScanLoad | NtScanCd;
+    }
+    if (Work & NtScanDisk) {
+        missing = NtRescanDisk(Work);
+    }
+    if ((Work & NtScanCd) && NtRescanCd()) {
+        missing = TRUE;
+    }
+    if (missing) {
+        NtSetHiveWait();
+    } else if (waiting && Work != 0) {
+        NtEndHiveWait((BOOLEAN)(!NtScanReadyNow() && !NtCdReadyNow()));
     }
 }
 
@@ -2087,7 +2513,7 @@ static VOID NtScanThread(PVOID Context)
 {
     ULONG work = (ULONG)(ULONG_PTR)Context;
 
-    if ((work & NtScanDisk) && NtLinkRoutines.Create == NULL &&
+    if ((work & (NtScanDisk | NtScanCd)) && NtLinkRoutines.Create == NULL &&
         !RdcuMsNtLinkRoutines(&NtLinkRoutines) && !NtLinkDiscoveryLogged) {
         NtLinkDiscoveryLogged = TRUE;
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcumsnp: native DOS link routines unavailable\n");
@@ -2200,7 +2626,8 @@ static void NoteClassDevice(ULONG Slot, PIRP Irp)
     }
     up = IoGetCurrentIrpStackLocation(Irp) + 1;
     d = up->DeviceObject;
-    if (d == NULL || d == NtPort || d->DeviceType != FILE_DEVICE_DISK || d->DriverObject == NULL) {
+    if (d == NULL || d == NtPort || (d->DeviceType != FILE_DEVICE_DISK && d->DeviceType != FILE_DEVICE_CD_ROM) ||
+        d->DriverObject == NULL) {
         return;
     }
     KeAcquireSpinLock(&ClassLock, &irql);
@@ -2959,7 +3386,7 @@ static NTSTATUS NtLockPartition(NT_CHILD *Child, ULONG Disk, ULONG Part, const N
     volume->Part = Part;
     volume->Letter = 0;
     for (i = 0; i < NT_LETTERS; i++) {
-        if (Letters[i].Object != NULL && Letters[i].Slot == Child->Slot &&
+        if (Letters[i].Object != NULL && !Letters[i].Cd && Letters[i].Slot == Child->Slot &&
             Letters[i].Disk == Disk && Letters[i].Part == Part) {
             volume->Letter = (unsigned)'C' + i;
             break;
@@ -3058,7 +3485,7 @@ static NTSTATUS NtLockDiskVolumes(NT_CHILD *Child)
 lockLetters:
     /* The scan can assign letters to extents that Disk reports without a number. */
     for (i = 0; i < NT_LETTERS && NT_SUCCESS(st); i++) {
-        if (letters[i].Object != NULL && letters[i].Slot == Child->Slot) {
+        if (letters[i].Object != NULL && !letters[i].Cd && letters[i].Slot == Child->Slot) {
             st = NtLockPartition(Child, letters[i].Disk, letters[i].Part, letters);
         }
     }
@@ -3705,6 +4132,7 @@ static long NtBegin(PVOID Driver, PVOID Path)
     NtUasClass.Work = NtWorkUas;
 #endif
     UsbScsiInit();
+    UsbScsiSplitSlots();
     UsbScsiPlaceholder(RDCUMS_NT_PARTS);
     st = NtPortCreate((PDRIVER_OBJECT)Driver);
     if (!NT_SUCCESS(st)) {
@@ -3712,9 +4140,12 @@ static long NtBegin(PVOID Driver, PVOID Path)
     }
     NtStorageUpdate = NtFindStorageService();
     RdcuClUtSet(NtSkipLogged, 0, sizeof(NtSkipLogged));
-    NtAliasNumber = 0;
-    NtAliasLoaded = FALSE;
-    NtAliasOwner[0] = 0;
+    RdcuClUtSet(&NtDiskAlias, 0, sizeof(NtDiskAlias));
+    RdcuClUtSet(&NtCdAlias, 0, sizeof(NtCdAlias));
+    RdcuClUtSet(NtCdServed, 0, sizeof(NtCdServed));
+    RdcuClUtSet(NtCdLate, 0, sizeof(NtCdLate));
+    NtCdfsWanted = FALSE;
+    RdcuClUtSet(NtDiskTarget, 0, sizeof(NtDiskTarget));
     NtScanErrors = 0;
     NtScsidisk31 = FALSE;
     NtVersionKnown = FALSE;

@@ -1,21 +1,23 @@
 # USB serial ports
 
-`rdcuser.sys`: USB serial adapters (CDC-ACM devices, and FTDI, Prolific PL2303, Silicon Labs CP210x, WCH CH340 and CH341, MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar XR21V141x bridges) as COM ports. On Windows 95, rdc-winwdm 1.6 or later loads it through `WINWDM.386`; it is installed there by rdc-usb-windows, not from this kit alone. For a later release, rdc-winwdm loads it through `WDMHOST.SYS` on Windows NT 3.1 to 4.0. Windows 98 first edition, Second Edition and ME load it through its installation file `rdcuser9.inf`, which turns the VCOMM side on; keep `rdcusrpd.vxd` beside it. On x86 Windows 2000 and XP, `rdcuser2.inf` installs the listed MosChip-family bridges and supplies a manual model for other adapters. The x86 package contains `rdcuser.sys`, `rdcuser2.inf` and `rdcuserc.inf`. Stage `rdcuserc.inf` from the same folder before installing the adapter so Windows can install the serial ports as they appear.
+`rdcuser.sys`: USB serial adapters (CDC-ACM devices, and FTDI, Prolific PL2303, Silicon Labs CP210x, WCH CH340 and CH341, MCT U232, Belkin and Peracom, ARK3116, OTi6858, Fintek F81232, MosChip and Exar XR21V141x bridges) as COM ports. On Windows 95, rdc-winwdm 1.6 or later loads it through `WINWDM.386`; it is installed there by rdc-usb-windows, not from this kit alone. For a later release, rdc-winwdm loads it through `WDMHOST.SYS` on Windows NT 3.1 to 4.0. Windows 98 first edition, Second Edition and ME load it through its installation file `rdcuser9.inf`, which turns the VCOMM side on; keep `rdcusrpd.vxd` beside it. On x86 Windows 2000 and XP, `rdcuser2.inf` installs the listed MosChip-family bridges and supplies a manual model for other adapters. The x86 package contains `rdcuser.sys`, `rdcuser2.inf` and `rdcuserc.inf`. Stage `rdcuserc.inf` from the same folder before installing the adapter so Windows can install the serial ports as they appear. For Windows XP x64 and 64-bit Windows Vista and 7, an rdc-usb-windows package that carries the 64-bit serial set has it in `USBDRV\serial\nt-x64`: the 64-bit `rdcuser.sys`, both installation files and the catalog `rdcuser.cat`. Its Setup then offers the set, and the two installation files do there what they do on x86. On 64-bit Vista and 7 the driver needs Test Mode.
 
 | System | What it gives the system |
 |---|---|
-| Windows NT 3.1 to 4.0 (release 2) | Each port as a COM port: the device `\Device\RdcuSerial<n>`, the name `COM<m>` (the lowest free number from `RdcUsbSerialMinPort`), and its value under `HKEY_LOCAL_MACHINE\HARDWARE\DEVICEMAP\SERIALCOMM`, where terminal programs look for ports. A port is opened by one program at a time. When the adapter is removed, its COM name is free again at once; a program that still has the port open sees its reads, writes and changes of the port's settings fail until it closes it |
+| Windows NT 3.1 to 4.0 (release 2) | Each port as a COM port: the device `\Device\RdcuSerial<n>`, the name `COM<m>`, and its value under `HKEY_LOCAL_MACHINE\HARDWARE\DEVICEMAP\SERIALCOMM`, where terminal programs look for ports. A port is opened by one program at a time. When the adapter is removed, its COM name is removed and a kept number stays reserved for it. A program that still has the port open sees its reads, writes and changes of the port's settings fail until it closes it |
 | Windows 95 with rdc-winwdm 1.6 or later, Windows 98 first edition, Second Edition and ME | With `RdcUsbSerialVcomm` 1, each channel appears under Ports and opens by its COM name through VCOMM. Each channel can be opened by one program at a time. Without the setting, the ports appear in the debugger's log only. |
-| Windows 2000 and XP, x86 | Device Manager lists the adapter under **Multi-port serial adapters** and its channels under **Ports (COM and LPT)**. Each channel opens by its own COM name. CDC-ACM devices use Windows' own `usbser.sys` through `rdcucdc.inf`. |
+| Windows 2000 and XP, x86; Windows XP x64 and 64-bit Windows Vista and 7 | Device Manager lists the adapter under **Multi-port serial adapters** and its channels under **Ports (COM and LPT)**. Each channel opens by its own COM name. CDC-ACM devices use Windows' own `usbser.sys` through `rdcucdc.inf`. |
+
+On the named-object NT path an adapter with a stable identity keeps its COM number when free. A new allocation uses the lowest free number from `RdcUsbSerialMinPort`. The driver stores one COM number per identified serial channel in the `RdcUsbSerialPorts` subkey under `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\WDMHOST` when hosted or `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\rdcuser` when loaded natively. The key stores driver state and keeps the number reserved while the adapter is absent. Delete one value to release its reservation, or delete the key to release all reservations. The change takes effect at the next adapter arrival. When rdc-usb-windows Setup removes the serial driver, it removes that driver's key as well. On a Windows NT 3.1 to 4.0 system that starts through the hosted drivers, Setup keeps the serial driver and its key. If the driver was installed without that Setup, delete the key after uninstalling to clear the assignments. Adapters of the same model with identical serial strings cannot be told apart, so arrival order decides which gets each number.
 
 A supported multi-port adapter provides one COM port per serial channel.
-Windows 2000 and XP, and the VCOMM Ports path on Windows 95, 98 and ME,
+Windows 2000, XP, XP x64 and 64-bit Vista and 7, and the VCOMM Ports path on Windows 95, 98 and ME,
 save a COM number for each channel. An adapter with a serial number
 keeps its channel assignments when moved to another USB socket. An adapter
 without one, or with one that cannot be read, is recognized in one of two
 ways:
 
-- On Windows 2000, XP and Windows 98 first edition, and on Windows 98
+- On Windows 2000, XP, XP x64, 64-bit Vista and 7 and Windows 98 first edition, and on Windows 98
   Second Edition and ME with the rdc-usb-windows drivers, by its USB
   socket. It keeps its COM numbers in the same socket and gets others in
   another socket.
@@ -81,5 +83,8 @@ plugging in the other adapter.
 |---|---|---|---|
 | `RdcUsbSerialMinPort` | 3 | 1 to 255 | The lowest COM number considered for a new assignment |
 | `RdcUsbSerialRxTransfers` | 8 | 1 to 16 | Reads from the adapter kept in flight for each port |
-| `RdcUsbSerialRxSize` | 4096 | 64 to 16384 | The bytes of each. A CDC-ACM device's reads are always one USB packet long, and on Windows 95, 98 and ME so are those of every adapter except an FTDI one. |
+| `RdcUsbSerialRxSize` | 4096 | 64 to 16384 | The bytes of each, and the memory set aside for each. A CDC-ACM device's reads are always one USB packet long, and on Windows 95, 98 and ME so are those of every adapter except an FTDI one; those ports set aside one USB packet a read and ignore this value. |
 | `RdcUsbSerialVcomm` | none | 1 | Windows 95, 98 and ME only: 1 gives the ports to VCOMM as COM ports; absent or any other value, they are not. Windows NT ignores it, whatever it holds |
+
+Where reads are one USB packet long, the data in flight for a port is at
+most `RdcUsbSerialRxTransfers` times the endpoint's maximum packet size.

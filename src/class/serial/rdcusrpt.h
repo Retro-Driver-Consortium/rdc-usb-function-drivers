@@ -203,8 +203,9 @@ struct RdcuClInst {
     BOOLEAN         SharedHandback, SharedDetached, SharedDisabled;
 };
 
-/* A bridge other than the FTDI reads RxSize bytes a request, not one packet:
-   set by the host before the first attach (rdcusrpt.c; record 0013, section 21). */
+/* A bridge other than the FTDI reads RdcUsbSerialRxSize bytes a request, not
+   one packet, and its receive slots are sized for that: set by the host
+   before the first attach (rdcusrpt.c, UcRxOnePacket; record 0013, section 21). */
 extern BOOLEAN RdcuSrLongBridgeRx;
 
 /* rdcusrpt.c. Contexts are rdcuclle.h's words; "lock not held" for all. */

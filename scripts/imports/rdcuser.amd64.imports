@@ -1,6 +1,9 @@
-# rdcuser.amd64.imports - what the amd64 rdcuser.sys (record 0038; the log side alone) may
-# import, for scripts/check-imports.ps1 -Amd64. Drafted from the image scripts/build-srfe.ps1
-# builds, which imports exactly these rows.
+# rdcuser.amd64.imports - what the amd64 rdcuser.sys may import, for scripts/check-imports.ps1
+# -Amd64: the front end, the serial core and the NT side with its Ports children, for
+# Windows XP x64 and Windows 7 x64 (record 0038, section 13). Drafted from the image
+# scripts/build-srfe.ps1 builds, which imports exactly these rows; each is in the
+# ntoskrnl.lib or hal.lib of WDK 7.1's lib\wnet\amd64 (the XP x64 and Server 2003 SP1
+# base) and of its lib\win7\amd64.
 hal.dll!KeStallExecutionProcessor
 ntoskrnl.exe!DbgPrint
 ntoskrnl.exe!ExAllocatePoolWithTag
@@ -8,32 +11,49 @@ ntoskrnl.exe!ExFreePool
 ntoskrnl.exe!IoAttachDeviceToDeviceStack
 ntoskrnl.exe!IoCancelIrp
 ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoCreateSymbolicLink
 ntoskrnl.exe!IoDeleteDevice
+ntoskrnl.exe!IoDeleteSymbolicLink
 ntoskrnl.exe!IoDetachDevice
 ntoskrnl.exe!IofCallDriver
 ntoskrnl.exe!IofCompleteRequest
+ntoskrnl.exe!IoGetDeviceProperty
 ntoskrnl.exe!IoInitializeIrp
+ntoskrnl.exe!IoInvalidateDeviceRelations
 ntoskrnl.exe!IoIsWdmVersionAvailable
 ntoskrnl.exe!IoOpenDeviceRegistryKey
+ntoskrnl.exe!IoReleaseCancelSpinLock
+ntoskrnl.exe!KeAcquireSpinLockAtDpcLevel
 ntoskrnl.exe!KeAcquireSpinLockRaiseToDpc
 ntoskrnl.exe!KeCancelTimer
 ntoskrnl.exe!KeClearEvent
 ntoskrnl.exe!KeDelayExecutionThread
 ntoskrnl.exe!KeInitializeDpc
 ntoskrnl.exe!KeInitializeEvent
+ntoskrnl.exe!KeInitializeTimer
 ntoskrnl.exe!KeInitializeTimerEx
 ntoskrnl.exe!KeInsertQueueDpc
 ntoskrnl.exe!KeReleaseSpinLock
+ntoskrnl.exe!KeReleaseSpinLockFromDpcLevel
 ntoskrnl.exe!KeSetEvent
 ntoskrnl.exe!KeSetTimer
 ntoskrnl.exe!KeWaitForMultipleObjects
 ntoskrnl.exe!KeWaitForSingleObject
 ntoskrnl.exe!ObfDereferenceObject
+ntoskrnl.exe!ObfReferenceObject
 ntoskrnl.exe!ObReferenceObjectByHandle
 ntoskrnl.exe!PoCallDriver
 ntoskrnl.exe!PoStartNextPowerIrp
 ntoskrnl.exe!PsCreateSystemThread
 ntoskrnl.exe!PsTerminateSystemThread
+ntoskrnl.exe!RtlDeleteRegistryValue
+ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!RtlQueryRegistryValues
+ntoskrnl.exe!RtlWriteRegistryValue
 ntoskrnl.exe!ZwClose
+ntoskrnl.exe!ZwEnumerateKey
+ntoskrnl.exe!ZwEnumerateValueKey
+ntoskrnl.exe!ZwOpenKey
 ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwSetValueKey
 ntoskrnl.exe!ZwWaitForSingleObject

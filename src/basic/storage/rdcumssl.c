@@ -33,6 +33,19 @@
  * returns: at the end of the attach for each unit in the order it arrived,
  * at the end of each unit's media work, so that the requests sent and the
  * system's notices keep WINUSB 1.4's order for each slot.
+ *
+ * Changed for the CD class's late load (design record 0029, section 11.3,
+ * roadmap task 5.11): a host may split the slots (UsbScsiSplitSlots, the
+ * side for NT 3.1 to 4.0 alone); the targets past the disk slots
+ * (UsbScsiDiskSlotCount) are then slots for the units that are not disks,
+ * which never take a disk slot. A disk slot that is empty answers as a removable
+ * disk and is claimed by the disk class at its scan, so a unit of another
+ * kind there would share its target with the disk class's device; a slot for
+ * other units that has never held one answers that no unit is there
+ * (peripheral qualifier 3, type 1Fh), so no class claims it, and keeps the
+ * type of its first unit from then on. WINUSB 1.4 put a unit of any kind in
+ * the first free slot and, after the first inquiry, no unit but a disk in a
+ * slot whose type was not fixed; so does a host that does not split them.
  */
 
 #include "rdcumssc.h"
@@ -88,6 +101,7 @@ typedef struct _SCSI_SLOT {
 } SCSI_SLOT;
 
 ULONG UsbScsiSlotCount = 4;
+ULONG UsbScsiDiskSlotCount;     /* 0 = not split; else slots 0 to this less one take disks, the rest other units */
 ULONG UsbScsiFixedMode;         /* Windows 2000 / XP: RemovableAsFixed */
 ULONG UsbScsiPollMs;            /* removable units polled at this interval, 0 = not (record 0009, change S1) */
 static ULONG PhParts;           /* NT 3.x / 4.0: partition devices prepared per slot, 0 = none */
@@ -151,6 +165,19 @@ static BOOLEAN IsDiskType(UCHAR t)
     return (BOOLEAN)(t == 0x00 || t == 0x07 || t == 0x0E);
 }
 
+/* A slot for the units that are not disks (the slots split) */
+static BOOLEAN SlotNotDisk(const SCSI_SLOT *s)
+{
+    return (BOOLEAN)(UsbScsiDiskSlotCount != 0 && (ULONG)(s - Slots) >= UsbScsiDiskSlotCount);
+}
+
+/* Such a slot, which no unit has held yet: no unit there for the class
+   drivers, its type not yet given */
+static BOOLEAN SlotUnused(const SCSI_SLOT *s)
+{
+    return (BOOLEAN)(SlotNotDisk(s) && !s->TypeFixed);
+}
+
 static void SlotInquiry(SCSI_SLOT *s, UCHAR *Out)
 {
     static const char vendor[8] = { 'U', 'S', 'B', ' ', ' ', ' ', ' ', ' ' };
@@ -169,7 +196,8 @@ static void SlotInquiry(SCSI_SLOT *s, UCHAR *Out)
         Out[34] = '0';
         Out[35] = ' ';
     }
-    Out[0] = s->Type;
+    /* peripheral qualifier 3, device type 1Fh: no unit is there */
+    Out[0] = (UCHAR)(SlotUnused(s) ? 0x7F : s->Type);
     Out[1] = (UCHAR)(s->Fixed ? 0x00 : 0x80);
     Out[2] = 2;
     Out[3] = 2;
@@ -538,7 +566,8 @@ void UsbScsiPlaceholder(ULONG Parts)
     for (i = 0; i < SCSI_MAX_SLOTS; i++) {
         BOOLEAN ready = SlReadyDisk(&Slots[i]);
 
-        Slots[i].Ph = (UCHAR)!ready;
+        /* only a disk slot shows a disk while it is empty */
+        Slots[i].Ph = (UCHAR)(!ready && !SlotNotDisk(&Slots[i]));
         Slots[i].PhDeferred = (UCHAR)ready;
         Slots[i].PhSeen = 0;
         Slots[i].PhAttention = 0;
@@ -902,6 +931,13 @@ void UsbScsiInit(void)
         n = SCSI_MAX_SLOTS;
     }
     UsbScsiSlotCount = n;
+    UsbScsiDiskSlotCount = 0;
+}
+
+void UsbScsiSplitSlots(void)
+{
+    UsbScsiDiskSlotCount = UsbScsiSlotCount;
+    UsbScsiSlotCount = SCSI_MAX_SLOTS;
 }
 
 void UsbScsiFreeze(void)
@@ -936,7 +972,7 @@ void UsbScsiGetSlot(int Slot, SCSI_SLOT_INFO *Info)
     }
     Info->Present = (UCHAR)(s->Present && !ui.Prepared);
     Info->PlaceholderSeen = s->PhSeen;
-    Info->DeviceType = s->Type;
+    Info->DeviceType = (UCHAR)(SlotUnused(s) ? 0x1F : s->Type);
     SlotInquiry(s, Info->Inquiry);
     Info->DevIndex = 0xFF;
     if (s->Present && s->Unit != NULL) {
@@ -1071,6 +1107,28 @@ int UsbScsiRemove(int Slot)
 /* The unit core's notices, and the attach's and detach's ends          */
 /* ------------------------------------------------------------------ */
 
+/* Whether a free slot may take a unit of type Want. The slots split: a
+   disk takes a disk slot, another unit a slot for the units that are not
+   disks, which keeps the type of its first (design record 0029, section
+   11.3). Not split: any slot until the class drivers have looked, then one
+   whose type they saw agrees. */
+static BOOLEAN SlotTakes(const SCSI_SLOT *c, UCHAR Want)
+{
+    if (UsbScsiDiskSlotCount != 0) {
+        if (IsDiskType(Want)) {
+            return (BOOLEAN)!SlotNotDisk(c);
+        }
+        return (BOOLEAN)(SlotNotDisk(c) && !(c->TypeFixed && c->Type != Want));
+    }
+    if (!Frozen) {
+        return TRUE;
+    }
+    if (IsDiskType(Want)) {
+        return (BOOLEAN)(!c->TypeFixed || IsDiskType(c->Type));
+    }
+    return (BOOLEAN)(c->TypeFixed && c->Type == Want);
+}
+
 /* A unit stands: placed into a slot, the one it held before by its
    identity or a free one; nothing is sent from here (its partitions are
    counted when the attach returns, RdcuMsSlAttachEnd) */
@@ -1083,31 +1141,25 @@ void RdcuMsUnitArrived(RDCUCL_HOST *Host, RDCUMS_UNIT *Unit)
     (void)Host;
     RdcuMsUnitInfo(Unit, &ui);
     for (i = 0; i < (int)UsbScsiSlotCount; i++) {
-        if (!Slots[i].Present && Slots[i].Used && Slots[i].Identity == ui.Identity) {
+        if (!Slots[i].Present && Slots[i].Used && Slots[i].Identity == ui.Identity &&
+            (UsbScsiDiskSlotCount == 0 || SlotTakes(&Slots[i], ui.Type))) {
             s = &Slots[i];
             break;
         }
     }
-    if (s == NULL) {
-        UCHAR want = ui.Type;
-        for (i = 0; i < (int)UsbScsiSlotCount; i++) {
-            SCSI_SLOT *c = &Slots[i];
-            if (c->Present) {
-                continue;
-            }
-            if (Frozen && c->TypeFixed && (IsDiskType(c->Type) != IsDiskType(want) || (!IsDiskType(want) && c->Type != want))) {
-                continue;
-            }
-            if (Frozen && !c->TypeFixed && !IsDiskType(want)) {
-                continue;
-            }
-            s = c;
-            break;
+    for (i = 0; s == NULL && i < (int)UsbScsiSlotCount; i++) {
+        if (!Slots[i].Present && SlotTakes(&Slots[i], ui.Type)) {
+            s = &Slots[i];
         }
     }
     if (s == NULL) {
-        UsbLog(LOG_ERR, "msc %u lun %u: no free disk slot (RdcUsbStorageMaxDisks=%u)\n", RdcuMsSlDevice(Host),
-               ui.Number, UsbScsiSlotCount);
+        if (UsbScsiDiskSlotCount == 0 || IsDiskType(ui.Type)) {
+            UsbLog(LOG_ERR, "msc %u lun %u: no free disk slot (RdcUsbStorageMaxDisks=%u)\n", RdcuMsSlDevice(Host),
+                   ui.Number, UsbScsiDiskSlotCount != 0 ? UsbScsiDiskSlotCount : UsbScsiSlotCount);
+        } else {
+            UsbLog(LOG_ERR, "msc %u lun %u: no free slot for a unit of type %u (%u slots for units that are not disks)\n",
+                   RdcuMsSlDevice(Host), ui.Number, (ULONG)ui.Type, UsbScsiSlotCount - UsbScsiDiskSlotCount);
+        }
         return;
     }
 
@@ -1117,7 +1169,7 @@ void RdcuMsUnitArrived(RDCUCL_HOST *Host, RDCUMS_UNIT *Unit)
     s->SenseValid = 0;
     if (!s->TypeFixed) {
         s->Type = ui.Type;
-        if (Frozen) {
+        if (Frozen || SlotNotDisk(s)) {
             s->TypeFixed = 1;
         }
     }

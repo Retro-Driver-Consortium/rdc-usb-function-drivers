@@ -105,13 +105,14 @@ typedef struct RdcuClInst UVC_DEV;
 typedef struct _UVC_XFER {
     struct RdcuClInst *U;
     RDCUCL_XFER X;
-    RDCUCL_ISO_PACKET Pkt[NPKT_HS];
+    RDCUCL_ISO_PACKET *Pkt;
     ULONG       NPkt;
     UCHAR      *Buf;
     ULONG       Size;
     UCHAR       Busy;
     UCHAR       Done;               /* completed and waiting its turn (question 835) */
     UCHAR       Queued;             /* asked for, waiting for the submitter */
+    BOOLEAN     IsoGap;             /* the lower edge held no transfer when this one was given */
     ULONG       Order;              /* its place in the order the transfers were given */
 } UVC_XFER;
 
@@ -140,17 +141,30 @@ struct RdcuClInst {
     BOOLEAN     Running, Stopping, Gone;
     BOOLEAN     Resetting, Want;    /* Want: a stream started and not stopped (question 836) */
     BOOLEAN     Kept;               /* a transfer stays the layer below's: no stream again, memory kept */
+    ULONG       AltRetryAt;
+    BOOLEAN     AltRetryArmed;
     RDCUCL_STATUS AltLast;          /* the last stop's selection of alternate 0, RDCUCL_OK when none was owed */
     WINUSB_VID_START Request;
     ULONG       ControlSet;
     LONG        ControlValue[32];
     RDCUCL_PIPE *Pipe;
-    UVC_XFER    X[NXFER];
+    RDCUVD_HOSTCFG HostCfg;
+    ULONG       Transfers;
+    UVC_XFER   *X;
+    UVC_XFER    DefaultX[NXFER];
+    RDCUCL_ISO_PACKET DefaultPkt[NXFER][NPKT_HS];
     ULONG       Pending;
     ULONG       Submitting;
+    ULONG       IsoHeld;            /* given to the lower edge, under the lock */
+    BOOLEAN     IsoGiven;           /* at least one accepted since this start */
+    ULONG       IsoSpanFrames;      /* transfer span rounded up to 1 ms frames */
+    ULONG       IsoNextFrame;       /* latest expected start, in assembly order */
+    BOOLEAN     IsoFrameKnown;
     BOOLEAN     Owned;              /* the stream's state held by an upward call, the detach or a reset */
     BOOLEAN     ResetOwns;          /* held by the reset running (question 835) */
     BOOLEAN     PipeLost;           /* a reset closed, or may have closed, the pipe while a call held the stream */
+    BOOLEAN     RetryStart;         /* a gate refused recovery before ResetBegin */
+    ULONG       RetryStartAt;
     BOOLEAN     RestoreOwed;        /* a reset found a call holding the stream: controls and stream owed */
     BOOLEAN     Opening;            /* a pipe is being opened */
     BOOLEAN     Submitter;          /* one context gives the transfers, the others ask it */
@@ -165,9 +179,15 @@ struct RdcuClInst {
     int         Fill, Ready, Read;
     ULONG       FillLen;
     UCHAR       Fid, FidValid, FillErr, FillOver, FillStill;
-    UCHAR       Gap;
+    BOOLEAN     BulkLost, BulkRan, BulkUnsure, BulkFailureCounted;
+    ULONG       BulkSkip;           /* default reader: bytes of a failed bulk payload still to discard */
+    UCHAR       BulkFailed;         /* default reader: a bulk transfer failed, the halt is cleared at stop */
+    BOOLEAN     BulkRetryArmed, HuntHeld, HdrVariable;
+    UCHAR       HuntFid, HdrLen, HdrFlags;
+    ULONG       BulkRetryAt, HuntLeft;
+    BOOLEAN     FidLost, LossOpen, FidErrorCounted, AfterEof;
     ULONG       ReadyLen, ReadySeq, ReadyFlags, ReadyTime, Seq;
-    ULONG       ReadSeq;
+    ULONG       ReadSeq, ReadLen;
     ULONG       FourCC;
     USHORT      Width, Height;
     ULONG       Interval;
@@ -175,8 +195,6 @@ struct RdcuClInst {
     UCHAR       Retry;
     UCHAR       DeferEof, PendingEof;
     ULONG       BulkPayload, PayloadLeft;
-    ULONG       BulkSkip;
-    UCHAR       BulkFailed;
 };
 
 /* ------------------------------------------------------------------ */
@@ -669,13 +687,37 @@ void RdcuVdInfo(RDCUCL_INST *u, WINUSB_CAMERA *Out)
 /* ------------------------------------------------------------------ */
 /* streaming                                                           */
 /* ------------------------------------------------------------------ */
+/* UVC Motion-JPEG (payload specification, section 2.2): the host needs the
+   JPEG stream through its EOI, even when the camera pads the payload. */
+static ULONG JpegLength(const UCHAR *p, ULONG len)
+{
+    ULONG first = len > 64 ? len - 64 : 0;
+    if (len < 4 || p[0] != 0xFF || p[1] != 0xD8) return 0;
+    while (len > first + 1) {
+        if (p[len - 2] == 0xFF && p[len - 1] == 0xD9) return len;
+        len--;
+    }
+    return 0;
+}
+
 static void FrameDone(UVC_DEV *u)
 {
     RDCUCL_TOKEN tok;
     int t;
-    if (u->FillLen == 0) { u->FillStill = 0; return; }
+    BOOLEAN ready = FALSE;
+    if (u->FillLen == 0) {
+        if (u->HostCfg.Pieces) goto clear;
+        u->FillStill = 0;
+        return;
+    }
     if (u->Expected && u->FillLen != u->Expected) u->FillErr = 1;
+    if (u->HostCfg.Pieces && u->FourCC == WINUSB_FCC_MJPG) {
+        ULONG len = JpegLength(u->Frame[u->Fill], u->FillLen);
+        if (len) u->FillLen = len;
+        else u->FillErr = 1;
+    }
     if (u->FillOver) u->FillErr = 1;
+    if (u->HostCfg.Pieces && (u->FillErr || u->FidLost)) goto clear;
     tok = RdcuClLock(u->Host);
     t = u->Ready;
     u->Ready = u->Fill;
@@ -687,11 +729,31 @@ static void FrameDone(UVC_DEV *u)
     RdcuClUnlock(u->Host, tok);
     u->Frames++;
     if (u->FillErr) u->Errors++;
+    ready = TRUE;
+clear:
+    /* A failed bulk transfer can have counted this frame already. */
+    if (u->HostCfg.Pieces && !ready && !u->FidErrorCounted &&
+        (u->FillErr || u->FillOver || u->FidLost)) {
+        u->Errors++;
+        u->FidErrorCounted = TRUE;
+    }
     u->FillLen = 0;
     u->FillErr = 0;
     u->FillOver = 0;
     u->FillStill = 0;
-    RdcuVdFrameReady(u->Host);
+    if (u->HostCfg.Pieces) u->PendingEof = 0;
+    if (ready) RdcuVdFrameReady(u->Host);
+}
+
+static void FrameEof(UVC_DEV *u)
+{
+    FrameDone(u);
+    if (u->HostCfg.Pieces) {
+        u->FidLost = FALSE;
+        u->LossOpen = FALSE;
+        u->FidErrorCounted = FALSE;
+        u->AfterEof = TRUE;
+    }
 }
 
 static void Payload(UVC_DEV *u, const UCHAR *p, ULONG len);
@@ -706,10 +768,74 @@ static void AddData(UVC_DEV *u, const UCHAR *p, ULONG n)
     }
 }
 
+/* An intact header closes the loss run. If it toggles the FID, the
+   loss may also have included the first payloads of the new frame. */
+static void MarkLoss(UVC_DEV *u)
+{
+    if (u->HostCfg.Pieces) u->FidLost = TRUE;
+    else u->FillErr = 1;
+    u->LossOpen = TRUE;
+}
+
+/* A proved boundary ends the restart's deadline. Work reads it under the lock. */
+static void BulkProved(UVC_DEV *u)
+{
+    RDCUCL_TOKEN tok = RdcuClLock(u->Host);
+    u->BulkUnsure = FALSE;
+    u->BulkFailureCounted = FALSE;
+    u->BulkRetryArmed = FALSE;
+    RdcuClUnlock(u->Host, tok);
+    u->FidLost = TRUE;
+    u->LossOpen = FALSE;
+    u->PayloadLeft = 0;
+}
+
+static void BulkMalformed(UVC_DEV *u, BOOLEAN ended)
+{
+    RDCUCL_TOKEN tok;
+
+    MarkLoss(u);
+    if (ended) return;
+    /* Retire the lost fill before the search forgets its FID. */
+    FrameDone(u);
+    tok = RdcuClLock(u->Host);
+    u->BulkUnsure = TRUE;
+    u->HuntHeld = FALSE;
+    u->HuntLeft = 0;
+    RdcuClUnlock(u->Host, tok);
+}
+
+/* UVC 1.5, section 2.4.3.3: PTS adds four bytes and SCR six. */
+static ULONG HeaderMin(UCHAR flags)
+{
+    return 2UL + ((flags & 0x04) ? 4UL : 0) + ((flags & 0x08) ? 6UL : 0);
+}
+
+static BOOLEAN BulkHeaderShape(const UVC_DEV *u, const UCHAR *p, ULONG len)
+{
+    if (len < 2 || p[0] < 2 || p[0] > len) return FALSE;
+    if (u->HdrLen)
+        return (BOOLEAN)(p[0] == u->HdrLen && (p[1] & 0x8C) == u->HdrFlags);
+    return (BOOLEAN)(p[0] == HeaderMin(p[1]));
+}
+
+/* At the committed payload boundary, optional fields may come and go. */
+static BOOLEAN BulkSpillHeader(const UVC_DEV *u, const UCHAR *p, ULONG len)
+{
+    ULONG min;
+    if (len < 2 || p[0] > len) return FALSE;
+    min = HeaderMin(p[1]);
+    return (BOOLEAN)(p[0] == min || (p[0] == u->HdrLen && p[0] >= min));
+}
+
 /* a bulk payload larger than one transfer: the following transfers carry
    more of its data without a header, a short transfer ends it */
 static void BulkData(UVC_DEV *u, const UCHAR *p, ULONG len, ULONG size)
 {
+    ULONG mps = u->HostCfg.Pieces ? GET16(u->BulkEp + 4) & 0x7FF : 0;
+    BOOLEAN packetEnd = (BOOLEAN)(mps && len % mps != 0);
+
+    if (u->BulkLost) return;
     if (u->BulkSkip) {
         ULONG packet = GET16(u->BulkEp + 4) & 0x7FF;
         /* A short packet ends a payload (USB 2.0, 5.8.3). Bound the
@@ -718,16 +844,61 @@ static void BulkData(UVC_DEV *u, const UCHAR *p, ULONG len, ULONG size)
         else u->BulkSkip -= len;
         return;
     }
-    if (u->PayloadLeft) {
-        AddData(u, p, len > u->PayloadLeft ? u->PayloadLeft : len);
-        u->PayloadLeft = (len < size || len >= u->PayloadLeft) ? 0 : u->PayloadLeft - len;
-        if (!u->PayloadLeft && u->PendingEof) {
-            u->PendingEof = 0;
-            FrameDone(u);
+    if (u->BulkUnsure) {
+        if (len < size || packetEnd) {
+            BulkProved(u);
+            u->FidValid = 0;
+            return;
         }
+        if (u->HdrVariable || u->BulkPayload % size != 0) return;
+        /* Continuation bytes can resemble a header. Require a second
+           header at the committed spacing, on the start of a new FID. */
+        if (u->HuntLeft) {
+            u->HuntLeft--;
+            return;
+        }
+        if (!BulkHeaderShape(u, p, len)) {
+            u->HuntHeld = FALSE;
+            return;
+        }
+        if (u->HuntHeld && (p[1] & 1) != u->HuntFid) {
+            BulkProved(u);
+            u->FidValid = 1;
+            u->Fid = u->HuntFid;
+        } else {
+            u->HuntHeld = TRUE;
+            u->HuntFid = (UCHAR)(p[1] & 1);
+            u->HuntLeft = u->BulkPayload ? (u->BulkPayload - 1) / size : 0;
+            return;
+        }
+    }
+    if (u->PayloadLeft) {
+        ULONG left = u->PayloadLeft;
+        BOOLEAN spill = (BOOLEAN)(u->HostCfg.Pieces && len > left);
+        BOOLEAN eof = (BOOLEAN)(u->PendingEof != 0);
+        if (!u->HostCfg.Pieces || !u->FidLost)
+            AddData(u, p, len > left ? left : len);
+        u->PayloadLeft = (len < size || packetEnd || len >= left) ? 0 : left - len;
+        if (!u->PayloadLeft && eof) {
+            u->PendingEof = 0;
+            FrameEof(u);
+        }
+        if (!spill) return;
+        if (!BulkSpillHeader(u, p + left, len - left)) {
+            BulkMalformed(u, (BOOLEAN)(len < size || packetEnd));
+            return;
+        }
+        p += left;
+        len -= left;
+        size -= left;
+    }
+    if (u->HostCfg.Pieces && len &&
+        (len < 2 || p[0] > len || p[0] < HeaderMin(p[1]))) {
+        BulkMalformed(u, (BOOLEAN)(len < size || packetEnd));
         return;
     }
-    if (len == size && u->BulkPayload > len && len >= 2 && p[0] >= 2 && p[0] <= len) {
+    if (len == size && !packetEnd && u->BulkPayload > len &&
+        (u->HostCfg.Pieces || (len >= 2 && p[0] >= 2 && p[0] <= len))) {
         u->PayloadLeft = u->BulkPayload - len;
         u->DeferEof = 1;
     }
@@ -739,16 +910,36 @@ static void Payload(UVC_DEV *u, const UCHAR *p, ULONG len)
 {
     ULONG hl, n;
     UCHAR fl;
-    if (len < 2) return;
+    if (len < 2 || p[0] < 2 || p[0] > len) {
+        if (len && u->HostCfg.Pieces) MarkLoss(u);
+        return;
+    }
     hl = p[0];
     fl = p[1];
-    if (hl < 2 || hl > len) return;
-    u->Payloads++;
-    if (u->FidValid && (fl & 1) != u->Fid) {
-        FrameDone(u);
-        if (u->Gap) u->FillErr = 1;               /* the new frame may have lost its start */
+    if (u->HostCfg.Pieces && hl < HeaderMin(fl)) {
+        MarkLoss(u);
+        return;
     }
-    u->Gap = 0;
+    if (u->HostCfg.Pieces && u->NAlts == 0) {
+        UCHAR shape = (UCHAR)(fl & 0x8C);
+        if (u->HdrLen && (hl != u->HdrLen || shape != u->HdrFlags))
+            u->HdrVariable = TRUE;
+        u->HdrLen = (UCHAR)hl;
+        u->HdrFlags = shape;
+    }
+    u->Payloads++;
+    if (u->FidValid && (fl & 1) != u->Fid) {             /* a new frame began */
+        /* A loss after EOF belongs to the new frame. */
+        if (!u->AfterEof || u->FillLen != 0) FrameDone(u);
+        if (u->HostCfg.Pieces) {
+            u->FidLost = u->LossOpen;
+            u->FidErrorCounted = FALSE;
+        } else if (u->LossOpen) {
+            u->FillErr = 1;
+        }
+    }
+    u->LossOpen = FALSE;
+    u->AfterEof = FALSE;
     u->Fid = (UCHAR)(fl & 1);
     u->FidValid = 1;
     if (fl & 0x40) u->FillErr = 1;
@@ -757,7 +948,7 @@ static void Payload(UVC_DEV *u, const UCHAR *p, ULONG len)
     if (n) AddData(u, p + hl, n);
     if (fl & 0x02) {                                            /* end of frame */
         if (u->DeferEof) u->PendingEof = 1;                     /* after the rest of the payload */
-        else FrameDone(u);
+        else FrameEof(u);
     }
 }
 
@@ -769,6 +960,7 @@ static void XferDone(RDCUCL_XFER *X)
     UVC_XFER *x = (UVC_XFER *)X->Context;
     UVC_DEV *u = x->U;
     RDCUCL_TOKEN tok = RdcuClLock(u->Host);
+    if (u->HostCfg.Pieces && x->NPkt) u->IsoHeld--;
     if (X->Status == RDCUCL_E_KEPT) u->Kept = TRUE;
     x->Done = 1;
     RdcuClUnlock(u->Host, tok);
@@ -792,33 +984,64 @@ static void Assemble(UVC_XFER *x)
         return;
     }
     if (X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE && !u->Stopping) {
-        if (X->Packets != NULL) {
-            for (i = 0; i < x->NPkt; i++) {
-                if (x->Pkt[i].Status == USB_OK && x->Pkt[i].Actual) {
-                    Payload(u, x->Buf + x->Pkt[i].Offset, x->Pkt[i].Actual);
-                } else if (x->Pkt[i].Status != USB_OK) {
-                    u->FillErr = 1;
-                    u->Gap = 1;
+        if (u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK) {
+            if (X->Status == RDCUCL_E_SHORT) {
+                MarkLoss(u);
+                u->PayloadLeft = 0;
+                u->PendingEof = 0;
+                if (!u->BulkLost && u->BulkUnsure) {
+                    BulkProved(u);
+                    u->FidValid = 0;
                 }
+            } else {
+                tok = RdcuClLock(u->Host);
+                if (!u->Stopping) {
+                    u->BulkLost = TRUE;
+                    if (!u->BulkFailureCounted) {
+                        u->Errors++;
+                        u->BulkFailureCounted = TRUE;
+                    }
+                    u->FidErrorCounted = TRUE;
+                    u->PayloadLeft = 0;
+                    u->PendingEof = 0;
+                    RdcuClWakeWork(u->Host);
+                }
+                RdcuClUnlock(u->Host, tok);
             }
-        } else if (X->Status == USB_OK) {
-            BulkData(u, x->Buf, X->Actual, x->Size);
-        } else {
-            u->FillErr = 1;
-            u->Gap = 1;
+        }
+        if (!u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK) {
+            MarkLoss(u);
             u->PayloadLeft = 0;
             u->PendingEof = 0;
             u->BulkSkip = X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc;
         }
+        if (X->Packets != NULL) {
+            if (u->HostCfg.Pieces) {
+                /* A whole failure already loses every packet. Its start
+                   may describe a refused placement (rdcuclle.h). */
+                BOOLEAN known = (BOOLEAN)(X->Status == USB_OK && X->StartFrame != RDCUCL_FRAME_UNKNOWN);
+                if (x->IsoGap || (known && u->IsoFrameKnown &&
+                    (LONG)(X->StartFrame - u->IsoNextFrame) > 0)) MarkLoss(u);
+                u->IsoFrameKnown = known;
+                if (known) u->IsoNextFrame = X->StartFrame + u->IsoSpanFrames;
+            }
+            for (i = 0; i < x->NPkt; i++) {
+                if (x->Pkt[i].Status == USB_OK && x->Pkt[i].Actual) {
+                    Payload(u, x->Buf + x->Pkt[i].Offset, x->Pkt[i].Actual);
+                } else if (x->Pkt[i].Status != USB_OK) MarkLoss(u);
+            }
+        } else if (X->Status == USB_OK) {
+            BulkData(u, x->Buf, X->Actual, x->Size);
+        }
     }
     tok = RdcuClLock(u->Host);
     /* The stop can still use the halt mark while it waits for submissions. */
-    if (X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&
+    if (!u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&
         X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE)
         u->BulkFailed = 1;
     x->Busy = 0;
     if (u->Pending) u->Pending--;
-    again = (BOOLEAN)(u->Running && !u->Stopping && !u->Gone && !u->Kept && !u->PipeLost);
+    again = (BOOLEAN)(u->Running && !u->Stopping && !u->Gone && !u->Kept && !u->PipeLost && !u->BulkLost);
     RdcuClUnlock(u->Host, tok);
     if (again && Submit(x) != USB_OK) {
         u->Retry = 1;                                   /* Work tries again */
@@ -834,7 +1057,7 @@ static void Drain(UVC_DEV *u)
 {
     RDCUCL_TOKEN tok = RdcuClLock(u->Host);
     UVC_XFER *x;
-    int k;
+    ULONG k;
     if (u->Assembling) {
         RdcuClUnlock(u->Host, tok);
         return;
@@ -842,7 +1065,7 @@ static void Drain(UVC_DEV *u)
     u->Assembling = TRUE;
     for (;;) {
         x = NULL;
-        for (k = 0; k < NXFER; k++) if (u->X[k].Done && u->X[k].Order == u->NextDone) x = &u->X[k];
+        for (k = 0; k < u->Transfers; k++) if (u->X[k].Done && u->X[k].Order == u->NextDone) x = &u->X[k];
         if (x == NULL) break;
         x->Done = 0;
         u->NextDone++;
@@ -876,6 +1099,7 @@ static RDCUCL_STATUS Give(UVC_XFER *x)
         }
         x->X.Packets = x->Pkt;
         x->X.PacketCount = x->NPkt;
+        if (u->HostCfg.Pieces) x->X.StartFrame = RDCUCL_FRAME_UNKNOWN;
         x->X.Flags = RDCUCL_XF_ISO_ASAP | RDCUCL_XF_SHORT_OK;  /* a packet's room not filled is no error */
     } else {
         x->X.Flags = RDCUCL_XF_SHORT_OK;
@@ -895,13 +1119,13 @@ static RDCUCL_STATUS Submit(UVC_XFER *x)
     RDCUCL_STATUS r, mine = USB_OK;
     UVC_XFER *y;
     BOOLEAN wake = FALSE;
-    int k;
+    ULONG k, gen;
     tok = RdcuClLock(u->Host);
     if (!u->Running || u->Stopping || u->Gone || u->Kept || u->PipeLost) {
         RdcuClUnlock(u->Host, tok);
         return RDCUCL_E_GONE;
     }
-    if (x->Busy) {                                  /* already queued (Work and completion race) */
+    if (u->BulkLost || x->Busy) {                                  /* already queued (Work and completion race) */
         RdcuClUnlock(u->Host, tok);
         return USB_OK;
     }
@@ -916,7 +1140,7 @@ static RDCUCL_STATUS Submit(UVC_XFER *x)
     u->Submitting++;
     for (;;) {
         y = NULL;
-        for (k = 0; k < NXFER && y == NULL; k++) if (u->X[k].Queued) y = &u->X[k];
+        for (k = 0; k < u->Transfers && y == NULL; k++) if (u->X[k].Queued) y = &u->X[k];
         if (y == NULL) break;
         y->Queued = 0;
         if (!u->Running || u->Stopping || u->Gone || u->Kept || u->PipeLost) {
@@ -925,11 +1149,26 @@ static RDCUCL_STATUS Submit(UVC_XFER *x)
             if (y == x) mine = RDCUCL_E_GONE;
             continue;
         }
+        if (u->BulkLost) {
+            y->Busy = 0;
+            u->Pending--;
+            continue;
+        }
         y->Order = u->NextSeq++;
         y->Done = 0;
+        if (u->HostCfg.Pieces && y->NPkt) {
+            y->IsoGap = (BOOLEAN)(u->IsoHeld == 0 && u->IsoGiven);
+            u->IsoHeld++;       /* completion may run before Give returns */
+        }
+        gen = u->ResetGen;
         RdcuClUnlock(u->Host, tok);
         r = Give(y);
         tok = RdcuClLock(u->Host);
+        if (r == USB_OK && !y->NPkt && u->ResetGen == gen) u->BulkRan = TRUE;
+        if (u->HostCfg.Pieces && y->NPkt) {
+            if (r == USB_OK) u->IsoGiven = TRUE;
+            else u->IsoHeld--;
+        }
         if (r != USB_OK) {
             u->NextSeq--;                           /* the one giver: its place was the last */
             y->Busy = 0;
@@ -952,32 +1191,55 @@ static RDCUCL_STATUS Submit(UVC_XFER *x)
 
 static void FreeBuffers(UVC_DEV *u)
 {
-    int i;
-    for (i = 0; i < NXFER; i++) {
+    ULONG i;
+    for (i = 0; i < u->Transfers; i++) {
         if (u->X[i].Buf) RdcuClMemFree(u->X[i].Buf);
         u->X[i].Buf = NULL;
     }
+    u->Transfers = 0;
+    if (u->X != u->DefaultX) RdcuClMemFree(u->X);
+    u->X = NULL;
     for (i = 0; i < 3; i++) {
         if (u->Frame[i]) RdcuClMemFree(u->Frame[i]);
         u->Frame[i] = NULL;
     }
 }
 
+static BOOLEAN HasHostSettings(UVC_DEV *u)
+{
+    return (BOOLEAN)(u->HostCfg.Pieces || u->HostCfg.Plan != NULL || u->HostCfg.QueueMs ||
+                     u->HostCfg.XferMax);
+}
+
+static void SelectZero(UVC_DEV *u)
+{
+    RDCUCL_STATUS r;
+    if (u->Gone || !u->NAlts) r = RDCUCL_OK;
+    else if (u->Kept) r = RDCUCL_E_KEPT;
+    else r = RdcuClIfSelect(u->Dev, u->VsIf, 0);
+    if (r == RDCUCL_E_KEPT) u->Kept = TRUE;
+    if (r == RDCUCL_E_GONE) r = RDCUCL_OK;
+    u->AltLast = r;
+    u->AltRetryArmed = (BOOLEAN)(r != RDCUCL_OK && !u->Kept && HasHostSettings(u));
+    if (u->AltRetryArmed) u->AltRetryAt = RdcuClClockMs() + RETRY_MS;
+}
+
 /* Never free a buffer a transfer may still hold. Submissions must leave before the close,
    which runs every completion before it returns. A close refused by a peer's device reset's
    gate leaves the pipe and the buffers, and with Wait is tried again until the reset has
    ended; a pipe a reset closed, or may have closed, while a call held the stream is not
-   closed by its handle (question 835); a kept transfer leaves the buffers for the run. */
+   closed by its handle (question 835); a kept transfer leaves the table and buffers for the run. */
 static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
 {
     RDCUCL_TOKEN tok;
     RDCUCL_STATUS r;
     RDCUCL_PIPE *p;
-    BOOLEAN lost, reset;
+    BOOLEAN lost, resetPipe;
     ULONG busy;
     tok = RdcuClLock(u->Host);
     u->Stopping = TRUE;
     u->Running = FALSE;
+    u->ReadLen = 0;
     RdcuClUnlock(u->Host, tok);
     for (;;) {
         tok = RdcuClLock(u->Host);
@@ -986,13 +1248,16 @@ static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
         if (!busy) break;
         RdcuClStall(10);                            /* a submit on another processor: it never waits */
     }
+    resetPipe = (BOOLEAN)(Select && u->HostCfg.Pieces && u->NAlts == 0);
     for (;;) {
         tok = RdcuClLock(u->Host);
         p = u->Pipe;
         lost = u->PipeLost;
         busy = u->ResetsDrained != u->ResetGen;
-        reset = (BOOLEAN)(!lost && p != NULL && u->BulkFailed);
-        if (reset) u->BulkFailed = 0;
+        if (!lost && p != NULL && u->BulkFailed) {
+            u->BulkFailed = 0;
+            resetPipe = TRUE;
+        }
         RdcuClUnlock(u->Host, tok);
         if (lost) {
             /* a reset closed, or may have closed, the pipe: once every reset begun has drained,
@@ -1011,11 +1276,12 @@ static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
             break;
         }
         if (p == NULL) break;
-        if (reset) {
-            /* A bulk-only interface has no other alternate to clear a halt. */
+        if (resetPipe && !busy) {
+            /* A bulk interface has no streaming alternate to leave. */
             RdcuClPipeReset(p);
+            resetPipe = FALSE;
             tok = RdcuClLock(u->Host);
-            lost = u->PipeLost;                    /* a device reset may have run during the wait */
+            lost = u->PipeLost;
             RdcuClUnlock(u->Host, tok);
             if (lost) continue;
         }
@@ -1032,18 +1298,8 @@ static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)
     u->Pipe = NULL;
     u->PipeLost = FALSE;
     RdcuClUnlock(u->Host, tok);
-    if (Select) {
-        /* the camera stops streaming only once alternate 0 is taken; a selection
-           refused is kept for the stop to answer, and tried again by the next. A
-           kept transfer leaves the streaming alternate selected (the layer below
-           selects nothing while it keeps one): RDCUCL_E_KEPT, never done */
-        if (u->Gone || !u->NAlts) r = RDCUCL_OK;
-        else if (u->Kept) r = RDCUCL_E_KEPT;
-        else r = RdcuClIfSelect(u->Dev, u->VsIf, 0);
-        if (r == RDCUCL_E_KEPT) u->Kept = TRUE;
-        if (r == RDCUCL_E_GONE) r = RDCUCL_OK;
-        u->AltLast = r;
-    }
+    /* A refused select is answered by Stop. A kept transfer prevents another select. */
+    if (Select) SelectZero(u);
     if (!u->Kept) FreeBuffers(u);
     u->Pub.Streaming = 0;
     /* StartNow reopens admission only after new buffers and pipes are ready. */
@@ -1095,9 +1351,41 @@ static int ProbeSet(UVC_DEV *u, UCHAR *probe, USHORT *Len)
     return r;
 }
 
+/* USB 2.0, Table 9-13. Keep the default interval for an endpoint with
+   a reserved value so existing devices still use the same alternate. */
+static ULONG ServiceUs(ULONG speed, ULONG interval)
+{
+    ULONG base = speed >= RDCUCL_SPEED_HIGH ? 125 : 1000;
+    return interval >= 1 && interval <= 16 ? base << (interval - 1) : base;
+}
+
+static ULONG IsoTransferLimit(ULONG xferMax)
+{
+    if (xferMax == 0) return RDCUVD_XFER_MAX;
+    return xferMax > RDCUVD_XFER_CEIL ? RDCUVD_XFER_CEIL : xferMax;
+}
+
+static ULONG IsoTransfers(ULONG queueMs, ULONG xferMax, ULONG serviceUs, ULONG maxPackets, ULONG *packets)
+{
+    ULONG count, span, limit = IsoTransferLimit(xferMax);
+    ULONG minimum = limit < NXFER ? limit : NXFER;
+    if (queueMs == 0) return minimum;
+    for (;;) {
+        span = *packets * serviceUs;
+        for (count = minimum; count <= limit; count++) {
+            /* Compare whole milliseconds without overflowing QueueMs * 1000
+               or the span of the whole queue in microseconds. */
+            if (queueMs <= (span / 1000) * count + (span % 1000) * count / 1000) return count;
+        }
+        if (*packets > maxPackets / 2) return limit;
+        *packets *= 2;
+    }
+}
+
 /* Submit FALSE: a device reset's restore, whose transfers are refused until its end; Work
    gives them after it (question 836). */
-static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *Out, BOOLEAN Give)
+static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *Out, BOOLEAN Give,
+                    BOOLEAN *PlanRefused)
 {
     UCHAR probe[48];
     USHORT plen = u->Bcd >= 0x0150 ? 48 : u->Bcd >= 0x0110 ? 34 : 26;
@@ -1108,6 +1396,10 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
     ULONG gen;
     ULONG payload, maxFrame, interval, i, best = 0xFFFFFFFFUL, fi = In->Format, pixels, maxXfer = 0;
     ULONG exact = 0;                    /* the uncompressed frame's bytes, overflow checked (question 1118) */
+    ULONG serviceUs = 0;
+    ULONG epInterval;
+    RDCUVD_PLAN plan;
+    RDCUCL_ISO_PACKET *pkt;
     int r, a = -1;
 
     UsbMemSet(Out, 0, sizeof(*Out));
@@ -1233,9 +1525,12 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
     }
     u->Fill = 0; u->Ready = 1; u->Read = 2;
     u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0; u->FillStill = 0;
+    u->BulkSkip = 0; u->BulkFailed = 0;
     u->BulkPayload = payload; u->PayloadLeft = 0; u->PendingEof = 0; u->DeferEof = 0;
-    u->BulkSkip = 0; u->BulkFailed = 0; u->Gap = 0;
+    u->LossOpen = FALSE;
+    u->AfterEof = FALSE;
     u->ReadyLen = 0;
+    u->ReadSeq = u->Seq;
     /* the largest transfer the layer below takes, where it says (in place of the controller's) */
     if (RdcuClDevQuery(u->Dev, RDCUCL_Q_MAX_TRANSFER, &maxXfer) != RDCUCL_OK) maxXfer = 0;
     /* endpoint: smallest isochronous setting that carries the payload, else bulk */
@@ -1253,9 +1548,13 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
     }
     if (a >= 0) {
         ULONG npkt = (u->Speed == RDCUCL_SPEED_FULL || u->Speed == RDCUCL_SPEED_LOW) ? NPKT_FS : NPKT_HS;
+        ULONG maxPackets = RDCUVD_PKT_MAX;
+        epInterval = u->Alts[a].Ep[6];
+        serviceUs = ServiceUs(u->Speed, epInterval);
+        if (maxXfer && maxXfer / u->Alts[a].Bytes < maxPackets) maxPackets = maxXfer / u->Alts[a].Bytes;
         /* fewer packets where the layer below's largest transfer would not hold them (question 833) */
         if (maxXfer && npkt * u->Alts[a].Bytes > maxXfer) npkt = maxXfer / u->Alts[a].Bytes ? maxXfer / u->Alts[a].Bytes : 1;
-        caps.Transfers = NXFER;
+        caps.Transfers = IsoTransfers(u->HostCfg.QueueMs, u->HostCfg.XferMax, serviceUs, maxPackets, &npkt);
         caps.MaxLength = npkt * u->Alts[a].Bytes;
         caps.MaxPackets = npkt;
         caps.Interval = 0;
@@ -1271,16 +1570,10 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
         RdcuClUnlock(u->Host, tok);
         if (r != USB_OK) {
             u->Pipe = NULL;
-            RdcuClIfSelect(u->Dev, u->VsIf, 0);
+            if (HasHostSettings(u)) SelectZero(u);
+            else RdcuClIfSelect(u->Dev, u->VsIf, 0);
             FreeBuffers(u);
             return r;
-        }
-        for (i = 0; i < NXFER; i++) {
-            u->X[i].U = u;
-            u->X[i].NPkt = npkt;
-            u->X[i].Size = npkt * u->Alts[a].Bytes;
-            u->X[i].Buf = (UCHAR *)RdcuClMemAlloc(u->X[i].Size);
-            if (u->X[i].Buf == NULL) break;
         }
         RdcuClUtLog(RDCUCL_UT_INFO, "video %04x:%04x: %ux%u %c%c%c%c every %u.%04u ms, setting %u (%u bytes), payload %u, frame %u\n",
                u->Vid, u->Pid, u->Width, u->Height, (char)u->FourCC, (char)(u->FourCC >> 8), (char)(u->FourCC >> 16),
@@ -1288,6 +1581,7 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
                maxFrame);
     } else if (u->BulkEp != NULL) {
         ULONG size = payload && payload <= 0x40000 ? payload : BULK_XFER;
+        epInterval = u->BulkEp[6];
         if (maxXfer && size > maxXfer) {
             /* a payload larger than the layer below's transfers: it then spans
                several transfers, each ending on a whole number of packets */
@@ -1311,27 +1605,111 @@ static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *O
             FreeBuffers(u);
             return r;
         }
-        for (i = 0; i < NXFER; i++) {
-            u->X[i].U = u;
-            u->X[i].NPkt = 0;
-            u->X[i].Size = size;
-            u->X[i].Buf = (UCHAR *)RdcuClMemAlloc(u->X[i].Size);
-            if (u->X[i].Buf == NULL) break;
-        }
         RdcuClUtLog(RDCUCL_UT_INFO, "video %04x:%04x: %ux%u bulk stream, payload %u, frame %u\n", u->Vid, u->Pid, u->Width,
                     u->Height, payload, maxFrame);
     } else {
         FreeBuffers(u);
         return USB_ERR_PARAM;
     }
-    if (u->X[0].Buf == NULL) {
+    pkt = NULL;
+    if (caps.Transfers <= NXFER && caps.MaxPackets <= NPKT_HS) {
+        u->X = u->DefaultX;
+        UsbMemSet(u->DefaultX, 0, sizeof(u->DefaultX));
+    } else {
+        /* The packet arrays follow the descriptors so a kept transfer retains both. */
+        u->X = (UVC_XFER *)RdcuClMemAlloc(caps.Transfers *
+                 ((ULONG)sizeof(*u->X) + caps.MaxPackets * (ULONG)sizeof(*pkt)));
+        if (u->X == NULL) {
+            StopNow(u, TRUE, FALSE);
+            return USB_ERR_NOMEM;
+        }
+        pkt = (RDCUCL_ISO_PACKET *)(u->X + caps.Transfers);
+    }
+    for (i = 0; i < caps.Transfers; i++) {
+        UVC_XFER *x = &u->X[i];
+        x->Buf = (UCHAR *)RdcuClMemAlloc(caps.MaxLength);
+        if (x->Buf == NULL) break;
+        x->U = u;
+        x->Size = caps.MaxLength;
+        x->NPkt = caps.MaxPackets;
+        if (caps.MaxPackets) {
+            if (pkt != NULL) {
+                x->Pkt = pkt;
+                pkt += caps.MaxPackets;
+            } else {
+                x->Pkt = u->DefaultPkt[i];
+            }
+        }
+        u->Transfers++;
+    }
+    if (u->Transfers == 0) {
         StopNow(u, TRUE, FALSE);
         return USB_ERR_NOMEM;
     }
+    if (u->HostCfg.Plan != NULL) {
+        ULONG packets = u->Transfers * caps.MaxPackets;
+        plan.FourCC = u->FourCC;
+        plan.Width = u->Width;
+        plan.Height = u->Height;
+        plan.Interval = interval;
+        plan.FrameBytes = maxFrame;
+        plan.FrameAlloc = u->FrameAlloc;
+        plan.Frames = 3;
+        plan.Payload = payload;
+        plan.Iso = (a >= 0);
+        plan.Alternate = a >= 0 ? u->Alts[a].Alt : 0;
+        plan.EpInterval = epInterval;
+        plan.PacketBytes = a >= 0 ? u->Alts[a].Bytes : 0;
+        plan.Packets = caps.MaxPackets;
+        plan.Transfers = u->Transfers;
+        plan.TransferBytes = caps.MaxLength;
+        /* A very long service interval can exceed the plan's ULONG field. */
+        plan.QueuedUs = packets && serviceUs > 0xFFFFFFFFUL / packets ?
+                        0xFFFFFFFFUL : packets * serviceUs;
+        plan.Speed = u->Speed;
+        tok = RdcuClLock(u->Host);
+        plan.Pipe = u->PipeLost || u->ResetGen != gen ? NULL : u->Pipe;
+        /* ResetBegin waits for submissions before the reset can close the pipe. */
+        if (plan.Pipe != NULL) u->Submitting++;
+        RdcuClUnlock(u->Host, tok);
+        if (plan.Pipe == NULL) r = RDCUCL_E_BUSY;
+        else {
+            r = u->HostCfg.Plan(u->HostCfg.Context, &plan);
+            if (PlanRefused != NULL) *PlanRefused = (BOOLEAN)(r != USB_OK);
+            tok = RdcuClLock(u->Host);
+            u->Submitting--;
+            if (r == USB_OK && (u->PipeLost || u->ResetGen != gen)) r = RDCUCL_E_BUSY;
+            RdcuClUnlock(u->Host, tok);
+        }
+        if (r != USB_OK) {
+            if (Give) {
+                StopNow(u, TRUE, FALSE);
+                return r;
+            }
+            /* The reset gate refuses pipe close until ResetEnd. */
+            tok = RdcuClLock(u->Host);
+            u->Want = FALSE;
+            RdcuClUnlock(u->Host, tok);
+            return USB_OK;
+        }
+    }
+    tok = RdcuClLock(u->Host);
+    u->BulkLost = FALSE;
+    u->BulkUnsure = (BOOLEAN)(u->HostCfg.Pieces && a < 0 && u->BulkRan);
+    if (!u->BulkUnsure || In != &u->Request) u->BulkFailureCounted = FALSE;
+    u->FidLost = u->BulkUnsure;
+    u->FidErrorCounted = u->BulkUnsure;
+    u->IsoHeld = 0;
+    u->IsoGiven = FALSE;
+    u->IsoFrameKnown = FALSE;
+    u->IsoSpanFrames = u->HostCfg.Pieces && a >= 0 ? (u->X[0].NPkt * serviceUs + 999) / 1000 : 0;
+    u->HuntHeld = FALSE;
+    u->HuntLeft = 0;
+    RdcuClUnlock(u->Host, tok);
     u->Running = TRUE;
     u->Stopping = FALSE;
     u->Pub.Streaming = 1;
-    for (i = 0; Give && i < NXFER && u->X[i].Buf != NULL; i++) {
+    for (i = 0; Give && i < u->Transfers; i++) {
         r = Submit(&u->X[i]);
         if (r != USB_OK) { StopNow(u, TRUE, FALSE); return r; }
     }
@@ -1531,28 +1909,49 @@ static void Recover(UVC_DEV *u)
 {
     WINUSB_VID_STATUS st;
     RDCUCL_TOKEN tok;
-    BOOLEAN want;
-    tok = RdcuClLock(u->Host);
-    u->RestoreOwed = FALSE;
-    RdcuClUnlock(u->Host, tok);
+    BOOLEAN want, planRefused = FALSE, gated;
+    int r;
     RestoreControls(u, FALSE);
     StopNow(u, TRUE, FALSE);
     tok = RdcuClLock(u->Host);
     want = (BOOLEAN)(u->Want && !u->Kept);
     RdcuClUnlock(u->Host, tok);
-    if (want && StartNow(u, &u->Request, &st, TRUE) != USB_OK) {
-        tok = RdcuClLock(u->Host);
+    if (!want) return;
+    r = StartNow(u, &u->Request, &st, TRUE, &planRefused);
+    if (r == USB_OK) return;
+    gated = (BOOLEAN)(r == RDCUCL_E_BUSY || r == RDCUCL_E_REFUSED);
+    tok = RdcuClLock(u->Host);
+    if (planRefused) {
         u->Want = FALSE;
-        RdcuClUnlock(u->Host, tok);
+    } else if (u->RestoreOwed) {
+        /* An overlapping reset can interrupt any step of the restart. */
+    } else if (gated && HasHostSettings(u) && u->Want && !u->Kept) {
+        u->RetryStart = TRUE;
+        u->RetryStartAt = RdcuClClockMs() + RETRY_MS;
+    } else {
+        u->Want = FALSE;
     }
+    RdcuClUnlock(u->Host, tok);
 }
 
-/* The call lets the stream's state go; what a reset left owed is Work's, which may wait where
-   the call may not (the frame read). */
+/* Called under the lock, while the stream is unowned or by its owner. */
+static BOOLEAN RecoveryOwed(UVC_DEV *u)
+{
+    return (BOOLEAN)(u->RestoreOwed || (u->Want && !u->Kept &&
+                     (u->RetryStart || (u->Running && u->BulkLost))));
+}
+
+static BOOLEAN AltRetryOwed(UVC_DEV *u)
+{
+    return (BOOLEAN)(u->AltRetryArmed && !u->Gone && !u->Want && !u->Running &&
+                     u->Pipe == NULL && !u->Kept && u->ResetsEnded == u->ResetGen);
+}
+
+/* The call lets the stream's state go. Work may wait where the call may not. */
 static void Leave(UVC_DEV *u)
 {
     RDCUCL_TOKEN tok = RdcuClLock(u->Host);
-    BOOLEAN owed = (BOOLEAN)(u->RestoreOwed && !u->Resetting && !u->Gone);
+    BOOLEAN owed = (BOOLEAN)((!u->Resetting && !u->Gone && RecoveryOwed(u)) || AltRetryOwed(u));
     u->Owned = FALSE;
     if (owed) RdcuClWakeWork(u->Host);
     RdcuClUnlock(u->Host, tok);
@@ -1561,32 +1960,95 @@ static void Leave(UVC_DEV *u)
 static ULONG VdWork(RDCUCL_INST *u, ULONG *NotBefore)
 {
     RDCUCL_TOKEN tok;
-    BOOLEAN go, retry = FALSE, recover;
+    BOOLEAN go, retry = FALSE, recover, alt, bulk;
     ULONG k;
     tok = RdcuClLock(u->Host);
-    recover = (BOOLEAN)(u->RestoreOwed && !u->Resetting && !u->Gone && !u->Owned);
-    if (recover) u->Owned = TRUE;
+    recover = (BOOLEAN)(!u->Resetting && !u->Gone && !u->Owned && RecoveryOwed(u));
+    bulk = (BOOLEAN)(recover && u->BulkLost);
+    if (bulk && !u->RestoreOwed && u->BulkRetryArmed &&
+        (LONG)(RdcuClClockMs() - u->BulkRetryAt) < 0) {
+        *NotBefore = u->BulkRetryAt;
+        RdcuClUnlock(u->Host, tok);
+        return RDCUCL_WORK_PASS_DONE;
+    }
+    if (recover && !u->RestoreOwed && u->RetryStart &&
+        (LONG)(RdcuClClockMs() - u->RetryStartAt) < 0) {
+        *NotBefore = u->RetryStartAt;
+        RdcuClUnlock(u->Host, tok);
+        return RDCUCL_WORK_PASS_DONE;
+    }
+    if (recover) {
+        u->Owned = TRUE;
+        u->RestoreOwed = FALSE;
+        u->RetryStart = FALSE;
+    }
     RdcuClUnlock(u->Host, tok);
     if (recover) {
         Recover(u);
         tok = RdcuClLock(u->Host);
+        if (bulk && u->Running && u->BulkUnsure) {
+            u->BulkRetryAt = RdcuClClockMs() + RETRY_MS;
+            u->BulkRetryArmed = TRUE;
+        }
+        retry = (BOOLEAN)(u->RetryStart && !u->RestoreOwed);
+        if (retry) *NotBefore = u->RetryStartAt;
+        RdcuClUnlock(u->Host, tok);
+        Leave(u);
+        if (retry) return RDCUCL_WORK_PASS_DONE;
+    }
+    tok = RdcuClLock(u->Host);
+    alt = (BOOLEAN)(!u->Owned && AltRetryOwed(u));
+    if (alt) {
+        if ((LONG)(RdcuClClockMs() - u->AltRetryAt) < 0) {
+            *NotBefore = u->AltRetryAt;
+            RdcuClUnlock(u->Host, tok);
+            return RDCUCL_WORK_PASS_DONE;
+        }
+        u->Owned = TRUE;
+    }
+    go = (BOOLEAN)(!u->Resetting && !u->Gone && u->Retry && u->Running && !u->Stopping && !u->Kept && !u->PipeLost && !u->BulkLost);
+    if (go) {
+        u->Retry = 0;
+        u->Submitting++;                           /* StopNow must wait for the table scan too. */
+    }
+    RdcuClUnlock(u->Host, tok);
+    if (alt) {
+        SelectZero(u);
+        tok = RdcuClLock(u->Host);
+        retry = AltRetryOwed(u);
+        if (retry) *NotBefore = u->AltRetryAt;
+        if (!u->Resetting && !u->Gone && u->RestoreOwed) RdcuClWakeWork(u->Host);
         u->Owned = FALSE;
         RdcuClUnlock(u->Host, tok);
+        return retry ? RDCUCL_WORK_PASS_DONE : RDCUCL_WORK_IDLE;
     }
-    tok = RdcuClLock(u->Host);
-    go = (BOOLEAN)(!u->Resetting && !u->Gone && u->Retry && u->Running && !u->Stopping && !u->Kept && !u->PipeLost);
-    if (go) u->Retry = 0;
-    RdcuClUnlock(u->Host, tok);
-    if (!go) return RDCUCL_WORK_IDLE;
-    for (k = 0; k < NXFER; k++) {
-        if (u->X[k].Buf != NULL && !u->X[k].Busy && Submit(&u->X[k]) != USB_OK) retry = TRUE;
+    if (go) {
+        for (k = 0; k < u->Transfers; k++) {
+            if (u->X[k].Buf != NULL && !u->X[k].Busy && Submit(&u->X[k]) != USB_OK) retry = TRUE;
+        }
+        tok = RdcuClLock(u->Host);
+        if (retry) u->Retry = 1;
+        u->Submitting--;
+        RdcuClUnlock(u->Host, tok);
     }
     if (!retry) return RDCUCL_WORK_IDLE;
-    tok = RdcuClLock(u->Host);
-    u->Retry = 1;
-    RdcuClUnlock(u->Host, tok);
     *NotBefore = RdcuClClockMs() + RETRY_MS;
     return RDCUCL_WORK_PASS_DONE;
+}
+
+RDCUCL_STATUS RdcuVdSetHost(RDCUCL_INST *u, const RDCUVD_HOSTCFG *cfg)
+{
+    RDCUCL_STATUS r = Enter(u, FALSE);
+    RDCUCL_TOKEN tok;
+    if (r != USB_OK) return r;
+    tok = RdcuClLock(u->Host);
+    if (u->Running || u->Pipe != NULL || u->Kept || u->Resetting ||
+        (u->Want && (u->RetryStart || u->RestoreOwed))) r = RDCUCL_E_BUSY;
+    else if (cfg != NULL) u->HostCfg = *cfg;
+    else UsbMemSet(&u->HostCfg, 0, sizeof(u->HostCfg));
+    RdcuClUnlock(u->Host, tok);
+    Leave(u);
+    return r;
 }
 
 RDCUCL_STATUS RdcuVdStart(RDCUCL_INST *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *Out)
@@ -1594,7 +2056,11 @@ RDCUCL_STATUS RdcuVdStart(RDCUCL_INST *u, const WINUSB_VID_START *In, WINUSB_VID
     RDCUCL_STATUS r = Enter(u, FALSE);
     RDCUCL_TOKEN tok;
     if (r != USB_OK) return r;
-    r = StartNow(u, In, Out, TRUE);                 /* a kept transfer answered there */
+    tok = RdcuClLock(u->Host);
+    u->RetryStart = FALSE;
+    u->BulkRetryArmed = FALSE;
+    RdcuClUnlock(u->Host, tok);
+    r = StartNow(u, In, Out, TRUE, NULL);           /* a kept transfer answered there */
     tok = RdcuClLock(u->Host);
     u->Want = (BOOLEAN)(r == USB_OK);
     RdcuClUnlock(u->Host, tok);
@@ -1629,6 +2095,7 @@ RDCUCL_STATUS RdcuVdStop(RDCUCL_INST *u)
     if (r != USB_OK) return r;
     tok = RdcuClLock(u->Host);
     u->Want = FALSE;
+    u->RetryStart = FALSE;
     RdcuClUnlock(u->Host, tok);
     StopNow(u, TRUE, FALSE);
     /* a reset begun after the stop took the stream refuses the close at its
@@ -1700,6 +2167,80 @@ LONG RdcuVdGetFrame(RDCUCL_INST *u, const WINUSB_VID_GET *Get, UCHAR *Out, ULONG
     return r;
 }
 
+static LONG ReadFrame(UVC_DEV *u, ULONG Offset, UCHAR *Out, ULONG Size, WINUSB_VID_FRAME_HDR *Hdr)
+{
+    ULONG len;
+    RDCUCL_TOKEN tok = RdcuClLock(u->Host);
+    if (u->Want && (u->RetryStart || u->RestoreOwed)) {
+        RdcuClUnlock(u->Host, tok);
+        return RDCUCL_E_BUSY;
+    }
+    if (!u->Running || u->Stopping) {
+        RdcuClUnlock(u->Host, tok);
+        return USB_ERR_PARAM;
+    }
+    if (Offset == 0) {
+        int t;
+        u->ReadLen = 0;
+        if (u->ReadyLen == 0) {
+            RdcuClUnlock(u->Host, tok);
+            return RDCUCL_E_BUSY;
+        }
+        /* The reader owns the third buffer while completions use the other two. */
+        t = u->Read;
+        u->Read = u->Ready;
+        u->Ready = t;
+        u->ReadSeq = u->ReadySeq;
+        u->ReadLen = u->ReadyLen;
+        u->ReadyLen = 0;
+        Hdr->Sequence = u->ReadSeq;
+        Hdr->Bytes = u->ReadLen;
+        Hdr->Flags = u->ReadyFlags;
+        Hdr->TimeMs = u->ReadyTime;
+        Hdr->FourCC = u->FourCC;
+        Hdr->Width = u->Width;
+        Hdr->Height = u->Height;
+    }
+    RdcuClUnlock(u->Host, tok);
+    if (u->ReadLen == 0) return RDCUCL_E_BUSY;
+    if (Offset > u->ReadLen) return 0;
+    len = u->ReadLen - Offset;
+    if (len > Size) len = Size;
+    if (len) UsbMemCpy(Out, u->Frame[u->Read] + Offset, len);
+    if (len == u->ReadLen - Offset) u->ReadLen = 0;
+    return (LONG)len;
+}
+
+#ifdef RDCUVD_HOST_TEST
+void RdcuVdTestSequence(RDCUCL_INST *u, ULONG Seed)
+{
+    u->Seq = Seed;
+}
+
+ULONG RdcuVdTestErrors(RDCUCL_INST *u)
+{
+    return u->Errors;
+}
+
+ULONG RdcuVdTestFlags(RDCUCL_INST *u)
+{
+    return (u->PendingEof ? 1UL : 0) | (u->FidValid ? 2UL : 0) |
+           (u->LossOpen ? 4UL : 0) | (u->RetryStart ? 8UL : 0) |
+           (u->BulkRetryArmed ? 16UL : 0) | (u->AltLast != USB_OK ? 32UL : 0);
+}
+#endif
+
+LONG RdcuVdReadFrame(RDCUCL_INST *u, ULONG Offset, UCHAR *Out, ULONG Size, WINUSB_VID_FRAME_HDR *Hdr)
+{
+    LONG r;
+    if ((Offset == 0 && Hdr == NULL) || (Out == NULL && Size != 0)) return RDCUCL_E_PARAM;
+    r = Enter(u, FALSE);
+    if (r != USB_OK) return r;
+    r = ReadFrame(u, Offset, Out, Size, Hdr);
+    Leave(u);
+    return r;
+}
+
 /* A device reset (rdcuclle.h, RdcuClDevReset): retain the camera's controls and stream. When no
    call holds the stream, the reset holds it from ResetBegin to ResetEnd: it stops the stream,
    restores it and lets Work give its transfers. When a call holds it (beside the reset, or
@@ -1715,6 +2256,9 @@ static void VdResetBegin(RDCUCL_INST *u)
     tok = RdcuClLock(u->Host);
     u->Resetting = TRUE;
     u->ResetGen++;
+    u->BulkRan = FALSE;
+    u->RetryStart = FALSE;
+    u->BulkRetryArmed = FALSE;
     if (!u->Owned && !u->PipeLost) { u->Owned = TRUE; u->ResetOwns = TRUE; }   /* a pipe an earlier reset marked: left to ResetEnd */
     own = u->ResetOwns;
     if (!own) {
@@ -1751,7 +2295,7 @@ static RDCUCL_STATUS VdResetRestore(RDCUCL_INST *u)
     want = u->Want;
     RdcuClUnlock(u->Host, tok);
     if (want) {
-        r = StartNow(u, &u->Request, &status, FALSE);
+        r = StartNow(u, &u->Request, &status, FALSE, NULL);
         if (r != USB_OK) return r;
     }
     return USB_OK;
@@ -1771,6 +2315,7 @@ static void VdResetEnd(RDCUCL_INST *u, RDCUCL_STATUS Result)
     }
     took = (BOOLEAN)!u->ResetOwns;                  /* the call left during the reset */
     u->Owned = TRUE;
+    if (took) u->RestoreOwed = FALSE;
     u->ResetOwns = TRUE;
     RdcuClUnlock(u->Host, tok);
     if (Result != USB_OK) {
@@ -1778,9 +2323,9 @@ static void VdResetEnd(RDCUCL_INST *u, RDCUCL_STATUS Result)
         tok = RdcuClLock(u->Host);
     } else {
         if (took) Recover(u);
-        for (;;) {                                  /* a stop taken during the reset ends what the restore started */
+        for (;;) {                                  /* end a stream stopped or refused during restore */
             tok = RdcuClLock(u->Host);
-            if (u->Running && !u->Want) {
+            if (!u->Want && (u->Running || u->Pipe != NULL)) {
                 RdcuClUnlock(u->Host, tok);
                 StopNow(u, TRUE, FALSE);
                 continue;

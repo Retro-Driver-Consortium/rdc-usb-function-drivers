@@ -5,12 +5,14 @@
 # src\manufacturer\serial and their list (rdcusrml.c), the helpers of
 # src\common it uses (rdcuclut.c, rdcuclsx.c, rdcuplat.c) and the URB
 # adapter and the WDM host of src\adapt (rdcuclaw.c, rdcuclwh.c,
-# rdcuclau.c, rdcuclwm.c), and in the x86 image the upper side on Windows
-# NT 3.1 to 4.0 (rdcusrnt.c with its part with no system header,
-# rdcusrnp.c; record 0038, sections 3 to 5) and the VCOMM side on Windows
-# 95, 98 and ME (rdcusrvw.c and rdcusrvp.c, and rdcusrvx.c, compiled apart
-# against the Windows 98 DDK's basedef.h, vmm.h and vcomm.h without /Gz;
-# record 0038, section 10), compiled with the
+# rdcuclau.c, rdcuclwm.c), the NT side in both images (rdcusrnt.c with
+# its part with no system header, rdcusrnp.c, the port identity rdcusrid.c
+# and the Ports children of rdcusrvw.c; record 0038, sections 3 to 5, 12
+# and 13): on NT 3.1 to 4.0 and Windows 2000 and later in the x86 image,
+# on XP x64 and 7 x64 in the amd64 image; and in the x86 image alone the
+# VCOMM side on Windows 95, 98 and ME (the rest of rdcusrvw.c, rdcusrvp.c,
+# and rdcusrvx.c, compiled apart against the Windows 98 DDK's basedef.h,
+# vmm.h and vcomm.h without /Gz; record 0038, section 10), compiled with the
 # repository's WDM toolchains and linked into rdcuser.sys (the name the
 # maintainers decided, record 0013, question 176); its imports held to its
 # lists, to the Windows 98 first edition and Second Edition lists and, on
@@ -28,9 +30,8 @@
 #
 # The flags of scripts\build-msfe.ps1: x86 with MSVC 6.0 and the Windows
 # 2000 DDK's headers, wdm.lib and ntoskrnl.lib (/W3 /WX); amd64 with WDK
-# 7.1's compiler, headers and Windows Server 2003 libraries (/W3 /WX). The
-# amd64 image is built for the four toolchains' rule (AGENTS.md, "Coding
-# style"), with the log side alone (question 708).
+# 7.1's compiler, headers and Windows Server 2003 libraries (/W3 /WX), the
+# base XP x64 shares (record 0038, section 13).
 #
 # Checks: the URB adapter's number checks, the NT side's checks against
 # ntddser.h and the VCOMM side's against vcomm.h, in the compile; the PE
@@ -48,7 +49,8 @@
 # the stub (no resource; another fixed FileVersion).
 #
 # What it makes, in -Out (default out\srfe-wdm): rdcuser.sys for x86 and
-# amd64, and rdcusrpd.vxd and the three serial INFs for x86. The build leaves
+# amd64, rdcusrpd.vxd and the three serial INFs for x86, and the two
+# Windows 2000 and later INFs beside the amd64 image. The build leaves
 # maps and logs, and the stub as linked (rdcusrpd.le) and its compiled
 # resource (rdcusrpd.res). Exit 0 when all files and checks passed; 1 otherwise.
 #
@@ -96,7 +98,10 @@ $Sources = @("$Serial\rdcusrwd.c", "$Serial\rdcusrac.c", "$Serial\rdcusrch.c", "
              "$Maker\mct_u232\rdcusrmt.c", "$Maker\belkin_sa\rdcusrbs.c", "$Maker\ark3116\rdcusrar.c", "$Maker\oti6858\rdcusrot.c",
              "$Maker\f81232\rdcusrfn.c", "$Maker\moschip\rdcusrmc.c", "$Maker\xr_serial\rdcusrxr.c",
              "$Adapt\rdcuclaw.c", "$Adapt\rdcuclwh.c", "$Adapt\rdcuclau.c", "$Adapt\rdcuclwm.c")
-$Sources86 = $Sources + @("$Serial\rdcusrnt.c", "$Serial\rdcusrnp.c", "$Serial\rdcusrvw.c", "$Serial\rdcusrvp.c")
+# The NT side and its Ports children, in both images (rdcusrwd.h).
+$SourcesNt = @("$Serial\rdcusrnt.c", "$Serial\rdcusrid.c", "$Serial\rdcusrnp.c", "$Serial\rdcusrvw.c")
+$Sources86 = $Sources + $SourcesNt + @("$Serial\rdcusrvp.c")
+$Sources64 = $Sources + $SourcesNt
 # The VCOMM side's int 20h part: VMM and VCOMM call it with the C
 # convention, and vmm.h does not mix with wdm.h in one file.
 $SourceVx = "$Serial\rdcusrvx.c"
@@ -370,7 +375,7 @@ try {
               "/DNTDDI_VERSION=0x05020000", "/D_WIN32_WINNT=0x0502", "/DWINVER=0x0502", "/DWIN32_LEAN_AND_MEAN=1", "/Oxs", "/DDBG=0",
               "/I$Wdk\inc\ddk", "/I$Wdk\inc\api", "/I$Wdk\inc\crt", "/I$Serial", "/I$Adapt", "/I$Common", "/I$Inc")
     $objs = @()
-    foreach ($s in $Sources) {
+    foreach ($s in $Sources64) {
         $o = "$Dir64\" + [System.IO.Path]::GetFileNameWithoutExtension($s) + ".obj"
         [void](Run "$wb\cl.exe" ($cf64 + @("/Fo$o", $s)))
         $objs += $o
@@ -430,9 +435,13 @@ try {
 foreach ($p in @("$Dir86\$Image.sys", "$Dir64\$Image.sys")) {
     Write-Host ("  {0} {1} bytes, SHA-256 {2}" -f $p.Substring($Out.Length + 1), (Get-Item -LiteralPath $p).Length, (Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash.ToLowerInvariant())
 }
-# Stage the Windows 9x INF and both Windows 2000 and XP INFs for x86.
+# Stage the Windows 9x INF and both Windows 2000 and XP INFs for x86, and
+# the two Windows 2000 and later INFs, which carry NTamd64 models, for amd64.
 . (Join-Path $PSScriptRoot "driverver.ps1")
 foreach ($inf in @("rdcuser9.inf", "rdcuser2.inf", "rdcuserc.inf")) {
     Copy-InfStamped (Join-Path $Serial $inf) (Join-Path $Dir86 $inf)
+}
+foreach ($inf in @("rdcuser2.inf", "rdcuserc.inf")) {
+    Copy-InfStamped (Join-Path $Serial $inf) (Join-Path $Dir64 $inf)
 }
 exit 0

@@ -758,3 +758,143 @@ Both MSVC 6.0 builds and the Open Watcom build passed 366,703 checks
 each. The read-only probe passed 295 checks. All 282 storage altered
 copies were caught. The native link export resolver passed 49 checks
 and caught all 15 of its altered copies.
+
+### The disk class alias key by class (record 0098, section 5)
+
+The alias key is made under `Services` for the NT 4.0 `Disk` alias and under
+HARDWARE for the `Scsidisk` alias of NT 3.1 to 3.51. Before the change, an
+NT 4.0 IDE-only emulator reading (single, `uwr-fd-msc-ide-only-nt40-r6`,
+`rdcumsc.sys` `31e7f69df0ad00b1...`) got `disk class alias Disk result
+c0000034` with the key under HARDWARE, and the stick got no letter.
+
+The full build of the change (`b50ecd23`) passed. The NT host suite passed
+366,729 checks on both MSVC 6.0 legs and the Open Watcom leg, and 295 on the
+read-only probe. It caught all 283 of its altered copies, including
+`class-alias-scsidisk-key-under-services` and
+`class-alias-disk-key-under-hardware`. The x86 `rdcumsc.sys`
+(`2b7b88070da1bbb0ed34a6a36597a2c15e182b0e7c4ffac6efc37e15a1979b8c`) has 72
+imports, the same names as the image above (their import tables compared).
+
+Emulator readings, single each, on QEMU's xHCI with that image under
+rdc-winwdm's `WDMHOST.SYS` (`e3e0b49a9b5369b1...`) started on demand:
+
+| System | Case | Class lookup | Letter | Files |
+|---|---|---|---|---|
+| NT 4.0 | IDE-only (`uwnt4disk-msc-ide-only-nt40-r1`) | `Disk load status c000010e`; alias key, values and link 00000000; `alias Disk result 00000000`, retained; Harddisk1 to 4 appeared | D: | read and write ok |
+| NT 4.0 | stick, unchanged base (`uwnt4disk-msc-stick-nt40-r1`) | no alias line; Harddisk1 to 4 appeared after the rescan | E: | read and write ok |
+| NT 3.51 | IDE-only (`uwnt4disk-msc-ide-only-nt351-r1`) | `Scsidisk load status c000010e`; alias key 00000000; `alias Scsidisk result 00000000` | D: | read and write ok |
+| NT 3.50 | stick (`uwnt4disk-msc-stick-nt35-r1`) | `Scsidisk load status c000010e`; alias key 00000000; `alias Scsidisk result 00000000`, retained | D: | read and write ok |
+
+The host log does not print the key's path. The path follows from the image,
+whose descriptors the host suite checks. The IDE-only fixture covers NT 3.51
+and NT 4.0 only. NT 3.50 is covered by the stick case, which also takes the
+HARDWARE alias path. Not read: a restart after the alias (the NT 3.50 and
+3.51 loader case of record 0098, section 1, unchanged for `Scsidisk`),
+removal and replug after the alias load, and NT 3.1.
+
+### A USB optical drive before the CD class late load
+
+Emulator readings, single each, of task 5.11's reading before the change, on
+QEMU's xHCI with QEMU's `usb-bot` and one `scsi-cd` holding an ISO 9660 image
+(the class rig's `msc-cd` cases), attached at power-on, with rdc-winwdm's
+`WDMHOST.SYS` (`e3e0b49a9b5369b1...`) started after log on and `rdcumsc.sys`
+`185c9c77232da166...` (FD `0dc24ff1`, the code of `fe22b2bc`). Bases: NT 4.0
+`433b8135de12e9e7...`, NT 3.51 `ece7cfbda07969ab...`.
+
+| System | Case | Port, slot | Guest |
+|---|---|---|---|
+| NT 4.0 | ATAPI disk and ATAPI CD drive (`uwnt4disk-cdread-msc-cd-nt40-r2`) | ScsiPort2, slot 0 type 5 | `ST DRIVE none` |
+| NT 4.0 | ATAPI disk, no CD drive (`uwnt4disk-cdread-msc-cd-nocd-nt40-r2`) | ScsiPort1, slot 0 type 5 | `ST DRIVE none` |
+| NT 4.0 | Atdisk, no ATAPI port (`uwnt4disk-cdread-msc-cd-ide-only-nt40-r2`) | ScsiPort0, slot 0 type 5 | `ST DRIVE none` |
+| NT 3.51 | ATAPI disk and ATAPI CD drive (`uwnt4disk-cdread-msc-cd-nt351-r2`) | ScsiPort1, slot 0 type 5 | `ST DRIVE none` |
+| NT 3.51 | ATAPI disk, no CD drive (`uwnt4disk-cdread-msc-cd-nocd-nt351-r2`) | ScsiPort0, slot 0 type 5 | `ST DRIVE none` |
+| NT 3.51 | Atdisk, no ATAPI port (`uwnt4disk-cdread-msc-cd-ide-only-nt351-r2`) | ScsiPort0, slot 0 type 5 | `ST DRIVE none` |
+
+In every row the port and the optical slot were made and the guest found no
+volume holding the medium's mark file in 18 tries, 10 s apart. The port's log
+has no CD class lines: the side does not look for a CD class device, so these
+readings do not show whether a `\Device\CdRomN` was made. A first attempt of
+each (`-r1`) stopped in the rig, before the guest, on a floppy size check that
+the readings lane's rig copy had already relaxed; the `-r2` runs use that copy
+with the optical cases added. The NT 3.50 and NT 3.1 readings are recorded
+below when read.
+
+### The CD class late load on NT 4.0
+
+Emulator readings, single each, on QEMU's xHCI with the drive, medium and
+`WDMHOST.SYS` of the section before, on the same NT 4.0 base (FAT16), with
+branch images of task 5.11. A has no copy of `Autorun` into the CD alias's key
+(`rdcumsc.sys` `f4b75de363526611...`); B has it (`7ac75cc5c0bd64e2...`). Both
+are from before the load of the CD file system (record 0029, section 11.3,
+rule 10). The drive is target 4 in every row; targets 5 to 7 are covered by
+the host suite only.
+
+Where the path of a loaded alias points (record 0098, section 2): `cdrom.sys`
+polls its drive when its registry path has `Autorun` 1. The rig sets the value
+in the `Cdrom` key and counts the TEST UNIT READY commands of a wait typed as
+40 s. In all three the class had an ATAPI drive at boot, so its load answered
+C000010Eh, the alias loaded, `CdRom1` served the slot and got E:, the file on
+the USB medium read and compared, and the ATAPI medium read by its own letter.
+
+| Image | `Autorun` of `Cdrom` | In the alias's key | Commands in the wait |
+|---|---|---|---|
+| A (`fdcdrom3-path-nt40-r1`) | 1 | none | 0 |
+| B (`fdcdrom3-ar0-nt40-r1`) | 0 | 0 | 0 |
+| B (`fdcdrom3-ar1-nt40-r1`) | 1 | 1 | 9, and 9 after a restart |
+
+A does not poll though the `Cdrom` key has 1, and B does: the class reads the
+alias's key. The run of A fails its two `Autorun` checks by design. The run of
+B with 1 failed the poll check of that time, which asked for 20; nine is what
+a poll every fourth tick of a one-second timer gives, and the check now asks
+for six. After the restart `Enum\Root` had the same number of keys as before
+it, with one `LEGACY_RDCUSBCDCLASSALIAS`.
+
+| Case, image B | Class | Guest |
+|---|---|---|
+| Stick (`fdcdrom3-stick-nt40-r1`) | the disk class's rescan; Harddisk1 is ScsiPort2 target 0 | E:, read and write ok |
+| ATAPI disk, no CD drive (`fdcdrom3-nocd-nt40-r1`) | `Cdrom load status 00000000`; `CdRom0` on ScsiPort1 target 4; D: assigned | failed: `ST DRIVE none` |
+| Atdisk, no ATAPI port (`fdcdrom3-ide-nt40-r1`) | `Cdrom load status 00000000`; `CdRom0` on ScsiPort0 target 4; D: assigned | failed: `ST DRIVE none` |
+
+The two failures are the reason for rule 10: with no CD drive at boot nothing
+had loaded the CD file system, so the letter led to no volume.
+
+### The CD file system loaded with the class, NT 4.0, 3.51 and 3.1
+
+Emulator readings, single each, with the image that loads `Cdfs`
+(`rdcumsc.sys` `c443d775b4ec0e07...`, x86, 72 imports, the same names as image
+B above). `WDMHOST.SYS`, drive and medium are those of the two sections before.
+Bases: NT 4.0 `433b8135de12e9e7...` (FAT16), NT 3.51 `ece7cfbda07969ab...`
+(FAT16), NT 3.1 `9e6ae4c18489eeed...` (NTFS). The drive is target 4 in every
+row.
+
+| System | Case | Class and file system | Guest |
+|---|---|---|---|
+| NT 4.0 | ATAPI disk, no CD drive (`fdcdrom3-nocd-nt40-r4`) | `Cdrom` 00000000, `Cdfs` 00000000; `CdRom0` on ScsiPort1 | D:, file reads |
+| NT 4.0 | Atdisk, no ATAPI port (`fdcdrom3-ide-nt40-r3`) | `Cdrom` 00000000, `Cdfs` 00000000; `CdRom0` on ScsiPort0 | D:, file reads |
+| NT 4.0 | ATAPI disk and CD drive, `Autorun` 0 (`fdcdrom3-ar0-nt40-r3`) | `Cdrom` C000010Eh, its alias 00000000, `Cdfs` not asked for; `CdRom1` on ScsiPort2 | E:, file reads; ATAPI medium reads by D:; 0 polls |
+| NT 4.0 | the same, `Autorun` 1, and a restart (`fdcdrom3-ar1-nt40-r3`) | the same on both starts | the same; 10 polls, 11 after the restart |
+| NT 4.0 | stick (`fdcdrom3-stick-nt40-r3`) | the disk class's rescan; Harddisk1 is ScsiPort2 target 0 | E:, read and write ok |
+| NT 3.51 | ATAPI disk, no CD drive (`fdcdrom3-nocd-nt351-r1`) | `Scsicdrm` 00000000, `Cdfs` 00000000; `CdRom0` on ScsiPort0 | D:, file reads |
+| NT 3.1 | no CD drive (`fdcdrom3-nocd-nt31-r2`) | `Scsicdrm` 00000000, `Cdfs` 00000000; `CdRom0` on ScsiPort0 | D:, file reads |
+
+The two NT 4.0 cases without a CD drive are those that failed with image B.
+Three runs stopped in the rig before the driver was loaded and read nothing:
+`fdcdrom3-nocd-nt40-r2` and `-r3` (a header the rig reads was missing from the
+staged copy) and `fdcdrom3-nocd-nt31-r1` (NT 3.1 did not find the files of the
+rig copy's 2.88 MB floppy; `-r2` has the controller's driver on a second
+1.44 MB floppy, B:).
+
+Not read with this image: NT 3.50; NT 3.51 with an ATAPI CD drive and on
+Atdisk; the stick on NT 3.1 to 3.51; NT 4.0 and 3.51 on NTFS; targets 5 to 7
+(host suite only); a second CD drive; and a real drive.
+
+### The release 0.2.1.0 image on Windows NT 4.0
+
+Emulator readings, one run each, with `releases/storage/98-me/rdcumsc.sys`
+(SHA-256
+`19e0a3d629fb1a96ca6af310b6bbf737352cccb82923d037a513e3aed293fdf3`) on QEMU
+xHCI. A USB stick (case `msc-stick`): the drive letter, a known file read and
+a file written and read back, every check passed. A USB CD drive with no other
+CD drive in the computer (case `msc-cd-nocd`): the CD class and `Cdfs`
+loaded, the drive got its letter and a known file was read; every check
+passed, and writing was not read (the medium is read-only).

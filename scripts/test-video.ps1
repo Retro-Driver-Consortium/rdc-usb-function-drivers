@@ -18,6 +18,7 @@
 # isochronous setting chosen for a payload and its transfers' packets, the
 # bulk transfers, the payloads put together into frames, the stream's
 # refused resubmits, a kept transfer, a reset's gate and a device reset.
+# Record 0106 adds the DOS host's queue, plan and piece-reader cases.
 # Then the mutants: copies of the core each with one rule broken, among them
 # the two changes carried in from WINUSB 1.4-pre's uvc.c (record 0014,
 # section 4) and the rules of the move onto the contract (record 0041,
@@ -60,7 +61,7 @@ $Video = "$Root\src\class\video"
 $Tests = @{
     "rdcuvdtc" = @("$Root\tests\host\rdcuvdtc.c", "$Video\rdcuvdco.c", "$Video\rdcuvdfm.c", "$Root\src\common\rdcuclut.c",
                    "$Root\tests\host\rdcuclfh.c", "$Root\tests\host\rdcuclfw.c", "$Root\tests\host\rdcuclfb.c",
-                   "$Root\tests\host\rdcuclfl.c")
+                   "$Root\tests\host\rdcuclfl.c", "$Root\tests\host\rdcuvdtx.c")
 }
 $Inc = @("$Video", "$Root\src\include", "$Root\src\common", "$Root\src\include", "$Root\tests\host")
 
@@ -69,19 +70,19 @@ $NL = "`r`n"
 # replacement) of rdcuvdco.c.
 $Mutants = @(
     @{ Name = "bulk-stop-stall-unmarked"; Rule = "a bulk stall completed while stopping leaves the pipe unmarked";
-       Edits = @(, @("    if (X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&",
-                     "    if (!u->Stopping && X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&")) },
+       Edits = @(, @("    if (!u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&",
+                     "    if (!u->HostCfg.Pieces && !u->Stopping && X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&")) },
     @{ Name = "bulk-stop-lost-pipe-closed"; Rule = "a stop closes the pipe even if the device reset invalidated it during the pipe reset";
        Edits = @(, @("            if (lost) continue;$NL", "")) },
     @{ Name = "bulk-stop-reset-mark-kept"; Rule = "the stop leaves the bulk failure marked after trying to reset the pipe";
-       Edits = @(, @("        if (reset) u->BulkFailed = 0;$NL", "")) },
+       Edits = @(, @("            u->BulkFailed = 0;$NL            resetPipe = TRUE;", "            resetPipe = TRUE;")) },
     @{ Name = "bulk-skip-short-transfer-ignored"; Rule = "a short completion of whole packets does not end the discard";
        Edits = @(, @("if (len < size || (packet && len % packet != 0) || len >= u->BulkSkip)",
                      "if ((packet && len % packet != 0) || len >= u->BulkSkip)")) },
     @{ Name = "bulk-loss-unflagged"; Rule = "a failed bulk transfer does not flag the current frame";
-       Edits = @(, @("            u->FillErr = 1;$NL            u->Gap = 1;", "            u->Gap = 1;")) },
+       Edits = @(, @("            MarkLoss(u);$NL            u->PayloadLeft = 0;$NL            u->PendingEof = 0;$NL            u->BulkSkip", "            u->PayloadLeft = 0;$NL            u->PendingEof = 0;$NL            u->BulkSkip")) },
     @{ Name = "bulk-loss-bytes-owed"; Rule = "a failed bulk transfer leaves the old payload's bytes owed";
-       Edits = @(, @("            u->PayloadLeft = 0;$NL            u->PendingEof = 0;", "            u->PendingEof = 0;")) },
+       Edits = @(, @("            u->PayloadLeft = 0;$NL            u->PendingEof = 0;$NL            u->BulkSkip", "            u->PendingEof = 0;$NL            u->BulkSkip")) },
     @{ Name = "bulk-loss-eof-owed"; Rule = "a failed bulk transfer leaves the old payload's end bit deferred";
        Edits = @(, @("            u->PendingEof = 0;$NL            u->BulkSkip = X->Status", "            u->BulkSkip = X->Status")) },
     @{ Name = "bulk-loss-no-skip"; Rule = "a failed bulk transfer never causes a discard";
@@ -97,17 +98,279 @@ $Mutants = @(
        Edits = @(@(" || len >= u->BulkSkip) u->BulkSkip", ") u->BulkSkip"),
                  @("        else u->BulkSkip -= len;$NL", "")) },
     @{ Name = "bulk-gap-lost-at-toggle"; Rule = "a bulk gap does not flag the frame after a frame ID toggle";
-       Edits = @(, @("        if (u->Gap) u->FillErr = 1;", "        if (u->Gap && u->NAlts) u->FillErr = 1;")) },
+       Edits = @(, @("        } else if (u->LossOpen) {$NL            u->FillErr = 1;", "        } else if (u->LossOpen && u->NAlts) {$NL            u->FillErr = 1;")) },
     @{ Name = "iso-gap-unmarked"; Rule = "a lost isochronous packet does not mark a gap";
-       Edits = @(, @("                    u->Gap = 1;$NL", "")) },
+       Edits = @(, @("} else if (x->Pkt[i].Status != USB_OK) MarkLoss(u);", "} else if (x->Pkt[i].Status != USB_OK) (void)0;")) },
     @{ Name = "bulk-short-error-skips"; Rule = "a short-transfer error starts a discard";
        Edits = @(, @("X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc", "u->FrameAlloc")) },
+    @{ Name = "host-clear-ignored"; Rule = "clearing the host settings leaves the old plan and queue (question 1451)";
+       Edits = @(, @("    else UsbMemSet(&u->HostCfg, 0, sizeof(u->HostCfg));", "    else r = RDCUCL_OK;")) },
+    @{ Name = "host-changed-running"; Rule = "the host can change settings while the camera streams (question 1451)";
+       Edits = @(, @("    if (u->Running || u->Pipe != NULL || u->Kept || u->Resetting ||", "    if (u->Running) r = RDCUCL_OK;$NL    else if (u->Pipe != NULL || u->Kept || u->Resetting ||")) },
+    @{ Name = "host-changed-open-pipe"; Rule = "the host can change settings while a stopped stream still has its pipe";
+       Edits = @(, @("u->Running || u->Pipe != NULL || u->Kept || u->Resetting ||", "u->Running || u->Kept || u->Resetting ||")) },
+    @{ Name = "host-changed-kept"; Rule = "the host can change settings after a transfer is kept";
+       Edits = @(, @("u->Running || u->Pipe != NULL || u->Kept || u->Resetting ||", "u->Running || u->Pipe != NULL || u->Resetting ||")) },
+    @{ Name = "queue-interval-ignored"; Rule = "queue sizing ignores bInterval (question 1452)";
+       Edits = @(, @("base << (interval - 1)", "base")) },
+    @{ Name = "queue-interval-reserved"; Rule = "zero and reserved intervals use twice the base interval";
+       Edits = @(, @("base << (interval - 1) : base;", "base << (interval - 1) : base * 2;")) },
+    @{ Name = "queue-rounded-down"; Rule = "queue sizing adds a transfer interval to the requested time (question 1452)";
+       Edits = @(, @("if (queueMs <= (span / 1000)", "if (queueMs + span / 1000 <= (span / 1000)")) },
+    @{ Name = "queue-max-transfer-ignored"; Rule = "queue sizing grows packets past the pipe limit (question 1452)";
+       Edits = @(, @("maxPackets = maxXfer / u->Alts[a].Bytes;", "maxPackets = RDCUVD_PKT_MAX;")) },
+    @{ Name = "queue-drains-six"; Rule = "completions past the first six slots are never assembled (question 1452)";
+       Edits = @(, @("k < u->Transfers; k++) if (u->X[k].Done", "k < NXFER; k++) if (u->X[k].Done")) },
+    @{ Name = "queue-submits-six"; Rule = "submits beyond the first six slots are missed (question 1452)";
+       Edits = @(, @("k < u->Transfers && y == NULL", "k < NXFER && y == NULL")) },
+    @{ Name = "queue-work-retries-six"; Rule = "Work never gives a transfer past slot six (question 1452)";
+       Edits = @(, @("for (k = 0; k < u->Transfers; k++) {$NL            if (u->X[k].Buf", "for (k = 0; k < NXFER; k++) {$NL            if (u->X[k].Buf")) },
+    @{ Name = "work-scan-no-raise"; Rule = "Stop can free the transfer table while Work is scanning";
+       Edits = @(, @("        u->Submitting++;                           /* StopNow must wait for the table scan too. */$NL", "")) },
+    @{ Name = "work-scan-no-lower"; Rule = "Stop keeps waiting after Work finishes scanning";
+       Edits = @(, @("        if (retry) u->Retry = 1;$NL        u->Submitting--;", "    if (retry) u->Retry = 1;")) },
+    @{ Name = "queue-frees-six"; Rule = "a stop leaks the buffers beyond slot six (question 1452)";
+       Edits = @(, @("for (i = 0; i < u->Transfers; i++) {", "for (i = 0; i < u->Transfers && i < NXFER; i++) {")) },
+    @{ Name = "plan-count-requested"; Rule = "the plan reports requested transfers when allocation stopped early (question 1453)";
+       Edits = @(, @("plan.Transfers = u->Transfers;", "plan.Transfers = caps.Transfers;")) },
+    @{ Name = "plan-after-submit"; Rule = "the host sees its plan after transfers were submitted (question 1453)";
+       Edits = @(@("    u->Running = TRUE;$NL    u->Stopping = FALSE;$NL    u->Pub.Streaming = 1;$NL    for (i = 0; Give && i < u->Transfers; i++) {$NL        r = Submit(&u->X[i]);$NL        if (r != USB_OK) { StopNow(u, TRUE, FALSE); return r; }$NL    }$NL", ""),
+                 @("    if (u->HostCfg.Plan != NULL) {", ("    u->Running = TRUE;$NL    u->Stopping = FALSE;$NL    u->Pub.Streaming = 1;$NL    for (i = 0; Give && i < u->Transfers; i++) {$NL        r = Submit(&u->X[i]);$NL        if (r != USB_OK) { StopNow(u, TRUE, FALSE); return r; }$NL    }$NL" + "    if (u->HostCfg.Plan != NULL) {"))) },
+    @{ Name = "plan-refusal-ignored"; Rule = "a refused plan still starts submitting (question 1453)";
+       Edits = @(, @("r = u->HostCfg.Plan(u->HostCfg.Context, &plan);", "r = u->HostCfg.Plan(u->HostCfg.Context, &plan); r = USB_OK;")) },
+    @{ Name = "plan-refusal-leaks"; Rule = "the pipe and allocations are left after refusal (question 1453)";
+       Edits = @(, @("            if (Give) {$NL                StopNow(u, TRUE, FALSE);", "            if (Give) {")) },
+    @{ Name = "plan-skipped-on-restart"; Rule = "a restart skips the host plan";
+       Edits = @(, @("if (u->HostCfg.Plan != NULL) {", "if (u->HostCfg.Plan != NULL && In != &u->Request) {")) },
+    @{ Name = "pieces-stop-holds"; Rule = "a new stream can use the old piece reader hold";
+       Edits = @(, @("    u->Running = FALSE;$NL    u->ReadLen = 0;", "    u->Running = FALSE;")) },
+    @{ Name = "pieces-errored-ready"; Rule = "a bad frame takes the ready slot in piece mode (question 1454)";
+       Edits = @(, @("if (u->HostCfg.Pieces && (u->FillErr || u->FidLost)) goto clear;", "if (u->HostCfg.Pieces && u->FillErr && u->FillLen == 0) goto clear;")) },
+    @{ Name = "pieces-short-payload-fields"; Rule = "a payload header too short for its PTS or SCR is accepted";
+       Edits = @(, @("    if (u->HostCfg.Pieces && hl < HeaderMin(fl)) {$NL        MarkLoss(u);$NL        return;$NL    }$NL", "")) },
+    @{ Name = "pieces-eof-keeps-loss"; Rule = "an intact EOF leaves the FID lost";
+       Edits = @(, @("    FrameDone(u);$NL    if (u->HostCfg.Pieces) {$NL        u->FidLost = FALSE;", "    FrameDone(u);$NL    if (u->HostCfg.Pieces) {")) },
+    @{ Name = "pieces-count-after-eof"; Rule = "a loss before the next header counts against the frame already ended";
+       Edits = @(, @("        if (!u->AfterEof || u->FillLen != 0) FrameDone(u);", "        FrameDone(u);")) },
+    @{ Name = "pieces-start-keeps-loss-run"; Rule = "a new start inherits the old open loss run";
+       Edits = @(, @("    u->LossOpen = FALSE;$NL    u->AfterEof = FALSE;", "    u->AfterEof = FALSE;")) },
+    @{ Name = "pieces-start-keeps-count-mark"; Rule = "a new start inherits the old error count mark";
+       Edits = @(, @("    u->FidErrorCounted = u->BulkUnsure;", "    if (u->BulkUnsure) u->FidErrorCounted = TRUE;")) },
+    @{ Name = "pieces-empty-error-ignored"; Rule = "a damaged empty fill does not count as an error";
+       Edits = @(, @("u->HostCfg.Pieces && !ready && !u->FidErrorCounted &&", "u->HostCfg.Pieces && u->FillLen != 0 && !ready && !u->FidErrorCounted &&")) },
+    @{ Name = "pieces-error-counted-twice"; Rule = "EOF and the next FID both count the same damaged frame";
+       Edits = @(, @("u->HostCfg.Pieces && !ready && !u->FidErrorCounted &&", "u->HostCfg.Pieces && !ready &&")) },
+    @{ Name = "pieces-repeated-sequence-hidden"; Rule = "an unread frame whose sequence equals the last read is hidden";
+       Edits = @(, @("        if (u->ReadyLen == 0) {", "        if (u->ReadySeq == u->ReadSeq || u->ReadyLen == 0) {")) },
+    @{ Name = "pieces-abandoned-hold"; Rule = "an offset zero without a new frame leaves the old hold active (question 1454)";
+       Edits = @(, @("        u->ReadLen = 0;$NL        if (u->ReadyLen", "        if (u->ReadyLen")) },
+    @{ Name = "pieces-last-slice-holds"; Rule = "the last slice leaves the hold active (question 1454)";
+       Edits = @(, @("    if (len == u->ReadLen - Offset) u->ReadLen = 0;$NL", "")) },
+    @{ Name = "pieces-jpeg-missing-soi"; Rule = "a JPEG without SOI can become ready (question 1455)";
+       Edits = @(, @("len < 4 || p[0] != 0xFF || p[1] != 0xD8", "len < 4")) },
+    @{ Name = "pieces-jpeg-search-too-far"; Rule = "the EOI window extends past the last 64 bytes (question 1455)";
+       Edits = @(, @("len > 64 ? len - 64 : 0", "len > 65 ? len - 65 : 0")) },
+    @{ Name = "pieces-jpeg-padding-kept"; Rule = "padding remains after EOI (question 1455)";
+       Edits = @(, @("if (len) u->FillLen = len;", "if (len) u->FillLen += 0;")) },
+    @{ Name = "bulk-loss-no-wake"; Rule = "a failed bulk transfer does not ask for recovery work";
+       Edits = @(, @("                    u->PendingEof = 0;$NL                    RdcuClWakeWork(u->Host);", "                    u->PendingEof = 0;")) },
+    @{ Name = "bulk-loss-resubmitted"; Rule = "completion and submit admit a transfer on the failed bulk pipe";
+       Edits = @(@("!u->PipeLost && !u->BulkLost);$NL    RdcuClUnlock(u->Host, tok);$NL    if (again", "!u->PipeLost);$NL    RdcuClUnlock(u->Host, tok);$NL    if (again"),
+                 @("if (u->BulkLost || x->Busy)", "if (x->Busy)"),
+                 @("        if (u->BulkLost) {$NL            y->Busy = 0;$NL            u->Pending--;$NL            continue;$NL        }$NL", "")) },
+    @{ Name = "bulk-loss-work-scan"; Rule = "Work admits a resubmit scan on the failed bulk pipe";
+       Edits = @(, @("u->Retry && u->Running && !u->Stopping && !u->Kept && !u->PipeLost && !u->BulkLost", "u->Retry && u->Running && !u->Stopping && !u->Kept && !u->PipeLost")) },
+    @{ Name = "bulk-loss-sure"; Rule = "automatic bulk restart trusts the first byte";
+       Edits = @(, @("u->HostCfg.Pieces && a < 0 && u->BulkRan", "u->HostCfg.Pieces && a < 0 && u->BulkRan && In != &u->Request")) },
+    @{ Name = "bulk-host-start-sure"; Rule = "host Stop and Start trust the first byte on the second start";
+       Edits = @(, @("u->HostCfg.Pieces && a < 0 && u->BulkRan", "u->HostCfg.Pieces && a < 0 && u->BulkRan && In == &u->Request")) },
+    @{ Name = "bulk-ran-after-submits"; Rule = "a later refused submit forgets the accepted bulk transfer";
+       Edits = @(@("        if (r == USB_OK && !y->NPkt && u->ResetGen == gen) u->BulkRan = TRUE;", "        (void)gen;"),
+                 @("    u->Request = *In;", "    tok = RdcuClLock(u->Host);$NL    if (a < 0 && u->ResetGen == gen) u->BulkRan = TRUE;$NL    RdcuClUnlock(u->Host, tok);$NL    u->Request = *In;")) },
+    @{ Name = "bulk-ran-at-restore"; Rule = "reset restore marks bulk history before any transfer is accepted";
+       Edits = @(, @("    u->FidLost = u->BulkUnsure;", "    if (a < 0 && u->ResetGen == gen) u->BulkRan = TRUE;$NL    u->FidLost = u->BulkUnsure;")) },
+    @{ Name = "bulk-spill-ignored"; Rule = "bytes past the committed payload end are silently discarded";
+       Edits = @(, @("BOOLEAN spill = (BOOLEAN)(u->HostCfg.Pieces && len > left);", "BOOLEAN spill = FALSE;")) },
+    @{ Name = "bulk-spill-dropped"; Rule = "the next payload is discarded even when its header matches";
+       Edits = @(, @("if (!BulkSpillHeader(u, p + left, len - left)) {", "if (BulkSpillHeader(u, p + left, len - left) || spill) {")) },
+    @{ Name = "bulk-spill-no-shape"; Rule = "extra bytes are taken as a payload without checking their header shape";
+       Edits = @(, @("    return (BOOLEAN)(p[0] == min || (p[0] == u->HdrLen && p[0] >= min));", "    return (BOOLEAN)(p[0] >= min || p[0] == u->HdrLen);")) },
+    @{ Name = "bulk-spill-strict-shape"; Rule = "a known boundary requires the learned header shape";
+       Edits = @(, @("    return (BOOLEAN)(p[0] == min || (p[0] == u->HdrLen && p[0] >= min));", "    return (BOOLEAN)(p[0] >= min && BulkHeaderShape(u, p, len));")) },
+    @{ Name = "bulk-spill-exact-only"; Rule = "a known boundary cannot take padding with the learned length";
+       Edits = @(, @("    return (BOOLEAN)(p[0] == min || (p[0] == u->HdrLen && p[0] >= min));", "    (void)u;$NL    return (BOOLEAN)(p[0] == min);")) },
+    @{ Name = "bulk-short-keeps-remainder"; Rule = "a short-transfer error leaves the split payload open";
+       Edits = @(, @("                MarkLoss(u);$NL                u->PayloadLeft = 0;", "                MarkLoss(u);")) },
+    @{ Name = "bulk-malformed-keeps-alignment"; Rule = "a malformed bulk header at a completion boundary keeps the old position";
+       Edits = @(, @("    if (u->HostCfg.Pieces && len &&$NL        (len < 2 || p[0] > len || p[0] < HeaderMin(p[1]))) {$NL        BulkMalformed(u, (BOOLEAN)(len < size || packetEnd));$NL        return;$NL    }$NL", "")) },
+    @{ Name = "bulk-malformed-keeps-candidate"; Rule = "a malformed bulk header keeps a stale alignment candidate";
+       Edits = @(, @("    u->BulkUnsure = TRUE;$NL    u->HuntHeld = FALSE;", "    u->BulkUnsure = TRUE;")) },
+    @{ Name = "iso-queue-gap-ignored"; Rule = "an isochronous submission after the queue ran dry leaves no loss mark";
+       Edits = @(, @("y->IsoGap = (BOOLEAN)(u->IsoHeld == 0 && u->IsoGiven);", "y->IsoGap = FALSE;")) },
+    @{ Name = "iso-queue-refusal-counted"; Rule = "a refused isochronous submission is still counted as held";
+       Edits = @(, @("            else u->IsoHeld--;", "")) },
+    @{ Name = "iso-queue-completion-counted"; Rule = "a completed isochronous submission is still counted as held";
+       Edits = @(, @("    if (u->HostCfg.Pieces && x->NPkt) u->IsoHeld--;", "")) },
+    @{ Name = "iso-first-give-gap"; Rule = "the first isochronous submission is treated as following a gap";
+       Edits = @(, @("u->IsoHeld == 0 && u->IsoGiven", "u->IsoHeld == 0")) },
+    @{ Name = "iso-queue-gap-default"; Rule = "the default reader treats an empty isochronous queue as a gap";
+       Edits = @(@("if (u->HostCfg.Pieces && x->NPkt) u->IsoHeld--;", "if (x->NPkt) u->IsoHeld--;"),
+                 @("if (u->HostCfg.Pieces && y->NPkt)", "if (y->NPkt)"),
+                 @("if (u->HostCfg.Pieces && y->NPkt)", "if (y->NPkt)"),
+                 @("        if (X->Packets != NULL) {$NL            if (u->HostCfg.Pieces)", "        if (X->Packets != NULL) {$NL            if (x->IsoGap) MarkLoss(u);$NL            if (u->HostCfg.Pieces)")) },
+    @{ Name = "iso-frame-gap-ignored"; Rule = "a later start frame leaves no loss mark";
+       Edits = @(, @("(known && u->IsoFrameKnown &&", "(FALSE && known && u->IsoFrameKnown &&")) },
+    @{ Name = "iso-frame-unknown-missing"; Rule = "the isochronous submission leaves StartFrame at zero";
+       Edits = @(, @("        if (u->HostCfg.Pieces) x->X.StartFrame = RDCUCL_FRAME_UNKNOWN;", "")) },
+    @{ Name = "iso-frame-unknown-trusted"; Rule = "an unknown start frame is taken as known";
+       Edits = @(, @("X->Status == USB_OK && X->StartFrame != RDCUCL_FRAME_UNKNOWN", "X->Status == USB_OK")) },
+    @{ Name = "iso-span-truncated"; Rule = "the expected start frame rounds the preceding span down";
+       Edits = @(, @("(u->X[0].NPkt * serviceUs + 999) / 1000", "(u->X[0].NPkt * serviceUs) / 1000")) },
+    @{ Name = "iso-reset-keeps-frame"; Rule = "a new stream inherits the previous start frame";
+       Edits = @(, @("    u->IsoFrameKnown = FALSE;", "")) },
+    @{ Name = "iso-reset-keeps-given"; Rule = "a new stream treats its first submit as following a dry queue";
+       Edits = @(, @("    u->IsoGiven = FALSE;", "")) },
+    @{ Name = "first-fid-keeps-loss-open"; Rule = "the first intact header leaves the loss run open";
+       Edits = @(, @("    u->LossOpen = FALSE;$NL    u->AfterEof = FALSE;", "    if (u->FidValid) u->LossOpen = FALSE;$NL    u->AfterEof = FALSE;")) },
+    @{ Name = "default-gap-current-only"; Rule = "the default reader flags only the frame before a gap crossing a FID";
+       Edits = @(, @("        } else if (u->LossOpen) {$NL            u->FillErr = 1;", "        } else if (u->LossOpen) {")) },
+    @{ Name = "read-owed-stream-stopped"; Rule = "piece reads treat a stream waiting for recovery as stopped";
+       Edits = @(, @("    if (u->Want && (u->RetryStart || u->RestoreOwed)) {$NL        RdcuClUnlock(u->Host, tok);$NL        return RDCUCL_E_BUSY;$NL    }$NL", "")) },
+    @{ Name = "host-changed-owed-stream"; Rule = "host settings can change while recovery is owed";
+       Edits = @(, @(" || u->Resetting ||$NL        (u->Want && (u->RetryStart || u->RestoreOwed))) r", " || u->Resetting) r")) },
+    @{ Name = "default-bulk-unsure"; Rule = "the default host hunts for alignment after Stop and Start";
+       Edits = @(, @("u->HostCfg.Pieces && a < 0 && u->BulkRan", "a < 0 && u->BulkRan")) },
+    @{ Name = "default-bulk-halt-clear"; Rule = "the default host clears the bulk halt at Stop";
+       Edits = @(, @("Select && u->HostCfg.Pieces && u->NAlts == 0", "Select && u->NAlts == 0")) },
+    @{ Name = "default-bulk-restart-on-failure"; Rule = "the default reader restarts a bulk pipe after a failed transfer";
+       Edits = @(, @("u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK", "X->Packets == NULL && X->Status != USB_OK")) },
+    @{ Name = "default-alternate-retry"; Rule = "an alternate select refusal arms Work with the default host";
+       Edits = @(, @("r != RDCUCL_OK && !u->Kept && HasHostSettings(u)", "r != RDCUCL_OK && !u->Kept")) },
+    @{ Name = "default-open-records-alt"; Rule = "the default host records alternate select status after a failed open";
+       Edits = @(, @("if (HasHostSettings(u)) SelectZero(u);", "if (TRUE) SelectZero(u);")) },
+    @{ Name = "default-start-retry"; Rule = "the default host retries when the reset gate refuses recovery";
+       Edits = @(, @("gated && HasHostSettings(u) && u->Want", "gated && u->Want")) },
+    @{ Name = "default-bulk-packet-end"; Rule = "the default host uses the packet multiple to end a bulk payload";
+       Edits = @(, @("u->HostCfg.Pieces ? GET16(u->BulkEp + 4) & 0x7FF : 0", "GET16(u->BulkEp + 4) & 0x7FF")) },
+    @{ Name = "default-bulk-malformed-search"; Rule = "the default host rechecks alignment after a malformed payload";
+       Edits = @(, @("    if (u->HostCfg.Pieces && len &&", "    if (len &&")) },
+    @{ Name = "default-jpeg-validation"; Rule = "the default host validates JPEG markers in the core";
+       Edits = @(, @("u->HostCfg.Pieces && u->FourCC == WINUSB_FCC_MJPG", "u->FourCC == WINUSB_FCC_MJPG")) },
+    @{ Name = "default-header-minimum"; Rule = "the default host rejects a header with missing optional fields";
+       Edits = @(, @("u->HostCfg.Pieces && hl < HeaderMin(fl)", "hl < HeaderMin(fl)")) },
+    @{ Name = "default-errors-withheld"; Rule = "the default host withholds errored frames";
+       Edits = @(, @("u->HostCfg.Pieces && (u->FillErr || u->FidLost)", "(u->FillErr || u->FidLost)")) },
+    @{ Name = "host-settings-pieces-ignored"; Rule = "Pieces alone fails to enable host settings";
+       Edits = @(, @("u->HostCfg.Pieces || u->HostCfg.Plan != NULL || u->HostCfg.QueueMs", "u->HostCfg.Plan != NULL || u->HostCfg.QueueMs")) },
+    @{ Name = "host-settings-plan-ignored"; Rule = "Plan alone fails to enable host settings";
+       Edits = @(, @("u->HostCfg.Pieces || u->HostCfg.Plan != NULL || u->HostCfg.QueueMs", "u->HostCfg.Pieces || u->HostCfg.QueueMs")) },
+    @{ Name = "host-settings-xfermax-ignored"; Rule = "XferMax alone fails to enable host settings";
+       Edits = @(, @("u->HostCfg.QueueMs ||$NL                     u->HostCfg.XferMax);", "u->HostCfg.QueueMs);")) },
+    @{ Name = "host-xfer-limit-ignored"; Rule = "the isochronous queue always uses the default limit";
+       Edits = @(, @("IsoTransfers(u->HostCfg.QueueMs, u->HostCfg.XferMax,", "IsoTransfers(u->HostCfg.QueueMs, 0,")) },
+    @{ Name = "host-xfer-ceiling-ignored"; Rule = "a host can exceed the hard transfer ceiling";
+       Edits = @(, @("return xferMax > RDCUVD_XFER_CEIL ? RDCUVD_XFER_CEIL : xferMax;", "return xferMax;")) },
+    @{ Name = "host-xfer-zero-ceiling"; Rule = "zero uses the hard ceiling";
+       Edits = @(, @("if (xferMax == 0) return RDCUVD_XFER_MAX;", "if (xferMax == 0) return RDCUVD_XFER_CEIL;")) },
+    @{ Name = "host-xfer-fallback-default"; Rule = "the backoff path uses the default limit";
+       Edits = @(, @("if (*packets > maxPackets / 2) return limit;", "if (*packets > maxPackets / 2) return RDCUVD_XFER_MAX;")) },
+    @{ Name = "host-settings-queue-ignored"; Rule = "QueueMs alone fails to enable host settings";
+       Edits = @(, @("u->HostCfg.Pieces || u->HostCfg.Plan != NULL || u->HostCfg.QueueMs", "u->HostCfg.Pieces || u->HostCfg.Plan != NULL")) },
+    @{ Name = "explicit-start-keeps-retry"; Rule = "an explicit start keeps the old pending restart";
+       Edits = @(, @("    u->RetryStart = FALSE;$NL    u->BulkRetryArmed = FALSE;$NL    RdcuClUnlock(u->Host, tok);$NL    r = StartNow(u, In", "    u->BulkRetryArmed = FALSE;$NL    RdcuClUnlock(u->Host, tok);$NL    r = StartNow(u, In")) },
+    @{ Name = "bulk-host-start-keeps-pacing"; Rule = "an explicit start carries the old bulk deadline into the new stream";
+       Edits = @(, @("    u->BulkRetryArmed = FALSE;$NL    RdcuClUnlock(u->Host, tok);$NL    r = StartNow(u, In", "    RdcuClUnlock(u->Host, tok);$NL    r = StartNow(u, In")) },
+    @{ Name = "bulk-short-keeps-eof"; Rule = "a short-transfer error keeps the deferred EOF";
+       Edits = @(, @("                u->PendingEof = 0;$NL                if (!u->BulkLost", "                if (!u->BulkLost")) },
+    @{ Name = "bulk-short-keeps-fid"; Rule = "a short error proving alignment keeps the old FID valid";
+       Edits = @(, @("                    BulkProved(u);$NL                    u->FidValid = 0;", "                    BulkProved(u);")) },
+    @{ Name = "bulk-short-keeps-loss-open"; Rule = "a short error proving alignment keeps the old loss run open";
+       Edits = @(, @("    u->FidLost = TRUE;$NL    u->LossOpen = FALSE;$NL    u->PayloadLeft", "    u->FidLost = TRUE;$NL    u->PayloadLeft")) },
+    @{ Name = "bulk-reset-keeps-pacing"; Rule = "a device reset carries the bulk retry deadline into a restored stream";
+       Edits = @(, @("    u->BulkRan = FALSE;$NL    u->RetryStart = FALSE;$NL    u->BulkRetryArmed = FALSE;", "    u->BulkRan = FALSE;$NL    u->RetryStart = FALSE;")) },
+    @{ Name = "alternate-retry-during-reset"; Rule = "an alternate select retry can run during device reset";
+       Edits = @(, @("u->Pipe == NULL && !u->Kept && u->ResetsEnded == u->ResetGen);", "u->Pipe == NULL && !u->Kept);")) },
+    @{ Name = "bulk-start-ignores-packet-end"; Rule = "a full request with a short packet starts a split payload";
+       Edits = @(, @("if (len == size && !packetEnd && u->BulkPayload > len", "if (len == size && u->BulkPayload > len")) },
+    @{ Name = "bulk-continuation-ignores-packet-end"; Rule = "a full continuation with a short packet leaves a split payload open";
+       Edits = @(, @("(len < size || packetEnd || len >= left)", "(len < size || len >= left)")) },
+    @{ Name = "bulk-ran-refused-submit"; Rule = "a refused bulk submit marks the camera as having run";
+       Edits = @(, @("if (r == USB_OK && !y->NPkt && u->ResetGen == gen) u->BulkRan = TRUE;", "if (!y->NPkt && u->ResetGen == gen) u->BulkRan = TRUE;")) },
+    @{ Name = "bulk-ran-stale-generation"; Rule = "an accepted bulk submit from before reset marks the new generation";
+       Edits = @(, @("if (r == USB_OK && !y->NPkt && u->ResetGen == gen) u->BulkRan = TRUE;", "if (r == USB_OK && !y->NPkt) u->BulkRan = TRUE; (void)gen;")) },
+    @{ Name = "open-cleanup-no-retry"; Rule = "a failed open discards a failed alternate-0 select";
+       Edits = @(, @("            if (HasHostSettings(u)) SelectZero(u);$NL            else RdcuClIfSelect(u->Dev, u->VsIf, 0);", "            RdcuClIfSelect(u->Dev, u->VsIf, 0);")) },
+    @{ Name = "bulk-spill-wrong-left"; Rule = "the whole completion counts toward the next payload";
+       Edits = @(@("    ULONG mps = u->HostCfg.Pieces ?", "    ULONG actual = len;$NL    ULONG mps = u->HostCfg.Pieces ?"),
+                 @("u->PayloadLeft = u->BulkPayload - len;", "u->PayloadLeft = u->BulkPayload - actual;")) },
+    @{ Name = "bulk-hunt-uneven-spacing"; Rule = "whole-transfer spacing can prove alignment for an uneven payload";
+       Edits = @(, @("        if (u->HdrVariable || u->BulkPayload % size != 0) return;", "        if (u->HdrVariable) return;")) },
+    @{ Name = "bulk-hunt-varying-headers"; Rule = "header spacing proves alignment despite observed header variation";
+       Edits = @(, @("        if (u->HdrVariable || u->BulkPayload % size != 0) return;", "        if (u->BulkPayload % size != 0) return;")) },
+    @{ Name = "bulk-hunt-same-fid"; Rule = "matching headers prove alignment without a new FID";
+       Edits = @(, @("u->HuntHeld && (p[1] & 1) != u->HuntFid", "u->HuntHeld")) },
+    @{ Name = "bulk-hunt-no-shape"; Rule = "any plausible header length proves header shape";
+       Edits = @(, @("    if (u->HdrLen)$NL        return (BOOLEAN)(p[0] == u->HdrLen && (p[1] & 0x8C) == u->HdrFlags);$NL    return (BOOLEAN)(p[0] == HeaderMin(p[1]));", "    (void)u;$NL    return TRUE;")) },
+    @{ Name = "bulk-hunt-ignores-learned-length"; Rule = "learned header flags suffice even when the length differs";
+       Edits = @(, @("p[0] == u->HdrLen && (p[1] & 0x8C) == u->HdrFlags", "(p[1] & 0x8C) == u->HdrFlags")) },
+    @{ Name = "bulk-start-keeps-hunt-header"; Rule = "a new start can prove alignment using the previous stream's candidate";
+       Edits = @(, @("    u->HuntHeld = FALSE;$NL    u->HuntLeft = 0;$NL    RdcuClUnlock(u->Host, tok);$NL    u->Running = TRUE;", "    u->HuntLeft = 0;$NL    RdcuClUnlock(u->Host, tok);$NL    u->Running = TRUE;")) },
+    @{ Name = "bulk-start-keeps-hunt-spacing"; Rule = "a new start skips a candidate while waiting for the previous stream's spacing";
+       Edits = @(, @("    u->HuntHeld = FALSE;$NL    u->HuntLeft = 0;$NL    RdcuClUnlock(u->Host, tok);$NL    u->Running = TRUE;", "    u->HuntHeld = FALSE;$NL    RdcuClUnlock(u->Host, tok);$NL    u->Running = TRUE;")) },
+    @{ Name = "bulk-hunt-early-header"; Rule = "the header can match before the committed payload spacing";
+       Edits = @(, @("u->HuntLeft = u->BulkPayload ? (u->BulkPayload - 1) / size : 0;", "u->HuntLeft = 0;")) },
+    @{ Name = "bulk-hunt-ignores-packet-end"; Rule = "a full transfer ending in a short USB packet fails to prove alignment";
+       Edits = @(, @("        if (len < size || packetEnd) {", "        if (len < size) {")) },
+    @{ Name = "bulk-stop-no-halt-clear"; Rule = "piece-mode bulk stop closes the pipe without clearing halt";
+       Edits = @(, @("            RdcuClPipeReset(p);$NL", "")) },
+    @{ Name = "bulk-stop-stale-pipe"; Rule = "a stop closes a handle lost during the halt clear";
+       Edits = @(, @("            resetPipe = FALSE;$NL            tok = RdcuClLock(u->Host);$NL            lost = u->PipeLost;$NL            RdcuClUnlock(u->Host, tok);$NL            if (lost) continue;", "            resetPipe = FALSE;")) },
+    @{ Name = "bulk-loss-unpaced"; Rule = "another failure before proof restarts immediately";
+       Edits = @(, @("u->BulkRetryArmed &&$NL        (LONG)", "u->BulkRetryArmed && FALSE &&$NL        (LONG)")) },
+    @{ Name = "bulk-loss-uncounted"; Rule = "the failed bulk transfer does not increment Errors";
+       Edits = @(, @("                        u->Errors++;", "                        u->Errors += 0;")) },
+    @{ Name = "bulk-loss-counted-twice"; Rule = "another loss before proof also increments Errors";
+       Edits = @(, @("                    if (!u->BulkFailureCounted) {", "                    if (TRUE) {")) },
+    @{ Name = "bulk-host-start-failure-ignored"; Rule = "the withheld FID suppresses the first failure after a host start";
+       Edits = @(, @("                    if (!u->BulkFailureCounted) {", "                    if (!u->BulkFailureCounted && !u->FidErrorCounted) {")) },
+    @{ Name = "bulk-host-start-keeps-failure"; Rule = "a host start inherits an earlier bulk failure's count mark";
+       Edits = @(, @("    if (!u->BulkUnsure || In != &u->Request) u->BulkFailureCounted = FALSE;", "    if (!u->BulkUnsure) u->BulkFailureCounted = FALSE;")) },
+    @{ Name = "bulk-reset-start-keeps-failure"; Rule = "reset restore inherits an earlier bulk failure's count mark";
+       Edits = @(, @("    if (!u->BulkUnsure || In != &u->Request) u->BulkFailureCounted = FALSE;", "    if (In != &u->Request) u->BulkFailureCounted = FALSE;")) },
+    @{ Name = "bulk-proof-keeps-failure"; Rule = "proof of alignment leaves an earlier bulk failure's count mark";
+       Edits = @(, @("    u->BulkUnsure = FALSE;$NL    u->BulkFailureCounted = FALSE;", "    u->BulkUnsure = FALSE;")) },
+    @{ Name = "iso-start-frame-must-match"; Rule = "one-microframe transfers starting in the same frame mark a gap";
+       Edits = @(, @("(LONG)(X->StartFrame - u->IsoNextFrame) > 0", "X->StartFrame != u->IsoNextFrame")) },
+    @{ Name = "plan-no-submitting"; Rule = "the peer reset can close a pipe still in use by the host plan";
+       Edits = @(@("        if (plan.Pipe != NULL) u->Submitting++;$NL", ""),
+                 @("            u->Submitting--;$NL            if (r == USB_OK", "            if (r == USB_OK")) },
+    @{ Name = "bulk-restart-clears-want"; Rule = "a restart failure forgets the request even during a peer reset";
+       Edits = @(, @("        /* An overlapping reset can interrupt any step of the restart. */", "        u->Want = FALSE;")) },
+    @{ Name = "restart-status-clears-restore-want"; Rule = "a failed restart with host settings loses a stream owed by a reset";
+       Edits = @(, @("    if (planRefused) {$NL        u->Want = FALSE;", "    if (planRefused || (!gated && r != RDCUCL_E_CANCELLED && HasHostSettings(u))) {$NL        u->Want = FALSE;")) },
+    @{ Name = "work-clears-restore-late"; Rule = "a reset between Work taking ownership and Recover loses its mark";
+       Edits = @(@("        u->Owned = TRUE;$NL        u->RestoreOwed = FALSE;$NL        u->RetryStart", "        u->Owned = TRUE;$NL        u->RetryStart"),
+                 @("    int r;$NL    RestoreControls(u, FALSE);", "    int r;$NL    tok = RdcuClLock(u->Host);$NL    u->RestoreOwed = FALSE;$NL    RdcuClUnlock(u->Host, tok);$NL    RestoreControls(u, FALSE);")) },
+    @{ Name = "reset-end-keeps-restore-mark"; Rule = "ResetEnd leaves the restore mark for Work to repeat recovery";
+       Edits = @(, @("    if (took) u->RestoreOwed = FALSE;$NL", "")) },
+    @{ Name = "gate-refusal-ends-recovery"; Rule = "the gate refuses recovery before ResetBegin and the wanted stream is lost";
+       Edits = @(, @("    } else if (gated && HasHostSettings(u) && u->Want && !u->Kept) {", "    } else if (!gated && HasHostSettings(u) && u->Want && !u->Kept) {")) },
+    @{ Name = "gate-retry-unpaced"; Rule = "Work retries a gate refusal before the deadline";
+       Edits = @(, @("recover && !u->RestoreOwed && u->RetryStart &&", "recover && !u->RestoreOwed && FALSE && u->RetryStart &&")) },
+    @{ Name = "gate-retries-plan-refusal"; Rule = "a plan refusing busy or refused is treated as a lower-edge gate";
+       Edits = @(, @("    if (planRefused) {$NL        u->Want = FALSE;", "    if (planRefused && !gated) {$NL        u->Want = FALSE;")) },
+    @{ Name = "control-leave-no-bulk-wake"; Rule = "Leave fails to wake Work for a lost bulk pipe";
+       Edits = @(, @("(!u->Resetting && !u->Gone && RecoveryOwed(u)) || AltRetryOwed(u)", "(!u->Resetting && !u->Gone && !u->BulkLost && RecoveryOwed(u)) || AltRetryOwed(u)")) },
+    @{ Name = "work-recover-no-leave"; Rule = "releasing recovery ownership fails to wake Work for a restore still owed";
+       Edits = @(, @("        RdcuClUnlock(u->Host, tok);$NL        Leave(u);$NL        if (retry)", "        u->Owned = FALSE;$NL        RdcuClUnlock(u->Host, tok);$NL        if (retry)")) },
+    @{ Name = "bulk-hunt-learns-discarded-header"; Rule = "continuation bytes overwrite the learned header shape before proof";
+       Edits = @(, @("    if (u->BulkUnsure) {", "    if (u->BulkUnsure && len >= 2 && p[0] >= 2 && p[0] <= len) {$NL        u->HdrLen = p[0];$NL        u->HdrFlags = (UCHAR)(p[1] & 0x8C);$NL    }$NL    if (u->BulkUnsure) {")) },
     @{ Name = "stop-busy-as-done"; Rule = "a stop that finds Work's recovery holding the stream once the resets have ended answers done, not busy";
        Edits = @(, @("            if (u->Owned) r = RDCUCL_E_BUSY;", "            if (u->Owned) r = USB_OK;")) },
     @{ Name = "stop-close-refused-done"; Rule = "a stop whose close a later reset's gate refused answered done with the pipe standing";
        Edits = @(, @("    r = u->Pipe != NULL ? RDCUCL_E_BUSY : u->AltLast;", "    r = u->AltLast;")) },
     @{ Name = "stop-kept-done"; Rule = "a stop with a kept transfer answered done while the streaming alternate stays selected";
-       Edits = @(, @("        else if (u->Kept) r = RDCUCL_E_KEPT;", "        else if (u->Kept) r = RDCUCL_OK;")) },
+       Edits = @(, @("    else if (u->Kept) r = RDCUCL_E_KEPT;", "    else if (u->Kept) r = RDCUCL_OK;")) },
     @{ Name = "stop-alt-refused-done"; Rule = "a stop whose selection of alternate 0 was refused answered done while the camera may still stream";
        Edits = @(, @("    r = u->Pipe != NULL ? RDCUCL_E_BUSY : u->AltLast;", "    r = u->Pipe != NULL ? RDCUCL_E_BUSY : USB_OK;")) },
     @{ Name = "stop-resets-not-awaited"; Rule = "a stop taken during a reset does not wait for every reset begun to end";
@@ -138,7 +401,7 @@ $Mutants = @(
     @{ Name = "probe-no-26"; Rule = "the shortest form never tried";
        Edits = @(, @("{ 48, 34, 26 }", "{ 48, 34, 34 }")) },
     @{ Name = "probe-none-taken"; Rule = "a probe no length of which was taken answered as taken";
-       Edits = @(, @("    return r;$NL}$NL${NL}/* Submit FALSE", "    return USB_OK;$NL}$NL${NL}/* Submit FALSE")) },
+       Edits = @(, @("    return r;$NL}$NL${NL}/* USB 2.0, Table 9-13.", "    return USB_OK;$NL}$NL${NL}/* USB 2.0, Table 9-13.")) },
     @{ Name = "commit-ignored"; Rule = "a refused commit taken as done";
        Edits = @(, @("r = VsCtl(u, SET_CUR, VS_COMMIT_CONTROL, probe, plen, NULL);", "VsCtl(u, SET_CUR, VS_COMMIT_CONTROL, probe, plen, NULL); r = USB_OK;")) },
     @{ Name = "chosen-format-ignored"; Rule = "the format the camera chose not taken";
@@ -150,17 +413,29 @@ $Mutants = @(
     @{ Name = "intervals-unsorted"; Rule = "a discrete interval list kept in the descriptor's order";
        Edits = @(, @("for (j = n; j > 0 && R->Interval[j - 1] > v; j--)", "for (j = n; j > 0 && 0; j--)")) },
     @{ Name = "eof-not-held"; Rule = "the end bit of a payload that goes on taken at once";
-       Edits = @(, @("        if (u->DeferEof) u->PendingEof = 1;                     /* after the rest of the payload */$NL        else FrameDone(u);$NL", "        FrameDone(u);$NL")) },
+       Edits = @(, @("        if (u->DeferEof) u->PendingEof = 1;                     /* after the rest of the payload */$NL        else FrameEof(u);$NL", "        FrameEof(u);$NL")) },
     @{ Name = "bulk-no-split"; Rule = "a bulk payload that spans transfers not followed";
-       Edits = @(, @("    }$NL    if (len == size && u->BulkPayload > len && len >= 2 && p[0] >= 2 && p[0] <= len) {$NL        u->PayloadLeft = u->BulkPayload - len;$NL        u->DeferEof = 1;$NL", "")) },
+       Edits = @(, @("    if (len == size && !packetEnd && u->BulkPayload > len &&$NL        (u->HostCfg.Pieces || (len >= 2 && p[0] >= 2 && p[0] <= len))) {$NL        u->PayloadLeft = u->BulkPayload - len;$NL        u->DeferEof = 1;$NL    }$NL", "")) },
     @{ Name = "fid-ignored"; Rule = "a new frame id not a new frame";
-       Edits = @(, @("        FrameDone(u);$NL        if (u->Gap)", "        if (u->Gap)")) },
+       Edits = @(, @(("    if (u->FidValid && (fl & 1) != u->Fid) {             /* a new frame began */",
+                      "        /* A loss after EOF belongs to the new frame. */",
+                      "        if (!u->AfterEof || u->FillLen != 0) FrameDone(u);",
+                      "        if (u->HostCfg.Pieces) {",
+                      "            u->FidLost = u->LossOpen;",
+                      "            u->FidErrorCounted = FALSE;",
+                      "        } else if (u->LossOpen) {",
+                      "            u->FillErr = 1;",
+                      "        }",
+                      "    }",
+                      "" -join $NL), "")) },
+    @{ Name = "fid-open-loss-ignored"; Rule = "an open loss run is dropped at a FID toggle";
+       Edits = @(, @("            u->FidLost = u->LossOpen;", "            u->FidLost = FALSE;")) },
     @{ Name = "error-bit-ignored"; Rule = "the header's error bit not carried to the frame";
        Edits = @(, @("    if (fl & 0x40) u->FillErr = 1;", "    ;")) },
     @{ Name = "size-ignored"; Rule = "a frame of the wrong size not flagged";
        Edits = @(, @("    if (u->Expected && u->FillLen != u->Expected) u->FillErr = 1;", "    ;")) },
     @{ Name = "lost-packet-ignored"; Rule = "a lost packet not flagged";
-       Edits = @(, @("                    u->FillErr = 1;$NL                    u->Gap = 1;", "                    u->Gap = 1;")) },
+       Edits = @(, @("} else if (x->Pkt[i].Status != USB_OK) MarkLoss(u);", "}")) },
     @{ Name = "overflow-ignored"; Rule = "a frame larger than the buffer not flagged";
        Edits = @(, @("    if (u->FillOver) u->FillErr = 1;", "    ;")) },
     @{ Name = "truncated-unflagged"; Rule = "a read cut short not flagged";
@@ -185,8 +460,7 @@ $Mutants = @(
     @{ Name = "retry-lost"; Rule = "a refused resubmit not given to Work (question 835)";
        Edits = @(, @("        u->Retry = 1;                                   /* Work tries again */", "        ;")) },
     @{ Name = "retry-not-again"; Rule = "Work not asked again while the resubmit is refused (question 835)";
-       Edits = @(@("    BOOLEAN go, retry = FALSE, recover;$NL    ULONG k;$NL", "    BOOLEAN go, retry = FALSE, recover;$NL    ULONG k;$NL    (void)NotBefore;$NL"),
-                 @("    *NotBefore = RdcuClClockMs() + RETRY_MS;$NL    return RDCUCL_WORK_PASS_DONE;$NL", "    return RDCUCL_WORK_IDLE;$NL")) },
+       Edits = @(, @("    *NotBefore = RdcuClClockMs() + RETRY_MS;$NL    return RDCUCL_WORK_PASS_DONE;$NL", "    return RDCUCL_WORK_IDLE;$NL")) },
     @{ Name = "kept-freed"; Rule = "the buffers a kept transfer may hold freed at the stop (question 835)";
        Edits = @(, @("    if (!u->Kept) FreeBuffers(u);", "    FreeBuffers(u);")) },
     @{ Name = "kept-detach-frees"; Rule = "the instance that holds a kept transfer freed at the detach (question 835)";
@@ -194,13 +468,13 @@ $Mutants = @(
     @{ Name = "gate-frees"; Rule = "a close refused by a reset's gate taken as done (question 835)";
        Edits = @(, @("            if (!Wait) return;", "            if (!Wait) break;")) },
     @{ Name = "reset-gives-in-restore"; Rule = "the transfers given inside the reset's restore (question 836)";
-       Edits = @(, @("r = StartNow(u, &u->Request, &status, FALSE);", "r = StartNow(u, &u->Request, &status, TRUE);")) },
+       Edits = @(, @("r = StartNow(u, &u->Request, &status, FALSE, NULL);", "r = StartNow(u, &u->Request, &status, TRUE, NULL);")) },
     @{ Name = "reset-not-resumed"; Rule = "Work not asked to give the transfers after the reset (question 836)";
        Edits = @(, @("u->Retry = u->Running;", "u->Retry = 0;")) },
     @{ Name = "reset-controls-lost"; Rule = "the controls not set again after a reset";
        Edits = @(, @("    r = RestoreControls(u, TRUE);", "    r = USB_OK;")) },
     @{ Name = "frame-not-told"; Rule = "the host not told of a frame (question 832)";
-       Edits = @(, @("    RdcuVdFrameReady(u->Host);", "    ;")) },
+       Edits = @(, @("    if (ready) RdcuVdFrameReady(u->Host);", "    if (ready) return;")) },
     @{ Name = "frame-told-locked"; Rule = "the host told of a frame with the lock held (question 832)";
        Edits = @(, @("    u->ReadyTime = RdcuClClockMs();$NL    RdcuClUnlock(u->Host, tok);", "    u->ReadyTime = RdcuClClockMs();$NL    RdcuVdFrameReady(u->Host);$NL    RdcuClUnlock(u->Host, tok);")) },
     @{ Name = "stream-if-not-given"; Rule = "a streaming interface not given to the core taken (question 831)";
@@ -216,13 +490,13 @@ $Mutants = @(
     @{ Name = "control-if-not-given"; Rule = "a control interface not given to the core taken (question 831)";
        Edits = @(, @(" ||$NL        !((info.InterfaceMask[Number / 32] >> (Number % 32)) & 1)", "")) },
     @{ Name = "stop-in-reset-lost"; Rule = "a stop taken during the reset not ended at its end (question 836)";
-       Edits = @(, @("            if (u->Running && !u->Want) {$NL                RdcuClUnlock(u->Host, tok);$NL                StopNow(u, TRUE, FALSE);$NL                continue;$NL            }$NL", "")) },
+       Edits = @(, @("            if (!u->Want && (u->Running || u->Pipe != NULL)) {$NL                RdcuClUnlock(u->Host, tok);$NL                StopNow(u, TRUE, FALSE);$NL                continue;$NL            }$NL", "")) },
     @{ Name = "detach-no-wait"; Rule = "the detach not waiting out a reset's gate (question 835)";
        Edits = @(, @("    StopNow(u, TRUE, TRUE);", "    StopNow(u, TRUE, FALSE);")) },
     @{ Name = "refused-place-kept"; Rule = "a refused submit's place in the order not given back (question 835)";
        Edits = @(, @("            u->NextSeq--;                           /* the one giver", "            ;                           /* the one giver")) },
     @{ Name = "held-not-recovered"; Rule = "the stream and controls a reset left owed under a call not recovered by Work (question 835)";
-       Edits = @(, @("    recover = (BOOLEAN)(u->RestoreOwed && !u->Resetting && !u->Gone && !u->Owned);", "    recover = FALSE;")) },
+       Edits = @(, @("    recover = (BOOLEAN)(!u->Resetting && !u->Gone && !u->Owned && RecoveryOwed(u));", "    recover = FALSE;")) },
     @{ Name = "held-controls-lost"; Rule = "the controls not set again by the recovery (question 835)";
        Edits = @(, @("    RestoreControls(u, FALSE);$NL    StopNow(u, TRUE, FALSE);", "    StopNow(u, TRUE, FALSE);")) },
     @{ Name = "short-pu"; Rule = "a processing unit's bitmap read past its length";
@@ -298,7 +572,7 @@ $Mutants = @(
     @{ Name = "still-not-published"; Rule = "the still bit not published with the frame (question 1116)";
        Edits = @(, @("    u->ReadyFlags = (u->FillErr ? 1 : 0) | (u->FillStill ? WINUSB_VID_FRAME_HDR_STILL : 0);", "    u->ReadyFlags = (u->FillErr ? 1 : 0);")) },
     @{ Name = "still-not-cleared-empty"; Rule = "a header-only still payload marks the next frame (question 1116)";
-       Edits = @(, @("    if (u->FillLen == 0) { u->FillStill = 0; return; }", "    if (u->FillLen == 0) { return; }")) },
+       Edits = @(, @("        u->FillStill = 0;$NL        return;$NL", "        return;$NL")) },
     @{ Name = "signed-ignored"; Rule = "brightness and hue not signed (question 1117)";
        Edits = @(, @(("    if (s == WINUSB_VCTL_BRIGHTNESS || s == WINUSB_VCTL_HUE) {",
                  "        c->Value = (LONG)(SHORT)(c->Value & 0xFFFF);",
@@ -446,14 +720,14 @@ function Build-Test {
         $ErrorActionPreference = "Continue"
         if ($C -eq "msvc6") {
             $i = @($inc | ForEach-Object { "-I$_" })
-            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "cl.exe" (@($srcs) + $HostTestManifestInputs) $inc "-nologo -W3 /WX -DRDCUVD_HOST_TEST $($i -join ' ') -Fe$exe -Fo$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestCl $exe -nologo -W3 /WX -DRDCUVD_HOST_TEST @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe -nologo -W3 /WX -DRDCUVD_HOST_TEST @i "-Fe$exe" "-Fo$Dir\" @srcs *> $log }; $built = $LASTEXITCODE }
         } else {
             $i = @($inc | ForEach-Object { "-i=$_" })
-            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
+            $stamp = Get-TestStamp "wcl386.exe" (@($srcs) + $HostTestManifestInputs) $inc "-zq -w3 -we -bt=nt -dRDCUVD_HOST_TEST $($i -join ' ') -fe=$exe -fo=$Dir\" -ToolDirs $kitDirs
             $reuse = Test-TestReuse $exe $stamp $log -Rebuild:$Rebuild -Hold
-            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
+            if (-not $reuse) { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -dRDCUVD_HOST_TEST @i "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $built = $LASTEXITCODE }
         }
         $ErrorActionPreference = $old
         $script:Warn = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "warning|Warning!" })

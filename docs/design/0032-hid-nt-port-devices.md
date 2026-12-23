@@ -142,6 +142,7 @@ The WDM side of section 5, in the HID class stand-in's WDM file, `src/basic/stan
 - **Each device the upper side serves** (record 0023's `RDCUHC_UP`): one `RDCUNT_KBD_STATE` for each, given with its key events (question 611); a pointer with a wheel counted, `RdcuNtPointerWheel` told whether any served one has.
 - **At each run of a device's work entry:** `RdcuNtRetry` for each port made, a growth of its losses logged.
 - **No unload once a port exists** (section 2): the stand-in serves no minidriver's unload (record 0023, section 10).
+- **Amended by record 0023, section 13:** the port devices are made at the first registration taken (not the first registration, which may be refused after it made the stand-in), on that minidriver's driver object, with its path in `DEVICEMAP`; every entry of that object is taken, the minidriver's own kept for its devices, in place of the create, close and device control entries this section took.
 
 Tests: the WDM side has no host test of its own; what it decides with no system header is in `rdcuhcwm.c` (`RdcuHcNtVersion`) and held by `tests/host/rdcuhcwt.c`; the image's imports are checked as record 0023, step 3, has it (`docs/testing/hid-standin-wdm.md`). The readings of section 6, step 4, are not run: they need W5 and this project's minidriver (record 0023, step 4).
 

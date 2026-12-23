@@ -89,13 +89,38 @@ $Mutants = @(
     @{ Name = "timer-end-drops"; Old = "    if (R->Again && !R->Flushed) {`r`n        R->Again = 0;`r`n        R->Armed = 1;"; New = "    if (R->Again && R->Flushed) {`r`n        R->Again = 0;`r`n        R->Armed = 1;" },
     @{ Name = "timer-left-unbounded"; Old = "*ArmMs = (LONG)(R->Due - Now) > 0 ? R->Due - Now : 0;"; New = "*ArmMs = R->Due - Now;" },
     @{ Name = "log-end-lost"; Old = "    Buf[n++] = '\n';`r`n"; New = "" },
-    @{ Name = "log-end-lost-when-cut"; Old = "    Buf[n++] = '\n';`r`n"; New = "    if (Text[n] == 0) {`r`n        Buf[n++] = '\n';`r`n    }`r`n" }
+    @{ Name = "log-end-lost-when-cut"; Old = "    Buf[n++] = '\n';`r`n"; New = "    if (Text[n] == 0) {`r`n        Buf[n++] = '\n';`r`n    }`r`n" },
+    @{ Name = "take-keeps-self"; Old = "Prev[m] = Entries[m] != Self ? Entries[m] : 0;"; New = "Prev[m] = Entries[m];" },
+    @{ Name = "take-last-left"; Old = "    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {`r`n        Prev[m]"; New = "    for (m = 0; m < RDCUHC_MJ_COUNT - 1; m++) {`r`n        Prev[m]" },
+    @{ Name = "take-entry-left"; Old = "        Entries[m] = Self;"; New = "        if (m != RDCUHC_MJ_CLEANUP) {`r`n            Entries[m] = Self;`r`n        }" },
+    @{ Name = "route-fdo-internal-passed"; Old = "            /* no collection is given to clients (question 505): nothing above sends here */`r`n            return RDCUHC_RT_REFUSE;"; New = "            return RDCUHC_RT_PREV;" },
+    @{ Name = "route-fdo-power-prev"; Old = "            return RDCUHC_RT_FDO_POWER;"; New = "            return RDCUHC_RT_PREV;" },
+    @{ Name = "route-status-to-mini"; Old = "    case RDCUHC_DV_STATUS:`r`n        return RDCUHC_RT_STATUS;"; New = "    case RDCUHC_DV_STATUS:`r`n        return Major == RDCUHC_MJ_DEVICE_CONTROL ? RDCUHC_RT_STATUS : RDCUHC_RT_PREV;" },
+    @{ Name = "route-own-pnp-prev"; Old = "        case RDCUHC_MJ_INTERNAL_CONTROL:`r`n        case RDCUHC_MJ_PNP:`r`n        case RDCUHC_MJ_POWER:`r`n            return RDCUHC_RT_MINI;"; New = "        case RDCUHC_MJ_INTERNAL_CONTROL:`r`n        case RDCUHC_MJ_POWER:`r`n            return RDCUHC_RT_MINI;" },
+    @{ Name = "route-own-cleanup-refused"; Old = "        default:`r`n            return RDCUHC_RT_PREV;`r`n        }`r`n    }`r`n}"; New = "        default:`r`n            return Major == RDCUHC_MJ_CLEANUP ? RDCUHC_RT_REFUSE : RDCUHC_RT_PREV;`r`n        }`r`n    }`r`n}" },
+    @{ Name = "status-filled-again"; Old = "    if (K->Set) {`r`n        return 0;`r`n    }"; New = "    if (K->Shown) {`r`n        return 0;`r`n    }" },
+    @{ Name = "status-flags-unmasked"; Old = "r->Flags = Flags & (RDCUHC_STF_KEY | RDCUHC_STF_READ);"; New = "r->Flags = Flags;" },
+    @{ Name = "status-used-unbounded"; Old = "if (StoredMs >= RDCUHC_POLL_MIN && StoredMs <= RDCUHC_POLL_MAX && StoredMs == AppliedMs) {"; New = "if (StoredMs >= RDCUHC_POLL_MIN && StoredMs <= RDCUHC_POLL_MAX) {" },
+    @{ Name = "status-stored-unread"; Old = "    if (r->Flags & RDCUHC_STF_READ) {`r`n        r->StoredMs = StoredMs;"; New = "    r->StoredMs = StoredMs;`r`n    if (r->Flags & RDCUHC_STF_READ) {" },
+    @{ Name = "status-path-uncut"; Old = "        if (n > RDCUHC_ST_PATH_CHARS - 1) {"; New = "        if (n > RDCUHC_ST_PATH_CHARS) {" },
+    @{ Name = "status-cut-unflagged"; Old = "            r->Flags |= RDCUHC_STF_PATH_CUT;"; New = "" },
+    @{ Name = "status-length-cut"; Old = "        r->PathBytes = n * 2;`r`n        if"; New = "        if" },
+    @{ Name = "status-shown-on-refusal"; Old = "if (!K->Set || K->Shown || !Taken) {"; New = "if (!K->Set || K->Shown || (!Taken && Making == 99)) {" },
+    @{ Name = "status-shown-twice"; Old = "if (!K->Set || K->Shown || !Taken) {"; New = "if (!K->Set || !Taken) {" },
+    @{ Name = "status-registered-always"; Old = "    if (Making) {`r`n        K->Rec.Flags |= RDCUHC_STF_REGISTERED;"; New = "    if (Making || Taken) {`r`n        K->Rec.Flags |= RDCUHC_STF_REGISTERED;" },
+    @{ Name = "status-answer-unshown"; Old = "if (Code != RDCUHC_IOCTL_STATUS || !K->Shown) {"; New = "if (Code != RDCUHC_IOCTL_STATUS) {" },
+    @{ Name = "status-answer-any-code"; Old = "if (Code != RDCUHC_IOCTL_STATUS || !K->Shown) {"; New = "if ((Code != RDCUHC_IOCTL_STATUS && Code == 0) || !K->Shown) {" },
+    @{ Name = "status-head-unchecked"; Old = "if (Out == 0 || OutLength < RDCUHC_ST_HEAD) {"; New = "if (Out == 0) {" },
+    @{ Name = "status-copy-past-output"; Old = "n = OutLength < K->Rec.Size ? OutLength : K->Rec.Size;"; New = "n = K->Rec.Size;" },
+    @{ Name = "status-copy-past-record"; Old = "n = OutLength < K->Rec.Size ? OutLength : K->Rec.Size;"; New = "n = OutLength;" }
 )
 
 # Altered copies of rdcuhcwm.h the layout check must refuse.
 $LayoutMutants = @(
     @{ Name = "set-feature-code"; Old = "RDCUHC_CTL(100, RDCUHC_M_IN_DIRECT)"; New = "RDCUHC_CTL(100, RDCUHC_M_NEITHER)" },
-    @{ Name = "packet-field"; Old = "    UCHAR  *reportBuffer;`r`n    ULONG   reportBufferLen;"; New = "    ULONG   reportBufferLen;`r`n    UCHAR  *reportBuffer;" }
+    @{ Name = "packet-field"; Old = "    UCHAR  *reportBuffer;`r`n    ULONG   reportBufferLen;"; New = "    ULONG   reportBufferLen;`r`n    UCHAR  *reportBuffer;" },
+    @{ Name = "small-status"; Old = "((LONG)0xC0000023L)"; New = "((LONG)0xC0000024L)" },
+    @{ Name = "cleanup-major"; Old = "#define RDCUHC_MJ_CLEANUP           0x12"; New = "#define RDCUHC_MJ_CLEANUP           0x11" }
 )
 
 function Invoke-Quiet {

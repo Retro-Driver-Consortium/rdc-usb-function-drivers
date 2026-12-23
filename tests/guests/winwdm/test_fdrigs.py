@@ -1544,6 +1544,81 @@ def qemu_inventory(run):
     print("QEMU static DLL inventory fixtures passed")
 
 
+def nt_serial_actions(run):
+    p = cls.ports(47200)
+    guest = cls.make_nt_run(SimpleNamespace(NtRun=object), None, None)
+    reader = guest()
+    reader.run, reader.p = str(run), p
+    reader.qmp = Mock(return_value=True)
+    log = run / "com1.log"
+    reader.a = SimpleNamespace(case="ser-two")
+    reader.to(0)
+    markers = []
+    for phase, _, _, _ in cls.SERIAL_TWO:
+        markers.append("SR SNAP %s ready" % phase)
+        log.write_text("\n".join(markers) + "\n")
+        reader.during()
+        if phase == "AB":
+            assert reader.state == 1
+            markers.append("SR TWO-SESSIONS-END")
+            log.write_text("\n".join(markers) + "\n")
+            reader.during()
+    expected = [("device_add", "dev2"), ("device_del", "dev1"), ("device_add", "dev1"),
+                ("device_del", "dev1"), ("device_add", "dev3"), ("device_del", "dev3"),
+                ("device_add", "dev1"), ("device_del", "dev1"), ("device_del", "dev2"),
+                ("device_add", "dev2"), ("device_add", "dev1")]
+    assert [(c.args[0], c.kwargs["id"]) for c in reader.qmp.call_args_list] == expected
+    added = {c.kwargs["id"]: (c.kwargs["serial"], c.kwargs["chardev"])
+             for c in reader.qmp.call_args_list if c.args[0] == "device_add"}
+    assert len({serial for serial, _ in added.values()}) == 3
+    assert [added[node][1] for node in ("dev1", "dev2", "dev3")] == ["ser0", "ser1", "ser2"]
+    args = cls.nt_devices("ser-two", p)
+    for chardev, key in (("ser0", "serial"), ("ser1", "serial2"), ("ser2", "serial3")):
+        assert cls.serial_socket(chardev, p[key]) in args
+    assert ("usb-userial,id=dev1,bus=x1.0,port=1,chardev=ser0,kind=acm,serial=RDC-ACM-1"
+            in cls.nt_devices("ser-acm", p))
+    fragments = [b"!RDC-SR:BA-", b"LAST:COM3!", b"other bytes", b""]
+    wire = Mock()
+    wire.recv.side_effect = fragments
+    echo = run / "echo.log"
+    with patch.object(cls.socket, "create_connection", return_value=wire):
+        cls.Echo(p["serial"], echo).run()
+    assert wire.sendall.call_args_list == [call(part) for part in fragments[:-1]]
+    assert cls.serial_two_tokens({"echo": echo.read_text()})["a"] == [("BA-LAST", "COM3")]
+
+    for case, part in (("ser-pl2303", "pl2303hx"), ("ser-cp210x", "cp2102")):
+        reader.a.case = case
+        reader.chip = object()
+        old = reader.chip
+        reader.qmp.reset_mock()
+
+        def qmp(name, **args):
+            # The initial chardev disappeared with dev1. The first re-add
+            # can also race completion of the USB device deletion.
+            return name != "chardev-remove" and (
+                name != "device_add" or reader.qmp.call_args_list.count(call(name, **args)) > 1)
+
+        reader.qmp.side_effect = qmp
+        reader.to(0)
+        with patch.object(cls.time, "sleep"), patch.object(cls, "stop_chip") as stop, \
+             patch.object(cls, "start_chip") as start:
+            log.write_text("SR GONE-WAIT\n")
+            reader.during()
+            reader.t_state -= 20
+            log.write_text("SR GONE-REOPEN-WAIT\n")
+            reader.during()
+            assert reader.state == 3
+            reader.during()
+        stop.assert_called_once_with(old)
+        start.assert_called_once_with(part, p["redir2"], str(run), sys.executable, "-replug")
+        add = call("device_add", driver="usb-redir", id="dev1", bus="x1.0", port="1", chardev="red1")
+        assert reader.qmp.call_args_list == [
+            call("device_del", id="dev1"),
+            call("chardev-add", id="red1", backend=cls.redir_backend(p["redir2"])), add, add]
+        assert reader.state == 2
+    print("NT serial hotplug fixtures passed")
+
+
 def source_ids(core, windows, model):
     def macro(file, name):
         return re.search(r'^#define\s+' + name + r'\s+"([^"]+)"', file.read_text(), re.M)[1].replace("\\\\", "\\")
@@ -1573,6 +1648,19 @@ def source_ids(core, windows, model):
     assert re.search(r"\.super\s*=\s*&", (model / "hw/usb/dev-storage.c").read_text())
 
 
+SERIAL_RESET = "usb_serial_handle_control dev 1:1 got control 0x4000, value 0x0"
+SERIAL_PROBE = "\n".join(     # the port probe's open and close, before the session
+    [SERIAL_RESET, "usb_serial_set_baud dev 1:1 baud rate 9600"]
+    + ["usb_serial_handle_control dev 1:1 got control 0x4001, value 0x%x" % v for v in (0x303, 0x300)]) + "\n"
+SERIAL_TRACE = "\n".join(
+    [SERIAL_RESET, "usb_serial_set_baud dev 1:1 baud rate 9600",
+     "usb_serial_handle_control dev 1:1 got control 0x4001, value 0x303",
+     "usb_serial_set_baud dev 1:1 baud rate 115384"]
+    + ["usb_serial_handle_control dev 1:1 got control 0x4001, value 0x%x" % v
+       for v in (0x101, 0x202, 0x100, 0x200, 0x101, 0x202, 0x300)]
+    + ["usb_serial_set_baud dev 1:1 baud rate 9600", "usb_serial_handle_control dev 1:1 got control 0x4001, value 0x303"])
+
+
 def shipped_serial():
     usb = r"USB\VID_0403&PID_6001\RDCSERINF"
     child = r"RDCUSER\PORT\001"
@@ -1584,7 +1672,12 @@ def shipped_serial():
         "SI map %s|COM3" % target, "SI link COM3|%s" % target,
         "SI db 0|07", "SI snapshot-end"))
     com = ["SI staged RDCUSER2.INF|oem0.inf", "SI staged RDCUSERC.INF|oem1.inf",
-           "SI installed " + usb, "SR GONE-WAIT",
+           "SI installed " + usb, "SR OPEN COM3 ok=1",
+           "SR ECHO baud=9600 sent=4096 got=4096 sumsent=0a sumgot=0a bad=0 ms=4 ok",
+           "SR ECHO baud=115200 sent=4096 got=4096 sumsent=0a sumgot=0a bad=0 ms=4 ok",
+           "SR MODEM after=open read=1 status=00", *("SR ESCAPE %s ok=1" % op for op in serinf.sc.SER_ESCAPES),
+           *("SR MODEM after=%s read=1 status=00" % op for op in serinf.sc.SER_ESCAPES),
+           "SR TIMEOUT-SET ok=1", "SR TIMEOUT ok=1 got=0 ms=2000", "SR CLOSE ok=1", "SR SESS-END", "SR GONE-WAIT",
            "SR GONE-READ ok=0 error=31 got=0 ms=4000",
            "SR GONE-LINK COM3 absent error=2", "SR GONE-CLOSE ok=1",
            "SR GONE-SERIALCOMM values=2", "SR GONE-REOPEN-WAIT", "SR GONE-REOPEN ok=1 after=10",
@@ -1595,13 +1688,57 @@ def shipped_serial():
     screen = {"samples": 4, "stage_samples": {"ports-child": 1}, "same_socket": "Port 1", "other_socket": "Port 2",
               "same_removed": True, "other_removed": True}
 
-    def verify(logs=logs, com=com, screen=screen):
-        result = sw.evaluate("xp", "uhci", "ser-inf", {"com": com, "logs": logs, "host": {"ser-inf": screen}})
+    def verify(logs=logs, com=com, screen=screen, trace=SERIAL_PROBE + SERIAL_TRACE, echo="echoed 8192 bytes in all"):
+        result = sw.evaluate("xp", "uhci", "ser-inf", {"com": com, "logs": logs, "trace": trace, "echo": echo,
+                                                       "host": {"ser-inf": screen}})
         return {c["check"]: c["verdict"] for c in result}
 
     full = verify()
-    assert len(full) == 8 and set(full.values()) == {"pass"}, full
-    assert set(verify({}, [], {}).values()) == {"NOT_READ"}
+    assert len(full) == 11 and set(full.values()) == {"pass"}, full
+    assert set(verify({}, [], {}, "", "").values()) == {"NOT_READ"}
+    assert verify(echo="echoed 4096 bytes in all")["session-echo"] == "fail"
+    assert verify(com=[l.replace("got=4096", "got=4095") for l in com])["session-echo"] == "fail"
+    assert verify(com=[l for l in com if l != "SR CLOSE ok=1"])["session-echo"] == "fail"
+    bare = verify(trace="")
+    assert bare["session-echo"] == bare["session-lines"] == "fail"
+    assert verify(com=[l.replace("clrrts ok=1", "clrrts ok=0") for l in com])["session-lines"] == "fail"
+    def swapped(old, new):
+        assert any(old in l for l in com)
+        return verify(com=[l.replace(old, new) for l in com])
+
+    session = ("session-echo", "session-lines", "session-timed-read")
+    assert swapped("got=0 ms=2000", "got=0 ms=20")["session-timed-read"] == "fail"
+    assert swapped("got=0 ms=2000", "got=0 ms=3000")["session-timed-read"] == "fail"
+    assert swapped("TIMEOUT-SET ok=1", "TIMEOUT-SET ok=0")["session-timed-read"] == "fail"
+    assert swapped("after=open read=1", "after=open read=0")["session-lines"] == "fail"
+    assert swapped("after=setrts2 read=1", "after=setrts2 read=0")["session-lines"] == "fail"
+    refused = swapped("SR OPEN COM3 ok=1", "SR OPEN COM3 ok=0 error=5")
+    assert all(refused[c] == "fail" for c in session)
+    # A second open before the end, no end, and the session's lines after its end: no whole session.
+    for com2 in (com + ["SR OPEN COM3 ok=1"], com[:4] + ["SR OPEN COM4 ok=1"] + com[4:], [l for l in com if l != "SR SESS-END"],
+                 ["SR OPEN COM3 ok=1", "SR SESS-END"] + [l for l in com if l not in ("SR OPEN COM3 ok=1", "SR SESS-END")]):
+        mixed = verify(com=com2)
+        assert all(mixed[c] == "fail" for c in session)
+    silent = verify(com=[l for l in com if not l.startswith("SR ") or l.startswith("SR GONE-")])
+    assert all(silent[c] == "NOT_READ" for c in session)
+    # The device's side must be the session's own: the later removal session sets 9600 and both lines too.
+    lines = SERIAL_TRACE.splitlines()
+    # Without the session's own 9600, neither the later session's nor the earlier probe's stands in for it.
+    # The probe's close may be missing from the trace: the session's own reset divides the two.
+    unclosed = "\n".join(SERIAL_PROBE.splitlines()[:-1]) + "\n"
+    for probe in ("", SERIAL_PROBE, unclosed):
+        assert verify(trace=probe + "\n".join(lines[:1] + lines[2:]))["session-echo"] == "fail"
+    # Nor does the probe's reset or its both-on request, with its close in the trace or not.
+    for probe in ("", SERIAL_PROBE, unclosed):
+        for lost in ((0,), (0, 1), (0, 2), (2,), (0, 1, 2)):
+            less = verify(trace=probe + "\n".join(l for i, l in enumerate(lines) if i not in lost))
+            assert less["session-echo"] == less["session-lines"] == "fail", (probe, lost)
+    assert verify(trace=unclosed + SERIAL_TRACE)["session-echo"] == "pass"
+    assert verify(trace=SERIAL_TRACE)["session-echo"] == "fail"      # no probe seen
+    for drop in (3, 6, 7, 8, 9):     # the change to 115200, then each request that changes a line
+        less = verify(trace=SERIAL_PROBE + "\n".join(lines[:drop] + lines[drop + 1:]))
+        assert less["session-lines"] == "fail", drop
+    assert verify(trace=SERIAL_PROBE + "\n".join(lines[:1] + lines[3:4] + lines[1:3] + lines[4:]))["session-echo"] == "fail"
     assert verify(com=com[:1] + com[2:])["shipped-inf-install"] == "fail"
     assert verify(dict(logs, **{"si-first": first.replace("|-|USB serial bridge", "|COM3|USB serial bridge")}))[
         "parent-com-number"] == "fail"
@@ -1638,13 +1775,13 @@ def shipped_serial():
     assert verify(screen=dict(screen, stage_samples={}, dialogs=[signing]))["install-prompts"] == "NOT_READ"
     assert verify(dict(logs, **{"si-dialogs": "SI dialog Copy Error\nSI dialogs-end"}))["install-prompts"] == "fail"
 
-    for system in ("2000", "xp"):
+    for system in ("2000", "xp", "xp64"):
         batch = sw.leg_text("nt", "ser-inf", system)
         assert "RDCUSRT.INF" not in batch and "system32\\drivers\\RDCUSER.SYS" not in batch
         assert 'for %%i in (RDCUSER2.INF RDCUSERC.INF) do (' in batch
         assert batch.index('stage "%XL%') < batch.index("E0 EXIT install 0") < batch.index("E0 WANT plug ser-inf")
         assert batch.index('install "%XL%') < batch.index("E0 SI-WATCH ports-child") < batch.index("si-first")
-        assert batch.index('install "%XL%') < batch.index("gone %SIPORT%") < batch.index("E0 WANT move ser-inf")
+        assert batch.index('install "%XL%') < batch.index("sess %SIPORT%") < batch.index("gone %SIPORT%") < batch.index("E0 WANT move ser-inf")
         assert set(sw.package_files("ser-inf", system)) == {
             "RDCUSER.SYS", "RDCUSER2.INF", "RDCUSERC.INF", "RDCUSRSS.EXE", "RDCUSRSI.EXE"
         }
@@ -1667,7 +1804,7 @@ def shipped_serial_watcher():
             self.capture, self.check_black_screen = Mock(), Mock()
             self.keep = lambda screen, kind: kind + ".png"
 
-    for system, wizard in (("xp", "xp-fnh-internet"), ("2000", "w2k-fnh-page")):
+    for system, wizard in (("xp", "xp-fnh-internet"), ("xp64", "xp-fnh-internet"), ("2000", "w2k-fnh-page")):
         signing, key = serinf.SIGNING_KEYS[system]
         screens = SimpleNamespace(ModalWatcher=ModalWatcher, window_match=Mock())
         q = Mock()
@@ -1688,7 +1825,7 @@ def shipped_serial_watcher():
 
         parent = [("first-install", wizard, "esc"), ("first-install", signing, key)]
         child = [("ports-child", wizard, None), ("ports-child", signing, key)]
-        if system == "xp":
+        if system in ("xp", "xp64"):
             child = [("ports-child", wizard, "alt-t"), ("ports-child", wizard, "ret"),
                      ("ports-child", wizard, None), ("ports-child", "xp-fnh-next", "ret"),
                      ("ports-child", "xp-fnh-next", None), ("ports-child", signing, key),
@@ -1697,7 +1834,7 @@ def shipped_serial_watcher():
             sample(*step)
 
         seen = reading.ser_inf_host["dialogs"]
-        if system == "xp":
+        if system in ("xp", "xp64"):
             assert [d["kind"] for d in seen] == [wizard, signing, wizard, "xp-fnh-next", signing, "xp-fnh-finish"]
             assert [(d["stage"], d["keys"]) for d in seen] == [
                 ("first-install", ["esc"]), ("first-install", ["alt-c"]), ("ports-child", ["alt-t", "ret"]),
@@ -1737,6 +1874,7 @@ if __name__ == "__main__":
         storejet_real_bot(run)
         uas_writer(run)
         qemu_inventory(run)
+        nt_serial_actions(run)
     finally:
         if run.resolve().parent == work:
             shutil.rmtree(run)

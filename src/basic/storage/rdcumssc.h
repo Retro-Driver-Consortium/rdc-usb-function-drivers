@@ -108,12 +108,17 @@ typedef struct _SCSI_SLOT_INFO {
 } SCSI_SLOT_INFO;
 
 extern ULONG UsbScsiSlotCount;
+extern ULONG UsbScsiDiskSlotCount;   /* 0 = the slots not split; else the slots a disk takes, 0 to this
+                                   less one, the rest of UsbScsiSlotCount for the units that are not disks */
 extern ULONG UsbScsiFixedMode;  /* Windows 2000 / XP: 0 removable media stay removable, 1 fixed with more
                                    than one partition, 2 always fixed (RemovableAsFixed) */
 extern ULONG UsbScsiPollMs;     /* set before the first attach: removable units polled with TEST UNIT READY
                                    at this interval, 0 = not beyond UsbScsiFixedMode's poll */
 
 void    UsbScsiInit(void);
+/* After UsbScsiInit, before the first attach: its slots for disks alone, the targets past them, to
+   SCSI_MAX_SLOTS, for the units that are not disks (design record 0029, section 11.3). */
+void    UsbScsiSplitSlots(void);
 void    UsbScsiQueue(SCSI_REQ *Req);
 BOOLEAN UsbScsiExecute(SCSI_REQ *Req);          /* worker context, FALSE = completes later */
 /* where the core's service runs, as a device's detach frees what a slot points at; from another

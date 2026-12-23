@@ -957,6 +957,12 @@ def sj_checks(kind, controller, t):
     return out
 
 
+def unit_ready_count(trace):
+    """The TEST UNIT READY commands in QEMU's scsi_req_parsed trace: the USB drives' alone, an IDE drive
+    being no SCSI device of QEMU's."""
+    return len(re.findall(r"scsi_req_parsed .*?\bcommand (?:0x0+|0) ", trace))
+
+
 def nt_msc_checks(system, case, t, controller="xhci"):
     """rdcumsc.sys's NT side under rdc-winwdm's WDMHOST.SYS (run_clswdm.py
     nt, cases msc-stick, msc-ide-only, msc-replug, msc-pass, msc-boot): record 0029
@@ -977,10 +983,14 @@ def nt_msc_checks(system, case, t, controller="xhci"):
                    "disk.sys finds a port past the configuration's count)" % port))
     out.append(yes(job, "msc-start", any((m.group(1), m.group(2)) == STICK_IDS for m in msc_starts(img)),
                    "msc 46f4:0001 interface 0: mass storage, subclass 06 protocol 50"))
-    slots = [i for i, l in enumerate(img) if re.match(r"msc \d+ lun 0: slot 0, type 0, ", l)]
-    gone = [i for i, l in enumerate(img) if re.match(r"slot 0: device removed$", l)]
+    # cases msc-cd*: a USB optical drive (peripheral device type 5), in the first slot past the four disk slots
+    # (record 0029, section 11.3)
+    optical = case.startswith("msc-cd")
+    slot = (4, 5) if optical else (0, 0)
+    slots = [i for i, l in enumerate(img) if re.match(r"msc \d+ lun 0: slot %d, type %d, " % slot, l)]
+    gone = [i for i, l in enumerate(img) if l == "slot %d: device removed" % slot[0]]
     out.append(yes(job, "slot", any(i < (gone[0] if gone else len(img)) for i in slots),
-                   "msc N lun 0: slot 0, type 0 (before any removal)"))
+                   "msc N lun 0: slot %d, type %d (before any removal)" % slot))
     out.append(yes(job, "started", re.search(r"^host: node \d+ rdcumsc start device -> 0$", log, re.M | re.I)
                    is not None, "host: node N rdcumsc start device -> 0"))
     scans = [(i, re.fullmatch(r"rdcumsnp: disk rescan issued for SCSI port (\d+), status ([0-9a-fA-F]{8})", line))
@@ -1005,6 +1015,23 @@ def nt_msc_checks(system, case, t, controller="xhci"):
                 any(int(scan.group(2), 16) < 0x80000000 for _, scan in scans)),
             "Scsidisk's load or a Disk rescan found the class disk after the slot was ready. "
             "One to eight rescans, each successful or STATUS_NO_SUCH_DEVICE once the disk is found"))
+    if case == "msc-stick" and system in ("nt31", "nt35"):
+        first_slot = slots[0] if slots else len(img)
+        first_removal = gone[0] if gone else len(img)
+        late, ours = {}, []
+        for i in range(first_slot + 1, min(first_removal, len(img))):
+            disk = re.fullmatch(r"rdcumsnp: Harddisk(\d+) Partition0 appeared after "
+                                r"(disk class load|retained disk class lookup|disk rescan)", img[i])
+            if disk:
+                late[disk.group(1)] = i
+            address = re.fullmatch(r"rdcumsnp: Harddisk(\d+) is SCSI port (\d+) target 0", img[i])
+            if address and address.group(1) in late and int(address.group(2)) in port:
+                ours.append(address.group(1))
+        # Records 0091 and 0098: Scsidisk loaded directly (NT 3.1) or through
+        # the alias (NT 3.50) finds the stick after the slot is ready.
+        out.append(yes(job, "late-disk-class", bool(ours),
+                       "a Harddisk N Partition0 appeared after Scsidisk's load, a retained lookup or a rescan, "
+                       "after the slot was ready, and its SCSI address is this port's target 0"))
     if case == "msc-stick" and system == "nt40":
         out.append(yes(job, "late-disk-rescan", 1 <= len(scans) <= 8 and all(
             scan is not None and int(scan.group(1)) in port and
@@ -1063,9 +1090,65 @@ def nt_msc_checks(system, case, t, controller="xhci"):
             out.append(yes(job, "boot-" + image, re.search(r"^host: %s\.sys from the boot provider \(\d+ bytes\)$"
                                                            % image, log, re.M | re.I) is not None,
                            "host: %s.sys from the boot provider (N bytes)" % image))
-    out.append(yes(job, "drive", d is not None and " none" not in d, d or "no ST DRIVE line"))
+    if optical:
+        # RUN.CMD names the letter of the volume holding the optical medium's mark file
+        drive = re.fullmatch(r"ST DRIVE ([C-Z]) ok", d.strip()) if d else None
+        out.append(yes(job, "drive", drive is not None, d or "no ST DRIVE line"))
+        # Record 0029, section 11.3 (task 5.11): the CD class of the version loaded for the drive, or its alias
+        # when the class's image was there, its device on the slot's address, and that device's letter.
+        atapi = case in ("msc-cd", "msc-cd-autorun0", "msc-cd-autorun1")
+        service = "Cdrom" if system == "nt40" else "Scsicdrm"
+        first_slot = slots[0] if slots else len(img)
+        loads = [(i, m.group(1)) for i, m in ((i, re.fullmatch(
+            r"rdcumsnp: CD class %s load status (00000000|c000010e)" % service, l)) for i, l in enumerate(img))
+            if m and first_slot < i]
+        alias = [i for i, l in enumerate(img) if l == "rdcumsnp: CD class alias %s result 00000000" % service]
+        made = (loads[0][0] if loads and loads[0][1] == "00000000" else
+                alias[0] if loads and alias and loads[0][0] < alias[0] else None)
+        out.append(yes(job, "cd-class", len(loads) == 1 and made is not None and
+                       (not atapi or loads[0][1] == "c000010e"),
+                       "one load of %s, or C000010Eh and its alias; the alias when the class had a CD drive at boot"
+                       % service))
+        serves = [(i, m) for i, m in ((i, re.fullmatch(
+            r"rdcumsnp: CdRom(\d+) serves slot 4 \(SCSI port (\d+) target 4\)", l)) for i, l in enumerate(img)) if m]
+        good = [(i, m.group(1)) for i, m in serves if made is not None and made < i and int(m.group(2)) in port and
+                (not atapi or int(m.group(1)) > 0)]
+        out.append(yes(job, "cd-device", len(serves) == 1 and len(good) == 1,
+                       "CdRomN on this port's target 4 after the load, not CdRom0 beside an ATAPI drive"))
+        # the recognizers register for CD volumes only when a CD drive was there at their start
+        fs = [i for i, l in enumerate(img) if re.fullmatch(
+            r"rdcumsnp: CD file system load status (00000000|c000010e)", l)]
+        tried = any(l.startswith("rdcumsnp: CD file system ") for l in img)
+        out.append(yes(job, "cd-file-system", not tried if atapi else len(fs) == 1 and made is not None and
+                       made < fs[0], "Cdfs loaded once after the class when no CD drive was there at boot, else not"))
+        letters = [(i, m) for i, m in ((i, re.fullmatch(
+            r"rdcumsnp: DOS letter ([C-Z]): assigned to CdRom(\d+)", l)) for i, l in enumerate(img)) if m]
+        out.append(yes(job, "cd-letter", len(letters) == 1 and bool(good and drive) and good[0][0] < letters[0][0] and
+                       letters[0][1].group(2) == good[0][1] and letters[0][1].group(1) == drive.group(1),
+                       "the one CD letter is the device's, and the batch read the medium by it"))
+        if case.startswith("msc-cd-autorun"):
+            # cdrom.sys polls a drive every fourth tick of its one-second timer when its registry path has
+            # Autorun 1 (nine in the wait, as read), else not at all
+            seen = dict(re.findall(r"TEST UNIT READY at POLL-(BEGIN|END): (\d+)", t.get("host-log", "")))
+            polls = int(seen["END"]) - int(seen["BEGIN"]) if len(seen) == 2 else None
+            on = case == "msc-cd-autorun1"
+            value = ["rdcumsnp: CD class alias Autorun status 00000000" in img, polls is not None and
+                     (polls >= 6 if on else polls == 0)]
+            out.append(yes(job, "cd-autorun-value", value[0], "the alias got the service's Autorun"))
+            out.append(yes(job, "cd-autorun-polls", value[1], "Autorun %d: %s TEST UNIT READY in the 40 s wait"
+                           % (on, polls)))
+        if atapi:
+            old = re.fullmatch(r"ST ATAPI ([C-Z]) ok", (st_line(com, "ATAPI") or "").strip())
+            out.append(yes(job, "atapi-cd-read", bool(old and drive) and old.group(1) != drive.group(1) and
+                           any(l.strip() == "RDC class rig CD" for l in com),
+                           "the ATAPI CD drive keeps its own letter and its file still reads"))
+    else:
+        out.append(yes(job, "drive", d is not None and " none" not in d, d or "no ST DRIVE line"))
     out.append(yes(job, "read-known-file", st_ok(com, "READ"), st_line(com, "READ") or "no ST READ line"))
-    out.append(yes(job, "write-read-back", st_ok(com, "WRITE"), st_line(com, "WRITE") or "no ST WRITE line"))
+    if optical:
+        out.append(item(job, "write-read-back", "not_read", "the optical drive's medium is read-only"))
+    else:
+        out.append(yes(job, "write-read-back", st_ok(com, "WRITE"), st_line(com, "WRITE") or "no ST WRITE line"))
     out.append(yes(job, "no-fault", t.get("rc", 2) == 0, "the run's own exit %s (3: the guest stopped)" % t.get("rc")))
     if case == "msc-replug":
         out.append(yes("N2", "removed", bool(gone), "slot 0: device removed"))
@@ -1282,6 +1365,7 @@ def w95_msc_removal(job, log, com, cut, pr, probed, stick_pnp, started):
 # ---------------------------------------------------------------- native: the serial image (rdcuser.sys)
 
 SER_IDS = "USB\\VID_0403&PID_6001"      # QEMU's usb-serial, as the FTDI FT232 it models
+ACM_IDS = "USB\\VID_2E8A&PID_000A"
 SER_ESCAPES = ("setdtr", "setrts", "clrdtr", "clrrts", "setdtr2", "setrts2")   # rdcusrss.c's session, in order
 SER_LOG = ("the serial image's lines reach port 0xE9 on this system only from an image built to copy its log "
            "there; this image wrote none")
@@ -1340,13 +1424,45 @@ def run_in(seq, want):
     return any(seq[i:i + len(want)] == want for i in range(len(seq) - len(want) + 1))
 
 
-def ser_checks(system, controller, t):
+def serial_overlapped_sync(lines):
+    primary = [line for line in lines if line.startswith("SR OVL read ")]
+    payload = [line for line in lines if line.startswith("SR OVL payload ")]
+    return (primary == ["SR OVL read ret=1 error=0 got=64 pending=0"] and
+            payload == ["SR OVL payload match=1"])
+
+
+def acm_transfers(com, job):
+    out = []
+    for label, rate, size, block in (("BURST", 115200, 64, 64), ("BURST", 115200, 128, 128),
+                                     ("STREAM", 115200, 65536, 64), ("STREAM", 4294967295, 524288, 64)):
+        prefix = "SR %s baud=%d bytes=%d block=%d " % (label, rate, size, block)
+        rows = [line for line in com if line.startswith(prefix)]
+        suffix = r"sent=%d got=%d sumsent=([0-9a-f]{8}) sumgot=\1 bad=0 ms=(\d+)" % (size, size)
+        suffix += r" bps=(\d+) ok" if label == "STREAM" else " ok"
+        reading = re.fullmatch(re.escape(prefix) + suffix, rows[0]) if len(rows) == 1 else None
+        valid = False
+        if reading:
+            ms = int(reading[2])
+            if label == "BURST":
+                valid = ms <= 500
+            else:
+                valid = ms > 0 and int(reading[3]) == size * 1000 // ms
+        out.append(yes(job, "%s-%d" % (label.lower(), size), valid,
+                       " | ".join(rows) or "No " + prefix.strip() + " line"))
+    return out
+
+
+def ser_checks(system, controller, t, acm=False):
     """The serial image rdcuser.sys on Windows 98 first edition, 98 SE, ME (the VCOMM side) and on 2000 and
     later NT (the NT side), run_clswdm.py wdm, case ser: QEMU's usb-serial (FTDI 0403:6001) with an echo at
     its far end, the session program rdcusrss.exe run in the guest (its lines on COM1: port found, opened,
     both rates echoed whole, the timed read, the line requests, then the adapter taken away under a pending
     read and given back), QEMU's trace of the device, the echo side's count, the device tree."""
     com = t.get("com", [])
+    port = "COM3"
+    if acm:
+        names = {m[1] for line in com if (m := re.fullmatch(r"SR WAIT (COM[1-9]\d*) ok=1 after=\d+", line))}
+        port = next(iter(names)) if len(names) == 1 else "(no VCOMM port)"
     nine = system in ("98se", "98fe", "me")
     side = "vcomm" if nine else "nt"
     job = "S5" if nine else "-"
@@ -1356,16 +1472,20 @@ def ser_checks(system, controller, t):
     out = []
     if controller == "xhci":
         out.append(xhci_package(com))
-    for c in ("install-sys", "install-inf"):
+    install = ("install-sys", "install-inf")
+    if acm:
+        install += ("install-port-driver",)
+    for c in install:
         out.append(yes("-", c, com_check(com, c), com_line(com, c)))
     plat = [l for l in img if re.match(r"rdcusrwd: platform facts [0-9a-f]+, upper side \w+$", l)]
     if plat or t.get("log_e9"):
         out.append(yes(job, "side-" + side, any(l.endswith("upper side " + side) for l in plat),
                        "rdcusrwd: platform facts ..., upper side %s: %s" % (side, plat[:1] or "no such line")))
-        if nine:
+        if nine and not acm:
             adds = re.findall(r"^rdcusrvp: COM3 added to VCOMM: (?!00000000)[0-9a-f]{8}$", log, re.M)
             out.append(yes(job, "com3-added", len(adds) == 1 and len(re.findall(r"added to VCOMM", log)) == 1,
                            "rdcusrvp: COM3 added to VCOMM: (not 0) once and no other add: %d" % len(adds)))
+        if nine:
             out.append(yes(job, "switch-read", "the VCOMM side stays off" not in log,
                            "no 'RdcUsbSerialVcomm ...: the VCOMM side stays off' line"))
         else:
@@ -1373,11 +1493,12 @@ def ser_checks(system, controller, t):
                            "rdcusrnt: COM3 is a serial port"))
     else:
         out.append(item(job, "image-log", "not_read", SER_LOG))
-    out.append(yes(job, "port-found", sr_has(com, r"SR WAIT COM3 ok=1 "),
-                   "SR WAIT COM3 ok=1 (the port added when the adapter started)"))
-    out.append(yes(job, "port-open", sr_has(com, r"SR OPEN COM3 ok=1$"), "SR OPEN COM3 ok=1 (opened by name)"))
+    out.append(yes(job, "port-found", sr_has(com, r"SR WAIT %s ok=1 " % re.escape(port)),
+                   "SR WAIT %s ok=1 (the port added when the adapter started)" % port))
+    out.append(yes(job, "port-open", sr_has(com, r"SR OPEN %s ok=1$" % re.escape(port)),
+                   "SR OPEN %s ok=1 (opened by name)" % port))
     for r in (9600, 115200):
-        out.append(yes(job, "echo-%d" % r, sr_has(com, r"SR ECHO baud=%d sent=4096 got=4096 .* bad=0 .* ok$" % r),
+        out.append(yes(job, "echo-%d" % r, sr_has(com, r"SR ECHO baud=%d sent=4096 got=4096 sumsent=([0-9a-f]+) sumgot=\1 bad=0 .* ok$" % r),
                        "%d 8N1: 4,096 bytes echoed, both sums equal" % r))
     out.append(yes(job, "timed-read", sr_has(com, r"SR TIMEOUT ok=1 got=0 ms=(1[5-9]\d\d|[2-9]\d\d\d)$"),
                    "the timed read ended with no bytes after about 2,000 ms"))
@@ -1387,18 +1508,31 @@ def ser_checks(system, controller, t):
     out.append(yes(job, "modem-status", all(sr_has(com, r"SR MODEM after=%s read=1 " % op)
                                             for op in ("open",) + SER_ESCAPES),
                    "the modem status read after the open and each line request"))
-    out.append(yes(job, "device-rates", all(ftdi_rate(trace, r) for r in (9600, 115200)),
-                   "QEMU usb_serial_set_baud near 9600 and near 115200 (within the divisor's 3 %)"))
-    if nine:
-        out.append(yes(job, "device-lines", run_in(ftdi_line_states(trace), [(1, 1), (0, 1), (0, 0), (1, 0), (1, 1)]),
-                       "QEMU usb_serial_handle_control: both on, DTR off, both off, DTR on, both on, in that "
-                       "order; seen %s" % ftdi_line_states(trace)))
+    expected_echo = 8192
+    if acm:
+        model = t.get("acm", [])
+        rates = (9600, 115200, 4294967295)
+        out.append(yes(job, "device-rates", all("userial: line %d 8N1" % rate in model for rate in rates),
+                       "CDC line coding at 9600, 115200 and 4294967295"))
+        pairs = [m.groups() for line in model if (m := re.fullmatch(r"userial: dtr=([01]) rts=([01])", line))]
+        states = [p for i, p in enumerate(pairs) if i == 0 or p != pairs[i - 1]]
+        out.append(yes(job, "device-lines", run_in(states, [("1", "1"), ("0", "1"), ("0", "0"), ("1", "0"), ("1", "1")]),
+                       "CDC control-line states: %s" % states))
+        out += acm_transfers(com, job)
+        expected_echo += 64 + 128 + 65536 + 524288
     else:
-        out.append(yes(job, "device-lines", ftdi_lines(trace) >= {("dtr", 1), ("dtr", 0), ("rts", 1), ("rts", 0)},
-                       "QEMU usb_serial_handle_control: DTR and RTS each raised and dropped; seen %s"
-                       % sorted(ftdi_lines(trace))))
-    out.append(yes(job, "echo-side", any(int(m) >= 8192 for m in re.findall(r"echoed (\d+) bytes", t.get("echo", ""))),
-                   "the echo side echoed both rates' bytes (echo.log: 8,192 bytes or more)"))
+        out.append(yes(job, "device-rates", all(ftdi_rate(trace, r) for r in (9600, 115200)),
+                       "QEMU usb_serial_set_baud near 9600 and near 115200 (within the divisor's 3 %)"))
+        if nine:
+            out.append(yes(job, "device-lines", run_in(ftdi_line_states(trace), [(1, 1), (0, 1), (0, 0), (1, 0), (1, 1)]),
+                           "QEMU usb_serial_handle_control: both on, DTR off, both off, DTR on, both on, in that "
+                           "order; seen %s" % ftdi_line_states(trace)))
+        else:
+            out.append(yes(job, "device-lines", ftdi_lines(trace) >= {("dtr", 1), ("dtr", 0), ("rts", 1), ("rts", 0)},
+                           "QEMU usb_serial_handle_control: DTR and RTS each raised and dropped; seen %s"
+                           % sorted(ftdi_lines(trace))))
+    out.append(yes(job, "echo-side", any(int(m) >= expected_echo for m in re.findall(r"echoed (\d+) bytes", t.get("echo", ""))),
+                   "the far end echoed at least %d bytes" % expected_echo))
     if not nine:
         out.append(yes(job, "serialcomm", sr_has(com, r"SR SERIALCOMM \\Device\\RdcuSerial0=COM3$"),
                        "SERIALCOMM holds \\Device\\RdcuSerial0 = COM3"))
@@ -1409,28 +1543,43 @@ def ser_checks(system, controller, t):
         out.append(yes(job, "gone-read", sr_has(com, r"SR GONE-READ ok=0 error=[1-9]\d* got=0 "),
                        "the adapter taken away: the pending read ended with an error"))
     if nine:
-        out.append(yes(job, "gone-refused", sr_has(com, r"SR GONE-REFUSED error=31$"),
-                       "the name refused while the adapter was away: error 31"))
+        # An FTDI port's name stays while the adapter is away (VCOMM answers 31); a CDC port is a child
+        # of the function, which leaves with the adapter, so its name is gone (2, file not found).
+        gone = 2 if acm else 31
+        out.append(yes(job, "gone-refused", sr_has(com, r"SR GONE-REFUSED error=%d$" % gone),
+                       "the name refused while the adapter was away: error %d" % gone))
     else:
         out.append(yes(job, "gone-link", sr_has(com, r"SR GONE-LINK COM3 absent\b"),
                        "the COM3 link gone after the removal"))
     out.append(yes(job, "gone-close", sr_has(com, r"SR GONE-CLOSE ok=1$"), "the close then succeeded"))
     out.append(yes(job, "reopen", sr_has(com, r"SR GONE-REOPEN ok=1 after=\d+$"),
-                   "adapter given back: COM3 opened again"))
+                   "adapter given back: %s opened again" % port))
     if not nine:
         out.append(yes(job, "reopen-serialcomm", sr_has(com, r"SR REOPEN-SERIALCOMM \\Device\\RdcuSerial0=COM3$"),
                        "adapter given back: \\Device\\RdcuSerial0 = COM3 again"))
     if plat or t.get("log_e9"):
-        if nine:
+        if nine and not acm:
             out.append(yes(job, "served-again", re.search(r"^rdcusrvp: COM3 served again$", log, re.M) is not None,
                            "rdcusrvp: COM3 served again (no second add)"))
-        else:
+        elif not nine:
             out.append(yes(job, "served-again", len(re.findall(r"^rdcusrnt: COM3 is a serial port$", log, re.M)) >= 2,
                            "rdcusrnt: COM3 is a serial port a second time"))
     out.append(yes(job, "run-end", sr_has(com, r"SR RUN-END$"), "the session ran to its end: SR RUN-END"))
-    rows = device_rows(t.get("tree", {}).get("tree-ser", ""), SER_IDS)
+    rows = device_rows(t.get("tree", {}).get("tree-ser", ""), ACM_IDS if acm else SER_IDS)
     out.append(yes(job, "device-started", bool(rows) and all(started(r) for r in rows),
                    "E0CM tree after the session: %s" % ([(r[3], "%08X" % r[1], r[2]) for r in rows] or "no row")))
+    if acm:
+        markers = ("SR GONE-OPEN %s ok=1" % port, "SR GONE-WAIT", "SR GONE-READ ",
+                   "SR GONE-CLOSE ok=1", "SR GONE-REOPEN-WAIT",
+                   "SR GONE-REFUSED error=2", "SR GONE-REOPEN ok=1 after=", "SR RUN-END")
+        positions = [[i for i, line in enumerate(com)
+                      if (line.startswith(marker) if marker.endswith((" ", "=")) else line == marker)]
+                     for marker in markers]
+        ordered = all(len(p) == 1 for p in positions) and all(a < b for a, b in zip(positions, positions[1:]))
+        out.append(yes(job, "removal-sequence", ordered, "CDC removal and reopen markers in order for %s" % port))
+        children = device_rows(t.get("tree", {}).get("tree-ser", ""), "RDCUSER\\PORT\\")
+        out.append(yes(job, "port-child-started", len(children) == 1 and started(children[0]),
+                       "VCOMM child in the post-replug tree: %s" % children))
     out.append(yes(job, "no-fault", not t.get("host", {}).get("silent") and t.get("ended", False),
                    "ended %s, silent %s" % (t.get("ended"), t.get("host", {}).get("silent"))))
     return out

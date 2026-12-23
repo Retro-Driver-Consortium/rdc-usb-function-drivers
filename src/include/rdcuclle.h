@@ -44,6 +44,12 @@
  *     isochronous completion gives: each packet's status and length, and
  *     the frame the transfer was placed at.
  *
+ * Record 0114 (roadmap task 1.7) states two rules records 0112 and the
+ * cores already rely on, in the drain rule and the transfer's ownership:
+ * ownership of each submission returns to the core at the entry of its
+ * Complete, and what an adapter that copies every transfer keeps on
+ * RDCUCL_E_KEPT. Neither changes what an adapter of src/adapt does.
+ *
  * Record 0008's item 2 (a transfer's device address or page list) and the
  * query that goes with it wait for a later draft (question 190): until
  * then an adapter that needs device addresses copies.
@@ -266,7 +272,8 @@ typedef struct RdcuClIsoPacket {
  * RDCUCL_E_KEPT, Actual 0, so that the drain ends, but ownership does not
  * come back: the transfer, its buffer and the memory they are part of stay
  * the layer below's for the rest of the run, and the core frees, reuses
- * and changes none of them. Every operation that drains (RdcuClPipeClose,
+ * and changes none of them, except as an adapter that copies (below)
+ * allows. Every operation that drains (RdcuClPipeClose,
  * RdcuClPipeCancel, RdcuClPipeReset, RdcuClIfSelect, RdcuClDevReset,
  * RdcuClStreamsClose) answers RDCUCL_E_KEPT when a transfer of a pipe it
  * acts on is kept; a pipe with a kept transfer takes no transfer again
@@ -276,6 +283,22 @@ typedef struct RdcuClIsoPacket {
  * every transfer completed, and a core that saw RDCUCL_E_KEPT keeps its
  * instance memory that holds a kept transfer or buffer instead of
  * freeing it.
+ *
+ * An adapter that copies (record 0114; record 0112, section 5.3 (i)). A
+ * layer below that moves every transfer's data through storage of its own
+ * (a copy, or a bounce buffer it maps) and never lets its controller
+ * reach the core's buffer may say so, in the design record of its
+ * binding. On RDCUCL_E_KEPT such a layer keeps only that storage, its copy
+ * and its transfer slot; the core's transfer, its Lower[], its Context,
+ * its buffer and the memory they are part of return to the core at the
+ * entry of the kept transfer's Complete, as for any completion, and the
+ * layer below never reads, writes or copies into them again, the late end
+ * of the kept request included. The pipe is still kept (it takes no
+ * transfer until closed) and the drains still answer RDCUCL_E_KEPT. A core
+ * cannot tell such a layer from another and keeps its instance memory as
+ * above; what the clause allows is the reuse, after a keep, of buffers
+ * outside that memory (a shared bounce buffer, a request's data), which
+ * is correct only over a layer that has said so.
  *
  * A host and adapter may opt in together to late handback. The first
  * Complete then reports RDCUCL_E_KEPT_PENDING and keeps ownership below.
@@ -294,10 +317,29 @@ typedef void (*RDCUCL_XFER_DONE)(RDCUCL_XFER *xfer);
 /*
  * The transfer description. The core owns the storage.
  *
- * Ownership: from an accepted RdcuClXferSubmit until its Complete starts,
- * the transfer and its buffer belong to the layer below; before, and once
- * Complete has returned, to the core, except for RDCUCL_E_KEPT and
- * RDCUCL_E_KEPT_PENDING (the drain rule). A provisional keep returns
+ * Ownership: from an accepted RdcuClXferSubmit until its Complete is
+ * entered, the transfer, its Lower[] and its buffer belong to the layer
+ * below; before, and from the entry of that Complete, to the core, except
+ * for RDCUCL_E_KEPT and RDCUCL_E_KEPT_PENDING (the drain rule and its
+ * adapter that copies, above). So, for each submission, the layer below finishes
+ * its bookkeeping of the transfer before it calls Complete: its slot, the
+ * copy of the data into the core's buffer for an IN transfer, the
+ * transfer's place in the count RDCUCL_PIPE_CAPS.Transfers limits, every
+ * reference to the transfer or its Lower[]. After Complete returns it
+ * touches nothing of the transfer, which may already hold a new accepted
+ * submission, and it accepts a new submit of the same transfer from inside
+ * Complete. Its own record that a callback is running, which a drain waits
+ * on until the callback has returned, is not the transfer's and may end
+ * after it. On a host with no thread a drain cannot wait for a callback
+ * suspended beneath it on its own stack (a device reset begun from inside
+ * that callback, where the adapter's submit parks): it does not wait for
+ * that one, whose transfer was the core's from the callback's entry, and
+ * the callback returns after the drain has. The host then enters no
+ * Detach of the instance, and the binding keeps the host valid, until
+ * every callback a drain so passed over has returned: a detach due
+ * meanwhile is made after it, as one due during a reset is (rdcuclen.h)
+ * (record 0114; record 0112, section 5.1). RdcuClXferCancel's
+ * own rule of reuse stands beside this. A provisional keep returns
  * ownership at the start of its handback callback. A refused submit (any status but RDCUCL_OK) runs no Complete and the
  * transfer is the core's at once (record 0002, section 1, "A refused
  * submit").
@@ -478,8 +520,9 @@ RDCUCL_STATUS RdcuClXferSubmit(RDCUCL_XFER *xfer);
  *     or RdcuClDevReset (G10 of rdcustream.h; rdc-usb-windows record
  *     0011, section 4.3), as after RdcuClPipeCancel.
  *   - The core reuses the transfer's storage only once its Complete has
- *     returned, as for any transfer, and not before this call has
- *     returned.
+ *     returned, and not before this call has returned: a rule of the
+ *     cancel's own, stricter than the transfer's ownership, which returns
+ *     at the entry of Complete.
  *
  * Context: deferred, work; lock not held. Never waits.
  */

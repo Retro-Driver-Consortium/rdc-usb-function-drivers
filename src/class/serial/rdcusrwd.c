@@ -35,8 +35,8 @@
 #include "rdcusrwd.h"
 #include "rdcuclut.h"
 #include "rdcuplat.h"
-#if defined(_X86_)
 #include "rdcusrch.h"
+#if RDCUSR_HAS_VCOMM
 #include "rdcusrvp.h"
 #endif
 
@@ -66,13 +66,13 @@ typedef struct WdDev {
     const RDCUSR_WD_SIDE   *Side;           /* the side the device's ports are given to */
     ULONG                   PortCount;
     RDCUSR_PORT            *Ports[RDCUSR_WD_PORTS];
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     WCHAR                   Identity[RDCUSR_WD_ADAPTER_ID_CHARS];
 #endif
 } WD_DEV;
 
 static const RDCUSR_WD_SIDE *WdSideNow;
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
 static BOOLEAN WdNtPnp;
 #endif
 static RDCUCL_CLASS WdClass;                /* RdcuSrClass with no match rows */
@@ -107,23 +107,25 @@ static void WdLogLeft(void *Fe, RDCUSR_PORT *Port)
 static const RDCUSR_WD_SIDE WdLogSide = { "log", NULL, NULL, WdLogArrived, WdLogLeaving, WdLogLeft, 0 };
 
 /* The side for the platform DriverEntry found (record 0021; record 0038,
-   sections 2, 3 and 10), in an x86 image: the NT side when the helper
-   answers NT and not VMM, the VCOMM side when it answers VMM and not NT;
-   the log side when the platform is not sure and in an amd64 image. The
-   VCOMM side then serves a device only when its switch says so (WdBind). */
+   sections 2, 3, 10 and 13): the NT side when the helper answers NT and
+   not VMM, in both images; the VCOMM side when it answers VMM and not NT,
+   in the x86 image; the log side when the platform is not sure, and under
+   VMM in the amd64 image, which no VMM loads. The VCOMM side then serves
+   a device only when its switch says so (WdBind). */
 static const RDCUSR_WD_SIDE *WdSideFor(int vmm, int nt)
 {
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     if (nt && !vmm) {
         return &RdcuSrNtSide;
     }
+#endif
+#if RDCUSR_HAS_VCOMM
     if (vmm && !nt) {
         return &RdcuSrVxSide;
     }
-#else
+#endif
     (void)nt;
     (void)vmm;
-#endif
     return &WdLogSide;
 }
 
@@ -131,6 +133,25 @@ const RDCUSR_WD_SIDE *RdcuSrWdSide(void)
 {
     return WdSideNow;
 }
+
+#if RDCUSR_HAS_NT_SIDE
+static int WdMosChannels(unsigned long count, const RDCUSR_PORT_INFO *info)
+{
+    return count > 1 && (info->Family == AC_FAM_MCS78 ||
+                         info->Family == AC_FAM_MCS77 || info->Family == AC_FAM_MCS7715);
+}
+
+RDCUCL_DEV *RdcuSrWdIdentityContext(void *Fe, PDEVICE_OBJECT *Pdo, PDEVICE_OBJECT *Lower,
+                                   const RDCUSR_PORT_INFO *Info, int *MosChannels)
+{
+    WD_DEV *d = (WD_DEV *)Fe;
+
+    *Pdo = d->Pdo;
+    *Lower = d->Lower;
+    *MosChannels = WdMosChannels(RdcuSrPortCount(RdcuClWhInst(d->Host)), Info);
+    return RdcuClWhDev(d->Host);
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Holds: a request in flight keeps the device                        */
@@ -227,7 +248,11 @@ static ULONG *WdSettings(WD_DEV *d, const RDCUCL_CLASS *Cls)
         }
     }
     if (open) {
+#if RDCUSR_HAS_VCOMM
+        /* the amd64 image has no VCOMM side and asks for no switch of it
+           (record 0038, section 13) */
         d->VcommRead = WdReadOne(key, WD_VCOMM, &d->Vcomm);
+#endif
         (void)ZwClose(key);
     }
     if (v[WD_SET_MINPORT] >= Cls->Settings[WD_SET_MINPORT].Min &&
@@ -268,8 +293,10 @@ static NTSTATUS WdBind(WD_DEV *d)
     ULONG *values;
     RDCUCL_STATUS s;
     ULONG n, i;
-#if defined(_X86_)
+#if RDCUSR_HAS_VCOMM
     int k;
+#endif
+#if RDCUSR_HAS_NT_SIDE
     NTSTATUS status;
 #endif
 
@@ -289,7 +316,8 @@ static NTSTATUS WdBind(WD_DEV *d)
     }
     d->Host = host;
     d->Side = WdSideNow;
-#if defined(_X86_)
+    d->ChildPorts = FALSE;
+#if RDCUSR_HAS_VCOMM
     /* the VCOMM side only with RdcUsbSerialVcomm 1 under VMM; under NT the
        value is ignored, whatever it holds (record 0013, section 7.1) */
     k = RdcuSrVxDecide(RdcuPlatIsVmm(), RdcuPlatIsNt(), d->VcommRead, d->Vcomm);
@@ -306,8 +334,11 @@ static NTSTATUS WdBind(WD_DEV *d)
         }
         d->Side = &WdLogSide;
     }
-    d->ChildPorts = (BOOLEAN)(d->Side == &RdcuSrVxSide ||
-                    (d->Side == &RdcuSrNtSide && WdNtPnp));
+    d->ChildPorts = (BOOLEAN)(d->Side == &RdcuSrVxSide);
+#endif
+#if RDCUSR_HAS_NT_SIDE
+    if (d->Side == &RdcuSrNtSide && WdNtPnp)
+        d->ChildPorts = TRUE;
 #endif
     inst = RdcuClWhInst(host);
     n = RdcuSrPortCount(inst);
@@ -315,10 +346,9 @@ static NTSTATUS WdBind(WD_DEV *d)
     for (i = 0; i < n && d->PortCount < RDCUSR_WD_PORTS; i++) {
         if (RdcuSrPortInfo(inst, i, &info) == 0 && info.Port != NULL) {
             d->Ports[d->PortCount++] = info.Port;
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
             if (d->ChildPorts) {
-                int mosChannels = n > 1 && (info.Family == AC_FAM_MCS78 ||
-                    info.Family == AC_FAM_MCS77 || info.Family == AC_FAM_MCS7715);
+                int mosChannels = WdMosChannels(n, &info);
 
                 /* Read the USB identity before any child can open and
                    start a control sequence on the shared binding. */
@@ -339,7 +369,7 @@ static NTSTATUS WdBind(WD_DEV *d)
             d->Side->Arrived(d, &info, d->MinPort);
         }
     }
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     if (d->ChildPorts && d->Side == &RdcuSrNtSide)
         RdcuSrVwPublishNt(d, d->Pdo);
 #endif
@@ -354,7 +384,7 @@ static void WdUnbind(WD_DEV *d, int stopping)
     RDCUCL_HOST *host = d->Host;
     ULONG i;
 
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     if (d->ChildPorts) {
         RdcuSrVwGone(d, d->Pdo, stopping);
     }
@@ -418,7 +448,7 @@ static BOOLEAN WdSideTakes(PDEVICE_OBJECT Dev, PIRP Irp, NTSTATUS *s)
 {
     long st = 0;
 
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     if (WdSideNow == &RdcuSrNtSide && RdcuSrVwRequest(Dev, Irp, &st)) {
         *s = (NTSTATUS)st;
         return TRUE;
@@ -462,7 +492,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
         WdRelease(d);
         return s;
 
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     case IRP_MN_QUERY_DEVICE_RELATIONS:
         if (sl->Parameters.QueryDeviceRelations.Type == BusRelations && d->ChildPorts) {
             s = RdcuSrVwRelations(d, Irp);
@@ -477,7 +507,7 @@ static NTSTATUS WdPnp(PDEVICE_OBJECT Fdo, PIRP Irp)
 #endif
 
     case IRP_MN_QUERY_STOP_DEVICE:
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
         if (d->ChildPorts && d->Side == &RdcuSrNtSide && RdcuSrVwNtChildStarted(d)) {
             (void)WdComplete(Irp, STATUS_DEVICE_BUSY);
             WdRelease(d);
@@ -571,7 +601,7 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
     UCHAR *b;
     ULONG n;
 
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     if (WdSideNow == &RdcuSrNtSide && RdcuSrVwIsNtChild(Pdo))
         return (NTSTATUS)RdcuSrVwAddChild(Driver, Pdo);
 #endif
@@ -600,13 +630,15 @@ static NTSTATUS WdAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
 static VOID WdUnload(PDRIVER_OBJECT Driver)
 {
     (void)Driver;
-#if defined(_X86_)
+#if RDCUSR_HAS_VCOMM
     if (WdSideNow == &RdcuSrVxSide)
         RdcuVxClearEntry();
 #endif
 }
 
-#if defined(_X86_)
+#if RDCUSR_HAS_WDMHOST
+/* NT 3.1 to 4.0 under WDMHOST.SYS get the named COM devices; Windows 2000
+   and later native Plug and Play children. */
 static BOOLEAN WdNativeNtPnp(PUNICODE_STRING path)
 {
     static const WCHAR hostKey[] = L"\\DRIVERS\\";
@@ -634,6 +666,10 @@ static BOOLEAN WdNativeNtPnp(PUNICODE_STRING path)
     }
     return FALSE;
 }
+#else
+/* No WDMHOST runs a 64-bit image, and every system that loads one has
+   native Plug and Play (record 0038, section 13). */
+#define WdNativeNtPnp(path) ((void)(path), (BOOLEAN)TRUE)
 #endif
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
@@ -663,14 +699,14 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
     Driver->MajorFunction[IRP_MJ_SYSTEM_CONTROL] = WdPassDown;
     Driver->DriverExtension->AddDevice = WdAddDevice;
     Driver->DriverUnload = WdUnload;
-#if defined(_X86_)
+#if RDCUSR_HAS_NT_SIDE
     if (WdSideNow == &RdcuSrNtSide) {
         WdNtPnp = WdNativeNtPnp(Path);
         RdcuSrVwInit();
     }
 #endif
     if (WdSideNow->Begin != NULL) {
-        st = WdSideNow->Begin(Driver);
+        st = WdSideNow->Begin(Driver, Path);
         if (st != 0) {
             RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrwd: the %s side did not begin, status %08lx\n",
                         WdSideNow->Name, (unsigned long)st);

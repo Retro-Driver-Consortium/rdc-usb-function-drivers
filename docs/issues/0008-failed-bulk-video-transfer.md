@@ -1,7 +1,8 @@
 # Issue 0008. Failed bulk video transfers can leave damaged frames unflagged
 
-**Status** Fixed in the video core and checked by host tests. No guest or
-camera reading.
+**Status** The default reader's handling of a failed bulk transfer, the
+piece reader's recovery and the isochronous loss flags are checked by
+host tests. No guest or camera reading.
 
 ## Observations
 
@@ -24,40 +25,54 @@ ends a frame at a frame ID toggle with no mark for lost payloads.
 
 ## Change
 
-The core flags the frame and forgets the interrupted payload. It
-discards bulk data until it sees a payload end or has discarded one
-frame buffer's worth of bytes. A short-transfer error already proves
-the payload ended. On either transfer type, if the first intact header
-after a loss toggles the frame ID, the core flags the new frame too.
-See [record 0041, section 7](../design/0041-video-core-arrival.md#7-the-move-onto-the-contract)
-and the [host tests](../testing/video-core.md#failed-video-transfers).
+The default reader, which a host that sets no host settings runs (the
+Windows stream front end `rdcuvdu.sys`), handles a
+failed bulk completion as follows. The frame being assembled is flagged
+damaged and the end-of-frame bit deferred from a split payload is
+cleared, along with the bytes still owed to that payload. The rest of
+the failed payload is discarded: the discard ends at the first short
+completion or the first completion that is not a whole number of
+packets, and a camera that never sends one is bounded by the frame
+allocation. A short-transfer error ends the payload without a discard.
+The frame after the gap is flagged too when the frame ID toggles after
+the loss, because the loss may have taken its first payloads. A halt
+left by a failed transfer is cleared when the stream stops, once, before
+the pipe closes; a failure that completes while the stream is stopping
+sets the same mark and the stop clears it. If a peer device reset invalidates the pipe during that
+operation, stop selects alternate zero without using the old handle.
+An ordinary stop with no failure does not clear the halt.
+
+With the piece reader enabled (a host that asks for pieces, record
+0106), a failed bulk completion counts the interrupted frame as damaged
+and stops delivery from that pipe. Work clears the halt and restarts the
+wanted stream. Delivery waits for position proof. A short completion
+establishes the next payload boundary, and the first frame ID seen
+after that boundary is withheld. Without a short completion, matching
+headers at the committed payload spacing must show a frame ID toggle
+before delivery resumes. A byte count alone gives no position proof. A
+short-transfer error ends the payload and clears any deferred
+end-of-frame bit without restarting the pipe. The piece reader
+withholds damaged frames. Stopping a bulk stream in piece mode always
+clears the halt before closing the pipe.
+
+On an isochronous packet loss, both readers mark the current frame
+damaged. If the first intact header toggles the frame ID, the new frame
+is marked damaged too. The default reader delivers damaged isochronous
+frames flagged.
+
+See [record 0106](../design/0106-video-core-for-the-dos-host.md) and
+[record 0113](../design/0113-video-core-merge-for-the-dos-host.md).
 
 ## Open limits
 
-- After a bulk failure other than a short-transfer error, the stop
-  requests a pipe reset to clear the endpoint halt before closing a
-  live pipe. A host stack that keeps the pipe halted gives no frames
-  until the halt is cleared. The core resubmits each transfer as it fails
-  during streaming, as before and as WINUSB 1.4 does. The behaviour of
-  Windows' stacks after the error has yet to be read.
-- A first failure that completes while the stop is already closing the
-  pipe comes too late for the pipe reset. On a host stack that keeps
-  the pipe halted, the next start then gives no frames until one more
-  stop and start.
-- If a failure consumed part of a payload and the camera never ends a
-  payload short, the discard can end away from a payload boundary.
-  Frame delivery can resume when continuation bytes look like a header.
-  Damaged frames can still arrive with the error flag clear, as before.
-- When a payload ends at the camera's committed maximum inside a
-  transfer with no short packet, the start of the next payload can be
-  cut off with no error flag. The core drops bytes past the committed
-  maximum because a camera may send more than it committed to. This
-  behaviour predates the change.
+None known. The default reader's behaviour is held by the host tests of
+the line's cases, run with the default reader, and by the altered copies
+of `scripts/test-video.ps1`.
 
 ## What would close it
 
 Task 8.1-R in the [roadmap](../roadmap.md#phase-8---video) tracks the
 guest reading. Read a failed bulk completion in a guest with a camera.
 Check that the program skips the damaged frame and receives clean
-frames again when the pipe continues. Check the halt case through a
-stop and start.
+frames again when the pipe continues. Check the halt case through
+recovery and through a stop and start.

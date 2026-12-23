@@ -20,7 +20,16 @@
  *   - a number read from the registry, a setting held to its bounds, the
  *     NT version from CurrentVersion's text;
  *   - the NT keyboard indicators' bits the same as the HID core's lights;
- *   - a log line given its end, cut to its room with the end kept.
+ *   - a log line given its end, cut to its room with the end kept;
+ *   - a driver object's entries taken: every one, each kept but the
+ *     stand-in's own, so that it never calls itself; where each kind of
+ *     device's request goes for every major code;
+ *   - the status record (record 0023, section 13): its layout, filled once
+ *     at the registration that made the stand-in and never again, the
+ *     path cut to its room, the stored number told from the one in force,
+ *     shown at the first registration taken (the one that made the
+ *     stand-in refused, a later one taken), never written once shown, its
+ *     device tried once, and its request's answers.
  *
  * A host test's code: it uses the C library and runs on one thread.
  *
@@ -365,6 +374,224 @@ static void TestLog(void)
     EQ(buf[0], 0, "empty");
 }
 
+/* ---- the entries taken, and where a request goes ---- */
+
+static void TestTake(void)
+{
+    static const char marks[RDCUHC_MJ_COUNT] = { 0 };
+    const void *entries[RDCUHC_MJ_COUNT], *prev[RDCUHC_MJ_COUNT];
+    const void *self = (const void *)&marks[0];
+    ULONG m, ok, kind;
+    UCHAR major;
+
+    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {
+        entries[m] = (const void *)&marks[m];
+        prev[m] = (const void *)&ok;
+    }
+    entries[0] = (const void *)&prev;                       /* the minidriver's create, its own */
+    entries[RDCUHC_MJ_INTERNAL_CONTROL] = self;             /* the registration's three */
+    entries[RDCUHC_MJ_PNP] = self;
+    entries[RDCUHC_MJ_POWER] = self;
+    RdcuHcTake(entries, prev, self);
+    ok = 1;
+    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {
+        ok &= entries[m] == self;
+    }
+    EQ(ok, 1, "every entry taken");
+    EQ(prev[0] == (const void *)&prev, 1, "the create kept");
+    EQ(prev[RDCUHC_MJ_CLEANUP] == (const void *)&marks[RDCUHC_MJ_CLEANUP], 1, "the cleanup kept");
+    EQ(prev[RDCUHC_MJ_DEVICE_CONTROL] == (const void *)&marks[RDCUHC_MJ_DEVICE_CONTROL], 1, "the device control kept");
+    EQ(prev[RDCUHC_MJ_COUNT - 2] == (const void *)&marks[RDCUHC_MJ_COUNT - 2], 1, "the one before Plug and Play, the last, kept");
+    EQ(prev[RDCUHC_MJ_INTERNAL_CONTROL] == NULL, 1, "the stand-in's own not kept");
+    EQ(prev[RDCUHC_MJ_PNP] == NULL, 1, "nor its Plug and Play");
+    EQ(prev[RDCUHC_MJ_POWER] == NULL, 1, "nor its power");
+    RdcuHcTake(entries, prev, self);
+    ok = 1;
+    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {
+        ok &= prev[m] == NULL;
+    }
+    EQ(ok, 1, "taken again: nothing that calls the stand-in kept");
+
+    for (major = 0; major < RDCUHC_MJ_COUNT; major++) {
+        EQ(RdcuHcRoute(RDCUHC_DV_PORT, major), RDCUHC_RT_PORT, "a port's: the port part's");
+        EQ(RdcuHcRoute(RDCUHC_DV_STATUS, major), RDCUHC_RT_STATUS, "the status device's: its own");
+        for (kind = RDCUHC_DV_FDO; kind <= RDCUHC_DV_OWN; kind++) {
+            ULONG r = RdcuHcRoute(kind, major), want;
+
+            if (major == RDCUHC_MJ_PNP) {
+                want = kind == RDCUHC_DV_FDO ? RDCUHC_RT_FDO_PNP : RDCUHC_RT_MINI;
+            } else if (major == RDCUHC_MJ_POWER) {
+                want = kind == RDCUHC_DV_FDO ? RDCUHC_RT_FDO_POWER : RDCUHC_RT_MINI;
+            } else if (major == RDCUHC_MJ_INTERNAL_CONTROL) {
+                want = kind == RDCUHC_DV_FDO ? RDCUHC_RT_REFUSE : RDCUHC_RT_MINI;
+            } else {
+                want = RDCUHC_RT_PREV;
+            }
+            EQ(r, want, kind == RDCUHC_DV_FDO ? "a function device's" : "a device of the minidriver's own");
+        }
+    }
+}
+
+/* ---- the status record ---- */
+
+/* Offsets fixed for every compiler: a reader of another build reads the same bytes */
+typedef char StSize[sizeof(RDCUHC_STATUS) == 556 ? 1 : -1];
+
+static void StPath(USHORT *P, ULONG N, const char *Text)
+{
+    ULONG i;
+
+    for (i = 0; i < N; i++) {
+        P[i] = (USHORT)(Text[i % strlen(Text)]);
+    }
+}
+
+static void TestStatus(void)
+{
+    static const char key[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\rdcuhdu";
+    USHORT path[400], other[8];
+    RDCUHC_STKEEP k;
+    RDCUHC_STATUS out;
+    UCHAR raw[600];
+    ULONG info, i, n = (ULONG)strlen(key);
+    int same;
+
+    EQ((long)((UCHAR *)&out.Path - (UCHAR *)&out), 36, "the path at 36");
+    EQ((long)((UCHAR *)&out.PathBytes - (UCHAR *)&out), 32, "its length at 32");
+    EQ(RDCUHC_IOCTL_STATUS, (0x22UL << 16) | (0x8C0UL << 2), "the code: FILE_DEVICE_UNKNOWN, 0x8C0, buffered, any access");
+
+    /* made by a registration whose key holds a number in the bounds */
+    memset(&k, 0xA5, sizeof(k));
+    k.Set = 0;
+    k.Shown = 0;
+    StPath(path, n, key);
+    EQ(RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY | RDCUHC_STF_READ | 0x80000000UL, 35, 35), 1, "filled");
+    EQ(k.Rec.Size, 556, "its size");
+    EQ(k.Rec.Version, RDCUHC_ST_VERSION, "its version");
+    EQ(k.Rec.Flags, RDCUHC_STF_PATH | RDCUHC_STF_KEY | RDCUHC_STF_READ | RDCUHC_STF_STORED_USED, "path, key, read, used; no other bit");
+    EQ(k.Rec.AppliedMs, 35, "applied");
+    EQ(k.Rec.StoredMs, 35, "stored");
+    EQ(k.Rec.DefaultMs, 10, "the default");
+    EQ(k.Rec.MinMs, 1, "the least");
+    EQ(k.Rec.MaxMs, 1000, "the most");
+    EQ(k.Rec.PathBytes, n * 2, "the path's bytes");
+    same = 1;
+    for (i = 0; i < n; i++) {
+        same &= k.Rec.Path[i] == path[i];
+    }
+    EQ(same, 1, "the path as given");
+    EQ(k.Rec.Path[n], 0, "ended");
+    EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 1], 0, "the rest zero");
+
+    /* nothing readable before it is shown */
+    info = 99;
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS, &out, sizeof(out), &info), RDCUHC_E_INVALID_REQUEST, "not shown: refused");
+    EQ(info, 0, "nothing answered");
+
+    /* a second registration's path changes nothing */
+    StPath(other, 8, "XYZ");
+    EQ(RdcuHcStSet(&k, other, 16, 0, 500, 500), 0, "kept: not filled again");
+    EQ(k.Rec.Path[0], path[0], "the first path kept");
+    EQ(k.Rec.AppliedMs, 35, "the first interval kept");
+
+    /* the registration that made it refused, then one taken */
+    EQ(RdcuHcStAfter(&k, 1, 0), 0, "refused: not shown");
+    EQ(k.Shown, 0, "not shown");
+    EQ(RdcuHcStAfter(&k, 0, 0), 0, "a later refusal: not shown");
+    EQ(RdcuHcStAfter(&k, 0, 1), 1, "the first taken: shown");
+    EQ(k.Rec.Flags & RDCUHC_STF_REGISTERED, 0, "the maker's own registration not taken");
+    EQ(k.Rec.Path[0], path[0], "the maker's path still named");
+    EQ(RdcuHcStAfter(&k, 0, 1), 0, "shown once");
+    EQ(RdcuHcStAfter(&k, 1, 1), 0, "a late Making changes nothing once shown");
+    EQ(k.Rec.Flags & RDCUHC_STF_REGISTERED, 0, "never written once shown");
+    EQ(RdcuHcStSet(&k, other, 16, RDCUHC_STF_KEY, 0, 10), 0, "never filled once shown");
+
+    /* the request */
+    memset(&out, 0xEE, sizeof(out));
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS, &out, sizeof(out), &info), RDCUHC_S_OK, "answered");
+    EQ(info, 556, "the whole record");
+    EQ(memcmp(&out, &k.Rec, sizeof(out)), 0, "as kept");
+    memset(raw, 0xEE, sizeof(raw));
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS, raw, sizeof(raw), &info), RDCUHC_S_OK, "a larger output");
+    EQ(info, 556, "the record's bytes alone");
+    EQ(raw[556], 0xEE, "nothing past the record");
+    memset(raw, 0xEE, sizeof(raw));
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS, raw, 8, &info), RDCUHC_S_OK, "the head alone");
+    EQ(info, 8, "eight bytes");
+    EQ(raw[0] | (raw[1] << 8), 556, "the size first");
+    EQ(raw[4], 1, "the version");
+    EQ(raw[8], 0xEE, "nothing past the output");
+    memset(raw, 0xEE, sizeof(raw));
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS, raw, 7, &info), RDCUHC_E_SMALL, "below the head: refused");
+    EQ(info, 0, "nothing answered");
+    EQ(raw[0], 0xEE, "nothing written");
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS, NULL, 600, &info), RDCUHC_E_SMALL, "no output: refused");
+    EQ(RdcuHcStAnswer(&k, RDCUHC_IOCTL_STATUS + 4, raw, sizeof(raw), &info), RDCUHC_E_INVALID_REQUEST, "another code: refused");
+    EQ(info, 0, "nothing answered");
+    EQ(raw[0], 0xEE, "nothing written");
+
+    /* the maker's registration taken; the device tried once */
+    memset(&k, 0, sizeof(k));
+    EQ(RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY, 0, 10), 1, "filled: key, no value");
+    EQ(k.Rec.Flags, RDCUHC_STF_PATH | RDCUHC_STF_KEY, "no value read: neither read nor used");
+    EQ(k.Rec.StoredMs, 0, "nothing stored");
+    EQ(k.Rec.AppliedMs, 10, "the default applied");
+    EQ(RdcuHcStAfter(&k, 1, 1), 1, "the maker taken: shown");
+    EQ(k.Rec.Flags & RDCUHC_STF_REGISTERED, RDCUHC_STF_REGISTERED, "the maker's own registration taken");
+    EQ(RdcuHcStAfter(&k, 0, 1), 0, "the next taken: not again");
+    EQ(RdcuHcStAfter(&k, 1, 1), 0, "nor a second Making");
+    EQ(k.Rec.Flags & RDCUHC_STF_REGISTERED, RDCUHC_STF_REGISTERED, "still the maker's");
+
+    /* a stored number out of the bounds, and one the part did not take as it is */
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY | RDCUHC_STF_READ, 0, 10);
+    EQ(k.Rec.Flags & RDCUHC_STF_STORED_USED, 0, "0 stored: the default");
+    EQ(k.Rec.Flags & RDCUHC_STF_READ, RDCUHC_STF_READ, "but read");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY | RDCUHC_STF_READ, 1001, 10);
+    EQ(k.Rec.Flags & RDCUHC_STF_STORED_USED, 0, "past the most: the default");
+    EQ(k.Rec.StoredMs, 1001, "stored as read");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY | RDCUHC_STF_READ, 1000, 1000);
+    EQ(k.Rec.Flags & RDCUHC_STF_STORED_USED, RDCUHC_STF_STORED_USED, "the most: used");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY | RDCUHC_STF_READ, 1, 1);
+    EQ(k.Rec.Flags & RDCUHC_STF_STORED_USED, RDCUHC_STF_STORED_USED, "the least: used");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY | RDCUHC_STF_READ, 40, 10);
+    EQ(k.Rec.Flags & RDCUHC_STF_STORED_USED, 0, "in the bounds but not in force: not used");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, n * 2, RDCUHC_STF_KEY, 40, 10);
+    EQ(k.Rec.StoredMs, 0, "a number not read is not stored");
+
+    /* the path: none, odd bytes, at the room, past the room */
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, NULL, 40, 0, 0, 10);
+    EQ(k.Rec.Flags, 0, "no path: no flag");
+    EQ(k.Rec.PathBytes, 0, "no length");
+    EQ(k.Rec.Path[0], 0, "empty");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, 7, 0, 0, 10);
+    EQ(k.Rec.PathBytes, 6, "whole characters alone");
+    EQ(k.Rec.Path[3], 0, "three characters");
+    StPath(path, 400, key);
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, (RDCUHC_ST_PATH_CHARS - 1) * 2, 0, 0, 10);
+    EQ(k.Rec.Flags, RDCUHC_STF_PATH, "at the room: not cut");
+    EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 2], path[RDCUHC_ST_PATH_CHARS - 2], "the last character kept");
+    EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 1], 0, "ended");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, RDCUHC_ST_PATH_CHARS * 2, 0, 0, 10);
+    EQ(k.Rec.Flags, RDCUHC_STF_PATH | RDCUHC_STF_PATH_CUT, "one past the room: cut");
+    EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 1], 0, "ended within the room");
+    memset(&k, 0, sizeof(k));
+    (void)RdcuHcStSet(&k, path, 400 * 2, 0, 0, 10);
+    EQ(k.Rec.Flags, RDCUHC_STF_PATH | RDCUHC_STF_PATH_CUT, "past the room: cut");
+    EQ(k.Rec.PathBytes, 800, "the whole length");
+    EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 2], path[RDCUHC_ST_PATH_CHARS - 2], "the room filled");
+    EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 1], 0, "ended within the room");
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuhcwtBody)
 {
@@ -375,6 +602,8 @@ RDCU_TEST_MAIN_VOID(rdcuhcwtBody)
     TestRegistry();
     TestLights();
     TestLog();
+    TestTake();
+    TestStatus();
     printf("%d checks, %d failures\n", Checks, Fails);
     return Fails == 0 ? 0 : 1;
 }

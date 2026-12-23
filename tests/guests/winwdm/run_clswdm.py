@@ -31,10 +31,13 @@ README.md says what each case proves.
                      host only: the package, the media each case makes and
                      the checks against logs made up for each outcome
 
-NT cases: hid-kbd, hid-mouse, hid-tablet, hid-replug, hid-absent, ser-ftdi,
-ser-pl2303, msc-stick, msc-ide-only, msc-replug, msc-pass, msc-boot.
+NT cases: hid-kbd, hid-mouse, hid-tablet, hid-replug, hid-absent, hid-status
+and hid-status-out (NT 4.0; the HID class stand-in's status record, task
+6.6-R, with RdcUsbHidPollMs seeded, --poll-ms N in place of 35 and 5000),
+ser-ftdi, ser-wow-ms, ser-pl2303, ser-cp210x, ser-acm, ser-two,
+msc-stick, msc-ide-only, msc-replug, msc-pass, msc-boot.
 Windows 95 cases: hid-kbd, hid-keys, hid-mouse, hid-buttons, hid-middle,
-hid-tablet, ser-ftdi, msc-stick; and usbboot-base, usbboot-xhci (the
+hid-tablet, hid-status, hid-status-out, ser-ftdi, msc-stick; and usbboot-base, usbboot-xhci (the
 system started from a USB disk, design record 0049's U1: an observation,
 exit 0 once the run ended and result.json is written); combo (a stick, a
 keyboard and an FTDI adapter in one start; with hid-kbd, ser-ftdi and
@@ -63,7 +66,9 @@ design records ask for as an answer, not a pass, is listed under
 "observed" with what was read.
 """
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -74,6 +79,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 import threading
 import time
@@ -107,8 +113,12 @@ CASES = {
     "hid-replug": {"kind": "hid", "device": "usb-kbd", "replug": True, "input": None},
     # no hidclass.sys anywhere: the host must refuse the minidriver by its dependency's name
     "hid-absent": {"kind": "hid", "device": "usb-kbd", "absent": True, "input": None},
-    "ser-ftdi": {"kind": "ser", "hwid": "USB\\VID_0403&PID_6001", "gone": True},
-    "ser-pl2303": {"kind": "ser", "hwid": "USB\\VID_067B&PID_2303", "chip": "pl2303hx", "gone": False},
+    "ser-ftdi": {"kind": "ser", "hwid": "USB\\VID_0403&PID_6001", "gone": True, "wow": True},
+    "ser-pl2303": {"kind": "ser", "hwid": "USB\\VID_067B&PID_2303", "chip": "pl2303hx", "gone": True},
+    "ser-cp210x": {"kind": "ser", "hwid": "USB\\VID_10C4&PID_EA60", "chip": "cp2102", "gone": True, "test_inf": True},
+    "ser-acm": {"kind": "ser", "hwid": "USB\\Class_02&SubClass_02", "acm": True, "gone": True},
+    "ser-wow-ms": {"kind": "ser", "wow": True, "native_serial": True},
+    "ser-two": {"kind": "ser", "hwid": "USB\\VID_0403&PID_6001", "two": True, "gone": False, "wow": True},
     # The storage image rdcumsc.sys's NT side under WDMHOST.SYS (record 0029,
     # section 11; N1 to N4) and its I/O Supervisor side under WINWDM.386 on
     # Windows 95 (record 0034; A1 to A5): QEMU's usb-storage on qemu-xhci, a
@@ -125,6 +135,21 @@ CASES = {
     # Setup leaves them (rdc-usb-windows's record 0068, section 3;
     # rdc-winwdm's record 0035, sections 2 and 5); RUN.CMD installs nothing.
     "msc-boot": {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "boot": True},
+    # A USB optical drive under the host started after log on (the CD class
+    # late load, record 0029, section 11.3): QEMU's usb-bot with a scsi-cd
+    # holding an ISO 9660 image of TESTDATA.BIN, present from power-on.
+    # msc-cd keeps the base's ATAPI disk and adds the rig's ATAPI CD drive,
+    # so the CD class has a drive at boot; msc-cd-nocd has no ATAPI CD
+    # drive; msc-cd-ide-only gives the system disk to Atdisk (no SCSI or
+    # ATAPI port at boot). The guest reads the file and writes nothing.
+    "msc-cd": {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "cd": True},
+    "msc-cd-nocd": {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "cd": True, "no_atapi_cd": True},
+    "msc-cd-ide-only": {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "cd": True, "ide_only": True},
+    # msc-cd on NT 4.0 with the Cdrom service's Autorun set to 0 or 1 before
+    # the host starts: with 1 the CD class polls the drive for its medium, so
+    # QEMU's trace shows whether the alias's drive follows the user's value.
+    "msc-cd-autorun0": {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "cd": True, "autorun": 0},
+    "msc-cd-autorun1": {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "cd": True, "autorun": 1},
 }
 # The combined case (one boot per system and controller): a Bulk-Only stick, a keyboard and an
 # FTDI adapter on one controller in one start; RUN.CMD installs the three drivers, starts the host once, reads
@@ -143,6 +168,16 @@ CASES["winusb-boot"] = {"kind": "msc", "hwid": "USB\\VID_46F4&PID_0001", "boot":
 CASES["winusb-combo"] = {"kind": "msc", "parts": ("msc", "ser"), "hwid": "USB\\VID_46F4&PID_0001", "boot": True,
                          "winusb": True, "extras": True}
 CASES["uas-sj"] = {"kind": "msc", "hwid": "USB\\Class_08", "boot": True, "uas": True}
+# Task 6.6-R (design record 0023, section 13): the HID class stand-in's status record, read by the rig's
+# rdcuhcrd.exe (HS ...). Two minidrivers register: rdcuhdu.sys for the keyboard and the game pad driver
+# rdcupad.sys, on NT for a pad id no device has (WDMHOST.SYS loads every installed driver at its start, in the
+# registry's order, so rdcuhdu's DriverEntry comes first), on Windows 95 bound to a second HID devnode. The key of
+# the first one is given RdcUsbHidPollMs before the start: 35 is in the bounds and in force, 5000 is outside them
+# and the default is in force (a changed value applied at the next start: each run is a start of its own).
+CASES["hid-status"] = {"kind": "hid", "device": "usb-kbd", "status": 35, "input": CASES["hid-kbd"]["input"]}
+CASES["hid-status-out"] = dict(CASES["hid-status"], status=5000)
+PAD_HWID = "USB\\VID_045E&PID_028E"      # rdcupad9.inf's wired Xbox 360 pad: no such device on the machine
+POLL_MS = [None]                         # --poll-ms: the value seeded in place of the case's own
 NT_CASES = tuple(sorted(CASES))
 NT_SYSTEMS = ("nt40", "nt351", "nt35", "nt31")
 
@@ -230,6 +265,10 @@ W95["msc-r55-release"] = dict(W95["msc-stick"])
 W95["msc-r55-order"] = dict(W95["msc-stick"])
 W95["uas-sj"] = {"kind": "msc", "hwid": "USB\\VID_174C&PID_5106", "uas": True}
 W95["ser-ports"] = dict(W95["ser-ftdi"])
+# Task 6.6-R on Windows 95: the keyboard (rdcuhdu.sys, port 1) and QEMU's usb-mouse on port 2 bound to rdcupad.sys
+# (a second minidriver's DriverEntry); HSRUN.BAT runs rdcuhcrd.exe from the Run key, its output on COM1.
+W95["hid-status"] = {"kind": "hidst", "device": "usb-kbd", "status": 35, "pad_port": 2}
+W95["hid-status-out"] = dict(W95["hid-status"], status=5000)
 W95_CASES = tuple(sorted(W95))
 # the cases the other controllers (--controller uhci, ohci, ehci) are read with
 W95_ON_OTHERS = ("ser-ports", "combo", "hid-kbd", "msc-stick", "ser-ftdi", "uas-sj")
@@ -344,7 +383,9 @@ def package_names(kind, case, system=None):
                 return ["WDMHOST.SYS", "HOSTCTL.EXE", "rdcuboot.sys"] + rest
             return base + ["rdcumsc.sys"] + rest
         if c["kind"] == "ser":
-            return base + ["rdcuser.sys", "rdcusrss.exe"]
+            return (base + ["rdcuser.sys", "rdcusrss.exe"]
+                    + (["rdcuserw.inf"] if c.get("acm") else [])
+                    + (["rdcusr16.exe"] if c.get("wow") else []))
         if boot(case):
             extra = ["rdcumsc.sys", ctl()["image"]] if c.get("topology") or c.get("uas") else []
             if c.get("uas"):
@@ -352,7 +393,8 @@ def package_names(kind, case, system=None):
             return ["WDMHOST.SYS", "HOSTCTL.EXE", "rdcuboot.sys"] + extra
         if c["kind"] == "msc":
             return base + ["rdcumsc.sys"]
-        return base + ["rdcuhdu.sys"] + ([] if c.get("absent") else ["hidclass.sys"])
+        return base + ["rdcuhdu.sys"] + ([] if c.get("absent") else ["hidclass.sys"]) + \
+            (["rdcupad.sys", "rdcuhcrd.exe"] if c.get("status") else [])
     if case in USBBOOT:
         return package_names(kind, USBBOOT[case]["setup"]) if USBBOOT[case]["setup"] else []
     c = W95[case]
@@ -374,7 +416,166 @@ def package_names(kind, case, system=None):
         return w95_dropped(["WINWDM.386", img, "rdcumsc.sys", "rdcumsio.pdr"] + release) + (
             ["rdcumscw.inf", uas_controller_name(), "RST95.EXE"] if c.get("uas") else [])
     return ["WINWDM.386", img, "rdcuhdu.sys", "hidclass.sys"] + \
-        (["rdcuhit.exe", "rdcuh16.com"] if c["kind"] == "hidin" else [])
+        (["rdcuhit.exe", "rdcuh16.com"] if c["kind"] == "hidin" else []) + \
+        (["rdcupad.sys", "rdcuhcrd.exe"] if c["kind"] == "hidst" else [])
+
+
+# ---------------------------------------------------------------- the status record (task 6.6-R)
+
+def _header_values(path, pattern):
+    """{name: number} of the #define lines of a header of this repository that match pattern."""
+    with open(os.path.join(REPO, path), "rb") as f:
+        text = f.read().decode("ascii")
+    return {m.group(1): int(m.group(2), 0) for m in re.finditer(pattern, text, re.M)}
+
+
+# The record's definition and the poll setting's bounds as the stand-in's own headers give them.
+HS_FLAGS = _header_values("src/basic/standin/hidclass/rdcuhcsr.h", r"^#define RDCUHC_STF_(\w+)\s+(0x[0-9A-Fa-f]+)UL")
+HS_POLL = _header_values("src/basic/standin/hidclass/rdcuhcsp.h", r"^#define RDCUHC_POLL_(\w+)\s+(\d+)UL")
+HS_VERSION = _header_values("src/basic/standin/hidclass/rdcuhcsr.h", r"^#define RDCUHC_ST_(VERSION)\s+(\d+)UL")["VERSION"]
+HS_SIZE = 36 + 2 * _header_values("src/basic/standin/hidclass/rdcuhcsr.h",
+                                  r"^#define RDCUHC_ST_(PATH_CHARS)\s+(\d+)")["PATH_CHARS"]
+HS_ERR = {"other": 1, "short": 122}      # NT: STATUS_INVALID_DEVICE_REQUEST and STATUS_BUFFER_TOO_SMALL as Win32 errors
+
+
+def hs_seed(case, kind="nt"):
+    """The RdcUsbHidPollMs a status case seeds: --poll-ms, else the case's own."""
+    return POLL_MS[0] if POLL_MS[0] is not None else (CASES if kind == "nt" else W95)[case]["status"]
+
+
+def hs_expect(seed):
+    """(the interval in force, whether the stored number is): the stored number where it is within the bounds,
+    else the default (rdcuhcwm.c, RdcuHcStSet)."""
+    used = HS_POLL["MIN"] <= seed <= HS_POLL["MAX"]
+    return (seed if used else HS_POLL["DEFAULT"]), used
+
+
+def hs_lines(com):
+    """rdcuhcrd.exe's lines: {word: [the rest of each line with that word]}."""
+    out = {}
+    for line in com.splitlines():
+        m = re.match(r"^HS (\w+)(?: (.*))?$", line.strip())
+        if m:
+            out.setdefault(m.group(1), []).append((m.group(2) or "").strip())
+    return out
+
+
+# rdcuhcrd.exe's lines of a record answered whole, in the order it writes them
+HS_ORDER = ("open", "answer", "Size", "Version", "Flags", "AppliedMs", "StoredMs", "DefaultMs", "MinMs", "MaxMs",
+            "PathBytes", "Path", "other", "short", "END")
+
+
+def hs_checks(com, seed, how, path_want):
+    """The status record's checks over rdcuhcrd.exe's lines: one transcript, each word once; how it opened
+    (direct on NT, gate on Windows 95); the record answered whole; each field against the seed (None where the
+    run's seed evidence is not valid: every field check that needs it fails); the whole path, case-blind, as the
+    loader gives it to the DriverEntry of the first minidriver whose registration made the stand-in; the other
+    code and the short output refused with ERROR_INVALID_FUNCTION and ERROR_INSUFFICIENT_BUFFER (the NT statuses
+    as NT's I/O manager and the gateway, rdc-winwdm src/kernel/vxd_gate.c errorOf, both map them)."""
+    h = hs_lines(com)
+
+    def one(k):
+        v = h.get(k, [])
+        return v[0] if len(v) == 1 else None
+
+    def num(k, base=10):
+        v = one(k)
+        if v is None or not re.match(r"^[0-9a-fA-F]{1,8}$" if base == 16 else r"^[0-9]{1,10}$", v):
+            return None                                     # a DWORD's digits at most
+        return int(v, base)
+    applied, used = hs_expect(seed) if seed is not None else (None, None)
+    flags = num("Flags", 16)
+    want = HS_FLAGS["PATH"] | HS_FLAGS["KEY"] | HS_FLAGS["READ"] | HS_FLAGS["REGISTERED"]
+    path = one("Path")
+    seq = [l.strip() for l in com.splitlines() if l.strip().startswith("HS")]
+    words = [m.group(1) if m else None for m in (re.match(r"^HS (\w+)(?: \S.*)?$", l) for l in seq)]
+    return [("one transcript: every HS word once (no field twice, no second run)",
+             bool(h) and all(len(v) == 1 for v in h.values())),
+            ("the reader's lines in its order, %s, HS END last, no other or malformed HS line" % " ".join(HS_ORDER),
+             words == list(HS_ORDER)),
+            ("rdcuhcrd.exe ran to its end: HS END", one("END") == ""),
+            ("the status device answered its name: no HS absent", "absent" not in h),
+            ("the status device opened %s: HS open %s" % ({"direct": "by its link \\\\.\\RdcuHidClass",
+                                                          "gate": "through the gateway (WK_GATE_OPEN)"}[how], how),
+             re.match(r"^%s after=\d+$" % how, one("open") or "") is not None),
+            ("RDCUHC_IOCTL_STATUS answered %d bytes: HS answer 1 0 %d" % (HS_SIZE, HS_SIZE),
+             one("answer") == "1 0 %d" % HS_SIZE),
+            ("the record's Size: HS Size %d" % HS_SIZE, num("Size") == HS_SIZE),
+            ("the record's Version: HS Version %d" % HS_VERSION, num("Version") == HS_VERSION),
+            ("Flags hold PATH, KEY, READ and REGISTERED, STORED_USED as the seed's bounds say and no PATH_CUT",
+             seed is not None and flags is not None and flags & want == want and not flags & HS_FLAGS["PATH_CUT"]
+             and bool(flags & HS_FLAGS["STORED_USED"]) == used),
+            ("StoredMs is the seeded RdcUsbHidPollMs (%s)" % seed, seed is not None and num("StoredMs") == seed),
+            ("AppliedMs is the interval in force (%s: the stored number within the bounds, else the default)" % applied,
+             applied is not None and num("AppliedMs") == applied),
+            ("the default and the bounds: HS DefaultMs %d, HS MinMs %d, HS MaxMs %d" %
+             (HS_POLL["DEFAULT"], HS_POLL["MIN"], HS_POLL["MAX"]),
+             (num("DefaultMs"), num("MinMs"), num("MaxMs")) == (HS_POLL["DEFAULT"], HS_POLL["MIN"], HS_POLL["MAX"])),
+            ("the path is the first registering minidriver's key, %s, and PathBytes its length" % path_want,
+             path is not None and path.lower() == path_want.lower() and num("PathBytes") == 2 * len(path)),
+            ("another control code refused: HS other 0 %d (ERROR_INVALID_FUNCTION)" % HS_ERR["other"],
+             one("other") == "0 %d" % HS_ERR["other"]),
+            ("a 7-byte output refused: HS short 0 %d (ERROR_INSUFFICIENT_BUFFER)" % HS_ERR["short"],
+             one("short") == "0 %d" % HS_ERR["short"])]
+
+
+# The registry paths the loaders give the first minidriver's DriverEntry. On NT the host's own path is the one NT's
+# I/O manager gave WDMHOST.SYS, which the host logs at its start ("WINWDM host: <path> at <address>"; NT 4.0 names
+# the control set it runs on, \REGISTRY\Machine\System\ControlSet001\Services\WDMHOST, rdc-winwdm
+# docs/testing/evidence/wdm-110b-nt40-debugcon.txt), and the host appends \Drivers\<service> (its src/host/hmain.c,
+# hostDriver): the record's path is checked against the path the run itself logged. WINWDM.386 gives the devnode's
+# software key with no \Registry\ prefix (its src/kernel/vxd_pnp.c).
+HS_NT_HOST_LINE = "WINWDM host: \\REGISTRY\\Machine\\System\\ControlSet001\\Services\\WDMHOST at fe40c000"
+HS_NT_PATH = "\\REGISTRY\\Machine\\System\\ControlSet001\\Services\\WDMHOST\\Drivers\\rdcuhdu"
+
+HS_NT_HOST_RE = (r"^WINWDM host: (\\REGISTRY\\Machine\\System\\(?:CurrentControlSet|ControlSet[0-9]{3})\\Services\\WDMHOST)"
+                 r" at [0-9a-fA-F]+\s*$")
+
+
+def hs_nt_path(log):
+    """The path rdcuhdu's DriverEntry was given: the host's logged path and its Drivers\\rdcuhdu below; None where
+    the host logged its path not exactly once, or a path that is not a control set's Services\\WDMHOST."""
+    lines = [l for l in log.splitlines() if re.match(r"^WINWDM host: \\", l, re.I)]
+    m = re.match(HS_NT_HOST_RE, lines[0], re.I) if len(lines) == 1 else None
+    return m.group(1) + "\\Drivers\\rdcuhdu" if m else None
+
+
+def hs_w95_path(case):
+    return "System\\CurrentControlSet\\Services\\Class\\USB\\%04d" % w95_hid_class(case)
+
+
+def hs_seed_note(run, seed):
+    """seed.txt in the run folder: the value seeded, which `check` reads again."""
+    with open(os.path.join(run, "seed.txt"), "w") as f:
+        f.write("%d\n" % seed)
+
+
+def hs_seed_of(t, case, kind):
+    """(the value the run seeded, [its check]): seed.txt must hold one number, within the bounds for a case
+    whose own value is (hid-status) and outside them for one whose own value is not (hid-status-out); a
+    missing or malformed file, or a number on the wrong side, is no evidence (None) and fails."""
+    own = (CASES if kind == "nt" else W95)[case]["status"]
+    text = t.get("seed", "")
+    seed = int(text.strip()) if re.match(r"^[0-9]{1,10}\s*$", text or "") else None
+    inside = hs_expect(own)[1]
+    ok = seed is not None and seed <= 0xFFFFFFFF and hs_expect(seed)[1] == inside
+    return (seed if ok else None), [("seed.txt holds the value seeded, one DWORD %s the bounds %d to %d (%s)" %
+                                     ("within" if inside else "outside", HS_POLL["MIN"], HS_POLL["MAX"],
+                                      text.strip()[:20] or "absent"), ok)]
+
+
+def nt_poll_reg(case):
+    """POLL.REG: RdcUsbHidPollMs in rdcuhdu's key under the host's Drivers (the registry path WDMHOST.SYS gives
+    its DriverEntry, rdc-winwdm src/host/hmain.c), imported by NT 4.0's REGEDIT before the host starts."""
+    return "\n".join(["REGEDIT4", "",
+                      "[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\WDMHOST\\Drivers\\rdcuhdu]",
+                      "\"RdcUsbHidPollMs\"=dword:%08x" % hs_seed(case), ""]) + "\n"
+
+
+def errmode_case(system, case):
+    """NT 3.1 cases whose command prompt runs under ERRMODE.EXE, so an
+    empty drive's hard-error box does not stop the volume search."""
+    return system == "nt31" and (case in ("msc-boot", "msc-stick") or CASES[case].get("cd", False))
 
 
 def floppy_names(case, system=None):
@@ -382,11 +583,13 @@ def floppy_names(case, system=None):
     in the boot case HOSTCTL.EXE and, on NT 3.1, ERRMODE.EXE
     (the others go onto the disk)."""
     names = package_names("nt", case)
+    if CASES[case].get("native_serial"):
+        return ["rdcusr16.exe", "rdcusrss.exe"]
     if CASES[case]["kind"] == "combo" and boot(case):
         return [n for n in names if n not in ("WDMHOST.SYS", "rdcuboot.sys")]
     if CASES[case].get("boot"):
-        return ["HOSTCTL.EXE"] + (["ERRMODE.EXE"] if system == "nt31" and case == "msc-boot" else [])
-    return names
+        return ["HOSTCTL.EXE"] + (["ERRMODE.EXE"] if errmode_case(system, case) else [])
+    return names + (["ERRMODE.EXE"] if errmode_case(system, case) else [])
 
 
 # The name WDMHOST.SYS answers the boot piece on (rdc-winwdm's record 0035,
@@ -474,6 +677,8 @@ def check_package(pkg, kind, case, system=None):
         names = names + ["RST95.EXE"]
     if kind == "nt" and system == "nt31" and case == "msc-boot":
         names = list(dict.fromkeys(names + list(BOOT_INSTALL_FILES) + ["ERRMODE.EXE"]))
+    elif kind == "nt" and errmode_case(system, case):
+        names = list(dict.fromkeys(names + ["ERRMODE.EXE"]))
     missing = [n for n in names if not os.path.isfile(os.path.join(pkg, n))]
     if missing:
         return None, missing
@@ -531,13 +736,13 @@ def check_package(pkg, kind, case, system=None):
 
 # ---------------------------------------------------------------- NT media
 
-def st_find(word, label, tries):
+def st_find(word, label, tries, mark="TESTDATA.BIN"):
     """Command lines (NT 3.51 and 4.0 cmd, no extensions needed) that look
-    for the stick's volume (TESTDATA.BIN at a root, C to Z) every 10 s,
+    for the stick's volume (the file 'mark' at a root, C to Z) every 10 s,
     'tries' times, and say ST <word> <letter> ok, or ST <word> none."""
     return ["set S=", "set N=",
             ":%s" % label,
-            "for %%d in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %%d:\\TESTDATA.BIN set S=%%d",
+            "for %%d in (C D E F G H I J K L M N O P Q R S T U V W X Y Z) do if exist %%d:\\" + mark + " set S=%%d",
             "if not \"%%S%%\"==\"\" goto %sgot" % label,
             "if \"%%N%%\"==\"%s\" goto %snone" % ("x" * tries, label),
             "a:\\hostctl hold NUL 10 > nul",
@@ -561,6 +766,12 @@ def st_compare(word, a, b, label):
             ":%sdone" % label]
 
 
+def atapi_cd(case):
+    """An optical case whose guest has the rig's ATAPI CD drive too."""
+    c = CASES[case]
+    return bool(c.get("cd")) and not c.get("ide_only") and not c.get("no_atapi_cd")
+
+
 def nt_msc_lines(case, booted=None):
     """The storage case's part of RUN.CMD: the volume found, its known
     file compared, a file written and compared; for msc-replug, the stick
@@ -571,18 +782,28 @@ def nt_msc_lines(case, booted=None):
         # the host and its drivers started with the system: nothing to install or start
         lines = ["echo ST BEGIN >COM1"]
     else:
-        lines = ["a:\\hostctl install rdcumsc a:\\rdcumsc.sys \"%s\" >> a:\\inst.txt" % c["hwid"],
+        lines = ["regedit /s a:\\autorun.reg"] if "autorun" in c else []
+        lines += ["a:\\hostctl install rdcumsc a:\\rdcumsc.sys \"%s\" >> a:\\inst.txt" % c["hwid"],
                  "a:\\hostctl start > a:\\start.txt"]
         if c.get("ide_only"):
             lines += ["if errorlevel 1 goto f1end"]
         lines += ["a:\\hostctl hold NUL 30 > nul", "echo ST BEGIN >COM1"]
-    if c.get("ide_only"):
+    if c.get("ide_only") and not c.get("cd"):
         lines += ["echo ST IDE-PLUG >COM1"]
-    lines += st_find("DRIVE", "f1", 18)
+    # the optical medium alone holds its mark file, so the letter found is the USB drive's
+    lines += st_find("DRIVE", "f1", 18, USB_CD_MARK if c.get("cd") else "TESTDATA.BIN")
     lines += ["dir %S%:\\ > a:\\dir.txt"]
     lines += st_compare("READ", "a:\\TESTDATA.BIN", "%S%:\\TESTDATA.BIN", "r1")
-    lines += ["copy a:\\RAND.BIN %S%:\\RAND1.BIN > nul"]
-    lines += st_compare("WRITE", "a:\\RAND.BIN", "%S%:\\RAND1.BIN", "w1")
+    if atapi_cd(case):
+        # the CD drive the class served since the boot is still read beside the USB one
+        lines += st_find("ATAPI", "a1", 2, CD_MARK) + ["type %S%:\\" + CD_MARK + " >COM1", ":a1end"]
+    if "autorun" in c:
+        lines += ["echo ST POLL-BEGIN >COM1", "a:\\hostctl hold NUL 40 > nul", "echo ST POLL-END >COM1",
+                  "a:\\hostctl hold NUL 10 > nul",
+                  "regedit /e a:\\enum.txt HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Enum\\Root"]
+    if not c.get("cd"):
+        lines += ["copy a:\\RAND.BIN %S%:\\RAND1.BIN > nul"]
+        lines += st_compare("WRITE", "a:\\RAND.BIN", "%S%:\\RAND1.BIN", "w1")
     if c.get("replug"):
         lines += ["echo ST PULL-WAIT >COM1", "a:\\hostctl hold NUL 40 > nul",
                   "echo ST PLUG-WAIT >COM1", "a:\\hostctl hold NUL 40 > nul"]
@@ -595,6 +816,11 @@ def nt_msc_lines(case, booted=None):
 
 def nt_run_cmd(case):
     c = CASES[case]
+    if c.get("native_serial"):
+        return "\n".join([
+            "@echo off", "echo SR RUN-BEGIN >COM1", "a:\\rdcusr16.exe COM2",
+            "a:\\rdcusrss sess COM2 >COM1", "a:\\rdcusrss ovl COM2 >COM1", "echo SR RUN-END >COM1", "echo DONE > a:\\done.txt", "",
+        ])
     if c.get("topology"):
         import hubtopo
         return hubtopo.guest_lines(sys.modules[__name__], c["topology"], nt=True)
@@ -621,17 +847,42 @@ def nt_run_cmd(case):
     elif c["kind"] == "hid":
         if not c.get("absent"):
             lines.append("copy a:\\hidclass.sys %SystemRoot%\\system32\\drivers\\hidclass.sys > a:\\copy.txt")
-        lines += ["a:\\hostctl install rdcuhdu a:\\rdcuhdu.sys \"USB\\VID_0627&PID_0001\" >> a:\\inst.txt",
-                  "a:\\hostctl start > a:\\start.txt",
+        lines += ["a:\\hostctl install rdcuhdu a:\\rdcuhdu.sys \"USB\\VID_0627&PID_0001\" >> a:\\inst.txt"]
+        if c.get("status"):
+            # the second minidriver, and the poll setting in the first one's key before the host starts
+            lines += ["a:\\hostctl install rdcupad a:\\rdcupad.sys \"%s\" >> a:\\inst.txt" % PAD_HWID,
+                      "start /wait regedit /s a:\\poll.reg"]
+        lines += ["a:\\hostctl start > a:\\start.txt",
                   "a:\\hostctl hold NUL %d > nul" % (240 if c.get("replug") else 30)]
+        if c.get("status"):
+            # NT's start leaves "DSsDSs..." on COM1 with no line end: the reader's first line begins a line
+            lines += ["echo. >COM1", "a:\\rdcuhcrd 60 >COM1"]
     else:
-        lines += ["a:\\hostctl install rdcuser a:\\rdcuser.sys \"%s\" >> a:\\inst.txt" % c["hwid"],
+        binding = "/inf a:\\rdcuserw.inf" if c.get("acm") else '"%s"' % c["hwid"]
+        if c.get("test_inf"):
+            binding = "/inf a:\\rdcucpt.inf"
+        lines += ["a:\\hostctl install rdcuser a:\\rdcuser.sys %s >> a:\\inst.txt" % binding,
                   "a:\\hostctl start > a:\\start.txt",
                   "a:\\hostctl hold NUL 15 > nul",
-                  "echo SR RUN-BEGIN >COM1",
-                  "a:\\rdcusrss sess COM3 >COM1"]
-        if c["gone"]:
-            lines.append("a:\\rdcusrss gone COM3 >COM1")
+                  "echo SR RUN-BEGIN >COM1"]
+        if c.get("two"):
+            for phase, count, _, _ in SERIAL_TWO:
+                lines += ["a:\\rdcusrss snapshot %s %d >COM1" % (phase, count),
+                          "if errorlevel 1 goto serialend"]
+                if phase == "AB":
+                    lines += ["a:\\rdcusrss sess COM3 >COM1",
+                              "a:\\rdcusr16.exe",
+                              "a:\\rdcusrss sess COM4 >COM1",
+                              "echo SR TWO-SESSIONS-END>COM1"]
+            lines.append(":serialend")
+        else:
+            lines.append("a:\\rdcusrss sess COM3 >COM1")
+            if case == "ser-ftdi":
+                lines.append("a:\\rdcusrss ovl COM3 >COM1")
+            if c.get("wow"):
+                lines.append("a:\\rdcusr16.exe")
+            if c["gone"]:
+                lines.append("a:\\rdcusrss gone COM3 >COM1")
         lines.append("echo SR RUN-END >COM1")
     lines += ["a:\\hostctl tree > a:\\tree.txt",
               "a:\\hostctl log > a:\\log.txt",
@@ -681,6 +932,15 @@ def nt_floppy(fl, pkg, case, out, work, system=None):
     for n in names:
         shutil.copyfile(os.path.join(pkg, n), os.path.join(stage, n.upper()))
         files.append(os.path.join(stage, n.upper()))
+    if CASES[case].get("test_inf"):
+        # The shipped NT INF does not list this device. Use the NT section
+        # of the rig's serial test INF, with the case's hardware ID.
+        inf = os.path.join(stage, "RDCUCPT.INF")
+        template = read(os.path.join(HERE, "RDCUSRT.INF"))
+        template = "\n".join(line for line in template.splitlines() if not line.startswith(";"))
+        with open(inf, "wb") as f:
+            f.write(crlf(template.replace(CASES["ser-ftdi"]["hwid"], CASES[case]["hwid"]) + "\n"))
+        files.append(inf)
     if CASES[case].get("uas"):
         inf = os.path.join(stage, "RDCUMSCW.INF")
         shutil.copyfile(os.path.join(pkg, "rdcumscw.inf"), inf)
@@ -692,6 +952,15 @@ def nt_floppy(fl, pkg, case, out, work, system=None):
     with open(os.path.join(stage, "RUN.CMD"), "wb") as f:
         f.write(crlf(nt_run_cmd(case)))
     files.append(os.path.join(stage, "RUN.CMD"))
+    if CASES[case].get("status"):
+        with open(os.path.join(stage, "POLL.REG"), "wb") as f:
+            f.write(crlf(nt_poll_reg(case)))
+        files.append(os.path.join(stage, "POLL.REG"))
+    if "autorun" in CASES[case]:
+        with open(os.path.join(stage, "AUTORUN.REG"), "wb") as f:
+            f.write(crlf("REGEDIT4\n\n[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Services\\Cdrom]\n"
+                         "\"Autorun\"=dword:%08x\n" % CASES[case]["autorun"]))
+        files.append(os.path.join(stage, "AUTORUN.REG"))
     if has(case, "msc"):
         for n, b in data_files(case).items():
             with open(os.path.join(stage, n), "wb") as f:
@@ -706,7 +975,8 @@ def nt_floppy(fl, pkg, case, out, work, system=None):
 
 def ports(base):
     """The ports of one run: QMP, the serial device's character device, usbredir."""
-    return {"qmp": base, "serial": base + 2, "redir": base + 3}
+    return {"qmp": base, "serial": base + 2, "redir": base + 3, "serial2": base + 4,
+            "redir2": base + 5, "serial3": base + 6}
 
 
 def plugged_late(case):
@@ -748,8 +1018,70 @@ def stick_image(qimg, case, work):
     return img
 
 
+# Each snapshot releases the next host action. A single adapter changes
+# between snapshots, except when both are removed before swapping order.
+SERIAL_TWO = (
+    ("A", 1, (), "b"),
+    ("AB", 2, ("a",), None),
+    ("B", 1, (), "a"),
+    ("A-BACK", 2, ("a",), None),
+    ("B-ALONE", 1, (), "c"),
+    ("BC", 2, ("c",), None),
+    ("B-AGAIN", 1, (), "a"),
+    ("BA", 2, ("a", "b"), None),
+    ("EMPTY", 0, (), "b"),
+    ("B-FIRST", 1, (), "a"),
+    ("BA-LAST", 2, (), None),
+)
+
+
+def nt_serial_device(case, adapter="a"):
+    c = CASES[case]
+    if c.get("two"):
+        return dict(driver="usb-serial", id={"a": "dev1", "b": "dev2", "c": "dev3"}[adapter],
+                    bus="x1.0", chardev={"a": "ser0", "b": "ser1", "c": "ser2"}[adapter],
+                    serial="RDC-SER-" + adapter.upper())
+    if "chip" in c:
+        return dict(driver="usb-redir", id="dev1", bus="x1.0", port="1", chardev="red0")
+    if c.get("acm"):
+        return dict(driver="usb-userial", id="dev1", bus="x1.0", port="1", chardev="ser0", kind="acm", serial="RDC-ACM-1")
+    # a fixed serial string: QEMU makes up one that changes at each plug when none is given, which no driver can recognise again
+    return dict(driver="usb-serial", id=dev_id(case, "ser"), bus="x1.0", port="1", chardev="ser0", serial="RDC-SER-1")
+
+
+def serial_socket(name, port):
+    return "socket,id=%s,host=127.0.0.1,port=%d,server=on,wait=off" % (name, port)
+
+
+def cd_image(case, work):
+    """The USB optical drive's medium: a level 1 ISO 9660 image (mkiso.py)
+    holding the case's TESTDATA.BIN and the mark file no other volume has."""
+    src = os.path.join(work, "cd-usb-src")
+    os.makedirs(src, exist_ok=True)
+    path = os.path.join(src, "TESTDATA.BIN")
+    with open(path, "wb") as f:
+        f.write(data_files(case)["TESTDATA.BIN"])
+    mark = os.path.join(src, USB_CD_MARK)
+    with open(mark, "wb") as f:
+        f.write(b"RDC USB optical drive\r\n")
+    out = os.path.join(work, "usbcd.iso")
+    mkiso.make(out, USB_CD_LABEL, [path, mark])
+    return out
+
+
+def cd_args(iso, bus="x1.0"):
+    """QEMU's usb-bot on the controller with one scsi-cd (LUN 0) over a
+    read-only -blockdev node: a Bulk-Only optical drive."""
+    return ["-blockdev", "driver=raw,node-name=usbcd,read-only=on,file.driver=file,file.filename=%s" % iso,
+            "-device", "usb-bot,id=dev1,bus=%s" % bus,
+            "-device", "scsi-cd,bus=dev1.0,scsi-id=0,lun=0,drive=usbcd"]
+
+
 def nt_devices(case, p, stick=None, run=None):
     c = CASES[case]
+    if c.get("native_serial"):
+        # ntvm puts the COM1 log first, so this UART becomes COM2.
+        return ["-chardev", serial_socket("ser0", p["serial"]), "-serial", "chardev:ser0"]
     if c.get("topology"):
         import hubtopo
         args = [arg for d in hubtopo.controller_devices(ctl()["dev"]) for arg in ("-device", d)]
@@ -764,7 +1096,11 @@ def nt_devices(case, p, stick=None, run=None):
         a += ["-chardev", "socket,id=ser0,host=127.0.0.1,port=%d,server=on,wait=off" % p["serial"],
               "-device", "usb-serial,id=ser1,bus=x1.0,chardev=ser0"]
     elif c["kind"] == "msc":
-        if c.get("uas"):
+        if c.get("cd"):
+            if CONTROLLER[0] != "xhci":
+                raise SystemExit("case %s: the USB optical drive is read on qemu-xhci only" % case)
+            a += cd_args(stick or "usbcd.iso")
+        elif c.get("uas"):
             a += uas_args(stick or "stick.raw")
         elif c.get("ide_only"):
             a += stick_args(stick or "stick.qcow2")[:2]
@@ -781,16 +1117,22 @@ def nt_devices(case, p, stick=None, run=None):
         pass
     elif c["kind"] == "hid":
         a += ["-device", "%s,id=dev1,bus=x1.0" % c["device"]]
-    elif "chip" in c:
-        a += ["-chardev", "socket,id=red0,host=127.0.0.1,port=%d" % p["redir"],
-              "-device", "usb-redir,id=dev1,bus=x1.0,chardev=red0"]
     else:
-        a += ["-chardev", "socket,id=ser0,host=127.0.0.1,port=%d,server=on,wait=off" % p["serial"],
-              "-device", "usb-serial,id=dev1,bus=x1.0,chardev=ser0"]
+        if "chip" in c:
+            a += ["-chardev", "socket,id=red0,host=127.0.0.1,port=%d" % p["redir"]]
+        else:
+            a += ["-chardev", serial_socket("ser0", p["serial"])]
+            if c.get("two"):
+                a += ["-chardev", serial_socket("ser1", p["serial2"]),
+                      "-chardev", serial_socket("ser2", p["serial3"])]
+        dev = nt_serial_device(case)
+        a += ["-device", ",".join([dev.pop("driver")] + ["%s=%s" % item for item in dev.items()])]
     return a
 
 
 CD_LABEL = "RDCCLSCD"
+USB_CD_LABEL = "RDCUSBCD"
+USB_CD_MARK = "USBCDMRK.TXT"
 CD_MARK = "CDMARK.TXT"
 
 
@@ -900,11 +1242,18 @@ def nt_cd_image(ntvm, run):
 def nt_qemu_args(ntvm, system, case, disk, fl, run, p, stick=None):
     extra = ["-debugcon", "file:%s" % os.path.join(run, "debugcon.log"), "-global", "isa-debugcon.iobase=0xe9"]
     extra += nt_devices(case, p, stick, run)
-    if has(case, "msc") and not CASES[case].get("ide_only"):
+    if has(case, "msc") and not CASES[case].get("ide_only") and not CASES[case].get("no_atapi_cd"):
         extra += ["-drive", "file=%s,media=cdrom,if=ide,index=2,readonly=on" % nt_cd_image(ntvm, run)]
+    elif CASES[case].get("cd"):
+        # QEMU's pc machine adds an empty IDE CD drive at index 2 when that
+        # index is free; the optical cases without one leave out the defaults
+        # (every device the guest uses is named on the command line).
+        extra += ["-nodefaults"]
     if CASES[case].get("uas"):
         extra += uas_trace(run)
-    if has(case, "ser"):
+    if "autorun" in CASES[case]:
+        extra += ["-trace", "scsi_req_parsed", "-D", os.path.join(run, "qtrace.log")]
+    if has(case, "ser") and not (CASES[case].get("acm") or CASES[case].get("native_serial")):
         extra += ["-trace", "usb_serial_*", "-D", os.path.join(run, "qtrace.log")]
     args = ntvm.qemu_command(system, disk, 0, floppy=fl, boot="c", extra=extra, log=os.path.join(run, "com1.log"))
     args = args[1:]
@@ -915,6 +1264,9 @@ def nt_qemu_args(ntvm, system, case, disk, fl, run, p, stick=None):
 
 # ---------------------------------------------------------------- the device's far side
 
+SERIAL_TOKEN = re.compile(rb"!RDC-SR:([A-Z-]+):(COM[1-9][0-9]*)!")
+
+
 class Echo(threading.Thread):
     """The far end of QEMU's usb-serial: every byte sent back, counted."""
 
@@ -922,6 +1274,7 @@ class Echo(threading.Thread):
         threading.Thread.__init__(self, daemon=True)
         self.port, self.path, self.stop = port, path, False
         self.total, self.sum = 0, 0
+        self.token_tail = b""
 
     def note(self, msg):
         with open(self.path, "a") as f:
@@ -956,6 +1309,11 @@ class Echo(threading.Thread):
             if not b:
                 self.note("closed by QEMU")
                 break
+            stream = self.token_tail + b
+            for token in SERIAL_TOKEN.finditer(stream):
+                if token.end() > len(self.token_tail):
+                    self.note(token[0].decode("ascii"))
+            self.token_tail = stream[-64:]
             self.total += len(b)
             self.sum += sum(b)
             try:
@@ -970,22 +1328,31 @@ class Echo(threading.Thread):
             pass
 
 
-def chipemu_path():
-    if CHIPEMU is not None:
-        return CHIPEMU
+CHIP_INPUTS = ("acmemu.py", "chipemu.py")
+
+
+def chipemu_source(name):
     sys.dont_write_bytecode = True
     sys.path.insert(0, os.path.join(REPO, "scripts", "arrival"))
-    from candidate_history import simulator_file
-    base = "candidate/usb-wdm-free/usbcom/"
-    simulator_file(base + "acmemu.py")
-    return str(simulator_file(base + "chipemu.py"))
+    from candidate_history import candidate_bytes
+    return candidate_bytes("candidate/usb-wdm-free/usbcom/" + name)
 
 
-def start_chip(part, port, run, python):
-    log = os.path.join(run, "chipemu.jsonl")
-    out = open(os.path.join(run, "chipemu-out.log"), "wb")
+def chipemu_path(run):
+    if CHIPEMU is not None:
+        return CHIPEMU
+    for name in CHIP_INPUTS:
+        with open(os.path.join(run, name), "wb") as f:
+            f.write(chipemu_source(name))
+    return os.path.join(run, "chipemu.py")
+
+
+def start_chip(part, port, run, python, suffix=""):
+    log = os.path.join(run, "chipemu%s.jsonl" % suffix)
+    output = os.path.join(run, "chipemu-out%s.log" % suffix)
+    out = open(output, "wb")
     try:
-        p = subprocess.Popen([python, "-I", chipemu_path(), "--port", str(port), "--log", log, "--part", part],
+        p = subprocess.Popen([python, "-I", "-B", chipemu_path(run), "--port", str(port), "--log", log, "--part", part],
                              stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
     except BaseException:
         out.close()
@@ -999,7 +1366,7 @@ def start_chip(part, port, run, python):
         # own line says when it listens.
         t0 = time.time()
         while time.time() - t0 < 30:
-            with open(os.path.join(run, "chipemu-out.log"), "rb") as f:
+            with open(output, "rb") as f:
                 if b"listening" in f.read():
                     return p, out
             if p.poll() is not None:
@@ -1012,6 +1379,21 @@ def start_chip(part, port, run, python):
         p.wait(10)
         out.close()
         raise
+
+
+def stop_chip(chip):
+    try:
+        chip[0].wait(15)
+    except subprocess.TimeoutExpired:
+        chip[0].kill()
+        chip[0].wait(10)
+    finally:
+        chip[1].close()
+
+
+def redir_backend(port):
+    return {"type": "socket", "data": {"addr": {"type": "inet",
+            "data": {"host": "127.0.0.1", "port": str(port)}}, "server": False}}
 
 
 # ---------------------------------------------------------------- NT run
@@ -1057,10 +1439,12 @@ def make_nt_run(ww, fl, ntvm):
             self.p = ports(a.port)
             ww.say(self.run, "controller: " + CONTROLLER[0])
             c = CASES[a.case]
+            if c.get("status"):
+                hs_seed_note(self.run, hs_seed(a.case))
             disk = os.path.join(self.run, "disk.img" if boot(a.case) or c.get("ide_only") else "disk.qcow2")
             img = os.path.join(self.run, "floppy.img")
             nt_floppy(fl, a.pkg, a.case, img, self.run, a.system)
-            self.echo, self.chip, self.g = None, None, None
+            self.echo, self.chip, self.g = [], None, None
             rc = 2
             try:
                 # Everything started from here on is ended in finally, also
@@ -1077,7 +1461,10 @@ def make_nt_run(ww, fl, ntvm):
                 if a.system == "nt31" and a.case == "msc-boot" and not self.install_boot(disk):
                     return 2
                 stick = None
-                if has(a.case, "msc") and not c.get("topology"):
+                if c.get("cd"):
+                    stick = cd_image(a.case, self.run)
+                    ww.say(self.run, "USB optical medium %s (ISO 9660, TESTDATA.BIN)" % stick)
+                elif has(a.case, "msc") and not c.get("topology"):
                     stick = stick_image(ww.qemu_img_for(a.qemu), a.case, self.run)
                     ww.say(self.run, "stick %s (FAT16, TESTDATA.BIN)" % stick)
                 if "chip" in c:
@@ -1085,8 +1472,13 @@ def make_nt_run(ww, fl, ntvm):
                 self.g = ww.Guest(a.qemu, nt_qemu_args(ntvm, a.system, a.case, disk, img, self.run, self.p, stick),
                                   self.run, self.p["qmp"], "nt")
                 if has(a.case, "ser") and "chip" not in c:
-                    self.echo = Echo(self.p["serial"], os.path.join(self.run, "echo.log"))
-                    self.echo.start()
+                    channels = [("serial", "echo.log")]
+                    if c.get("two"):
+                        channels += [("serial2", "echo2.log"), ("serial3", "echo3.log")]
+                    for port, log in channels:
+                        echo = Echo(self.p[port], os.path.join(self.run, log))
+                        echo.start()
+                        self.echo.append(echo)
                 self.state = 0
                 self.t_state = time.time()
                 rc = self.steps()
@@ -1094,16 +1486,11 @@ def make_nt_run(ww, fl, ntvm):
                 if self.g:
                     self.g.quit()
                     ww.say(self.run, "QEMU ended")
-                if self.echo:
-                    self.echo.stop = True
-                    self.echo.join(10)
+                for echo in self.echo:
+                    echo.stop = True
+                    echo.join(10)
                 if self.chip:
-                    try:
-                        self.chip[0].wait(15)
-                    except subprocess.TimeoutExpired:
-                        self.chip[0].kill()
-                        self.chip[0].wait(10)
-                    self.chip[1].close()
+                    stop_chip(self.chip)
                 self.collect(img)
                 if c.get("uas"):
                     collect_boot_log(disk, a.system, self.run)
@@ -1190,7 +1577,16 @@ def make_nt_run(ww, fl, ntvm):
             c = CASES[self.a.case]
             since = time.time() - self.t_state
             if c["kind"] == "msc":
-                if c.get("ide_only"):
+                if c.get("cd"):
+                    # the optical drive is present from power-on; its polls are counted over the guest's wait
+                    if "autorun" in c:
+                        com = _lines(read(os.path.join(self.run, "com1.log")))
+                        for state, word in ((0, "BEGIN"), (1, "END")):
+                            if self.state == state and "ST POLL-" + word in com:
+                                n = stochecks.unit_ready_count(read(os.path.join(self.run, "qtrace.log")))
+                                ww.say(self.run, "TEST UNIT READY at POLL-%s: %d" % (word, n))
+                                self.to(state + 1)
+                elif c.get("ide_only"):
                     if self.state == 0 and "ST IDE-PLUG" in _lines(read(os.path.join(self.run, "com1.log"))):
                         if self.qmp("device_add", driver="usb-storage", id="dev1", bus="x1.0", port="1",
                                     drive="stk", removable=True, serial=STICK_SERIAL):
@@ -1219,18 +1615,54 @@ def make_nt_run(ww, fl, ntvm):
                         self.to(2)
                     elif since > 60:
                         self.to(9)
+            elif c.get("two"):
+                com = _lines(read(os.path.join(self.run, "com1.log")))
+                if self.state < len(SERIAL_TWO):
+                    phase, _, remove, add = SERIAL_TWO[self.state]
+                    # The sessions and WOW open run with both adapters present.
+                    marker = "SR TWO-SESSIONS-END" if phase == "AB" else "SR SNAP %s ready" % phase
+                    if marker in com:
+                        for adapter in remove:
+                            if not self.qmp("device_del", id=nt_serial_device(self.a.case, adapter)["id"]):
+                                self.to(len(SERIAL_TWO))
+                                return
+                        if add and not self.qmp("device_add", **nt_serial_device(self.a.case, add)):
+                            self.to(len(SERIAL_TWO))
+                            return
+                        self.to(self.state + 1)
             elif c.get("gone"):
                 com = read(os.path.join(self.run, "com1.log"))
                 sid = dev_id(self.a.case, "ser")
                 if self.state == 0 and "SR GONE-WAIT" in com:
                     time.sleep(3)
-                    self.qmp("device_del", id=sid)
-                    self.to(1)
+                    self.to(1 if self.qmp("device_del", id=sid) else 9)
                 elif self.state == 1 and ("SR GONE-REOPEN-WAIT" in com and since > 10 or since > 60):
-                    if self.qmp("device_add", driver="usb-serial", id=sid, bus="x1.0", chardev="ser0"):
+                    if "chip" in c:
+                        # Device removal can also remove the original chardev.
+                        # The bridge serves one connection, so start a fresh listener.
+                        chip, self.chip = self.chip, None
+                        stop_chip(chip)
+                        self.chip = start_chip(c["chip"], self.p["redir2"], self.run, sys.executable, "-replug")
+                        if not self.qmp("chardev-add", id="red1", backend=redir_backend(self.p["redir2"])):
+                            self.to(9)
+                            return
+                        self.to(3)
+                        self.add_serial_bridge()
+                    elif self.qmp("device_add", **nt_serial_device(self.a.case)):
                         self.to(2)
                     elif since > 90:
                         self.to(9)
+                elif self.state == 3:
+                    if not self.add_serial_bridge() and since > 90:
+                        self.to(9)
+
+        def add_serial_bridge(self):
+            device = nt_serial_device(self.a.case)
+            device["chardev"] = "red1"
+            if self.qmp("device_add", **device):
+                self.to(2)
+                return True
+            return False
 
         def steps(self):
             a, q = self.a, self.g.q
@@ -1257,7 +1689,7 @@ def make_nt_run(ww, fl, ntvm):
             if r:
                 ww.say(self.run, "FAILED before the command: " + r)
                 return 3
-            q.type("a:\\errmode a:\\run.cmd\n" if a.system == "nt31" and a.case == "msc-boot" else "a:\\run\n")
+            q.type("a:\\errmode a:\\run.cmd\n" if errmode_case(a.system, a.case) else "a:\\run\n")
             self.shot("typed")
             late = plugged_late(a.case)
             kid = dev_id(a.case, "hid")
@@ -1360,6 +1792,29 @@ def w95_instance(case, part=None):
     return "USB\\VID_0627&PID_0001\\%s-%s-%d" % (HID_SERIAL[c["device"]], addr, port)
 
 
+def w95_hid_class(case):
+    """The keyboard's software key number (Class\\USB\\NNNN) in a Windows 95 case: after the controllers' and
+    their root hubs' keys."""
+    return 2 * len(w95_ctls(case))
+
+
+def w95_pad_class(case):
+    """The status case's second devnode's software key number: the one after the keyboard's."""
+    return w95_hid_class(case) + 1
+
+
+def w95_pad_instance(case):
+    """The status case's second devnode: QEMU's usb-mouse on its own port, its instance as the keyboard's is made."""
+    bus, _, addr, _ = w95_at(case, "hid")
+    return "USB\\VID_0627&PID_0001\\%s-%s-%d" % (HID_SERIAL["usb-mouse"], addr, W95[case]["pad_port"])
+
+
+def w95_hsrun():
+    """HSRUN.BAT, the status case's reading, started at the shell's start: rdcuhcrd.exe, its output on COM1,
+    waiting up to 240 s for the stand-in's device."""
+    return "@ECHO OFF\nC:\\WINDOWS\\WINWDM\\RDCUHCRD.EXE 240 >COM1\n"
+
+
 def w95_setup_reg(case, no_winwdm=False, system=None):
     if WINUSB95[0]:
         return w95_setup_reg_winusb(case)
@@ -1413,7 +1868,11 @@ def w95_setup_reg(case, no_winwdm=False, system=None):
         elif part == "msc":
             lines += cls(dev_cls[part], "rdcumsc.sys")
         else:
-            lines += cls(dev_cls[part], "rdcuhdu.sys")
+            lines += cls(dev_cls[part], "rdcuhdu.sys",
+                         ["\"RdcUsbHidPollMs\"=dword:%08x" % hs_seed(case, "w95")] if c.get("status") else [])
+    if c.get("status"):
+        # the second minidriver's devnode, with a software key of its own after the keyboard's
+        lines += cls(w95_pad_class(case), "rdcupad.sys")
     for i, k in enumerate(ctls):
         s = W95_PCI[k]
         pci, rev = s["pci"], s["rev"]
@@ -1465,7 +1924,12 @@ def w95_setup_reg(case, no_winwdm=False, system=None):
         lines += node(w95_instance(case, "hid"), "QEMU USB HID device",
                       "USB\\VID_0627&PID_0001&REV_0000,USB\\VID_0627&PID_0001",
                       "USB\\Class_03&SubClass_01,USB\\Class_03", "USB\\%04d" % dev_cls["hid"])
+    if c.get("status"):
+        lines += node(w95_pad_instance(case), "QEMU USB HID device (second minidriver)",
+                      "USB\\VID_0627&PID_0001&REV_0000,USB\\VID_0627&PID_0001",
+                      "USB\\Class_03&SubClass_01,USB\\Class_03", "USB\\%04d" % w95_pad_class(case))
     run = {"hidin": "C:\\\\WINDOWS\\\\WINWDM\\\\RDCUHIT.EXE",
+           "hidst": "C:\\\\WINDOWS\\\\COMMAND.COM /C C:\\\\WINDOWS\\\\WINWDM\\\\HSRUN.BAT",
            "ser": "C:\\\\WINDOWS\\\\COMMAND.COM /C C:\\\\WINDOWS\\\\WINWDM\\\\SRRUN.BAT"}.get(c["kind"])
     if case == "ser-ports":
         run = W95_STRUN_CMD.replace(r"\ST\STRUN.BAT", r"\WINDOWS\WINWDM\SRRUN.BAT").replace("\\", "\\\\")
@@ -1640,6 +2104,7 @@ W95_PLACE = {"WINWDM.386": "WINWDM", "HIDCLASS.SYS": "WINWDM", "RDCUXHCI.SYS": "
              "RDCUXHCW.INF": "INF", "RDCUEHCW.INF": "INF",
              "RDCUHDU.SYS": "SYSTEM32\\DRIVERS", "RDCUSER.SYS": "SYSTEM32\\DRIVERS", "RDCUHIT.EXE": "WINWDM",
              "RDCUH16.COM": "WINWDM", "RDCUSRSS.EXE": "WINWDM", "SRRUN.BAT": "WINWDM",
+             "RDCUPAD.SYS": "SYSTEM32\\DRIVERS", "RDCUHCRD.EXE": "WINWDM", "HSRUN.BAT": "WINWDM",
              "RDCUMSC.SYS": "SYSTEM32\\DRIVERS", "RDCUMSIO.PDR": "SYSTEM\\IOSUBSYS", "RDCUMSPC.INF": "INF",
              "WINUSB.VXD": "SYSTEM", "WIN4G.VXD": "SYSTEM", "WINDRVCI.DLL": "SYSTEM", "WINUSB.PDR": "SYSTEM\\IOSUBSYS"}
 W95_PLACE.update({n.upper(): "WINWDM" for n in serports.FILES if n.endswith(".exe")})
@@ -1699,10 +2164,22 @@ def w95_files(case, no_winwdm=False, native_b3=False, system=None):
         return []
     k = W95[case]["kind"]
     return [n.upper() for n in package_names("w95", case, system)] + (["SRRUN.BAT"] if k == "ser" else []) + \
+        (["HSRUN.BAT"] if k == "hidst" else []) + \
         w95_dropped(["RDCUMSPC.INF"] if k in ("msc", "combo") and case != "msc-r55-release" else []) + (["RST95.EXE"] if native_b3 else [])
 
 
 W95_APPROX_INI = b"\r\n[WINWDM]\r\nWdmApproximate=1\r\n"
+
+
+def w95_needs_system(case):
+    """The status cases: --system must be given, since w95_disk_import depends on it."""
+    return case in W95 and W95[case]["kind"] == "hidst"
+
+
+def w95_disk_import(case, system):
+    """Whether SETUP.REG is imported under the installed disk's DOS at the run start: the first release's real-mode
+    REGEDIT does not run under the boot floppy's (its cases read so far: ser-ports and the status cases)."""
+    return system == "95rtm" and (case == "ser-ports" or W95[case]["kind"] == "hidst")
 
 
 def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approximate=False, system=None):
@@ -1735,7 +2212,7 @@ def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approxi
                   "IF ERRORLEVEL 1 GOTO SETUPFAIL",
                   r"COPY /B C:\WDMTEST.INI C:\WINDOWS\SYSTEM.INI",
                   "IF ERRORLEVEL 1 GOTO SETUPFAIL"]
-    if case == "ser-ports" and system == "95rtm":
+    if w95_disk_import(case, system):
         # RTM's real-mode REGEDIT requires the installed disk's DOS.
         lines += [r"COPY B:\SETUP.REG \PORTSET.REG", "IF ERRORLEVEL 1 GOTO SETUPFAIL",
                   r"IF NOT EXIST \AUTOEXEC.BAT GOTO NOAUTO",
@@ -1749,7 +2226,7 @@ def w95_autoexec(case, msbv=False, no_winwdm=False, native_b3=False, wdm_approxi
     lines += ["DIR C:\\WINDOWS\\WINWDM > COM1",
               "DIR C:\\WINDOWS\\SYSTEM32\\DRIVERS > COM1",
               "ECHO ##DONE## > COM1"]
-    if wdm_approximate or case == "ser-ports":
+    if wdm_approximate or case == "ser-ports" or w95_disk_import(case, system):
         lines += ["GOTO SETUPEND", ":SETUPFAIL", "ECHO ##SETUP-FAIL## > COM1", ":SETUPEND"]
     return "\n".join(lines) + "\n"
 
@@ -1788,7 +2265,7 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
         with open(os.path.join(stage, uas_controller_name().upper()), "wb") as f:
             f.write(uas_controller_inf(read(os.path.join(pkg, uas_controller_name()))))
     made = {"SETUP.REG": w95_setup_reg(case, no_winwdm, system)}
-    if case == "ser-ports" and system == "95rtm":
+    if w95_disk_import(case, system):
         made["PORTSET.BAT"] = "\n".join([
             "@ECHO OFF", r"IF NOT EXIST \PORTSET.REG GOTO PORTSETEND",
             r"\WINDOWS\REGEDIT.EXE \PORTSET.REG",
@@ -1800,6 +2277,8 @@ def w95_media(ww, fl, pkg, boot, case, work, msbv=None, ini=None, no_winwdm=Fals
         files.append(cap)
     if W95[case]["kind"] == "ser":
         made["SRRUN.BAT"] = serports.batch(system == "98fe") if case == "ser-ports" else w95_srrun()
+    if W95[case]["kind"] == "hidst":
+        made["HSRUN.BAT"] = w95_hsrun()
     if W95[case]["kind"] in ("msc", "combo"):
         topology = W95[case].get("topology")
         if topology:
@@ -2314,6 +2793,8 @@ def w95_go(ww, fl, a):
     run = os.path.abspath(a.run)
     os.makedirs(run, exist_ok=True)
     disk = os.path.join(run, "disk.qcow2")
+    if W95[a.case].get("status"):
+        hs_seed_note(run, hs_seed(a.case, "w95"))
     ww.overlay(ww.qemu_img_for(a.qemu), a.base, disk)
     ww.say(run, "overlay on %s" % a.base)
     ini = None
@@ -2343,6 +2824,13 @@ def w95_go(ww, fl, a):
             return w95_sto_run(ww, a, run, drive, disk)
         if W95[a.case]["kind"] == "combo":
             return w95_combo_run(ww, a, run, drive)
+        if W95[a.case]["kind"] == "hidst":
+            # rdcuhcrd.exe's last line ends the run start
+            if not ww.w95_boot(a, run, "run", drive + w95_hid_devs(a.case), a.seconds,
+                               lambda serial, debug: re.search(rb"^HS END", serial, re.M) is not None):
+                ww.say(run, "the run start ended without rdcuhcrd.exe's HS END")
+                return 3 if os.path.exists(os.path.join(run, "run-exited.txt")) else 2
+            return 0
         if W95[a.case]["kind"] != "hid":
             return w95_drive(ww, a, run, disk)
         dev = re.escape(b"USB\\VID_0627&PID_0001\\")
@@ -2369,7 +2857,10 @@ def w95_hid_devs(case):
     devs = ["-boot", "c"]
     for d in w95_devs(case):
         devs += ["-device", d]
-    return devs + ["-device", "%s,id=dev1,bus=%s,port=%d%s" % (W95[case]["device"], bus, port, extra)]
+    devs += ["-device", "%s,id=dev1,bus=%s,port=%d%s" % (W95[case]["device"], bus, port, extra)]
+    if W95[case].get("status"):
+        devs += ["-device", "usb-mouse,id=dev2,bus=%s,port=%d%s" % (bus, W95[case]["pad_port"], extra)]
+    return devs
 
 
 def w95_sto_args(ww, case, run, drive, stick):
@@ -3427,17 +3918,86 @@ def replug_checks(log):
              _has(again, r"^host: node \d+ rdcuhdu start device -> 0$"))]
 
 
-def nt_checks(case, t):
+SR16_STEPS = ("OPEN COM3", "BUILD-DCB", "SET-STATE", "ECHO blocks=4 bytes=256",
+              "SETDTR", "CLRDTR", "SETRTS", "CLRRTS", "COMM-ERROR", "CLOSE")
+
+
+def nt_snapshot(com, phase):
+    values = re.findall(r"^SR SNAP %s (\\Device\\RdcuSerial\d+)=(COM[1-9]\d*)$" % phase, com, re.M)
+    return values
+
+
+# The sockets identify adapters even when their COM names are exchanged.
+SERIAL_TWO_PORTS = {
+    "keep": ((3,), (3, 4), (4,), (3, 4), (4,), (5, 4), (4,), (3, 4), (), (4,), (3, 4)),
+    "lowest": ((3,), (3, 4), (4,), (3, 4), (4,), (3, 4), (4,), (3, 4), (), (3,), (4, 3)),
+}
+SERIAL_TWO_ADAPTERS = ("a", "ab", "b", "ab", "b", "cb", "b", "ab", "", "b", "ab")
+SERIAL_TWO_ECHO = {"a": "echo", "b": "echo2", "c": "echo3"}
+
+
+def serial_two_tokens(t):
+    return {adapter: [(phase.decode("ascii"), port.decode("ascii"))
+                      for phase, port in SERIAL_TOKEN.findall(t.get(key, "").encode("ascii"))]
+            for adapter, key in SERIAL_TWO_ECHO.items()}
+
+
+def nt_serial_two(t, expect):
+    com = t["com1"]
+    observed = []
+    markers = re.findall(r"^SR (SNAP [^ ]+ ready|TWO-SESSIONS-END)$", com, re.M)
+    expected = ["SNAP %s ready" % phase for phase, _, _, _ in SERIAL_TWO]
+    expected.insert(2, "TWO-SESSIONS-END")
+    checks = [("serial phase markers in order", markers == expected)]
+    tokens = serial_two_tokens(t)
+    for (phase, count, _, _), adapters, numbers in zip(
+            SERIAL_TWO, SERIAL_TWO_ADAPTERS, SERIAL_TWO_PORTS[expect]):
+        values = nt_snapshot(com, phase)
+        ports = {port for _, port in values}
+        want = ["COM%d" % n for n in numbers]
+        checks.append(("SERIALCOMM snapshot %s complete" % phase,
+                       _count(com, r"^SR SNAP %s ready$" % phase) == 1
+                       and len(values) == len({name for name, _ in values}) == len(ports) == count))
+        checks.append(("exact COM numbers in %s" % phase, ports == set(want)))
+        for adapter, assigned in zip(adapters, want):
+            seen = [port for step, port in tokens[adapter] if step == phase]
+            checks.append(("adapter %s owns %s in %s" % (adapter, assigned, phase),
+                           seen == [assigned]))
+        checks.append(("only present adapters sent tokens in %s" % phase,
+                       all(step != phase for adapter in tokens if adapter not in adapters
+                           for step, _ in tokens[adapter])))
+        observed.append(("SERIALCOMM " + phase, ", ".join("%s=%s" % pair for pair in values) or "(empty)"))
+    return checks, observed
+
+
+def nt_session_checks(com, port):
+    return [("%s opened by name" % port, _has(com, r"^SR OPEN %s ok=1$" % port)),
+            *[("%s at %d 8N1: 4,096 bytes echoed with equal sums" % (port, rate),
+               _has(com, r"^SR ECHO baud=%d sent=4096 got=4096 sumsent=([0-9a-f]+) sumgot=\1 bad=0 .* ok$" % rate))
+              for rate in (9600, 115200)],
+            ("%s timed read ended with no bytes after about 2,000 ms" % port,
+             _has(com, r"^SR TIMEOUT ok=1 got=0 ms=(1[5-9]\d\d|[2-9]\d\d\d)$")),
+            ("%s closed" % port, _has(com, r"^SR CLOSE ok=1$")),
+            ("%s six line requests answered" % port, all(_has(com, r"^SR ESCAPE %s ok=1$" % op) for op in ESCAPES)),
+            ("%s modem status read after open and each line request" % port,
+             all(_has(com, r"^SR MODEM after=%s read=1 " % op) for op in ("open",) + ESCAPES))]
+
+
+def nt_checks(case, t, wow=True):
     """([(what, passed)], [(what, why not read)]) over an NT run's texts."""
     log, com = t["debugcon"], t["com1"]
     c = CASES[case]
+    if c.get("native_serial"):
+        return nt_session_checks(com, "COM2") + [
+            ("COM2 Win32 session finished", _has(com, r"^SR SESS-END$")),
+        ], []
     svc = ctl()["svc"]
     checks = [("the controller started: host: node N %s start device -> 0" % svc,
                _has(log, r"^host: node \d+ %s start device -> 0$" % svc))]
     not_read = []
     if c["kind"] == "combo":
         hk, hn = nt_checks("hid-kbd", t)
-        sk, sn = nt_checks("ser-ftdi", t)
+        sk, sn = nt_checks("ser-ftdi", t, wow=False)
         return checks + [("kbd: " + w, v) for w, v in hk[1:]] + [("ftdi: " + w, v) for w, v in sk[1:]], hn + sn
     if c.get("absent"):
         # no hidclass.sys anywhere: WDMHOST.SYS refuses the minidriver by its dependency's name
@@ -3460,6 +4020,17 @@ def nt_checks(case, t):
                        _has(log, r"^host: node \d+ rdcuhdu start device -> 0$")))
         if c.get("replug"):
             checks += replug_checks(log)
+        if c.get("status"):
+            checks += [("the second minidriver mapped: host: mapped rdcupad.sys at",
+                        _has(log, r"^host: mapped rdcupad\.sys at ")),
+                       ("both minidrivers registered, rdcuhdu first (the registry's order): host: rdcuhdu "
+                        "DriverEntry -> 0, then host: rdcupad DriverEntry -> 0",
+                        _after(log, r"^host: rdcuhdu DriverEntry -> 0$", r"^host: rdcupad DriverEntry -> 0$"))]
+            seed, seed_checks = hs_seed_of(t, case, "nt")
+            want = hs_nt_path(log)
+            checks += seed_checks + [("the host logged its registry path once: WINWDM host: <path> at <address>",
+                                      want is not None)]
+            checks += hs_checks(com, seed, "direct", want or "(no path logged)")
         if c.get("input"):
             not_read.append((c["input"], W5))
     else:
@@ -3469,51 +4040,75 @@ def nt_checks(case, t):
                     _has(log, r"^rdcusrwd: platform facts [0-9a-f]+, upper side nt$")),
                    ("the port: rdcusrnt: COM3 is a serial port", _has(log, r"^rdcusrnt: COM3 is a serial port$")),
                    ("the adapter started: host: node N rdcuser start device -> 0",
-                    _has(log, r"^host: node \d+ rdcuser start device -> 0$")),
-                   ("SERIALCOMM holds \\Device\\RdcuSerial0 = COM3",
-                    _has(com, r"^SR SERIALCOMM \\Device\\RdcuSerial0=COM3$")),
-                   ("the port opened by name", _has(com, r"^SR OPEN COM3 ok=1$"))]
-        for r in rates:
-            checks.append(("%d 8N1: 4,096 bytes echoed, both sums equal" % r,
-                           _has(com, r"^SR ECHO baud=%d sent=4096 got=4096 .* bad=0 .* ok$" % r)))
-        checks += [("the timed read ended with no bytes after about 2,000 ms",
-                    _has(com, r"^SR TIMEOUT ok=1 got=0 ms=(1[5-9]\d\d|[2-9]\d\d\d)$")),
-                   ("the port closed", _has(com, r"^SR CLOSE ok=1$")),
-                   ("the six line requests answered (SR ESCAPE ok=1 each)",
-                    all(_has(com, r"^SR ESCAPE %s ok=1$" % op) for op in ESCAPES)),
-                   ("the modem status read after the open and each line request (SR MODEM read=1 each)",
-                    all(_has(com, r"^SR MODEM after=%s read=1 " % op) for op in ("open",) + ESCAPES))]
+                    _has(log, r"^host: node \d+ rdcuser start device -> 0$"))]
+        if c.get("two"):
+            for port in ("COM3", "COM4"):
+                session = re.search(r"^SR OPEN %s .*?(?=^SR OPEN |^SR TWO-SESSIONS-END|\Z)" % port, com, re.M | re.S)
+                checks += nt_session_checks(session[0] if session else "", port)
+            checks.append(("both serial sessions finished", _has(com, r"^SR TWO-SESSIONS-END$")))
+        else:
+            checks.append(("SERIALCOMM holds COM3", _has(com, r"^SR SERIALCOMM \\Device\\RdcuSerial\d+=COM3$")))
+            checks += nt_session_checks(com, "COM3")
+        if wow and c.get("wow"):
+            steps = [line for line in t.get("sr16", "").splitlines()
+                     if not line.startswith(("SR16 ECHO-FAIL ", "SR16 ECHO-LATE "))]
+            checks.append(("WOW opened COM3, echoed four blocks, toggled both lines and closed",
+                           steps == ["SR16 " + op + " ok=1" for op in SR16_STEPS]))
         if "chip" in c:
-            ev = [json.loads(l) for l in t["chip"].splitlines() if l.strip().startswith("{")]
+            ev = bridge_events(t["chip"])
             names = [(e.get("event"), e) for e in ev]
             rate = [i for i, (n, e) in enumerate(names) if n == "rate"]
             lines = [i for i, (n, e) in enumerate(names) if n == "line_state"]
-            checks += [("the PL2303 module's line coding at each rate (chipemu.py: rate 9600 and 115200)",
+            checks += [("the bridge set both rates (9600 and 115200)",
                         all(any(n == "rate" and e.get("rate") == r for n, e in names) for r in rates)),
                        ("the control lines after the line coding (chipemu.py: line_state after the first rate)",
                         bool(rate) and any(i > rate[0] for i in lines)),
                        ("DTR raised and dropped (chipemu.py: line_state dtr 1 and 0)",
                         any(n == "line_state" and e.get("dtr") == 1 for n, e in names) and
                         any(n == "line_state" and e.get("dtr") == 0 for n, e in names))]
-        else:
+            if c["chip"] == "cp2102":
+                checks.append(("RTS raised and dropped on the bridge",
+                               {e.get("rts") for n, e in names if n == "line_state"} >= {0, 1}))
+        elif not c.get("acm"):
             q = t["qtrace"]
             checks += [("the FTDI module's rates on the device (QEMU usb_serial_set_baud 9600 and 115200, "
                         "within its divisor's 3 %)", all(ftdi_rate(q, r) for r in rates)),
                        ("DTR and RTS each raised and dropped on the device (QEMU usb_serial_handle_control, "
-                        "FTDI SET_MODEM_CTRL)", ftdi_lines(q) >= {("dtr", 1), ("dtr", 0), ("rts", 1), ("rts", 0)}),
-                       ("the echo side echoed both rates' bytes (echo.log: 8,192 bytes or more)",
-                        any(int(m) >= 8192 for m in re.findall(r"echoed (\d+) bytes", t["echo"])))]
+                        "FTDI SET_MODEM_CTRL)", ftdi_lines(q) >= {("dtr", 1), ("dtr", 0), ("rts", 1), ("rts", 0)})]
+        if "chip" not in c:
+            for key in (("echo", "echo2") if c.get("two") else ("echo",)):
+                checks.append(("%s far end echoed at least 8,192 bytes" % key,
+                               any(int(m) >= 8192 for m in re.findall(r"echoed (\d+) bytes", t.get(key, "")))))
         if c["gone"]:
+            gone_snapshot = com.partition("SR GONE-CLOSE ")[0]
             checks += [("removed while open: the pending read ended",
                         _has(com, r"^SR GONE-READ ok=0 error=[1-9]\d* got=0 ")),
-                       ("the COM3 link gone after the removal", _has(com, r"^SR GONE-LINK COM3 absent ")),
+                       ("COM3 removed while the port was open",
+                        _has(com, r"^SR GONE-LINK COM3 absent error=2$") or
+                        (_has(com, r"^SR GONE-LINK COM3 absent error=120$") and
+                         _has(gone_snapshot, r"^SR GONE-SERIALCOMM values=\d+$") and
+                         not _has(gone_snapshot, r"^SR GONE-SERIALCOMM .*?=COM3$"))),
                        ("the close then succeeded", _has(com, r"^SR GONE-CLOSE ok=1$")),
                        ("plugged again: COM3 opened again", _has(com, r"^SR GONE-REOPEN ok=1 after=\d+$")),
-                       ("plugged again: \\Device\\RdcuSerial0 = COM3 again",
-                        _has(com, r"^SR REOPEN-SERIALCOMM \\Device\\RdcuSerial0=COM3$")),
+                       ("plugged again: SERIALCOMM holds COM3 again",
+                        _has(com, r"^SR REOPEN-SERIALCOMM \\Device\\RdcuSerial\d+=COM3$")),
                        ("plugged again: rdcusrnt: COM3 is a serial port a second time",
                         _count(log, r"^rdcusrnt: COM3 is a serial port$") >= 2)]
+        if "chip" in c:
+            checks.append(("a fresh bridge connection was made for replug",
+                           bridge_connected(t.get("chip-replug", ""))))
     return checks, not_read
+
+
+def bridge_events(log):
+    try:
+        return [json.loads(row) for row in log.splitlines() if row.strip().startswith("{")]
+    except ValueError:
+        return []
+
+
+def bridge_connected(log):
+    return any(e.get("event") == "connected" for e in bridge_events(log))
 
 
 def w95_base(log):
@@ -3967,6 +4562,17 @@ def w95_checks(case, t):
     if c["kind"] == "ser":
         return w95_ser_checks(t)
     checks = w95_hid_checks(case, log)
+    if c["kind"] == "hidst":
+        # Under WINWDM.386 the path given to DriverEntry is the devnode's software key with no \Registry\
+        # prefix (rdc-winwdm src/kernel/vxd_pnp.c).
+        checks += [("both minidrivers registered, rdcuhdu.sys first (the keyboard's devnode): its DriverEntry "
+                    "returned 00000000, then rdcupad.sys's",
+                    _after(log, r"^WINWDM PnP: rdcuhdu\.sys: DriverEntry returned 00000000\s*$",
+                           r"^WINWDM PnP: rdcupad\.sys: DriverEntry returned 00000000\s*$"))]
+        seed, seed_checks = hs_seed_of(t, case, "w95")
+        checks += seed_checks + hs_checks(t["com1"], seed, "gate", hs_w95_path(case))
+        return checks, [("the keys and the pointer reaching Windows", "this case reads the start and the record; "
+                         "hid-keys and hid-mouse read record 0035's V1 and V2")], []
     if c["kind"] == "hid":
         return checks, [("the keys, the pointer and the light", "this case reads the start alone; hid-keys, "
                          "hid-mouse, hid-buttons, hid-middle and hid-tablet read record 0035's V1 to V5")], []
@@ -3987,9 +4593,10 @@ def w95_checks(case, t):
 
 def texts(run):
     names = {"debugcon": "debugcon.log", "com1": "com1.log", "qtrace": "qtrace.log", "echo": "echo.log",
-             "chip": "chipemu.jsonl", "run-debugcon": "run-debugcon.log", "run-serial": "run-serial.log",
+             "chip": "chipemu.jsonl", "chip-replug": "chipemu-replug.jsonl",
+             "sr16": os.path.join("floppy", "SR16.TXT"), "echo2": "echo2.log", "echo3": "echo3.log", "run-debugcon": "run-debugcon.log", "run-serial": "run-serial.log",
              "readback": "readback.json", "st95-status": "st95-status.json", "shots": "shots.txt",
-             "ltrace": "ltrace.log", "offsets": "offsets.txt", "host-log": "host.log"}
+             "ltrace": "ltrace.log", "offsets": "offsets.txt", "host-log": "host.log", "seed": "seed.txt"}
     t = {k: read(os.path.join(run, v)) for k, v in names.items()}
     t["cad-shots"] = {}
     for label in CAD_SHOTS:
@@ -4215,6 +4822,20 @@ def check_case(kind, case):
     return (kind == "nt" and case in CASES) or (kind == "w95" and (case in W95 or case in USBBOOT))
 
 
+def run_record(folder):
+    """(result.json's object, the harness exit it holds). A file that is missing, not JSON or not an object is an
+    empty record; an exit that is not an integer (false among them) is 2: never taken as a success."""
+    try:
+        with open(os.path.join(folder, "result.json")) as f:
+            rec = json.load(f)
+    except (OSError, ValueError):
+        rec = {}
+    if not isinstance(rec, dict):
+        rec = {}
+    rc = rec.get("harness_exit")
+    return rec, (rc if type(rc) is int else 2)
+
+
 def evaluate(kind, case, t, system=None, rc=0):
     if kind == "w95" and case == "ser-ports":
         return serports.evaluate(t, rc, system == "98fe")
@@ -4254,14 +4875,36 @@ def evaluate(kind, case, t, system=None, rc=0):
     if kind == "nt":
         checks, not_read = nt_checks(case, t)
         observed = []
+        if CASES[case].get("two"):
+            more, observed = nt_serial_two(t, t.get("expect", "keep"))
+            checks += more
+        if CASES[case].get("native_serial"):
+            wow_lines = t.get("sr16", "").splitlines()
+            echo16 = [line for line in wow_lines if line.startswith(("SR16 ECHO ", "SR16 ECHO-"))]
+            opened = [line for line in wow_lines if line.startswith("SR16 OPEN ")]
+            wow_read = " | ".join(echo16) or "No SR16 ECHO line"
+            if opened:
+                wow_read = " | ".join(opened + [wow_read])
+            echo32 = [line for line in t["com1"].splitlines() if line.startswith("SR ECHO ")]
+            observed = [("Win16 COM2 echo", wow_read),
+                        ("Win32 COM2 echo", " | ".join(echo32) or "No SR ECHO line")]
+        if case in ("ser-wow-ms", "ser-ftdi"):
+            ovl = [line for line in t["com1"].splitlines() if line.startswith("SR OVL ")]
+            observed.append(("Overlapped serial read", " | ".join(ovl) or "No SR OVL line"))
+            if t.get("ovl_expect") == "sync":
+                checks.append(("64 echoed bytes matched in a synchronous overlapped read",
+                               stochecks.serial_overlapped_sync(ovl)))
     else:
         t = dict(t, debugcon=t["run-debugcon"], com1=t["run-serial"])
         checks, not_read, observed = w95_checks(case, t)
+    if (CASES if kind == "nt" else W95).get(case, {}).get("status"):
+        checks.append(("the run ended as the rig drives it (harness exit 0, got %s)" % rc, rc == 0))
     log = t["debugcon"]
     keep = [l for l in log.splitlines()
             if re.search(r"rdcuhdu|hidclass|^hid |rdcuser|rdcusr|rdcuxhci start|START_DEVICE|not started|"
                          r"unresolved|missing import|dependency|library|mapped|stage 2|\bH[TD] ", l, re.I)]
-    keep += [l for l in t["com1"].splitlines() if l.startswith("SR ")]
+    keep += [l for l in t["com1"].splitlines() if l.startswith(("SR ", "HS "))]
+    keep += [l for l in t.get("sr16", "").splitlines() if l.startswith("SR16 ")]
     return {"checks": [{"what": w, "passed": bool(p)} for w, p in checks],
             "not_read": [{"what": w, "why": y} for w, y in not_read],
             "observed": [{"what": w, "read": r} for w, r in observed],
@@ -4283,11 +4926,18 @@ def finish(kind, a, rc, hashes):
     t = texts(run)
     t["probe"] = probe_image(a.pkg)
     t["native_b3"] = kind == "w95" and w95_native_b3(a.case)
+    if a.case == "ser-two":
+        t["expect"] = a.expect
+    t["ovl_expect"] = getattr(a, "ovl_expect", "any")
     ev = evaluate(kind, a.case, t, getattr(a, "system", None), rc)
     result = {"kind": kind, "case": a.case, "system": getattr(a, "system", "w95"), "base": a.base,
               "probe_image": t["probe"],
               "base_sha256": sha256(a.base) if a.hash_base else "not read", "package": hashes,
               "harness_exit": rc, "controller": CONTROLLER[0], "winusb": bool(WINUSB95[0])}
+    if a.case == "ser-two":
+        result["expect"] = a.expect
+    if kind == "nt" and a.case in ("ser-wow-ms", "ser-ftdi"):
+        result["ovl_expect"] = t["ovl_expect"]
     result.update(ev)
     if t["native_b3"]:
         result["native_b3"] = True
@@ -4406,12 +5056,29 @@ def made_w95(case):
                   "hid 0627:0001 interface 0: passed up whole, a report descriptor of 63 bytes",
                   "hidclass 0627:0001: 1 collection(s) served, any other's reports dropped",
                   "WINWDM PnP: %s: START_DEVICE 00000000" % inst]
+    if c["kind"] == "hidst":
+        hid += ["WINWDM PnP: rdcuhdu.sys: DriverEntry returned 00000000",
+                "WINWDM PnP: rdcupad.sys: DriverEntry returned 00000000"]
+        t["run-serial"] = made_hs(c["status"], "gate", hs_w95_path(case))
+        t["seed"] = "%d\n" % c["status"]
     t["run-debugcon"] = "\n".join(hid + MADE_HID.get(case, [])) + "\n"
     t["shots"] = MADE_SHOTS.get(case, "")
     t["ltrace"] = MADE_TRB if case == "hid-keys" else ""
     if case == "hid-keys":
         t["cad-shots"] = dict(zip(CAD_SHOTS, ("probe", "dialog", "probe", "dialog")))
     return t
+
+
+def made_hs(seed, how, path, other=HS_ERR["other"], short=HS_ERR["short"]):
+    """rdcuhcrd.exe's lines for a record that passes: the seed stored, the interval in force, the path."""
+    applied, used = hs_expect(seed)
+    flags = HS_FLAGS["PATH"] | HS_FLAGS["KEY"] | HS_FLAGS["READ"] | HS_FLAGS["REGISTERED"] | \
+        (HS_FLAGS["STORED_USED"] if used else 0)
+    return "\n".join(["HS open %s after=0" % how, "HS answer 1 0 %d" % HS_SIZE, "HS Size %d" % HS_SIZE,
+                      "HS Version %d" % HS_VERSION, "HS Flags %08x" % flags, "HS AppliedMs %d" % applied,
+                      "HS StoredMs %d" % seed, "HS DefaultMs %d" % HS_POLL["DEFAULT"], "HS MinMs %d" % HS_POLL["MIN"],
+                      "HS MaxMs %d" % HS_POLL["MAX"], "HS PathBytes %d" % (2 * len(path)), "HS Path " + path,
+                      "HS other 0 %d" % other, "HS short 0 %d" % short, "HS END"]) + "\n"
 
 
 def made_up(kind, case):
@@ -4436,6 +5103,12 @@ def made_up(kind, case):
         d += one
         if c.get("replug"):
             d += ["host: node 3 surprise removal -> 0", "host: node 3 remove -> 0"] + one[2:]
+        if c.get("status"):
+            d = d[:1] + [HS_NT_HOST_LINE] + d[1:]
+            d += ["host: rdcuhdu DriverEntry -> 0", "host: mapped rdcupad.sys at 80a20000",
+                  "host: rdcupad DriverEntry -> 0"]
+            t["com1"] = made_hs(c["status"], "direct", HS_NT_PATH)
+            t["seed"] = "%d\n" % c["status"]
         t["debugcon"] = "\n".join(d) + "\n"
         return t
     d += ["host: mapped rdcuser.sys at 80a00000", "rdcusrwd: platform facts 00000400, upper side nt",
@@ -4451,18 +5124,37 @@ def made_up(kind, case):
         d += ["rdcusrnt: COM3 is a serial port"]
         com += ["SR GONE-READ ok=0 error=1167 got=0 ms=4000", "SR GONE-LINK COM3 absent error=2",
                 "SR GONE-CLOSE ok=1", "SR GONE-REOPEN ok=1 after=12", "SR REOPEN-SERIALCOMM \\Device\\RdcuSerial0=COM3"]
+    if c.get("two"):
+        position = com.index("SR SERIALCOMM \\Device\\RdcuSerial0=COM3")
+        com.pop(position)
+        # Snapshots bracket the two full sessions.
+        a, b, new = (r"\Device\RdcuSerial%d=COM%d" % (i, j) for i, j in ((0, 3), (1, 4), (0, 5)))
+        maps = [(a,), (a, b), (b,), (a, b), (b,), (new, b), (b,), (a, b), (), (b,), (a, b)]
+        snaps = [[*(("SR SNAP %s %s" % (phase, row)) for row in rows), "SR SNAP %s ready" % phase]
+                 for (phase, _, _, _), rows in zip(SERIAL_TWO, maps)]
+        com = (snaps[0] + snaps[1] + com + [l.replace("OPEN COM3", "OPEN COM4") for l in com]
+               + ["SR TWO-SESSIONS-END"] + [line for block in snaps[2:] for line in block])
+        t["echo2"] = "echoed 8192 bytes\n"
+        for (phase, _, _, _), adapters, numbers in zip(
+                SERIAL_TWO, SERIAL_TWO_ADAPTERS, SERIAL_TWO_PORTS["keep"]):
+            for adapter, number in zip(adapters, numbers):
+                key = SERIAL_TWO_ECHO[adapter]
+                t[key] = t.get(key, "") + "!RDC-SR:%s:COM%d!\n" % (phase, number)
+    if c.get("wow"):
+        t["sr16"] = "\n".join("SR16 %s ok=1" % op for op in SR16_STEPS) + "\n"
     t["debugcon"] = "\n".join(d) + "\n"
     t["com1"] = "\n".join(com) + "\n"
     if "chip" in c:
         t["chip"] = "\n".join(json.dumps(e) for e in [
             {"event": "connected"}, {"event": "rate", "rate": 9600}, {"event": "line_state", "dtr": 1, "rts": 1},
-            {"event": "rate", "rate": 115200}, {"event": "line_state", "dtr": 0, "rts": 1}]) + "\n"
+            {"event": "rate", "rate": 115200}, {"event": "line_state", "dtr": 0, "rts": 0}]) + "\n"
+        t["chip-replug"] = '{"event": "connected"}\n'
     else:
         t["qtrace"] = "\n".join(["usb_serial_set_baud dev 1:1 baud rate 9600",
                                  "usb_serial_set_baud dev 1:1 baud rate 115384"] +
                                 ["usb_serial_handle_control dev 1:1 got control 0x4001, value 0x%x" % v
                                  for v in (0x303, 0x302, 0x300, 0x301)]) + "\n"
-        t["echo"] = "16:00:00 echoed 8192 bytes in all, sum 000ff000\n"
+        t["echo"] = t.get("echo", "") + "16:00:00 echoed 8192 bytes in all, sum 000ff000\n"
     return t
 
 
@@ -4472,7 +5164,8 @@ def contrary(kind, case):
         if CASES[case].get("absent"):
             return [("debugcon", "host: mapped hidclass.sys at 80a00000"),
                     ("debugcon", "host: node 3 rdcuhdu start device -> 0")]
-        return [("debugcon", "host: rdcuhdu.sys: unresolved hidclass.sys!HidRegisterMinidriver")]
+        return [("debugcon", "host: rdcuhdu.sys: unresolved hidclass.sys!HidRegisterMinidriver")] + \
+            ([("com1", "HS absent 2")] if CASES[case].get("status") else [])
     out = [("run-debugcon", "WINWDM PnP: missing import hidclass.sys!HidRegisterMinidriver"),
            ("run-debugcon", "WINWDM PnP: rdcuhdu.sys: map status 00000000, 49152 bytes at C0F1F000, 33 imports, 1 missing")]
     c = W95[case]
@@ -4485,6 +5178,8 @@ def contrary(kind, case):
                 ("run-debugcon", "hidclass: VMM 3.10: no upper side below 4.00; devices read, nothing given upward")]
         if c["device"] != "usb-kbd":
             out.append(("run-debugcon", "hidclass: VMOUSE does not answer; the pointers' events are not given"))
+        if c.get("status"):
+            out.append(("run-serial", "HS absent 2"))
     return out
 
 
@@ -5339,6 +6034,21 @@ def selftest_boot(ok, work, fl, ntvm, ww):
         if tag == "typed":
             raise Typed()
 
+    for on_demand in ("msc-stick", "msc-cd-nocd"):
+        for system in NT_SYSTEMS:
+            a.system, a.case = system, on_demand
+            events.clear()
+            r = runner()
+            r.g = SimpleNamespace(q=Q())
+            r.shell = "progman"
+            r.shot = typed
+            try:
+                r.steps()
+            except Typed:
+                pass
+            ok("nt %s %s: typed command (ERRMODE.EXE on NT 3.1 alone)" % (system, on_demand),
+               events[-1] == ("a:\\errmode a:\\run.cmd\n" if system == "nt31" else "a:\\run\n"))
+    a.case = "msc-boot"
     for system in NT_SYSTEMS:
         a.system = system
         events.clear()
@@ -5355,6 +6065,10 @@ def selftest_boot(ok, work, fl, ntvm, ww):
         expected_names = ["HOSTCTL.EXE"] + (["ERRMODE.EXE"] if system == "nt31" else [])
         ok("nt %s msc-boot: floppy package names" % system,
            floppy_names("msc-boot", system) == expected_names)
+        ok("nt %s msc-cd-nocd: the floppy carries ERRMODE.EXE on NT 3.1 alone, and RUN.CMD is typed under it there"
+           % system, ("ERRMODE.EXE" in floppy_names("msc-cd-nocd", system)) == (system == "nt31") and
+           errmode_case(system, "msc-cd-nocd") == (system == "nt31") and
+           errmode_case(system, "msc-stick") == (system == "nt31") and not errmode_case(system, "msc-replug"))
         with open(os.path.join(pkg, "HOSTCTL.EXE"), "wb") as f:
             f.write(b"hostctl")
         with open(os.path.join(pkg, "ERRMODE.EXE"), "wb") as f:
@@ -5555,6 +6269,371 @@ def selftest_display_poll(ok, work):
         call.shot("cad-ps2-before"), ps2, call.shot("cad-ps2")])
 
 
+def selftest_nt_serial_control(ok, fl, ntvm, work):
+    case = "ser-wow-ms"
+    stage = Path(work) / case
+    pkg = stage / "pkg"
+    pkg.mkdir(parents=True, exist_ok=True)
+    names = package_names("nt", case)
+    for name in names:
+        (pkg / name).write_bytes(name.encode("ascii"))
+    hashes, missing = check_package(str(pkg), "nt", case)
+    ok(case + ": serial package checked", not missing and set(hashes) == set(package_names("nt", "ser-ftdi")))
+    floppy = str(stage / "serial.img")
+    nt_floppy(fl, str(pkg), case, floppy, str(stage))
+    batch = fl.get(floppy, "RUN.CMD").decode("ascii").splitlines()
+    entries = {name.upper() for name, _, _, _ in fl.entries(floppy)[1]}
+    ok(case + ": only the two probes go on the floppy",
+       entries == {"RDCUSR16.EXE", "RDCUSRSS.EXE", "RUN.CMD"})
+    ok(case + ": the probes run on COM2 without a hosted driver",
+       batch[2:5] == [r"a:\rdcusr16.exe COM2", r"a:\rdcusrss sess COM2 >COM1", r"a:\rdcusrss ovl COM2 >COM1"] and
+       not any("hostctl" in line.lower() or "rdcuser.sys" in line.lower() for line in batch))
+    for system in NT_SYSTEMS:
+        p = ports(47000)
+        args = nt_qemu_args(ntvm, system, case, "disk.qcow2", floppy, str(stage), p)
+        serial = [value for option, value in zip(args, args[1:]) if option == "-serial"]
+        ok(case + " " + system + ": COM1 logs and COM2 echoes without USB",
+           serial == ["file:" + str(stage / "com1.log"), "chardev:ser0"] and
+           serial_socket("ser0", p["serial"]) in args and "-device" not in args and "-trace" not in args)
+
+    fixture = made_up("nt", "ser-ftdi")
+    session = fixture["com1"].partition("SR GONE-READ")[0].replace("COM3", "COM2")
+    session += "SR SESS-END\n"
+    good16 = "SR16 ECHO blocks=4 bytes=256 ok=1"
+    bad16 = "SR16 ECHO-FAIL block=0 written=64 read=0 last=0 error=0 in=0 out=0 ms=10000 ok=0"
+    for echo16, summary in ((good16, good16), (bad16, good16[:-1] + "0")):
+        for win32 in (True, False):
+            com = session if win32 else session.replace("sumgot=0007f800", "sumgot=0007f801", 1)
+            sr16 = "SR16 OPEN COM2 ok=1\n" + "\n".join(dict.fromkeys((echo16, summary))) + "\n"
+            ev = evaluate("nt", case, {"com1": com, "sr16": sr16})
+            observed = {row["what"]: row["read"] for row in ev["observed"]}
+            ok(case + ": Win32 %s with Win16 %s" % (
+                "passes" if win32 else "fails", "echo" if echo16 == good16 else "echo failure"),
+               ev["passed"] == win32 and echo16 in observed["Win16 COM2 echo"] and
+               ("sumgot=0007f800" if win32 else "sumgot=0007f801") in observed["Win32 COM2 echo"])
+    ev = evaluate("nt", case, {"com1": session})
+    ok(case + ": missing Win16 echo is reported and Win32 passes",
+       ev["passed"] and ev["observed"][0]["read"] == "No SR16 ECHO line")
+
+    for probe_case in (case, "ser-ftdi"):
+        base = {"com1": session} if probe_case == case else fixture
+        sync = "SR OVL read ret=1 error=0 got=64 pending=0\nSR OVL payload match=1\n"
+        pending = "SR OVL read ret=0 error=997 got=0 pending=1\nSR OVL after got=64\n"
+        empty = "SR OVL empty ret=1 error=0 got=0\n" * 2
+        for read, expected in ((sync, True), (pending, False), ("", False)):
+            sample = dict(base, com1=base["com1"] + (read + empty if read else ""))
+            result = evaluate("nt", probe_case, sample)
+            ok(probe_case + ": overlapped probe is observational by default (%r)" % read.splitlines()[:1],
+               result["passed"] and result["observed"][-1]["read"] ==
+               (" | ".join((read + empty).splitlines()) if read else "No SR OVL line"))
+            result = evaluate("nt", probe_case, dict(sample, ovl_expect="sync"))
+            label = "synchronous" if expected else "pending" if read else "missing"
+            ok(probe_case + ": sync expectation handles " + label + " overlap", result["passed"] == expected)
+        short = dict(base, com1=base["com1"] + sync.replace("got=64", "got=63"), ovl_expect="sync")
+        ok(probe_case + ": sync expectation rejects short overlap", not evaluate("nt", probe_case, short)["passed"])
+
+
+def selftest_nt_serial(ok, fl, ntvm, work):
+    for case in ("ser-ftdi", "ser-pl2303", "ser-cp210x", "ser-acm", "ser-two"):
+        t = made_up("nt", case)
+        c = CASES[case]
+        stage = Path(work) / case
+        pkg = stage / "pkg"
+        pkg.mkdir(parents=True, exist_ok=True)
+        names = package_names("nt", case)
+        for name in names:
+            (pkg / name).write_bytes(name.encode("ascii"))
+        floppy = str(stage / "serial.img")
+        nt_floppy(fl, str(pkg), case, floppy, str(stage), "nt31")
+        ok(case + ": serial media holds the batch and package files",
+           fl.get(floppy, "RUN.CMD") == crlf(nt_run_cmd(case)) and
+           all(fl.get(floppy, name.upper()) == name.encode("ascii") for name in names))
+        for system in NT_SYSTEMS:
+            args = nt_qemu_args(ntvm, system, case, "disk.qcow2", floppy, str(stage), ports(47000))
+            ok(case + " " + system + ": serial adapter attached", any(",id=dev1,bus=x1.0," in arg for arg in args))
+
+        def rejects(key, body):
+            return not evaluate("nt", case, dict(t, **{key: body}))["passed"]
+
+        if c.get("wow"):
+            for line in t["sr16"].splitlines():
+                ok(case + ": missing WOW " + line, rejects("sr16", t["sr16"].replace(line + "\n", "")))
+                ok(case + ": failed WOW " + line, rejects("sr16", t["sr16"].replace(line, line[:-1] + "0")))
+            details = ("SR16 ECHO-FAIL block=0 written=64 read=0 last=0 error=0 in=0 out=64 ms=10000 ok=0\n"
+                       "SR16 ECHO-LATE block=0 read=0 error=0 in=0 out=64 ms=2000 ok=0\n")
+            echo_step = "SR16 ECHO blocks=4 bytes=256 ok="
+            failed = evaluate("nt", case, dict(t, sr16=t["sr16"].replace(echo_step + "1", details + echo_step + "0")))
+            ok(case + ": WOW echo failure details retained", not failed["passed"] and
+               all(line in failed["lines"] for line in details.splitlines()))
+            batch = nt_run_cmd(case)
+            following = "sess COM4" if c.get("two") else "gone COM3"
+            ok(case + ": WOW runs between sessions", batch.index("sess COM3") <
+               batch.index("rdcusr16.exe") < batch.index(following))
+        if case == "ser-ftdi":
+            ok(case + ": overlapped probe runs between the Win32 session and removal",
+               batch.index("sess COM3") < batch.index("ovl COM3 >COM1") < batch.index("gone COM3"))
+        if "chip" in c:
+            ok(case + ": missing bridge reconnect", rejects("chip-replug", ""))
+            ok(case + ": missing bridge rate", rejects("chip", t["chip"].replace("115200", "115201")))
+            ok(case + ": early line events", rejects("chip", "\n".join(sorted(t["chip"].splitlines()))))
+            ok(case + ": DTR never cleared", rejects("chip", t["chip"].replace('"dtr": 0', '"dtr": 1')))
+            if case == "ser-cp210x":
+                ok(case + ": RTS never cleared", rejects("chip", t["chip"].replace('"rts": 0', '"rts": 1')))
+        if c["gone"]:
+            # On NT without QueryDosDeviceA, SERIALCOMM supplies the removal evidence.
+            no_qdd = t["com1"].replace("absent error=2", "absent error=120")
+            close = "SR GONE-CLOSE ok=1\n"
+            absent = "SR GONE-SERIALCOMM Serial0=COM1\nSR GONE-SERIALCOMM values=1\n"
+            present = "SR GONE-SERIALCOMM Serial0=COM3\nSR GONE-SERIALCOMM values=1\n"
+            ok(case + ": removal evidence without QueryDosDeviceA",
+               not rejects("com1", no_qdd.replace(close, absent + close)) and
+               rejects("com1", no_qdd.replace(close, present + close)))
+            ok(case + ": COM3 disappears only after close",
+               rejects("com1", no_qdd.replace(close, present + close + absent)))
+        if c.get("test_inf"):
+            cp_inf = fl.get(floppy, "RDCUCPT.INF")
+            ok(case + ": test INF binds CP2102 only",
+               b"USB\\VID_10C4&PID_EA60" in cp_inf and b"USB\\VID_0403&PID_6001" not in cp_inf
+               and "/inf a:\\rdcucpt.inf" in nt_run_cmd(case))
+        if c.get("acm"):
+            ok(case + ": bind through package INF",
+               "/inf a:\\rdcuserw.inf" in nt_run_cmd(case) and "rdcuserw.inf" in package_names("nt", case)
+               and nt_serial_device(case)["kind"] == "acm")
+            ok(case + ": missing far-end echo", rejects("echo", ""))
+        if c.get("two"):
+            com = t["com1"]
+            reordered = re.sub(r"((?:^SR SNAP B .*\n)+)((?:^SR SNAP A-BACK .*\n)+)",
+                               r"\2\1", com, flags=re.M)
+            ok(case + ": reordered phase markers", rejects("com1", reordered))
+            for phase, old, new in (("A", "COM3", "COM5"), ("B", "COM4", "COM3"),
+                                    ("A-BACK", "COM3", "COM5"), ("BC", "COM5", "COM3"),
+                                    ("BA", "COM3", "COM5"), ("B-FIRST", "COM4", "COM3"),
+                                    ("BA-LAST", "COM3", "COM5")):
+                body = re.sub(r"(^SR SNAP %s .*?=)%s$" % (phase, old), r"\g<1>" + new, com, flags=re.M)
+                checks, _ = nt_serial_two(dict(t, com1=body), "keep")
+                ok(case + ": wrong number in " + phase, not dict(checks)["exact COM numbers in " + phase])
+
+            lowest = dict(t, expect="lowest")
+            for phase, old, new, key in (("BC", "COM5", "COM3", "echo3"),
+                                          ("B-FIRST", "COM4", "COM3", "echo2"),
+                                          ("BA-LAST", "COM3", "COM4", "echo"),
+                                          ("BA-LAST", "COM4", "COM3", "echo2")):
+                lowest[key] = lowest[key].replace(":%s:%s!" % (phase, old), ":%s:%s!" % (phase, new))
+            lowest["com1"] = re.sub(
+                r"(^SR SNAP (BC|B-FIRST|BA-LAST) .*?=)(COM[345])$",
+                lambda m: m[1] + {("BC", "COM5"): "COM3", ("B-FIRST", "COM4"): "COM3",
+                                 ("BA-LAST", "COM3"): "COM4", ("BA-LAST", "COM4"): "COM3"
+                                 }.get((m[2], m[3]), m[3]), com, flags=re.M)
+            ok(case + ": exact lowest-free sequence", evaluate("nt", case, lowest)["passed"])
+            skipped = dict(lowest, com1=re.sub(r"(^SR SNAP BC .*?=)COM3$", r"\g<1>COM5",
+                                               lowest["com1"], flags=re.M))
+            skipped["echo3"] = skipped["echo3"].replace(":BC:COM3!", ":BC:COM5!")
+            checks, _ = nt_serial_two(skipped, "lowest")
+            ok(case + ": skipped free number", not dict(checks)["exact COM numbers in BC"])
+            swapped = dict(t, echo=t["echo"].replace(":AB:COM3!", ":AB:COM4!"),
+                           echo2=t["echo2"].replace(":AB:COM4!", ":AB:COM3!"))
+            ok(case + ": swapped COM ownership", not evaluate("nt", case, swapped)["passed"])
+            checks, _ = nt_checks(case, dict(t, echo2=""))
+            ok(case + ": missing second far-end echo",
+               dict(checks).get("echo2 far end echoed at least 8,192 bytes") is False)
+            prefix, marker, tail = com.partition("SR OPEN COM4")
+            ok(case + ": second session has its own echo evidence",
+               rejects("com1", prefix + marker + tail.replace("sumgot=0007f800", "sumgot=0007f801", 1)))
+
+
+def _no_raise(f):
+    """f()'s value, or the exception it raised."""
+    try:
+        return f()
+    except (Exception, SystemExit) as e:                    # noqa: BLE001
+        return e
+
+
+def selftest_status(ok):
+    """The status cases (task 6.6-R): the guest's commands and files, and runs that say the wrong thing."""
+    rc = nt_run_cmd("hid-status")
+    ok("nt hid-status: RUN.CMD installs both minidrivers, imports POLL.REG, starts the host, then runs rdcuhcrd",
+       _order([l for l in rc.splitlines()],
+              ["a:\\hostctl install rdcuhdu a:\\rdcuhdu.sys \"USB\\VID_0627&PID_0001\" >> a:\\inst.txt",
+               "a:\\hostctl install rdcupad a:\\rdcupad.sys \"%s\" >> a:\\inst.txt" % PAD_HWID,
+               "start /wait regedit /s a:\\poll.reg", "a:\\hostctl start > a:\\start.txt",
+               "echo. >COM1", "a:\\rdcuhcrd 60 >COM1"]))
+    for case in ("hid-status", "hid-status-out"):
+        auto, other = w95_autoexec(case, system="95rtm"), w95_autoexec(case, system="95osr2")
+        ok("w95 %s: the first release's SETUP.REG is imported by the installed disk's DOS, OSR2's at once" % case,
+           r"COPY B:\SETUP.REG \PORTSET.REG" in auto and r"COPY B:\PORTSET.BAT \P95START.BAT" in auto and
+           "REGEDIT.EXE" not in auto and ":SETUPFAIL" in auto and "PORTSET" not in other and
+           r"SYSTEM.DAT /R:C:\WINDOWS\USER.DAT B:\SETUP.REG" in other)
+    # main's own refusal, before any file is opened: the exit is 4 and the line names --system.
+    for case in ("hid-status", "hid-status-out"):
+        said, argv, keep = io.StringIO(), sys.argv, (CONTROLLER[0], COMBO_BOOT[0], W95_CONTROL[0], WINUSB95[0], POLL_MS[0])
+        sys.argv = ["run_clswdm.py", "w95", "--case", case, "--base", "none", "--boot", "none", "--pkg", "none",
+                    "--run", "none", "--qemu", "none"]
+        try:
+            with contextlib.redirect_stdout(said):
+                code = _no_raise(main)
+        finally:
+            sys.argv = argv
+            CONTROLLER[0], COMBO_BOOT[0], W95_CONTROL[0], WINUSB95[0], POLL_MS[0] = keep
+        ok("w95 %s: refused with no --system" % case,
+           code == 4 and "need --system 95rtm or 95osr2" in said.getvalue())
+    ok("nt hid-kbd: RUN.CMD installs no second minidriver and runs no rdcuhcrd",
+       "rdcupad" not in nt_run_cmd("hid-kbd") and "rdcuhcrd" not in nt_run_cmd("hid-kbd"))
+    for case, value in (("hid-status", "00000023"), ("hid-status-out", "00001388")):
+        reg = parse_reg(nt_poll_reg(case))
+        ok("nt %s: POLL.REG gives rdcuhdu's host key RdcUsbHidPollMs dword:%s" % (case, value),
+           reg.get("HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\WDMHOST\\Drivers\\rdcuhdu", {}).get(
+               "RdcUsbHidPollMs") == "dword:" + value)
+        ok("nt %s: the package and the floppy carry rdcupad.sys and rdcuhcrd.exe" % case,
+           {"rdcupad.sys", "rdcuhcrd.exe", "hidclass.sys"} <= set(floppy_names(case)))
+        reg = parse_reg(w95_setup_reg(case))
+        cls = "HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Services\\Class\\USB\\%04d"
+        ok("w95 %s: SETUP.REG gives the keyboard's key (USB\\%04d) rdcuhdu.sys and RdcUsbHidPollMs dword:%s, the "
+           "pad's key rdcupad.sys and no poll value" % (case, w95_hid_class(case), value),
+           reg[cls % w95_hid_class(case)].get("NTMPDriver") == "rdcuhdu.sys" and
+           reg[cls % w95_hid_class(case)].get("RdcUsbHidPollMs") == "dword:" + value and
+           reg[cls % w95_pad_class(case)].get("NTMPDriver") == "rdcupad.sys" and
+           "RdcUsbHidPollMs" not in reg[cls % w95_pad_class(case)])
+        ok("w95 %s: SETUP.REG binds the second devnode %s to the pad's key" % (case, w95_pad_instance(case)),
+           reg["HKEY_LOCAL_MACHINE\\Enum\\" + w95_pad_instance(case)].get("Driver") ==
+           "USB\\%04d" % w95_pad_class(case))
+        ok("w95 %s: the Run key starts HSRUN.BAT, which sends rdcuhcrd.exe's lines to COM1" % case,
+           "HSRUN.BAT" in reg["HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"]["RdcuRig"]
+           and w95_hsrun().splitlines()[-1].endswith("RDCUHCRD.EXE 240 >COM1") and
+           "COPY B:\\HSRUN.BAT C:\\WINDOWS\\WINWDM\\HSRUN.BAT" in w95_autoexec(case) and
+           "COPY B:\\RDCUPAD.SYS C:\\WINDOWS\\SYSTEM32\\DRIVERS\\RDCUPAD.SYS" in w95_autoexec(case))
+        devs = w95_hid_devs(case)
+        ok("w95 %s: the run start has the keyboard on port 1 and usb-mouse on port 2" % case,
+           "usb-kbd,id=dev1,bus=x1.0,port=1" in devs and "usb-mouse,id=dev2,bus=x1.0,port=2" in devs)
+    ok("hid-status: the record's layout as rdcuhcsr.h has it (556 bytes, version 1, six flags) and the bounds as "
+       "rdcuhcsp.h has them (default 10, 1 to 1000)",
+       HS_SIZE == 556 and HS_VERSION == 1 and len(HS_FLAGS) == 6 and
+       (HS_POLL["DEFAULT"], HS_POLL["MIN"], HS_POLL["MAX"]) == (10, 1, 1000))
+    for kind in ("nt", "w95"):
+        key = "com1" if kind == "nt" else "run-serial"
+        log = "debugcon" if kind == "nt" else "run-debugcon"
+
+        def fails(case, t, what):
+            ok("%s %s: %s fails a check" % (kind, case, what), not evaluate(kind, case, t)["passed"])
+
+        def sub(case, k, old, new):
+            t = made_up(kind, case)
+            assert old in t[k], (case, old)
+            return dict(t, **{k: t[k].replace(old, new)})
+        out = made_up(kind, "hid-status-out")
+        ok("%s hid-status-out: StoredMs 5000, AppliedMs 10 and STORED_USED clear pass" % kind,
+           evaluate(kind, "hid-status-out", out)["passed"] and "HS AppliedMs 10\n" in out[key])
+        fails("hid-status", sub("hid-status", key, "HS AppliedMs 35", "HS AppliedMs 10"), "the default in force")
+        fails("hid-status", sub("hid-status", key, "HS StoredMs 35", "HS StoredMs 36"), "another stored number")
+        fails("hid-status", sub("hid-status", key, "HS Flags 0000003d", "HS Flags 0000002d"), "STORED_USED clear")
+        fails("hid-status", sub("hid-status", key, "HS Flags 0000003d", "HS Flags 0000001d"), "REGISTERED clear")
+        fails("hid-status", sub("hid-status", key, "HS Flags 0000003d", "HS Flags 0000003f"), "PATH_CUT set")
+        fails("hid-status-out", sub("hid-status-out", key, "HS Flags 0000002d", "HS Flags 0000003d"),
+              "STORED_USED set for a number outside the bounds")
+        fails("hid-status-out", sub("hid-status-out", key, "HS AppliedMs 10", "HS AppliedMs 1000"),
+              "the number cut to the bound")
+        fails("hid-status", sub("hid-status", key, "HS answer 1 0 556", "HS answer 1 0 36"), "a record cut short")
+        fails("hid-status", sub("hid-status", key, "HS Version 1", "HS Version 2"), "another version")
+        fails("hid-status", sub("hid-status", key, "HS other 0 ", "HS other 1 0 x"), "another code answered")
+        fails("hid-status", sub("hid-status", key, "HS short 0 ", "HS short 1 0 x"), "a 7-byte output answered")
+        fails("hid-status", dict(made_up(kind, "hid-status"), seed="36\n"), "seed.txt 36 and the record's 35")
+        for what, seed in (("no seed.txt", ""), ("a malformed seed.txt", "35x\n"), ("two numbers in seed.txt", "35 36\n")):
+            fails("hid-status", dict(made_up(kind, "hid-status"), seed=seed), what)
+        fails("hid-status", dict(made_up(kind, "hid-status"), seed="5000\n"), "an out-of-range seed for hid-status")
+        fails("hid-status-out", dict(made_up(kind, "hid-status-out"), seed="35\n"),
+              "an in-range seed for hid-status-out")
+        fails("hid-status-out", dict(made_up(kind, "hid-status-out"), seed=""), "hid-status-out with no seed.txt")
+        fails("hid-status", made_up(kind, "hid-status-out"), "a whole consistent run of 5000 taken as hid-status")
+        fails("hid-status-out", made_up(kind, "hid-status"), "a whole consistent run of 35 taken as hid-status-out")
+        fails("hid-status", sub("hid-status", log, "rdcuhdu", "rdcuhdx"), "no rdcuhdu DriverEntry line")
+        t = made_up(kind, "hid-status")
+        a_line = [l for l in t[log].splitlines() if "rdcuhdu" in l and "DriverEntry" in l][0]
+        b_line = [l for l in t[log].splitlines() if "rdcupad" in l and "DriverEntry" in l][0]
+        fails("hid-status", dict(t, **{log: t[log].replace(a_line, "@").replace(b_line, a_line).replace("@", b_line)}),
+              "the second minidriver's DriverEntry first")
+        fails("hid-status", dict(t, **{log: t[log].replace(b_line, b_line + "BAD")}), "a DriverEntry status 00000000BAD"
+              if kind == "w95" else "a DriverEntry status 0BAD")
+        fails("hid-status", sub("hid-status", key, "HS other 0 1\n", "HS other 0 50\n"),
+              "ERROR_INVALID_FUNCTION's place taken by another error")
+        fails("hid-status", sub("hid-status", key, "HS short 0 122\n", "HS short 0 31\n"),
+              "ERROR_INSUFFICIENT_BUFFER's place taken by another error")
+        fails("hid-status", sub("hid-status", key, "HS other 0 1\n", "HS other 0 0\n"), "a refusal with error 0")
+        fails("hid-status", sub("hid-status", key, "HS AppliedMs 35\n", "HS AppliedMs 35\nHS AppliedMs 10\n"),
+              "a field given twice")
+        fails("hid-status", dict(t, **{key: t[key] + t[key]}), "two transcripts")
+        m = re.search(r"HS PathBytes (\d+)\n", t[key])
+        fails("hid-status", dict(t, **{key: t[key].replace("HS Path ", "HS Path XX\\").replace(
+            m.group(0), "HS PathBytes %d\n" % (int(m.group(1)) + 6))}), "the right key's path after a prefix of more")
+        fails("hid-status", sub("hid-status", key, "HS open %s after=0" % ("direct" if kind == "nt" else "gate"),
+                                "HS open %s" % ("gate" if kind == "nt" else "direct")), "the other way of opening")
+    for kind in ("nt", "w95"):
+        key = "com1" if kind == "nt" else "run-serial"
+        t = made_up(kind, "hid-status")
+        lines = t[key].splitlines()
+        ok("%s hid-status: HS END moved first fails a check" % kind,
+           not evaluate(kind, "hid-status", dict(t, **{key: "\n".join([lines[-1]] + lines[:-1]) + "\n"}))["passed"])
+        ok("%s hid-status: two fields swapped fails a check" % kind,
+           not evaluate(kind, "hid-status", dict(t, **{key: "\n".join(lines[:2] + [lines[3], lines[2]] + lines[4:]) +
+                                                       "\n"}))["passed"])
+        for extra in ("HS tried direct 2 gate 2", "HSX junk", "HS", "HS Flags"):
+            ok("%s hid-status: an unknown or malformed line %r fails a check" % (kind, extra),
+               not evaluate(kind, "hid-status", dict(t, **{key: t[key].replace("HS END", extra + "\nHS END")}))["passed"])
+        ok("%s hid-status: a run the harness did not finish (exit 2) fails a check" % kind,
+           not evaluate(kind, "hid-status", t, None, 2)["passed"] and evaluate(kind, "hid-status", t, None, 0)["passed"])
+        ok("%s hid-status-out: a seed past the DWORD limit (4294967296) fails a check" % kind,
+           not evaluate(kind, "hid-status-out", dict(made_up(kind, "hid-status-out"), seed="4294967296\n", **{
+               key: made_up(kind, "hid-status-out")[key].replace("HS StoredMs 5000", "HS StoredMs 4294967296")}))["passed"])
+        for digits in ("0" * 10 + "35", "9" * 5000):
+            t = made_up(kind, "hid-status")
+            ok("%s hid-status: a seed.txt of %d digits is no evidence and fails a check" % (kind, len(digits)),
+               _no_raise(lambda: evaluate(kind, "hid-status", dict(t, seed=digits + "\n"))["passed"]) is False)
+            ok("%s hid-status: a StoredMs of %d digits fails a check" % (kind, len(digits)),
+               _no_raise(lambda: evaluate(kind, "hid-status", dict(t, **{key: re.sub(
+                   r"HS StoredMs \d+", "HS StoredMs " + digits, t[key])}))["passed"]) is False)
+    with tempfile.TemporaryDirectory() as d:
+        ok("check: no result.json is an exit of 2", run_record(d) == ({}, 2))
+        for text, want in (('{"harness_exit": 0}', 0), ('{"harness_exit": 4}', 4), ('{"harness_exit": false}', 2),
+                           ('{"harness_exit": 0.0}', 2), ('{"harness_exit": "0"}', 2), ('{"harness_exit": null}', 2),
+                           ("{}", 2), ("[]", 2), ("0", 2), ("{", 2)):
+            with open(os.path.join(d, "result.json"), "w") as f:
+                f.write(text)
+            got = _no_raise(lambda: run_record(d)[1])
+            ok("check: a result.json of %s is an exit of %d" % (text, want), type(got) is int and got == want)
+    nt = made_up("nt", "hid-status")
+    ok("nt hid-status: what NT's start left on COM1, ended as a line, passes; run into the reader's first line, fails",
+       evaluate("nt", "hid-status", dict(nt, com1="DSsDSsDSsDSs \n" + nt["com1"]))["passed"] and
+       not evaluate("nt", "hid-status", dict(nt, com1="DSsDSsDSsDSs" + nt["com1"]))["passed"])
+    ok("nt hid-status: a path naming rdcupad's key fails a check",
+       not evaluate("nt", "hid-status", dict(nt, com1=nt["com1"].replace("Drivers\\rdcuhdu", "Drivers\\rdcupad")))["passed"])
+    ok("nt hid-status: a record naming CurrentControlSet where the host logged ControlSet001 fails a check",
+       not evaluate("nt", "hid-status", dict(nt, com1=nt["com1"].replace("ControlSet001", "CurrentControlSet")))["passed"])
+    ok("nt hid-status: the host's path and the record's both on ControlSet002 pass (the path the run logged)",
+       evaluate("nt", "hid-status", dict(nt, com1=nt["com1"].replace("ControlSet001", "ControlSet002"),
+                                         debugcon=nt["debugcon"].replace("ControlSet001", "ControlSet002")))["passed"])
+    for was, now in (("\\REGISTRY\\Machine\\System\\ControlSet001", "\\other"),
+                     ("\\REGISTRY\\Machine\\System\\ControlSet001", "\\REGISTRY\\Machine\\System\\Select")):
+        com = nt["com1"].replace(was, now)
+        com = re.sub(r"HS PathBytes \d+", "HS PathBytes %d" % (2 * len(HS_NT_PATH.replace(was, now))), com)
+        ok("nt hid-status: the host's path and the record's both under %s fail a check (no control set's key)" % now,
+           now in com and not evaluate("nt", "hid-status", dict(nt, com1=com,
+                                                                debugcon=nt["debugcon"].replace(was, now)))["passed"])
+    ok("nt hid-status: no host path line fails a check",
+       not evaluate("nt", "hid-status", dict(nt, debugcon=nt["debugcon"].replace(HS_NT_HOST_LINE + "\n", "")))["passed"])
+    ok("nt hid-status: the host's path line twice fails a check",
+       not evaluate("nt", "hid-status", dict(nt, debugcon=nt["debugcon"] + HS_NT_HOST_LINE + "\n"))["passed"])
+    ok("nt hid-status: the full path in other letter case passes (registry names are case-blind)",
+       evaluate("nt", "hid-status", dict(nt, com1=nt["com1"].replace(HS_NT_PATH, HS_NT_PATH.lower())))["passed"])
+    ok("nt hid-status: the keys reaching kbdclass not read, with hid-kbd's reason (W5)",
+       any(x["why"] == W5 for x in evaluate("nt", "hid-status", nt)["not_read"]))
+    w = made_up("w95", "hid-status")
+    ok("w95 hid-status: a path naming the pad's key (USB\\%04d) fails a check" % w95_pad_class("hid-status"),
+       not evaluate("w95", "hid-status", dict(w, **{"run-serial": w["run-serial"].replace(
+           "USB\\%04d" % w95_hid_class("hid-status"), "USB\\%04d" % w95_pad_class("hid-status"))}))["passed"])
+    ok("w95 hid-status: the path with a \\Registry\\Machine\\ prefix fails a check (WINWDM gives none)",
+       not evaluate("w95", "hid-status", dict(w, **{"run-serial": w["run-serial"].replace(
+           "HS Path System", "HS Path \\Registry\\Machine\\System")}))["passed"])
+
+
 def selftest(a):
     import ntboot
 
@@ -5568,14 +6647,16 @@ def selftest(a):
     fl, ntvm, ww = load_windows(a.windows)
     work = os.path.abspath(a.work)
     os.makedirs(work, exist_ok=True)
-    model = chipemu_path()
-    ok("chipemu.py present: %s" % model, os.path.isfile(model))
+    if CHIPEMU:
+        ok("bridge simulator inputs present", os.path.isfile(CHIPEMU))
+    else:
+        ok("bridge simulator inputs present", all(chipemu_source(name) for name in CHIP_INPUTS))
     selftest_depth1(ok, ww, work)
     selftest_r55(ok, ww, fl, a, work)
     selftest_r55_order(ok, ww, fl, a, work)
     for kind, cases in (("nt", NT_CASES), ("w95", W95_CASES)):
         for case in cases:
-            if case in ("ser-ports", "msc-depth1", "msc-r55-release", "msc-r55-order") or (
+            if case in ("msc-depth1", "msc-r55-release", "msc-r55-order", "ser-wow-ms", "ser-ports") or (
                     case in CASES and CASES[case]["kind"] in ("msc", "combo")):
                 continue          # the storage checks' own test: test_stochecks.py; the combined case below
             t = made_up(kind, case)
@@ -5599,8 +6680,11 @@ def selftest(a):
             if t["ltrace"]:
                 ok("%s %s: no SET_REPORT in the light's trace fails a check" % (kind, case),
                    not evaluate(kind, case, dict(t, ltrace=""))["passed"])
+    selftest_nt_serial(ok, fl, ntvm, work)
+    selftest_nt_serial_control(ok, fl, ntvm, work)
     serports.selftest(ok)
     selftest_wrong(ok)
+    selftest_status(ok)
     selftest_display_poll(ok, work)
     selftest_sj(ok, fl, ntvm, ww, work)
     # The combined case: its keyboard and FTDI checks are hid-kbd's and ser-ftdi's over one run's texts; each
@@ -5667,10 +6751,43 @@ def selftest(a):
         if CASES[case]["kind"] == "combo":
             ok("nt %s: QEMU arguments hold qemu-xhci at 00:05.0, the stick and the adapter on it, no keyboard"
                % case, "qemu-xhci,id=x1,addr=0x5" in args and on_bus and not any("usb-kbd" in x for x in args))
+        elif CASES[case].get("cd"):
+            iso = "usbcd.iso"
+            ok("nt %s: QEMU arguments hold qemu-xhci at 00:05.0 and a usb-bot on it with one read-only scsi-cd"
+               % case, "qemu-xhci,id=x1,addr=0x5" in args and "usb-bot,id=dev1,bus=x1.0" in args and
+               "scsi-cd,bus=dev1.0,scsi-id=0,lun=0,drive=usbcd" in args and
+               "driver=raw,node-name=usbcd,read-only=on,file.driver=file,file.filename=%s" % iso in args and
+               not any("usb-storage" in x for x in args) and
+               sum("if=ide" in x for x in args) == (1 if CASES[case].get("ide_only") or
+                                                    CASES[case].get("no_atapi_cd") else 2) and
+               ("-nodefaults" in args) == bool(CASES[case].get("ide_only") or CASES[case].get("no_atapi_cd")) and
+               any(x == "-vga" for x in args) and any(x == "-serial" for x in args))
+            rc_cd = nt_run_cmd(case)
+            medium = cd_image(case, os.path.join(work, "cd-" + case))
+            with open(medium, "rb") as f:
+                pvd = f.read()
+            ok("nt %s: the optical medium is ISO 9660 with the label %s and the case's TESTDATA.BIN" % (case, USB_CD_LABEL),
+               pvd[0x8001:0x8006] == b"CD001" and USB_CD_LABEL.encode("ascii") in pvd[0x8028:0x8048] and
+               b"TESTDATA.BIN" in pvd and data_files(case)["TESTDATA.BIN"] in pvd and USB_CD_MARK.encode("ascii") in pvd)
+            ok("nt %s: RUN.CMD finds the volume by the optical medium's mark, reads the known file, writes "
+               "nothing to it and asks for no plug" % case,
+               "if exist %%d:\\" + USB_CD_MARK + " set S=%%d" in rc_cd and "if exist %%d:\\TESTDATA.BIN" not in rc_cd and
+               "ST READ" in rc_cd and "ST WRITE" not in rc_cd and "RAND1.BIN" not in rc_cd and "IDE-PLUG" not in rc_cd)
+            ok("nt %s: RUN.CMD reads the ATAPI CD drive's mark %s" % (case, "after the USB drive" if atapi_cd(case) else
+                                                                      "nowhere, there being no such drive"),
+               ("ST ATAPI" in rc_cd and "type %S%:\\" + CD_MARK in rc_cd and
+                rc_cd.index("ST READ ok") < rc_cd.index("ST ATAPI")) == atapi_cd(case) and
+               ("ST ATAPI" in rc_cd) == atapi_cd(case))
+            ok("nt %s: the Autorun cases alone set the value before the host starts and are traced" % case,
+               ("autorun.reg" in rc_cd and rc_cd.index("autorun.reg") < rc_cd.index("hostctl start")) ==
+               ("autorun" in CASES[case]) and ("scsi_req_parsed" in args) == ("autorun" in CASES[case]) and
+               ("ST POLL-BEGIN" in rc_cd) == ("autorun" in CASES[case]))
         elif CASES[case].get("ide_only"):
             ok("nt msc-ide-only: the boot disk is the only IDE drive and the USB stick starts detached",
                "qemu-xhci,id=x1,addr=0x5" in args and not on_bus and
                any("node-name=stk" in x for x in args) and sum("if=ide" in x for x in args) == 1)
+        elif CASES[case].get("native_serial"):
+            pass  # Both UARTs and the absence of USB are checked in selftest_nt_serial_control.
         elif plugged_late(case):
             ok("nt %s: QEMU arguments hold qemu-xhci at 00:05.0 and no device on it (the keyboard plugged late)"
                % case, "qemu-xhci,id=x1,addr=0x5" in args and not on_bus)
@@ -5678,7 +6795,7 @@ def selftest(a):
             ok("nt %s: QEMU arguments hold qemu-xhci at 00:05.0 and the device on it" % case,
                any(x.startswith("qemu-xhci,id=x1,addr=0x5") for x in args) and on_bus)
         cd = [x for x in args if "media=cdrom" in x]
-        if has(case, "msc") and not CASES[case].get("ide_only"):
+        if has(case, "msc") and not CASES[case].get("ide_only") and not CASES[case].get("no_atapi_cd"):
             iso = os.path.join(work, "cdmark.iso")
             head = b""
             if os.path.isfile(iso):
@@ -5768,14 +6885,14 @@ def selftest(a):
            ("[HKEY_LOCAL_MACHINE\\Enum\\%s]" % w95_instance(case)) in reg and ("\"NTMPDriver\"=\"%s\"" % image) in reg)
         ok("w95 %s: SETUP.REG %s RdcUsbSerialVcomm 1" % (case, "holds" if c["kind"] == "ser" else "has no"),
            ("\"RdcUsbSerialVcomm\"=dword:00000001" in reg) == (c["kind"] == "ser"))
-        want = {"hidin": "RDCUHIT.EXE", "ser": "SRRUN.BAT", "msc": "STRUN.BAT"}.get(c["kind"])
+        want = {"hidin": "RDCUHIT.EXE", "ser": "SRRUN.BAT", "msc": "STRUN.BAT", "hidst": "HSRUN.BAT"}.get(c["kind"])
         ok("w95 %s: the Run key %s" % (case, "starts " + want if want else "is not written"),
            (want is not None and "CurrentVersion\\Run]" in reg and want in reg) or
            (want is None and "CurrentVersion\\Run]" not in reg))
         auto = w95_autoexec(case)
         ok("w95 %s: AUTOEXEC.BAT copies each file of the case (%s)" % (case, " ".join(w95_files(case))),
            all(("COPY B:\\%s " % n) in auto for n in w95_files(case)) and all(ord(ch) < 128 for ch in auto + reg))
-        if c["kind"] not in ("hid", "msc"):
+        if c["kind"] not in ("hid", "msc", "hidst"):
             args = w95_run_args(ww, case, work, ports(47000), os.path.join(work, "d.qcow2"))
             dev = [s for s in args if s.startswith("usb-")]
             ok("w95 %s: the run start's VGA has the id vga0 and the device sits on port 1%s" %
@@ -6349,6 +7466,9 @@ def main():
             p.add_argument("--system", required=True, choices=NT_SYSTEMS)
             p.add_argument("--case", required=True, choices=NT_CASES)
             p.add_argument("--timeout", type=int, default=900)
+            p.add_argument("--ovl-expect", choices=("sync", "any"), default="any",
+                           help="require synchronous completion in ser-ftdi or ser-wow-ms")
+            p.add_argument("--expect", choices=("keep", "lowest"), default="keep", help="COM numbering for ser-two")
             p.add_argument("--controller", choices=sorted(NT_CTL), default="xhci",
                            help="the controller (NT_CTL): xhci by default, uhci, ohci or ehci (ICH9's set)")
         else:
@@ -6375,6 +7495,9 @@ def main():
         p.add_argument("--port", type=int, default=0)
         p.add_argument("--windows", default="")
         p.add_argument("--hash-base", action="store_true", help="the base's SHA-256 in result.json")
+        p.add_argument("--poll-ms", type=int, default=None,
+                       help="hid-status and hid-status-out: the RdcUsbHidPollMs seeded in the first minidriver's key "
+                       "(else 35 and 5000), within the bounds for hid-status and outside them for hid-status-out")
         if kind == "w95":
             p.add_argument("--msbv", default=None, help="RDCUMSBV.VXD's probe build (build-msbv.ps1), installed "
                            "by the set-up start for the cases %s (design record 0049, U2 and U3)" %
@@ -6436,6 +7559,7 @@ def main():
     c.add_argument("case", help="the case (any word for wdm: result.json names it)")
     c.add_argument("dir")
     c.add_argument("--system", help="system of the recorded run, including 98fe for ser-ports")
+    c.add_argument("--ovl-expect", choices=("sync", "any"), help="override the NT run's overlapped expectation")
     c.add_argument("--controller", choices=sorted(NT_CTL), help="the nt run's controller (else result.json's)")
     s = sub.add_parser("selftest")
     s.add_argument("--pkg", default="")
@@ -6465,18 +7589,16 @@ def main():
             usbboot_print(usbboot_observe(a.case, usbboot_texts(os.path.abspath(a.dir))))
             return 0
         # The run's own outcome from its result.json: never taken as a success when it is not there.
-        try:
-            with open(os.path.join(a.dir, "result.json")) as f:
-                rec = json.load(f)
-        except (OSError, ValueError):
-            rec = {}
+        rec, rc = run_record(a.dir)
         t = texts(os.path.abspath(a.dir))
+        t["expect"] = rec.get("expect", "keep")
+        t["ovl_expect"] = a.ovl_expect or rec.get("ovl_expect", "any")
         t["probe"] = bool(rec.get("probe_image"))
         t["native_b3"] = rec.get("native_b3") is True
         CONTROLLER[0] = a.controller or rec.get("controller") or "xhci"
         WINUSB95[0] = "result" if rec.get("winusb") else None
         system = a.system or (rec.get("system") if rec.get("system") != "w95" else None)
-        ev = evaluate(a.kind, a.case, t, system, rec.get("harness_exit", 2))
+        ev = evaluate(a.kind, a.case, t, system, rc)
         for x in ev["checks"]:
             print("%s  %s" % ("PASS" if x["passed"] else "FAIL", x["what"]))
         for x in ev["not_read"]:
@@ -6493,8 +7615,21 @@ def main():
         if WINUSB95[0] and (a.case != "msc-stick" or a.controller != "xhci"):
             print("--winusb on Windows 95 is for the case msc-stick on xhci only")
             return 4
+    if a.cmd in ("nt", "w95") and a.poll_ms is not None:
+        own = (CASES if a.cmd == "nt" else W95).get(a.case, {}).get("status")
+        if own is None or not 0 <= a.poll_ms <= 0xFFFFFFFF or hs_expect(a.poll_ms)[1] != hs_expect(own)[1]:
+            print("--poll-ms is for hid-status (a number within %d to %d) and hid-status-out (a number outside "
+                  "them, at most 4294967295)" % (HS_POLL["MIN"], HS_POLL["MAX"]))
+            return 4
+        POLL_MS[0] = a.poll_ms
+    if a.cmd == "nt" and CASES[a.case].get("status") and a.system != "nt40":
+        print("the status cases on NT are for NT 4.0 (--system nt40): POLL.REG is imported by its REGEDIT /S")
+        return 4
     if a.cmd == "nt" and CASES[a.case].get("ide_only") and (a.system not in ("nt351", "nt40") or a.controller != "xhci"):
-        print("msc-ide-only requires NT 3.51 or 4.0 and xHCI")
+        print("%s requires NT 3.51 or 4.0 and xHCI" % a.case)
+        return 4
+    if a.cmd == "nt" and CASES[a.case].get("cd") and a.controller != "xhci":
+        print("%s requires xHCI" % a.case)
         return 4
     if a.cmd == "nt" and CASES[a.case].get("winusb") and a.system != "nt40":
         print("the WINUSB control cases are for NT 4.0 (--system nt40) only")
@@ -6531,6 +7666,9 @@ def main():
     if a.cmd == "w95" and a.case in W95 and W95[a.case]["kind"] in ("msc", "combo") and not a.system:
         print("the storage and combined cases on Windows 95 need --system 95rtm or 95osr2")
         return 4
+    if a.cmd == "w95" and w95_needs_system(a.case) and a.system not in W95_SYSTEMS:
+        print("the status cases on Windows 95 need --system 95rtm or 95osr2 (the registry file's import differs)")
+        return 4
     if a.cmd == "w95" and a.controller != "xhci" and a.case not in W95_ON_OTHERS:
         print("the case %s is read on xhci only on Windows 95 (%s on the others)" % (a.case, ", ".join(W95_ON_OTHERS)))
         return 4
@@ -6538,8 +7676,12 @@ def main():
                                   (a.cmd == "w95" and a.system != "95osr2")):
         print("uas-sj needs xhci or ehci, and 95osr2 on Windows 95")
         return 4
-    if a.cmd == "nt" and a.case not in ("msc-boot", "uas-sj") and a.system == "nt31":
-        print("NT 3.1 applies to msc-boot and uas-sj")
+    if a.cmd == "nt" and "autorun" in CASES[a.case] and a.system != "nt40":
+        print("the Autorun cases are for NT 4.0: Scsicdrm has no such value")
+        return 4
+    if a.cmd == "nt" and a.case not in ("msc-boot", "msc-stick", "uas-sj") and not CASES[a.case].get("cd") and \
+            CASES[a.case]["kind"] != "ser" and a.system == "nt31":
+        print("NT 3.1 applies to msc-boot, msc-stick, uas-sj, the optical and the serial cases")
         return 4
     if getattr(a, "msbv", None):
         if not msbv_allowed(a.case):

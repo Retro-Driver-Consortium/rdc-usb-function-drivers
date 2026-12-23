@@ -22,3 +22,7 @@ No installation file of this repository writes them; a value that is not there r
 | `RdcUsbHidPollMs` | The key of the HID minidriver that registers first: its service key on NT (`HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\<minidriver>`), its driver key on Windows 95. Read once, when that minidriver loads | 10 | For a minidriver whose devices are polled: a read every this many milliseconds, 1 to 1000; any other value is taken as 10 |
 | `RdcUsbHidMouseInterval` | Each device's `Device Parameters` key, else its driver key. Read when the device starts | 0 | The HID core's setting: read by the HID core's USB side, which a device on the stand-in does not use |
 | `RdcUsbHidTouchHoldTime` | As above | 900 | A touch screen's finger held still this many milliseconds is a right click; 0: off |
+
+## The setting in force
+
+The stand-in answers which key it read `RdcUsbHidPollMs` from and the interval it applies, for a program that shows or changes the setting: the device `\\.\RdcuHidClass` on NT 3.1 to 4.0, the same name through rdc-winwdm's gateway on Windows 95 (`src/basic/standin/hidclass/rdcuhcsr.h` gives the request and the record). The answer is for the stand-in loaded now: a value changed in that key is applied, and answered, at the next start. Where Windows has a HID class of its own the device is not there.

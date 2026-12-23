@@ -8,6 +8,7 @@ Readings of device cases that no other rig of this repository reads, each with n
 |---|---|
 | `run_devleg.py` | One reading on one guest (`leg`), a finished reading's checks again (`check`), and the host-only self-test (`selftest`). It subclasses rdc-usb-windows's reading E0 (`tests/guests/run_e0.py`) for the boot, the screens, the poller and the overlay, and adds the controller, the device's plug, the guest's leg (made as text by this file) and the record's `case` and `controller` |
 | `devnode.py` | The generic device argument validator and generated NT and 98 SE guest programs |
+| `RDCUHDT.INF` | Test only, never staged: binds `rdcuhdu.sys` to QEMU's `0627:0001` devices on 98 SE, for `--hid-status`. Written new |
 | `devcheck.py` | Every check, as pure functions over the guest's `E0 LOG` blocks (`tree`, `netq`, `ping`) and its `E0 EXIT` and `E0 CHECK` lines |
 
 ## The controller
@@ -162,6 +163,27 @@ python tests\guests\devleg\run_devleg.py leg --case devnode --system xp --contro
     --pkg <folder> --device-args "usb-kbd" --hwid "VID_0627&PID_0001" --service rdcuhdu ^
     --e0cm <E0CM.EXE> --run <new-folder> --qemu <qemu-system-x86_64> --windows <rdc-usb-windows> --port <QMP-port>
 ```
+
+`--hid-status` (98 SE, with a package; roadmap task 6.6-R, design record 0023,
+section 13) adds the reading that no HID class stand-in answers where Windows
+has its own HID class. The package holds `RDCUHDT.INF` and no other INF, `rdcuhdu.sys`
+and the class rig's reader `rdcuhcrd.exe`; one with `hidclass.sys` is refused. Once the
+device (`usb-mouse`) has started under `rdcuhdu.sys` with a started `HID\` node
+below it (asked every 30 s, 20 times), the guest asks for a second, QEMU's
+`usb-wacom-tablet` on port 2, which Windows' own HID minidriver takes by its
+class. It waits (every 30 s, 40 times) until both devices have started, each
+device's key names its own minidriver (`NTMPDriver`: `rdcuhdu.sys`,
+`hidusb.sys`) and each has a started `HID\` node below it. Only then does it run
+the reader; the tree sent is the one of that moment. `--hwid` is
+`USB\VID_0627&PID_0001`, with its bus, and `--service` is `rdcuhdu`. Four checks
+more:
+
+| Check | PASS when |
+|---|---|
+| `two-minidrivers` | each device started with problem code zero, its driver key naming its own minidriver |
+| `registered` | each device has a started `HID\` node below it, which Windows' HID class makes for a device whose minidriver registered |
+| `system-class` | `HIDCLASS.SYS` in the guest's `SYSTEM32\DRIVERS`, where Windows loads a minidriver's import from, is 23,520 bytes, the size of Windows 98 SE's own (4.10.2222); a build of the stand-in is over 47,000. The size alone is read, and of the file, not the image in memory: that Windows' own class served both devices is inferred from it and from the rig putting no HID class on the guest |
+| `no-status-record` | the reader's whole output is that neither `\\.\RdcuHidClass` nor rdc-winwdm's gateway is there, `ERROR_FILE_NOT_FOUND` for each: `HS tried direct 2 gate 2`, `HS absent 2`, `HS END` |
 
 Choose a device, hardware id and service appropriate to the package and guest.
 The example supplies the device only; successful binding depends on that

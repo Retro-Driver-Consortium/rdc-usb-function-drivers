@@ -27,7 +27,7 @@ The Realtek USB card readers 0BDA:0129, 0BDA:0139 and 0BDA:0140, a vendor protoc
 | System | What it gives the system |
 |---|---|
 | Windows 98 SE, Windows ME for the Realtek card readers, and Windows 95 in release 2 | Each unit as a drive of the I/O Supervisor, with the drive letter the I/O Supervisor gives it. A removable unit keeps its letter from one medium to the next. A removable disk is checked for a new medium once a second; a CD or DVD drive is not checked this way and reports a change at its next command. A CD or DVD unit is installed with no driver in this release. |
-| Windows NT 3.1 to 4.0 (release 2) | Each unit as a disk or CD-ROM drive of Windows NT's own disk and CD drivers, through a virtual SCSI port. Four units at most, and their letters are given at boot. When a medium goes or comes back, the file system checks the volume again. |
+| Windows NT 3.1 to 4.0 (release 2) | Each unit as a disk or CD-ROM drive of Windows NT's own disk and CD drivers, through a virtual SCSI port. Four disks and four CD or DVD drives at most. When a medium goes or comes back, the file system checks the volume again. |
 
 ## Removable media
 
@@ -42,7 +42,7 @@ A disk's write protection is read when the device is attached and again for each
 
 `RdcUsbStorageMaxTransferKB` is the largest amount of data the driver asks for in one Bulk-Only or CBI command, in KB. 0, the default, lets the driver choose by the device's speed: 64 KB at full or low speed, 120 KB at high speed and 1 MB at SuperSpeed. A value from 1 to 3 is taken as 4. A command carries at most 64 KB of data, whatever the value. A Realtek card reader reads no setting: its commands carry at most 64 KB, and the value written by its installation file is not read.
 
-`RdcUsbStorageMaxDisks` is the number of units Windows NT 3.1 to 4.0 can show: 4 by default, 1 to 8. That side of the driver reads no stored value and takes the default.
+`RdcUsbStorageMaxDisks` is the number of disks Windows NT 3.1 to 4.0 can show: 4 by default, 1 to 8. CD and DVD drives take the places left of 8, so 4 of them by default. That side of the driver reads no stored value and takes the default.
 
 The transfer setting is read from the device's driver key when the device starts, as a `REG_DWORD` or a four-byte `REG_BINARY` (the binary form is how Windows 98 stores it); a value of another form, or none, reads as the default. Unplug the device and plug it in again for a change to take effect. `rdcumsc.inf`, the installation file for Windows 98, writes the transfer setting at its default and never over a value already there; no installation file of this repository writes the other.
 
@@ -76,14 +76,23 @@ UAS targets in its port-wide capabilities.
 
 On Windows NT 3.1 to 4.0, if the native disk class image is already loaded but
 has exposed no SCSI class disk, the driver can create the
-volatile key `RdcUsbDiskClassAlias` under `HKLM\HARDWARE` to retry
+volatile key `RdcUsbDiskClassAlias` to retry
 loading the native class driver through an alternate path to the same
-driver file. The driver keeps the alias out of `Services` because a
-volatile entry there stops the NT 3.50 and 3.51 loader at the next
-start. If a name is already in use, the driver can retry with a
+driver file. The key is under `HKLM\HARDWARE` on Windows NT 3.1 to 3.51
+and under `HKLM\SYSTEM\CurrentControlSet\Services` on Windows NT 4.0.
+The driver keeps the alias out of `Services` on Windows NT 3.1 to 3.51
+because a volatile entry there stops the NT 3.50 and 3.51 loader at the
+next start. If a name is already in use, the driver can retry with a
 numbered suffix.
 A successful alias lasts until reboot. The driver creates the key at
 run time. Leave its creation and contents to the driver.
+
+For a USB CD or DVD drive the driver can create the volatile key
+`RdcUsbCdClassAlias` in the same way when the Windows CD class driver is
+already running for another drive or was loaded without finding one. The
+key is under `HKLM\HARDWARE` on Windows NT 3.1 to 3.51 and under
+`HKLM\SYSTEM\CurrentControlSet\Services` on Windows NT 4.0. On Windows
+NT 4.0 it holds a copy of the `Autorun` value of the `Cdrom` service.
 
 ## Own-IOS performance snapshots
 

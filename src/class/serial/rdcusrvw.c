@@ -3,7 +3,10 @@
  * record 0013, section 7.1; roadmap tasks 9.1 and 9.2): its side table for
  * the front end (rdcusrwd.h), the device object that keeps the image
  * loaded, and the side's wait. Child PDOs publish their names once
- * PnP has made their hardware keys.
+ * PnP has made their hardware keys. The Ports children of the NT side on
+ * Windows 2000 and later (RDCUSER\PORT, record 0038, section 3.1) are
+ * made here too, in both images; the rest is the VCOMM side's, built when
+ * RDCUSR_HAS_VCOMM (rdcusrwd.h; record 0038, section 13).
  *
  * Begin, at DriverEntry on VMM, makes a named device object of the
  * driver's own and never deletes it (record 0013, question 183): with it
@@ -15,7 +18,8 @@
  * DriverEntry, so it registers nothing. The side is pinned: DriverUnload
  * is cleared.
  *
- * x86 alone: the image's amd64 build has no VCOMM side.
+ * x86 alone: the image's amd64 build has no VCOMM side, and the parts
+ * that only it calls are left out there.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
@@ -24,7 +28,10 @@
 #include <wdm.h>
 #include "rdcusrwd.h"
 #include "rdcusrch.h"
+#if RDCUSR_HAS_VCOMM
 #include "rdcusrvp.h"
+#endif
+#include "rdcusrid.h"
 #include "rdcuclut.h"
 #include "rdcuclaw.h"
 
@@ -35,8 +42,6 @@
 #define VW_SESSION_BASE (RDCUSR_WD_ADAPTER_ID_CHARS + 1)
 #define VW_COLLISION_DIGITS 8
 #define VW_ID_CHARS   (VW_SESSION_BASE + VW_COLLISION_DIGITS + 1)
-#define VW_SESSION_BITS 12
-#define VW_SESSION_MASK ((1UL << VW_SESSION_BITS) - 1)
 #define VW_MAP_PREFIX "RDCUSER\\PORT\\"
 #define VW_MAP_PATH   "HARDWARE\\DEVICEMAP\\SERIALCOMM"
 
@@ -69,12 +74,30 @@ typedef struct VwFdo {
 } VW_FDO_DEV;
 
 static VW_CHILD_DEV *VwChildren;
-static void VwClearMap(void);
 static void VwStopNt(VW_CHILD_DEV *child);
 
+/* The VCOMM side's own device; NULL in an image with no VCOMM side. */
 static PDEVICE_OBJECT VwKeep;
 static KEVENT VwNumberLock;
-static ULONGLONG VwSession;
+
+void RdcuSrVwInit(void)
+{
+    KeInitializeEvent(&VwNumberLock, SynchronizationEvent, TRUE);
+    RdcuSrIdInit(&VwNumberLock);
+}
+
+static void VwLock(void)
+{
+    RdcuClAwWaitSignal(&VwNumberLock);
+}
+
+static void VwUnlock(void)
+{
+    (void)KeSetEvent(&VwNumberLock, IO_NO_INCREMENT, FALSE);
+}
+
+#if RDCUSR_HAS_VCOMM
+static void VwClearMap(void);
 static WCHAR VwKeepName[] = L"\\Device\\RdcuSerialVcomm";
 
 void RDCUSR_VXCC RdcuVwLogRefusal(const char *stage, const RDCUSR_VX_WHY *why)
@@ -90,21 +113,14 @@ void RDCUSR_VXCC RdcuVwLogRegistry(const char *step, AC_U32 result)
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING Path);
 
-void RdcuSrVwInit(void)
-{
-    /* Skip the current interval on each load. An earlier instance of
-       the driver could have used it before unloading in the same boot. */
-    VwSession = (KeQueryInterruptTime() & ~(ULONGLONG)VW_SESSION_MASK) | VW_SESSION_MASK;
-    KeInitializeEvent(&VwNumberLock, SynchronizationEvent, TRUE);
-}
-
-static long VwBegin(void *Driver)
+static long VwBegin(void *Driver, const void *RegistryPath)
 {
     PDRIVER_OBJECT driver = (PDRIVER_OBJECT)Driver;
     UNICODE_STRING name;
     LARGE_INTEGER now;
     NTSTATUS s;
 
+    (void)RegistryPath;
     name.Buffer = VwKeepName;
     name.Length = (USHORT)(sizeof(VwKeepName) - sizeof(WCHAR));
     name.MaximumLength = (USHORT)sizeof(VwKeepName);
@@ -132,16 +148,6 @@ typedef struct VW_PORT_SCAN {
     char Name[RDCUSR_VX_KEY_BYTES];
     char Data[RDCUSR_VX_KEY_BYTES];
 } VW_PORT_SCAN;
-
-static void VwLock(void)
-{
-    RdcuClAwWaitSignal(&VwNumberLock);
-}
-
-static void VwUnlock(void)
-{
-    (void)KeSetEvent(&VwNumberLock, IO_NO_INCREMENT, FALSE);
-}
 
 static int VwUpper(int ch)
 {
@@ -242,6 +248,7 @@ static void VwEnumPath(char *path, const WCHAR *instance)
         path[i] = VW_ENUM_PREFIX[i];
     VwRegistryId(path + i, instance);
 }
+#endif /* RDCUSR_HAS_VCOMM */
 
 /* Session keys can survive a reboot even when the old COM name is gone. */
 static NTSTATUS VwSessionKey(const WCHAR *instance, int nt)
@@ -270,7 +277,9 @@ static NTSTATUS VwSessionKey(const WCHAR *instance, int nt)
         if (status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND)
             return STATUS_SUCCESS;
         return status;
-    } else {
+    }
+#if RDCUSR_HAS_VCOMM
+    {
         char path[VW_ENUM_PATH_BYTES];
         int state;
 
@@ -280,8 +289,12 @@ static NTSTATUS VwSessionKey(const WCHAR *instance, int nt)
             return STATUS_UNSUCCESSFUL;
         return state ? STATUS_OBJECT_NAME_COLLISION : STATUS_SUCCESS;
     }
+#else
+    return STATUS_NOT_SUPPORTED;
+#endif
 }
 
+#if RDCUSR_HAS_VCOMM
 static void VwForgetSessionName(const VW_CHILD_DEV *child)
 {
     char path[VW_ENUM_PATH_BYTES];
@@ -329,6 +342,7 @@ static void VwEnumPorts(VW_PORT_SCAN *scan, unsigned long key, unsigned depth, i
         }
     }
 }
+#endif /* RDCUSR_HAS_VCOMM */
 
 #define VW_VALUE_WORDS(chars) ((sizeof(KEY_VALUE_PARTIAL_INFORMATION) + \
                                (chars) * sizeof(WCHAR) + sizeof(ULONG) - 1) / sizeof(ULONG))
@@ -376,6 +390,7 @@ static NTSTATUS VwReadPortNumber(HANDLE key, int terminate, ULONG *number)
     return status;
 }
 
+#if RDCUSR_HAS_VCOMM
 static ULONG VwKept(HANDLE key)
 {
     ULONG number;
@@ -383,6 +398,7 @@ static ULONG VwKept(HANDLE key)
     (void)VwReadPortNumber(key, 0, &number);
     return number;
 }
+#endif
 
 static NTSTATUS VwReadFriendlyNumber(HANDLE key, ULONG *number)
 {
@@ -471,6 +487,7 @@ static NTSTATUS VwWrite(HANDLE key, const WCHAR *name, WCHAR *value)
     return ZwSetValueKey(key, &n, 0, REG_SZ, value, v.MaximumLength);
 }
 
+#if RDCUSR_HAS_VCOMM
 /* Windows 95 has no HARDWARE\\DEVICEMAP\\SERIALCOMM key: the first driver
    to publish a port makes it. The write then reports a missing key (the
    leaf, or DEVICEMAP above it): make each missing level in the registry's
@@ -513,6 +530,7 @@ static NTSTATUS VwPublish(const WCHAR *name, WCHAR *com, ULONG bytes)
     return RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM",
                                  (PWSTR)name, REG_SZ, com, bytes);
 }
+#endif /* RDCUSR_HAS_VCOMM */
 
 static ULONG VwFormatNames(ULONG number, WCHAR *com, WCHAR *friendly)
 {
@@ -534,6 +552,7 @@ static ULONG VwFormatNames(ULONG number, WCHAR *com, WCHAR *friendly)
 
 static NTSTATUS VwScanPorts(AC_PORT_CHOICE *choice, const VW_CHILD_DEV *child)
 {
+#if RDCUSR_HAS_VCOMM
     VW_PORT_SCAN scan;
     unsigned long key, i, bytes, result;
 
@@ -565,7 +584,12 @@ static NTSTATUS VwScanPorts(AC_PORT_CHOICE *choice, const VW_CHILD_DEV *child)
     }
     *choice = scan.Choice;
     return STATUS_SUCCESS;
+#else
+    return VwScanNtPorts(choice, child);
+#endif
 }
+
+#if RDCUSR_HAS_VCOMM
 
 /* Retry at enumeration until PnP has made the hardware key. */
 static NTSTATUS VwNameChild(VW_CHILD_DEV *child)
@@ -663,320 +687,12 @@ void RdcuSrVwControlDone(void)
 {
     VwUnlock();
 }
-
-/* USB 2.0 sections 9.3 and 9.6.7: GET_DESCRIPTOR(String), with the
-   first supported LANGID from string zero. Hash the UTF-16 bytes. */
-static ULONG VwString(RDCUCL_DEV *dev, ULONG index, UCHAR *data)
-{
-    UCHAR setup[8] = { 0x80, 6, 0, 3, 0, 0, 255, 0 };
-    ULONG got;
-
-    if (RdcuClDevControl(dev, setup, data, 255, 1000, &got) != RDCUCL_OK ||
-        got < 4 || data[0] < 4 || data[1] != 3)
-        return 0;
-    setup[2] = (UCHAR)index;
-    setup[4] = data[2];
-    setup[5] = data[3];
-    if (RdcuClDevControl(dev, setup, data, 255, 1000, &got) != RDCUCL_OK ||
-        got < 4 || data[0] < 4 || data[0] > got || (data[0] & 1) || data[1] != 3)
-        return 0;
-    return data[0] - 2;
-}
-
-static NTSTATUS VwIdDone(PDEVICE_OBJECT device, PIRP irp, PVOID context)
-{
-    (void)device;
-    (void)irp;
-    (void)KeSetEvent((PKEVENT)context, IO_NO_INCREMENT, FALSE);
-    return STATUS_MORE_PROCESSING_REQUIRED;
-}
-
-static WCHAR *VwParentId(PDEVICE_OBJECT lower, BUS_QUERY_ID_TYPE type)
-{
-    KEVENT done;
-    PIO_STACK_LOCATION next;
-    NTSTATUS status;
-    WCHAR *text = NULL;
-    USHORT size = IoSizeOfIrp(lower->StackSize);
-    PIRP irp = (PIRP)ExAllocatePoolWithTag(NonPagedPool, size, VW_TAG);
-
-    if (!irp)
-        return NULL;
-    KeInitializeEvent(&done, NotificationEvent, FALSE);
-    IoInitializeIrp(irp, size, lower->StackSize);
-    irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
-    next = IoGetNextIrpStackLocation(irp);
-    next->MajorFunction = IRP_MJ_PNP;
-    next->MinorFunction = IRP_MN_QUERY_ID;
-    next->Parameters.QueryId.IdType = type;
-    IoSetCompletionRoutine(irp, VwIdDone, &done, TRUE, TRUE, TRUE);
-    status = IoCallDriver(lower, irp);
-    if (status == STATUS_PENDING)
-        RdcuClAwWaitSignal(&done);
-    if (NT_SUCCESS(irp->IoStatus.Status))
-        text = (WCHAR *)irp->IoStatus.Information;
-    ExFreePool(irp);
-    return text;
-}
-
-static void VwHash(ULONG *first, ULONG *second, const void *data, ULONG bytes)
-{
-    const UCHAR *p = (const UCHAR *)data;
-
-    while (bytes--) {
-        *first = (*first ^ *p) * 16777619UL;
-        *second = *second * 33UL ^ *p++;
-    }
-}
-
-/* The characters of an instance id's route and controller location when
-   the bus qualified it itself, a form no known loader makes: route, "-",
-   a controller location with a colon, "-" and an arrival sequence. The
-   sequence is left out. 0 for any other form. */
-static ULONG VwQualifiedRoute(const WCHAR *instance)
-{
-    ULONG chars, tail, route, i;
-
-    for (chars = 0; instance[chars]; chars++) {
-    }
-    for (tail = chars; tail && instance[tail - 1] >= '0' && instance[tail - 1] <= '9'; tail--) {
-    }
-    if (tail < 2 || tail == chars || instance[tail - 1] != '-')
-        return 0;
-    for (route = 0; route < tail - 1 && instance[route] != '-'; route++) {
-    }
-    if (route == 0)
-        return 0;
-    for (i = route + 1; i < tail - 1; i++) {
-        if (instance[i] == ':')
-            return tail - 1;
-    }
-    return 0;
-}
-
-#define VW_INSTANCE_CHARS 256
-#define VW_ENUM_CHARS     512
-
-typedef struct VW_DEVNODE {
-    WCHAR Driver[128];
-    WCHAR Path[VW_ENUM_CHARS];
-    union {
-        KEY_BASIC_INFORMATION Key;
-        KEY_VALUE_PARTIAL_INFORMATION Value;
-        ULONG Room[(sizeof(KEY_BASIC_INFORMATION) + VW_INSTANCE_CHARS * sizeof(WCHAR)) / sizeof(ULONG)];
-    } Data;
-} VW_DEVNODE;
-
-static NTSTATUS VwOpenPath(HANDLE *key, const WCHAR *path)
-{
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES attrs;
-
-    RtlInitUnicodeString(&name, path);
-    InitializeObjectAttributes(&attrs, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    return ZwOpenKey(key, KEY_READ, &attrs);
-}
-
-/* Whether the devnode at w->Path has w->Driver as its driver key. */
-static BOOLEAN VwOwnDevnode(VW_DEVNODE *w)
-{
-    UNICODE_STRING name;
-    HANDLE key;
-    NTSTATUS status;
-    const WCHAR *text = (const WCHAR *)w->Data.Value.Data;
-    ULONG got, i, chars;
-
-    if (!NT_SUCCESS(VwOpenPath(&key, w->Path)))
-        return FALSE;
-    RtlInitUnicodeString(&name, L"Driver");
-    status = ZwQueryValueKey(key, &name, KeyValuePartialInformation, &w->Data, sizeof(w->Data), &got);
-    (void)ZwClose(key);
-    if (!NT_SUCCESS(status) || w->Data.Value.Type != REG_SZ)
-        return FALSE;
-    chars = w->Data.Value.DataLength / sizeof(WCHAR);
-    for (i = 0; i < chars && text[i] && VwUpper(text[i]) == VwUpper(w->Driver[i]); i++) {
-    }
-    return (BOOLEAN)(i && !w->Driver[i] && (i == chars || !text[i]));
-}
-
-/* The parent's instance as the system keys its devnode: the last part of
-   its Enum path, found by the driver key that one devnode alone holds.
-   When the bus does not call its instance id unique, the system has
-   qualified it by the parent's path, so it names the socket. Windows' own
-   hub driver on 98 and ME calls "Inst n" unique; the instance is then
-   that one. The bus number is no part of it: on 98 and ME that property
-   changes at every arrival. Returns the characters copied to w->Path. */
-static ULONG VwDevnodeInstance(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, int nt, VW_DEVNODE *w)
-{
-    static const WCHAR prefixNt[] = L"\\Registry\\Machine\\System\\CurrentControlSet\\Enum\\";
-    static const WCHAR prefix9x[] = L"\\Registry\\Machine\\Enum\\";
-    const WCHAR *prefix = nt ? prefixNt : prefix9x;
-    WCHAR *device;
-    HANDLE key;
-    NTSTATUS status;
-    ULONG n, i, index, chars, base = 0;
-
-    if (!NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyDriverKeyName, sizeof(w->Driver), w->Driver, &n)) ||
-        n <= sizeof(WCHAR) || n > sizeof(w->Driver) || n % sizeof(WCHAR) || !w->Driver[0] ||
-        w->Driver[n / sizeof(WCHAR) - 1])
-        return 0;
-    device = VwParentId(lower, BusQueryDeviceID);
-    if (!device)
-        return 0;
-    while (*prefix)
-        w->Path[base++] = *prefix++;
-    for (i = 0; device[i] && base < VW_ENUM_CHARS - VW_INSTANCE_CHARS - 2; i++)
-        w->Path[base++] = device[i];
-    n = device[i];
-    ExFreePool(device);
-    if (n || !i)
-        return 0;
-    w->Path[base] = 0;
-    if (!NT_SUCCESS(VwOpenPath(&key, w->Path)))
-        return 0;
-    w->Path[base++] = '\\';
-    for (index = 0;; index++) {
-        status = ZwEnumerateKey(key, index, KeyBasicInformation, &w->Data, sizeof(w->Data), &n);
-        if (status == STATUS_BUFFER_OVERFLOW || status == STATUS_BUFFER_TOO_SMALL)
-            continue;
-        if (!NT_SUCCESS(status)) {
-            chars = 0;
-            break;
-        }
-        chars = w->Data.Key.NameLength / sizeof(WCHAR);
-        if (chars > VW_INSTANCE_CHARS)
-            continue;
-        for (i = 0; i < chars; i++)
-            w->Path[base + i] = w->Data.Key.Name[i];
-        w->Path[base + chars] = 0;
-        if (chars && VwOwnDevnode(w)) {
-            for (i = 0; i < chars; i++)
-                w->Path[i] = (WCHAR)VwUpper(w->Path[base + i]);
-            break;
-        }
-    }
-    (void)ZwClose(key);
-    return chars;
-}
-
-/* The place of an adapter without a readable serial string. One source
-   alone, in this order, and its tag, go into the hash: a mixture would
-   change whenever one part did. The tags are part of the released
-   identity. The bus's id of a device with a serial string can be that
-   string, which this driver failed to read, so serial skips the route.
-   Returns the source's name, NULL when there is none. */
-#define VW_SOURCE_ROUTE   4
-#define VW_SOURCE_DEVNODE 5
-
-static const char *VwPlace(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, int serial, int nt,
-                           ULONG *first, ULONG *second)
-{
-    WCHAR *instance = serial ? NULL : VwParentId(lower, BusQueryInstanceID);
-    VW_DEVNODE *w;
-    ULONG chars = 0, source = VW_SOURCE_ROUTE;
-
-    if (instance) {
-        chars = VwQualifiedRoute(instance);
-        if (chars) {
-            VwHash(first, second, &source, sizeof(source));
-            VwHash(first, second, instance, chars * sizeof(WCHAR));
-        }
-        ExFreePool(instance);
-        if (chars)
-            return "route";
-    }
-    w = (VW_DEVNODE *)ExAllocatePoolWithTag(PagedPool, sizeof(*w), VW_TAG);
-    if (!w)
-        return NULL;
-    chars = VwDevnodeInstance(parent, lower, nt, w);
-    if (chars) {
-        source = VW_SOURCE_DEVNODE;
-        VwHash(first, second, &source, sizeof(source));
-        VwHash(first, second, w->Path, chars * sizeof(WCHAR));
-    }
-    ExFreePool(w);
-    return chars ? "devnode" : NULL;
-}
-
-static ULONGLONG VwNextSession(void)
-{
-    ULONGLONG base, session;
-
-    for (;;) {
-        VwLock();
-        base = KeQueryInterruptTime() & ~(ULONGLONG)VW_SESSION_MASK;
-        if (base > VwSession) {
-            session = VwSession = base;
-            VwUnlock();
-            return session;
-        }
-        if ((VwSession & VW_SESSION_MASK) != VW_SESSION_MASK) {
-            session = ++VwSession;
-            VwUnlock();
-            return session;
-        }
-        VwUnlock();
-        RdcuSrVwSleep(1);
-    }
-}
+#endif /* RDCUSR_HAS_VCOMM */
 
 void RdcuSrVwIdentity(PDEVICE_OBJECT parent, PDEVICE_OBJECT lower, RDCUCL_DEV *dev,
                       const RDCUSR_PORT_INFO *info, int mosChannels, int nt, WCHAR *id)
 {
-    static const WCHAR hex[] = L"0123456789ABCDEF";
-    union {
-        WCHAR Align;
-        UCHAR String[256];
-    } data;
-    const char *source;
-    ULONG n = 0, i, first = 2166136261UL, second = 5381;
-    BOOLEAN locationFallback;
-
-    id[0] = 0;
-    if (info->SerialIndex) {
-        n = VwString(dev, info->SerialIndex, data.String);
-        if (!n)
-            n = VwString(dev, info->SerialIndex, data.String);
-    }
-    locationFallback = (BOOLEAN)(info->SerialIndex && !n);
-    if (!n || mosChannels)
-        first ^= ((ULONG)info->Vendor << 16) | info->Product;
-    if (n) {
-        VwHash(&first, &second, data.String + 2, n);
-    } else {
-        source = VwPlace(parent, lower, locationFallback, nt, &first, &second);
-        if (!source) {
-            ULONGLONG session = VwNextSession();
-            ULONG address = (ULONG)(ULONG_PTR)parent;
-            LARGE_INTEGER now;
-            ULONGLONG clock;
-
-            KeQuerySystemTime(&now);
-            clock = (ULONGLONG)now.QuadPart;
-            /* Keep the full clock and counter so neither can cancel the other. */
-            address ^= (ULONG)clock;
-            for (i = 0; i < 16; i++, clock >>= 4, session >>= 4) {
-                id[16 - i] = hex[(ULONG)clock & 15];
-                id[32 - i] = hex[(ULONG)session & 15];
-            }
-            for (i = 0; i < 8; i++, address >>= 4)
-                id[40 - i] = hex[address & 15];
-            id[0] = RDCUSR_WD_SESSION_ID;
-            id[RDCUSR_WD_ADAPTER_ID_CHARS - 1] = 0;
-            if (locationFallback)
-                RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrvw: USB serial unreadable, using session identity\n");
-            return;
-        }
-        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrvw: %s, using %s identity %08lx%08lx\n",
-                    locationFallback ? "USB serial unreadable" : "no USB serial", source, first, second);
-    }
-    for (i = 0; i < 8; i++) {
-        id[7 - i] = hex[first & 15];
-        id[15 - i] = hex[second & 15];
-        first >>= 4;
-        second >>= 4;
-    }
-    id[16] = 0;
+    (void)RdcuSrIdentity(parent, lower, dev, info, mosChannels, nt, id, NULL);
 }
 
 long RdcuSrVwArrived(void *Fe, PDEVICE_OBJECT Fdo, PDEVICE_OBJECT Pdo,
@@ -1021,10 +737,12 @@ long RdcuSrVwArrived(void *Fe, PDEVICE_OBJECT Fdo, PDEVICE_OBJECT Pdo,
             other->Parent = Fe;
             other->Info = *Info;
             other->MinPort = MinPort;
+#if RDCUSR_HAS_VCOMM
             if (other->Named) {
                 other->Named = FALSE;
                 (void)VwNameChild(other);
             }
+#endif
             other->Published = (BOOLEAN)!Nt;
             VwUnlock();
             if (!Nt)
@@ -1124,11 +842,13 @@ static BOOLEAN VwRetire(VW_CHILD_DEV **link, int final)
 {
     VW_CHILD_DEV *child = *link;
 
+#if RDCUSR_HAS_VCOMM
     if (child->Parent && !child->Nt && child->Named) {
         RdcuSrVpChildGone(child->Info.Port);
         VwForgetSessionName(child);
         (void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", child->MapName);
     }
+#endif
     child->Parent = NULL;
     child->Published = FALSE;
     if (child->Reported && !(final && child->Removed))
@@ -1349,8 +1069,11 @@ static void VwStopChild(VW_CHILD_DEV *child, int removed)
         if (child->Named)
             VwStopNt(child);
     } else {
+#if RDCUSR_HAS_VCOMM
         RdcuSrVpChildStopped(child->Info.Port, removed);
+#endif
     }
+    (void)removed;
 }
 
 static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOLEAN *remove)
@@ -1363,12 +1086,14 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
 
     VwLock();
     VwWaitStopped(child);
+#if RDCUSR_HAS_VCOMM
     if (child->Parent && !child->Nt && (sl->MinorFunction == IRP_MN_QUERY_ID ||
                          sl->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS ||
                          sl->MinorFunction == IRP_MN_QUERY_CAPABILITIES ||
                          sl->MinorFunction == IRP_MN_QUERY_DEVICE_TEXT ||
                          sl->MinorFunction == IRP_MN_START_DEVICE))
         named = VwNameChild(child);
+#endif
     switch (sl->MinorFunction) {
     case IRP_MN_QUERY_ID:
         switch (sl->Parameters.QueryId.IdType) {
@@ -1425,10 +1150,12 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
             break;
         }
         status = named;
+#if RDCUSR_HAS_VCOMM
         if (NT_SUCCESS(status)) {
             child->Removed = FALSE;
             RdcuSrVpChildStarted(child->Info.Port);
         }
+#endif
         break;
     case IRP_MN_QUERY_REMOVE_DEVICE:
     case IRP_MN_CANCEL_REMOVE_DEVICE:
@@ -1437,8 +1164,10 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
                      sl->MinorFunction == IRP_MN_QUERY_REMOVE_DEVICE) ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
             break;
         }
+#if RDCUSR_HAS_VCOMM
         status = !child->Parent || RdcuSrVpQueryPnp(child->Info.Port, 0,
                   sl->MinorFunction == IRP_MN_QUERY_REMOVE_DEVICE) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+#endif
         break;
     case IRP_MN_REMOVE_DEVICE:
         child->Fdo = NULL;
@@ -1478,8 +1207,10 @@ static NTSTATUS VwPnp(VW_CHILD_DEV *child, PIRP irp, PIO_STACK_LOCATION sl, BOOL
                      sl->MinorFunction == IRP_MN_QUERY_STOP_DEVICE) ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
             break;
         }
+#if RDCUSR_HAS_VCOMM
         status = !child->Parent || RdcuSrVpQueryPnp(child->Info.Port, 1,
                   sl->MinorFunction == IRP_MN_QUERY_STOP_DEVICE) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+#endif
         break;
     case IRP_MN_STOP_DEVICE:
         if (child->Parent)
@@ -1602,6 +1333,7 @@ int RdcuSrVwRequest(void *Device, void *Request, long *Status)
     return 1;
 }
 
+#if RDCUSR_HAS_VCOMM
 static void VwLeaving(void *Fe, RDCUSR_PORT *Port)
 {
     (void)Fe;
@@ -1613,6 +1345,7 @@ static void VwLeft(void *Fe, RDCUSR_PORT *Port)
     (void)Fe;
     RdcuSrVpLeft(Port);
 }
+#endif
 
 /* A wait of ms at PASSIVE_LEVEL, outside interrupt time. */
 void RdcuSrVwSleep(unsigned long ms)
@@ -1623,4 +1356,6 @@ void RdcuSrVwSleep(unsigned long ms)
     (void)KeDelayExecutionThread(KernelMode, FALSE, &due);
 }
 
+#if RDCUSR_HAS_VCOMM
 const RDCUSR_WD_SIDE RdcuSrVxSide = { "vcomm", VwBegin, RdcuSrVwRequest, NULL, VwLeaving, VwLeft, 1 };
+#endif

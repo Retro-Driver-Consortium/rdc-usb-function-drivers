@@ -6,9 +6,9 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1 (0.2.0.0), 2026-12-21
+Release 1 (0.2.1.0), 2026-12-23
 
-Every INF carries the shared version `0.2.0.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.2.0.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF carries the shared version `0.2.1.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.2.1.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -25,7 +25,7 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 | Mass storage, `rdcumsc.sys` | Windows 98 Second Edition without NUSB for mass storage class devices. Windows 98 Second Edition and ME for Realtek USB card readers 0BDA:0129, 0BDA:0139 and 0BDA:0140 through `rdcurtsm.inf` |
 | UAS, `rdcuas.sys` | On Windows 98 Second Edition and Windows ME, the driver exposes disk units through the I/O Supervisor. On Windows 2000 and later, x86 and x64, the system's own disk and CD drivers bind the units. Windows 8 and later have their own UAS driver |
 | Game pads, `rdcupad.sys` | Windows 98 Second Edition, ME and 2000, and XP and Vista in 32 and 64 bits |
-| Serial ports, `rdcuser.sys` | Windows 98 first edition, Second Edition and ME (VCOMM), and Windows 2000 and XP x86 |
+| Serial ports, `rdcuser.sys` | Windows 98 first edition, Second Edition and ME (VCOMM), Windows 2000 and XP x86, and Windows XP x64 and 64-bit Windows Vista and 7 |
 | Audio, `rdcuaud.sys` (experimental) | Windows 98 SE and ME, Windows 2000 to 10 x86, and Windows XP to 10 x64. Windows 10 uses the manual model. |
 | MIDI, `rdcumidi.sys` | Windows 98 Second Edition and later, x86 and x64 |
 | Printers, `rdcuprn.sys` and `rdcuprmn.dll` | Windows 98 Second Edition; Windows ME uses `rdcuprnm.inf` with its own `usbprint.sys` |
@@ -36,6 +36,13 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.2.1.0
+
+- Windows NT 3.1 to 4.0: a USB CD or DVD drive gets a drive letter when the USB driver starts after Windows, also when the PC has no other CD drive.
+- **64-bit Windows, USB serial adapters.** They now also work on Windows XP x64 and 64-bit Windows Vista and 7. The files are in `serial/nt-x64/`. Vista and 7 need Test Mode.
+- **Windows NT 3.1 to 4.0 (with rdc-winwdm), USB serial ports keep their COM numbers.** An adapter that is unplugged and plugged in again gets the same COM number, and the number stays reserved for it while it is away.
+- **USB serial ports use less memory.** CDC-ACM ports, and on Windows 95, 98 and ME all ports except FTDI ones, now set aside only one USB packet for each read. `RdcUsbSerialRxSize` has no effect on them.
 
 ### Release 0.2.0.0
 
@@ -226,7 +233,7 @@ The parts of the package not tried when the release was made are listed in `docs
 
 ## Other later-release support
 
-- On Windows 95 and Windows NT 3.1 to 4.0, rdc-winwdm loads the storage and HID drivers, and on Windows NT 3.1 to 4.0 the serial driver. The storage driver also serves drives the bus presents as UAS. Serial assigns the lowest free COM number on each arrival on Windows NT.
+- On Windows 95 and Windows NT 3.1 to 4.0, rdc-winwdm loads the storage and HID drivers, and on Windows NT 3.1 to 4.0 the serial driver. The storage driver also serves drives the bus presents as UAS. On Windows NT a serial adapter keeps its COM number; a new one gets the lowest free number.
 - **A HID class for Windows 95 and NT 3.1 to 4.0.** `HIDCLASS.SYS` gives those systems the HID class they lack, and `rdcuhdu.sys` drives USB HID devices on it. On Windows NT 3.1 to 4.0 a USB keyboard and pointer reach the system's own keyboard and mouse class drivers; on Windows 95 keys go to VKD and pointer events to VMOUSE. See [HID class stand-in](hid-class-stand-in.md) for its settings and limits.
 - The rdc-winwdm stream class, NDIS host, WPA and WDM 1.20 supplements are for a later release.
 

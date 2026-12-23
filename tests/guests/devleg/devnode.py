@@ -197,10 +197,92 @@ goto :eof
 '''
 
 
+# --hid-status (98 SE): the second HID device, which Windows' own HID minidriver takes by its class, and the reader of
+# the HID class stand-in's status record (tests/guests/winwdm/rdcuhcrd.c), which must find none.
+HID1_ID = "VID_0627&PID_0001"
+HID1_HWID = "USB\\" + HID1_ID           # with its bus: the HID node below the device carries the same ids
+HID1_SERVICE = "rdcuhdu"
+HID2 = {"driver": "usb-wacom-tablet", "id": "e0dev2", "bus": "x1.0", "port": "2"}
+HID2_ID = "VID_056A&PID_0000"
+HID2_DRIVER = "hidusb.sys"
+# HIDCLASS.SYS of Windows 98 SE (4.10.2222), in bytes; a build of the stand-in is over 47,000.
+HID_CLASS_SIZE = 23520
+HID_PACKAGE = ("RDCUHDT.INF", "RDCUHDU.SYS", "RDCUHCRD.EXE")
+HID_READER = "RDCUHCRD.EXE"
+# Reads E0CM's tree: each device's USB node, the driver its key names and the HID nodes below it, and the size of the
+# class file on the disk. Exit 0 once the first device (argument "first") or both ("both") have started, one instance
+# of each, under its own minidriver and with a started HID node below it.
+HID_QUERY = r'''On Error Resume Next
+Dim shell, fso, f, name, size, p, id, key, drv, k, cur, level, depth, st, started
+Dim want(1), need(1), seen(1), bound(1), child(1)
+seen(0) = 0
+seen(1) = 0
+want(0) = "USB\@HWID1@"
+need(0) = "@DRIVER@"
+want(1) = "USB\@HWID2@"
+need(1) = "@DRIVER2@"
+cur = -1
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+Err.Clear
+Set f = fso.OpenTextFile(WScript.Arguments(0), 1)
+If Err.Number <> 0 Then WScript.Quit 2
+Do Until f.AtEndOfStream
+    p = Split(f.ReadLine, "|")
+    If UBound(p) >= 4 Then
+        depth = CInt(Trim(p(0)))
+        id = UCase(Trim(p(3)))
+        started = False
+        If Left(Trim(p(1)), 7) = "status=" And Trim(p(2)) = "problem=0" Then
+            Err.Clear
+            st = CLng("&H" & Replace(Mid(Trim(p(1)), 8), "0x", "", 1, 1, 1))
+            If Err.Number = 0 Then
+                If (st And 8) <> 0 Then started = True
+            End If
+        End If
+        If cur >= 0 Then
+            If depth <= level Then cur = -1
+        End If
+        If cur >= 0 Then
+            If started And Left(id, 4) = "HID\" Then
+                child(cur) = True
+                WScript.Echo "CHILD|" & id
+            End If
+        Else
+            For k = 0 To 1
+                If Left(id, Len(want(k))) = UCase(want(k)) Then
+                    cur = k
+                    seen(k) = seen(k) + 1
+                    level = depth
+                    key = ""
+                    drv = ""
+                    key = shell.RegRead("HKLM\Enum\" & id & "\Driver")
+                    drv = shell.RegRead("HKLM\System\CurrentControlSet\Services\Class\" & key & "\NTMPDriver")
+                    WScript.Echo "HID|" & id & "|" & drv
+                    If started And LCase(drv) = LCase(need(k)) Then bound(k) = True
+                End If
+            Next
+        End If
+    End If
+Loop
+f.Close
+name = fso.GetSpecialFolder(0) & "\SYSTEM32\DRIVERS\HIDCLASS.SYS"
+Err.Clear
+size = fso.GetFile(name).Size
+If Err.Number = 0 Then WScript.Echo "CLASS|" & size
+WScript.Echo "QUERY|OK"
+If seen(0) = 1 And bound(0) And child(0) Then
+    If WScript.Arguments(1) = "first" Then WScript.Quit 0
+    If seen(1) = 1 And bound(1) And child(1) Then WScript.Quit 0
+End If
+WScript.Quit 1
+'''
+
+
 def guest_files(system="xp", hwid="VID_0525&PID_A4A2", service="usb_rndisx", infs=("rig.inf",), binding="(RDC)",
-                inbox=False):
+                inbox=False, hid_status=False):
     if system in ("98se", "me"):
-        return guest_9x(hwid, service, infs, binding, inbox)
+        return guest_9x(hwid, service, infs, binding, inbox, hid_status)
     text = r'''@echo off
 setlocal EnableExtensions
 set "XC=%~1"
@@ -300,7 +382,7 @@ def query_text(service, binding):
     return QUERY.replace('@SERVICE@', service).replace('@BINDING@', binding.replace('"', '""'))
 
 
-def guest_9x(hwid, service, infs, binding, inbox=False):
+def guest_9x(hwid, service, infs, binding, inbox=False, hid_status=False):
     text = r'''@echo off
 set XC=%1
 set XL=C:\E0
@@ -320,7 +402,7 @@ goto off
 echo E0 PHASE 2 plug>COM1
 echo E0 WANT plug dev>COM1
 @WAIT@
-call %XC%:\E0SEND.BAT tree %XL%\TREE.TXT
+@HID2@call %XC%:\E0SEND.BAT tree %XL%\TREE.TXT
 call %XC%:\E0SEND.BAT nodes %XL%\NODE.TXT
 echo E0 EXIT tree %XTRC% >COM1
 echo E0 WANT unplug dev>COM1
@@ -336,7 +418,7 @@ echo E0 END already>COM1
 echo E0 POWEROFF>COM1
 rundll32.exe shell32.dll,SHExitWindowsEx 5
 '''
-    def snapshot(tag):
+    def snapshot(tag, query='DEVQ.VBS "@HWID@" 9x %XL%\\TREE.TXT >%XL%\\NODE.TXT'):
         return (r'''%XC%:\E0CM.EXE tree >%XL%\TREE.TXT
 if errorlevel 1 goto bad@TAG@
 set XTRC=0
@@ -344,13 +426,40 @@ goto good@TAG@
 :bad@TAG@
 set XTRC=1
 :good@TAG@
-cscript //nologo %XC%:\DEVQ.VBS "@HWID@" 9x %XL%\TREE.TXT >%XL%\NODE.TXT
-''').replace('@TAG@', tag)
+cscript //nologo %XC%:\@QUERY@
+''').replace('@TAG@', tag).replace('@QUERY@', query)
     # Unrolled bounded waits also work under COMMAND.COM.
     wait = snapshot('tree')
     for i in range(42):
         wait += 'if not errorlevel 1 goto have\ncall %XC%:\\E0NAP.BAT x\n' + snapshot('w%d' % i)
     wait += ':have\n'
+    second = ''
+    if hid_status:
+        # The second device once the first is served, so that its wizard does not hold back the first's HID node;
+        # the reader only with both served, so that the tree sent is the one it ran on. Few queries, 30 s apart:
+        # each starts programs whose task bar buttons change the screen, and the rig answers a wizard only on a
+        # screen that has stood still.
+        ask = 'HIDQ.VBS %XL%\\TREE.TXT @WHICH@ >%XL%\\HIDQ.TXT'
+        wait = ''
+        for i in range(20):
+            second += snapshot('f%d' % i, ask.replace('@WHICH@', 'first'))
+            second += 'if not errorlevel 1 goto first1\ncall %XC%:\\E0NAP.BAT xxx\n'
+        second += ('echo E0 NOTE hid-status first device not served>COM1\n'
+                   'goto read2\n'
+                   ':first1\n'
+                   'echo E0 WANT plug dev2>COM1\n')
+        for i in range(40):
+            second += 'call %XC%:\\E0NAP.BAT xxx\n' + snapshot('v%d' % i, ask.replace('@WHICH@', 'both'))
+            second += 'if not errorlevel 1 goto have2\n'
+        second += ('echo E0 NOTE hid-status not ready>COM1\n'
+                   'goto read2\n'
+                   ':have2\n'
+                   'C:\\DEVPKG\\' + HID_READER + ' 5 >%XL%\\HS.TXT\n'
+                   'call %XC%:\\E0SEND.BAT hs %XL%\\HS.TXT\n'
+                   ':read2\n'
+                   # the first device's inventory from the last tree taken, the accepted one where both are served
+                   'cscript //nologo %XC%:\\DEVQ.VBS "@HWID@" 9x %XL%\\TREE.TXT >%XL%\\NODE.TXT\n'
+                   'call %XC%:\\E0SEND.BAT hidq %XL%\\HIDQ.TXT\n')
     remove = ''
     for i in range(12):
         remove += 'call %XC%:\\E0NAP.BAT x\n' + snapshot('r%d' % i)
@@ -364,4 +473,8 @@ cscript //nologo %XC%:\DEVQ.VBS "@HWID@" 9x %XL%\TREE.TXT >%XL%\NODE.TXT
                   'if errorlevel 1 goto stagebad']
     if inbox:
         stage = [r'echo Using the inbox driver>%XL%\STAGE.TXT']
-    return {"E0LEG.BAT": text.replace('@STAGE@', '\n'.join(stage)).replace('@WAIT@', wait).replace('@REMOVE@', remove).replace('@HWID@', hwid).replace('@SERVICE@', service), "DEVQ.VBS": query_text(service, binding)}
+    files = {"E0LEG.BAT": text.replace('@STAGE@', '\n'.join(stage)).replace('@WAIT@', wait).replace('@HID2@', second).replace('@REMOVE@', remove).replace('@HWID@', hwid).replace('@SERVICE@', service), "DEVQ.VBS": query_text(service, binding)}
+    if hid_status:
+        files["HIDQ.VBS"] = (HID_QUERY.replace('@HWID1@', HID1_ID).replace('@DRIVER@', HID1_SERVICE + '.sys')
+                             .replace('@HWID2@', HID2_ID).replace('@DRIVER2@', HID2_DRIVER))
+    return files

@@ -10,17 +10,31 @@
 # test's small kernel (tests\host\srntk) with a WDM host, a platform answer
 # and a serial core of the test's. Built with MSVC 6.0 (x86: /W4 /WX, as C
 # with /Za, unoptimized and with /O2) and with Open Watcom 2's wcl386; run on
-# the build host; then the altered copies, each of which must fail. No
-# amd64 leg: both sides are x86 alone (questions 708 and 728). The registry
-# publisher in rdcusrvx.c uses fake VMM services here. The driver build
-# compiles the int 20h wrappers and checks the layouts against vcomm.h.
+# the build host; then the altered copies, each of which must fail. The
+# registry publisher in rdcusrvx.c uses fake VMM services here. The driver
+# build compiles the int 20h wrappers and checks the layouts against
+# vcomm.h.
+#
+# The amd64 leg (wdk64; record 0038, section 13): rdcusrtn and rdcusrwt
+# built with WDK 7.1's amd64 compiler (/W4 /WX, /O2) as the amd64 image is,
+# with no VCOMM unit (rdcusrvw.c's VCOMM part, rdcusrvp.c, rdcusrpd.c and
+# rdcusrvx.c are not in it) and no WDMHOST, the test's VCOMM and named-device
+# checks left out with them and its request checks run on native Ports
+# children, its pool, devices and requests above 4 GB; then its own altered
+# copies ($Mutants64), each of which must fail on that leg.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test-srnt.ps1
-#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>]
+#       [-NoMutants] [-AlterJobs <n>] [-Rebuild] [-Out <dir>] [-Compiler msvc6,ow,wdk64]
 #
-# Every test is built at every run. Exit 0 when each test built with no warning
-# and passed and every altered copy was caught; 1 otherwise. Without WATCOM
-# that leg is not run and the run says so.
+# -Compiler picks the legs (all three when not given); the x86 altered copies run
+# with msvc6, the amd64 ones with wdk64. Every test is built at every run.
+# Exit 0 when each test built with no warning and passed and every altered
+# copy was caught; 1 otherwise. Without WATCOM or RDCU_WDK71 (else
+# tools\WinDDK71) that leg is not run and the run says so; it exits 1 when
+# -Compiler named that leg. MSVC 6.0 is
+# needed only by the msvc6 legs and the x86 altered copies: without it they
+# are not run, the run says so and exits 1, and the ow and wdk64 legs still
+# run. A leg left out by -Compiler is named as not run.
 #
 # Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
 
@@ -30,11 +44,17 @@ param(
     [switch]$NoMutants,
     [string]$Out = "",
     [int]$AlterJobs = 0,
+    [string[]]$Compiler = @("msvc6", "ow", "wdk64"),
     [hashtable[]]$MutantRecipes
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version 2.0
+$Named = $PSBoundParameters.ContainsKey("Compiler")   # a named leg must run
+# -File gives "msvc6,ow" as one word: split it, then hold it to the three.
+$Compiler = @($Compiler | ForEach-Object { $_ -split "," } | Where-Object { $_ -ne "" })
+if ($Compiler.Count -eq 0) { Write-Host "test-srnt.ps1: -Compiler names no leg"; exit 1 }
+foreach ($c in $Compiler) { if (@("msvc6", "ow", "wdk64") -notcontains $c) { Write-Host "test-srnt.ps1: -Compiler $c is not msvc6, ow or wdk64"; exit 1 } }
 $Root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 . (Join-Path $PSScriptRoot "host-test-manifest.ps1")
 # The altered copies run on -AlterJobs workers (altpar.ps1): half the processors, at most 4, when not given; 1 runs them one after another.
@@ -43,6 +63,8 @@ $AltJobs = Get-AlterJobs $AlterJobs
 # Kits: RDCU_MSVC6 and WATCOM win when set; else tools\MSVC600 or tools\msvc6, and tools\watcom.
 if (-not $env:RDCU_MSVC6) { foreach ($kitName in @("MSVC600", "msvc6")) { $kitDir = Join-Path $Root "tools\$kitName"; if (Test-Path -LiteralPath (Join-Path $kitDir "VC98\BIN\CL.EXE")) { $env:RDCU_MSVC6 = $kitDir; break } } }
 if (-not $env:WATCOM) { $kitDir = Join-Path $Root "tools\watcom"; if (Test-Path -LiteralPath $kitDir) { $env:WATCOM = $kitDir } }
+# RDCU_WDK71 wins when set; else tools\WinDDK71.
+if (-not $env:RDCU_WDK71) { $kitDir = Join-Path $Root "tools\WinDDK71"; if (Test-Path -LiteralPath (Join-Path $kitDir "bin\x86\amd64\cl.exe")) { $env:RDCU_WDK71 = $kitDir } }
 if ($Out -eq "") { $Out = Join-Path $Root "out\srnt-test" }
 $Out = Resolve-HostTestOut $Out
 $Serial = Join-Path $Root "src\class\serial"
@@ -50,17 +72,43 @@ $Adapt = Join-Path $Root "src\adapt"
 $Common = Join-Path $Root "src\common"
 $Inc = Join-Path $Root "src\include"
 $KFake = Join-Path $Root "tests\host\srntk"
-$Units = @{ "rdcusrnp.c" = $Serial; "rdcusrac.c" = $Serial; "rdcusrwd.c" = $Serial; "rdcusrnt.c" = $Serial; "rdcuclut.c" = $Common;
+$Units = @{ "rdcusrnp.c" = $Serial; "rdcusrac.c" = $Serial; "rdcusrwd.c" = $Serial; "rdcusrnt.c" = $Serial; "rdcusrid.c" = $Serial; "rdcuclut.c" = $Common;
            "rdcusrvx.c" = $Serial; "rdcusrvp.c" = $Serial; "rdcusrpd.c" = $Serial; "rdcusrvw.c" = $Serial }
 $Tests = @(
     @{ Name = "rdcusrtn"; Src = (Join-Path $Root "tests\host\rdcusrtn.c"); Units = @("rdcusrnp.c", "rdcusrac.c") },
     @{ Name = "rdcusrvt"; Src = (Join-Path $Root "tests\host\rdcusrvt.c"); Units = @("rdcusrvp.c", "rdcusrac.c", "rdcusrpd.c") },
-    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c", "rdcusrpd.c", "rdcusrvx.c") }
+    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrid.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c", "rdcusrvp.c", "rdcusrpd.c", "rdcusrvx.c") }
+)
+# The amd64 image's units: the NT side and its children, no VCOMM unit.
+$Tests64 = @(
+    @{ Name = "rdcusrtn"; Src = (Join-Path $Root "tests\host\rdcusrtn.c"); Units = @("rdcusrnp.c", "rdcusrac.c") },
+    @{ Name = "rdcusrwt"; Src = (Join-Path $Root "tests\host\rdcusrwt.c"); Units = @("rdcusrwd.c", "rdcusrnt.c", "rdcusrid.c", "rdcusrnp.c", "rdcusrac.c", "rdcuclut.c", "rdcusrvw.c") }
+)
+# The amd64 leg's altered copies: faults of the amd64 image alone, each of
+# which the x86 legs would pass and the amd64 leg must catch by its check.
+$Mutants64 = @(
+    @{ Name = "amd64-nt-side-x86-only"; File = "rdcusrwd.c";
+       Old = "#if RDCUSR_HAS_NT_SIDE`r`n    if (nt && !vmm) {"; New = "#if defined(_X86_)`r`n    if (nt && !vmm) {";
+       Expected = "the NT side is chosen on NT" },
+    @{ Name = "amd64-no-native-children"; File = "rdcusrwd.c";
+       Old = "#define WdNativeNtPnp(path) ((void)(path), (BOOLEAN)TRUE)";
+       New = "#define WdNativeNtPnp(path) ((void)(path), (BOOLEAN)FALSE)";
+       Expected = "the amd64 image makes native Ports children" },
+    @{ Name = "amd64-relations-truncated"; File = "rdcusrvw.c";
+       Old = "    Irp->IoStatus.Information = (ULONG_PTR)rel;";
+       New = "    Irp->IoStatus.Information = (ULONG)(ULONG_PTR)rel;";
+       Expected = "the bus relations are the pool block the side made" },
+    @{ Name = "amd64-asks-for-vcomm-switch"; File = "rdcusrwd.c";
+       Old = "#if RDCUSR_HAS_VCOMM`r`n        /* the amd64 image has no VCOMM side";
+       New = "#if 1`r`n        /* the amd64 image has no VCOMM side";
+       Expected = "the amd64 image never asks for RdcUsbSerialVcomm" }
 )
 
+# MSVC 6.0 is needed by the msvc6 legs and the x86 altered copies only; the
+# ow and wdk64 legs run without it.
 $m = $env:RDCU_MSVC6
-if (-not $m) { Write-Host "test-srnt.ps1: RDCU_MSVC6 not set"; exit 1 }
-if (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { Write-Host "test-srnt.ps1: no MSVC 6.0 at $m"; exit 1 }
+$NoMsvc6 = ""
+if (-not $m) { $NoMsvc6 = "RDCU_MSVC6 not set" } elseif (-not (Test-Path -LiteralPath "$m\VC98\BIN\CL.EXE")) { $NoMsvc6 = "no MSVC 6.0 at $m" }
 
 # Each altered copy: a name, its file, the fragment and its replacement.
 $Mutants = @(
@@ -90,7 +138,7 @@ $Mutants = @(
        Expected = "native fallback skips COM5 held by an unstarted RDC child" },
     @{ Name = "nt-fallback-retries-dos-collision"; File = "rdcusrnt.c";
        Old = "        AcNotePortNumber(choice, m, 0);";
-       New = "        if (!choice->Kept) AcNotePortNumber(choice, m, 0);";
+       New = "        if (!choice->Kept || p->Fdo == NULL) AcNotePortNumber(choice, m, 0);";
        Expected = "native fallback skips the rejected installer number after the DOS link disappears" },
     @{ Name = "nt-session-fallback-leaves-installer-names"; File = "rdcusrvw.c";
        Old = "        else if (child->RepairNames || (installed && number != installed)) {";
@@ -112,15 +160,15 @@ $Mutants = @(
        Old = "        if (!Nt)`r`n            RdcuClUtLog(RDCUCL_UT_ERR, ";
        New = '        if (!Nt) { (void)RdcuVxAddPort(0x0C, ""); } if (!Nt) RdcuClUtLog(RDCUCL_UT_ERR, ';
        Expected = "repeated PDO allocation failure makes no VCOMM registration attempt" },
-    @{ Name = "serial-single-channel-mixes-vid-pid"; File = "rdcusrvw.c";
+    @{ Name = "serial-single-channel-mixes-vid-pid"; File = "rdcusrid.c";
        Old = "    if (!n || mosChannels)";
        New = "    if (info->Vendor || !n || mosChannels)";
        Expected = "single-channel child ID matches the pre-upgrade serial hash and interface" },
-    @{ Name = "serial-child-reuses-session-identity"; File = "rdcusrvw.c";
+    @{ Name = "serial-child-reuses-session-identity"; File = "rdcusrid.c";
        Old = "        if (!source) {";
        New = "        if (!source && !first) {";
        Expected = "adapters without stable location never reuse a removed or live child identity" },
-    @{ Name = "serial-session-uses-boot-time"; File = "rdcusrvw.c";
+    @{ Name = "serial-session-uses-boot-time"; File = "rdcusrid.c";
        Old = "            clock = (ULONGLONG)now.QuadPart;";
        New = "            clock = KeQueryInterruptTime(); if (!now.QuadPart) clock = 0;";
        Expected = "absolute time distinguishes reboots with the same uptime and parent address" },
@@ -233,6 +281,14 @@ $Mutants = @(
        Old = "        RdcuPdLogRefusal(&why);";
        New = "        (void)why;";
        Expected = "RdcuPdLoadEntry() == 0 && g_stubWhy.Reason == RDCUSR_VP_PAGE" },
+    @{ Name = "serial-child-retired-instance-stays-reserved"; File = "rdcusrvw.c";
+       Old = '            if (*a == *b)';
+       New = '            if (*a == *b && other->Parent)';
+       Expected = "a retired PDO waiting for REMOVE reserves the instance" },
+    @{ Name = "serial-child-uses-legacy-bus-in-hash"; File = "rdcusrid.c";
+       Old = '        if (!source) {';
+       New = '        if (!source && NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyLegacyBusType, sizeof(data), &data, &n))) { IdHash(&first, &second, &data, n); source = "legacy"; } if (!source) {';
+       Expected = "legacy bus type alone uses distinct session identities" },
     @{ Name = "serial-child-reuses-retired-instance"; File = "rdcusrvw.c";
        Old = '            if (*a == *b)';
        New = '            if (*a == *b && !other->Removed && other->Parent)';
@@ -247,11 +303,11 @@ $Mutants = @(
     @{ Name = "serial-child-query-keeps-admission-open"; File = "rdcusrnt.c";
        Old = 'p->Admit != NT_ADMIT_OPEN || p->Queries';
        New = 'p->Admit != NT_ADMIT_OPEN' },
-    @{ Name = "serial-child-identity-skips-retry"; File = "rdcusrvw.c";
-       Old = "        if (!n)`r`n            n = VwString(dev, info->SerialIndex, data.String);";
+    @{ Name = "serial-child-identity-skips-retry"; File = "rdcusrid.c";
+       Old = "    if (!bytes)`r`n        bytes = IdString(dev, index, data);";
        New = "";
        Expected = 'the USB serial string is read once per binding' },
-    @{ Name = "serial-child-unreadable-identity"; File = "rdcusrvw.c";
+    @{ Name = "serial-child-unreadable-identity"; File = "rdcusrid.c";
        Old = '    locationFallback = (BOOLEAN)(info->SerialIndex && !n);';
        New = '    locationFallback = (BOOLEAN)(info->SerialIndex && !n); if (locationFallback) return;';
        Expected = 'an unreadable USB serial string allows parent START' },
@@ -266,7 +322,7 @@ $Mutants = @(
     @{ Name = "serial-child-admits-create-before-persistence"; File = "rdcusrnt.c";
        Old = "        if (Fdo == NULL)`r`n"; New = ""; Expected = "CREATE is closed during the PortName write" },
     @{ Name = "serial-child-replaces-saved-com-on-link-error"; File = "rdcusrnt.c";
-       Old = "        if (st != STATUS_OBJECT_NAME_COLLISION)`r`n            return st;`r`n";
+       Old = "        if (st != STATUS_OBJECT_NAME_COLLISION)`r`n            break;`r`n";
        New = ""; Expected = "a link allocation error preserves the saved COM number" },
     @{ Name = "serial-child-publishes-new-pdo-early"; File = "rdcusrvw.c";
        Old = '    child->Published = (BOOLEAN)!Nt;'; New = '    child->Published = TRUE;';
@@ -286,7 +342,7 @@ $Mutants = @(
        Old = '        return Nt ? status : STATUS_SUCCESS;';
        New = '        return STATUS_SUCCESS;';
        Expected = "PDO allocation failure fails parent START" },
-    @{ Name = "serial-child-uses-legacy-bus-as-location"; File = "rdcusrvw.c";
+    @{ Name = "serial-child-uses-legacy-bus-as-location"; File = "rdcusrid.c";
        Old = "        if (!source) {";
        New = "        if (!source && !NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyLegacyBusType, sizeof(data), &data, &n))) {";
        Expected = "legacy bus type alone uses distinct session identities" },
@@ -345,39 +401,46 @@ $Mutants = @(
     @{ Name = "serial-child-shared-id"; File = "rdcusrvw.c";
        Old = "caps->UniqueID = TRUE;"; New = "caps->UniqueID = FALSE;";
        Expected = "a serial child qualifies its own instance id" },
-    @{ Name = "serial-place-takes-any-devnode"; File = "rdcusrvw.c";
-       Old = "        if (chars && VwOwnDevnode(w)) {"; New = "        if (chars && (VwOwnDevnode(w) || chars)) {";
+    @{ Name = "serial-place-takes-any-devnode"; File = "rdcusrid.c";
+       Old = "        if (chars && IdOwnDevnode(w)) {"; New = "        if (chars && (IdOwnDevnode(w) || chars)) {";
        Expected = "equal bus ids in different sockets need no suffix" },
-    @{ Name = "serial-place-hashes-bus-number"; File = "rdcusrvw.c";
-       Old = "        source = VW_SOURCE_DEVNODE;";
-       New = "        source = 0; (void)IoGetDeviceProperty(parent, DevicePropertyBusNumber, sizeof(source), &source, &chars); VwHash(first, second, &source, sizeof(source)); source = VW_SOURCE_DEVNODE;";
+    @{ Name = "serial-place-hashes-bus-number"; File = "rdcusrid.c";
+       Old = "        source = ID_SOURCE_DEVNODE;";
+       New = "        source = 0; (void)IoGetDeviceProperty(parent, DevicePropertyBusNumber, sizeof(source), &source, &chars); IdHash(first, second, &source, sizeof(source)); source = ID_SOURCE_DEVNODE;";
        Expected = "a bus number that changes at each arrival does not change the identity" },
-    @{ Name = "serial-place-hashes-location-text"; File = "rdcusrvw.c";
-       Old = "        source = VW_SOURCE_DEVNODE;";
-       New = "        if (NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyLocationInformation, sizeof(w->Driver), w->Driver, &source))) VwHash(first, second, w->Driver, source); source = VW_SOURCE_DEVNODE;";
+    @{ Name = "serial-place-hashes-location-text"; File = "rdcusrid.c";
+       Old = "        source = ID_SOURCE_DEVNODE;";
+       New = "        if (NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyLocationInformation, sizeof(w->Driver), w->Driver, &source))) IdHash(first, second, w->Driver, source); source = ID_SOURCE_DEVNODE;";
        Expected = "a location text stored after the first start does not change the identity" },
-    @{ Name = "serial-place-hashes-raw-instance"; File = "rdcusrvw.c";
-       Old = "        if (chars) {`r`n            VwHash(first, second, &source, sizeof(source));";
-       New = "        if (!chars) for (; instance[chars]; chars++) { }`r`n        if (chars) {`r`n            VwHash(first, second, &source, sizeof(source));";
+    @{ Name = "serial-place-hashes-raw-instance"; File = "rdcusrid.c";
+       Old = "        if (chars) {`r`n            IdHash(first, second, &source, sizeof(source));";
+       New = "        if (!chars) for (; instance[chars]; chars++) { }`r`n        if (chars) {`r`n            IdHash(first, second, &source, sizeof(source));";
        Expected = "an id that is no qualified route is not hashed" },
-    @{ Name = "serial-place-keeps-route-sequence"; File = "rdcusrvw.c";
+    @{ Name = "serial-place-keeps-route-sequence"; File = "rdcusrid.c";
        Old = "            return tail - 1;"; New = "            return chars;";
        Expected = "a qualified route alone is hashed, without its sequence" },
-    @{ Name = "serial-place-takes-serial-for-route"; File = "rdcusrvw.c";
-       Old = "WCHAR *instance = serial ? NULL : VwParentId("; New = "WCHAR *instance = serial && !serial ? NULL : VwParentId(";
+    @{ Name = "serial-place-takes-serial-for-route"; File = "rdcusrid.c";
+       Old = "WCHAR *instance = serial ? NULL : IdParentId("; New = "WCHAR *instance = serial && !serial ? NULL : IdParentId(";
        Expected = "the bus's id of an adapter with a serial string is not a route" },
-    @{ Name = "serial-place-changes-tag"; File = "rdcusrvw.c";
-       Old = "#define VW_SOURCE_DEVNODE 5"; New = "#define VW_SOURCE_DEVNODE 6";
+    @{ Name = "serial-place-changes-tag"; File = "rdcusrid.c";
+       Old = "#define ID_SOURCE_DEVNODE 5"; New = "#define ID_SOURCE_DEVNODE 6";
        Expected = "the devnode identity keeps its released form" },
-    @{ Name = "serial-place-keeps-case"; File = "rdcusrvw.c";
-       Old = "w->Path[i] = (WCHAR)VwUpper(w->Path[base + i]);"; New = "w->Path[i] = w->Path[base + i];";
+    @{ Name = "serial-place-keeps-case"; File = "rdcusrid.c";
+       Old = "w->Path[i] = (WCHAR)IdUpper(w->Path[base + i]);"; New = "w->Path[i] = w->Path[base + i];";
        Expected = "the case of the devnode's name does not change the identity" },
-    @{ Name = "serial-place-accepts-any-value-type"; File = "rdcusrvw.c";
+    @{ Name = "serial-place-accepts-any-value-type"; File = "rdcusrid.c";
        Old = "if (!NT_SUCCESS(status) || w->Data.Value.Type != REG_SZ)`r`n        return FALSE;"; New = "if (!NT_SUCCESS(status))`r`n        return FALSE;";
        Expected = "an adapter whose devnode is not read gets a session identity" },
-    @{ Name = "serial-place-reads-nt-path-on-9x"; File = "rdcusrvw.c";
+    @{ Name = "serial-place-reads-nt-path-on-9x"; File = "rdcusrid.c";
        Old = "nt ? prefixNt : prefix9x;"; New = "nt || !nt ? prefixNt : prefix9x;";
        Expected = "equal bus ids in different sockets need no suffix" },
+    @{ Name = "serial-place-searches-without-bound"; File = "rdcusrid.c";
+       Old = "        if (index == ID_DEVNODE_SEARCH) {"; New = "        if (index == ID_DEVNODE_SEARCH && !index) {";
+       Expected = "the devnode search ends within its bound" },
+    @{ Name = "serial-place-hashes-pdo-name"; File = "rdcusrid.c";
+       Old = "        source = ID_SOURCE_DEVNODE;";
+       New = "        if (NT_SUCCESS(IoGetDeviceProperty(parent, DevicePropertyPhysicalDeviceObjectName, sizeof(w->Driver), w->Driver, &source))) IdHash(first, second, w->Driver, source); source = ID_SOURCE_DEVNODE;";
+       Expected = "a property the driver does not use, such as the PDO name, changes at each arrival and does not change the identity" },
     @{ Name = "serial-child-reuses-instance"; File = "rdcusrvw.c";
        Old = "            if (*a == *b)"; New = "            if (*a == *b && suffix != 0)";
        Expected = "duplicate identity receives an instance suffix" },
@@ -390,6 +453,9 @@ $Mutants = @(
     @{ Name = "serial-child-rename-leaves-old-label"; File = "rdcusrvw.c";
        Old = '        status = VwWrite(hardware, L"FriendlyName", friendly);'; New = '        status = VwWrite(hardware, L"FriendlyName", child->Friendly);';
        Expected = "an edited number updates SERIALCOMM and FriendlyName" },
+    @{ Name = "serial-child-shares-interface-index"; File = "rdcusrvw.c";
+       Old = "        Info->PortIndex : Info->Interface;"; New = "        Info->PortIndex : 0;";
+       Expected = "functions of the same adapter keep distinct port indices" },
     @{ Name = "serial-child-shares-adapter-index"; File = "rdcusrvw.c";
        Old = "        Info->PortIndex : Info->Interface;"; New = "        (Info->PortIndex & 0) + Info->Interface : Info->Interface;";
        Expected = "MosChip siblings use distinct channel suffixes" },
@@ -476,13 +542,100 @@ $Mutants = @(
     @{ Name = "queue-cancel-ignored"; File = "rdcusrnt.c"; Old = "    if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL) != NULL) {`r`n        return FALSE;`r`n    }`r`n"; New = "" },
     @{ Name = "write-done-at-pull"; File = "rdcusrnt.c"; Old = "        if (sent >= len) {"; New = "        if (NT_ULONG(NT_PULLED(irp)) >= len) {" },
     @{ Name = "purge-not-kicked"; File = "rdcusrnt.c"; Old = "        p->Kicks |= UCK_PURGE_TX;`r`n    }`r`n    if (p->WrHead == Irp) {"; New = "    }`r`n    if (p->WrHead == Irp) {" },
-    @{ Name = "read-no-kick-rx"; File = "rdcusrnt.c"; Old = "            p->Kicks |= UCK_RX;`r`n            NT_DONE(irp)"; New = "            NT_DONE(irp)" },
+    @{ Name = "read-no-kick-rx"; File = "rdcusrnt.c"; Old = "        p->Kicks |= UCK_RX;`r`n        NT_DONE(irp)"; New = "        NT_DONE(irp)" },
     @{ Name = "settings-kept-on-refusal"; File = "rdcusrnt.c"; Old = "    if (NT_SUCCESS(s)) {`r`n        KeAcquireSpinLock(&p->Lock, &irql);`r`n        p->Dcb = cand;"; New = "    KeAcquireSpinLock(&p->Lock, &irql);`r`n    p->Dcb = cand;`r`n    KeReleaseSpinLock(&p->Lock, irql);`r`n    if (NT_SUCCESS(s)) {`r`n        KeAcquireSpinLock(&p->Lock, &irql);`r`n        p->Dcb = cand;" },
     @{ Name = "control-no-retry"; File = "rdcusrnt.c"; Old = "        if (rc != RDCUSR_E_FULL) {`r`n            break;`r`n        }`r`n        NtSleep(NT_STEP_MS);"; New = "        break;" },
     @{ Name = "close-not-held"; File = "rdcusrnt.c"; Old = "        if (a != NT_ADMIT_SHUT) {`r`n            break;`r`n        }"; New = "        if (a != NT_ADMIT_SHUT || a == NT_ADMIT_SHUT) {`r`n            break;`r`n        }" },
     @{ Name = "leaving-admits"; File = "rdcusrnt.c"; Old = "    p->Admit = NT_ADMIT_SHUT;"; New = "    p->Admit = NT_ADMIT_OPEN;" },
     @{ Name = "gone-not-ended"; File = "rdcusrnt.c"; Old = "    NtEndAll(p, STATUS_NO_SUCH_DEVICE, &done);"; New = "    ;" },
     @{ Name = "names-kept"; File = "rdcusrnt.c"; Old = "    if (!p->Linked) {`r`n"; New = "    if (p->Linked || !p->Linked) {`r`n" },
+    @{ Name = "nt-ignores-kept-number"; File = "rdcusrnt.c";
+       Old = "    scan->DeviceName = p->DevName;"; New = "    scan->Choice.Kept = 0; scan->DeviceName = p->DevName;";
+       Expected = "NT replug keeps its higher free COM number" },
+    @{ Name = "nt-ignores-absent-reservations"; File = "rdcusrnt.c";
+       Old = "    else`r`n        AcNotePortName(&scan->Choice, com, chars, 0);";
+       New = "    else if (scan->DeviceName != NULL)`r`n        AcNotePortName(&scan->Choice, com, chars, 0);";
+       Expected = "an absent NT adapter reserves its COM number" },
+    @{ Name = "nt-own-stale-name-is-foreign"; File = "rdcusrnt.c";
+       Old = "scan->DeviceName != NULL && NtSameName(scan->DeviceName, name)";
+       New = "scan->DeviceName == NULL && scan->DeviceName != NULL";
+       Expected = "NT open-handle replug reclaims its own stale SERIALCOMM value" },
+    @{ Name = "nt-empty-scan"; File = "rdcusrnt.c";
+       Old = "    if (name == NULL || type != REG_SZ)" + [Environment]::NewLine + "        return STATUS_SUCCESS;";
+       New = '    (void)type;';
+       Expected = "NT empty SERIALCOMM callback does not fault" },
+    @{ Name = "nt-read-always-pending"; File = "rdcusrnt.c";
+       Old = 'if (RdcuSrNtReadDone(&plan, len, ring, now, now, now) == RDCUSR_NT_DONE &&';
+       New = 'if (!rd && RdcuSrNtReadDone(&plan, len, ring, now, now, now) == RDCUSR_NT_DONE &&';
+       Expected = "NT empty immediate read completes inline" },
+    @{ Name = "nt-read-bypasses-queue"; File = "rdcusrnt.c";
+       Old = 'if (rd && IsListEmpty(&p->ReadQ) && !Irp->Cancel)';
+       New = 'if (rd && !Irp->Cancel)';
+       Expected = "NT immediate read waits behind a queued read" },
+    @{ Name = "nt-inline-read-ring-count"; File = "rdcusrnt.c";
+       Old = '            (void)NtServeRead(p, Irp, &plan, len, now, now, &last);';
+       New = '            (void)NtServeRead(p, Irp, &plan, len, now, now, &last); p->RxCount = ring;';
+       Expected = "NT inline read accounts for bytes taken from the ring" },
+    @{ Name = "nt-empty-inline-pokes"; File = "rdcusrnt.c";
+       Old = "            if (kick)" + [Environment]::NewLine + "                NtPoke(p);";
+       New = '            (void)kick; NtPoke(p);';
+       Expected = "NT empty inline read does not queue a DPC" },
+    @{ Name = "nt-inline-cancelled"; File = "rdcusrnt.c";
+       Old = 'if (rd && IsListEmpty(&p->ReadQ) && !Irp->Cancel)';
+       New = 'if (rd && IsListEmpty(&p->ReadQ))';
+       Expected = "NT already cancelled immediate read completes as cancelled" },
+    @{ Name = "nt-inline-ignores-queued-counter"; File = "rdcusrnt.c";
+       Old = "for (e = p->WriteQ.Flink; e != &p->WriteQ; e = e->Flink) {" + [Environment]::NewLine + "        PIRP irp";
+       New = "for (e = p->WriteQ.Flink; p->XoffIrp != NULL && e != &p->WriteQ; e = e->Flink) {" + [Environment]::NewLine + "        PIRP irp";
+       Expected = "NT immediate read queues behind a queued XOFF counter" },
+    @{ Name = "nt-inline-ignores-active-counter"; File = "rdcusrnt.c";
+       Old = "    if (p->XoffIrp != NULL)" + [Environment]::NewLine + "        return TRUE;";
+       New = '    (void)p->XoffIrp;';
+       Expected = "NT immediate read queues while an XOFF counter is active" },
+    @{ Name = "nt-log-loses-original-kept"; File = "rdcusrnt.c";
+       Old = "        if (p->Fdo != NULL)" + [Environment]::NewLine + "            choice->Kept = 0;";
+       New = "        choice->Kept = 0;";
+       Expected = "NT link collision logs the original kept number" },
+    @{ Name = "nt-keeps-after-failed-map"; File = "rdcusrnt.c";
+       Old = "scan.Mapped && scan.Identity[0] != 0";
+       New = "scan.Identity[0] != 0";
+       Expected = "NT failed SERIALCOMM write prevents a kept write" },
+    @{ Name = "nt-ignores-serialcomm"; File = "rdcusrnt.c";
+       Old = "    scan->LiveScan = NtScanTable(RTL_REGISTRY_DEVICEMAP, L`"SERIALCOMM`", query, scan);";
+       New = "    scan->LiveScan = TRUE;"; Expected = "another SERIALCOMM value blocks an NT kept number" },
+    @{ Name = "nt-does-not-rewrite-number"; File = "rdcusrnt.c";
+       Old = "scan.Identity[0] != 0 && scan.KeepScan && scan.LiveScan) {";
+       New = "scan.Identity[0] != 0 && scan.KeepScan && scan.LiveScan && scan.Choice.Kept == 0) {";
+       Expected = "NT writes back the replacement number" },
+    @{ Name = "nt-no-number-lock"; File = "rdcusrnt.c";
+       Old = "#define NtAcquireNumber() RdcuClAwWaitSignal(&NtNumberLock)`r`n#define NtReleaseNumber() ((void)KeSetEvent(&NtNumberLock, IO_NO_INCREMENT, FALSE))";
+       New = "#define NtAcquireNumber() ((void)0)`r`n#define NtReleaseNumber() ((void)0)"; Expected = "second NT arrival waits through the first link publication" },
+    @{ Name = "nt-ignores-kept-scan-status"; File = "rdcusrnt.c";
+       Old = "scan.Identity[0] != 0 && scan.KeepScan && scan.LiveScan";
+       New = "scan.Identity[0] != 0 && (scan.KeepScan || !scan.KeepScan) && scan.LiveScan";
+       Expected = "partial NT kept-number scan does not write kept numbers" },
+    @{ Name = "nt-ignores-live-scan-status"; File = "rdcusrnt.c";
+       Old = "scan.Identity[0] != 0 && scan.KeepScan && scan.LiveScan";
+       New = "scan.Identity[0] != 0 && scan.KeepScan && (scan.LiveScan || !scan.LiveScan)";
+       Expected = "partial NT SERIALCOMM scan does not write kept numbers" },
+    @{ Name = "nt-accepts-junk-number"; File = "rdcusrnt.c";
+       Old = "if (name == NULL || type != REG_SZ)";
+       New = "if (name == NULL || (type != REG_SZ && type != REG_DWORD))";
+       Expected = "NT ignores junk kept COM values" },
+    @{ Name = "nt-keeps-arrival-sequence"; File = "rdcusrid.c";
+       Old = "            return tail - 1;"; New = "            return chars;";
+       Expected = "NT arrival sequence does not change the kept number" },
+    @{ Name = "nt-shares-identity"; File = "rdcusrnt.c";
+       Old = "if (other != p && NtSameName(p->Identity, other->Identity)) {";
+       New = "if (other == p && other != p && NtSameName(p->Identity, other->Identity)) {";
+       Expected = "identical present NT adapters have separate kept entries" },
+    @{ Name = "nt-ignores-location"; File = "rdcusrid.c";
+       Old = "        if (located && !qualified) {";
+       New = "        if (located && !qualified && bytes == 0) {";
+       Expected = "a moved serial-less NT adapter has a different identity" },
+    @{ Name = "nt-hashes-location-with-route"; File = "rdcusrid.c";
+       Old = "        if (located && !qualified) {"; New = "        if (located) {";
+       Expected = "NT qualified route keeps its number when location changes" },
     @{ Name = "names-at-left"; File = "rdcusrnt.c"; Old = "    NtUnpublish(p);`r`n"; New = "    (void)NtUnpublish;`r`n" },
     @{ Name = "not-exclusive"; File = "rdcusrnt.c"; Old = "    if (p->Open) {`r`n        KeReleaseSpinLock(&p->Lock, irql);"; New = "    if (p->Open && p->Open == 2) {`r`n        KeReleaseSpinLock(&p->Lock, irql);" },
     @{ Name = "open-no-wait"; File = "rdcusrnt.c"; Old = "        if (rc != RDCUSR_E_BUSY) {`r`n            break;`r`n        }`r`n        NtSleep(NT_STEP_MS);"; New = "        break;" },
@@ -592,6 +745,10 @@ function Build-One {
     $incs = @($KFake, $Serial, $Adapt, $Common, $Inc)
     if ($Tool -eq "ow") {
         $code = Invoke-Quiet { Invoke-HostTestWcl $exe -zq -w3 -we -bt=nt -d_X86_=1 -dRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "-i=$_" }) "-fe=$exe" "-fo=$Dir\" @srcs *> $log; $LASTEXITCODE }
+    } elseif ($Tool -eq "wdk64") {
+        # The amd64 image's form: _AMD64_ in place of _X86_ (rdcusrwd.h); the
+        # WDK's DLL CRT is the older system one (tests\host\rdcunopt.h).
+        $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX /D_AMD64_=1 /DRDCUSR_VX_HOST /DRDCU_TEST_LEGACY_CRT @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /D_AMD64_=1 /DRDCUSR_VX_HOST /DRDCU_TEST_LEGACY_CRT @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     } else {
         $code = Invoke-Quiet { Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 /DRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log; if ($LASTEXITCODE -ne 0 -and (Test-CompilerFault $log)) { Write-Host ("{0}: compiler fault ({1}), built once more" -f $log, (Get-CompilerFault $log)); Invoke-HostTestCl $exe /nologo /W4 /WX /D_X86_=1 /DRDCUSR_VX_HOST @Opt @($incs | ForEach-Object { "/I$_" }) "/Fe$exe" "/Fo$Dir\" @srcs *> $log }; $LASTEXITCODE }
     }
@@ -610,9 +767,9 @@ function Run-One {
 }
 
 function Run-Leg {
-    param([string]$Name, [string]$Tool, [string[]]$Opt)
+    param([string]$Name, [string]$Tool, [string[]]$Opt, [object[]]$List = $Tests)
     $ok = $true
-    foreach ($t in $Tests) {
+    foreach ($t in $List) {
         $exe = Build-One $t (Join-Path $Out $Name) $Tool $Opt
         if ($exe -eq "") { Write-Host "$Name $($t.Name): BUILD FAILED"; $ok = $false; continue }
         $r = Run-One $exe
@@ -634,16 +791,28 @@ $oldEnv = @{}
 foreach ($k in @("PATH", "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { $oldEnv[$k] = [Environment]::GetEnvironmentVariable($k) }
 try {
     foreach ($k in @("LIBPATH", "CL", "_CL_", "LINK", "_LINK_", "WCL386", "WCC386", "WLINK")) { [Environment]::SetEnvironmentVariable($k, $null) }
-    $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
-    $env:INCLUDE = "$m\VC98\INCLUDE"
-    $env:LIB = "$m\VC98\LIB"
     $legs = @(@{ Name = "msvc6-c"; Opt = @("/MD", "/Za", "/Od") }, @{ Name = "msvc6-o2"; Opt = @("/MD", "/Za", "/O2") })
     if ($recipesOnly) { $legs = @($legs[0]) }
-    foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    $runMsvc6 = $recipesOnly -or $Compiler -contains "msvc6"
+    if (-not $runMsvc6) {
+        Write-Host "msvc6: NOT RUN (not in -Compiler), nor the x86 altered copies"
+    } elseif ($NoMsvc6 -ne "") {
+        Write-Host "msvc6: NOT RUN ($NoMsvc6), nor the x86 altered copies"
+        $bad = $true
+        $runMsvc6 = $false
+    } else {
+        $env:PATH = "$m\VC98\BIN;$m\Common\MSDev98\Bin;$($oldEnv['PATH'])"
+        $env:INCLUDE = "$m\VC98\INCLUDE"
+        $env:LIB = "$m\VC98\LIB"
+        foreach ($l in $legs) { if (-not (Run-Leg $l.Name "cl" $l.Opt)) { $bad = $true } }
+    }
 
-    if (-not $NoMutants -and -not $bad) {
-        # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
-        $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body {
+    # The altered copies' build, read by the body: the x86 ones first.
+    $MuTests = $Tests
+    $MuTool = "cl"
+    $MuOpt = @("/MD", "/Za", "/Od")
+    # Each copy's verdict: "caught", else what went wrong (altpar.ps1).
+    $MutantBody = {
             param($mu)
             $text = [System.IO.File]::ReadAllText((Join-Path $Units[$mu.File] $mu.File))
             $at = $text.IndexOf($mu.Old, [System.StringComparison]::Ordinal)
@@ -656,9 +825,9 @@ try {
             # in either test that builds the file.
             $hit = $false
             $built = $true
-            foreach ($t in $Tests) {
+            foreach ($t in $MuTests) {
                 if ($t.Units -notcontains $mu.File) { continue }
-                $exe = Build-One $t $dir "cl" @("/MD", "/Za", "/Od") $dir
+                $exe = Build-One $t $dir $MuTool $MuOpt $dir
                 if ($exe -eq "") { $built = $false; continue }
                 $r = Run-One $exe
                 $said = @($r.Text | Where-Object { $_ -match "^FAIL: " })
@@ -674,20 +843,51 @@ try {
             if (-not $hit) { Write-Host "altered copy $($mu.Name): NOT CAUGHT"; return "not caught" }
             return "caught"
         }
+    if (-not $NoMutants -and -not $bad -and $runMsvc6) {
+        $verdicts = Invoke-AlteredCopies -Items $Mutants -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar") -Body $MutantBody
         $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
         if ($caught -ne $Mutants.Count) { $bad = $true }
         Write-Host "altered copies: $caught of $($Mutants.Count) caught"
     }
 
-    if (-not $recipesOnly -and -not $env:WATCOM) {
+    if ($recipesOnly) {
+    } elseif ($Compiler -notcontains "ow") {
+        Write-Host "ow: NOT RUN (not in -Compiler)"
+    } elseif (-not $env:WATCOM) {
         Write-Host "ow: NOT RUN (WATCOM)"
-    } elseif (-not $recipesOnly) {
+        if ($Named) { $bad = $true }
+    } else {
         $bin = Join-Path $env:WATCOM "binnt64"
         if (-not (Test-Path -LiteralPath (Join-Path $bin "wcl386.exe"))) { $bin = Join-Path $env:WATCOM "binnt" }
         $env:PATH = "$bin;$($env:WATCOM)\binw;$($oldEnv['PATH'])"
         $env:INCLUDE = "$($env:WATCOM)\h;$($env:WATCOM)\h\nt"
         $env:LIB = $null
         if (-not (Run-Leg "ow" "ow" @("-ox"))) { $bad = $true }
+    }
+
+    # The amd64 leg and its altered copies (record 0038, section 13).
+    if ($recipesOnly) {
+    } elseif ($Compiler -notcontains "wdk64") {
+        Write-Host "wdk64: NOT RUN (not in -Compiler), nor the amd64 altered copies"
+    } elseif (-not $env:RDCU_WDK71) {
+        Write-Host "wdk64: NOT RUN (RDCU_WDK71, tools\WinDDK71)"
+        if ($Named) { $bad = $true }
+    } else {
+        $w = $env:RDCU_WDK71
+        $env:PATH = "$w\bin\x86\amd64;$w\bin\x86;$($oldEnv['PATH'])"
+        $env:INCLUDE = "$w\inc\crt;$w\inc\api"
+        $env:LIB = "$w\lib\crt\amd64;$w\lib\wnet\amd64"
+        $leg64 = Run-Leg "wdk64" "wdk64" @("/MD", "/O2") $Tests64
+        if (-not $leg64) { $bad = $true }
+        if (-not $NoMutants -and $leg64) {
+            $MuTests = $Tests64
+            $MuTool = "wdk64"
+            $MuOpt = @("/MD", "/Od")
+            $verdicts = Invoke-AlteredCopies -Items $Mutants64 -Jobs $AltJobs -WorkDir (Join-Path $Out "altpar64") -Body $MutantBody
+            $caught = @($verdicts | Where-Object { $_ -eq "caught" }).Count
+            if ($caught -ne $Mutants64.Count) { $bad = $true }
+            Write-Host "wdk64 altered copies: $caught of $($Mutants64.Count) caught"
+        }
     }
 } finally {
     foreach ($k in $oldEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $oldEnv[$k]) }

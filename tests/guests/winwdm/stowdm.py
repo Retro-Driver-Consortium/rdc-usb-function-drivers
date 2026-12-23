@@ -64,8 +64,12 @@ CASES = {"rtsx": ("RDCUMSC.SYS", "RDCUMST.INF", "cold", 1),
          # given back; no LUN. The INF is this rig's own (RDCUSRT.INF: the FTDI id is no automatic match of the
          # shipped INFs), the session program rdcusrss.exe is in the package
          "ser": ("RDCUSER.SYS", "RDCUSRT.INF", "cold", 0),
+         "ser-acm": ("RDCUSER.SYS", "RDCUSRT.INF", "cold", 0),
          serinf.CASE: ("RDCUSER.SYS", "RDCUSER2.INF", "serial-hot", 0)}
+SER_CASES = ("ser", "ser-acm")
+ACM_SYSTEMS = ("98se", "me")
 SER_PROGRAM = "RDCUSRSS.EXE"
+ACM_PORT_DRIVER = "RDCUSRPD.VXD"
 SER_INF = os.path.join(HERE, "RDCUSRT.INF")
 PT_PROGRAM = "RDCUSPT.EXE"
 BIG_PROGRAM = "RDCUSBW.EXE"
@@ -202,6 +206,47 @@ echo E0 CHECK install-cinf PASS>COM1
 """
 
 
+ACM_CHILD9X = r"""copy %XC%:\PKG\RDCUSRPD.VXD C:\WINDOWS\SYSTEM\RDCUSRPD.VXD>NUL
+if errorlevel 1 goto fail
+echo E0 CHECK install-port-driver PASS>COM1
+"""
+
+ACM_PORT = r"""[Ser.Port]
+AddReg=Ser.Port.Loader
+
+[Ser.Port.Loader]
+HKR,,DevLoader,,*vcomm
+HKR,,PortDriver,,RDCUSRPD.VXD
+HKR,,PortSubClass,1,01
+HKR,,ConfigDialog,,serialui.dll
+HKR,,EnumPropPages,,"serialui.dll,EnumPropPages"
+HKR,,Contention,,*vcd
+HKR,,DCB,3,1C,00,00,00,80,25,00,00,11,10,00,00,00,00,00,01,00,01,08,00,00,11,13,00,00,00,00,00
+
+"""
+
+
+def serial_inf(case):
+    with open(SER_INF, "rb") as f:
+        data = f.read()
+    if case == "ser-acm":
+        text = data.decode("ascii").replace("\r\n", "\n")
+        text = text.replace(sc.SER_IDS, sc.ACM_IDS)
+        text = text.replace("Class=USB\nClassGuid={36FC9E60-C465-11CF-8056-444553540000}",
+                            "Class=Ports\nClassGuid={4D36E978-E325-11CE-BFC1-08002BE10318}")
+        text = text.replace("[Models]\n", "[Models]\n%Port%=Ser.Port,RDCUSER\\PORT\n")
+        text = text.replace("[Strings]\n", ACM_PORT + '[Strings]\nPort="USB Serial Port (RDC)"\n')
+        data = crlf(text)
+    return data
+
+
+def serial_device(case):
+    props = dict(driver="usb-serial", id="serdev", bus="xh.0", port="1", chardev="ser0")
+    if case == "ser-acm":
+        props.update(driver="usb-userial", kind="acm", serial="RDC-ACM-1")
+    return props
+
+
 def package_files(case, system=None):
     files = list(CASES[case][:2])
     if case == serinf.CASE:
@@ -277,6 +322,13 @@ SER_BODY9X = r"""set XR=%XC%:\PKG\{prog}
 %XR% wait COM3 300 >COM1
 %XR% sess COM3 >COM1
 %XR% gone COM3 >COM1
+%XR% note RUN-END >COM1
+call %XC%:\STSNAP.BAT ser
+"""
+
+ACM_BODY9X = r"""set XR=%XC%:\PKG\{prog}
+%XR% note RUN-BEGIN >COM1
+%XR% acm 300 >COM1
 %XR% note RUN-END >COM1
 call %XC%:\STSNAP.BAT ser
 """
@@ -1032,7 +1084,7 @@ def leg_text(family, case, system, winpkg=False, real=False, winusb=None, winusb
         lines.insert(2, "if errorlevel 1 goto fail")
         lines.insert(1, "if errorlevel 1 goto fail")
         v["msbv"] = "\n".join(lines) + "\n"
-    v["child9x"] = {"rtsx": CHILD9X, "uasbig": UASBIG_CHILD9X}.get(case, "")
+    v["child9x"] = {"rtsx": CHILD9X, "uasbig": UASBIG_CHILD9X, "ser-acm": ACM_CHILD9X}.get(case, "")
     v["plug9x"] = "echo E0 WANT plug stick>COM1\n" if plug == "hot" else ""
     v["plugnt"] = v["plug9x"]
     v["replug9x"] = REPLUG9X.format(**v) if replug else ""
@@ -1095,7 +1147,7 @@ def leg_text(family, case, system, winpkg=False, real=False, winusb=None, winusb
         v["probent"], v["probesub"], v["diskbase"] = "", "", ""
     if case == serinf.CASE:
         if system not in serinf.SYSTEMS or family != "nt":
-            raise ValueError("ser-inf is a native Windows 2000 or XP case")
+            raise ValueError("ser-inf is a native Windows 2000, XP or XP x64 case")
         v["install_note"] = "stage both shipped serial INFs through SetupAPI"
         v["install"] = serinf.STAGE.format(child_inf=serinf.CHILD_INF, **v)
     text = (LEG9X if family == "9x" else LEGNT).format(**v)
@@ -1115,10 +1167,10 @@ def leg_text(family, case, system, winpkg=False, real=False, winusb=None, winusb
         text = sub_once(text, "\n:snap\n", "\n" + STOREJET_7_BIND_SUB + ":snap\n")
     if winusb is not None and family == "nt":
         text = sub_once(text, "call :snap st1\n", "call :snap st1\n" + WINUSB_STATUS)
-    if case == "ser":
+    if case in SER_CASES:
         if family == "9x":
             text = sub_once(text, "call %XC%:\\E0STICK.BAT st1 " + v["wait9x"] + " RAND1.BIN\ncall %XC%:\\STSNAP.BAT st1\n",
-                            SER_BODY9X.format(prog=SER_PROGRAM))
+                            (ACM_BODY9X if case == "ser-acm" else SER_BODY9X).format(prog=SER_PROGRAM))
         else:
             text = sub_once(text, "call :stick st1 300 RAND1.BIN\ncall :snap st1\n",
                             SER_BODYNT.format(prog=SER_PROGRAM))
@@ -1442,9 +1494,10 @@ def make_reading(run_e0, q):
                 else:
                     with open(os.path.join(m, "E0DATA", BIG_FILE), "wb") as f:
                         f.write(os.urandom(BIG_BYTES))
-            if self.case == "ser":
+            if self.case in SER_CASES:
                 # the rig's own INF (the FTDI id is no automatic match of the shipped INFs)
-                shutil.copy(SER_INF, os.path.join(m, "PKG", os.path.basename(SER_INF)))
+                with open(os.path.join(m, "PKG", os.path.basename(SER_INF)), "wb") as f:
+                    f.write(serial_inf(self.case))
             if winpkg:
                 shutil.copytree(self.a.winpkg, os.path.join(m, "WINPKG"))
             if getattr(self.a, "winusb", None):
@@ -1533,7 +1586,7 @@ def make_reading(run_e0, q):
             rdc-usb-windows's serial_lines keeps the E0 lines alone, so without this the SR lines reached
             neither the checks nor on_line."""
             return [l for l in q.serial_lines(path, "")
-                    if l.startswith("E0 ") or (self.case in ("ser", serinf.CASE) and l.startswith("SR "))
+                    if l.startswith("E0 ") or (self.case in SER_CASES + (serinf.CASE,) and l.startswith("SR "))
                     or (self.case == serinf.CASE and l.startswith("SI "))
                     or (self.case == "uasburn" and l.startswith(("BR ", "IM ")))]
 
@@ -1636,10 +1689,12 @@ def make_reading(run_e0, q):
                         "-blockdev", json.dumps({"driver": "raw", "node-name": "sdmedia",
                                                  "file": {"driver": "file", "filename": self.sd}}),
                         "-device", "sd-card,id=card,drive=sdmedia,bus=crw.0"]
-            if self.case == "ser":
+            if self.case in SER_CASES:
                 self.ser_cold = True
+                dev = serial_device(self.case)
+                driver = dev.pop("driver")
                 return ["-chardev", "socket,id=ser0,host=127.0.0.1,port=%d,server=on,wait=off" % (self.qmp + 2),
-                        "-device", "usb-serial,id=serdev,bus=xh.0,port=1,chardev=ser0"]
+                        "-device", driver + "," + ",".join("%s=%s" % item for item in dev.items())]
             if self.device != "model":
                 vid, pid, _ = REAL_DEVICES[self.device]
                 return ["-device", "usb-host,id=stdev,bus=xh.0,port=%s,vendorid=0x%04x,productid=0x%04x,pcap=%s"
@@ -1715,7 +1770,7 @@ def make_reading(run_e0, q):
                             page_keys = ()
                             if stage == "first-install":
                                 page_keys = ("esc",)
-                            elif stage == "ports-child" and reading.a.guest == "xp":
+                            elif stage == "ports-child" and reading.a.guest in serinf.XP_LINE:
                                 page_keys = serinf.XP_CHILD_KEYS.get(kind, ())
                             if len(keys) < len(page_keys):
                                 key = page_keys[len(keys)]
@@ -1755,7 +1810,7 @@ def make_reading(run_e0, q):
                 self.echo.start()
             if tag != "setup":
                 threading.Thread(target=self.watch, args=(p, tag), daemon=True).start()
-                if self.case in ("ser", serinf.CASE):
+                if self.case in SER_CASES + (serinf.CASE,):
                     with self.ser_lock:
                         if self.ser_timer is not None:
                             self.ser_timer.cancel()
@@ -1894,8 +1949,7 @@ def make_reading(run_e0, q):
                 if self.case == serinf.CASE:
                     self.ser_inf_host["same_socket"] = self.ser_inf_add("1")
                 else:
-                    q.qmp(self.qmp, "device_add", {"driver": "usb-serial", "id": "serdev", "bus": "xh.0", "port": "1",
-                                                   "chardev": "ser0"})
+                    q.qmp(self.qmp, "device_add", serial_device(self.case))
             self.note("adapter given back%s" % (" (timer: the program did not ask)" if late else ""))
 
         def cut_uas(self):
@@ -2043,10 +2097,10 @@ def make_reading(run_e0, q):
             elif self.case == "rtsx" and l in ("E0 WANT cut card", "E0 WANT plug card"):
                 self.note("guest: " + l)
                 self.card_medium(l == "E0 WANT plug card")
-            elif self.case == "ser" and l.startswith("SR GONE-WAIT"):
+            elif self.case in SER_CASES and l.startswith("SR GONE-WAIT"):
                 self.note("guest: " + l)
                 self.ser_take()
-            elif self.case == "ser" and l.startswith("SR GONE-REOPEN-WAIT"):
+            elif self.case in SER_CASES and l.startswith("SR GONE-REOPEN-WAIT"):
                 self.note("guest: " + l)
                 self.ser_give()
             elif l.startswith("E0 WANT cut uas"):
@@ -2073,7 +2127,8 @@ def make_reading(run_e0, q):
                 run_e0.Reading.on_line(self, l, w)
 
         def texts(self):
-            t = gather(self.dir, self.boots, self.all_lines(), self.logs(), self.cut, self.silent, self.ended())
+            t = gather(self.dir, self.boots, self.all_lines(), self.logs(), self.cut, self.silent, self.ended(),
+                       acm=self.case == "ser-acm")
             t["host"]["card"] = self.card
             if self.case == serinf.CASE:
                 t["host"][serinf.CASE] = self.ser_inf_host
@@ -2101,10 +2156,17 @@ def make_reading(run_e0, q):
     return StoReading
 
 
-def gather(d, boots, com, logs, cut, silent, ended):
+def gather(d, boots, com, logs, cut, silent, ended, acm=False):
     """The texts the checks read, from a reading's folder."""
-    con, tr = [], []
+    con, tr, serial_controls = [], [], []
     for tag in boots:
+        if acm:
+            try:
+                with open(os.path.join(d, "qemu-%s.err" % tag), encoding="latin-1") as f:
+                    serial_controls.extend(line.rstrip() for line in f
+                                           if line.startswith(("userial: line ", "userial: dtr=")))
+            except OSError:
+                pass
         for name, out in (("debugcon-%s.log", con), ("trace-%s.log", tr)):
             try:
                 with open(os.path.join(d, name % tag), "rb") as f:
@@ -2119,6 +2181,7 @@ def gather(d, boots, com, logs, cut, silent, ended):
         pass
     return {"debugcon": "\n".join(con), "trace": "\n".join(tr), "traces": list(tr), "com": list(com), "echo": echo,
             "logs": dict(logs),
+            "acm": serial_controls,
             "tree": {k: v for k, v in logs.items() if k.startswith("tree-")},
             "host": {"cut": cut, "silent": silent}, "ended": ended}
 
@@ -2139,8 +2202,8 @@ def case_checks(system, controller, case, t):
         return realmsc.checks(system, controller, device, t) + [host_libusb(t["host"])]
     if device:
         return real_checks(system, controller, case, t)
-    if case == "ser":
-        return sc.ser_checks(system, controller, t)
+    if case in SER_CASES:
+        return sc.ser_checks(system, controller, t, acm=case == "ser-acm")
     if case == "uas2rm":
         return sc.uas2rm_checks(system, controller, t)
     if case == "uasf2":
@@ -2232,7 +2295,7 @@ def cmd_leg(a):
         return 4
     if a.case == serinf.CASE and (a.system not in serinf.SYSTEMS or a.controller != "uhci"
                                  or a.winpkg or a.winusb or getattr(a, "device", None)):
-        print("ser-inf needs native Windows 2000 or XP x86 on UHCI and the emulated FTDI adapter")
+        print("ser-inf needs native Windows 2000, XP x86 or XP x64 on UHCI and the emulated FTDI adapter")
         return 4
     run_e0, q = load_windows(a.windows)
     if a.port is None and os.environ.get("GUESTQ_PORTBASE"):
@@ -2243,8 +2306,10 @@ def cmd_leg(a):
     policy = getattr(a, "storejet_policy", None)
     real_bot = device == "storejet" and policy == "force"
     files = [BIG_PROGRAM] if real_bot else package_files(a.case, a.system)
-    if a.case == "ser":
+    if a.case in SER_CASES:
         files = [CASES[a.case][0], SER_PROGRAM]
+        if a.case == "ser-acm":
+            files.append(ACM_PORT_DRIVER)
     need = [a.base, a.pkg, a.e0cm] + [os.path.join(a.pkg, f) for f in files]
     if a.case == "uasburn":
         if (not getattr(a, "leg", None) or a.system not in ("xp", "7", "2000")
@@ -2273,7 +2338,7 @@ def cmd_leg(a):
     elif any(getattr(a, name, None) for name in ("leg", "qemu_bios", "qemu_source_id", "fail_before", "dry_run")):
         print("optical writer options require --case uasburn")
         return 4
-    if a.case == "ser":
+    if a.case in SER_CASES:
         need.append(SER_INF)
     if a.case == "rtsx":
         need.append(CHILD_INF)
@@ -2317,6 +2382,8 @@ def cmd_leg(a):
             missing.append("case uasbig needs an x86 guest and ehci or xhci")
     elif a.expect_bytes is not None:
         missing.append("--expect-bytes is for case uasbig")
+    if a.case == "ser-acm" and (a.system not in ACM_SYSTEMS or device != "model"):
+        missing.append("case ser-acm needs 98se or me and the CDC-ACM device model")
     if a.case == "ser" and a.system not in SER_SYSTEMS:
         missing.append("case ser on %s (the serial image is offered on 98, ME, 2000 and XP x86)" % a.system)
     if a.case.startswith("msc") and a.system in ("xp64",) + NT6:
@@ -2723,6 +2790,8 @@ def selftest(windows, work, ok):
     for system in SYSTEMS:
         fam = "9x" if system in NINE_X else "nt"
         for case in (c for c in CASES if c not in ("uasburn", serinf.CASE)):
+            if case == "ser-acm" and system not in ACM_SYSTEMS:
+                continue
             if case == "rtsx" and system not in ("98se", "me"):
                 continue
             packages = (False, True, "rdcu") if fam == "nt" else (False, "rdcu") if case == "uasbig" else (False,)
@@ -2782,13 +2851,19 @@ def selftest(windows, work, ok):
                 order = [text.find(s) for s in ("RUN-BEGIN", "wait COM3", "sess COM3", "gone COM3", "RUN-END")]
                 ok("wdm %s: the session program run only in ser: RUN-BEGIN, wait, sess, gone, RUN-END in order, "
                    "the tree after, its output redirected to COM1 on every line, never its own open (-o COM1)" % name,
-                   (SER_PROGRAM in text) == (case == "ser") and
+                   (SER_PROGRAM in text) == (case in SER_CASES) and
                    (case != "ser" or (min(order) >= 0 and order == sorted(order) and
                                       "-o COM1" not in text and
                                       all(l.rstrip().endswith(">COM1") for l in text.splitlines()
                                           if l.startswith(("%XR%", '"%XR%"'))) and
                                       len([l for l in text.splitlines() if l.startswith(("%XR%", '"%XR%"'))]) == 5 and
                                       ("STSNAP.BAT ser" in text or ":snap ser" in text))))
+                if case == "ser-acm":
+                    ok("wdm %s: the VCOMM port driver is staged before attachment" % name,
+                       text.index(ACM_CHILD9X) < text.index("echo E0 EXIT install 0"))
+                    acm_order = [text.find(x) for x in ("RUN-BEGIN", "acm 300 >COM1", "RUN-END", "STSNAP.BAT ser")]
+                    ok("wdm %s: ACM discovers the VCOMM port before the session and tree" % name,
+                       min(acm_order) >= 0 and acm_order == sorted(acm_order))
                 ok("wdm %s: the UAS device removed with a write in flight only in uas2rm on 2000 and XP" % name,
                    ("E0 WANT cut uas" in text) == (case == "uas2rm" and fam == "nt"))
                 staged = path_install(fam, case)
@@ -3069,6 +3144,21 @@ def selftest(windows, work, ok):
     finally:
         shutil.rmtree(medium)
 
+    from test_stochecks import ser_acm
+    for system in ACM_SYSTEMS:
+        fixture = ser_acm(system)
+        checks = evaluate(system, "uhci", "ser-acm", fixture)
+        ok("ser-acm %s: complete session and transfers" % system, sc.verdict(checks, True) == 0)
+        for target, old, new in (
+                ("burst-64", "ms=50 ok", "ms=501 ok"),
+                ("burst-128", "got=128", "got=64"),
+                ("stream-65536", "sumgot=007f8000", "sumgot=007f8001"),
+                ("stream-524288", "bps=262144", "bps=1"),
+                ("port-open", "SR OPEN COM4", "SR OPEN COM3")):
+            changed = dict(fixture, com=[line.replace(old, new) for line in fixture["com"]])
+            checks = evaluate(system, "uhci", "ser-acm", changed)
+            ok("ser-acm %s: altered %s fails" % (system, target),
+               any(c["check"] == target and c["verdict"] == "fail" for c in checks))
     with open(SER_INF, "rb") as f:
         raw = f.read()
     t = raw.decode("ascii")
@@ -3232,12 +3322,14 @@ def selftest(windows, work, ok):
             seen = r.ser_inf_host["dialogs"]
             ok("wdm %s ser-inf: answer signing and record each stage and wizard" % system,
                send.call_args_list == [call(watcher.port, key, watcher.layout)] * 3 +
-               ([call(watcher.port, "ret", watcher.layout)] if system == "xp" else [])
+               ([call(watcher.port, "ret", watcher.layout)] if system in serinf.XP_LINE else [])
                and [(d["kind"], d["stage"], d["samples"]) for d in seen] ==
                [(kind, "stage", 2), (kind, "ports-child", 1), ("xp-fnh", "ports-child", 1)])
         for system in SYSTEMS:
             for ctl in CONTROLLERS:
                 for case in (c for c in CASES if c not in ("uasburn", serinf.CASE)):
+                    if case == "ser-acm" and system not in ACM_SYSTEMS:
+                        continue
                     if case == "rtsx" and (system not in ("98se", "me") or ctl == "xhci"):
                         continue
                     ns = argparse.Namespace(guest=system, work=work, port=49190, qemu="qemu-system-i386", layout=None,
@@ -3261,13 +3353,13 @@ def selftest(windows, work, ok):
                         ok("wdm %s: the IOS wizard can copy the staged PDR" % name,
                            r"C:\WINDOWS\INF" in r.copy_dirs_9x())
                     cold = CASES[case][2] == "cold"
-                    dev = "usb-rtsx" if case == "rtsx" else "usb-uas" if case.startswith("uas") else ("usb-serial" if case == "ser" else "usb-bot")
-                    devid = "crw" if case == "rtsx" else ("serdev" if case == "ser" else "stdev")
+                    dev = "usb-rtsx" if case == "rtsx" else "usb-uas" if case.startswith("uas") else (serial_device(case)["driver"] if case in SER_CASES else "usb-bot")
+                    devid = "crw" if case == "rtsx" else ("serdev" if case in SER_CASES else "stdev")
                     ok("wdm %s: the device from power-on only for a cold case after the install" % name,
                        any(x.startswith(dev + ",id=" + devid + ",bus=xh.0") for x in a) == cold)
                     ok("wdm %s: usb-serial's socket and trace only in ser" % name,
-                       (any(x.startswith("socket,id=ser0,host=127.0.0.1,port=%d," % (49190 + 2)) for x in a) and
-                        "usb_serial_*" in a) == (case == "ser") and
+                       any(x.startswith("socket,id=ser0,host=127.0.0.1,port=%d," % (49190 + 2)) for x in a)
+                       == (case in SER_CASES) and ("usb_serial_*" in a) == (case == "ser") and
                        (case != "ser" or "usb-serial,id=serdev,bus=xh.0,port=1,chardev=ser0" in a))
                     ok("wdm %s: one scsi-hd for each LUN" % name,
                        sum(1 for x in a if x.startswith("scsi-hd,bus=stdev.0")) == (CASES[case][3] if cold and case != "rtsx" else 0))
@@ -3341,6 +3433,20 @@ def selftest(windows, work, ok):
                            "vendorid=0x174c,productid=0x5106" in hosts[0] and "pcap=" in hosts[0] and
                            not any(x.startswith(("usb-uas", "scsi-hd")) for x in a2))
                         ns.device = None
+                    if case == "ser-acm":
+                        ok("wdm %s: ACM uses the matching test INF and echo chardev" % name,
+                           sc.ACM_IDS.encode("ascii") in serial_inf(case) and
+                           sc.SER_IDS.encode("ascii") not in serial_inf(case) and
+                           b"Ser.Port,RDCUSER\\PORT" in serial_inf(case) and
+                           b"HKR,,PortDriver,,RDCUSRPD.VXD" in serial_inf(case) and
+                           "usb-userial,id=serdev,bus=xh.0,port=1,chardev=ser0,kind=acm,serial=RDC-ACM-1" in a)
+                        calls.clear()
+                        r.ser_unplug_delay = r.ser_replug_wait = 0
+                        r.ser_taken = time.time()
+                        r.note = lambda line: None
+                        r.on_line("SR GONE-REOPEN-WAIT", None)
+                        ok("wdm %s: replug restores the ACM adapter" % name,
+                           ("device_add", serial_device(case)) in calls)
                     if case == "ser" and system in ("98se", "xp64"):
                         r.note = lambda t: None
                         r.ser_unplug_delay = r.ser_replug_wait = 0
@@ -3613,7 +3719,7 @@ def cmd_check(a):
                 logs[n[:-4]] = f.read()
     h = rec.get("host", {})
     t = gather(a.dir, rec.get("boots", []), rec.get("lines", []), logs, h.get("cut"), h.get("silent"),
-               rec.get("ended", False))
+               rec.get("ended", False), acm=rec["case"] == "ser-acm")
     t["host"] = h
     t["log_e9"] = bool(rec.get("log_e9"))
     t.update({key: rec.get(key) for key in ("expect_bytes", "uas_bus_kb", "uas_device_bytes")})

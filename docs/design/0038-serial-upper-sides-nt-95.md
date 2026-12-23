@@ -7,6 +7,11 @@ VCOMM add and registry hand-over. The build-host readings and the
 remaining V4 registry hand-over readings are in
 [serial-vcomm-side.md](../testing/serial-vcomm-side.md#task-95-step-1).
 
+Task 9.3 makes the amd64 image the whole driver for Windows XP x64 and
+Windows 7 x64, with the NT side and its Ports children (section 13). It
+is built and host-tested and has not been read in a guest
+([serial-nt-side.md](../testing/serial-nt-side.md#the-amd64-image)).
+
 **Roadmap:** tasks 9.1 and 9.2 (the front end and the upper sides record 0013, section 16.5, left out of the engine's slice); rdc-usb-windows's tasks 17.1 and 25.6, which read the serial drivers on rdc-winwdm's two loaders, and which the maintainers put into the first release.
 
 ## Decided
@@ -68,6 +73,9 @@ The side serves NT 3.1 to 4.0 under `WDMHOST.SYS`. It is linked into the x86 ima
 
 **Question 708.** (a) The NT side in the x86 image, chosen under NT; the amd64 image with the log side; (b) the NT side in both images; (c) the NT side only on NT 3.1 to 4.0 by a version check. **Recommended: (a)**: the same rule as the storage side, no version asked (record 0021); (b) builds a side no installation reaches.
 
+Section 13 revisits question 708 for task 9.3. The NTamd64 models now
+reach the NT side, so it is in both images.
+
 ### 3.1 Windows 2000 and XP setup classes
 
 Windows 2000 and XP take the setup class of every model from its INF's
@@ -102,11 +110,11 @@ and checks that the parent takes no COM number.
 
 ## 4. The NT upper side: its devices (question 709)
 
-One device object per port, `FILE_DEVICE_SERIAL_PORT`, buffered I/O, exclusive, named `\Device\RdcuSerial<n>` (record 0013, section 7, a draft; never `\Device\Serial<n>`, which is `serial.sys`'s), `<n>` the first number from 0 whose name no device has (`IoCreateDevice` answering `STATUS_OBJECT_NAME_COLLISION` for the others, as the storage side takes its port number, record 0029, section 11.3); the link `\DosDevices\COM<m>`, `<m>` the lowest number from `RdcUsbSerialMinPort` whose link `IoCreateSymbolicLink` makes (WINUSB 1.4's `Publish`, `ntserial.c` 584-608), up to 255 (`AC_COM_MAX`); the value `<device name>` = `COM<m>` under `HARDWARE\DEVICEMAP\SERIALCOMM` (`RtlWriteRegistryValue` with `RTL_REGISTRY_DEVICEMAP`, as `ntserial.c` 606-607), where programs look for ports.
+One device object per port, `FILE_DEVICE_SERIAL_PORT`, buffered I/O, exclusive, named `\Device\RdcuSerial<n>` (record 0013, section 7, a draft; never `\Device\Serial<n>`, which is `serial.sys`'s), `<n>` the first number from 0 whose name no device has (`IoCreateDevice` answering `STATUS_OBJECT_NAME_COLLISION` for the others, as the storage side takes its port number, record 0029, section 11.3); the link `\DosDevices\COM<m>`, with `<m>` chosen by section 12, up to 255 (`AC_COM_MAX`); the value `<device name>` = `COM<m>` under `HARDWARE\DEVICEMAP\SERIALCOMM` (`RtlWriteRegistryValue` with `RTL_REGISTRY_DEVICEMAP`, as `ntserial.c` 606-607), where programs look for ports.
 
-The link and the value are taken away at `Leaving`, before the core's `Gone` ends the waiting requests (section 5.4), so a program whose request has ended finds the COM name gone, and the COM name is free for the next port while a program may still hold a handle on the old device. The device objects are kept: one whose port has left and whose last handle is closed waits, with no port, for the next port to arrive, which takes it before a new one is made (a free list in the side). Each arrival raises the device's binding number, and the DPC asks the core for what it owes only through the gate with the number it read under the port's lock, so a DPC of the old port that runs late asks nothing of the new port's core; the kicks owed are cleared at the arrival. None is deleted while the image runs (the image is pinned, section 2): a device deleted from inside its own close, or while the I/O manager still holds a handle on it, is the race the list avoids. WINUSB 1.4 makes four devices at `DriverEntry` for the system's run (`NtSerialCreate`, 1216-1265); the side makes them as ports arrive, so no device stands that no port has used.
+The link and the value are taken away at `Leaving`, before the core's `Gone` ends the waiting requests (section 5.4), so a program whose request has ended finds the COM name gone even while it still holds a handle on the old device. The reservation described in section 12 survives removal. The device objects are kept: one whose port has left and whose last handle is closed waits, with no port, for the next port to arrive, which takes it before a new one is made (a free list in the side). Each arrival raises the device's binding number, and the DPC asks the core for what it owes only through the gate with the number it read under the port's lock, so a DPC of the old port that runs late asks nothing of the new port's core; the kicks owed are cleared at the arrival. None is deleted while the image runs (the image is pinned, section 2): a device deleted from inside its own close, or while the I/O manager still holds a handle on it, is the race the list avoids. WINUSB 1.4 makes four devices at `DriverEntry` for the system's run (`NtSerialCreate`, 1216-1265); the side makes them as ports arrive, so no device stands that no port has used.
 
-The COM number is not remembered by the port's identity on NT in this step: it is the lowest free number at each arrival. Remembering it, as `usbcom` does on 98 (record 0013, section 7), needs a key the installation file writes, which `rdcuser.sys` has none of yet (`AGENTS.md`: every value read is written by the installation file).
+The NT side remembers the COM number by the port identity as described in section 12.
 
 **Question 709.** (a) As above; (b) every device deleted at its port's last close; (c) a fixed set of devices at `DriverEntry`, as WINUSB 1.4. **Recommended: (a)**: no deletion race and no device that no port uses; (c) caps the ports at a number chosen in advance.
 
@@ -327,7 +335,7 @@ Nothing of the side knows which loader it is under: on 95 it is entered by the s
 
 ## 8. Questions
 
-Each is a question of `docs/roadmap.md` with the same number, decided under the maintainers' standing instruction (maintainers: "If agent raises a question or you need to make a decision, you may take the recommended option and consult [an independent review] with it."; the words in brackets stand for the reviewing tool the instruction names, which this repository does not name): the recommended option taken, not a pick of the maintainers.
+The roadmap questions below use the numbers from `docs/roadmap.md` and were decided under the maintainers' standing instruction (maintainers: "If agent raises a question or you need to make a decision, you may take the recommended option and consult [an independent review] with it."; the words in brackets stand for the reviewing tool the instruction names, which this repository does not name): the recommended option taken, not a pick of the maintainers.
 
 - **707. The front end** (section 2): (a).
 - **708. Where the NT side runs** (section 3): (a).
@@ -349,6 +357,12 @@ Each is a question of `docs/roadmap.md` with the same number, decided under the 
 - **734. How the VCOMM side is checked** (section 10.8): (a).
 - **1250. A read waiting at the removal on VCOMM** (section 10.9): (a).
 - **1251. A close while the port leaves on VCOMM** (section 10.10): (a).
+- **12.1. Who creates the kept-number table?** (section 12): (a), decided by the maintainers.
+  AGENTS.md requires the installation file to write values the driver reads.
+  (a) Treat the table as driver-owned assignment state written by the driver, as built.
+  (b) Have the installation file pre-create the key and have the driver write values only inside it.
+  **Recommended (a).** The driver learns the identities and chooses their COM
+  numbers at run time, and knows the service path for both hosted and native loads.
 
 ## 11. A port driver VxD for VCOMM: ports of the system's own kind (questions 1462 to 1465)
 
@@ -658,7 +672,13 @@ source in this order is used, alone:
 The devnode is the one under the bus's device id whose `Driver` value
 equals `DevicePropertyDriverKeyName`. One devnode alone holds a driver
 key. The search uses `ZwOpenKey`, `ZwEnumerateKey` and `ZwQueryValueKey`
-at PASSIVE_LEVEL and changes nothing.
+at PASSIVE_LEVEL and changes nothing. It reads at most 4096 keys
+(`ID_DEVNODE_SEARCH` in `rdcusrid.c`), counting the ones that overflow
+its buffer or do not match. A device id has one instance for each socket
+it has met, far fewer; without the bound a key whose entries never end
+would hold the arrival for good. At the bound the search gives up as a
+failed enumeration does: no source, so a session identity, and one
+information line in the log.
 
 What the instance name says depends on who made it. The rdc-usb-windows
 drivers on 98 to XP, and Windows' own on 98 first edition, 2000 and XP,
@@ -708,11 +728,20 @@ the same defect and have the same correction.
 `TestPlaceIdentity` in `tests/host/rdcusrwt.c` holds each source's hash
 to a value worked out apart from the driver. It runs with the paths of
 98 and of NT. A fake bus number changes at every read, and location text
-is absent and then present. The vectors cover another socket, another
+is absent and then present. Every other property the driver does not
+read answers too, with another value at each read: the PDO name, the
+hardware and compatible ids, the description, friendly name,
+manufacturer, class name and GUID, bus type GUID, enumerator name,
+address, UI number and legacy bus type. An altered copy that hashes the
+PDO name fails. The vectors cover another socket, another
 controller with the same raw id, another model, Windows' own `Inst n`, a
 route whose sequence changes and ids that only resemble a route. An
 unreadable devnode, a `Driver` value of another type and a failed
-enumeration give a session identity.
+enumeration give a session identity. So does a device key whose entries
+never end, each an overflow or a devnode without a driver: the search
+stops after exactly 4096 enumerations and logs it. The fake ends a search
+at twice that with a failed check, so a copy without the bound fails
+instead of hanging.
 
 ### Queue and event corrections
 
@@ -741,3 +770,273 @@ as before.
 Host checks cover names outside the parser's bound, a missing NUL and
 both callback orders with a full-width sentinel. Altered copies check
 the name length, the terminator and the candidate page check.
+
+## 12. Keeping the COM number on NT
+
+This section applies to the named-object NT path. Native NT child ports
+keep their numbers through `PortName` as described in record 0013, section 20.3.
+
+The NT side hashes the USB serial string with the vendor and product IDs.
+For an adapter without a serial string, NT prefers a bus instance of the
+form route-controller location-decimal sequence, with a colon in the
+controller location. NT hashes the route and controller location without
+the sequence or LocationInformation. If the instance is unqualified or
+absent, NT hashes LocationInformation in full when available. Without
+either source, the driver chooses a temporary number without writing a
+kept assignment. The Ports children of VCOMM and native NT use section
+11.10 instead, from the same file, `rdcusrid.c`.
+The communication interface contributes two hex digits. On a shared
+MosChip interface, the channel index supplies those digits.
+
+The arrival log at INFO records the identity source, LocationInformation,
+the raw instance, the hashed instance portion and the USB serial string
+when read. The host test changes both LocationInformation and the instance
+sequence on a replug at the same qualified route and checks that the
+number is kept. An altered copy hashes LocationInformation again and
+must fail that check.
+
+When a live NT port already holds the identity, the later port takes the
+first unused collision suffix. Adapters of one model with identical serial
+strings cannot be distinguished. If both are unplugged, the first to return
+takes the first one's number, regardless of which adapter it is.
+
+The driver chooses the table once on NT startup. It uses
+HKLM\SYSTEM\CurrentControlSet\Services\WDMHOST\RdcUsbSerialPorts when the
+loader's registry path is under WDMHOST. A native load uses the
+RdcUsbSerialPorts subkey under the rdcuser service key. The first write
+creates the subkey under the existing service key. Each adapter identity
+has one REG_SZ assignment with the COM name as data. This is state the
+driver keeps. The build follows
+option (a) of question 12.1, which the maintainers decided: state the driver
+keeps for itself is allowed, is documented with its location and how to reset
+it, and is removed at uninstall (AGENTS.md covers settings, not this state).
+
+Absent adapters' numbers stay reserved. To release a reservation, delete
+its value or delete the subkey to release all reservations. The change
+takes effect at the next arrival. rdc-usb-windows Setup's uninstall
+removes Services\rdcuser\RdcUsbSerialPorts with the native serial driver
+and Services\WDMHOST\RdcUsbSerialPorts with the hosted one. Where it keeps
+the hosted driver, because the system starts through the hosted drivers,
+it keeps the table too. On a system where the driver was
+installed without that Setup, the user deletes the subkey after the
+uninstall, as above.
+
+A port's own kept number wins when
+free. A new allocation takes the lowest free number from RdcUsbSerialMinPort.
+Other valid table entries, other SERIALCOMM claims and DOS link collisions
+exclude numbers. A SERIALCOMM value for the same reusable device name
+can survive a failed deletion. The new port can overwrite that value.
+A surviving DOS link still excludes the name. A failed SERIALCOMM write
+prevents a kept table write. A missing scan key is an empty table. Any other scan failure
+is logged. The driver uses the values it read to choose a number and skips
+writing this arrival's kept assignment.
+
+A single NT-side lock at PASSIVE_LEVEL covers the identity claim, registry
+scans, choice, link and registry writes. Leaving removes the link and
+SERIALCOMM value before ending pending requests. It releases the live identity
+claim and leaves the persistent assignment in place.
+
+Host checks cover both service keys, partial scans, case-insensitive value
+names, missing location data, VID/PID, duplicate serial strings and their
+arrival-order limit, reservations, collisions and concurrent arrivals.
+Host checks also cover reversed arrivals on the same route across two
+controllers, the route identity of a Ports child through the shared
+code, a stale live value after an open
+handle spans removal, and a failed SERIALCOMM write. Each NT arrival
+reports its identity, number selection and registry write results.
+At INFO, the NT side reports an unsupported or no-effect control code
+once per successful open, within the request trace limit. The two-adapter
+verdict requires ordered phase markers.
+
+### 12.2 Empty registry scans and synchronous NT reads
+
+An existing empty SERIALCOMM key can report one callback with a NULL name,
+REG_NONE and NULL data. The query callback ignores nameless values and
+values of other types before comparing names.
+
+For WOW callers that need the byte count at dispatch return, a read with
+an empty read queue and no pending XOFF counter can complete in dispatch.
+The port lock holds the queue and ring stable while the read plan checks
+whether the bytes already present suffice. Immediate mode also succeeds
+with an empty ring. The dispatch and DPC paths use the same receive copy,
+flow-control and completion accounting, and both log the read at INFO.
+An inline read returns success without marking the request pending.
+Writes and reads that need to wait keep the queue path.
+
+Host checks cover the empty registry callback, both immediate-mode
+outcomes, a full read, a first-byte read, read order and ring accounting. They also cover an already cancelled
+immediate read, queued and active XOFF counters, and the absence of a
+DPC request for an empty inline read with no work owed. Altered copies
+exercise each of these branches.
+
+## 13. The amd64 image (task 9.3; questions 708 and 728 revisited)
+
+Task 9.3, the maintainers' decision for release 2, asks for the serial
+driver on 64-bit Windows: Windows XP x64 and Windows 7 x64 (the bridges,
+CH340 and PL2303 among them; the inbox `usbser.sys` serves CDC-ACM there,
+as on 32-bit Windows 2000 and later). Until this section the amd64
+`rdcuser.sys` held the core, the modules and the front end with the log
+side alone (question 708 (a)), and no installation file offered it.
+
+**Questions 708 and 728, revisited for task 9.3.** Question 708 put the
+NT side into the x86 image alone, its option (b), the NT side in both
+images, refused because it "builds a side no installation reaches". Task
+9.3 brings that installation: the NTamd64 models of `rdcuser2.inf` and
+`rdcuserc.inf`. So the NT side is now in both images, (b), with the same
+choice at `DriverEntry`: the NT side when the platform helper answers NT
+and not VMM (record 0021); the log side otherwise. Question 728, when the
+VCOMM side serves, is unchanged for x86; the amd64 image has no VCOMM
+side, so `RdcUsbSerialVcomm` is not read there and `rdcuser2.inf` does
+not write it, as before.
+
+### 13.1 What each image holds
+
+`rdcusrwd.h` names what an image holds, and the files test the names, not
+the processor:
+
+| Name | x86 | amd64 |
+|---|---|---|
+| `RDCUSR_HAS_NT_SIDE` | 1: NT 3.1 to 4.0 and Windows 2000 and later | 1: XP x64 and 7 x64 |
+| `RDCUSR_HAS_VCOMM` | 1: Windows 95, 98 and ME | 0: no VMM loads a 64-bit image |
+| `RDCUSR_HAS_WDMHOST` | 1: the named COM devices under `WDMHOST.SYS` | 0: no WDMHOST runs a 64-bit image |
+
+Any other processor stops the build. The amd64 image is built from the
+x86 image's sources less `rdcusrvp.c`, `rdcusrpd.c` and `rdcusrvx.c`:
+`rdcusrnt.c`, `rdcusrnp.c`, `rdcusrid.c` and `rdcusrvw.c` join it.
+`rdcusrvw.c` holds both the VCOMM side's WDM part and the Ports children
+of the NT side on Windows 2000 and later (`RDCUSER\PORT`, section 3.1);
+its VCOMM part (the VCOMM registry and names, `VwBegin` and the device
+that keeps the image, `VwNameChild` and the VCOMM side's Plug and Play
+calls into `rdcusrvp.c`, the side table `RdcuSrVxSide`) is built only
+with `RDCUSR_HAS_VCOMM`. In `rdcusrwd.c` the choice of side, the child
+ports and their relations and stop veto follow `RDCUSR_HAS_NT_SIDE`, and
+the VCOMM switch and unload follow `RDCUSR_HAS_VCOMM`.
+
+`WdNativeNtPnp`, which tells a load under `WDMHOST.SYS` (its
+`Services\WDMHOST\Drivers\<name>` registry path) from a native one, is
+built only with `RDCUSR_HAS_WDMHOST`. In the amd64 image every NT load is
+native and the NT side's ports are always Ports children. The named-device
+path of section 4 and the kept-number table of section 12 are still
+compiled into the amd64 image, because the children use the same request
+code in `rdcusrnt.c`. The amd64 image never chooses that path. The
+`WDMHOST` name match in `NtBegin` stays, and no 64-bit registry path
+contains it.
+
+### 13.2 64-bit correctness
+
+What was checked in the NT side's files for an amd64 build:
+
+- **Pointers kept in 32 bits.** `NT_ULONG` and `NT_PTR` keep byte counts,
+  reasons and a COM number, all ULONG values, in a request's
+  `DriverContext` slots. They never carry a pointer. `rdcusrid.c` folds
+  the parent device's address into a session identity, so only its low
+  half is needed. Every pointer the side returns through
+  `IoStatus.Information` (the relations, the IDs and the device text) is
+  cast through `ULONG_PTR`. The receive ring's address is `AC_UPTR`,
+  which is 64 bits under `_WIN64` (`rdcusrac.h`). WDK 7.1's amd64
+  compiler, with `/W3 /WX` in the image build and `/W4 /WX` in the host
+  test, gave no truncation warning.
+- **No processor-specific code.** The NT side's files have no inline
+  assembly and no x86 intrinsic: the `int 20h` wrappers are
+  `rdcusrvx.c`'s, and that file is x86 only. The interlocked operations
+  work on `LONG`. `KeQueryInterruptTime` is the kit's own form for each
+  processor.
+- **Alignment.** Each registry read buffer is a `ULONG` array for
+  `KEY_VALUE_PARTIAL_INFORMATION` (4-byte fields). `KEY_BASIC_INFORMATION`,
+  with its `LARGE_INTEGER`, sits in a union in `rdcusrid.c` that takes
+  its alignment.
+
+### 13.3 32-bit programs on 64-bit Windows (WOW64)
+
+Terminal programs on XP x64 and 7 x64 are mostly 32-bit. Their
+`IOCTL_SERIAL_*` buffers reach the driver as they were sent, and the I/O
+manager converts nothing for a device control. Every buffer of the set
+the side handles (section 5.5) has the same layout for a 32-bit caller as
+for a 64-bit one:
+
+- `SERIAL_BAUD_RATE`, `SERIAL_LINE_CONTROL`, `SERIAL_HANDFLOW`,
+  `SERIAL_CHARS`, `SERIAL_TIMEOUTS`, `SERIAL_STATUS`, `SERIAL_COMMPROP`,
+  `SERIALPERF_STATS` and `SERIAL_XOFF_COUNTER`, and the single `ULONG`
+  or `UCHAR` of the mask, purge, modem and immediate requests, hold
+  `UCHAR`, `USHORT`, `ULONG`, `LONG`, `BOOLEAN` and `WCHAR` fields alone.
+  None of them holds a pointer or a field of a pointer's size.
+- Reads and writes are byte buffers. The count returned in
+  `IoStatus.Information` is a request's length and fits the 32-bit
+  caller's field.
+
+So the side calls no `IoIs32bitProcess` and keeps no second layout.
+`rdcusrnt.c` holds each of those nine sizes to the size the 32-bit kit
+gives (4, 3, 16, 6, 20, 20, 64, 24 and 12 bytes), in both images. A layout
+that changed size in a 64-bit build would then fail that build.
+
+### 13.4 Windows 7 against XP
+
+The Ports child does the same things on each system. The `msports` class
+installer gives the child a `PortName` in its device parameters key when
+Windows installs `rdcuserc.inf`. `VwStartNt` reads that number as the one
+to keep and writes the chosen number back to `PortName`. The NT side
+makes the link `\DosDevices\COM<m>` and the `SERIALCOMM` value. ComDB
+stays the installer's: the side reads `SERIALCOMM` and its own live
+children and does not write ComDB (section 12). This record found no
+call that differs between XP and 7. One difference is outside the
+driver: 64-bit Windows 7 loads only a signed kernel image. A test-signed
+package therefore needs a catalog. Both INFs name `rdcuser.cat` with
+`CatalogFile.NTamd64` alone, the rule rdc-usb-windows's
+`scripts\make-packages.ps1` and `scripts\sign-test.ps1` hold the 64-bit
+packages to (`scripts/check-infcat.py`). XP x64 does not require the
+signature. The NTamd64 models also match 64-bit Vista, which task 9.3
+names; Vista is not read here.
+
+### 13.5 The installation files and imports
+
+`rdcuser2.inf` (MultiPortSerial, the manual and MosChip-family bridge
+models) and `rdcuserc.inf` (Ports, `RDCUSER\PORT`) gain
+`[Models.NTamd64]` with the same rows as `[Models.NTx86]`. The same two
+files are staged beside each image, and each copies the `rdcuser.sys` of
+its own folder. `scripts/build-srfe.ps1` stages them in its `amd64`
+folder. `scripts/check-serinf.py` holds both files to the three models
+sections and the catalog line. No string changed.
+
+The amd64 image's imports, `scripts/imports/rdcuser.amd64.imports`, are
+exactly what the image imports. Each is in WDK 7.1's `lib\wnet\amd64`
+`ntoskrnl.lib` or `hal.lib`, the Server 2003 SP1 base that XP x64 shares,
+and in `lib\win7\amd64`. The NT side added 17 rows to the 36 of the log
+side: `IoCreateSymbolicLink`, `IoDeleteSymbolicLink`,
+`IoGetDeviceProperty`, `IoInvalidateDeviceRelations`,
+`IoReleaseCancelSpinLock`, `KeAcquireSpinLockAtDpcLevel`,
+`KeInitializeTimer`, `KeReleaseSpinLockFromDpcLevel`,
+`ObfReferenceObject`, `RtlDeleteRegistryValue`, `RtlInitUnicodeString`,
+`RtlQueryRegistryValues`, `RtlWriteRegistryValue`, `ZwEnumerateKey`,
+`ZwEnumerateValueKey`, `ZwOpenKey` and `ZwSetValueKey`. The x86 image's
+imports did not change.
+
+### 13.6 How it is checked
+
+- **The build,** `scripts/build-srfe.ps1`: the amd64 image with the NT
+  side, its PE header (amd64, subsystem 5.02, native) and its imports
+  against `rdcuser.amd64.imports`. The compile also checks the WOW64
+  sizes of section 13.3.
+- **The host tests,** `scripts/test-srnt.ps1`, the leg `wdk64`:
+  `rdcusrtn` and `rdcusrwt` built with WDK 7.1's amd64 compiler as the
+  amd64 image is, with no VCOMM unit. `rdcusrwt` leaves out its VCOMM
+  checks (`RDCUSR_HAS_VCOMM`) and its named-device checks
+  (`RDCUSR_HAS_WDMHOST`). It runs the side choice, the front end's early
+  waits, the request checks (open, settings, lines, reads, writes, CTS,
+  cancel, XOFF, insertion, cleanup) on two native Ports children, their
+  removal with their parent, and the native child, identity and number
+  checks. Its kernel puts the pool, the device objects and the requests
+  above 4 GB, so a pointer cut to 32 bits points at nothing of the
+  test's. The test's `ULONG_PTR` is 64 bits there. Its registry counts
+  every request for `RdcUsbSerialVcomm`: the amd64 leg checks that the
+  image opened the driver key and never asked for it.
+- **Altered copies** of the amd64 leg, each caught by a named check and
+  passed by the x86 legs. One puts the NT side back behind the x86 test.
+  One turns the native children off. One cuts the bus relations' pointer
+  to 32 bits. One reads `RdcUsbSerialVcomm` in the amd64 image again.
+- **The readings owed:** XP x64 and 7 x64, test-signed, with a CH340 and a
+  PL2303: the bridge and its Ports child installed from the two INFs, the
+  port opened by name from a 32-bit and a 64-bit terminal program,
+  settings set, bytes echoed both ways, DTR and RTS, and a removal while
+  open. Read once on XP x64 with an FTDI adapter and the unsigned image
+  (`docs/testing/serial-nt-side.md`, "Guest reading on Windows XP x64").
+  7 x64, the CH340 and the PL2303 are not read yet.

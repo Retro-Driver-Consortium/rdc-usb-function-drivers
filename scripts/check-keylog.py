@@ -264,6 +264,10 @@ EXEMPT_CALLS = {
             ('Port kind and creation status.',
              'RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: the %s port device not made (%08lx)\\n", p == 0 ? "keyboard" : "pointer", '
              '(unsigned long)st)'),
+            ('Status device creation status.',
+             'RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: the status device not made (%08lx)\\n", (unsigned long)st)'),
+            ('Status device link creation status.',
+             'RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: the status device\'s link not made (%08lx)\\n", (unsigned long)st)'),
             ('Platform capability flags.',
              'RdcuClUtLog(RDCUCL_UT_INFO, "hidclass: no upper side on this system (platform %08lx): devices read, nothing given upward\\n", '
              '(unsigned long)RdcuPlatFacts())'),

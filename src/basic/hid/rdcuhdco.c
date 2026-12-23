@@ -82,6 +82,9 @@
 #define HID_SET_INTERVAL        0
 #define HID_SET_TOUCHHOLD       1
 
+#define HID_RESET_WAIT_MS   2000UL  /* a reset's begin waits so long, in sleeps asked, for a holder of the pipe
+                                       to settle: the storage core's MSC_RESET_WAIT_MS (record 0114) */
+#define HID_RESET_TURN_MS   1UL     /* one turn's sleep asked */
 #define HID_EVQ         16      /* a device's pointer events waiting for the host, in order (record 0005, section 10.9.6) */
 
 /* a touch screen or pen of a HID interface (up to two per interface; record 0005,
@@ -122,7 +125,10 @@ typedef struct RdcuClInst {
     ULONG               ResetGen;       /* a reset's begin counts it, under the lock: what Work sent before is
                                            not taken as sent after it */
     ULONG               PipeUsers;      /* calls on the pipe made outside the lock; a reset's begin waits for
-                                           none before it closes the pipe */
+                                           none before it closes the pipe, at most HID_RESET_WAIT_MS */
+    UCHAR               Stale;          /* a reset's begin closed the pipe with PipeUsers held: every holder
+                                           is of before it, and none is taken and nothing armed until the
+                                           last settles, which wakes Work for the arm owed (record 0114) */
     USHORT              Vendor;         /* the device's, for the log */
     USHORT              Product;
     ULONG               Errors;
@@ -1128,6 +1134,18 @@ static void HidDone(RDCUCL_XFER *X)
     }
 }
 
+/* A holder of the pipe (PipeUsers) settled, the lock held: TRUE when a reset began since it
+   took the pipe at gen, so that what it did belongs to the pipe that reset closed. The last
+   holder to settle after a reset's begin stopped waiting for it ends Stale (record 0114) */
+static BOOLEAN HidUserDone(HID_DEV *h, ULONG gen)
+{
+    h->PipeUsers--;
+    if (h->PipeUsers == 0) {
+        h->Stale = 0;
+    }
+    return (BOOLEAN)(h->ResetGen != gen);
+}
+
 /* The transfer given to the pipe: from Work (FromDone FALSE, Active clear) or from the
    completion (FromDone TRUE, Active still set); none once a transfer was kept (record 0016,
    section 4: a dead instance sends nothing), nor for a minidriver's instance with no read
@@ -1136,12 +1154,18 @@ static void HidDone(RDCUCL_XFER *X)
    completion, Work asked to arm again (a pipe being drained refuses it: Work arms only an
    instance neither gone nor paused). The pipe is taken under the lock and counted in
    PipeUsers until the submit returns, so that a peer's reset does not close it meanwhile.
-   Returns the submit's status, RDCUCL_OK when nothing was to be armed */
+   A submit that a reset began inside or beside, its begin's wait ended with it still held
+   (a host with no thread, the submit parked beneath the reset; record 0114), finds the reset
+   count moved on its return: nothing restored was armed while it was held (Stale), so the
+   Active it set is its own and is cleared, and Work is asked for the arm owed. Returns the
+   submit's status, RDCUCL_OK when nothing was to be armed or the submit crossed a reset */
 static RDCUCL_STATUS HidArm2(HID_DEV *h, BOOLEAN FromDone)
 {
     RDCUCL_TOKEN tok;
     RDCUCL_STATUS r;
     RDCUCL_PIPE *pipe;
+    ULONG gen;
+    BOOLEAN crossed;
 
     tok = RdcuClLock(h->Host);
     if (FromDone && h->Pass && h->Want && h->PassDone != NULL && h->PassLen != 0 && !h->Gone &&
@@ -1150,7 +1174,7 @@ static RDCUCL_STATUS HidArm2(HID_DEV *h, BOOLEAN FromDone)
         RdcuClUnlock(h->Host, tok);
         return HID_GIVE_MORE;
     }
-    if ((h->Active && !FromDone) || h->Gone || h->Paused || h->Kept || h->In == NULL ||
+    if ((h->Active && !FromDone) || h->Gone || h->Paused || h->Kept || h->Stale || h->In == NULL ||
         (h->Pass && (!h->Want || h->PassLen != 0))) {
         if (FromDone) {
             h->Active = 0;
@@ -1160,6 +1184,7 @@ static RDCUCL_STATUS HidArm2(HID_DEV *h, BOOLEAN FromDone)
     }
     h->Active = 1;
     h->PipeUsers++;
+    gen = h->ResetGen;
     pipe = h->In;
     RdcuClUnlock(h->Host, tok);
     RdcuClUtSet(&h->Xfer, 0, sizeof(h->Xfer));
@@ -1171,11 +1196,15 @@ static RDCUCL_STATUS HidArm2(HID_DEV *h, BOOLEAN FromDone)
     h->Xfer.Context = h;
     r = RdcuClXferSubmit(&h->Xfer);
     tok = RdcuClLock(h->Host);
-    h->PipeUsers--;
-    if (r != RDCUCL_OK) {
+    crossed = HidUserDone(h, gen);
+    if (r != RDCUCL_OK || crossed) {
         h->Active = 0;
     }
     RdcuClUnlock(h->Host, tok);
+    if (crossed) {
+        RdcuClWakeWork(h->Host);
+        return RDCUCL_OK;
+    }
     if (r != RDCUCL_OK) {
         if (FromDone) {
             RdcuClWakeWork(h->Host);
@@ -1698,18 +1727,33 @@ static void HidCloseIn(HID_DEV *h)
 static void HidClResetBegin(RDCUCL_INST *h)
 {
     RDCUCL_TOKEN tok;
+    ULONG waited;
     BOOLEAN busy;
 
     tok = RdcuClLock(h->Host);
     h->Paused = 1; /* gates both work and completion-driven submissions */
     h->ResetGen++;
     h->PassOff = h->PassLen = 0;    /* a minidriver's reports from before the reset dropped (record 0036) */
-    busy = (BOOLEAN)(h->PipeUsers != 0);
+    /* holders already stale hold only a pipe an earlier reset closed, not the one closed here */
+    busy = (BOOLEAN)(h->PipeUsers != 0 && !h->Stale);
     RdcuClUnlock(h->Host, tok);
-    /* a call of this instance's Work on its pipe, taken before the pause, ends before the
-       pipe is closed: a peer's reset runs beside that Work (rdcuclen.h) */
-    while (busy) {
-        if (RdcuClSleep(h->Host, 1) != RDCUCL_WAIT_ELAPSED) {
+    /* a call of this instance on its pipe, taken before the pause, ends before the pipe is
+       closed: a peer's reset runs beside that Work (rdcuclen.h). At most HID_RESET_WAIT_MS of
+       sleeps asked, each turn counted whatever its sleep answered: on a host with no thread
+       a holder parked beneath this reset cannot return before it does (record 0114), and
+       once the detach has begun every sleep answers at once */
+    for (waited = 0; busy; waited += HID_RESET_TURN_MS) {
+        if (waited >= HID_RESET_WAIT_MS) {
+            /* the holders left are stale: each settles against the moved reset count, and
+               nothing is taken or armed until the last has */
+            tok = RdcuClLock(h->Host);
+            if (h->PipeUsers != 0) {
+                h->Stale = 1;
+            }
+            RdcuClUnlock(h->Host, tok);
+            break;
+        }
+        if (RdcuClSleep(h->Host, HID_RESET_TURN_MS) != RDCUCL_WAIT_ELAPSED) {
             RdcuClStall(100);
         }
         tok = RdcuClLock(h->Host);
@@ -1753,6 +1797,9 @@ static RDCUCL_STATUS HidClResetRestore(RDCUCL_INST *h)
     return RDCUCL_OK;
 }
 
+/* The end of a reset: on success the pause lifted and the pipe armed. While a holder of
+   before the reset is unsettled (Stale) the arm is refused and so owed: Stale is its record,
+   and Work, woken here and again when the last holder settles, makes it (record 0114) */
 static void HidClResetEnd(RDCUCL_INST *h, RDCUCL_STATUS Result)
 {
     RDCUCL_TOKEN tok;
@@ -1820,15 +1867,21 @@ static void HidClDetach(RDCUCL_INST *h)
 
 /* A minidriver's requests (record 0036), each taken from the queue under the lock and run
    outside it, in order, as the USB half sends the report half's (HidUsbDown), then done; Work,
-   the lock not held */
+   the lock not held. None is taken once a reset has begun since the loop began (ended or
+   not), its holders are stale, the instance is gone or a transfer was kept: those left stay
+   queued for the next Work, which the reset's end asks for, or the detach (record 0114) */
 static void HidPassRun(HID_DEV *h)
 {
     RDCUHID_PASS_REQ *q;
     RDCUCL_TOKEN tok;
+    ULONG gen;
 
+    tok = RdcuClLock(h->Host);
+    gen = h->ResetGen;
+    RdcuClUnlock(h->Host, tok);
     for (;;) {
         tok = RdcuClLock(h->Host);
-        q = h->PassHead;
+        q = (h->Gone || h->Paused || h->Kept || h->Stale || h->ResetGen != gen) ? NULL : h->PassHead;
         if (q != NULL) {
             h->PassHead = q->Next;
             if (h->PassHead == NULL) {
@@ -1870,7 +1923,8 @@ static ULONG HidClWork(RDCUCL_INST *h, ULONG *NotBefore)
     BOOLEAN again;
 
     tok = RdcuClLock(h->Host);
-    if (h->Gone || h->Paused || h->Kept) {
+    if (h->Gone || h->Paused || h->Kept || h->Stale) {
+        /* stale: the holder's settling wakes Work again for the arm owed */
         RdcuClUnlock(h->Host, tok);
         return RDCUCL_WORK_IDLE;
     }
@@ -1895,11 +1949,18 @@ static ULONG HidClWork(RDCUCL_INST *h, ULONG *NotBefore)
     if (pipe != NULL) {
         r = RdcuClPipeReset(pipe);
         tok = RdcuClLock(h->Host);
-        h->PipeUsers--;
-        if (r == RDCUCL_E_KEPT) {
+        again = HidUserDone(h, gen);
+        if (r == RDCUCL_E_KEPT && !again) {
             h->Kept = 1;
         }
         RdcuClUnlock(h->Host, tok);
+        if (again) {
+            /* a reset began inside or beside the pipe's reset: its result is of the pipe that
+               reset closed, whose close reported any keep itself (HidCloseIn), and nothing is
+               sent or armed from this pass; Work comes again for the restored instance */
+            RdcuClWakeWork(h->Host);
+            return RDCUCL_WORK_IDLE;
+        }
         if (r == RDCUCL_E_KEPT) {
             return RDCUCL_WORK_IDLE;
         }
@@ -2450,7 +2511,7 @@ static ULONG HidClPassWork(RDCUCL_INST *h, ULONG *NotBefore)
     BOOLEAN run;
 
     tok = RdcuClLock(h->Host);
-    run = (BOOLEAN)(!h->Gone && !h->Paused && !h->Kept);
+    run = (BOOLEAN)(!h->Gone && !h->Paused && !h->Kept && !h->Stale);
     RdcuClUnlock(h->Host, tok);
     if (run) {
         HidPassRun(h);

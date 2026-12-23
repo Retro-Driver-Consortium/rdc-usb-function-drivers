@@ -19,7 +19,7 @@
  *   rdcusrss gone NAME   the port opened, a read with no timeout begun
  *                        ("SR GONE-WAIT": the rig then takes the adapter
  *                        away); the read's end, whether the name still has
- *                        a link, the close; the SERIALCOMM values; then the
+ *                        a link, the SERIALCOMM values, the close; then the
  *                        port opened again once a second for at most 120 s
  *                        (the rig plugs the adapter again), its link and the
  *                        SERIALCOMM values once it opens; before that,
@@ -186,6 +186,165 @@ static BYTE Pattern(DWORD seed, DWORD b, DWORD i)
 static BYTE g_Block[64];
 static BYTE g_Back[64];
 
+static BOOL OvlRead(HANDLE h, OVERLAPPED *ov, BOOL empty)
+{
+    DWORD got = 0, error, i;
+    BOOL ret, pending;
+    ResetEvent(ov->hEvent);
+    ret = ReadFile(h, g_Back, sizeof(g_Back), &got, ov);
+    error = ret ? 0 : GetLastError();
+    pending = error == ERROR_IO_PENDING;
+    Put(empty ? "SR OVL empty" : "SR OVL read");
+    Kv("ret", ret != FALSE);
+    Kv("error", error);
+    Kv("got", got);
+    if (!empty) Kv("pending", pending != FALSE);
+    Put("\r\n");
+    if (pending) {
+        got = 0;
+        ret = GetOverlappedResult(h, ov, &got, TRUE);
+        error = ret ? 0 : GetLastError();
+    }
+    if (pending && !empty) {
+        Put("SR OVL after");
+        Kv("got", got);
+        Put("\r\n");
+    }
+    if (pending && !ret) {
+        Put("SR OVL completion");
+        Kv("error", error);
+        Put("\r\n");
+    }
+    if (empty)
+        return ret && got == 0;
+    if (ret && got == sizeof(g_Back)) {
+        for (i = 0; i < sizeof(g_Back) && g_Back[i] == g_Block[i]; i++) {
+        }
+        ret = i == sizeof(g_Back);
+    } else {
+        ret = FALSE;
+    }
+    Put(ret ? "SR OVL payload match=1\r\n" : "SR OVL payload match=0\r\n");
+    return ret;
+}
+
+static int CmdOvl(const char *name)
+{
+    HANDLE h, event;
+    OVERLAPPED ov;
+    COMMTIMEOUTS t;
+    DWORD i, wrote = 0, error;
+    BOOL ok = FALSE;
+
+    h = CreateFileA(PortPath(name), GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                    OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+    } else {
+        event = CreateEventA(NULL, TRUE, FALSE, NULL);
+        if (event) {
+            Zero(&ov, sizeof(ov));
+            ov.hEvent = event;
+            Zero(&t, sizeof(t));
+            t.ReadIntervalTimeout = MAXDWORD;
+            t.WriteTotalTimeoutConstant = 10000;
+            ok = Rate(h, 115200) && SetCommTimeouts(h, &t) &&
+                 PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+            if (ok) {
+                for (i = 0; i < sizeof(g_Block); i++) g_Block[i] = Pattern(0x5A, 0, i);
+                ok = WriteFile(h, g_Block, sizeof(g_Block), &wrote, &ov);
+                if (!ok && GetLastError() == ERROR_IO_PENDING)
+                    ok = GetOverlappedResult(h, &ov, &wrote, TRUE);
+            }
+        }
+        error = ok ? 0 : GetLastError();
+        if (ok && wrote == sizeof(g_Block)) {
+            Sleep(300);
+            ok = OvlRead(h, &ov, FALSE);
+            if (!OvlRead(h, &ov, TRUE)) ok = FALSE;
+            if (!OvlRead(h, &ov, TRUE)) ok = FALSE;
+        }
+        if (event) CloseHandle(event);
+        CloseHandle(h);
+    }
+    if (error || wrote != sizeof(g_Block)) {
+        Put("SR OVL setup");
+        Kv("error", error);
+        Kv("wrote", wrote);
+        Put("\r\n");
+        return 1;
+    }
+    return ok ? 0 : 1;
+}
+
+static BYTE g_Burst[128];
+static BYTE g_Reply[128];
+
+static int AcmTransfer(HANDLE h, DWORD baud, DWORD bytes, DWORD block)
+{
+    DWORD start, sent = 0, got = 0, sumSent = 0, sumGot = 0, bad = 0;
+    DWORD i, wrote, read, end, ms;
+    BOOL ok = Rate(h, baud) && Timeouts(h, 500) &&
+              PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+
+    start = GetTickCount();
+    while (ok && sent < bytes) {
+        for (i = 0; i < block; i++) g_Burst[i] = Pattern(0xA5, sent / block, i);
+        ok = WriteFile(h, g_Burst, block, &wrote, NULL);
+        if (!ok) break;
+        sent += wrote;
+        for (i = 0; i < wrote; i++) sumSent += g_Burst[i];
+        end = 0;
+        while (end < wrote &&
+               ReadFile(h, g_Reply + end, wrote - end, &read, NULL) && read != 0)
+            end += read;
+        for (i = 0; i < end; i++) {
+            sumGot += g_Reply[i];
+            if (g_Reply[i] != g_Burst[i]) bad++;
+        }
+        got += end;
+        ok = wrote == block && end == block;
+    }
+    ms = GetTickCount() - start;
+    Put(bytes == block ? "SR BURST" : "SR STREAM");
+    Kv("baud", baud);
+    Kv("bytes", bytes);
+    Kv("block", block);
+    Kv("sent", sent);
+    Kv("got", got);
+    Kx("sumsent", sumSent);
+    Kx("sumgot", sumGot);
+    Kv("bad", bad);
+    Kv("ms", ms);
+    if (bytes != block) Kv("bps", got * 1000 / (ms ? ms : 1));
+    ok = ok && sent == bytes && got == bytes && bad == 0;
+    Put(ok ? " ok\r\n" : " BAD\r\n");
+    return ok ? 0 : 1;
+}
+
+/* Read the port name assigned to the single VCOMM child. */
+static BOOL VcommPort(char *name, DWORD capacity)
+{
+    HKEY ports, child;
+    char instance[128];
+    DWORD type, size = capacity;
+    BOOL ok = FALSE;
+
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Enum\\RDCUSER\\PORT", 0, KEY_READ, &ports) != ERROR_SUCCESS)
+        return FALSE;
+    if (RegEnumKeyA(ports, 0, instance, sizeof(instance)) == ERROR_SUCCESS &&
+        RegOpenKeyExA(ports, instance, 0, KEY_READ, &child) == ERROR_SUCCESS) {
+        ok = RegQueryValueExA(child, "PortName", NULL, &type, (BYTE *)name, &size) == ERROR_SUCCESS &&
+             type == REG_SZ && size >= 5 && size <= capacity && name[size - 1] == 0 &&
+             name[0] == 'C' && name[1] == 'O' && name[2] == 'M';
+        RegCloseKey(child);
+    }
+    if (ok)
+        ok = RegEnumKeyA(ports, 1, instance, sizeof(instance)) == ERROR_NO_MORE_ITEMS;
+    RegCloseKey(ports);
+    return ok;
+}
+
 static int Echo(HANDLE h, DWORD baud, DWORD seed)
 {
     DWORD b, i, w, r, got, sent = 0, back = 0, sumSent = 0, sumBack = 0, bad = 0, firstBad = 0xFFFFFFFF;
@@ -277,35 +436,82 @@ static void Lines(HANDLE h, DWORD f, const char *what)
     Modem(h, what);
 }
 
-static void SerialComm(const char *tag)
+/* Send the actual COM name and phase through this port and drain the echo. */
+static BOOL PortToken(const char *phase, const char *name)
+{
+    static const char prefix[] = "!RDC-SR:";
+    static char token[64], back[64];
+    DWORD i, n = 0, sent, received, got = 0;
+    HANDLE h;
+    BOOL ok;
+
+    for (i = 0; prefix[i]; i++) token[n++] = prefix[i];
+    for (i = 0; phase[i]; i++) token[n++] = phase[i];
+    token[n++] = ':';
+    for (i = 0; name[i] && n < sizeof(token) - 1; i++) token[n++] = name[i];
+    if (name[i]) return FALSE;
+    token[n++] = '!';
+    h = Open(name);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    ok = Rate(h, 9600) && Timeouts(h, 3000) &&
+         PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR) &&
+         WriteFile(h, token, n, &sent, NULL) && sent == n;
+    while (ok && got < n) {
+        ok = ReadFile(h, back + got, n - got, &received, NULL) && received != 0;
+        if (ok) got += received;
+    }
+    CloseHandle(h);
+    for (i = 0; ok && i < n; i++) ok = token[i] == back[i];
+    return ok;
+}
+
+static int SerialComm(const char *tag, int report)
 {
     HKEY k;
+    static const char prefix[] = "\\Device\\RdcuSerial";
     DWORD i, nl, dl, type;
+    LONG status;
+    unsigned j;
+    int ports = 0;
+    BOOL tokens = TRUE;
     static char name[128], data[128];
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM", 0, KEY_READ, &k) != ERROR_SUCCESS) {
-        Put("SR ");
-        Put(tag);
-        Put(" no key\r\n");
-        return;
+        if (report) {
+            Put("SR ");
+            Put(tag);
+            Put(" no key\r\n");
+        }
+        return -1;
     }
     for (i = 0;; i++) {
         nl = sizeof(name);
         dl = sizeof(data) - 1;
-        if (RegEnumValueA(k, i, name, &nl, NULL, &type, (BYTE *)data, &dl) != ERROR_SUCCESS) break;
+        status = RegEnumValueA(k, i, name, &nl, NULL, &type, (BYTE *)data, &dl);
+        if (status != ERROR_SUCCESS) break;
         data[dl] = 0;
+        for (j = 0; prefix[j] && prefix[j] == name[j]; j++) {}
+        if (!prefix[j] && type == REG_SZ) {
+            ports++;
+            if (report == 2 && !PortToken(tag + 5, data)) tokens = FALSE;
+        }
+        if (report) {
+            Put("SR ");
+            Put(tag);
+            Put(" ");
+            Put(name);
+            Put("=");
+            Put(type == REG_SZ ? data : "(not a string)");
+            Put("\r\n");
+        }
+    }
+    if (report && status == ERROR_NO_MORE_ITEMS) {
         Put("SR ");
         Put(tag);
-        Put(" ");
-        Put(name);
-        Put("=");
-        Put(type == REG_SZ ? data : "(not a string)");
+        Kv("values", i);
         Put("\r\n");
     }
-    Put("SR ");
-    Put(tag);
-    Kv("values", i);
-    Put("\r\n");
     RegCloseKey(k);
+    return status == ERROR_NO_MORE_ITEMS && tokens ? ports : -1;
 }
 
 typedef DWORD (WINAPI *QDD)(LPCSTR, LPSTR, DWORD);
@@ -348,7 +554,7 @@ static int CmdSess(const char *name)
         Kv("ok", 0);
         Kv("error", e);
         Put("\r\n");
-        SerialComm("SERIALCOMM");
+        SerialComm("SERIALCOMM", 1);
         return 1;
     }
     Kv("ok", 1);
@@ -363,7 +569,10 @@ static int CmdSess(const char *name)
     Lines(h, SETDTR, "setdtr2");
     Lines(h, SETRTS, "setrts2");
     PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
-    Timeouts(h, 2000);
+    ok = Timeouts(h, 2000);
+    Put("SR TIMEOUT-SET");
+    Kv("ok", ok ? 1 : 0);
+    Put("\r\n");
     t0 = GetTickCount();
     ok = ReadFile(h, buf, sizeof(buf), &r, NULL);
     e = ok ? 0 : GetLastError();
@@ -377,7 +586,7 @@ static int CmdSess(const char *name)
     Put("SR CLOSE");
     Kv("ok", ok ? 1 : 0);
     Put("\r\n");
-    SerialComm("SERIALCOMM");
+    SerialComm("SERIALCOMM", 1);
     Put("SR SESS-END\r\n");
     return rc;
 }
@@ -414,11 +623,11 @@ static int CmdGone(const char *name)
     Kv("ms", GetTickCount() - t0);
     Put("\r\n");
     Link(name, "GONE-LINK");
+    SerialComm("GONE-SERIALCOMM", 1);
     ok = CloseHandle(h);
     Put("SR GONE-CLOSE");
     Kv("ok", ok ? 1 : 0);
     Put("\r\n");
-    SerialComm("GONE-SERIALCOMM");
     Put("SR GONE-REOPEN-WAIT\r\n");
     e = 0;
     for (s = 0; s < 120; s++) {
@@ -443,7 +652,7 @@ static int CmdGone(const char *name)
     Kv("after", s);
     Put("\r\n");
     Link(name, "REOPEN-LINK");
-    SerialComm("REOPEN-SERIALCOMM");
+    SerialComm("REOPEN-SERIALCOMM", 1);
     ok = CloseHandle(h);
     Put("SR REOPEN-CLOSE");
     Kv("ok", ok ? 1 : 0);
@@ -457,6 +666,30 @@ static DWORD Number(const char *p)
     DWORD v = 0;
     while (*p >= '0' && *p <= '9') v = v * 10 + (DWORD)(*p++ - '0');
     return v;
+}
+
+static int CmdSnapshot(const char *phase, int want)
+{
+    static char tag[32];
+    unsigned i;
+    for (i = 0; phase[i] && i < sizeof(tag) - 6; i++) tag[i + 5] = phase[i];
+    if (phase[i]) return 1;
+    tag[0] = 'S'; tag[1] = 'N'; tag[2] = 'A'; tag[3] = 'P'; tag[4] = ' ';
+    tag[i + 5] = 0;
+    for (i = 0; i < 90; i++) {
+        if (SerialComm(tag, 0) == want) {
+            if (SerialComm(tag, 2) != want) return 1;
+            Put("SR ");
+            Put(tag);
+            Put(" ready\r\n");
+            return 0;
+        }
+        Sleep(1000);
+    }
+    Put("SR ");
+    Put(tag);
+    Put(" timeout\r\n");
+    return 1;
 }
 
 static int CmdWait(const char *name, DWORD most)
@@ -482,6 +715,42 @@ static int CmdWait(const char *name, DWORD most)
     Kv("after", s);
     Put("\r\n");
     return 0;
+}
+
+static int CmdAcm(DWORD seconds)
+{
+    DWORD s;
+    char name[16];
+    HANDLE h = INVALID_HANDLE_VALUE;
+    int rc;
+
+    for (s = 0; s < seconds; s++) {
+        if (VcommPort(name, sizeof(name))) {
+            h = Open(name);
+            if (h != INVALID_HANDLE_VALUE) break;
+        }
+        Sleep(1000);
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        Put("SR ACM no VCOMM port\r\n");
+        return 1;
+    }
+    CloseHandle(h);
+    Put("SR WAIT ");
+    Put(name);
+    Kv("ok", 1);
+    Kv("after", s);
+    Put("\r\n");
+    rc = CmdSess(name);
+    h = Open(name);
+    if (h != INVALID_HANDLE_VALUE) {
+        rc |= AcmTransfer(h, 115200, 64, 64);
+        rc |= AcmTransfer(h, 115200, 128, 128);
+        rc |= AcmTransfer(h, 115200, 65536, 64);
+        rc |= AcmTransfer(h, MAXDWORD, 524288, 64);
+        CloseHandle(h);
+    } else rc = 1;
+    return rc | CmdGone(name);
 }
 
 /* A registry snapshot of the installer-owned Ports child on Windows 9x. */
@@ -655,7 +924,10 @@ void __cdecl mainCRTStartup(void)
         a = 3;
     }
     if (g_Argc >= a + 2 && Eq(g_Argv[a], "sess")) rc = CmdSess(g_Argv[a + 1]);
+    else if (g_Argc >= a + 2 && Eq(g_Argv[a], "ovl")) rc = CmdOvl(g_Argv[a + 1]);
+    else if (g_Argc >= a + 2 && Eq(g_Argv[a], "acm")) rc = CmdAcm(Number(g_Argv[a + 1]));
     else if (g_Argc >= a + 2 && Eq(g_Argv[a], "gone")) rc = CmdGone(g_Argv[a + 1]);
+    else if (g_Argc >= a + 3 && Eq(g_Argv[a], "snapshot")) rc = CmdSnapshot(g_Argv[a + 1], (int)Number(g_Argv[a + 2]));
     else if (g_Argc >= a + 3 && Eq(g_Argv[a], "wait")) rc = CmdWait(g_Argv[a + 1], Number(g_Argv[a + 2]));
     else if (g_Argc >= a + 2 && Eq(g_Argv[a], "ports"))
         rc = CmdPorts(g_Argv[a + 1], g_Argc >= a + 3 ? g_Argv[a + 2] : NULL);
@@ -664,7 +936,7 @@ void __cdecl mainCRTStartup(void)
         Put(g_Argv[a + 1]);
         Put("\r\n");
         rc = 0;
-    } else Put("usage: rdcusrss [-o NAME] sess NAME | gone NAME | wait NAME SECONDS | ports PHASE [FILE] | note TEXT\r\n");
+    } else Put("usage: rdcusrss [-o NAME] sess NAME | ovl NAME | acm SECONDS | gone NAME | wait NAME SECONDS | snapshot PHASE COUNT | ports PHASE [FILE] | note TEXT\r\n");
     if (g_Out != std) CloseHandle(g_Out);
     ExitProcess((UINT)rc);
 }

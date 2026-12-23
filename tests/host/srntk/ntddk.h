@@ -34,7 +34,11 @@ typedef __int64 LONGLONG;
 #else
 typedef long long LONGLONG;
 #endif
+#if defined(_WIN64)
+typedef unsigned __int64 ULONG_PTR;     /* the amd64 leg: a pointer's size, as the kits */
+#else
 typedef unsigned long ULONG_PTR;
+#endif
 typedef unsigned __int64 ULONGLONG;
 typedef union { LONGLONG QuadPart; } LARGE_INTEGER, *PLARGE_INTEGER;
 #define TRUE 1
@@ -106,6 +110,8 @@ typedef struct { PUNICODE_STRING ObjectName; ULONG Attributes; HANDLE RootDirect
 #define DO_DEVICE_INITIALIZING  0x00000080UL
 #define DO_POWER_PAGABLE        0x00002000UL
 
+#define METHOD_NEITHER 3
+
 #define IRP_MJ_CREATE                   0x00
 #define IRP_MJ_CLOSE                    0x02
 #define IRP_MJ_READ                     0x03
@@ -159,7 +165,11 @@ typedef enum { DeviceTextDescription, DeviceTextLocationInformation } DEVICE_TEX
 typedef enum { DevicePropertyLocationInformation, DevicePropertyBusNumber,
                DevicePropertyAddress, DevicePropertyEnumeratorName,
                DevicePropertyLegacyBusType, DevicePropertyDeviceDescription,
-               DevicePropertyDriverKeyName } DEVICE_REGISTRY_PROPERTY;
+               DevicePropertyDriverKeyName, DevicePropertyPhysicalDeviceObjectName,
+               DevicePropertyHardwareID, DevicePropertyCompatibleIDs,
+               DevicePropertyFriendlyName, DevicePropertyManufacturer,
+               DevicePropertyClassName, DevicePropertyClassGuid,
+               DevicePropertyBusTypeGuid, DevicePropertyUINumber } DEVICE_REGISTRY_PROPERTY;
 #define PASSIVE_LEVEL 0
 KIRQL KeGetCurrentIrql(void);
 #define IRP_MN_WAIT_WAKE 0
@@ -243,7 +253,9 @@ typedef struct { ULONG TitleIndex; ULONG Type; ULONG DataLength; UCHAR Data[1]; 
 enum { KeyValuePartialInformation = 2 };
 typedef struct { LARGE_INTEGER LastWriteTime; ULONG TitleIndex; ULONG NameLength; WCHAR Name[1]; } KEY_BASIC_INFORMATION;
 enum { KeyBasicInformation = 0 };
+#define REG_NONE                0
 #define REG_SZ                  1
+#define REG_EXPAND_SZ           2
 #define REG_BINARY              3
 #define REG_DWORD               4
 #define PLUGPLAY_REGKEY_DEVICE  1
@@ -252,7 +264,17 @@ enum { KeyBasicInformation = 0 };
 #define REG_OPTION_VOLATILE    1
 #define PLUGPLAY_REGKEY_DRIVER  2
 #define KEY_READ                0x20019UL
+#define RTL_REGISTRY_SERVICES   1
 #define RTL_REGISTRY_DEVICEMAP  4
+#define RTL_QUERY_REGISTRY_NOEXPAND 0x10
+#define NTAPI __stdcall
+typedef NTSTATUS (NTAPI *PRTL_QUERY_REGISTRY_ROUTINE)(PWSTR, ULONG, PVOID, ULONG, PVOID, PVOID);
+typedef struct {
+    PRTL_QUERY_REGISTRY_ROUTINE QueryRoutine;
+    ULONG Flags;
+    PWSTR Name;
+    PVOID EntryContext;
+} RTL_QUERY_REGISTRY_TABLE, *PRTL_QUERY_REGISTRY_TABLE;
 
 void KeInitializeSpinLock(PKSPIN_LOCK l);
 void KeAcquireSpinLock(PKSPIN_LOCK l, KIRQL *irql);
@@ -284,6 +306,8 @@ void IoDeleteDevice(PDEVICE_OBJECT d);
 NTSTATUS IoCreateSymbolicLink(PUNICODE_STRING link, PUNICODE_STRING target);
 NTSTATUS IoDeleteSymbolicLink(PUNICODE_STRING link);
 void RtlInitUnicodeString(PUNICODE_STRING s, const WCHAR *text);
+NTSTATUS RtlQueryRegistryValues(ULONG rel, const WCHAR *path, PRTL_QUERY_REGISTRY_TABLE query,
+                                PVOID context, PVOID environment);
 NTSTATUS RtlWriteRegistryValue(ULONG rel, const WCHAR *path, const WCHAR *name, ULONG type, PVOID data, ULONG len);
 NTSTATUS RtlDeleteRegistryValue(ULONG rel, const WCHAR *path, const WCHAR *name);
 NTSTATUS IoOpenDeviceRegistryKey(PDEVICE_OBJECT pdo, ULONG which, ULONG access, PHANDLE key);
@@ -293,6 +317,7 @@ NTSTATUS ZwCreateKey(PHANDLE key, ULONG access, OBJECT_ATTRIBUTES *attrs, ULONG 
 NTSTATUS ZwEnumerateKey(HANDLE key, ULONG index, int cls, PVOID info, ULONG len, PULONG got);
 NTSTATUS ZwEnumerateValueKey(HANDLE key, ULONG index, int cls, PVOID info, ULONG len, PULONG got);
 NTSTATUS ZwQueryValueKey(HANDLE key, PUNICODE_STRING name, int cls, PVOID info, ULONG len, PULONG got);
+#define KEY_QUERY_VALUE 1
 NTSTATUS ZwClose(HANDLE h);
 NTSTATUS ZwSetValueKey(HANDLE key, PUNICODE_STRING name, ULONG index, ULONG type, PVOID data, ULONG bytes);
 NTSTATUS IoGetDeviceProperty(PDEVICE_OBJECT pdo, DEVICE_REGISTRY_PROPERTY property,

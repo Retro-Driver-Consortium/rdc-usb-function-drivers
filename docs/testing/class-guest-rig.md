@@ -99,3 +99,58 @@ Two more guest readings, emulator readings, each once, on this machine, the same
 - The same image, the rig with each letter read (`letters`): exit 1. D:, the stick's volume, answers `vol` and `dir /a` with "Incorrect function" twice; `chkdsk D:` with no repair reads it as FAT (serial FABE-1AFD), 1,048,576 bytes in 1 file, 528,171,008 bytes in all, and finds no problem. CHKDSK reports no file-system problems; file contents were not compared. A failure during file-system mounting is inferred from the differing command results; the failing operation and originating status were not read (record 0037, section 14 logs the unit's refusals). F: to N: have no volume. Results kept in the lane's scratch.
 - With `rdcuas.sys` built with the refusals logged (record 0037, section 14; x86 `-LogE9` `2acf47517ac7ab3770c7123af28ce5d2bb513d2f6b523020be2978de90a2334e`), on the second machine: exit 1, still no drive with `TESTDATA.BIN`. The image's log: `rdcuaspd: unit 0 refused command (opcode, flags, length) 00000028 40200340 00001000` 62 times and `refused SRB function 00000002` twice (SMART, as expected). READ (10) requests of 4096 bytes were refused at the SRB part's plan; their association with mounting and the proposed missing-buffer explanation are inferred (record 0037, section 14). Results kept in the lane's scratch.
 - With `rdcuas.sys` from `f048ca2`, an SRB with an MDL carrying data whatever its `DataBuffer` (record 0037, section 14; x86 `-LogE9` `13fdf1427d5567cbee67c08ccffa5468f9573524dfa08a78cf8e2675e3084c98`), this machine: exit 0. The drive was found as D: after 45 s; `RAND1.BIN` written and compared, `TESTDATA.BIN` compared: `drive-write` and `drive-read` pass, the device and its unit started, 178 commands after the firmware's 10, 144 read and 31 write phases. The image's log has no refused command: the refusals are SMART (`SRB function 00000002`, twice) and one device control `0066001b`, which the mount did not need. A single reading; that the earlier refusals were of a `DataBuffer` of 0 stays inferred, the fix having ended them. Results kept in the lane's scratch.
+
+
+## NT serial coverage
+
+The NT serial cases accept `nt31`, `nt35`, `nt351` and `nt40`.
+The CP2102 and PL2303 cases check both rates, modem control, removal with a
+read pending and reopening COM3 after a fresh bridge connection. The
+CDC ACM case uses the package INF's class/subclass binding and checks the
+Win32 session and the same removal and reopen sequence.
+
+The two-adapter case checks the sessions on COM3 and COM4 and records
+the serial-port map after each plug or pull. In keeping mode, it checks
+that the first adapter gets COM3 back, a third identity cannot claim COM3
+while the first is absent, and both original adapters keep their numbers
+when attached in reverse order. A lowest-free run is planned to check
+the assignments against the lowest available COM number at each arrival. The single FTDI and two-adapter cases also check the Win16
+probe on COM3, including the echo, line control, error status and close
+recorded on the floppy.
+
+The new checks have host fixtures with passing and contrary logs.
+The guest sequences, including WOW startup on NT 3.1, await a guest reading.
+
+The planned `ser-wow-ms` control runs the same Win16 probe on COM2
+through Microsoft's inbox `serial.sys` on NT 3.1, 3.5, 3.51 and 4.0.
+QEMU's second UART is connected to the rig's echo server. The Win32
+session on COM2 determines the verdict, and the result records both
+programs' echo output to show whether Win16 `ReadComm` received the
+returned bytes. Host fixtures use synthetic logs with both Win16
+outcomes and passing and failing Win32 sessions. The control awaits
+guest readings.
+
+The NT `ser-wow-ms` and `ser-ftdi` cases plan a second Win32 probe on
+COM2 and COM3 respectively. After writing 64 bytes and allowing 300 ms
+for the echo, the overlapped read records its immediate return, error,
+byte count and pending state. A pending read also records its completed
+byte count. The probe compares the received bytes with the write.
+Two further immediate reads record the empty-queue behavior.
+The default verdict reports these lines as observations. The optional
+`--ovl-expect sync` requires immediate success and a matching 64-byte
+payload. Host fixtures cover synchronous, pending, missing, short and
+mismatched results.
+
+## Windows 98 SE and ME CDC-ACM coverage
+
+The planned native `ser-acm` leg extends the VCOMM serial checks to a
+CDC-ACM device with a 64-byte bulk IN endpoint. It uses the COM name
+assigned to the child devnode and checks the usual echo, modem control,
+timeout, removal and reopen sequence. One write each of 64 and 128 bytes
+must echo in full within 500 ms. The sustained runs check 64 KiB in
+64-byte blocks at 115200 and 512 KiB at the maximum CDC line-coding
+value. Both runs record byte counts, matching sums, elapsed time and
+measured bytes per second. The baud setting is reported separately
+from the measured throughput. The fixtures include a late burst, a
+short burst, a mismatched sum and an incorrect throughput report.
+Guest readings are pending.

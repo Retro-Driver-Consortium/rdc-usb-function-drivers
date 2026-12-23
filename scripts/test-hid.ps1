@@ -26,7 +26,11 @@
 # fake host of its own and no fake of the lower edge. And
 # tests\host\rdcuhdtm.c (the core's USB half for a minidriver, design
 # record 0036), linked the same way, with a fake lower edge and host of
-# its own. And tests\host\rdcuhcst.c (the HID class stand-in's own part,
+# its own. And tests\host\rdcuhdts.c (the core's device reset on a host
+# with no thread, design record 0112, section 7, I1), linked the same way,
+# with a fake lower edge and host of its own whose pipe reset and submit
+# run a reset nested beneath them; its fake sleep ends a wait with no
+# bound at a harness limit of its own. And tests\host\rdcuhcst.c (the HID class stand-in's own part,
 # design record 0023, step 2), linked with
 # src\basic\standin\hidclass\rdcuhcsp.c, the core's three files and
 # src\common's helpers, with a fake of what the stand-in's WDM file gives,
@@ -65,6 +69,8 @@ $Tests = [ordered]@{
     "rdcuhdth" = @("$Root\tests\host\rdcuhdth.c", "$Root\src\basic\hid\rdcuhdco.c", "$Root\src\basic\hid\rdcuhdrp.c",
         "$Root\src\basic\hid\rdcuhdtp.c", "$Root\src\common\rdcuclut.c")
     "rdcuhdtm" = @("$Root\tests\host\rdcuhdtm.c", "$Root\src\basic\hid\rdcuhdco.c", "$Root\src\basic\hid\rdcuhdrp.c",
+        "$Root\src\basic\hid\rdcuhdtp.c", "$Root\src\common\rdcuclut.c")
+    "rdcuhdts" = @("$Root\tests\host\rdcuhdts.c", "$Root\src\basic\hid\rdcuhdco.c", "$Root\src\basic\hid\rdcuhdrp.c",
         "$Root\src\basic\hid\rdcuhdtp.c", "$Root\src\common\rdcuclut.c")
     "rdcuhcst" = @("$Root\tests\host\rdcuhcst.c", "$Root\src\basic\standin\hidclass\rdcuhcsp.c",
         "$Root\src\basic\hid\rdcuhdco.c", "$Root\src\basic\hid\rdcuhdrp.c", "$Root\src\basic\hid\rdcuhdtp.c",

@@ -163,13 +163,21 @@ $Mutants = @(
     @{ Name = "moschip-channel-loses-serial-index"; File = "rdcusrcl.c"; Rule = "only the first UART reports the adapter's serial descriptor index";
        Edits = @(, @("info->SerialIndex = d[16];", "info->SerialIndex = n == 0 ? d[16] : 0;")) },
     @{ Name = "cdc-rx-unlimited"; File = "rdcusrpt.c"; Rule = "CDC on NT waits for a short packet after a full packet";
-       Edits = @(, @("ULONG length = p->Chip.Family == AC_FAM_CDC ||", "ULONG length = FALSE ||")) },
+       Edits = @(, @("return (BOOLEAN)(family == AC_FAM_CDC ||", "return (BOOLEAN)(FALSE ||")) },
     @{ Name = "bridge-rx-unlimited"; File = "rdcusrpt.c"; Rule = "a bridge on 95, 98 or ME waits for a short packet after a full packet";
-       Edits = @(, @("(p->Chip.Family != AC_FAM_FTDI && !RdcuSrLongBridgeRx)", "(FALSE)")) },
+       Edits = @(, @("(family != AC_FAM_FTDI && !RdcuSrLongBridgeRx)", "(FALSE)")) },
     @{ Name = "ftdi-rx-limited"; File = "rdcusrpt.c"; Rule = "FTDI requests on 95, 98 or ME are limited to one packet";
-       Edits = @(, @("(p->Chip.Family != AC_FAM_FTDI && !RdcuSrLongBridgeRx)", "(!RdcuSrLongBridgeRx)")) },
+       Edits = @(, @("(family != AC_FAM_FTDI && !RdcuSrLongBridgeRx)", "(!RdcuSrLongBridgeRx)")) },
     @{ Name = "nt-bridge-rx-limited"; File = "rdcusrpt.c"; Rule = "a bridge on NT reads one packet a request";
-       Edits = @(, @("(p->Chip.Family != AC_FAM_FTDI && !RdcuSrLongBridgeRx)", "(p->Chip.Family != AC_FAM_FTDI)")) },
+       Edits = @(, @("(family != AC_FAM_FTDI && !RdcuSrLongBridgeRx)", "(family != AC_FAM_FTDI)")) },
+    @{ Name = "cdc-rx-slots-long"; File = "rdcusrpt.c"; Rule = "CDC receive buffers are RdcUsbSerialRxSize";
+       Edits = @(, @("} else if (UcRxOnePacket(inst->Family)) {", "} else if (UcRxOnePacket(inst->Family) && inst->Family != AC_FAM_CDC) {")) },
+    @{ Name = "bridge-rx-slots-long"; File = "rdcusrpt.c"; Rule = "a bridge's receive buffers on 95, 98 or ME are RdcUsbSerialRxSize";
+       Edits = @(, @("} else if (UcRxOnePacket(inst->Family)) {", "} else if (UcRxOnePacket(inst->Family) && inst->Family == AC_FAM_CDC) {")) },
+    @{ Name = "ftdi-rx-slots-short"; File = "rdcusrpt.c"; Rule = "FTDI receive buffers are one packet";
+       Edits = @(, @("} else if (UcRxOnePacket(inst->Family)) {", "} else if (UcRxOnePacket(inst->Family) || inst->Family == AC_FAM_FTDI) {")) },
+    @{ Name = "nt-bridge-rx-slots-short"; File = "rdcusrpt.c"; Rule = "a bridge's receive buffers on NT are one packet";
+       Edits = @(, @("} else if (UcRxOnePacket(inst->Family)) {", "} else if (UcRxOnePacket(inst->Family) || (RdcuSrLongBridgeRx && inst->Family != AC_FAM_FTDI)) {")) },
     @{ Name = "pump-two-submitters"; File = "rdcusrpt.c"; Rule = "two contexts submit receive requests at once";
        Edits = @(, @("    if (p->Pumping) {", "    if (p->Pumping && p->Closing) {")) },
     @{ Name = "fintek-short-clock"; File = "rdcusrfn.c"; Rule = "a short clock read succeeds";
@@ -238,6 +246,10 @@ $Mutants = @(
        Edits = @(, @("eps[i].Address == eps[1].Address + 2", "eps[i].Address == eps[1].Address")) },
     @{ Name = "mos7715-parallel-pair"; File = "rdcusrmc.c"; Rule = "the MCS7715 selects the parallel endpoint pair";
        Edits = @(, @("int pair = pid == 0x7715 ? 1 : i;", "int pair = i;")) },
+    @{ Name = "moschip-parallel-pair"; File = "rdcusrmc.c"; Rule = "the MCS7715 selects the parallel endpoint pair";
+       Edits = @(, @("int pair = pid == 0x7715 ? 1 : i;", "int pair = pid == 0x7715 ? 0 : i;")) },
+    @{ Name = "moschip-handshake"; File = "rdcusrmc.c"; Rule = "the lead UART does not receive its handshake select";
+       Edits = @(, @("(AC_U8)(in[0] | (ch == 3 ? 1 : 2))", "(AC_U8)(in[0] | 1)")) },
     @{ Name = "mos7720-flow-selects-other-channel"; File = "rdcusrmc.c"; Rule = "the second UART enables the first UART's SP flow bit";
        Edits = @(, @("(AC_U8)(in[0] | (ch == 3 ? 1 : 2))", "(AC_U8)(in[0] | 2)")) },
     @{ Name = "mos7820-accepts-missing-remap"; File = "rdcusrmc.c"; Rule = "the missing remap target falls back to the raw pair";

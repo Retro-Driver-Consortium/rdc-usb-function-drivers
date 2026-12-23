@@ -312,9 +312,9 @@
    "text": [
     "    struct RdcuClInst *U;",
     "    RDCUCL_XFER X;",
-    "    RDCUCL_ISO_PACKET Pkt[NPKT_HS];"
+    "    RDCUCL_ISO_PACKET *Pkt;"
    ],
-   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended."
+   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended. Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106: Use the embedded transfer table for plans that fit and allocate a table for larger plans. Retain either table and its packet arrays for any kept transfer."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -343,9 +343,10 @@
     "    UCHAR       Busy;",
     "    UCHAR       Done;               /* completed and waiting its turn (question 835) */",
     "    UCHAR       Queued;             /* asked for, waiting for the submitter */",
+    "    BOOLEAN     IsoGap;             /* the lower edge held no transfer when this one was given */",
     "    ULONG       Order;              /* its place in the order the transfers were given */"
    ],
-   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended."
+   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -379,9 +380,11 @@
    "text": [
     "    BOOLEAN     Resetting, Want;    /* Want: a stream started and not stopped (question 836) */",
     "    BOOLEAN     Kept;               /* a transfer stays the layer below's: no stream again, memory kept */",
+    "    ULONG       AltRetryAt;",
+    "    BOOLEAN     AltRetryArmed;",
     "    RDCUCL_STATUS AltLast;          /* the last stop's selection of alternate 0, RDCUCL_OK when none was owed */"
    ],
-   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended."
+   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended. Record 0106: pace alternate-0 retries across unrelated Work wakes."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -410,9 +413,16 @@
    "code": true,
    "text": [
     "    ULONG       Submitting;",
+    "    ULONG       IsoHeld;            /* given to the lower edge, under the lock */",
+    "    BOOLEAN     IsoGiven;           /* at least one accepted since this start */",
+    "    ULONG       IsoSpanFrames;      /* transfer span rounded up to 1 ms frames */",
+    "    ULONG       IsoNextFrame;       /* latest expected start, in assembly order */",
+    "    BOOLEAN     IsoFrameKnown;",
     "    BOOLEAN     Owned;              /* the stream's state held by an upward call, the detach or a reset */",
     "    BOOLEAN     ResetOwns;          /* held by the reset running (question 835) */",
     "    BOOLEAN     PipeLost;           /* a reset closed, or may have closed, the pipe while a call held the stream */",
+    "    BOOLEAN     RetryStart;         /* a gate refused recovery before ResetBegin */",
+    "    ULONG       RetryStartAt;",
     "    BOOLEAN     RestoreOwed;        /* a reset found a call holding the stream: controls and stream owed */",
     "    BOOLEAN     Opening;            /* a pipe is being opened */",
     "    BOOLEAN     Submitter;          /* one context gives the transfers, the others ask it */",
@@ -422,7 +432,7 @@
     "    ULONG       ResetsEnded;        /* resets whose ResetEnd has returned its last use of the instance */",
     "    ULONG       NextSeq, NextDone;  /* the order of the transfers given, and the next to put together */"
    ],
-   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended."
+   "reason": "The instance and its transfers on the contract (questions 831, 833 and 835): the instance is the contract's struct RdcuClInst under the name the arrived code uses; the transfer the lower edge's RDCUCL_XFER with its RDCUCL_ISO_PACKET packets, its buffer ordinary memory with no device address (rdcuclle.h; record 0016, question 306), with its place in the order of completions (Order, Done); the instance holds the host's and the device's handles, the speed and the vendor and product for the log in place of the seam's USB_DEV, the pipe as a handle, Want in place of Resume, Kept, and the holder of the stream's state, the pipe a reset closed, the order of completions and the count of resets begun. Also the one giver of transfers, the controls and stream a reset left owed, the pipe being opened, and the counts of resets drained and ended. Record 0106: Keep a paced restart owed when the lower gate refuses recovery before ResetBegin. Align the RetryStart comment with the surrounding fields. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -905,9 +915,10 @@
    "sha1": "6241b6ec668c342de0a877bc18b37cf26e5f6758",
    "code": true,
    "text": [
+    "    if (u->HostCfg.Pieces && (u->FillErr || u->FidLost)) goto clear;",
     "    tok = RdcuClLock(u->Host);"
    ],
-   "reason": "The instance's lock and the contract's clock in place of the seam's; the frame event becomes the host's notice RdcuVdFrameReady, made with the lock not held (question 832). The frame's assembly is as it arrived."
+   "reason": "The instance's lock and the contract's clock in place of the seam's; the frame event becomes the host's notice RdcuVdFrameReady, made with the lock not held (question 832). The frame's assembly is as it arrived. Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot. Include the loss latched for this FID (record 0106)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -936,9 +947,39 @@
    "sha1": "2e5165e8e83f4d6734599675f9c9817397b8bf26",
    "code": true,
    "text": [
-    "    RdcuVdFrameReady(u->Host);"
+    "    if (ready) RdcuVdFrameReady(u->Host);",
+    "}",
+    "",
+    "static void FrameEof(UVC_DEV *u)",
+    "{",
+    "    FrameDone(u);",
+    "    if (u->HostCfg.Pieces) {",
+    "        u->FidLost = FALSE;",
+    "        u->LossOpen = FALSE;",
+    "        u->FidErrorCounted = FALSE;",
+    "        u->AfterEof = TRUE;",
+    "    }"
    ],
-   "reason": "The instance's lock and the contract's clock in place of the seam's; the frame event becomes the host's notice RdcuVdFrameReady, made with the lock not held (question 832). The frame's assembly is as it arrived."
+   "reason": "The instance's lock and the contract's clock in place of the seam's; the frame event becomes the host's notice RdcuVdFrameReady, made with the lock not held (question 832). The frame's assembly is as it arrived. Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot. Record 0106: Complete an intact EOF before clearing the current FID loss, open loss run and error count mark."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    400,
+    400
+   ],
+   "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "text": [
+    "    }",
+    "    if (u->HostCfg.Pieces && len &&",
+    "        (len < 2 || p[0] > len || p[0] < HeaderMin(p[1]))) {",
+    "        BulkMalformed(u, (BOOLEAN)(len < size || packetEnd));",
+    "        return;",
+    "    }"
+   ],
+   "reason": "Record 0106: A malformed piece-mode bulk header leaves the payload position unknown unless the completion ends the payload."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -983,6 +1024,7 @@
    "code": true,
    "text": [
     "    RDCUCL_TOKEN tok = RdcuClLock(u->Host);",
+    "    if (u->HostCfg.Pieces && x->NPkt) u->IsoHeld--;",
     "    if (X->Status == RDCUCL_E_KEPT) u->Kept = TRUE;",
     "    x->Done = 1;",
     "    RdcuClUnlock(u->Host, tok);",
@@ -996,11 +1038,11 @@
     "    RDCUCL_XFER *X = &x->X;",
     "    RDCUCL_TOKEN tok;"
    ],
-   "reason": "The lower edge's completion (question 835): it marks its transfer done, and a kept one marks the instance, then the completions are put together in order by Drain. The edit's text goes on into Assemble: One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns."
+   "reason": "The lower edge's completion (question 835): it marks its transfer done, and a kept one marks the instance, then the completions are put together in order by Drain. The edit's text goes on into Assemble: One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     440,
@@ -1017,9 +1059,49 @@
     "        return;",
     "    }",
     "    if (X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE && !u->Stopping) {",
-    "        if (X->Packets != NULL) {"
+    "        if (u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK) {",
+    "            if (X->Status == RDCUCL_E_SHORT) {",
+    "                MarkLoss(u);",
+    "                u->PayloadLeft = 0;",
+    "                u->PendingEof = 0;",
+    "                if (!u->BulkLost && u->BulkUnsure) {",
+    "                    BulkProved(u);",
+    "                    u->FidValid = 0;",
+    "                }",
+    "            } else {",
+    "                tok = RdcuClLock(u->Host);",
+    "                if (!u->Stopping) {",
+    "                    u->BulkLost = TRUE;",
+    "                    if (!u->BulkFailureCounted) {",
+    "                        u->Errors++;",
+    "                        u->BulkFailureCounted = TRUE;",
+    "                    }",
+    "                    u->FidErrorCounted = TRUE;",
+    "                    u->PayloadLeft = 0;",
+    "                    u->PendingEof = 0;",
+    "                    RdcuClWakeWork(u->Host);",
+    "                }",
+    "                RdcuClUnlock(u->Host, tok);",
+    "            }",
+    "        }",
+    "        if (!u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK) {",
+    "            MarkLoss(u);",
+    "            u->PayloadLeft = 0;",
+    "            u->PendingEof = 0;",
+    "            u->BulkSkip = X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc;",
+    "        }",
+    "        if (X->Packets != NULL) {",
+    "            if (u->HostCfg.Pieces) {",
+    "                /* A whole failure already loses every packet. Its start",
+    "                   may describe a refused placement (rdcuclle.h). */",
+    "                BOOLEAN known = (BOOLEAN)(X->Status == USB_OK && X->StartFrame != RDCUCL_FRAME_UNKNOWN);",
+    "                if (x->IsoGap || (known && u->IsoFrameKnown &&",
+    "                    (LONG)(X->StartFrame - u->IsoNextFrame) > 0)) MarkLoss(u);",
+    "                u->IsoFrameKnown = known;",
+    "                if (known) u->IsoNextFrame = X->StartFrame + u->IsoSpanFrames;",
+    "            }"
    ],
-   "reason": "One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns."
+   "reason": "One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns. Record 0106: Count bulk failure once, clear the pending EOF and ask Work to restart. A short error ends the payload without a restart. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame. Record 0106: Count the first bulk transfer failure even when alignment is unknown after a host start."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1047,15 +1129,9 @@
    "sha1": "59c34bfc6b6b80c5b57d36e2b8cd132971848564",
    "code": true,
    "text": [
-    "            BulkData(u, x->Buf, X->Actual, x->Size);",
-    "        } else {",
-    "            u->FillErr = 1;",
-    "            u->Gap = 1;",
-    "            u->PayloadLeft = 0;",
-    "            u->PendingEof = 0;",
-    "            u->BulkSkip = X->Status == RDCUCL_E_SHORT ? 0 : u->FrameAlloc;"
+    "            BulkData(u, x->Buf, X->Actual, x->Size);"
    ],
-   "reason": "As above, for a bulk transfer. A bulk failure flags the frame and forgets the split payload while streaming. A short-transfer error already ends the payload (issue 0008)."
+   "reason": "As above, for a bulk transfer."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1068,17 +1144,13 @@
    "sha1": "6241b6ec668c342de0a877bc18b37cf26e5f6758",
    "code": true,
    "text": [
-    "    tok = RdcuClLock(u->Host);",
-    "    /* The stop can still use the halt mark while it waits for submissions. */",
-    "    if (X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&",
-    "        X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE)",
-    "        u->BulkFailed = 1;"
+    "    tok = RdcuClLock(u->Host);"
    ],
-   "reason": "Lock the transfer bookkeeping (question 835). Failed bulk completions other than short, cancelled, gone or kept mark the pipe for halt clearing even during the stop's wait for submissions. Frame assembly stays stopped (issue 0008)."
+   "reason": "One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     457,
@@ -1087,10 +1159,10 @@
    "sha1": "0a7ddf02737e6a64c5493884a37917a2f9ef633a",
    "code": true,
    "text": [
-    "    again = (BOOLEAN)(u->Running && !u->Stopping && !u->Gone && !u->Kept && !u->PipeLost);",
+    "    again = (BOOLEAN)(u->Running && !u->Stopping && !u->Gone && !u->Kept && !u->PipeLost && !u->BulkLost);",
     "    RdcuClUnlock(u->Host, tok);"
    ],
-   "reason": "One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns."
+   "reason": "One completed transfer put together, the body of WINUSB 1.4-pre's completion (question 835): a kept transfer stays the layer below's; a cancelled or gone one carries no data, as the seam's aborted and no-device; the packets are the lower edge's; no resubmit once a reset closed the pipe under a call; a refused resubmit asks for Work (RdcuClWakeWork). Its payloads are put together as they arrived; the count of callbacks goes, the close running every completion before it returns. Record 0106: Completion does not resubmit while the bulk pipe is lost."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1140,7 +1212,7 @@
     "{",
     "    RDCUCL_TOKEN tok = RdcuClLock(u->Host);",
     "    UVC_XFER *x;",
-    "    int k;",
+    "    ULONG k;",
     "    if (u->Assembling) {",
     "        RdcuClUnlock(u->Host, tok);",
     "        return;",
@@ -1148,7 +1220,7 @@
     "    u->Assembling = TRUE;",
     "    for (;;) {",
     "        x = NULL;",
-    "        for (k = 0; k < NXFER; k++) if (u->X[k].Done && u->X[k].Order == u->NextDone) x = &u->X[k];",
+    "        for (k = 0; k < u->Transfers; k++) if (u->X[k].Done && u->X[k].Order == u->NextDone) x = &u->X[k];",
     "        if (x == NULL) break;",
     "        x->Done = 0;",
     "        u->NextDone++;",
@@ -1165,7 +1237,7 @@
     "   transfer's short end no error, a short transfer ending a payload (question 834). */",
     "static RDCUCL_STATUS Give(UVC_XFER *x)"
    ],
-   "reason": "The completions put together one at a time and in the order their transfers were given, whatever order and processors they come on; a refused submit gives its place back in Submit (question 835). The edit's text goes on into Give: One transfer given to the layer below (questions 833 and 834): the pipe a handle, the buffer ordinary memory; an isochronous transfer's packets back to back, one a service interval, the transfer as soon as the layer below can (RDCUCL_XF_ISO_ASAP), no frame number asked, a packet's room not filled no error; a bulk transfer's short end no error, a short transfer ending a payload."
+   "reason": "The completions put together one at a time and in the order their transfers were given, whatever order and processors they come on; a refused submit gives its place back in Submit (question 835). The edit's text goes on into Give: One transfer given to the layer below (questions 833 and 834): the pipe a handle, the buffer ordinary memory; an isochronous transfer's packets back to back, one a service interval, the transfer as soon as the layer below can (RDCUCL_XF_ISO_ASAP), no frame number asked, a packet's room not filled no error; a bulk transfer's short end no error, a short transfer ending a payload. Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1237,15 +1309,16 @@
    "text": [
     "        x->X.Packets = x->Pkt;",
     "        x->X.PacketCount = x->NPkt;",
+    "        if (u->HostCfg.Pieces) x->X.StartFrame = RDCUCL_FRAME_UNKNOWN;",
     "        x->X.Flags = RDCUCL_XF_ISO_ASAP | RDCUCL_XF_SHORT_OK;  /* a packet's room not filled is no error */",
     "    } else {",
     "        x->X.Flags = RDCUCL_XF_SHORT_OK;"
    ],
-   "reason": "One transfer given to the layer below (questions 833 and 834): the pipe a handle, the buffer ordinary memory; an isochronous transfer's packets back to back, one a service interval, the transfer as soon as the layer below can (RDCUCL_XF_ISO_ASAP), no frame number asked, a packet's room not filled no error; a bulk transfer's short end no error, a short transfer ending a payload."
+   "reason": "One transfer given to the layer below (questions 833 and 834): the pipe a handle, the buffer ordinary memory; an isochronous transfer's packets back to back, one a service interval, the transfer as soon as the layer below can (RDCUCL_XF_ISO_ASAP), no frame number asked, a packet's room not filled no error; a bulk transfer's short end no error, a short transfer ending a payload. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     506,
@@ -1268,13 +1341,13 @@
     "    RDCUCL_STATUS r, mine = USB_OK;",
     "    UVC_XFER *y;",
     "    BOOLEAN wake = FALSE;",
-    "    int k;",
+    "    ULONG k, gen;",
     "    tok = RdcuClLock(u->Host);",
     "    if (!u->Running || u->Stopping || u->Gone || u->Kept || u->PipeLost) {",
     "        RdcuClUnlock(u->Host, tok);",
     "        return RDCUCL_E_GONE;",
     "    }",
-    "    if (x->Busy) {                                  /* already queued (Work and completion race) */",
+    "    if (u->BulkLost || x->Busy) {                                  /* already queued (Work and completion race) */",
     "        RdcuClUnlock(u->Host, tok);",
     "        return USB_OK;",
     "    }",
@@ -1289,7 +1362,7 @@
     "    u->Submitting++;",
     "    for (;;) {",
     "        y = NULL;",
-    "        for (k = 0; k < NXFER && y == NULL; k++) if (u->X[k].Queued) y = &u->X[k];",
+    "        for (k = 0; k < u->Transfers && y == NULL; k++) if (u->X[k].Queued) y = &u->X[k];",
     "        if (y == NULL) break;",
     "        y->Queued = 0;",
     "        if (!u->Running || u->Stopping || u->Gone || u->Kept || u->PipeLost) {",
@@ -1298,11 +1371,26 @@
     "            if (y == x) mine = RDCUCL_E_GONE;",
     "            continue;",
     "        }",
+    "        if (u->BulkLost) {",
+    "            y->Busy = 0;",
+    "            u->Pending--;",
+    "            continue;",
+    "        }",
     "        y->Order = u->NextSeq++;",
     "        y->Done = 0;",
+    "        if (u->HostCfg.Pieces && y->NPkt) {",
+    "            y->IsoGap = (BOOLEAN)(u->IsoHeld == 0 && u->IsoGiven);",
+    "            u->IsoHeld++;       /* completion may run before Give returns */",
+    "        }",
+    "        gen = u->ResetGen;",
     "        RdcuClUnlock(u->Host, tok);",
     "        r = Give(y);",
     "        tok = RdcuClLock(u->Host);",
+    "        if (r == USB_OK && !y->NPkt && u->ResetGen == gen) u->BulkRan = TRUE;",
+    "        if (u->HostCfg.Pieces && y->NPkt) {",
+    "            if (r == USB_OK) u->IsoGiven = TRUE;",
+    "            else u->IsoHeld--;",
+    "        }",
     "        if (r != USB_OK) {",
     "            u->NextSeq--;                           /* the one giver: its place was the last */",
     "            y->Busy = 0;",
@@ -1315,7 +1403,7 @@
     "                tok = RdcuClLock(u->Host);",
     "            }"
    ],
-   "reason": "One transfer given to the layer below (questions 833 and 834): the pipe a handle, the buffer ordinary memory; an isochronous transfer's packets back to back, one a service interval, the transfer as soon as the layer below can (RDCUCL_XF_ISO_ASAP), no frame number asked, a packet's room not filled no error; a bulk transfer's short end no error, a short transfer ending a payload. The edit's text goes on into Submit: The lower edge's submit (question 835): one context gives at a time, the others leaving their transfer queued to it, so that the order the transfers take is the order the layer below accepts them; a refused transfer gives its place back, the giver asking Work to try again another context's; nothing given once a transfer was kept or a reset closed the pipe under a call; the instance's lock; the log line by vendor and product."
+   "reason": "One transfer given to the layer below (questions 833 and 834): the pipe a handle, the buffer ordinary memory; an isochronous transfer's packets back to back, one a service interval, the transfer as soon as the layer below can (RDCUCL_XF_ISO_ASAP), no frame number asked, a packet's room not filled no error; a bulk transfer's short end no error, a short transfer ending a payload. The edit's text goes on into Submit: The lower edge's submit (question 835): one context gives at a time, the others leaving their transfer queued to it, so that the order the transfers take is the order the layer below accepts them; a refused transfer gives its place back, the giver asking Work to try again another context's; nothing given once a transfer was kept or a reset closed the pipe under a call; the instance's lock; the log line by vendor and product. Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106: Reject racing submissions after bulk loss. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame. Record 0106: Mark bulk history when the lower edge accepts a transfer in the current reset generation."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1390,18 +1478,37 @@
    "sha1": "9ff7b65133fc1e7804fa4b441bfc40ada25b3c2a",
    "code": true,
    "text": [
+    "static BOOLEAN HasHostSettings(UVC_DEV *u)",
+    "{",
+    "    return (BOOLEAN)(u->HostCfg.Pieces || u->HostCfg.Plan != NULL || u->HostCfg.QueueMs ||",
+    "                     u->HostCfg.XferMax);",
+    "}",
+    "",
+    "static void SelectZero(UVC_DEV *u)",
+    "{",
+    "    RDCUCL_STATUS r;",
+    "    if (u->Gone || !u->NAlts) r = RDCUCL_OK;",
+    "    else if (u->Kept) r = RDCUCL_E_KEPT;",
+    "    else r = RdcuClIfSelect(u->Dev, u->VsIf, 0);",
+    "    if (r == RDCUCL_E_KEPT) u->Kept = TRUE;",
+    "    if (r == RDCUCL_E_GONE) r = RDCUCL_OK;",
+    "    u->AltLast = r;",
+    "    u->AltRetryArmed = (BOOLEAN)(r != RDCUCL_OK && !u->Kept && HasHostSettings(u));",
+    "    if (u->AltRetryArmed) u->AltRetryAt = RdcuClClockMs() + RETRY_MS;",
+    "}",
+    "",
     "/* Never free a buffer a transfer may still hold. Submissions must leave before the close,",
     "   which runs every completion before it returns. A close refused by a peer's device reset's",
     "   gate leaves the pipe and the buffers, and with Wait is tried again until the reset has",
     "   ended; a pipe a reset closed, or may have closed, while a call held the stream is not",
-    "   closed by its handle (question 835); a kept transfer leaves the buffers for the run. */",
+    "   closed by its handle (question 835); a kept transfer leaves the table and buffers for the run. */",
     "static void StopNow(UVC_DEV *u, BOOLEAN Select, BOOLEAN Wait)"
    ],
-   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments."
+   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. Record 0106: Use the embedded transfer table for plans that fit and allocate a table for larger plans. Retain either table and its packet arrays for any kept transfer. Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted. Record 0106: pace alternate-0 retries across unrelated Work wakes. Record 0106: The host's transfer limit alone enables the host settings."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     539,
@@ -1413,9 +1520,9 @@
     "    RDCUCL_TOKEN tok;",
     "    RDCUCL_STATUS r;",
     "    RDCUCL_PIPE *p;",
-    "    BOOLEAN lost, reset;"
+    "    BOOLEAN lost, resetPipe;"
    ],
-   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. The local reset flag carries the bulk failure mark out of the lock (issue 0008)."
+   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. Record 0106: Keep the halt-clear decision for this StopNow call."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1506,8 +1613,8 @@
    "reason": "The seam's UsbClosePipe goes; the close loop after it uses RdcuClPipeClose and handles a reset's gate, a pipe a reset closed or may have closed, and kept transfers (question 835)."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     555,
@@ -1520,8 +1627,10 @@
     "        p = u->Pipe;",
     "        lost = u->PipeLost;",
     "        busy = u->ResetsDrained != u->ResetGen;",
-    "        reset = (BOOLEAN)(!lost && p != NULL && u->BulkFailed);",
-    "        if (reset) u->BulkFailed = 0;",
+    "        if (!lost && p != NULL && u->BulkFailed) {",
+    "            u->BulkFailed = 0;",
+    "            resetPipe = TRUE;",
+    "        }",
     "        RdcuClUnlock(u->Host, tok);",
     "        if (lost) {",
     "            /* a reset closed, or may have closed, the pipe: once every reset begun has drained,",
@@ -1540,11 +1649,12 @@
     "            break;",
     "        }",
     "        if (p == NULL) break;",
-    "        if (reset) {",
-    "            /* A bulk-only interface has no other alternate to clear a halt. */",
+    "        if (resetPipe && !busy) {",
+    "            /* A bulk interface has no streaming alternate to leave. */",
     "            RdcuClPipeReset(p);",
+    "            resetPipe = FALSE;",
     "            tok = RdcuClLock(u->Host);",
-    "            lost = u->PipeLost;                    /* a device reset may have run during the wait */",
+    "            lost = u->PipeLost;",
     "            RdcuClUnlock(u->Host, tok);",
     "            if (lost) continue;",
     "        }",
@@ -1557,7 +1667,7 @@
     "        if (r == RDCUCL_E_KEPT) u->Kept = TRUE;",
     "        break;"
    ],
-   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. A live bulk pipe marked by a failed transfer gets one halt-clear attempt before close, since it has no other alternate to select. The close decides the result, with the lost-pipe check repeated after the reset can wait (issue 0008)."
+   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. Record 0106: Clear the halt once before the first bulk pipe close, outside the reset gate, and let close decide the result. Record 0106: Read PipeLost again after the halt clear waits, so a peer reset that drained the pipe takes the handle-free alternate-zero path."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1574,21 +1684,11 @@
     "    u->Pipe = NULL;",
     "    u->PipeLost = FALSE;",
     "    RdcuClUnlock(u->Host, tok);",
-    "    if (Select) {",
-    "        /* the camera stops streaming only once alternate 0 is taken; a selection",
-    "           refused is kept for the stop to answer, and tried again by the next. A",
-    "           kept transfer leaves the streaming alternate selected (the layer below",
-    "           selects nothing while it keeps one): RDCUCL_E_KEPT, never done */",
-    "        if (u->Gone || !u->NAlts) r = RDCUCL_OK;",
-    "        else if (u->Kept) r = RDCUCL_E_KEPT;",
-    "        else r = RdcuClIfSelect(u->Dev, u->VsIf, 0);",
-    "        if (r == RDCUCL_E_KEPT) u->Kept = TRUE;",
-    "        if (r == RDCUCL_E_GONE) r = RDCUCL_OK;",
-    "        u->AltLast = r;",
-    "    }",
+    "    /* A refused select is answered by Stop. A kept transfer prevents another select. */",
+    "    if (Select) SelectZero(u);",
     "    if (!u->Kept) FreeBuffers(u);"
    ],
-   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments."
+   "reason": "The stop on the lower edge (question 835), its comment saying why a buffer is never freed while a transfer may hold it: submissions still being made waited for with a short stall, as they never wait, in place of a sleep; the close runs every completion before it returns, so the loop on pending transfers, callbacks and readers, with its poll, goes; a close refused by a peer's reset's gate leaves the pipe and the buffers, or with Wait is tried again until the gate lifts; a pipe a reset closed under a call is not closed again; a kept transfer leaves the buffers for the run; alternate 0 selected when Select permits, a marked pipe ended by selecting alternate 0 once every reset has drained, whatever Select says; the Select and Wait arguments. Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1667,11 +1767,43 @@
     "    return r;",
     "}",
     "",
+    "/* USB 2.0, Table 9-13. Keep the default interval for an endpoint with",
+    "   a reserved value so existing devices still use the same alternate. */",
+    "static ULONG ServiceUs(ULONG speed, ULONG interval)",
+    "{",
+    "    ULONG base = speed >= RDCUCL_SPEED_HIGH ? 125 : 1000;",
+    "    return interval >= 1 && interval <= 16 ? base << (interval - 1) : base;",
+    "}",
+    "",
+    "static ULONG IsoTransferLimit(ULONG xferMax)",
+    "{",
+    "    if (xferMax == 0) return RDCUVD_XFER_MAX;",
+    "    return xferMax > RDCUVD_XFER_CEIL ? RDCUVD_XFER_CEIL : xferMax;",
+    "}",
+    "",
+    "static ULONG IsoTransfers(ULONG queueMs, ULONG xferMax, ULONG serviceUs, ULONG maxPackets, ULONG *packets)",
+    "{",
+    "    ULONG count, span, limit = IsoTransferLimit(xferMax);",
+    "    ULONG minimum = limit < NXFER ? limit : NXFER;",
+    "    if (queueMs == 0) return minimum;",
+    "    for (;;) {",
+    "        span = *packets * serviceUs;",
+    "        for (count = minimum; count <= limit; count++) {",
+    "            /* Compare whole milliseconds without overflowing QueueMs * 1000",
+    "               or the span of the whole queue in microseconds. */",
+    "            if (queueMs <= (span / 1000) * count + (span % 1000) * count / 1000) return count;",
+    "        }",
+    "        if (*packets > maxPackets / 2) return limit;",
+    "        *packets *= 2;",
+    "    }",
+    "}",
+    "",
     "/* Submit FALSE: a device reset's restore, whose transfers are refused until its end; Work",
     "   gives them after it (question 836). */",
-    "static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *Out, BOOLEAN Give)"
+    "static int StartNow(UVC_DEV *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *Out, BOOLEAN Give,",
+    "                    BOOLEAN *PlanRefused)"
    ],
-   "reason": "Carried from uvc.c's probe_set (record 0014, section 4): the probe is set at 48, 34 and 26 bytes in turn until one is taken, where usbvideo.c sent the one length its bcdUVC names with no shorter retry; then the comment and declaration of StartNow on the lower edge: Give FALSE in a reset's restore, whose transfers Work gives after the reset (question 836). The probe's negotiated answer, checked inside StartNow, is section 22's (question 1114), in StartNow's own edit."
+   "reason": "Carried from uvc.c's probe_set (record 0014, section 4): the probe is set at 48, 34 and 26 bytes in turn until one is taken, where usbvideo.c sent the one length its bcdUVC names with no shorter retry; then the comment and declaration of StartNow on the lower edge: Give FALSE in a reset's restore, whose transfers Work gives after the reset (question 836). The probe's negotiated answer, checked inside StartNow, is section 22's (question 1114), in StartNow's own edit. Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106: Give recovery the plan's refusal separately from a lower-edge refusal. Record 0106: Use the host's transfer limit for both queue sizing and backoff."
   },
   {
    "code": true,
@@ -1880,7 +2012,7 @@
     790,
     798
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Recover: after a reset that found a call holding the stream, the controls set again, the pipe it closed ended and the stream started again where it is still wanted; run by Work, or by ResetEnd when the call left during the reset. The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Recover: after a reset that found a call holding the stream, the controls set again, the pipe it closed ended and the stream started again where it is still wanted; run by Work, or by ResetEnd when the call left during the reset. The controls after a reset by RestoreControls: the automatic controls first, a control left while its automatic control was last set on, SET_CUR alone, each tried (record 0044, section 18.3; question 1066).",
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Recover: after a reset that found a call holding the stream, the controls set again, the pipe it closed ended and the stream started again where it is still wanted; run by Work, or by ResetEnd when the call left during the reset. The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Recover: after a reset that found a call holding the stream, the controls set again, the pipe it closed ended and the stream started again where it is still wanted; run by Work, or by ResetEnd when the call left during the reset. The controls after a reset by RestoreControls: the automatic controls first, a control left while its automatic control was last set on, SET_CUR alone, each tried (record 0044, section 18.3; question 1066). Record 0106: The caller consumes the restore mark when it takes ownership, before Recover.",
    "sha1": "9d0e9432819382c8d1b5e57d738ba95e33cadce1",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
    "text": [
@@ -1913,16 +2045,14 @@
     "{",
     "    WINUSB_VID_STATUS st;",
     "    RDCUCL_TOKEN tok;",
-    "    BOOLEAN want;",
-    "    tok = RdcuClLock(u->Host);",
-    "    u->RestoreOwed = FALSE;",
-    "    RdcuClUnlock(u->Host, tok);",
+    "    BOOLEAN want, planRefused = FALSE, gated;",
+    "    int r;",
     "    RestoreControls(u, FALSE);"
    ]
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     799,
@@ -1935,16 +2065,26 @@
     "    tok = RdcuClLock(u->Host);",
     "    want = (BOOLEAN)(u->Want && !u->Kept);",
     "    RdcuClUnlock(u->Host, tok);",
-    "    if (want && StartNow(u, &u->Request, &st, TRUE) != USB_OK) {",
-    "        tok = RdcuClLock(u->Host);",
+    "    if (!want) return;",
+    "    r = StartNow(u, &u->Request, &st, TRUE, &planRefused);",
+    "    if (r == USB_OK) return;",
+    "    gated = (BOOLEAN)(r == RDCUCL_E_BUSY || r == RDCUCL_E_REFUSED);",
+    "    tok = RdcuClLock(u->Host);",
+    "    if (planRefused) {",
     "        u->Want = FALSE;",
-    "        RdcuClUnlock(u->Host, tok);"
+    "    } else if (u->RestoreOwed) {",
+    "        /* An overlapping reset can interrupt any step of the restart. */",
+    "    } else if (gated && HasHostSettings(u) && u->Want && !u->Kept) {",
+    "        u->RetryStart = TRUE;",
+    "        u->RetryStartAt = RdcuClClockMs() + RETRY_MS;",
+    "    } else {",
+    "        u->Want = FALSE;"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Recover: after a reset that found a call holding the stream, the controls set again, the pipe it closed ended and the stream started again where it is still wanted; run by Work, or by ResetEnd when the call left during the reset."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Recover: after a reset that found a call holding the stream, the controls set again, the pipe it closed ended and the stream started again where it is still wanted; run by Work, or by ResetEnd when the call left during the reset. Record 0106: Preserve Want if a peer reset interrupts the restart and still owes a restore. Record 0106: Keep the stream wanted across an overlapping reset or a lower gate refusal with host settings. A refused plan ends recovery. Apply these rules in order, since any status can interrupt a restart while a reset owes a restore."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     806,
@@ -1953,11 +2093,23 @@
    "sha1": "ac353d14533a03f22923d5856c4aa9083fb6d832",
    "code": true,
    "text": [
-    "/* The call lets the stream's state go; what a reset left owed is Work's, which may wait where",
-    "   the call may not (the frame read). */",
+    "/* Called under the lock, while the stream is unowned or by its owner. */",
+    "static BOOLEAN RecoveryOwed(UVC_DEV *u)",
+    "{",
+    "    return (BOOLEAN)(u->RestoreOwed || (u->Want && !u->Kept &&",
+    "                     (u->RetryStart || (u->Running && u->BulkLost))));",
+    "}",
+    "",
+    "static BOOLEAN AltRetryOwed(UVC_DEV *u)",
+    "{",
+    "    return (BOOLEAN)(u->AltRetryArmed && !u->Gone && !u->Want && !u->Running &&",
+    "                     u->Pipe == NULL && !u->Kept && u->ResetsEnded == u->ResetGen);",
+    "}",
+    "",
+    "/* The call lets the stream's state go. Work may wait where the call may not. */",
     "static void Leave(UVC_DEV *u)"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Leave: the stream's state let go, Work asked where a reset left the controls and the stream owed, so that a call that may not wait (the frame read) does not recover them itself."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Leave: the stream's state let go, Work asked where a reset left the controls and the stream owed, so that a call that may not wait (the frame read) does not recover them itself. Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted. Record 0106: pace alternate-0 retries across unrelated Work wakes. Record 0106: Recover any lost wanted bulk stream, including an unsplit payload. Record 0106: Work also considers a wanted restart left by a gate refusal."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1971,12 +2123,12 @@
    "code": true,
    "text": [
     "    RDCUCL_TOKEN tok = RdcuClLock(u->Host);",
-    "    BOOLEAN owed = (BOOLEAN)(u->RestoreOwed && !u->Resetting && !u->Gone);",
+    "    BOOLEAN owed = (BOOLEAN)((!u->Resetting && !u->Gone && RecoveryOwed(u)) || AltRetryOwed(u));",
     "    u->Owned = FALSE;",
     "    if (owed) RdcuClWakeWork(u->Host);",
     "    RdcuClUnlock(u->Host, tok);"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Leave: the stream's state let go, Work asked where a reset left the controls and the stream owed, so that a call that may not wait (the frame read) does not recover them itself."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Leave: the stream's state let go, Work asked where a reset left the controls and the stream owed, so that a call that may not wait (the frame read) does not recover them itself. Record 0106: wake Work when a wanted bulk stream still needs recovery. Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted. Record 0106: pace alternate-0 retries across unrelated Work wakes."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -1994,8 +2146,8 @@
    "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Work recovers what a reset left owed under a call, holding the stream's state, and gives again a transfer whose resubmit was refused, as UvcService did, asking again 10 ms on while it is refused (question 835)."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     832,
@@ -2005,23 +2157,47 @@
    "code": true,
    "text": [
     "    RDCUCL_TOKEN tok;",
-    "    BOOLEAN go, retry = FALSE, recover;",
+    "    BOOLEAN go, retry = FALSE, recover, alt, bulk;",
     "    ULONG k;",
     "    tok = RdcuClLock(u->Host);",
-    "    recover = (BOOLEAN)(u->RestoreOwed && !u->Resetting && !u->Gone && !u->Owned);",
-    "    if (recover) u->Owned = TRUE;",
+    "    recover = (BOOLEAN)(!u->Resetting && !u->Gone && !u->Owned && RecoveryOwed(u));",
+    "    bulk = (BOOLEAN)(recover && u->BulkLost);",
+    "    if (bulk && !u->RestoreOwed && u->BulkRetryArmed &&",
+    "        (LONG)(RdcuClClockMs() - u->BulkRetryAt) < 0) {",
+    "        *NotBefore = u->BulkRetryAt;",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        return RDCUCL_WORK_PASS_DONE;",
+    "    }",
+    "    if (recover && !u->RestoreOwed && u->RetryStart &&",
+    "        (LONG)(RdcuClClockMs() - u->RetryStartAt) < 0) {",
+    "        *NotBefore = u->RetryStartAt;",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        return RDCUCL_WORK_PASS_DONE;",
+    "    }",
+    "    if (recover) {",
+    "        u->Owned = TRUE;",
+    "        u->RestoreOwed = FALSE;",
+    "        u->RetryStart = FALSE;",
+    "    }",
     "    RdcuClUnlock(u->Host, tok);",
     "    if (recover) {",
     "        Recover(u);",
     "        tok = RdcuClLock(u->Host);",
-    "        u->Owned = FALSE;",
-    "        RdcuClUnlock(u->Host, tok);"
+    "        if (bulk && u->Running && u->BulkUnsure) {",
+    "            u->BulkRetryAt = RdcuClClockMs() + RETRY_MS;",
+    "            u->BulkRetryArmed = TRUE;",
+    "        }",
+    "        retry = (BOOLEAN)(u->RetryStart && !u->RestoreOwed);",
+    "        if (retry) *NotBefore = u->RetryStartAt;",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        Leave(u);",
+    "        if (retry) return RDCUCL_WORK_PASS_DONE;"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Work recovers what a reset left owed under a call, holding the stream's state, and gives again a transfer whose resubmit was refused, as UvcService did, asking again 10 ms on while it is refused (question 835)."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Work recovers what a reset left owed under a call, holding the stream's state, and gives again a transfer whose resubmit was refused, as UvcService did, asking again 10 ms on while it is refused (question 835). Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted. Record 0106: Use the retry deadline for bulk loss alone. A restore owed by a device reset can run immediately. Record 0106: Consume the restore mark with ownership and honor the deadline for an owed restart."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     842,
@@ -2031,21 +2207,45 @@
    "code": true,
    "text": [
     "    tok = RdcuClLock(u->Host);",
-    "    go = (BOOLEAN)(!u->Resetting && !u->Gone && u->Retry && u->Running && !u->Stopping && !u->Kept && !u->PipeLost);",
-    "    if (go) u->Retry = 0;",
+    "    alt = (BOOLEAN)(!u->Owned && AltRetryOwed(u));",
+    "    if (alt) {",
+    "        if ((LONG)(RdcuClClockMs() - u->AltRetryAt) < 0) {",
+    "            *NotBefore = u->AltRetryAt;",
+    "            RdcuClUnlock(u->Host, tok);",
+    "            return RDCUCL_WORK_PASS_DONE;",
+    "        }",
+    "        u->Owned = TRUE;",
+    "    }",
+    "    go = (BOOLEAN)(!u->Resetting && !u->Gone && u->Retry && u->Running && !u->Stopping && !u->Kept && !u->PipeLost && !u->BulkLost);",
+    "    if (go) {",
+    "        u->Retry = 0;",
+    "        u->Submitting++;                           /* StopNow must wait for the table scan too. */",
+    "    }",
     "    RdcuClUnlock(u->Host, tok);",
-    "    if (!go) return RDCUCL_WORK_IDLE;",
-    "    for (k = 0; k < NXFER; k++) {",
-    "        if (u->X[k].Buf != NULL && !u->X[k].Busy && Submit(&u->X[k]) != USB_OK) retry = TRUE;",
+    "    if (alt) {",
+    "        SelectZero(u);",
+    "        tok = RdcuClLock(u->Host);",
+    "        retry = AltRetryOwed(u);",
+    "        if (retry) *NotBefore = u->AltRetryAt;",
+    "        if (!u->Resetting && !u->Gone && u->RestoreOwed) RdcuClWakeWork(u->Host);",
+    "        u->Owned = FALSE;",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        return retry ? RDCUCL_WORK_PASS_DONE : RDCUCL_WORK_IDLE;",
+    "    }",
+    "    if (go) {",
+    "        for (k = 0; k < u->Transfers; k++) {",
+    "            if (u->X[k].Buf != NULL && !u->X[k].Busy && Submit(&u->X[k]) != USB_OK) retry = TRUE;",
+    "        }",
+    "        tok = RdcuClLock(u->Host);",
+    "        if (retry) u->Retry = 1;",
+    "        u->Submitting--;",
+    "        RdcuClUnlock(u->Host, tok);",
     "    }",
     "    if (!retry) return RDCUCL_WORK_IDLE;",
-    "    tok = RdcuClLock(u->Host);",
-    "    u->Retry = 1;",
-    "    RdcuClUnlock(u->Host, tok);",
     "    *NotBefore = RdcuClClockMs() + RETRY_MS;",
     "    return RDCUCL_WORK_PASS_DONE;"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Work recovers what a reset left owed under a call, holding the stream's state, and gives again a transfer whose resubmit was refused, as UvcService did, asking again 10 ms on while it is refused (question 835)."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. Work recovers what a reset left owed under a call, holding the stream's state, and gives again a transfer whose resubmit was refused, as UvcService did, asking again 10 ms on while it is refused (question 835). Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106: Use the embedded transfer table for plans that fit and allocate a table for larger plans. Retain either table and its packet arrays for any kept transfer. Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted. Record 0106: pace alternate-0 retries across unrelated Work wakes. Record 0106: Suppress the retry scan while the bulk pipe is lost. Release recovery through Leave so a restore still owed wakes Work."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2058,9 +2258,24 @@
    "sha1": "07e2727815775975dde4880289424f45130d1e64",
    "code": true,
    "text": [
+    "RDCUCL_STATUS RdcuVdSetHost(RDCUCL_INST *u, const RDCUVD_HOSTCFG *cfg)",
+    "{",
+    "    RDCUCL_STATUS r = Enter(u, FALSE);",
+    "    RDCUCL_TOKEN tok;",
+    "    if (r != USB_OK) return r;",
+    "    tok = RdcuClLock(u->Host);",
+    "    if (u->Running || u->Pipe != NULL || u->Kept || u->Resetting ||",
+    "        (u->Want && (u->RetryStart || u->RestoreOwed))) r = RDCUCL_E_BUSY;",
+    "    else if (cfg != NULL) u->HostCfg = *cfg;",
+    "    else UsbMemSet(&u->HostCfg, 0, sizeof(u->HostCfg));",
+    "    RdcuClUnlock(u->Host, tok);",
+    "    Leave(u);",
+    "    return r;",
+    "}",
+    "",
     "RDCUCL_STATUS RdcuVdStart(RDCUCL_INST *u, const WINUSB_VID_START *In, WINUSB_VID_STATUS *Out)"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. RdcuVdStart: the start, Want set when it succeeded."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. RdcuVdStart: the start, Want set when it succeeded. Record 0106, question 1451: Store the host settings per instance and allow updates between streams. Record 0106: Keep host settings stable through closing and kept transfers. Record 0106: A wanted stream waiting for recovery stays busy for piece reads and host settings."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2076,14 +2291,18 @@
     "    RDCUCL_STATUS r = Enter(u, FALSE);",
     "    RDCUCL_TOKEN tok;",
     "    if (r != USB_OK) return r;",
-    "    r = StartNow(u, In, Out, TRUE);                 /* a kept transfer answered there */",
+    "    tok = RdcuClLock(u->Host);",
+    "    u->RetryStart = FALSE;",
+    "    u->BulkRetryArmed = FALSE;",
+    "    RdcuClUnlock(u->Host, tok);",
+    "    r = StartNow(u, In, Out, TRUE, NULL);           /* a kept transfer answered there */",
     "    tok = RdcuClLock(u->Host);",
     "    u->Want = (BOOLEAN)(r == USB_OK);",
     "    RdcuClUnlock(u->Host, tok);",
     "    Leave(u);",
     "    return r;"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. RdcuVdStart: the start, Want set when it succeeded."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. RdcuVdStart: the start, Want set when it succeeded. Record 0106: An explicit start replaces any restart owed by Work and disarms its bulk deadline before giving the first transfer. Align the comment at the explicit start call."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2136,6 +2355,7 @@
     "    if (r != USB_OK) return r;",
     "    tok = RdcuClLock(u->Host);",
     "    u->Want = FALSE;",
+    "    u->RetryStart = FALSE;",
     "    RdcuClUnlock(u->Host, tok);",
     "    StopNow(u, TRUE, FALSE);",
     "    /* a reset begun after the stop took the stream refuses the close at its",
@@ -2148,7 +2368,7 @@
     "    Leave(u);",
     "    return r;"
    ],
-   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. RdcuVdStop: Want cleared, the stop; a stop asked while a reset runs, or after a failed one, waits until every reset begun has ended, then takes the stream and stops it itself, or answers RDCUCL_E_BUSY, to be asked again, while Work's recovery or another holder has it, so a program is never told the camera stopped while a reset or a recovery may still run it; a close a reset begun after it took the stream refuses at its gate leaves the pipe standing, and the stop answers RDCUCL_E_BUSY, to be asked again, never done with the pipe standing."
+   "reason": "The upward calls (questions 832 and 835): the worker's queue of requests (UVC_CALLS, UVC_REQ, Calls, Execute, Call, UvcService) goes, a work thread of the host's calling RdcuVdStart, RdcuVdStop and RdcuVdControl on an instance, one call at a time and never beside Attach or Detach, in place of UvcStart, UvcStop and UvcControl by camera id. RdcuVdStop: Want cleared, the stop; a stop asked while a reset runs, or after a failed one, waits until every reset begun has ended, then takes the stream and stops it itself, or answers RDCUCL_E_BUSY, to be asked again, while Work's recovery or another holder has it, so a program is never told the camera stopped while a reset or a recovery may still run it; a close a reset begun after it took the stream refuses at its gate leaves the pipe standing, and the stop answers RDCUCL_E_BUSY, to be asked again, never done with the pipe standing. Record 0106: A stop cancels any restart owed by Work."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2316,6 +2536,80 @@
    "sha1": "5aabea69fcd7fe8b825227645d1cdf056d63cd72",
    "code": true,
    "text": [
+    "static LONG ReadFrame(UVC_DEV *u, ULONG Offset, UCHAR *Out, ULONG Size, WINUSB_VID_FRAME_HDR *Hdr)",
+    "{",
+    "    ULONG len;",
+    "    RDCUCL_TOKEN tok = RdcuClLock(u->Host);",
+    "    if (u->Want && (u->RetryStart || u->RestoreOwed)) {",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        return RDCUCL_E_BUSY;",
+    "    }",
+    "    if (!u->Running || u->Stopping) {",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        return USB_ERR_PARAM;",
+    "    }",
+    "    if (Offset == 0) {",
+    "        int t;",
+    "        u->ReadLen = 0;",
+    "        if (u->ReadyLen == 0) {",
+    "            RdcuClUnlock(u->Host, tok);",
+    "            return RDCUCL_E_BUSY;",
+    "        }",
+    "        /* The reader owns the third buffer while completions use the other two. */",
+    "        t = u->Read;",
+    "        u->Read = u->Ready;",
+    "        u->Ready = t;",
+    "        u->ReadSeq = u->ReadySeq;",
+    "        u->ReadLen = u->ReadyLen;",
+    "        u->ReadyLen = 0;",
+    "        Hdr->Sequence = u->ReadSeq;",
+    "        Hdr->Bytes = u->ReadLen;",
+    "        Hdr->Flags = u->ReadyFlags;",
+    "        Hdr->TimeMs = u->ReadyTime;",
+    "        Hdr->FourCC = u->FourCC;",
+    "        Hdr->Width = u->Width;",
+    "        Hdr->Height = u->Height;",
+    "    }",
+    "    RdcuClUnlock(u->Host, tok);",
+    "    if (u->ReadLen == 0) return RDCUCL_E_BUSY;",
+    "    if (Offset > u->ReadLen) return 0;",
+    "    len = u->ReadLen - Offset;",
+    "    if (len > Size) len = Size;",
+    "    if (len) UsbMemCpy(Out, u->Frame[u->Read] + Offset, len);",
+    "    if (len == u->ReadLen - Offset) u->ReadLen = 0;",
+    "    return (LONG)len;",
+    "}",
+    "",
+    "#ifdef RDCUVD_HOST_TEST",
+    "void RdcuVdTestSequence(RDCUCL_INST *u, ULONG Seed)",
+    "{",
+    "    u->Seq = Seed;",
+    "}",
+    "",
+    "ULONG RdcuVdTestErrors(RDCUCL_INST *u)",
+    "{",
+    "    return u->Errors;",
+    "}",
+    "",
+    "ULONG RdcuVdTestFlags(RDCUCL_INST *u)",
+    "{",
+    "    return (u->PendingEof ? 1UL : 0) | (u->FidValid ? 2UL : 0) |",
+    "           (u->LossOpen ? 4UL : 0) | (u->RetryStart ? 8UL : 0) |",
+    "           (u->BulkRetryArmed ? 16UL : 0) | (u->AltLast != USB_OK ? 32UL : 0);",
+    "}",
+    "#endif",
+    "",
+    "LONG RdcuVdReadFrame(RDCUCL_INST *u, ULONG Offset, UCHAR *Out, ULONG Size, WINUSB_VID_FRAME_HDR *Hdr)",
+    "{",
+    "    LONG r;",
+    "    if ((Offset == 0 && Hdr == NULL) || (Out == NULL && Size != 0)) return RDCUCL_E_PARAM;",
+    "    r = Enter(u, FALSE);",
+    "    if (r != USB_OK) return r;",
+    "    r = ReadFrame(u, Offset, Out, Size, Hdr);",
+    "    Leave(u);",
+    "    return r;",
+    "}",
+    "",
     "/* A device reset (rdcuclle.h, RdcuClDevReset): retain the camera's controls and stream. When no",
     "   call holds the stream, the reset holds it from ResetBegin to ResetEnd: it stops the stream,",
     "   restores it and lets Work give its transfers. When a call holds it (beside the reset, or",
@@ -2326,11 +2620,11 @@
     "   nothing in use. */",
     "static void VdResetBegin(RDCUCL_INST *u)"
    ],
-   "reason": "The contract's ResetBegin (questions 835 and 836), in place of UvcResetInterfaces, which goes (the layer below knows the interfaces it gave the core), and of UvcBeginDeviceReset: when no call holds the stream the reset takes it and stops it with no select; when a call holds it, beside the reset or parked beneath it, no call is waited for: the controls and the stream are marked owed, the pipe marked, no transfer is given from then, and a submit already being made, which never waits, ends first. A pipe an earlier reset marked and not yet ended leaves the stream to ResetEnd, whose recovery ends it once this reset has drained."
+   "reason": "The contract's ResetBegin (questions 835 and 836), in place of UvcResetInterfaces, which goes (the layer below knows the interfaces it gave the core), and of UvcBeginDeviceReset: when no call holds the stream the reset takes it and stops it with no select; when a call holds it, beside the reset or parked beneath it, no call is waited for: the controls and the stream are marked owed, the pipe marked, no transfer is given from then, and a submit already being made, which never waits, ends first. A pipe an earlier reset marked and not yet ended leaves the stream to ResetEnd, whose recovery ends it once this reset has drained. Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot. Record 0106: Validate the piece reader header and output buffer. Record 0106: expose the sequence seed and error count only in the host test build. The ready length identifies an unread frame even after a full sequence cycle. Record 0106: A wanted stream waiting for recovery stays busy for piece reads and host settings. Record 0106: Expose the short-error and retry state to the host tests."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     946,
@@ -2344,13 +2638,16 @@
     "    tok = RdcuClLock(u->Host);",
     "    u->Resetting = TRUE;",
     "    u->ResetGen++;",
+    "    u->BulkRan = FALSE;",
+    "    u->RetryStart = FALSE;",
+    "    u->BulkRetryArmed = FALSE;",
     "    if (!u->Owned && !u->PipeLost) { u->Owned = TRUE; u->ResetOwns = TRUE; }   /* a pipe an earlier reset marked: left to ResetEnd */",
     "    own = u->ResetOwns;",
     "    if (!own) {",
     "        u->RestoreOwed = TRUE;",
     "        if (u->Pipe != NULL || u->Opening) u->PipeLost = TRUE;  /* no submit from here */"
    ],
-   "reason": "The contract's ResetBegin (questions 835 and 836), in place of UvcResetInterfaces, which goes (the layer below knows the interfaces it gave the core), and of UvcBeginDeviceReset: when no call holds the stream the reset takes it and stops it with no select; when a call holds it, beside the reset or parked beneath it, no call is waited for: the controls and the stream are marked owed, the pipe marked, no transfer is given from then, and a submit already being made, which never waits, ends first. A pipe an earlier reset marked and not yet ended leaves the stream to ResetEnd, whose recovery ends it once this reset has drained."
+   "reason": "The contract's ResetBegin (questions 835 and 836), in place of UvcResetInterfaces, which goes (the layer below knows the interfaces it gave the core), and of UvcBeginDeviceReset: when no call holds the stream the reset takes it and stops it with no select; when a call holds it, beside the reset or parked beneath it, no call is waited for: the controls and the stream are marked owed, the pipe marked, no transfer is given from then, and a submit already being made, which never waits, ends first. A pipe an earlier reset marked and not yet ended leaves the stream to ResetEnd, whose recovery ends it once this reset has drained. Record 0106: Clear bulk start history and pacing when a device reset begins. Record 0106: A reset takes precedence over a paced restart."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2416,7 +2713,7 @@
     975,
     994
    ],
-   "reason": "The contract's ResetRestore (question 836): nothing restored when a call holds the stream; else the controls set again and the stream started, if wanted, with no transfer given, an instance with a kept transfer opening nothing. The controls after a reset by RestoreControls: the automatic controls first, a control left while its automatic control was last set on, SET_CUR alone, the first refusal answered (record 0044, section 18.3; question 1066).",
+   "reason": "The contract's ResetRestore (question 836): nothing restored when a call holds the stream; else the controls set again and the stream started, if wanted, with no transfer given, an instance with a kept transfer opening nothing. The controls after a reset by RestoreControls: the automatic controls first, a control left while its automatic control was last set on, SET_CUR alone, the first refusal answered (record 0044, section 18.3; question 1066). Record 0106: Reset restore needs only the start status.",
    "sha1": "67694a77bf14fa41ae1583a8b05fc8ece575c997",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
    "text": [
@@ -2432,7 +2729,7 @@
     "    want = u->Want;",
     "    RdcuClUnlock(u->Host, tok);",
     "    if (want) {",
-    "        r = StartNow(u, &u->Request, &status, FALSE);",
+    "        r = StartNow(u, &u->Request, &status, FALSE, NULL);",
     "        if (r != USB_OK) return r;"
    ]
   },
@@ -2474,6 +2771,7 @@
     "    }",
     "    took = (BOOLEAN)!u->ResetOwns;                  /* the call left during the reset */",
     "    u->Owned = TRUE;",
+    "    if (took) u->RestoreOwed = FALSE;",
     "    u->ResetOwns = TRUE;",
     "    RdcuClUnlock(u->Host, tok);",
     "    if (Result != USB_OK) {",
@@ -2481,15 +2779,15 @@
     "        tok = RdcuClLock(u->Host);",
     "    } else {",
     "        if (took) Recover(u);",
-    "        for (;;) {                                  /* a stop taken during the reset ends what the restore started */",
+    "        for (;;) {                                  /* end a stream stopped or refused during restore */",
     "            tok = RdcuClLock(u->Host);",
-    "            if (u->Running && !u->Want) {",
+    "            if (!u->Want && (u->Running || u->Pipe != NULL)) {",
     "                RdcuClUnlock(u->Host, tok);",
     "                StopNow(u, TRUE, FALSE);",
     "                continue;",
     "            }"
    ],
-   "reason": "The contract's ResetEnd (questions 835 and 836): the reset's drain counted ended; a call that holds the stream leaves it to Work; else on success the stream recovered where a call left during the reset, a stop taken during the reset ending what the restore started, and Work asked to give the transfers; on a failure the stream stopped, Resetting left set as WINUSB 1.4-pre's; the last use of the instance inside the final hold of the lock, counted, for a detach that waits for it."
+   "reason": "The contract's ResetEnd (questions 835 and 836): the reset's drain counted ended; a call that holds the stream leaves it to Work; else on success the stream recovered where a call left during the reset, a stop taken during the reset ending what the restore started, and Work asked to give the transfers; on a failure the stream stopped, Resetting left set as WINUSB 1.4-pre's; the last use of the instance inside the final hold of the lock, counted, for a detach that waits for it. Record 0106: Close a pipe left by a refused restore plan when the reset gate lifts. Record 0106: Consume the restore mark when ResetEnd takes ownership for recovery."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2614,6 +2912,38 @@
     "   camera id and no worker of its own (question 832). */",
     "extern const RDCUCL_CLASS RdcuVdClass;      /* interfaces of class 0Eh, subclass 01h (UVC 1.5, A.1, A.2) */",
     "",
+    "#define RDCUVD_XFER_MAX 16",
+    "#define RDCUVD_XFER_CEIL 64   /* hard bound for host arrays and the plan */",
+    "#define RDCUVD_PKT_MAX  64",
+    "",
+    "typedef struct RDCUVD_PLAN {",
+    "    ULONG FourCC;",
+    "    USHORT Width, Height;",
+    "    ULONG Interval;              /* negotiated */",
+    "    ULONG FrameBytes;",
+    "    ULONG FrameAlloc;            /* bytes in each of the three buffers */",
+    "    ULONG Frames;",
+    "    ULONG Payload;               /* negotiated dwMaxPayloadTransferSize */",
+    "    ULONG Iso;                   /* 1 isochronous, 0 bulk */",
+    "    ULONG Alternate;             /* 0 for bulk */",
+    "    ULONG EpInterval;            /* the endpoint's bInterval */",
+    "    ULONG PacketBytes;           /* bytes per service interval, 0 for bulk */",
+    "    ULONG Packets;               /* packets per transfer, 0 for bulk */",
+    "    ULONG Transfers;             /* transfers actually allocated */",
+    "    ULONG TransferBytes;",
+    "    ULONG QueuedUs;              /* 0 for bulk */",
+    "    ULONG Speed;                 /* RDCUCL_SPEED_* */",
+    "    RDCUCL_PIPE *Pipe;",
+    "} RDCUVD_PLAN;",
+    "",
+    "typedef struct RDCUVD_HOSTCFG {",
+    "    ULONG QueueMs;               /* 0 uses the core's own figures */",
+    "    ULONG Pieces;                /* 1 keeps frames in error out of the ready slot */",
+    "    RDCUCL_STATUS (*Plan)(PVOID context, const RDCUVD_PLAN *plan);",
+    "    PVOID Context;",
+    "    ULONG XferMax;               /* isochronous transfer limit, 0 uses RDCUVD_XFER_MAX, capped at RDCUVD_XFER_CEIL */",
+    "} RDCUVD_HOSTCFG;",
+    "",
     "/* The upward calls (question 832). The camera's id, its device's number and its table are the",
     "   host's: In->Id, Ctl->Id and Get->Id are not read, and Info answers Id and DevIndex 0.",
     "   Info: context work, deferred; lock not held; never waits.",
@@ -2642,11 +2972,29 @@
     "RDCUCL_STATUS RdcuVdControl(RDCUCL_INST *inst, WINUSB_VID_CONTROL *Ctl);",
     "LONG    RdcuVdGetFrame(RDCUCL_INST *inst, const WINUSB_VID_GET *Get, UCHAR *Out, ULONG Size);",
     "",
+    "/* SetHost: context work, lock not held, never waits. RDCUCL_E_BUSY while a stream",
+    "   runs, its pipe is open, a transfer is kept, a device reset runs, or",
+    "   a wanted stream is waiting for recovery.",
+    "   RDCUCL_E_GONE after detach has begun. NULL cfg restores the defaults.",
+    "   Plan, if supplied, runs in work context outside the lock before the first",
+    "   submit. It may neither wait nor call into the instance. A refusal is",
+    "   returned by Start. */",
+    "RDCUCL_STATUS RdcuVdSetHost(RDCUCL_INST *inst, const RDCUVD_HOSTCFG *cfg);",
+    "",
+    "/* ReadFrame: as GetFrame, with Pieces set and one kind of reader per instance.",
+    "   Offset 0 takes the newest unread frame and writes Hdr with its whole length.",
+    "   Later offsets copy only from that held frame. Returns bytes copied, or",
+    "   RDCUCL_E_BUSY without a new frame or hold or while a wanted stream",
+    "   waits for recovery, RDCUCL_E_PARAM when stopped,",
+    "   when Offset is 0 and Hdr is NULL, or when Size is nonzero and Out is NULL.",
+    "   The hold ends at the frame's end, at the next offset 0, or on stop. */",
+    "LONG RdcuVdReadFrame(RDCUCL_INST *inst, ULONG Offset, UCHAR *Out, ULONG Size, WINUSB_VID_FRAME_HDR *Hdr);",
+    "",
     "/* The host's: a new whole frame is ready to be read. Context: a completion's (deferred, or a",
     "   host's stall and poll); lock not held; never waits. */",
     "void    RdcuVdFrameReady(RDCUCL_HOST *host);"
    ],
-   "reason": "rdcuvdco.h on the contract (questions 831 and 832): the contract's three headers in place of usbnt.h; the class table RdcuVdClass; the upward calls on an instance, their contexts and statuses (Stop taken during a reset waits until every reset has ended, then stops the stream itself or answers busy while Work's recovery holds it), and the host's RdcuVdFrameReady in place of the seam's entries, UvcInWorker and the calls by camera id."
+   "reason": "rdcuvdco.h on the contract (questions 831 and 832): the contract's three headers in place of usbnt.h; the class table RdcuVdClass; the upward calls on an instance, their contexts and statuses (Stop taken during a reset waits until every reset has ended, then stops the stream itself or answers busy while Work's recovery holds it), and the host's RdcuVdFrameReady in place of the seam's entries, UvcInWorker and the calls by camera id. Record 0106, question 1451: Store the host settings per instance and allow updates between streams. Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106, question 1453: Give the host the negotiated plan before any submit and unwind a refusal. Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot. Record 0106: Keep host settings stable through closing and kept transfers. Record 0106: Validate the piece reader header and output buffer. Record 0106: A wanted stream waiting for recovery stays busy for piece reads and host settings. Record 0106: Append the host's isochronous transfer limit and publish its ceiling."
   },
   {
    "dest": "src/class/video/rdcuvdco.h",
@@ -2788,8 +3136,8 @@
    "reason": "The still capture method read into the core's own state, and the interval data the core discards until now, kept beside FmtIdx and FrIdx so the negotiated answer's interval can be checked (record 0044, section 22; questions 1114 and 1116)."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     102,
@@ -2799,9 +3147,15 @@
    "code": true,
    "text": [
     "    UCHAR       Fid, FidValid, FillErr, FillOver, FillStill;",
-    "    UCHAR       Gap;"
+    "    BOOLEAN     BulkLost, BulkRan, BulkUnsure, BulkFailureCounted;",
+    "    ULONG       BulkSkip;           /* default reader: bytes of a failed bulk payload still to discard */",
+    "    UCHAR       BulkFailed;         /* default reader: a bulk transfer failed, the halt is cleared at stop */",
+    "    BOOLEAN     BulkRetryArmed, HuntHeld, HdrVariable;",
+    "    UCHAR       HuntFid, HdrLen, HdrFlags;",
+    "    ULONG       BulkRetryAt, HuntLeft;",
+    "    BOOLEAN     FidLost, LossOpen, FidErrorCounted, AfterEof;"
    ],
-   "reason": "FillStill: the payload header's still bit, set on any payload of the frame and published with it (record 0044, section 22; question 1116). Gap remembers missing payloads until an intact header (issue 0008)."
+   "reason": "FillStill: the payload header's still bit, set on any payload of the frame and published with it (record 0044, section 22; question 1116). Track the current FID loss and whether the loss may extend across a FID toggle and whether this FID already counted an error (record 0106). Record 0106: Track bulk start history, alignment search, the learned header shape and the restart deadline in piece mode. Record 0106: Remember header variation and whether an intact header has arrived since EOF. Record 0106: Track bulk transfer failures separately from the withheld FID."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -2988,9 +3342,13 @@
    "sha1": "dd32e31d95c87f254459f6c08e958c76415fb7f6",
    "code": true,
    "text": [
-    "    if (u->FillLen == 0) { u->FillStill = 0; return; }"
+    "    if (u->FillLen == 0) {",
+    "        if (u->HostCfg.Pieces) goto clear;",
+    "        u->FillStill = 0;",
+    "        return;",
+    "    }"
    ],
-   "reason": "A header-only still payload must not mark the next frame: FillStill is cleared before the empty frame's early return (record 0044, section 22; question 1116)."
+   "reason": "Clear the still mark of an empty frame (record 0044, question 1116). Clear all fill state at a trusted boundary in piece mode, including an empty isochronous fill (record 0106)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3021,9 +3379,10 @@
     "    u->FillLen = 0;",
     "    u->FillErr = 0;",
     "    u->FillOver = 0;",
-    "    u->FillStill = 0;"
+    "    u->FillStill = 0;",
+    "    if (u->HostCfg.Pieces) u->PendingEof = 0;"
    ],
-   "reason": "FillStill cleared wherever FillLen, FillErr and FillOver are (record 0044, section 22; question 1116)."
+   "reason": "FillStill cleared wherever FillLen, FillErr and FillOver are (record 0044, section 22; question 1116). Retire the pending EOF with the piece-mode fill (record 0106)."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3100,8 +3459,8 @@
    "reason": "VsCtl's out parameter, the bytes actually transferred, so the probe's GET_CUR can be held to answering its whole length (record 0044, section 22; question 1114)."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
     578,
@@ -3120,6 +3479,10 @@
     "    ULONG gen;",
     "    ULONG payload, maxFrame, interval, i, best = 0xFFFFFFFFUL, fi = In->Format, pixels, maxXfer = 0;",
     "    ULONG exact = 0;                    /* the uncompressed frame's bytes, overflow checked (question 1118) */",
+    "    ULONG serviceUs = 0;",
+    "    ULONG epInterval;",
+    "    RDCUVD_PLAN plan;",
+    "    RDCUCL_ISO_PACKET *pkt;",
     "    int r, a = -1;",
     "",
     "    UsbMemSet(Out, 0, sizeof(*Out));",
@@ -3245,9 +3608,12 @@
     "    }",
     "    u->Fill = 0; u->Ready = 1; u->Read = 2;",
     "    u->FillLen = 0; u->FidValid = 0; u->FillErr = 0; u->FillOver = 0; u->FillStill = 0;",
+    "    u->BulkSkip = 0; u->BulkFailed = 0;",
     "    u->BulkPayload = payload; u->PayloadLeft = 0; u->PendingEof = 0; u->DeferEof = 0;",
-    "    u->BulkSkip = 0; u->BulkFailed = 0; u->Gap = 0;",
+    "    u->LossOpen = FALSE;",
+    "    u->AfterEof = FALSE;",
     "    u->ReadyLen = 0;",
+    "    u->ReadSeq = u->Seq;",
     "    /* the largest transfer the layer below takes, where it says (in place of the controller's) */",
     "    if (RdcuClDevQuery(u->Dev, RDCUCL_Q_MAX_TRANSFER, &maxXfer) != RDCUCL_OK) maxXfer = 0;",
     "    /* endpoint: smallest isochronous setting that carries the payload, else bulk */",
@@ -3265,9 +3631,13 @@
     "    }",
     "    if (a >= 0) {",
     "        ULONG npkt = (u->Speed == RDCUCL_SPEED_FULL || u->Speed == RDCUCL_SPEED_LOW) ? NPKT_FS : NPKT_HS;",
+    "        ULONG maxPackets = RDCUVD_PKT_MAX;",
+    "        epInterval = u->Alts[a].Ep[6];",
+    "        serviceUs = ServiceUs(u->Speed, epInterval);",
+    "        if (maxXfer && maxXfer / u->Alts[a].Bytes < maxPackets) maxPackets = maxXfer / u->Alts[a].Bytes;",
     "        /* fewer packets where the layer below's largest transfer would not hold them (question 833) */",
     "        if (maxXfer && npkt * u->Alts[a].Bytes > maxXfer) npkt = maxXfer / u->Alts[a].Bytes ? maxXfer / u->Alts[a].Bytes : 1;",
-    "        caps.Transfers = NXFER;",
+    "        caps.Transfers = IsoTransfers(u->HostCfg.QueueMs, u->HostCfg.XferMax, serviceUs, maxPackets, &npkt);",
     "        caps.MaxLength = npkt * u->Alts[a].Bytes;",
     "        caps.MaxPackets = npkt;",
     "        caps.Interval = 0;",
@@ -3283,16 +3653,10 @@
     "        RdcuClUnlock(u->Host, tok);",
     "        if (r != USB_OK) {",
     "            u->Pipe = NULL;",
-    "            RdcuClIfSelect(u->Dev, u->VsIf, 0);",
+    "            if (HasHostSettings(u)) SelectZero(u);",
+    "            else RdcuClIfSelect(u->Dev, u->VsIf, 0);",
     "            FreeBuffers(u);",
     "            return r;",
-    "        }",
-    "        for (i = 0; i < NXFER; i++) {",
-    "            u->X[i].U = u;",
-    "            u->X[i].NPkt = npkt;",
-    "            u->X[i].Size = npkt * u->Alts[a].Bytes;",
-    "            u->X[i].Buf = (UCHAR *)RdcuClMemAlloc(u->X[i].Size);",
-    "            if (u->X[i].Buf == NULL) break;",
     "        }",
     "        RdcuClUtLog(RDCUCL_UT_INFO, \"video %04x:%04x: %ux%u %c%c%c%c every %u.%04u ms, setting %u (%u bytes), payload %u, frame %u\\n\",",
     "               u->Vid, u->Pid, u->Width, u->Height, (char)u->FourCC, (char)(u->FourCC >> 8), (char)(u->FourCC >> 16),",
@@ -3300,6 +3664,7 @@
     "               maxFrame);",
     "    } else if (u->BulkEp != NULL) {",
     "        ULONG size = payload && payload <= 0x40000 ? payload : BULK_XFER;",
+    "        epInterval = u->BulkEp[6];",
     "        if (maxXfer && size > maxXfer) {",
     "            /* a payload larger than the layer below's transfers: it then spans",
     "               several transfers, each ending on a whole number of packets */",
@@ -3323,27 +3688,111 @@
     "            FreeBuffers(u);",
     "            return r;",
     "        }",
-    "        for (i = 0; i < NXFER; i++) {",
-    "            u->X[i].U = u;",
-    "            u->X[i].NPkt = 0;",
-    "            u->X[i].Size = size;",
-    "            u->X[i].Buf = (UCHAR *)RdcuClMemAlloc(u->X[i].Size);",
-    "            if (u->X[i].Buf == NULL) break;",
-    "        }",
     "        RdcuClUtLog(RDCUCL_UT_INFO, \"video %04x:%04x: %ux%u bulk stream, payload %u, frame %u\\n\", u->Vid, u->Pid, u->Width,",
     "                    u->Height, payload, maxFrame);",
     "    } else {",
     "        FreeBuffers(u);",
     "        return USB_ERR_PARAM;",
     "    }",
-    "    if (u->X[0].Buf == NULL) {",
+    "    pkt = NULL;",
+    "    if (caps.Transfers <= NXFER && caps.MaxPackets <= NPKT_HS) {",
+    "        u->X = u->DefaultX;",
+    "        UsbMemSet(u->DefaultX, 0, sizeof(u->DefaultX));",
+    "    } else {",
+    "        /* The packet arrays follow the descriptors so a kept transfer retains both. */",
+    "        u->X = (UVC_XFER *)RdcuClMemAlloc(caps.Transfers *",
+    "                 ((ULONG)sizeof(*u->X) + caps.MaxPackets * (ULONG)sizeof(*pkt)));",
+    "        if (u->X == NULL) {",
+    "            StopNow(u, TRUE, FALSE);",
+    "            return USB_ERR_NOMEM;",
+    "        }",
+    "        pkt = (RDCUCL_ISO_PACKET *)(u->X + caps.Transfers);",
+    "    }",
+    "    for (i = 0; i < caps.Transfers; i++) {",
+    "        UVC_XFER *x = &u->X[i];",
+    "        x->Buf = (UCHAR *)RdcuClMemAlloc(caps.MaxLength);",
+    "        if (x->Buf == NULL) break;",
+    "        x->U = u;",
+    "        x->Size = caps.MaxLength;",
+    "        x->NPkt = caps.MaxPackets;",
+    "        if (caps.MaxPackets) {",
+    "            if (pkt != NULL) {",
+    "                x->Pkt = pkt;",
+    "                pkt += caps.MaxPackets;",
+    "            } else {",
+    "                x->Pkt = u->DefaultPkt[i];",
+    "            }",
+    "        }",
+    "        u->Transfers++;",
+    "    }",
+    "    if (u->Transfers == 0) {",
     "        StopNow(u, TRUE, FALSE);",
     "        return USB_ERR_NOMEM;",
     "    }",
+    "    if (u->HostCfg.Plan != NULL) {",
+    "        ULONG packets = u->Transfers * caps.MaxPackets;",
+    "        plan.FourCC = u->FourCC;",
+    "        plan.Width = u->Width;",
+    "        plan.Height = u->Height;",
+    "        plan.Interval = interval;",
+    "        plan.FrameBytes = maxFrame;",
+    "        plan.FrameAlloc = u->FrameAlloc;",
+    "        plan.Frames = 3;",
+    "        plan.Payload = payload;",
+    "        plan.Iso = (a >= 0);",
+    "        plan.Alternate = a >= 0 ? u->Alts[a].Alt : 0;",
+    "        plan.EpInterval = epInterval;",
+    "        plan.PacketBytes = a >= 0 ? u->Alts[a].Bytes : 0;",
+    "        plan.Packets = caps.MaxPackets;",
+    "        plan.Transfers = u->Transfers;",
+    "        plan.TransferBytes = caps.MaxLength;",
+    "        /* A very long service interval can exceed the plan's ULONG field. */",
+    "        plan.QueuedUs = packets && serviceUs > 0xFFFFFFFFUL / packets ?",
+    "                        0xFFFFFFFFUL : packets * serviceUs;",
+    "        plan.Speed = u->Speed;",
+    "        tok = RdcuClLock(u->Host);",
+    "        plan.Pipe = u->PipeLost || u->ResetGen != gen ? NULL : u->Pipe;",
+    "        /* ResetBegin waits for submissions before the reset can close the pipe. */",
+    "        if (plan.Pipe != NULL) u->Submitting++;",
+    "        RdcuClUnlock(u->Host, tok);",
+    "        if (plan.Pipe == NULL) r = RDCUCL_E_BUSY;",
+    "        else {",
+    "            r = u->HostCfg.Plan(u->HostCfg.Context, &plan);",
+    "            if (PlanRefused != NULL) *PlanRefused = (BOOLEAN)(r != USB_OK);",
+    "            tok = RdcuClLock(u->Host);",
+    "            u->Submitting--;",
+    "            if (r == USB_OK && (u->PipeLost || u->ResetGen != gen)) r = RDCUCL_E_BUSY;",
+    "            RdcuClUnlock(u->Host, tok);",
+    "        }",
+    "        if (r != USB_OK) {",
+    "            if (Give) {",
+    "                StopNow(u, TRUE, FALSE);",
+    "                return r;",
+    "            }",
+    "            /* The reset gate refuses pipe close until ResetEnd. */",
+    "            tok = RdcuClLock(u->Host);",
+    "            u->Want = FALSE;",
+    "            RdcuClUnlock(u->Host, tok);",
+    "            return USB_OK;",
+    "        }",
+    "    }",
+    "    tok = RdcuClLock(u->Host);",
+    "    u->BulkLost = FALSE;",
+    "    u->BulkUnsure = (BOOLEAN)(u->HostCfg.Pieces && a < 0 && u->BulkRan);",
+    "    if (!u->BulkUnsure || In != &u->Request) u->BulkFailureCounted = FALSE;",
+    "    u->FidLost = u->BulkUnsure;",
+    "    u->FidErrorCounted = u->BulkUnsure;",
+    "    u->IsoHeld = 0;",
+    "    u->IsoGiven = FALSE;",
+    "    u->IsoFrameKnown = FALSE;",
+    "    u->IsoSpanFrames = u->HostCfg.Pieces && a >= 0 ? (u->X[0].NPkt * serviceUs + 999) / 1000 : 0;",
+    "    u->HuntHeld = FALSE;",
+    "    u->HuntLeft = 0;",
+    "    RdcuClUnlock(u->Host, tok);",
     "    u->Running = TRUE;",
     "    u->Stopping = FALSE;",
     "    u->Pub.Streaming = 1;",
-    "    for (i = 0; Give && i < NXFER && u->X[i].Buf != NULL; i++) {",
+    "    for (i = 0; Give && i < u->Transfers; i++) {",
     "        r = Submit(&u->X[i]);",
     "        if (r != USB_OK) { StopNow(u, TRUE, FALSE); return r; }",
     "    }",
@@ -3357,7 +3806,7 @@
     "    return USB_OK;",
     "}"
    ],
-   "reason": "The start written over the lower edge (questions 833 to 836), with the probe's negotiated answer checked before the commit and the exact size computed with its overflow checked (record 0044, section 22; questions 1114 and 1118). Starting clears the bulk discard, bulk failure mark and gap state (issue 0008)."
+   "reason": "The start written over the lower edge (questions 833 to 836), with the probe's negotiated answer checked before the commit and the exact size computed with its overflow checked (record 0044, section 22; questions 1114 and 1118). Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106, question 1453: Give the host the negotiated plan before any submit and unwind a refusal. Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot. Record 0106: Use the embedded transfer table for plans that fit and allocate a table for larger plans. Retain either table and its packet arrays for any kept transfer. Record 0106: Stop ends a piece reader hold before the next start. Record 0106: A refused restart leaves the stream stopped without failing the device reset. Record 0106: Close a pipe left by a refused restore plan when the reset gate lifts. Reset the EOF and loss state at stream start (record 0106). Record 0106: retry alternate 0 from Work for a configured host when a stopped stream is no longer wanted. Record 0106: skip the plan when a peer reset invalidates the opened pipe. Record 0106: detect a new piece frame by sequence inequality across wrap. Record 0106: The plan pins the pipe against reset and checks its generation again on return. A bulk piece-mode start searches for alignment after the lower edge has accepted a bulk transfer since attach or device reset. Record 0106: Clear the EOF mark at start and distinguish the plan's refusal from any lower-edge failure. Record 0106: Piece-mode isochronous assembly marks gaps from an empty lower-edge queue or a late ASAP start frame. Record 0106: Clear the failure count mark at a host start or a start with known alignment. Record 0106: Pass the host's transfer limit to isochronous queue sizing."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3554,33 +4003,246 @@
    "reason": "The descriptor checks uvc98 has and the core lacks, written new from the class specification (record 0044, section 22; questions 1110 to 1113): the VS input header looked for and held to its bNumFormats and bControlSize, its wTotalLength bounding the whole class block (a descriptor that runs past it ends the walk), a bad format or frame left out and logged and a format that keeps no frame removed, a reused slot's MJPEG flag and bits per pixel cleared in each direction, and the endpoint checks (the header's address only, its reserved bits 6 to 4 clear and a nonzero number, no isochronous endpoint at alternate 0, the reserved fourth transaction encoding refused, wMaxPacketSize's reserved bits clear, high-bandwidth sizes, one transaction at full speed)."
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
-   "kind": "replace",
    "lines": [
-    113,
-    113
+    93,
+    93
    ],
-   "sha1": "bd1a42c2b52509536f2b4a3818e05fcab1566e1f",
-   "code": true,
+   "sha1": "64352e607a7ba1cfda33a1bb78006b53545343b2",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1451: Store the host settings per instance and allow updates between streams. Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106: Use the embedded transfer table for plans that fit and allocate a table for larger plans. Retain either table and its packet arrays for any kept transfer.",
    "text": [
-    "    ULONG       BulkPayload, PayloadLeft;",
-    "    ULONG       BulkSkip;",
-    "    UCHAR       BulkFailed;"
-   ],
-   "reason": "BulkSkip bounds the discarded bulk bytes after a failed completion, and BulkFailed remembers when a stop needs to clear a halt (issue 0008)."
+    "    RDCUVD_HOSTCFG HostCfg;",
+    "    ULONG       Transfers;",
+    "    UVC_XFER   *X;",
+    "    UVC_XFER    DefaultX[NXFER];",
+    "    RDCUCL_ISO_PACKET DefaultPkt[NXFER][NPKT_HS];"
+   ]
   },
   {
-   "dest": "src/class/video/rdcuvdco.c",
    "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    104,
+    104
+   ],
+   "sha1": "0b2747e8c66bc5d81eca986057d6e4cc53f6039d",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot.",
+   "text": [
+    "    ULONG       ReadSeq, ReadLen;"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    524,
+    525
+   ],
+   "sha1": "bcdebb71f10515ec011e82224e20e5ffd03cf5d7",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count.",
+   "text": [
+    "    ULONG i;",
+    "    for (i = 0; i < u->Transfers; i++) {"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    529,
+    529
+   ],
+   "sha1": "f051346007254542f8fc480fe502034430df6783",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1452: Size and service the isochronous queue with the stream transfer count. Record 0106: Use the embedded transfer table for plans that fit and allocate a table for larger plans. Retain either table and its packet arrays for any kept transfer.",
+   "text": [
+    "    u->Transfers = 0;",
+    "    if (u->X != u->DefaultX) RdcuClMemFree(u->X);",
+    "    u->X = NULL;",
+    "    for (i = 0; i < 3; i++) {"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    543,
+    543
+   ],
+   "sha1": "268677bfb7efb855ecdb8e01d63fa3170d5592dc",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot.",
+   "text": [
+    "    u->Running = FALSE;",
+    "    u->ReadLen = 0;"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    352,
+    352
+   ],
+   "sha1": "af4f11e22d2dfe0a8c7c5d21bcc7b3420aaeefc9",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1455: Check Motion-JPEG markers and trim padding in piece mode.",
+   "text": [
+    "/* UVC Motion-JPEG (payload specification, section 2.2): the host needs the",
+    "   JPEG stream through its EOI, even when the camera pads the payload. */",
+    "static ULONG JpegLength(const UCHAR *p, ULONG len)",
+    "{",
+    "    ULONG first = len > 64 ? len - 64 : 0;",
+    "    if (len < 4 || p[0] != 0xFF || p[1] != 0xD8) return 0;",
+    "    while (len > first + 1) {",
+    "        if (p[len - 2] == 0xFF && p[len - 1] == 0xD9) return len;",
+    "        len--;",
+    "    }",
+    "    return 0;",
+    "}",
+    "",
+    "static void FrameDone(UVC_DEV *u)"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    358,
+    358
+   ],
+   "sha1": "98e5924d8040d37acd6189bd2fe11a6a2497b68d",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1455: Check Motion-JPEG markers and trim padding in piece mode.",
+   "text": [
+    "    if (u->HostCfg.Pieces && u->FourCC == WINUSB_FCC_MJPG) {",
+    "        ULONG len = JpegLength(u->Frame[u->Fill], u->FillLen);",
+    "        if (len) u->FillLen = len;",
+    "        else u->FillErr = 1;",
+    "    }",
+    "    if (u->FillOver) u->FillErr = 1;"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    355,
+    355
+   ],
+   "sha1": "51740a41242c72b1ef5a7735aff055260c669204",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1454: Hold one frame for the piece reader and keep errored frames out of the ready slot.",
+   "text": [
+    "    int t;",
+    "    BOOLEAN ready = FALSE;"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "lines": [
+    369,
+    369
+   ],
+   "sha1": "8fde3e4856cfb78ab5a79e0cf6cb4b26dc4a1ec2",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "reason": "Record 0106, question 1454: count a damaged piece-mode fill once per FID at the common clear point, including an empty fill. Record 0106: A failed bulk transfer can have counted the frame before its fill is retired.",
+   "text": [
+    "    if (u->FillErr) u->Errors++;",
+    "    ready = TRUE;",
+    "clear:",
+    "    /* A failed bulk transfer can have counted this frame already. */",
+    "    if (u->HostCfg.Pieces && !ready && !u->FidErrorCounted &&",
+    "        (u->FillErr || u->FillOver || u->FidLost)) {",
+    "        u->Errors++;",
+    "        u->FidErrorCounted = TRUE;",
+    "    }"
+   ]
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
    "kind": "replace",
    "lines": [
-    392,
-    392
+    388,
+    391
    ],
-   "sha1": "c7e83ab87b937571ac74bdb778df1945c93977a4",
+   "sha1": "63155ef2354c0c93a4eac37e0576cad6d1465cc8",
    "code": true,
    "text": [
+    "/* An intact header closes the loss run. If it toggles the FID, the",
+    "   loss may also have included the first payloads of the new frame. */",
+    "static void MarkLoss(UVC_DEV *u)",
+    "{",
+    "    if (u->HostCfg.Pieces) u->FidLost = TRUE;",
+    "    else u->FillErr = 1;",
+    "    u->LossOpen = TRUE;",
+    "}",
+    "",
+    "/* A proved boundary ends the restart's deadline. Work reads it under the lock. */",
+    "static void BulkProved(UVC_DEV *u)",
+    "{",
+    "    RDCUCL_TOKEN tok = RdcuClLock(u->Host);",
+    "    u->BulkUnsure = FALSE;",
+    "    u->BulkFailureCounted = FALSE;",
+    "    u->BulkRetryArmed = FALSE;",
+    "    RdcuClUnlock(u->Host, tok);",
+    "    u->FidLost = TRUE;",
+    "    u->LossOpen = FALSE;",
+    "    u->PayloadLeft = 0;",
+    "}",
+    "",
+    "static void BulkMalformed(UVC_DEV *u, BOOLEAN ended)",
+    "{",
+    "    RDCUCL_TOKEN tok;",
+    "",
+    "    MarkLoss(u);",
+    "    if (ended) return;",
+    "    /* Retire the lost fill before the search forgets its FID. */",
+    "    FrameDone(u);",
+    "    tok = RdcuClLock(u->Host);",
+    "    u->BulkUnsure = TRUE;",
+    "    u->HuntHeld = FALSE;",
+    "    u->HuntLeft = 0;",
+    "    RdcuClUnlock(u->Host, tok);",
+    "}",
+    "",
+    "/* UVC 1.5, section 2.4.3.3: PTS adds four bytes and SCR six. */",
+    "static ULONG HeaderMin(UCHAR flags)",
+    "{",
+    "    return 2UL + ((flags & 0x04) ? 4UL : 0) + ((flags & 0x08) ? 6UL : 0);",
+    "}",
+    "",
+    "static BOOLEAN BulkHeaderShape(const UVC_DEV *u, const UCHAR *p, ULONG len)",
+    "{",
+    "    if (len < 2 || p[0] < 2 || p[0] > len) return FALSE;",
+    "    if (u->HdrLen)",
+    "        return (BOOLEAN)(p[0] == u->HdrLen && (p[1] & 0x8C) == u->HdrFlags);",
+    "    return (BOOLEAN)(p[0] == HeaderMin(p[1]));",
+    "}",
+    "",
+    "/* At the committed payload boundary, optional fields may come and go. */",
+    "static BOOLEAN BulkSpillHeader(const UVC_DEV *u, const UCHAR *p, ULONG len)",
+    "{",
+    "    ULONG min;",
+    "    if (len < 2 || p[0] > len) return FALSE;",
+    "    min = HeaderMin(p[1]);",
+    "    return (BOOLEAN)(p[0] == min || (p[0] == u->HdrLen && p[0] >= min));",
+    "}",
+    "",
+    "/* a bulk payload larger than one transfer: the following transfers carry",
+    "   more of its data without a header, a short transfer ends it */",
+    "static void BulkData(UVC_DEV *u, const UCHAR *p, ULONG len, ULONG size)",
+    "{",
+    "    ULONG mps = u->HostCfg.Pieces ? GET16(u->BulkEp + 4) & 0x7FF : 0;",
+    "    BOOLEAN packetEnd = (BOOLEAN)(mps && len % mps != 0);",
+    "",
+    "    if (u->BulkLost) return;",
     "    if (u->BulkSkip) {",
     "        ULONG packet = GET16(u->BulkEp + 4) & 0x7FF;",
     "        /* A short packet ends a payload (USB 2.0, 5.8.3). Bound the",
@@ -3589,9 +4251,36 @@
     "        else u->BulkSkip -= len;",
     "        return;",
     "    }",
-    "    if (u->PayloadLeft) {"
+    "    if (u->BulkUnsure) {",
+    "        if (len < size || packetEnd) {",
+    "            BulkProved(u);",
+    "            u->FidValid = 0;",
+    "            return;",
+    "        }",
+    "        if (u->HdrVariable || u->BulkPayload % size != 0) return;",
+    "        /* Continuation bytes can resemble a header. Require a second",
+    "           header at the committed spacing, on the start of a new FID. */",
+    "        if (u->HuntLeft) {",
+    "            u->HuntLeft--;",
+    "            return;",
+    "        }",
+    "        if (!BulkHeaderShape(u, p, len)) {",
+    "            u->HuntHeld = FALSE;",
+    "            return;",
+    "        }",
+    "        if (u->HuntHeld && (p[1] & 1) != u->HuntFid) {",
+    "            BulkProved(u);",
+    "            u->FidValid = 1;",
+    "            u->Fid = u->HuntFid;",
+    "        } else {",
+    "            u->HuntHeld = TRUE;",
+    "            u->HuntFid = (UCHAR)(p[1] & 1);",
+    "            u->HuntLeft = u->BulkPayload ? (u->BulkPayload - 1) / size : 0;",
+    "            return;",
+    "        }",
+    "    }"
    ],
-   "reason": "Discard bulk bytes until a payload end or the bound after a failed transfer (issue 0008)."
+   "reason": "Track the open loss run across payload boundaries (record 0106). Discard failed-pipe data. Prove alignment after restart by a USB packet end or matching headers at the committed spacing on a FID toggle. The spacing proof requires whole transfers and a consistent learned header shape. At a known boundary, validate the header length against its fields or the last intact length. Record 0106: A malformed piece-mode bulk header leaves the payload position unknown unless the completion ends the payload. Record 0106: The first intact header closes a loss run while keeping that frame damaged. Record 0106: Proof clears the count mark for bulk transfer failures."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3604,13 +4293,20 @@
    "sha1": "c70315ce4566d73340774014e8bf47293780f05a",
    "code": true,
    "text": [
-    "    if (u->FidValid && (fl & 1) != u->Fid) {",
-    "        FrameDone(u);",
-    "        if (u->Gap) u->FillErr = 1;               /* the new frame may have lost its start */",
+    "    if (u->FidValid && (fl & 1) != u->Fid) {             /* a new frame began */",
+    "        /* A loss after EOF belongs to the new frame. */",
+    "        if (!u->AfterEof || u->FillLen != 0) FrameDone(u);",
+    "        if (u->HostCfg.Pieces) {",
+    "            u->FidLost = u->LossOpen;",
+    "            u->FidErrorCounted = FALSE;",
+    "        } else if (u->LossOpen) {",
+    "            u->FillErr = 1;",
+    "        }",
     "    }",
-    "    u->Gap = 0;"
+    "    u->LossOpen = FALSE;",
+    "    u->AfterEof = FALSE;"
    ],
-   "reason": "Carry a gap across the first intact header if the frame ID toggled (issue 0008)."
+   "reason": "Record 0106: carry an open loss run into the next FID only if no intact header with the old FID intervened. Record 0106: A loss after EOF belongs to the next frame when the FID toggles. Record 0106: The first intact header closes a loss run while keeping that frame damaged. Issue 0008: flag the next frame for the default reader when an isochronous loss crosses a FID toggle."
   },
   {
    "dest": "src/class/video/rdcuvdco.c",
@@ -3623,12 +4319,154 @@
    "sha1": "beb6502e06221ecdce9e3af87ef0f11a8a04f473",
    "code": true,
    "text": [
-    "                } else if (x->Pkt[i].Status != USB_OK) {",
-    "                    u->FillErr = 1;",
-    "                    u->Gap = 1;",
-    "                }"
+    "                } else if (x->Pkt[i].Status != USB_OK) MarkLoss(u);"
    ],
-   "reason": "A failed isochronous packet can leave a gap across frames (issue 0008)."
+   "reason": "Record 0106: keep packet loss tied to its FID in piece mode."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    401,
+    401
+   ],
+   "sha1": "e35e7c9d6a755d698f4823314aa212790adc91dd",
+   "code": true,
+   "text": [
+    "    if (len == size && !packetEnd && u->BulkPayload > len &&",
+    "        (u->HostCfg.Pieces || (len >= 2 && p[0] >= 2 && p[0] <= len))) {"
+   ],
+   "reason": "Record 0106: count malformed nonempty payload headers as losses in piece mode. Record 0106: Track a new split payload only when the completion filled its room without a short packet."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    393,
+    399
+   ],
+   "sha1": "c7fca91c67ccd22d8f75d779a1694d7f0a404146",
+   "code": true,
+   "text": [
+    "        ULONG left = u->PayloadLeft;",
+    "        BOOLEAN spill = (BOOLEAN)(u->HostCfg.Pieces && len > left);",
+    "        BOOLEAN eof = (BOOLEAN)(u->PendingEof != 0);",
+    "        if (!u->HostCfg.Pieces || !u->FidLost)",
+    "            AddData(u, p, len > left ? left : len);",
+    "        u->PayloadLeft = (len < size || packetEnd || len >= left) ? 0 : left - len;",
+    "        if (!u->PayloadLeft && eof) {",
+    "            u->PendingEof = 0;",
+    "            FrameEof(u);",
+    "        }",
+    "        if (!spill) return;",
+    "        if (!BulkSpillHeader(u, p + left, len - left)) {",
+    "            BulkMalformed(u, (BOOLEAN)(len < size || packetEnd));",
+    "            return;",
+    "        }",
+    "        p += left;",
+    "        len -= left;",
+    "        size -= left;"
+   ],
+   "reason": "Keep tracking the end of a split bulk payload after a malformed header without copying its continuation bytes into the lost FID (record 0106). Finish a held EOF before marking a discarded tail as lost, and search for alignment on the same pipe if the completion had no short packet. Record 0106: After finishing a payload and its held EOF, take a matching header in the tail as the next payload. A mismatched tail retains the loss and alignment search rules. Record 0106: Finish a held EOF and accept the next header by its length and optional fields at the committed boundary. Record 0106: A malformed piece-mode bulk header leaves the payload position unknown unless the completion ends the payload."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "lines": [
+    413,
+    416
+   ],
+   "sha1": "f313ec876c4d1524d9730beb396cd055f60d78fb",
+   "code": true,
+   "text": [
+    "    if (len < 2 || p[0] < 2 || p[0] > len) {",
+    "        if (len && u->HostCfg.Pieces) MarkLoss(u);",
+    "        return;",
+    "    }",
+    "    hl = p[0];",
+    "    fl = p[1];",
+    "    if (u->HostCfg.Pieces && hl < HeaderMin(fl)) {",
+    "        MarkLoss(u);",
+    "        return;",
+    "    }",
+    "    if (u->HostCfg.Pieces && u->NAlts == 0) {",
+    "        UCHAR shape = (UCHAR)(fl & 0x8C);",
+    "        if (u->HdrLen && (hl != u->HdrLen || shape != u->HdrFlags))",
+    "            u->HdrVariable = TRUE;",
+    "        u->HdrLen = (UCHAR)hl;",
+    "        u->HdrFlags = shape;",
+    "    }"
+   ],
+   "reason": "Record 0106: count malformed nonempty payload headers as losses in piece mode. Record 0106: Learn the bulk header shape only from intact headers accepted by Payload. Record 0106: Learn the latest intact header and remember if the shape varies."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "lines": [
+    552,
+    552
+   ],
+   "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+   "code": true,
+   "text": [
+    "    }",
+    "    resetPipe = (BOOLEAN)(Select && u->HostCfg.Pieces && u->NAlts == 0);"
+   ],
+   "reason": "Record 0106: Clear bulk halt only for piece-mode stops that select."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    803,
+    803
+   ],
+   "sha1": "e266bf187351d458abacf0d6374d1c6659d82428",
+   "code": true,
+   "text": [
+    "    }",
+    "    RdcuClUnlock(u->Host, tok);"
+   ],
+   "reason": "Record 0106: Release the lock after deciding whether the restart is owed."
+  },
+  {
+   "dest": "src/class/video/rdcuvdco.c",
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "kind": "replace",
+   "lines": [
+    426,
+    426
+   ],
+   "sha1": "96308c084511ec631263ed60c25a120cc093f7a4",
+   "code": true,
+   "text": [
+    "        else FrameEof(u);"
+   ],
+   "reason": "Record 0106: A complete intact EOF ends the current FID's error."
+  },
+  {
+   "source": "candidate/winusb-1.4-pre/video/usbvideo.c",
+   "dest": "src/class/video/rdcuvdco.c",
+   "kind": "replace",
+   "lines": [
+    455,
+    455
+   ],
+   "sha1": "8c458802851149482e09c52aa4db6864eba0464c",
+   "code": true,
+   "text": [
+    "    /* The stop can still use the halt mark while it waits for submissions. */",
+    "    if (!u->HostCfg.Pieces && X->Packets == NULL && X->Status != USB_OK && X->Status != RDCUCL_E_SHORT &&",
+    "        X->Status != RDCUCL_E_CANCELLED && X->Status != RDCUCL_E_GONE)",
+    "        u->BulkFailed = 1;",
+    "    x->Busy = 0;"
+   ],
+   "reason": "The default reader keeps the line's handling of a failed bulk transfer (issue 0008; record 0113, section 2): the halt mark set by a failed completion and cleared at stop, and the discard of the failed payload's rest."
   }
  ]
 }

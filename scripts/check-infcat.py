@@ -33,6 +33,8 @@ CATALOGS = {
     "src/basic/uas/lab/rdcuasmp.inf": "rdcuas.cat",
     "src/class/audio/rdcuaud.inf": "rdcuaud.cat",
     "src/class/midi/rdcumidi.inf": "rdcumidi.cat",
+    "src/class/serial/rdcuser2.inf": "rdcuser.cat",
+    "src/class/serial/rdcuserc.inf": "rdcuser.cat",
     "src/manufacturer/gamepad/rdcupad/rdcupadx.inf": "rdcupad.cat",
     "src/manufacturer/inf/rdcumidm.inf": "rdcumidm.cat",
 }
@@ -86,6 +88,7 @@ def altered(datas):
     aud = "src/class/audio/rdcuaud.inf"
     pad = "src/manufacturer/gamepad/rdcupad/rdcupadx.inf"
     cdc = "src/class/inf/rdcucdc.inf"
+    ser = "src/class/serial/rdcuserc.inf"
     a = datas[aud]
     p = datas[pad]
     yield "rdcuaud.inf: its catalog removed", aud, a.replace(b"CatalogFile.NTamd64=rdcuaud.cat\r\n", b"")
@@ -95,6 +98,9 @@ def altered(datas):
         b"CatalogFile.NTamd64=rdcupad.cat\r\n", b"CatalogFile.NTamd64=rdcupad.cat\r\nCatalogFile.NTx86=rdcupad.cat\r\n")
     yield "rdcupadx.inf: the catalog misnamed", pad, p.replace(b"=rdcupad.cat", b"=rdcupadx.cat")
     yield "rdcuas.inf: its catalog removed", uas, datas[uas].replace(b"CatalogFile.NTamd64=rdcuas.cat\r\n", b"")
+    yield "rdcuserc.inf: its catalog removed", ser, datas[ser].replace(b"CatalogFile.NTamd64=rdcuser.cat\r\n", b"")
+    yield "rdcuserc.inf: named for x86 too", ser, datas[ser].replace(
+        b"CatalogFile.NTamd64=rdcuser.cat\r\n", b"CatalogFile.NTamd64=rdcuser.cat\r\nCatalogFile.NTx86=rdcuser.cat\r\n")
     yield "rdcucdc.inf: an INF-only file naming a catalog", cdc, datas[cdc].replace(
         b"[Version]\r\n", b"[Version]\r\nCatalogFile.NTamd64=rdcucdc.cat\r\n", 1)
 

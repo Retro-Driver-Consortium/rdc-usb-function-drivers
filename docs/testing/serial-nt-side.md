@@ -153,3 +153,283 @@ across the full run and the focused VCOMM notification rerun.
 The admission, COM retry and partial-publication cases passed in all
 three front-end builds, with 18219 driver checks in each. The full suite
 caught all 184 altered copies.
+
+## Kept COM numbers
+
+The host harness replugged an adapter after a lower number became free.
+It moved an adapter with a serial string and one identified by its bus
+location, and checked an absent adapter's reservation. It supplied a
+foreign SERIALCOMM value and a DOS link collision, then checked the
+replacement assignment in the table. It interleaved two arrivals at link
+publication and checked that the second waited. It also checked the separate
+entries of identical serial-less adapters across replug, the new allocation
+minimum, invalid table values, and the fallback when all identity inputs
+fail. The VCOMM checks exercised the same identity builder.
+
+The NT and VCOMM host suite passed 134 helper checks, 2,582 VCOMM
+checks and 8,691 front-end checks in each of its three configurations.
+All 170 altered copies were caught, including the eight new NT
+numbering copies. Each new copy failed the check for its rule.
+
+The three broader serial host builds passed 206,954, 206,954 and
+206,957 checks. The serial driver build passed the x86 import checks
+against both Windows 98 floors and the amd64 import check. The linked
+amd64 image contains only the log upper side. These are build-host
+results.
+No guest reading was made.
+
+### Service key, identity and scan checks
+
+The host harness exercised both service keys, a lowercase identity
+rewritten in place, and partial registry scans that chose a temporary
+COM number without writing an assignment. It also checked model IDs
+with matching serial strings, instance ID without location text, a
+serial-less adapter with only generic bus data, and the arrival-order
+limit for two adapters with the same identity.
+
+Each of the three NT and VCOMM host configurations passed 134 helper,
+2,582 VCOMM and 9,417 front-end checks. The full run caught 170 of 171
+altered copies. Its legacy-bus copy had a stale source match. After
+updating the match, the separate rerun caught that copy at its named
+assertion.
+
+The serial core passed 206,954, 206,954 and 206,957 host checks across
+its three configurations. The serial front-end images passed their
+import checks, including both Windows 98 floors for x86. Both serial
+probes built.
+
+The rig passed 6,705 host assertions and eight fixture groups. All 87
+altered copies failed their named assertion, including the exchanged
+COM ownership and the skipped free number. No guest reading was made.
+
+### Qualified route and arrival diagnostics
+
+The host fixture replugged a serial-less port at the same qualified route
+while changing the arrival sequence and LocationInformation. It exercised
+the kept assignment and checked the logged location, raw instance and hashed
+route. A serial-string case checked the logged serial text and the unused
+instance route. The VCOMM fixture checked the existing instance hash.
+
+A host calculation on example inputs used the vendor and product value
+04036001 followed by the UTF-16 serial text `1-0000:00:1d.7-1` or
+`1-0000:00:1d.7-2`, with interface zero, and gave `AD1A52D7A6527FAF00`
+and `3B12E39CA6527F4C00` respectively.
+
+The serial core suite passed 207,144 checks in each x86 configuration
+and 207,147 in the amd64 configuration. The front-end image build passed
+the x86 and amd64 import checks and both Windows 98 floors for the x86
+image and the port-driver stub.
+
+Each of the three NT and VCOMM host configurations passed 134 helper,
+2,582 VCOMM and 10,274 front-end checks. All 175 altered copies were
+caught. The copy that hashes LocationInformation alongside the qualified
+route failed the assertion that the replug keeps its COM number.
+
+### Empty SERIALCOMM and synchronous reads
+
+The host registry fake reported one callback with a NULL name, REG_NONE
+and no data for an existing empty SERIALCOMM key. The arrival selected
+the same COM number and wrote the expected assignment.
+
+The NT host fixture checked dispatch status, the IRP pending flag, byte
+order and ring counts. Immediate reads completed with an empty ring and
+with buffered data. Full-length and first-byte reads also completed
+inline when the ring could satisfy them. Reads waited for the DPC when
+an older read was queued, when a non-immediate read needed data or when
+an XOFF counter was queued or active. The fixture checked the INFO
+completion trace and read accounting.
+
+Four altered copies failed their named checks after removing the empty
+registry guard, always queuing reads, skipping the read queue check or
+leaving the ring count unchanged. The full run caught all 180 altered
+copies. No guest reading was made.
+
+Each of the three NT and VCOMM host configurations
+passed 134 NT helper, 2,582 VCOMM and 23,771 front-end checks. The serial
+core suites passed 207,297 checks in each x86 configuration and 207,300
+in the amd64 configuration. The front-end images passed the x86 and
+amd64 import checks, including both Windows 98 floors for x86 and the
+port-driver stub.
+
+### One identity file for every side
+
+The serial-less identity of a Ports child (record 0038, section 11.10)
+now lives in `rdcusrid.c` beside the named-object NT identity of section
+12, and `rdcusrvw.c` keeps no copy. `TestPlaceIdentity` gave its three
+recorded values on both the 98 and the NT Enum paths. The upgrade check
+reads a child's route identity through the shared code and got
+`6069C6FC35F48D4500` for 0403:6001, a value worked out apart from the
+driver. The NT kept-number checks ran unchanged over the same fakes.
+
+Each of the three NT and VCOMM host configurations passed 134 NT helper,
+2,667 VCOMM and 47,537 front-end checks. The full run caught all 242
+altered copies, the devnode, route and session copies among them in
+`rdcusrid.c`. The serial core passed 214,045 checks in each of its three
+configurations and caught 214 of 214 altered copies in each, and the
+upper-side run caught its seven copies. The front-end images passed the
+x86 and amd64 import checks, including both Windows 98 floors for x86
+and the port-driver stub. No guest reading was made.
+
+### A bounded devnode search and properties that change
+
+The devnode search for a serial-less identity stops after 4096 keys
+(record 0038, section 11.10). The host fake now answers every parent
+property the driver does not read, the PDO name among them, with another
+value at each read; the bus number already did. `TestPlaceIdentity`
+checked on the 98 and NT paths that the identity stays the same, and
+that a device key whose entries never end gives a session identity after
+exactly 4096 enumerations with one log line. The released values held,
+and the NT kept-number checks ran unchanged.
+
+Each of the three NT and VCOMM host configurations passed 134 NT helper,
+2,667 VCOMM and 76,311 front-end checks. The 22 altered copies in
+`rdcusrid.c` were all caught: the copy without the bound by the fake's
+check that the search ends within its bound, and the copy that hashes
+the PDO name by the check that an unused property does not change the
+identity. The other altered copies were left to the full run. The
+front-end images built, with no new import, and passed the x86 and amd64
+import checks and both Windows 98 floors. No guest reading was made.
+
+## The amd64 image
+
+Roadmap task 9.3, record 0038, section 13: the amd64 `rdcuser.sys` with
+the NT side and its Ports children, for Windows XP x64 and Windows 7 x64.
+Build host only: no guest, no machine, no emulator, no device. Sources:
+branch `wt/fd-ser98` on `4163388c`, with the amd64 image no longer asking
+for `RdcUsbSerialVcomm` (record 0038, section 13), the host fake's count
+of that request and its altered copy, and the legs of
+`scripts/test-srnt.ps1` that run without MSVC 6.0, at the working files'
+bytes (CRLF):
+
+| File | SHA-256 |
+|---|---|
+| `src/class/serial/rdcusrwd.c` | `8f588aa0d2d9dc39625718b964c1a45dc6593394ed1d4370c4ed51c679c78802` |
+| `src/class/serial/rdcusrwd.h` | `0376f8e5af14b8ef71b52c8601ed0ab1aad4ae5a5dca36273b6f1a2fad3d4d5c` |
+| `src/class/serial/rdcusrnt.c` | `18fdb87aab60e4c4af3bf832ff72c52b027b6f15400d86471192766276f47fee` |
+| `src/class/serial/rdcusrvw.c` | `ab9299ca5bc17f3d25e2497267d243b8d309f94d5d8cfa66f4be4f3ecc64b4db` |
+| `src/class/serial/rdcusrid.c` | `5554e1bfcdb9968953db2392ea5b2b4adadfa06daf72e7486032dd70a26cc8d0` |
+| `src/class/serial/rdcuser2.inf` | `e3896fa8d6c7cf8fa21ea87061443fe0291e5b076c428395ba4b567b01bbed3d` |
+| `src/class/serial/rdcuserc.inf` | `9558bc7b1cb41f3cebddc5186242e576c53155ea60bc2f05431ab448bccb6c01` |
+| `tests/host/rdcusrwt.c` | `9d34bf63cae79e1af84bcfbe2cdd8058d32733f0d4558a780e03203f7e10d1a7` |
+| `tests/host/srntk/ntddk.h` | `9c60783977117c03debb126c2532ac017a709e8a61ef1f9be52edb7fd71fa2fb` |
+| `scripts/test-srnt.ps1` | `71e5a9113f480ba0eb28ec9fb0ed6c104964fcdc7d06288f3654eb74ba056b5c` |
+| `scripts/build-srfe.ps1` | `6374faf2b8a56ea8df586187f41aa5c37030ce400eae7373930400769431001e` |
+| `scripts/imports/rdcuser.amd64.imports` | `080a15934162e5a5e03d7501c13c9a720238ec9aab2d3eae769d0f87cf83f05e` |
+
+`scripts/build-srfe.ps1` exited 0. The amd64 image passed its import
+check against `rdcuser.amd64.imports`, and its import table is exactly
+the 53 rows of that list, the 36 of the log-side image and the 17 the NT
+side added, each in WDK 7.1's `lib\wnet\amd64` and `lib\win7\amd64`
+`ntoskrnl.lib` or `hal.lib`. Leaving out the request for
+`RdcUsbSerialVcomm` removed no import: the other settings read the same
+key. The x86 image passed its import check and both Windows 98 floors,
+and `rdcusrpd.vxd` passed its LE service check. Both images passed the
+version check. The two INFs did not change; their checks
+(`scripts/check-serinf.py`, `scripts/check-infcat.py`) were not run
+again.
+
+`scripts/test-srnt.ps1 -NoMutants`, all four legs:
+
+- `msvc6-c`, `msvc6-o2` and `ow`: each 134 NT helper, 2,667 VCOMM and
+  76,401 front-end checks, no failure, among them that the x86 front
+  end opens the driver key and asks for `RdcUsbSerialVcomm`.
+- `wdk64`, WDK 7.1's amd64 compiler with `/W4 /WX`: `rdcusrtn` 134
+  checks and `rdcusrwt`, with no VCOMM unit and no WDMHOST, 31,281
+  checks, no failure. The checks cover the side choice, with VMM answered
+  by the log side, and the early start and removal waits. The request
+  checks ran on two native Ports children, COM6 and COM7, and the
+  children then left with their parent while port 0 had a read waiting.
+  The native child, identity and number checks ran too, and the image
+  opened the driver key and never asked for `RdcUsbSerialVcomm`. The
+  pool, device objects and requests were above 4 GB.
+
+The altered copies of `rdcusrwd.c`, the one code file that changed, were
+run: 16 of 16 x86 copies caught on `msvc6-c`, and 3 of 3 amd64 copies
+caught on `wdk64`, each by its named check: the NT side put back behind
+`_X86_`, the native children turned off, and the request for
+`RdcUsbSerialVcomm` put back in the amd64 image. The last builds as the
+x86 image already is, so the x86 legs pass it. The other altered copies,
+`amd64-relations-truncated` among them, were not run at this tree: their
+files did not change.
+
+With MSVC 6.0 absent, `-Compiler wdk64` ran the amd64 leg, 134 and
+31,281 checks, and named `msvc6` and `ow` as not run; `-Compiler msvc6`
+said that MSVC 6.0 was missing and exited 1. The script then got its last
+change, the exit 1 of a leg that `-Compiler` names and whose kit is absent:
+`-Compiler ow` without Open Watcom and `-Compiler wdk64` without WDK 7.1
+each exited 1, and a run without `-Compiler` and without both kits named
+them as not run and exited 0. An empty `-Compiler` list exited 1. The `msvc6-c`, `msvc6-o2` and `wdk64` legs
+ran again with it, with the counts above; the `ow` leg and the altered
+copies did not. The full build, `scripts/build.ps1` with its 103 steps,
+then passed at `ccebbdb6`, whose sources of the images are the ones above;
+it ran every altered copy of this suite.
+
+### Guest reading on Windows XP x64
+
+An emulator reading, single: QEMU 11.1, two processors, UHCI with
+Windows' own USB drivers, case `ser-inf` of the class rig
+(`tests/guests/winwdm/README.md`) at `8458ea06`, exit 0. The amd64
+`rdcuser.sys` is the full build's (SHA-256
+`d6f4e8ffd2da072b1f9919ccb2e00251bc9d5dfd606b75a99ecde90682193a18`),
+unsigned; `rdcuser2.inf` and `rdcuserc.inf` came from the same build. The
+adapter is QEMU's FTDI model with a serial number, installed by the manual
+model. All eleven checks passed:
+
+- both INFs staged by the 64-bit SetupAPI program, the adapter and its
+  Ports child installed, the child COM3 in its registry key, `SERIALCOMM`
+  and the COM name database, the parent with no COM name;
+- the 32-bit session program opened COM3 by name through WOW64: 4,096
+  bytes returned with equal sums at 9600 and at 115200, a read with a time
+  limit of 2,000 ms ended with nothing after 2,000 ms, the six line requests
+  and the modem status answered, DTR and RTS each dropped and raised on the
+  device;
+- the adapter pulled while a read waited: the read ended with an error,
+  the close succeeded, the COM name and the `SERIALCOMM` value were gone,
+  and COM3 opened again after the replug. COM3 stayed in the other socket;
+- the 64-bit program opened COM3; disabling the child was held back while
+  the port was open and took effect after the close.
+
+Not read: 64-bit Vista and 7, where the driver must be test-signed, a
+CH340 or PL2303 on a 64-bit system, two ports at once there, and a real
+machine (record 0038, section 13.6).
+
+## Readings of the release 0.2.1.0 files
+
+Emulator readings, one run each, with the files of `releases/`: the x86
+`rdcuser.sys` (SHA-256
+`2cbd081f5d6ab7fff6c6a8861110422114239c7d347e34eab37607ec9dae89b9`) and the
+signed amd64 `rdcuser.sys` (SHA-256
+`7df0137ce3529c1154b17fd576035c08e6743c6d7af32dd6b8070c425bc5c1d1`) with its
+catalog (SHA-256
+`ad0bfcc8a468b34e1e1fa4160266ed28102827833d2230853f88ca22bfb9a202`).
+
+- **Windows 98 SE,** Windows' own UHCI drivers, with `serial/98-me/`: the
+  stock run of the VCOMM rig, 92 checks, none failed.
+- **Windows XP x64,** with `serial/nt-x64/`, case `ser-inf` of the class rig
+  with the catalog beside the two installation files: all eleven checks
+  passed (install, both rates echoed, replug in the same and the other
+  socket, unplug while open, disable held back).
+- **Windows 7 x64 SP1,** Windows' own UHCI driver, with `serial/nt-x64/`,
+  test signing on and the release certificate in Root and TrustedPublisher:
+  case `ser-inf`, the two installation files staged through SetupAPI and the
+  manual model installed with `DiInstallDevice`. All eleven checks passed:
+  install, `COM3`, 4,096 bytes returned with equal sums at 9600 and at
+  115200, the six line requests, the timed read, the replug in the same and
+  the other socket, the unplug while open and the disable held back. The log
+  (`fdcut-w7-signed-r9.log`) has SHA-256
+  `cbed0e2d76fa42ef1a8a1a3ee6bc8a843da1c0ee9815b0e7632bf26bcf657df0`.
+  Not read: the Device Manager wizard itself, a CH340 or PL2303 on a 64-bit
+  system, and a real machine. The earlier attempts on this system that did
+  not pass stopped on faults of the test harness (its screen pictures and its
+  install helper's calls), not on the driver or its installation files.
+- **Windows NT 4.0, kept COM numbers over a replug and a restart.** QEMU
+  EHCI, three of its FTDI adapters with fixed serial numbers. The first start
+  ran the two-adapter sequence (every check passed) and left `COM3`, `COM4`
+  and `COM5` under `Services\WDMHOST\RdcUsbSerialPorts` for serials A, B
+  and C. Two more starts, each on a copy of that disk, had A and B present at
+  power-on, A on port 1 in one and B on port 1 in the other: A was `COM3` and
+  B `COM4` in both, and the stored values did not change. The log
+  (`fdcut-nt40-keep-r5.log`, SHA-256
+  `c6a56514aa583efa5398a4e7d940bd5c5c93ef14dd1b890aa4c4a90316bce295`) ends
+  with exit 1 because one check of the harness also counted the computer's
+  own `COM1`; the corrected check, run on the same log, passes.

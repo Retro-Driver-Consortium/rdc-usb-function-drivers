@@ -451,6 +451,73 @@ def devnode_checks(logs, lines, hwid=NET_ID, service="usb_rndisx", binding="(RDC
     return out
 
 
+def hid_status_checks(logs, lines, wanted, class_size):
+    """98 SE, two HID minidrivers registered and no status record (task 6.6-R). WANTED is ((hardware id, the
+    minidriver its key must name), ...), this project's device first: each device started under its own minidriver,
+    a started HID node of Windows' own HID class below each, and the reader finding neither name there."""
+    out = []
+
+    def add(name, evidence, ok, detail):
+        out.append((name, NOTREAD if not evidence else PASS if ok else FAIL, detail))
+
+    names = ('two-minidrivers', 'registered', 'system-class', 'no-status-record')
+    if any(re.fullmatch(r'(?:tree|hidq|hs)[_#][0-9]+', name) for name in logs) or lines.count('HOST DEV2 plug OK') > 1:
+        for name in names:
+            add(name, False, False, 'evidence spans more than one plug cycle')
+        return out
+    before = devnode_tree(logs.get('tree')) if exit_of(lines, 'tree') == 0 else None
+    query = logs.get('hidq', '')
+    named = [r for r in rows(query, 'HID') if len(r) == 2]
+    drivers = {r[0].upper(): r[1].strip().lower() for r in named}
+    read = (before is not None and query.rstrip().endswith('QUERY|OK') and 'HOST DEV plug OK' in lines
+            and 'HOST DEV2 plug OK' in lines and lines.count('E0 WANT plug dev2') == 1)
+
+    def up(node):
+        return bool((node_status(node) or 0) & DN_STARTED) and node[2] == 0
+
+    bound, served, said_ = len(drivers) == len(named), True, []
+    order = list((before or {}).items())
+    for hwid, driver in wanted:
+        at = [i for i, (ident, _) in enumerate(order) if ident.startswith('USB\\' + hwid.upper())]
+        bound = bound and len(at) == 1 and up(order[at[0]][1]) and drivers.get(order[at[0]][0]) == driver.lower()
+        below = []
+        for i in at[:1]:
+            for ident, node in order[i + 1:]:
+                if node[0] <= order[i][1][0]:
+                    break
+                if ident.startswith('HID\\') and up(node):
+                    below.append(ident)
+        served = served and bool(below)
+        said_.append('%s: driver %s, HID nodes %s' % (hwid, [drivers.get(order[i][0]) for i in at], below))
+    add(names[0], read, bound, '; '.join(said_))
+    add(names[1], read, served, '; '.join(said_))
+    # HIDCLASS.SYS on the guest's disk, where Windows loads a minidriver's import from, by its size.
+    image = [[x.strip() for x in r] for r in rows(query, 'CLASS')]
+    add(names[2], read and bool(image), image == [[str(class_size)]],
+        'HIDCLASS.SYS: size read %s, the system\'s own is %d' % (image, class_size))
+    hs = [l.strip() for l in logs.get('hs', '').splitlines() if l.strip()]
+    # ERROR_FILE_NOT_FOUND for both names: nothing of either name is there. Another error is no absence.
+    add(names[3], bool(hs), hs == ['HS tried direct 2 gate 2', 'HS absent 2', 'HS END'],
+        ' / '.join(hs) or 'no reader output')
+    return out
+
+
+def hid_status_sample():
+    logs, lines = devnode_sample()
+    usb, second = 'USB\\VID_0627&PID_0001\\1', 'USB\\VID_056A&PID_0000\\2'
+    row = '%d | status=00000008 | problem=0 | %s | %s\n'
+    logs['nodes'] = 'NODE|%s|USB HID (RDC)|0||\nQUERY|OK\n' % usb
+    logs['tree'] = (row % (0, 'ROOT\\ACPI', 'root') + row % (1, usb, 'USB HID (RDC)')
+                    + row % (2, 'HID\\VID_0627&PID_0001\\3', 'HID-compliant mouse')
+                    + row % (1, second, 'USB Human Interface Device')
+                    + row % (2, 'HID\\VID_056A&PID_0000\\4', 'HID-compliant mouse'))
+    logs['tree-after'] = (row % (0, 'ROOT\\ACPI', 'root') + row % (1, second, 'USB Human Interface Device')
+                          + row % (2, 'HID\\VID_056A&PID_0000\\4', 'HID-compliant mouse'))
+    logs['hidq'] = 'HID|%s|rdcuhdu.sys\nCHILD|HID\\VID_0627&PID_0001\\3\nHID|%s|hidusb.sys\nCLASS|23520\nQUERY|OK\n' % (usb, second)
+    logs['hs'] = 'HS tried direct 2 gate 2\nHS absent 2\nHS END\n'
+    return logs, lines + ['E0 WANT plug dev2', 'HOST DEV2 plug OK']
+
+
 def devnode_sample():
     node = 'USB\\VID_0525&PID_A4A2\\5&1'
     logs = {'stage': 'copied', 'tree': '0 | status=00000008 | problem=0 | ROOT\\ACPI | root\n'

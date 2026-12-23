@@ -397,6 +397,22 @@ static void RndisIad(UCHAR c, UCHAR s, UCHAR p)
     FakeSrConfig[17 + 7] = 0xFF;
 }
 
+/* The receive slots of the port open are as large as each request made of
+   them: RxSize, the bulk IN pipe's limit and the spacing of the slots, which
+   the port's one allocation lays out one after the other, then the OUT
+   buffer. */
+static void CheckRxSlots(ULONG size)
+{
+    RDCUSR_PORT *p = g_u.Port;
+    ULONG i, slot = (size + 15) & ~15UL;
+
+    CHECK(p->RxSize == size && p->RxTransfers >= 1);
+    CHECK(FakeSrPipe(p->Func.BulkIn)->Caps.MaxLength == size);
+    for (i = 0; i + 1 < p->RxTransfers; i++)
+        CHECK((ULONG)(p->In[i + 1].Buffer - p->In[i].Buffer) == slot);
+    CHECK((ULONG)(p->Out.Buffer - p->In[p->RxTransfers - 1].Buffer) == slot);
+}
+
 static void TestAttach(void)
 {
     RDCUSR_PORT_INFO info;
@@ -489,8 +505,28 @@ static void TestAttach(void)
     CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
     Settle();
     CHECK(Queued(0x81) == 3 && FakeSrPipe(0x81)->Head->Length == 960);
+    CheckRxSlots(960);
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
     End();
+    /* The size does not reach a port that reads one packet a request, and an
+       NT bridge rounds it as the FTDI does. */
+    for (k = 0; k < 3; k++) {
+        Begin();
+        if (k == 0)
+            FakeSrCdc(1, 0, 16);
+        else
+            FakeSrPl2303(0x0110, 0x0300, 0);
+        RdcuSrLongBridgeRx = (BOOLEAN)(k == 2);
+        ClFhConfigStore(&g_h, 1, 3); ClFhConfigStore(&g_h, 2, 1000);
+        CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
+        Settle();
+        CHECK(Queued(g_u.Port->Func.BulkIn) == 3 && g_u.Port->Func.InMax == 64);
+        CheckRxSlots(k == 2 ? 960 : 64);
+        CHECK(FakeSrPipe(g_u.Port->Func.BulkIn)->Head->Length == g_u.Port->RxSize);
+        CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
+        End();
+        RdcuSrLongBridgeRx = FALSE;
+    }
 }
 
 /* ---- data ----------------------------------------------------------------------- */
@@ -921,6 +957,7 @@ static void TestCdcBurst(ULONG maxPacket, ULONG length)
     CHECK(Attach() == RDCUCL_OK && Open(&g_u, 0) == 0);
     CHECK(Set(&g_u, 115200, AC_fBinary, ALL) == 0);
     Settle();
+    CheckRxSlots(maxPacket);            /* every system */
     FeedBurst(0x81, maxPacket, data, length, 1);
     CHECK(g_u.RxLen == length && memcmp(g_u.Rx, data, length) == 0);
     CHECK(Close(&g_u, RDCUSR_RUN_NONE) == 0);
@@ -960,7 +997,8 @@ static void TestBridgeBurst(int family, ULONG packets)
     ep = g_u.Port->Func.BulkIn;
     max = g_u.Port->Func.InMax;
     length = packets * max;
-    CHECK(max >= 32 && length <= sizeof(data) && g_u.Port->RxSize >= 4 * max);
+    CHECK(max >= 32 && length <= sizeof(data));
+    CheckRxSlots(max);                  /* 95, 98 and ME: one packet a slot */
     memset(data, 0, sizeof(data));
     for (at = frame - 1; at < length; at += frame)
         data[at] = (UCHAR)(at + 1);
@@ -985,7 +1023,9 @@ static void CheckRxLengths(UCHAR ep, ULONG length)
 
 /* The length of every bulk IN request, at the opening rate and at 921600:
    on 95, 98 and ME one packet for every family but the FTDI; on NT the
-   bridges keep the long request and only CDC-ACM reads one packet. */
+   bridges keep the long request and only CDC-ACM reads one packet. The
+   slots are sized the same way: RdcUsbSerialRxSize (4096) for a long
+   request, one packet otherwise. */
 static void TestBridgeRates(BOOLEAN nt)
 {
     enum { PART_CH34X, PART_PL2303, PART_CDC, PART_FTDI };
@@ -1009,9 +1049,9 @@ static void TestBridgeRates(BOOLEAN nt)
         Settle();
         ep = g_u.Port->Func.BulkIn;
         CHECK(g_u.Port->Func.InMax == parts[i].Max);
-        CHECK(g_u.Port->RxSize >= 4 * parts[i].Max);
         want = parts[i].Part == PART_CDC ? parts[i].Max :
-               parts[i].Part == PART_FTDI || nt ? g_u.Port->RxSize : parts[i].Max;
+               parts[i].Part == PART_FTDI || nt ? 4096 : parts[i].Max;
+        CheckRxSlots(want);
         CheckRxLengths(ep, want);
         CHECK(Set(&g_u, 921600, AC_fBinary, ALL) == 0);
         Settle();

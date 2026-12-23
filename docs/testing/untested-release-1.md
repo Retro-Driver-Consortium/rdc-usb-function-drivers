@@ -36,5 +36,6 @@ These parts were not tried on the systems named, or were not tried at all, when 
 - A USB precision touchpad and its gestures were not tried on a device (task 6.1).
 - The serial VCOMM side was not tried with an FTDI device on Windows 98 Second Edition (task 9.2-R; `srvx-w98se-ftdi`).
 - The XP SP3 settings and SCSI and ATA pass-through case over xHCI (`uasfin-xp-xhci-f2`) remains open under task 4.5-R. [Task 4.7-R](uas-front-end.md#guest-readings-task-47-r) read the device transfer limit and all five notes.
+- The 64-bit serial driver was not tried on Windows Vista x64 (task 9.3; `serial/nt-x64/`).
 
 The readings deferred by questions 1344 to 1346 are in the [later-release list](later-release.md).

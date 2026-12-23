@@ -17,6 +17,7 @@ ntoskrnl.exe!IoAllocateIrp
 ntoskrnl.exe!IoAttachDeviceToDeviceStack
 ntoskrnl.exe!IoCancelIrp
 ntoskrnl.exe!IoCreateDevice
+ntoskrnl.exe!IoCreateSymbolicLink
 ntoskrnl.exe!IoDeleteDevice
 ntoskrnl.exe!IoDetachDevice
 ntoskrnl.exe!IoFreeIrp

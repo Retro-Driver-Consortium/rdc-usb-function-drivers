@@ -460,6 +460,167 @@ that a class disk appearing after C000010Eh bypasses the alias.
 One NT 4.0 IDE-only xHCI emulator reading reached a class disk, D:,
 and both file comparisons. NT 3.51 still owes this reading.
 
+**Loading the CD class late (task 5.11).** Without this step a USB CD or DVD
+drive under the host started after log on gets no drive letter on NT 3.51
+and 4.0, whether the system had an ATAPI CD drive at boot, had none, or had
+its system disk on Atdisk with no ATAPI port: the port and the slot (type 5)
+were made and the guest found no volume (emulator readings, single each,
+`docs/testing/storage-nt-side.md`, "A USB optical drive before the CD class
+late load"). The side asks the disk class to rescan, and loads it, for disk
+units only. The CD class (`Cdrom` on 4.0, `Scsicdrm` on 3.1 to 3.51; `Start`
+1 in the installed hives, `DependOnGroup` "SCSI miniport") is not asked.
+
+What the installed images do was read from their code, by disassembly at the
+RVAs given (not run):
+
+| | NT 3.1 `scsicdrm.sys` | NT 3.50 `scsicdrm.sys` | NT 3.51 `scsicdrm.sys` | NT 4.0 `cdrom.sys` over `class2.sys` |
+|---|---|---|---|---|
+| SHA-256, first 16 digits | `0ea1131a2bbda439` | `f25a02ab133bca3e` | `ea953b83c9d3a746` | `35dc86246a939e99`, `5b2812f937e88579` |
+| Walks `\Device\ScsiPort0` on, to the first name not found | 3859h to 38E2h | 2C7h to 34Ch | 180Ah, back to 1787h | class2 1F8Fh to 2001h |
+| Takes a unit of type 5 not claimed (inquiry entry, offset 3) | 3984h to 3991h | 3DBh to 3E8h | 189Bh to 18A8h | 365Ah to 3670h |
+| Claims it at the port before the device is made; goes on past a refusal | 39A5h | 499h, 3FBh to 3FDh | 1954h, 18BDh | 36FCh, 368Dh |
+| Names it `\Device\CdRom<n>`, n the configuration's CD-ROM count | 3A40h on | 4AFh, 50Dh | 1967h, 19C2h | 3712h, 3736h |
+| Raises the count only for a device made | 39AEh | 404h | 18C4h | 3693h |
+| Entry reports `C000000Eh` with no device made | 38E8h to 38F4h | 352h to 359h | 1812h to 1819h | class2 2003h to 2009h |
+| Answers `IOCTL_SCSI_GET_ADDRESS` with port, path, target, LUN and 8 bytes | 27BBh to 281Fh | 2922h to 298Dh | 1320h to 138Bh | class2 15DCh on |
+
+It follows that a second instance of the class leaves the drives already
+claimed alone, takes the USB drive, and gives it the next free number; that
+the names in use have no gap, so a lookup from `CdRom0` may stop at the first
+name not found; and that the class device itself says which slot it serves.
+The images look at the ports in their entry only, as far as this reading of
+the code went: no other caller of the port walk was found. NT 4.0's
+`cdrom.sys` does not import `ScsiClassFindUnclaimedDevices`, by which
+`disk.sys` answers `IOCTL_DISK_FIND_NEW_DEVICES`. The guest readings of task
+5.11-R are what shows the whole path to work.
+
+**The slots.** A disk slot that is empty answers as a removable disk and is
+claimed by the disk class, and after the first inquiry the slot layer refused
+a unit that is not a disk any slot of no fixed type. A CD drive that came
+later than the first scan therefore had no slot, and one that came first took
+a slot from the disks. This side now splits the slots (`UsbScsiSplitSlots`),
+and its port has all eight targets:
+
+- targets 0 to `RdcUsbStorageMaxDisks` less one (four by default) are the
+  disk slots, as before, for disks alone;
+- the rest are for the units that are not disks. Such a slot answers INQUIRY
+  with peripheral qualifier 3 and type 1Fh (no unit) until its first unit
+  comes, so no class claims it; it takes that unit whether or not the classes
+  have looked, and holds only units of the same type from then on, since a
+  class device may stand on its target. It shows no placeholder disk.
+
+With the setting at 8 no such slot is left and a CD drive is refused with a
+log line; this side takes the default (section 11.8, question 659). The
+port names target 7 as its initiator in the inquiry data too; none of the
+four class images' port walks compares a unit's target with it. The host
+test runs a drive on each of targets 4 to 7 (its slot, device, letter,
+requests and registration); the guest readings hold one USB CD drive and
+cover target 4 alone. WINUSB
+1.4 put any unit into the first free slot. A host of the slot layer that does
+not ask for the split keeps that rule and its slot count (record 0112).
+
+**The rule**, for a slot whose unit is type 5:
+
+1. The arrival of a type 5 unit queues the scan with a CD reason beside the
+   disk reasons. The scan thread runs it after the disk work, with the slot
+   gate free, as the disk work is run. A CD arrival alone does no disk work.
+   A media change of a type 5 unit queues nothing.
+2. The scan opens `\Device\CdRom0` on, to the first name not found (at most
+   64), for attributes only, so that nothing is mounted. It keeps the devices
+   whose driver is `\Driver\Cdrom`, `\Driver\Scsicdrm` or a CD alias of the
+   side's, and asks the class device for its SCSI address. An address on this
+   port, path 0, LUN 0 serves the slot of its target. An address that cannot
+   be read is logged, and that device serves none.
+3. If a present type 5 slot has no such device, the side loads the CD class.
+   The version read of the disk class selects the service: `Cdrom` for 4.0,
+   `Scsicdrm` for 3.1, 3.10, 3.5, 3.50 and 3.51. A missing service or `Start`
+   value, a `Start` of 4 or a `Type` other than 1 is logged and left as it is;
+   nothing is enabled. The ordinary load (`ZwLoadDriver` on the service key)
+   is tried first and the lookup repeated. Any status but success and
+   `C000010Eh` ends the attempt until the next arrival.
+4. When that load answers `C000010Eh` (the image is loaded, running for
+   another drive or left by a failed boot attempt) and the lookup still finds
+   no device for the slot, the side loads a CD alias, as the disk alias of
+   this section and record 0098: a volatile key named `RdcUsbCdClassAlias`,
+   under `Services` on NT 4.0 and under HARDWARE on NT 3.1 to 3.51, with
+   `Type` 1, `Start` 3, `ErrorControl` 0 and `ImagePath` through the link
+   `\Device\RdcUsbCdClassImage` to the inbox drivers directory and the inbox
+   basename. It writes no `ObjectName`: the running class may own
+   `\Driver\Cdrom`, so the alias's driver object is
+   `\Driver\RdcUsbCdClassAlias`. Each retained alias and each name collision
+   raises the number the next key, link and driver object carry.
+   NT 4.0's `cdrom.sys` reads `Autorun` from its registry path (43DDh to 4414h;
+   the start value is 0, 4290h), then from `Parameters` and
+   `Parameters\Device<n>` below it, and makes its media polling only when the
+   result is 1. The user's value stands in the `Cdrom` key, so the alias key
+   gets a copy of it (`Autorun`, `REG_DWORD`), read again for each alias; an
+   absent or malformed one is not written, which leaves the class's own 0. A
+   later change by the user reaches a drive's device at the next load, as it
+   does for the class's own devices. Not copied: `Autorun` under `Parameters`
+   and `Parameters\Device<n>`, and `TimeOutValue`, which `class2.sys` reads
+   from the same path (1C9Dh to 1CCCh). An alias goes by the copied `Autorun`
+   and the class's own time-out, so a user who has `Autorun` 1 in the `Cdrom`
+   key and turned it off only under `Parameters` still gets the polling on an
+   alias's drive. A copy that cannot be written is logged and the class is
+   loaded without it. `Scsicdrm` has neither name in its image. A configured
+   `ImagePath` or `ObjectName` outside the inbox defaults leaves the ordinary
+   result in place. On success the key and the link stay for the boot; on
+   failure both are removed as for the disk alias.
+5. A later type 5 unit in a slot that no device serves needs its own alias.
+   At most eight are retained, one for each target. No load is made for a slot
+   a device already serves: a unit pulled and plugged back, or another CD
+   drive in its place, is served by the device made for the slot, as the disk
+   class's devices are.
+6. A device that a load of the side's made (its number was not in use before
+   the load) gets a letter, the first free from C to Z, `\DosDevices\X:` to
+   `\Device\CdRomN`, made and checked as the partition letters are. A device
+   that was there without such a load was made by the system's own start of the
+   class, which letters it: the side gives it no second one. The side's loads
+   wait for the Software hive, so they come after the system has assigned its
+   boot letters.
+7. The letter belongs to the drive's stay in the slot, not to its medium: an
+   eject and a new medium keep it. When the drive leaves, the letter is
+   released through the same check of the link object as a partition's, and it
+   is given again when a drive is back in the slot. A drive pulled during a
+   load gets none; its device is noted, and the next drive in the slot gets
+   the letter without a load.
+8. When a drive leaves its slot or comes back, the CD class's mounted device is
+   marked for verification, as the disk class's are, so a file system does not
+   read another drive's medium through what it kept of the last one. A disc
+   changed in a drive that stays sends no such notice from the side: the drive
+   reports it to the CD class by its own UNIT ATTENTION.
+9. A missing Software hive starts the same wait as for the disk class. There is
+   one wait: a pass made during it does the work of both classes, and the wait
+   goes on only while a disk or a CD drive still needs the hive. It ends when
+   the version is read, when the system's own class serves the drive that
+   waited, and when that drive leaves, also beside a drive that needs nothing.
+
+10. When a load of the side's made the boot's first CD device (no `CdRom` name
+   was in use before it), the side also loads the system's CD file system,
+   the service `Cdfs`, before it gives the letter. The system's recognizer
+   registers for CD volumes only when the configuration counts a CD drive at
+   its start, and nothing else loads `Cdfs`: NT 3.1 `cdfs_rec.sys`
+   (`d9e1ed27e3d3c05c`, A54h to A5Dh), and `fs_rec.sys` on NT 3.50
+   (`d56b26e7cb48f43f`, 15AAh to 15B3h), 3.51 (`bccee06046abe523`, 1768h to
+   1771h) and 4.0 (`3e59eabd50df0955`, 101Eh to 1027h). Without this rule the
+   NT 4.0 guest had the device and the letter and found no volume behind it.
+   `cdfs.sys` itself asks for no count on the four systems. The service's
+   `Type` must be 2 (a file system driver). Its `Start` is not asked: it is 4
+   as installed (read in the NT 3.50, 3.51 and 4.0 hives), and the recognizer
+   loads the service all the same. A failed load is logged, the drive keeps
+   its letter, and the next arrival tries again, also when that is another
+   drive. With a CD drive at boot the recognizer is there and the side loads
+   nothing.
+
+A type 5 unit gets no child node, so the USB Tree offers no removal for it
+(unchanged). No new import is needed: `ZwLoadDriver`, `ZwCreateKey`,
+`ZwDeleteKey`, `IoCreateSymbolicLink`, `IoDeleteSymbolicLink` and
+`IoGetDeviceObjectPointer` are already imports of `rdcumsc.sys`, and the
+letter routines are the ones the partition letters use. NT 3.1 and 3.50 are
+read with no CD drive at boot: their installed bases have no ATAPI driver
+serving an IDE CD drive (NT 3.1 has none; the NT 3.50 base has `Atapi`
+disabled).
+
 **Occupied slots and the first partition read.** A disk slot with ready
 media answers readiness, capacity and partition reads from the unit.
 An empty slot, including an attached reader without a card, supplies
@@ -679,7 +840,7 @@ the NT guest shuts down with the updated host driver.
 
 ### 11.8 The settings (question 659)
 
-The slot layer reads one setting, `RdcUsbStorageMaxDisks` (`UsbScsiInit`: the slot count, 4 by default without `USB_WDM`, at least 1 and at most 8), through the interim seam's `OsGetConfig`; WINUSB 1.4 also reads `MaxPartitions` (24). No installation file of the image exists yet, and a value read is to be written by one and documented in `docs/using/` (`AGENTS.md`), so on this side `OsGetConfig` answers every name with its default (`rdcumsns.c`) and the partitions are `RDCUMS_NT_PARTS`, 24. (a) The defaults until the installation file (recommended); (b) read from the driver key as the front end reads the core's (question 634), with no file to write them; (c) read from the service key's `Parameters`, as WINUSB 1.4.
+The slot layer reads one setting, `RdcUsbStorageMaxDisks` (`UsbScsiInit`: the slot count, on this side the disk slots of section 11.3, 4 by default without `USB_WDM`, at least 1 and at most 8), through the interim seam's `OsGetConfig`; WINUSB 1.4 also reads `MaxPartitions` (24). No installation file of the image exists yet, and a value read is to be written by one and documented in `docs/using/` (`AGENTS.md`), so on this side `OsGetConfig` answers every name with its default (`rdcumsns.c`) and the partitions are `RDCUMS_NT_PARTS`, 24. (a) The defaults until the installation file (recommended); (b) read from the driver key as the front end reads the core's (question 634), with no file to write them; (c) read from the service key's `Parameters`, as WINUSB 1.4.
 
 ### 11.9 The imports (question 664)
 

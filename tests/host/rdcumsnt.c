@@ -90,21 +90,21 @@ struct RdcuClHost {
 };
 
 static RDCUCL_HOST hostA, hostB, hostC;
-static DEVICE_OBJECT functionA, functionB, storageHost;
+static DEVICE_OBJECT functionA, functionB, functionC, storageHost;
 static FILE_OBJECT storageHostFile;
 static IRP storageHostIrp;
 static IO_STATUS_BLOCK *storageHostStatus;
 static PVOID storageHostOutput;
 static int storageService, storageQueries, storagePublishes, storageWithdrawals;
-static PDEVICE_OBJECT storageOwners[4];
+static PDEVICE_OBJECT storageOwners[8];
 #define TEST_STORAGE_IOCTL 0x00222438UL
 
 typedef NTSTATUS (NTAPI *STORAGE_UPDATE)(PDEVICE_OBJECT, PDEVICE_OBJECT, UCHAR, UCHAR, UCHAR, BOOLEAN);
 
 PVOID RdcuMsWdFdo(PVOID Fe)
 {
-    check(Fe == &hostA || Fe == &hostB, "publish for the bound function");
-    return Fe == &hostA ? &functionA : &functionB;
+    check(Fe == &hostA || Fe == &hostB || Fe == &hostC, "publish for the bound function");
+    return Fe == &hostA ? &functionA : Fe == &hostB ? &functionB : &functionC;
 }
 static int rawDiskRescans;
 
@@ -500,11 +500,20 @@ void ObReferenceObject(PVOID Object)
 }
 
 static const char aliasLinkPath[] = "\\Device\\RdcUsbDiskClassImage";
-static const char aliasKeyPath[] = "\\Registry\\Machine\\Hardware\\RdcUsbDiskClassAlias";
+static const char aliasHardwarePath[] = "\\Registry\\Machine\\Hardware\\RdcUsbDiskClassAlias";
+static const char aliasServicesPath[] =
+    "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\RdcUsbDiskClassAlias";
+/* Record 0098: Disk (NT 4.0) keeps the alias under Services, Scsidisk
+   (NT 3.1 to 3.51) under the HARDWARE hive. */
+#define aliasKeyPath (loadKey == DiskKey ? aliasServicesPath : aliasHardwarePath)
 static int aliasLink, aliasKey, aliasHandle, aliasValues, aliasClass, aliasLoads;
 static int aliasMode, aliasDeletes, aliasLinkDeletes, aliasLoaded;
 static int aliasOldLink, aliasOldKey, aliasHiddenDisk;
 static int aliasBadImage;
+/* The CD class alias (record 0029, section 11.3). */
+static const char cdAliasLinkPath[] = "\\Device\\RdcUsbCdClassImage";
+static int cdAutorun, cdAutorunOdd, cdAutorunFails, cdAliasAutorun;     /* the service's value, -1 absent; the alias's */
+static int cdAliasKey, cdAliasHandle, cdAliasValues, cdAliasLink, cdAliasDeletes, cdAliasLinkDeletes;
 
 static int AliasName(PUNICODE_STRING Name, const char *Base)
 {
@@ -527,11 +536,23 @@ enum { AliasOk, AliasKeyFailure, AliasKeyExists, AliasValueFailure, AliasLinkExi
 static void Attach(RDCUCL_HOST *h, int units, RDCUCL_STATUS answer, RDCUCL_STATUS want);
 static void Detach(RDCUCL_HOST *h);
 
+static int CdAliasWant(void);
+
 NTSTATUS IoCreateSymbolicLink(PUNICODE_STRING link, PUNICODE_STRING target)
 {
     USHORT k;
-    int name = AliasName(link, aliasLinkPath);
+    int name = AliasName(link, aliasLinkPath), cdName = AliasName(link, cdAliasLinkPath);
 
+    if (cdName) {
+        CheckScanContext();
+        check(cdAliasKey == cdName && cdAliasHandle && cdAliasValues == CdAliasWant() &&
+              WEqualStr(target, "\\SystemRoot\\System32\\Drivers"), "alias the inbox driver directory for the CD class");
+        if (cdAliasLink == cdName) {
+            return STATUS_OBJECT_NAME_COLLISION;
+        }
+        cdAliasLink = cdName;
+        return STATUS_SUCCESS;
+    }
     if (name) {
         CheckScanContext();
         check(aliasKey == name && aliasHandle && aliasValues == aliasClass &&
@@ -560,6 +581,15 @@ NTSTATUS IoCreateSymbolicLink(PUNICODE_STRING link, PUNICODE_STRING target)
 NTSTATUS IoDeleteSymbolicLink(PUNICODE_STRING link)
 {
     int name = AliasName(link, aliasLinkPath);
+
+    if (AliasName(link, cdAliasLinkPath)) {
+        CheckScanContext();
+        check(cdAliasLink == AliasName(link, cdAliasLinkPath) && cdAliasHandle,
+              "only delete the CD image alias of the failed load");
+        cdAliasLinkDeletes++;
+        cdAliasLink = 0;
+        return STATUS_SUCCESS;
+    }
 
     if (name) {
         CheckScanContext();
@@ -656,7 +686,7 @@ NTSTATUS PsCreateSystemThread(PHANDLE h, ULONG access, PVOID attributes, HANDLE 
 
 static ULONG hostStart;
 static ULONG hostStartType = REG_DWORD;
-enum { HostKey = 1, VersionKey, DiskKey, ScsiKey };
+enum { HostKey = 1, VersionKey, DiskKey, ScsiKey, CdKey, CdfsKey };
 static int keyOpen, keyFails, keyReads;
 static ULONG hostStartLength = sizeof(ULONG);
 static NTSTATUS hostStartStatus = STATUS_SUCCESS;
@@ -672,6 +702,139 @@ static int serviceMissing, serviceRead, expectedServiceKey;
 static int loadCount, loadKey, loadMakesDisk;
 static NTSTATUS loadStatus;
 static const WCHAR *nativeImagePath, *nativeObjectName;
+
+/* The CD class (record 0029, section 11.3; task 5.11): its devices
+   \Device\CdRomN, numbered by the configuration's count; its service;
+   and its alias, which claims the targets the test names. */
+#define TEST_CDROMS 16
+#define TEST_CD_ALIASES 9
+typedef struct TestCd {
+    DEVICE_OBJECT Dev;              /* the class's device */
+    DEVICE_OBJECT Fs;               /* a CD file system's volume over it */
+    FILE_OBJECT File;
+    UCHAR Port, Target;
+    int Mounted;                    /* the open answers the volume */
+    NTSTATUS AddressStatus;
+    ULONG AddressBytes;
+} TEST_CD;
+static TEST_CD cdroms[TEST_CDROMS];
+static int cdCount;
+static DRIVER_OBJECT cdNativeDriver, cdAtapiDriver, cdOtherDriver, cdAliasDrivers[TEST_CD_ALIASES];
+static WCHAR cdAliasNames[TEST_CD_ALIASES][48];
+static int cdLoads, cdAliasLoads, cdOpens, cdAddressReads, cdLoadKey, cdServiceOpens;
+static int cdServiceMissing, cdClassRunning, cdAliasFail, cdPullOnLoad, cdPullOnAlias, cdPullOnAddress, cdAliasRetained;
+static ULONG cdServiceStart, cdServiceType;
+static int cdfsLoads;                           /* the CD file system's service */
+static ULONG cdfsType;
+static int cdfsMissing, cdPullOnCdfs;
+static NTSTATUS cdfsStatus;
+static NTSTATUS cdLoadStatus;
+static ULONG cdLoadTargets, cdAliasTargets;     /* a bit for each target a load claims */
+static ULONG cdAliasKept;                       /* a bit for each alias number retained */
+static const WCHAR *cdImagePath, *cdObjectName;
+static const char cdAliasHardwarePath[] = "\\Registry\\Machine\\Hardware\\RdcUsbCdClassAlias";
+static const char cdAliasServicesPath[] =
+    "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\RdcUsbCdClassAlias";
+static const char cdromKey[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Cdrom";
+static const char cdfsKey[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Cdfs";
+static const char scsicdrmKey[] = "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsicdrm";
+#define cdAliasKeyPath (WEqual(ntVersion, "4.0") ? cdAliasServicesPath : cdAliasHardwarePath)
+
+/* The values a CD alias holds: NT 4.0's takes the service's Autorun too */
+static int CdAliasWant(void)
+{
+    return 4 + (WEqual(ntVersion, "4.0") && cdAutorun >= 0 && !cdAutorunOdd && !cdAutorunFails);
+}
+
+static void CdMake(PDRIVER_OBJECT Driver, UCHAR Port, UCHAR Target)
+{
+    TEST_CD *c;
+
+    check(cdCount < TEST_CDROMS, "room for another CD class device");
+    if (cdCount >= TEST_CDROMS) {
+        return;
+    }
+    c = &cdroms[cdCount++];
+    memset(c, 0, sizeof(*c));
+    c->Dev.DeviceType = FILE_DEVICE_CD_ROM;
+    c->Dev.DriverObject = Driver;
+    c->Fs.DeviceType = FILE_DEVICE_CD_ROM_FILE_SYSTEM;
+    c->File.DeviceObject = &c->Dev;
+    c->Port = Port;
+    c->Target = Target;
+    c->AddressBytes = sizeof(SCSI_ADDRESS);
+}
+
+static void CdClaim(PDRIVER_OBJECT Driver, ULONG Targets)
+{
+    UCHAR t;
+
+    for (t = 0; t < 8; t++) {
+        if (Targets & (1UL << t)) {
+            CdMake(Driver, 2, t);
+        }
+    }
+}
+
+static TEST_CD *CdOfFile(PVOID File)
+{
+    int i;
+
+    for (i = 0; i < TEST_CDROMS; i++) {
+        if (File == &cdroms[i].File) {
+            return &cdroms[i];
+        }
+    }
+    return NULL;
+}
+
+static TEST_CD *CdOfDevice(PDEVICE_OBJECT Device)
+{
+    int i;
+
+    for (i = 0; i < TEST_CDROMS; i++) {
+        if (Device == &cdroms[i].Dev || Device == &cdroms[i].Fs) {
+            return &cdroms[i];
+        }
+    }
+    return NULL;
+}
+
+static void CdReset(void)
+{
+    memset(cdroms, 0, sizeof(cdroms));
+    cdCount = 0;
+    cdLoads = cdAliasLoads = cdOpens = cdAddressReads = cdLoadKey = cdServiceOpens = 0;
+    cdServiceMissing = cdClassRunning = cdAliasFail = cdPullOnLoad = cdPullOnAlias = cdPullOnAddress = cdAliasRetained = 0;
+    cdfsLoads = 0;
+    cdfsType = 2;
+    cdfsMissing = cdPullOnCdfs = 0;
+    cdfsStatus = STATUS_SUCCESS;
+    cdAutorun = cdAliasAutorun = -1;
+    cdAutorunOdd = cdAutorunFails = 0;
+    cdServiceStart = 1;
+    cdServiceType = 1;
+    cdLoadStatus = STATUS_SUCCESS;
+    cdLoadTargets = cdAliasTargets = 0;
+    cdAliasKey = cdAliasHandle = cdAliasValues = cdAliasLink = cdAliasDeletes = cdAliasLinkDeletes = 0;
+    cdAliasKept = 0;
+    cdImagePath = cdObjectName = NULL;
+    RtlInitUnicodeString(&cdNativeDriver.DriverName, L"\\Driver\\Cdrom");
+    RtlInitUnicodeString(&cdAtapiDriver.DriverName, L"\\Driver\\Cdrom");
+    RtlInitUnicodeString(&cdOtherDriver.DriverName, L"\\Driver\\OtherCd");
+}
+
+static int WStarts(PUNICODE_STRING s, const char *b)
+{
+    USHORT i;
+
+    for (i = 0; b[i] != 0; i++) {
+        if (i >= s->Length / sizeof(WCHAR) || s->Buffer[i] != (WCHAR)b[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 static TEST_DOS_LINK *DosObject(PVOID Pointer)
 {
@@ -867,6 +1030,11 @@ NTSTATUS ZwClose(HANDLE h)
         link->Handles--;
         return STATUS_SUCCESS;
     }
+    if (h == &cdAliasHandle) {
+        check(cdAliasHandle, "close the CD alias key handle once");
+        cdAliasHandle = 0;
+        return STATUS_SUCCESS;
+    }
     if (h == &aliasHandle) {
         check(aliasHandle, "close the alias key handle once");
         aliasHandle = 0;
@@ -888,12 +1056,32 @@ NTSTATUS ZwCreateKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs, ULONG 
     int name = AliasName(Attrs->ObjectName, aliasKeyPath);
 
     CheckScanContext();
+    if (AliasName(Attrs->ObjectName, cdAliasHardwarePath) || AliasName(Attrs->ObjectName, cdAliasServicesPath)) {
+        int n = AliasName(Attrs->ObjectName, cdAliasKeyPath);
+
+        check(n != 0, "the CD alias key where the disk class's of the version stands (record 0098)");
+        check(!cdAliasHandle && !keyOpen && Attrs->Attributes == OBJ_CASE_INSENSITIVE &&
+              Access == (KEY_SET_VALUE | DELETE) && !Title && Class == NULL && Options == REG_OPTION_VOLATILE,
+              "only create an RDC volatile CD alias key");
+        *Key = &cdAliasHandle;
+        cdAliasHandle = 1;
+        if (n == 0 || (cdAliasKept & (1UL << n))) {
+            *Disposition = REG_OPENED_EXISTING_KEY;
+        } else {
+            *Disposition = REG_CREATED_NEW_KEY;
+            cdAliasKey = n;
+            cdAliasValues = 0;
+        }
+        return STATUS_SUCCESS;
+    }
     RtlInitUnicodeString(&system, L"\\Registry\\Machine\\System\\");
     if (prefix.Length >= system.Length) {
         prefix.Length = system.Length;
-        check(!RtlEqualUnicodeString(&prefix, &system, TRUE),
-              "no key is made under the System hive");
+        check(loadKey == DiskKey || !RtlEqualUnicodeString(&prefix, &system, TRUE),
+              "no Scsidisk alias key is made under the System hive (NT 3.50 and 3.51 loader)");
     }
+    check(loadKey != DiskKey || !AliasName(Attrs->ObjectName, aliasHardwarePath),
+          "no Disk alias key is made under the HARDWARE hive (NT 4.0 load answers C0000034h)");
     check(!aliasHandle && !keyOpen && name && !aliasLoaded &&
           Attrs->Attributes == OBJ_CASE_INSENSITIVE && Access == (KEY_SET_VALUE | DELETE) &&
           !Title && Class == NULL && Options == REG_OPTION_VOLATILE, "only create an RDC volatile alias key");
@@ -916,6 +1104,12 @@ NTSTATUS ZwCreateKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs, ULONG 
 NTSTATUS ZwDeleteKey(HANDLE Key)
 {
     CheckScanContext();
+    if (Key == &cdAliasHandle) {
+        check(cdAliasHandle && cdAliasKey, "only delete the CD alias key of the failed load");
+        cdAliasDeletes++;
+        cdAliasKey = 0;
+        return STATUS_SUCCESS;
+    }
     check(Key == &aliasHandle && aliasHandle && aliasKey, "only delete the alias key we created");
     aliasDeletes++;
     if (aliasLoaded) {
@@ -939,6 +1133,37 @@ NTSTATUS ZwSetValueKey(HANDLE Key, PUNICODE_STRING Name, ULONG Title, ULONG Type
     char image[64];
 
     CheckScanContext();
+    if (Key == &cdAliasHandle) {
+        if (cdAliasValues == 4) {
+            check(CdAliasWant() == 5 - cdAutorunFails && !Title && WEqualStr(Name, "Autorun") && Type == REG_DWORD &&
+                  Bytes == sizeof(ULONG), "only an Autorun value the service has goes to the NT 4.0 alias");
+            if (cdAutorunFails) {
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
+            cdAliasAutorun = (int)*(PULONG)Data;
+            cdAliasValues++;
+            return STATUS_SUCCESS;
+        }
+        check(cdAliasHandle && cdAliasKey && !Title && cdAliasValues < 4 && WEqualStr(Name, fields[cdAliasValues]),
+              "prepare each CD alias loader value in order, no ObjectName");
+        if (cdAliasValues < 3) {
+            check(Type == REG_DWORD && Bytes == sizeof(ULONG) && *(PULONG)Data == numbers[cdAliasValues],
+                  "the CD alias a demand-start kernel service with ignorable boot errors");
+        } else {
+            const char *base = WEqual(ntVersion, "4.0") ? "\\cdrom.sys" : "\\scsicdrm.sys";
+
+            if (cdAliasKey == 1) {
+                sprintf(image, "%s%s", cdAliasLinkPath, base);
+            } else {
+                sprintf(image, "%s%d%s", cdAliasLinkPath, cdAliasKey - 1, base);
+            }
+            RtlInitUnicodeString(&text, (const WCHAR *)Data);
+            check(Type == REG_SZ && Bytes == text.MaximumLength && WEqualStr(&text, image),
+                  "the CD alias keeps the inbox basename");
+        }
+        cdAliasValues++;
+        return STATUS_SUCCESS;
+    }
     check(Key == &aliasHandle && aliasHandle && aliasKey && !Title, "write only to the created alias key");
     check(aliasValues < 5 && WEqualStr(Name, fields[aliasValues]), "prepare each loader value in order");
     if (aliasValues < 3) {
@@ -987,6 +1212,19 @@ NTSTATUS ZwOpenKey(PHANDLE Key, ULONG Access, POBJECT_ATTRIBUTES Attrs)
                 return versionOpenStatus;
             }
             kind = VersionKey;
+        } else if (WEqualStr(name, cdfsKey)) {
+            if (cdfsMissing) {
+                return STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            kind = CdfsKey;
+        } else if (WEqualStr(name, cdromKey) || WEqualStr(name, scsicdrmKey)) {
+            cdServiceOpens++;
+            check(WEqualStr(name, WEqual(ntVersion, "4.0") ? cdromKey : scsicdrmKey),
+                  "open the CD class service of the installed version");
+            if (cdServiceMissing) {
+                return STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            kind = CdKey;
         } else {
             check(WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Disk") ||
                   WEqualStr(name, "\\Registry\\Machine\\System\\CurrentControlSet\\Services\\Scsidisk"),
@@ -1014,6 +1252,51 @@ NTSTATUS ZwQueryValueKey(HANDLE Key, PUNICODE_STRING Name, int Class, PVOID Data
     UNICODE_STRING version;
 
     check(Key == &keyOpen && keyOpen && Class == 2, "query an open key for partial information");
+    if (keyOpen == CdfsKey) {
+        check(WEqualStr(Name, "Type"), "only the CD file system's Type is asked, not its Start");
+        value->Type = REG_DWORD;
+        value->DataLength = sizeof(cdfsType);
+        memcpy(value->Data, &cdfsType, sizeof(cdfsType));
+        *Got = header + value->DataLength;
+        return STATUS_SUCCESS;
+    }
+    if (keyOpen == CdKey) {
+        if (WEqualStr(Name, "ImagePath") || WEqualStr(Name, "ObjectName")) {
+            const WCHAR *setting = WEqualStr(Name, "ImagePath") ? cdImagePath : cdObjectName;
+
+            if (setting == NULL) {
+                return STATUS_OBJECT_NAME_NOT_FOUND;
+            }
+            RtlInitUnicodeString(&version, setting);
+            value->Type = REG_SZ;
+            value->DataLength = version.MaximumLength;
+            check(Size >= header + value->DataLength, "the CD class path fits the value buffer");
+            memcpy(value->Data, version.Buffer, value->DataLength);
+        } else {
+            check(WEqualStr(Name, "Start") || WEqualStr(Name, "Type") || WEqualStr(Name, "Autorun"),
+                  "validate the CD class service");
+            number = WEqualStr(Name, "Start") ? cdServiceStart : cdServiceType;
+            if (WEqualStr(Name, "Autorun")) {
+                check(WEqual(ntVersion, "4.0"), "Scsicdrm has no Autorun to ask for");
+                if (cdAutorun < 0) {
+                    return STATUS_OBJECT_NAME_NOT_FOUND;
+                }
+                number = (ULONG)cdAutorun;
+                if (cdAutorunOdd) {
+                    value->Type = REG_SZ;
+                    value->DataLength = sizeof(number);
+                    memcpy(value->Data, &number, sizeof(number));
+                    *Got = header + value->DataLength;
+                    return STATUS_SUCCESS;
+                }
+            }
+            value->Type = REG_DWORD;
+            value->DataLength = sizeof(number);
+            memcpy(value->Data, &number, sizeof(number));
+        }
+        *Got = header + value->DataLength;
+        return STATUS_SUCCESS;
+    }
     if (keyOpen == VersionKey) {
         check(WEqualStr(Name, "CurrentVersion"), "read the installed NT version");
         if (versionValueStatus != STATUS_SUCCESS) {
@@ -1129,6 +1412,63 @@ NTSTATUS ZwLoadDriver(PUNICODE_STRING Name)
 {
     CheckScanContext();
     check(!keyOpen, "the registry handle is closed before loading the class");
+    if (AliasName(Name, cdAliasHardwarePath) || AliasName(Name, cdAliasServicesPath)) {
+        int n = AliasName(Name, cdAliasKeyPath);
+        char narrow[48];
+        unsigned i;
+
+        check(n != 0 && cdAliasLink == n && cdAliasKey == n && cdAliasHandle && cdAliasValues == CdAliasWant(),
+              "load only a complete CD alias");
+        cdAliasLoads++;
+        if (cdPullOnAlias) {
+            cdPullOnAlias = 0;
+            Detach(&hostA);
+        }
+        if (cdAliasFail || cdAliasRetained >= TEST_CD_ALIASES) {
+            return STATUS_NO_SUCH_DEVICE;
+        }
+        if (n == 1) {
+            strcpy(narrow, "\\Driver\\RdcUsbCdClassAlias");
+        } else {
+            sprintf(narrow, "\\Driver\\RdcUsbCdClassAlias%d", n - 1);
+        }
+        for (i = 0; i <= strlen(narrow); i++) {
+            cdAliasNames[cdAliasRetained][i] = (WCHAR)narrow[i];
+        }
+        RtlInitUnicodeString(&cdAliasDrivers[cdAliasRetained].DriverName, cdAliasNames[cdAliasRetained]);
+        CdClaim(&cdAliasDrivers[cdAliasRetained], cdAliasTargets);
+        cdAliasRetained++;
+        cdAliasKept |= 1UL << n;
+        return STATUS_SUCCESS;
+    }
+    if (WEqualStr(Name, cdfsKey)) {
+        cdfsLoads++;
+        check(cdCount > 0, "the CD file system is loaded for a CD device that is there");
+        check(cdfsLoads > 1 || strstr(logText, "CD file system not loaded") != NULL ||
+              strstr(logText, "assigned to CdRom") == NULL, "the CD file system is loaded before the first CD letter");
+        if (cdPullOnCdfs) {
+            cdPullOnCdfs = 0;
+            Detach(&hostA);
+        }
+        return cdfsStatus;
+    }
+    if (WEqualStr(Name, cdromKey) || WEqualStr(Name, scsicdrmKey)) {
+        cdLoads++;
+        cdLoadKey = WEqualStr(Name, cdromKey) ? 1 : 2;
+        if (cdPullOnLoad) {
+            cdPullOnLoad = 0;
+            Detach(&hostA);
+        }
+        if (cdClassRunning) {
+            return STATUS_IMAGE_ALREADY_LOADED;
+        }
+        if (cdLoadStatus == STATUS_SUCCESS) {
+            cdClassRunning = 1;
+            RtlInitUnicodeString(&cdNativeDriver.DriverName, cdLoadKey == 1 ? L"\\Driver\\Cdrom" : L"\\Driver\\Scsicdrm");
+            CdClaim(&cdNativeDriver, cdLoadTargets);
+        }
+        return cdLoadStatus;
+    }
     if (AliasName(Name, aliasKeyPath)) {
         check(aliasLink == aliasKey && aliasKey == AliasName(Name, aliasKeyPath) &&
               aliasHandle && aliasValues == aliasClass, "load only a complete alias");
@@ -1189,8 +1529,8 @@ static NTSTATUS NTAPI StorageUpdate(PDEVICE_OBJECT Function, PDEVICE_OBJECT Port
 {
     check(irqlNow == PASSIVE_LEVEL && !heldLocks && slotGate && !slotGate->Signalled,
           "publish while holding the slot gate without a spin lock");
-    check(Port == madeDev && Path == 0 && Lun == 0 && Target < 4, "publish a slot's full SCSI address");
-    if (Target >= 4) return STATUS_INVALID_PARAMETER;
+    check(Port == madeDev && Path == 0 && Lun == 0 && Target < 8, "publish a slot's full SCSI address");
+    if (Target >= 8) return STATUS_INVALID_PARAMETER;
     check(storageOwners[Target] == (Publish ? NULL : Function), "release only the slot this function owns");
     storageOwners[Target] = Publish ? Function : NULL;
     if (Publish) ++storagePublishes;
@@ -1231,6 +1571,27 @@ NTSTATUS IoGetDeviceObjectPointer(PUNICODE_STRING Name, ULONG Access, PFILE_OBJE
     }
     CheckNativeDiskContext();
     check(Access == FILE_READ_ATTRIBUTES, "open the disk without requiring a filesystem mount");
+    if (WStarts(Name, "\\Device\\CdRom")) {
+        TEST_CD *c;
+
+        for (n = 0; n < 64; n++) {
+            sprintf(path, "\\Device\\CdRom%d", n);
+            if (WEqualStr(Name, path)) {
+                break;
+            }
+        }
+        check(n < 64 && n <= cdCount, "only CD names up to the first absent one opened");
+        cdOpens++;
+        if (n >= cdCount) {
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        c = &cdroms[n];
+        c->File.References++;
+        *File = &c->File;
+        *Device = c->Mounted ? &c->Fs : &c->Dev;
+        lastPartitionFile = *File;
+        return STATUS_SUCCESS;
+    }
     if (Name->Length == 14 * sizeof(WCHAR)) {
         unsigned letter = Name->Buffer[12] - L'A';
 
@@ -1354,6 +1715,12 @@ void ObDereferenceObject(PVOID Object)
         File->References--;
         return;
     }
+    if (CdOfFile(Object) != NULL) {
+        CheckScanContext();
+        check(File->References > 0, "release the CD device's file reference once");
+        File->References--;
+        return;
+    }
     if (File != &storageHostFile) CheckNativeDiskContext();
     if (link != NULL) {
         check(link->References > 0, "release only a held DOS link object reference");
@@ -1432,7 +1799,13 @@ PIRP IoBuildDeviceIoControlRequest(ULONG Code, PDEVICE_OBJECT Device, PVOID In, 
     }
     CheckNativeDiskContext();
     check(In == NULL && InLen == 0 && !Internal && !Done->Signalled, "build a native disk IOCTL");
-    if (Code == IOCTL_DISK_FIND_NEW_DEVICES || Code == IOCTL_SCSI_RESCAN_BUS) {
+    if (CdOfDevice(Device) != NULL) {
+        TEST_CD *c = CdOfDevice(Device);
+
+        check(Device == &c->Dev && Code == IOCTL_SCSI_GET_ADDRESS && Out != NULL &&
+              OutLen == sizeof(SCSI_ADDRESS) && c->File.References == 1,
+              "ask the CD class device itself, open, for its SCSI address");
+    } else if (Code == IOCTL_DISK_FIND_NEW_DEVICES || Code == IOCTL_SCSI_RESCAN_BUS) {
         PFILE_OBJECT file = DiskFile(Device);
         check(file != NULL && file->References == 1 && Out == NULL && OutLen == 0,
               "build the bufferless rescan on the referenced class disk");
@@ -1537,6 +1910,25 @@ NTSTATUS IoCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
     }
     CheckNativeDiskContext();
     check(Irp == &diskIrp, "send the built request");
+    if (CdOfDevice(Device) != NULL) {
+        TEST_CD *c = CdOfDevice(Device);
+        PSCSI_ADDRESS a = (PSCSI_ADDRESS)diskOutput;
+
+        check(Device == &c->Dev && diskCode == IOCTL_SCSI_GET_ADDRESS && sp->FileObject == &c->File,
+              "the CD device's address asked with its file");
+        cdAddressReads++;
+        if (cdPullOnAddress) {
+            cdPullOnAddress = 0;
+            Detach(&hostA);
+        }
+        a->Length = sizeof(*a);
+        a->PortNumber = c->Port;
+        a->PathId = 0;
+        a->TargetId = c->Target;
+        a->Lun = 0;
+        diskIos->Information = c->AddressBytes;
+        return c->AddressStatus;
+    }
     if (diskCode == IOCTL_DISK_GET_DRIVE_GEOMETRY) {
         NTSTATUS st;
         IO_STATUS_BLOCK *geometryIos = diskIos;
@@ -2098,6 +2490,7 @@ void RdcuMsUnitWork(RDCUMS_UNIT *Unit)
 }
 
 static UCHAR attachType;
+static ULONG attachIdentity;             /* added to a unit's identity: one no slot has held */
 
 static RDCUCL_STATUS CoreAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, RDCUCL_INST **inst)
 {
@@ -2129,7 +2522,7 @@ static RDCUCL_STATUS CoreAttach(RDCUCL_HOST *host, RDCUCL_DEV *dev, ULONG ifn, R
             u->Blocks[0][510] = 0x55;
             u->Blocks[0][511] = 0xAA;
         }
-        u->Identity = (ULONG)(((host == &hostA) ? 0x100 : (host == &hostB) ? 0x200 : 0x300) + k);
+        u->Identity = (ULONG)(((host == &hostA) ? 0x100 : (host == &hostB) ? 0x200 : 0x300) + k) + attachIdentity;
         i->Count++;
         inNotice = 1;
         RdcuMsNtSide.Arrived(host, u);
@@ -2296,7 +2689,7 @@ const RDCUCL_CLASS RdcuMsUwClass = {
 static PDEVICE_OBJECT port;
 static DRIVER_OBJECT driver;
 static DRIVER_OBJECT classDriver;
-static DEVICE_OBJECT classDev, cdDev, deadDev;
+static DEVICE_OBJECT classDev, cdDev, tapeDev, deadDev;
 static VPB mounted;
 static IRP irp;
 static SCSI_REQUEST_BLOCK srb;
@@ -2431,7 +2824,7 @@ static void Detach(RDCUCL_HOST *h)
 
 static void RescanInquiry(void)
 {
-    UCHAR inquiry[256];
+    UCHAR inquiry[512];
 
     check(Ioctl(IOCTL_SCSI_GET_INQUIRY_DATA, inquiry, 0, sizeof(inquiry)) == STATUS_SUCCESS,
           "Disk can ask the port for inquiry data while the rescan is in flight");
@@ -2549,7 +2942,7 @@ static void TestBegin(void)
     check(linksMade == 1 && WEqual(linkName, "\\DosDevices\\Scsi2:") && WEqual(linkTarget, "\\Device\\ScsiPort2"),
           "the port's link, \\DosDevices\\Scsi2:");
     check(threadRoutine != NULL && closes == 1, "the side's thread made, its handle closed");
-    check(Has("rdcumsnp: SCSI port 2 created, 4 slot(s)") &&
+    check(Has("rdcumsnp: SCSI port 2 created, 8 slot(s)") &&
           Has("no WDMHOST service in the storage registry path"), "Begin logs a directly loaded port");
 
     c = NtCls();
@@ -2605,7 +2998,7 @@ static void TestSrbFunctions(void)
     check(s == STATUS_INVALID_PARAMETER && irp.IoStatus.Status == STATUS_INVALID_PARAMETER && irp.Completed == 1,
           "a SCSI request with no SRB refused");
 
-    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 4, NULL, 6, 0, 0);
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 8, NULL, 6, 0, 0);
     s = SendSrb();
     check(s == STATUS_DEVICE_DOES_NOT_EXIST && srb.SrbStatus == SRB_STATUS_SELECTION_TIMEOUT && irp.Completed == 1,
           "an SRB for a target past the slots: selection timeout");
@@ -3024,7 +3417,7 @@ static void TestInquiryData(void)
     PSCSI_INQUIRY_DATA d;
     ULONG first = (sizeof(SCSI_ADAPTER_BUS_INFO) + 3) & ~3UL;
     ULONG entry = (FIELD_OFFSET(SCSI_INQUIRY_DATA, InquiryData) + 36 + 3) & ~3UL;
-    ULONG need = first + entry * 4;
+    ULONG need = first + entry * 8;
     NTSTATUS s;
     ULONG i;
     long was = pool;
@@ -3037,16 +3430,19 @@ static void TestInquiryData(void)
     irqlNow = 0;
     memset(buf, 0xCC, sizeof(buf));
     s = Ioctl(IOCTL_SCSI_GET_INQUIRY_DATA, buf, 0, sizeof(buf));
-    check(s == STATUS_SUCCESS && irp.IoStatus.Information == need, "the inquiry data of the four slots");
-    check(info->NumberOfBuses == 1 && info->BusData[0].NumberOfLogicalUnits == 4 &&
+    check(s == STATUS_SUCCESS && irp.IoStatus.Information == need, "the inquiry data of the eight slots");
+    check(info->NumberOfBuses == 1 && info->BusData[0].NumberOfLogicalUnits == 8 &&
           info->BusData[0].InitiatorBusId == 7 && info->BusData[0].InquiryDataOffset == first,
-          "one bus, four logical units, the initiator 7, the first entry's offset");
-    for (i = 0; i < 4; i++) {
+          "one bus, eight logical units, the initiator 7, the first entry's offset");
+    for (i = 0; i < 8; i++) {
         d = (PSCSI_INQUIRY_DATA)(buf + first + i * entry);
         check(d->PathId == 0 && d->TargetId == (UCHAR)i && d->Lun == 0 && d->InquiryDataLength == 36,
               "each slot's entry: path 0, its target, LUN 0, 36 bytes");
-        check(d->NextInquiryDataOffset == ((i + 1 < 4) ? first + (i + 1) * entry : 0), "each entry's next offset");
+        check(d->NextInquiryDataOffset == ((i + 1 < 8) ? first + (i + 1) * entry : 0), "each entry's next offset");
         check(d->DeviceClaimed == (BOOLEAN)(i == 0), "slot 0 claimed, the others not");
+        /* record 0029, section 11.3: the slots past the disk slots answer
+           that no unit is there until a unit that is not a disk takes one */
+        check(d->InquiryData[0] == (i < 4 ? 0x00 : 0x7F), "the disk slots a disk, the others no unit");
     }
     d = (PSCSI_INQUIRY_DATA)(buf + first);
     check(memcmp(d->InquiryData + 8, "RDCTEST UNITDISK", 16) == 0, "slot 0's entry: its unit's INQUIRY data");
@@ -3202,7 +3598,7 @@ static void TestPassThrough(void)
     s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
     check(s == STATUS_INVALID_PARAMETER, "a pass-through CDB of 17 bytes refused");
     pt->CdbLength = 10;
-    pt->TargetId = 4;
+    pt->TargetId = 8;
     s = Ioctl(IOCTL_SCSI_PASS_THROUGH, buf, sizeof(buf), sizeof(buf));
     check(s == STATUS_INVALID_PARAMETER, "a pass-through to a target past the slots refused");
     pt->TargetId = 1;
@@ -3227,6 +3623,7 @@ static void TestMediaChange(void)
        deleted device's beside it */
     memset(&classDev, 0, sizeof(classDev));
     memset(&cdDev, 0, sizeof(cdDev));
+    memset(&tapeDev, 0, sizeof(tapeDev));
     memset(&deadDev, 0, sizeof(deadDev));
     mounted.Flags = VPB_MOUNTED;
     classDev.DeviceType = FILE_DEVICE_DISK;
@@ -3235,12 +3632,16 @@ static void TestMediaChange(void)
     cdDev.DeviceType = 0x00000002UL;    /* FILE_DEVICE_CD_ROM */
     cdDev.DriverObject = &classDriver;
     cdDev.Vpb = &mounted;
+    tapeDev.DeviceType = 0x1F;          /* FILE_DEVICE_TAPE */
+    tapeDev.DriverObject = &classDriver;
+    tapeDev.Vpb = &mounted;
     deadDev.DeviceType = FILE_DEVICE_DISK;
     deadDev.DriverObject = &classDriver;
     deadDev.Vpb = &mounted;
     classDriver.DeviceObject = &classDev;
     classDev.NextDevice = &cdDev;
-    cdDev.NextDevice = &deadDev;
+    cdDev.NextDevice = &tapeDev;
+    tapeDev.NextDevice = &deadDev;
 
     NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
     s = SrbTurn();
@@ -3251,15 +3652,19 @@ static void TestMediaChange(void)
     NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
     irp.Stack[2].DeviceObject = &deadDev;
     s = SrbTurn();
-    cdDev.NextDevice = NULL;            /* deadDev deleted by its driver */
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
+    irp.Stack[2].DeviceObject = &tapeDev;
+    s = SrbTurn();
+    tapeDev.NextDevice = NULL;          /* deadDev deleted by its driver */
 
     logText[0] = 0;
     Detach(&hostA);
     check(detaches == 1 && Has("slot 0: device removed"), "the detach: slot 0 let go and told");
     check((classDev.Flags & DO_VERIFY_VOLUME) != 0, "the mounted volume of slot 0 marked for verification");
-    check((cdDev.Flags & DO_VERIFY_VOLUME) == 0, "a device that is not a disk's not remembered");
+    check((cdDev.Flags & DO_VERIFY_VOLUME) != 0, "the CD class's mounted device marked as the disk class's");
+    check((tapeDev.Flags & DO_VERIFY_VOLUME) == 0, "a device neither a disk's nor a CD's not remembered");
     check((deadDev.Flags & DO_VERIFY_VOLUME) == 0, "a device no longer on its driver's list not marked");
-    check(Has("slot 0: medium changed, 1 mounted volume(s) marked for verification"), "the media change's line");
+    check(Has("slot 0: medium changed, 2 mounted volume(s) marked for verification"), "the media change's line");
 
     NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 0, read10, 10, 512, SRB_FLAGS_DATA_IN);
     s = SrbTurn();
@@ -3500,6 +3905,7 @@ static void BeginScanPortAt(ULONG start, const WCHAR *registryPath)
     duringDosDelete = NULL;
     memset(dosOccupied, 0, sizeof(dosOccupied));
     memset(dosOwned, 0, sizeof(dosOwned));
+    CdReset();
 }
 
 static void RunScan(void)
@@ -3521,6 +3927,9 @@ static void RunScan(void)
         check(!nativeFile.References && !ideFile.References && !surplusFile.References && !newFile.References &&
               !numberedFile.References && !partitionOpens,
               "no native disk file reference left after the rescan thread");
+        for (letter = 0; letter < TEST_CDROMS; letter++) {
+            check(!cdroms[letter].File.References, "no CD device file reference left after the rescan thread");
+        }
         for (letter = 2; letter < 26; letter++) {
             check(!ownedLinks[letter].Handles && !foreignLinks[letter].Handles,
                   "no DOS link handle left after the rescan thread");
@@ -3866,10 +4275,10 @@ static void TestClassVersion(void)
 
 static void TestClassHiveWait(void)
 {
-    static const char armed[] = "Software hive not loaded; disk class load retried every 2 s for the first 120 s";
+    static const char armed[] = "Software hive not loaded; storage class load retried every 2 s for the first 120 s";
     static const char slowed[] = "Software hive still not loaded after 120 s; "
-                                 "disk class load retried every 30 s while a disk is present";
-    static const char cancelled[] = "disk class load wait cancelled, no disk present";
+                                 "storage class load retried every 30 s while a disk or CD drive is present";
+    static const char cancelled[] = "storage class load wait cancelled, no disk or CD drive present";
     const char *logged;
     ULONG savedClock = clockMs;
     unsigned i;
@@ -4112,7 +4521,7 @@ static void TestNativeDiskHiveWait(void)
     clockMs += 2000UL;
     Turn();
     check(scanRoutine == NULL && versionReads == 1 && !addressReads &&
-          Has("disk class load wait cancelled, no disk present"),
+          Has("storage class load wait cancelled, no disk or CD drive present"),
           "removing the last USB disk cancels the wait with a native disk still present");
 
     BeginNativeDiskScan(L"3.51", L"\\Driver\\Scsidisk");
@@ -5811,11 +6220,552 @@ static void TestEjectReplug(void)
     RunScan();
 }
 
+static void BeginCdScan(const WCHAR *Version)
+{
+    BeginScanPort(3);
+    ntVersion = Version;
+    attachType = 5;
+}
+
+static void EndCdScan(void)
+{
+    int left = hostA.Inst != NULL || hostB.Inst != NULL;
+
+    if (hostA.Inst != NULL) {
+        Detach(&hostA);
+    }
+    if (hostB.Inst != NULL) {
+        Detach(&hostB);
+    }
+    if (left) {
+        RunScan();
+    }
+    attachType = 0;
+}
+
+/* The CD class loaded late (record 0029, section 11.3; task 5.11): a CD
+   drive of host A takes target 4, one of host B with A's there target 5. */
+static void TestCdClass(void)
+{
+    static const WCHAR *const versions[] = { L"3.1", L"3.10", L"3.5", L"3.50", L"3.51", L"4.0" };
+    static const UCHAR ready[6] = { 0 };
+    unsigned v;
+    int i;
+
+    /* TestEjectReplug notifies one unit's arrival twice, which leaves the
+       first of its two registrations in the model */
+    memset(storageOwners, 0, sizeof(storageOwners));
+    for (v = 0; v < sizeof(versions) / sizeof(versions[0]); v++) {
+        int nt4 = v == 5;
+
+        /* no CD drive at boot: the service loads */
+        BeginCdScan(versions[v]);
+        cdLoadTargets = 1UL << 4;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == 1 && cdLoadKey == (nt4 ? 1 : 2) && !cdAliasLoads && !cdAliasKey && !loadCount && !diskOpens &&
+              cdAddressReads == 1 && Has(nt4 ? "CD class Cdrom load status 00000000" :
+                                               "CD class Scsicdrm load status 00000000"),
+              "a CD drive loads the CD class of the version, and no disk class");
+        check(cdfsLoads == 1 && Has("CD file system load status 00000000"),
+              "the boot's first CD device brings the CD file system, which no recognizer would load");
+        check(dosCreated == 1 && dosOwned[2] && letterDevices[2] == &cdroms[0].Dev && WEqual(linkName, "\\DosDevices\\C:") &&
+              WEqual(linkTarget, "\\Device\\CdRom0") && Has("CdRom0 serves slot 4 (SCSI port 2 target 4)") &&
+              Has("DOS letter C: assigned to CdRom0") && !Has("no CD class device"),
+              "the CD drive's device gets the first free letter");
+        emptyReader = 1;
+        ChangeScanDisk();
+        RdcuMsNtTurn();
+        check(scanRoutine == NULL && dosOwned[2], "an eject or a new medium keeps the CD letter and queues no scan");
+        emptyReader = 0;
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2] && !letterPins && Has("DOS letter C: released from CdRom0"),
+              "the CD letter is released when the drive leaves");
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == 1 && !cdAliasLoads && dosOwned[2] && dosCreated == 2 && cdfsLoads == 1,
+              "a drive plugged back is served by the device made for its slot");
+        EndCdScan();
+
+        /* the class running for another drive: the aliases */
+        BeginCdScan(versions[v]);
+        cdClassRunning = 1;
+        CdMake(&cdAtapiDriver, 0, 0);
+        if (!nt4) {
+            RtlInitUnicodeString(&cdAtapiDriver.DriverName, L"\\Driver\\Scsicdrm");
+        }
+        cdImagePath = nt4 ? L"System32\\DRIVERS\\cdrom.sys" : NULL;
+        cdAliasTargets = 1UL << 4;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == 1 && cdAliasLoads == 1 && cdAliasKey == 1 && cdAliasLink == 1 && !cdAliasHandle &&
+              !cdAliasDeletes && !cdAliasLinkDeletes && dosCreated == 1 && dosOwned[2] &&
+              WEqual(linkTarget, "\\Device\\CdRom1") && Has("DOS letter C: assigned to CdRom1") &&
+              Has("CD class alias retained for this boot") && !cdfsLoads,
+              "a running CD class gets an alias, which serves the drive under its own number");
+        cdAliasTargets = 1UL << 5;
+        Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdAliasLoads == 2 && cdAliasKey == 2 && cdAliasLink == 2 && dosOwned[2] && dosOwned[3] &&
+              WEqual(linkTarget, "\\Device\\CdRom2") && Has("DOS letter D: assigned to CdRom2") && dosCreated == 2,
+              "a second drive gets the next alias and letter; the first keeps its own");
+        Detach(&hostA);
+        RunScan();
+        check(!dosOwned[2] && dosOwned[3], "a drive that leaves takes its own letter alone");
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == 2 && cdAliasLoads == 2 && dosOwned[2] && dosOwned[3] &&
+              WEqual(linkTarget, "\\Device\\CdRom1"), "a served slot needs no third alias");
+        EndCdScan();
+        check(!letterPins, "no CD letter's link object left referenced");
+    }
+
+    /* found by the system's own start of the class: its letter is the system's */
+    BeginCdScan(L"4.0");
+    cdClassRunning = 1;
+    CdMake(&cdNativeDriver, 2, 4);
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!cdLoads && !cdAliasLoads && !dosCreated && cdAddressReads == 1 && !versionReads,
+          "a drive the class found itself is neither loaded for nor lettered twice");
+    cdAliasTargets = 1UL << 5;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 1 && dosCreated == 1 && WEqual(linkTarget, "\\Device\\CdRom1"),
+          "a later drive beside it is lettered alone");
+    EndCdScan();
+
+    /* another driver's device under a CD name; a mounted volume */
+    BeginCdScan(L"4.0");
+    CdMake(&cdOtherDriver, 2, 4);
+    cdLoadTargets = 1UL << 4;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdLoads == 1 && cdAddressReads == 1 && dosCreated == 1 && WEqual(linkTarget, "\\Device\\CdRom1"),
+          "a CD device of another driver is not asked and serves no slot");
+    cdroms[1].Mounted = 1;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAddressReads == 4 && !Has("SCSI address unreadable") && Has("no CD class device for slot 5"),
+          "a mounted CD volume's class device is still asked for its address");
+    EndCdScan();
+
+    /* addresses of another port, path or LUN, and unreadable ones */
+    for (i = 0; i < 4; i++) {
+        BeginCdScan(L"3.51");
+        cdClassRunning = 1;
+        CdMake(&cdNativeDriver, (UCHAR)(i == 0 ? 3 : 2), 4);
+        RtlInitUnicodeString(&cdNativeDriver.DriverName, L"\\Driver\\Scsicdrm");
+        if (i == 1) {
+            cdroms[0].AddressStatus = STATUS_INVALID_DEVICE_REQUEST;
+        } else if (i == 2) {
+            cdroms[0].AddressBytes = 0;
+        } else if (i == 3) {
+            cdroms[0].Target = 8;
+        }
+        cdAliasTargets = 1UL << 4;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdAliasLoads == 1 && dosCreated == 1 && WEqual(linkTarget, "\\Device\\CdRom1") &&
+              Has("CdRom0 SCSI address unreadable") == (i == 1 || i == 2) && !Has("CdRom0 serves"),
+              "a CD device with no address on this port's slots serves none");
+        EndCdScan();
+    }
+
+    /* the service absent, disabled, not a driver, or failing */
+    for (i = 0; i < 4; i++) {
+        BeginCdScan(L"4.0");
+        cdServiceMissing = i == 0;
+        cdServiceStart = i == 1 ? 4UL : 1UL;
+        cdServiceType = i == 2 ? 2UL : 1UL;
+        cdLoadStatus = i == 3 ? STATUS_NO_SUCH_DEVICE : STATUS_SUCCESS;
+        cdLoadTargets = 1UL << 4;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == (i == 3) && !cdAliasLoads && !dosCreated && cdOpens == 1 &&
+              Has(i == 0 ? "CD class Cdrom service Start unavailable" : i == 1 ? "CD class Cdrom service disabled" :
+                  i == 2 ? "CD class Cdrom service unusable" : "CD class Cdrom load status c000000e"),
+              "a missing, disabled or unusable CD service is logged and left alone");
+        EndCdScan();
+    }
+
+    /* a service with its own image or driver name gets no alias */
+    for (i = 0; i < 2; i++) {
+        BeginCdScan(L"4.0");
+        cdClassRunning = 1;
+        if (i == 0) {
+            cdImagePath = L"\\SystemRoot\\System32\\Drivers\\other.sys";
+        } else {
+            cdObjectName = L"\\Driver\\OtherCd";
+        }
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(!cdAliasLoads && !cdAliasKey && !cdAliasLink &&
+              Has(i == 0 ? "CD class Cdrom alias refused by native ImagePath" :
+                           "CD class Cdrom alias refused by native ObjectName") &&
+              Has("no CD class device for slot 4"), "a customised CD service never becomes an alias load");
+        EndCdScan();
+    }
+
+    /* an alias that fails is cleaned up, and the next arrival tries again */
+    BeginCdScan(L"3.51");
+    cdClassRunning = cdAliasFail = 1;
+    cdAliasTargets = 1UL << 4;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 1 && cdAliasDeletes == 1 && cdAliasLinkDeletes == 1 && !cdAliasKey && !cdAliasLink &&
+          !dosCreated && Has("no CD class device for slot 4"), "a failed CD alias leaves no key and no link");
+    cdAliasFail = 0;
+    Detach(&hostA);
+    RunScan();
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 2 && cdAliasKey == 1 && dosOwned[2], "the next arrival takes the same alias names");
+    EndCdScan();
+
+    /* no more aliases than slots, though none serves the drive */
+    BeginCdScan(L"4.0");
+    cdClassRunning = 1;
+    cdAliasTargets = 1UL << 7;
+    for (i = 0; i < 10; i++) {
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        Detach(&hostA);
+        RunScan();
+    }
+    check(cdAliasLoads == 8 && cdAliasRetained == 8 && Has("CD class Cdrom alias not made: 8 aliases retained"),
+          "the retained CD aliases are bounded");
+    EndCdScan();
+
+    /* the drive pulled inside the load, of the service and of the alias:
+       no letter then, and none lost to the drive that comes next */
+    for (i = 0; i < 2; i++) {
+        BeginCdScan(L"4.0");
+        cdClassRunning = i;
+        cdLoadTargets = cdAliasTargets = 1UL << 4;
+        cdPullOnLoad = !i;
+        cdPullOnAlias = i;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(hostA.Inst == NULL && !dosCreated && !Has("no CD class device"),
+              "a drive pulled during the load gets no letter");
+        RunScan();
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == 1 && cdAliasLoads == i && dosCreated == 1 && dosOwned[2],
+              "the device the load made serves and letters the next drive");
+        EndCdScan();
+    }
+
+    /* pulled while its device is asked for the address: no letter is made */
+    BeginCdScan(L"4.0");
+    cdLoadTargets = 1UL << 4;
+    cdPullOnAddress = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(hostA.Inst == NULL && cdAddressReads == 1 && !dosCreated, "a drive pulled before its letter gets none");
+    RunScan();
+    EndCdScan();
+
+    /* the Software hive not there yet: the wait of the disk class */
+    BeginCdScan(L"4.0");
+    cdLoadTargets = 1UL << 4;
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!cdLoads && versionReads == 1 && Has("Software hive not loaded"), "a missing hive defers the CD class load");
+    clockMs += 2000UL;
+    RunScan();
+    check(!cdLoads && versionReads == 2, "the CD class load is tried again while the hive is missing");
+    versionOpenStatus = STATUS_SUCCESS;
+    clockMs += 2000UL;
+    RunScan();
+    check(cdLoads == 1 && dosOwned[2] && versionReads == 3 && !loadCount && !diskOpens, "the hive there, the CD class loads");
+    clockMs += 2000UL;
+    Turn();
+    check(scanRoutine == NULL, "and the wait has ended");
+    EndCdScan();
+
+    /* a disk that comes in the wait ends it for both classes */
+    BeginCdScan(L"4.0");
+    diskAppear = 1;
+    layoutPort = 2;
+    cdLoadTargets = 1UL << 4;
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    versionOpenStatus = STATUS_SUCCESS;
+    attachType = 0;
+    addressTarget = 1;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdLoads == 1 && diskSends == 1 && Has("assigned to CdRom0") && Has("CdRom0 serves slot 4"),
+          "a disk's pass during the wait loads the CD class too");
+    EndCdScan();
+    addressTarget = 0;
+
+    /* the wait beside a CD drive the system's class serves: it ends with
+       the last need for the hive, not with the last drive */
+    BeginCdScan(L"4.0");
+    versionOpenStatus = STATUS_OBJECT_NAME_NOT_FOUND;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(versionReads == 1 && Has("Software hive not loaded"), "an unserved CD drive waits for the hive");
+    cdClassRunning = 1;
+    CdMake(&cdNativeDriver, 2, 4);
+    clockMs += 2000UL;
+    RunScan();
+    clockMs += 60000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 1 && !cdLoads && !dosCreated && !Has("wait cancelled"),
+          "the system's own class serving the drive ends the wait");
+    attachType = 0;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    clockMs += 2000UL;
+    RunScan();
+    check(versionReads == 3, "a disk beside the served drive waits");
+    Detach(&hostB);
+    RunScan();
+    clockMs += 2000UL;
+    RunScan();
+    clockMs += 60000UL;
+    Turn();
+    check(scanRoutine == NULL && versionReads == 3, "the disk pulled, the wait ends though the CD drive stays");
+    EndCdScan();
+
+    /* the CD file system: for an alias that made the first device, tried
+       again while it fails, and left alone when it is not a file system's */
+    BeginCdScan(L"4.0");
+    cdClassRunning = 1;
+    cdAliasTargets = 1UL << 4;
+    cdfsStatus = STATUS_INSUFFICIENT_RESOURCES;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 1 && cdfsLoads == 1 && dosOwned[2] && Has("CD file system not loaded (c000009a)"),
+          "a failed file system load is logged and the drive keeps its letter");
+    Detach(&hostA);
+    RunScan();
+    cdfsStatus = STATUS_IMAGE_ALREADY_LOADED;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 1 && cdfsLoads == 2 && dosOwned[2], "the next arrival tries the file system again");
+    Detach(&hostA);
+    RunScan();
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdfsLoads == 2, "and no more once it is there");
+    EndCdScan();
+    BeginCdScan(L"4.0");
+    cdClassRunning = 1;
+    cdAliasTargets = 1UL << 4;
+    cdfsStatus = STATUS_INSUFFICIENT_RESOURCES;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    cdfsStatus = STATUS_SUCCESS;
+    cdAliasTargets = 1UL << 5;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 2 && cdfsLoads == 2, "a second drive that needs its own load tries the file system again");
+    EndCdScan();
+    BeginCdScan(L"3.1");
+    cdLoadTargets = 1UL << 4;
+    cdfsType = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!cdfsLoads && dosOwned[2] && Has("CD file system not loaded (c000000d)"),
+          "a Cdfs service that is no file system driver is not loaded");
+    EndCdScan();
+
+    /* no Cdfs service: logged, the drive keeps its letter, tried again */
+    BeginCdScan(L"3.51");
+    cdLoadTargets = 1UL << 4;
+    cdfsMissing = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(!cdfsLoads && dosOwned[2] && Has("CD file system not loaded (c0000034)"),
+          "a missing Cdfs service is logged and the drive keeps its letter");
+    Detach(&hostA);
+    RunScan();
+    cdfsMissing = 0;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdfsLoads == 1 && dosOwned[2], "the service there, the next arrival loads it");
+    EndCdScan();
+
+    /* the drive pulled inside the Cdfs load, after the service's load and
+       after the alias's */
+    for (i = 0; i < 2; i++) {
+        BeginCdScan(L"4.0");
+        cdClassRunning = i;
+        cdLoadTargets = cdAliasTargets = 1UL << 4;
+        cdPullOnCdfs = 1;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(hostA.Inst == NULL && cdfsLoads == 1 && !dosCreated && !Has("no CD class device"),
+              "a drive pulled during the file system's load gets no letter");
+        RunScan();
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdLoads == 1 && cdAliasLoads == i && cdfsLoads == 1 && dosCreated == 1 && dosOwned[2],
+              "the next drive gets the letter without another load");
+        EndCdScan();
+    }
+
+    /* the user's Autorun, as it stands at each load, in NT 4.0's alias */
+    for (i = -1; i < 3; i++) {
+        BeginCdScan(L"4.0");
+        cdClassRunning = 1;
+        cdAutorun = i == 2 ? 1 : i;
+        cdAutorunOdd = i == 2;
+        cdAliasTargets = 1UL << 4;
+        Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdAliasLoads == 1 && cdAliasValues == CdAliasWant() && cdAliasAutorun == (i == 2 ? -1 : i),
+              "the alias has the service's Autorun, and none when the service has none to give");
+        cdAutorunOdd = 0;
+        cdAutorun = i == 1 ? 0 : 1;
+        cdAliasAutorun = -1;
+        cdAliasTargets = 1UL << 5;
+        Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+        RunScan();
+        check(cdAliasLoads == 2 && cdAliasAutorun == cdAutorun, "a later alias takes the value as changed since");
+        EndCdScan();
+    }
+
+    /* an Autorun that cannot be written does not keep the drive away */
+    BeginCdScan(L"4.0");
+    cdClassRunning = cdAutorun = cdAutorunFails = 1;
+    cdAliasTargets = 1UL << 4;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdAliasLoads == 1 && cdAliasAutorun == -1 && dosOwned[2] && !cdAliasDeletes &&
+          Has("CD class alias Autorun status c000009a"), "a failed Autorun write is logged and the alias still loads");
+    EndCdScan();
+
+    /* the slots: a CD drive never in a disk slot, nor a disk in its */
+    BeginCdScan(L"4.0");
+    cdLoadTargets = 1UL << 4;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostA.Inst->Units[0]) == 4, "a CD drive takes the first slot past the disk slots");
+    NewSrb(SRB_FUNCTION_EXECUTE_SCSI, 4, ready, 6, 0, 0);
+    (void)SrbTurn();
+    check((srb.SrbStatus & 0x3F) == SRB_STATUS_SUCCESS, "the CD slot answers its unit");
+    attachType = 0;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostB.Inst->Units[0]) < 4, "a disk beside it takes a disk slot");
+    Detach(&hostB);
+    attachType = 5;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostB.Inst->Units[0]) == 5, "after the classes' scan a second CD drive still gets a slot");
+    EndCdScan();
+
+    /* the four slots past the disks': targets 4 to 7, each served, lettered,
+       answered and registered with the host by its own number */
+    storageService = 2;                 /* a host with the target registration */
+    storagePublishes = storageWithdrawals = 0;
+    BeginCdScan(L"4.0");
+    cdLoadTargets = 0xF0;
+    Attach(&hostA, 2, RDCUCL_OK, RDCUCL_OK);
+    Attach(&hostB, 2, RDCUCL_OK, RDCUCL_OK);
+    RunScan();
+    check(cdLoads == 1 && !cdAliasLoads && cdAddressReads == 4 && dosCreated == 4 &&
+          Has("DOS letter C: assigned to CdRom0") && Has("DOS letter F: assigned to CdRom3"),
+          "one load serves four CD drives, each with its letter");
+    check(storagePublishes == 4 && storageOwners[4] == &functionA && storageOwners[5] == &functionA &&
+          storageOwners[6] == &functionB && storageOwners[7] == &functionB,
+          "each drive's target registered for its own function");
+    for (i = 0; i < 4; i++) {
+        RDCUMS_UNIT *u = &(i < 2 ? &hostA : &hostB)->Inst->Units[i % 2];
+        ULONG was = u->Executes;
+        char line[80];
+
+        sprintf(line, "CdRom%d serves slot %d (SCSI port 2 target %d)", i, 4 + i, 4 + i);
+        check(RdcuMsNsSlot(u) == 4 + i && Has(line), "each drive's slot, target and device agree");
+        NewSrb(SRB_FUNCTION_EXECUTE_SCSI, (UCHAR)(4 + i), ready, 6, 0, 0);
+        (void)SrbTurn();
+        check((srb.SrbStatus & 0x3F) == SRB_STATUS_SUCCESS && u->Executes == was + 1,
+              "a request to targets 4 to 7 reaches that target's drive");
+    }
+    attachType = 0;
+    Attach(&hostC, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostC.Inst->Units[0]) < 4, "four CD drives leave the disks their slots");
+    Detach(&hostC);
+    attachType = 5;
+    Attach(&hostC, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostC.Inst->Units[0]) < 0 && Has("no free slot for a unit of type 5 (4 slots for"),
+          "a fifth CD drive is refused");
+    Detach(&hostC);
+    Detach(&hostA);
+    check(!storageOwners[4] && !storageOwners[5] && storageOwners[6] == &functionB, "and withdrawn with it alone");
+
+    /* a slot of CD drives takes no unit of a third kind */
+    attachType = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostA.Inst->Units[0]) < 0 && Has("no free slot for a unit of type 1 (4 slots for"),
+          "a unit that is neither disk nor CD does not take a CD drive's slot");
+    EndCdScan();
+
+    /* the disk slots full: a further disk gets none of the others */
+    BeginScanPort(0);
+    attachType = 0;
+    Attach(&hostA, 2, RDCUCL_OK, RDCUCL_OK);
+    Attach(&hostB, 2, RDCUCL_OK, RDCUCL_OK);
+    Attach(&hostC, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostC.Inst->Units[0]) < 0 && Has("no free disk slot (RdcUsbStorageMaxDisks=4)"),
+          "a fifth disk is refused, the slots past the disks' left alone");
+    Detach(&hostC);
+    Detach(&hostB);
+    Detach(&hostA);
+
+    /* the slots of a host that does not split them: once the classes have
+       looked, a CD drive has no slot among the disks' */
+    BeginCdScan(L"4.0");
+    UsbScsiSlotCount = UsbScsiDiskSlotCount;
+    UsbScsiDiskSlotCount = 0;
+    attachIdentity = 0x1000;
+    check(UsbScsiSlotCount == 4, "the split keeps the setting's count for the disks");
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(Has("no free disk slot (RdcUsbStorageMaxDisks=4)") && RdcuMsNsSlot(&hostB.Inst->Units[0]) < 0,
+          "without the split a late CD drive is refused as before");
+    Detach(&hostB);
+    attachType = 0;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostB.Inst->Units[0]) >= 0, "and a disk still gets a slot");
+    attachIdentity = 0;
+    EndCdScan();
+}
+
+/* A unit that is neither disk nor CD, in a process of its own: a slot keeps
+   the kind of its first unit, and TestCdClass gives all four to CD drives. */
+static void TestOtherUnit(void)
+{
+    BeginCdScan(L"4.0");
+    attachType = 1;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    RdcuMsNtTurn();
+    check(RdcuMsNsSlot(&hostA.Inst->Units[0]) == 4 && scanRoutine == NULL,
+          "a unit neither disk nor CD takes a free slot past the disks', and no class is loaded for it");
+    attachType = 5;
+    Attach(&hostB, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostB.Inst->Units[0]) == 5, "a CD drive beside it takes the next");
+    Detach(&hostA);
+    attachIdentity = 0x1000;
+    Attach(&hostA, 1, RDCUCL_OK, RDCUCL_OK);
+    check(RdcuMsNsSlot(&hostA.Inst->Units[0]) == 6, "another CD drive does not take the slot it left");
+    attachIdentity = 0;
+    EndCdScan();
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_ARGS(rdcumsntBody)
 {
     if (argc == 2 && strcmp(argv[1], "probe") == 0) {
         TestProbeCache();
+    } else if (argc == 2 && strcmp(argv[1], "other") == 0) {
+        TestBegin();
+        TestOtherUnit();
     } else {
         TestBegin();
         TestRequests();
@@ -5857,6 +6807,7 @@ RDCU_TEST_MAIN_ARGS(rdcumsntBody)
         TestStorageInventory();
         TestEject();
         TestEjectReplug();
+        TestCdClass();
     }
     check(pool == 0, "no memory left");
     check(devices == 1, "the port device alone stands");

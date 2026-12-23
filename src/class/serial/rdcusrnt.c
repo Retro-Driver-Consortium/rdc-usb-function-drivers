@@ -5,9 +5,12 @@
  * \Device\RdcuSerial<n> with the link \DosDevices\COM<m> and its value
  * under HARDWARE\DEVICEMAP\SERIALCOMM, serving the requests of NT's
  * serial.sys (reads and writes under SERIAL_TIMEOUTS, the IOCTL_SERIAL_*
- * set) through the core's upper edge (rdcusrif.h). In the x86 image alone,
- * hosted on NT 3.1 to 4.0 by rdc-winwdm's WDMHOST.SYS (question 708). Its
- * part with no system header is rdcusrnp.c.
+ * set) through the core's upper edge (rdcusrif.h). In the x86 image,
+ * hosted on NT 3.1 to 4.0 by rdc-winwdm's WDMHOST.SYS (question 708), and
+ * on Windows 2000 and later with native Plug and Play children
+ * (rdcusrvw.c); in the amd64 image, for XP x64 and 7 x64, with those
+ * children alone (record 0038, section 13). Its part with no system
+ * header is rdcusrnp.c.
  *
  * WINUSB 1.4's src/nt/src/ntserial.c is the correspondence model (record
  * 0014, question 211): the device and link names (Publish, 584-608), the
@@ -29,14 +32,16 @@
 #include <ntddk.h>
 #include <ntddser.h>
 #include "rdcuclwh.h"
+#include "rdcuclaw.h"
 #include "rdcuclsv.h"
 #include "rdcuclut.h"
 #include "rdcusrwd.h"
+#include "rdcusrid.h"
 #include "rdcusrnp.h"
 #include "rdcusrch.h"
 
-#if !defined(_X86_)
-#error the NT side is built into the x86 image alone (record 0038, question 708)
+#if !RDCUSR_HAS_NT_SIDE
+#error the NT side is built into an image that has it alone (rdcusrwd.h)
 #endif
 
 /* The part with no system header holds ntddser.h's values and layouts as
@@ -134,6 +139,21 @@ NT_SAME(SERIAL_DSR_STATE, AC_MSR_DSR);
 NT_SAME(SERIAL_RI_STATE, AC_MSR_RI);
 NT_SAME(SERIAL_DCD_STATE, AC_MSR_DCD);
 
+/* WOW64 (record 0038, section 13): no buffer of a request this side takes
+   holds a pointer or a field of a pointer's size, so a 32-bit program on
+   XP x64 or 7 x64 sends the bytes a 64-bit one sends, and the side reads
+   each buffer as it is, with no IoIs32bitProcess. Each size is held here,
+   in both images, to the one the 32-bit kit gives (ntddser.h). */
+NT_SAME(sizeof(SERIAL_BAUD_RATE), 4);
+NT_SAME(sizeof(SERIAL_LINE_CONTROL), 3);
+NT_SAME(sizeof(SERIAL_HANDFLOW), 16);
+NT_SAME(sizeof(SERIAL_CHARS), 6);
+NT_SAME(sizeof(SERIAL_TIMEOUTS), 20);
+NT_SAME(sizeof(SERIAL_STATUS), 20);
+NT_SAME(sizeof(SERIAL_COMMPROP), 64);
+NT_SAME(sizeof(SERIALPERF_STATS), 24);
+NT_SAME(sizeof(SERIAL_XOFF_COUNTER), 12);
+
 /* The host kernel header supplies only the statuses used by its stubs. */
 #ifndef STATUS_NOT_SUPPORTED
 #define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
@@ -167,6 +187,32 @@ NT_SAME(SERIAL_DCD_STATE, AC_MSR_DCD);
 #define NT_ULONG(p)     ((ULONG)(ULONG_PTR)(p))
 #define NT_PTR(u)       ((PVOID)(ULONG_PTR)(u))
 
+#define NT_TRACE_CODES 32
+#define NT_TRACE_REQUESTS 12
+#define NT_TRACE_SETTINGS 24
+#define NT_TRACE_WAITS 24
+#define NT_TRACE_PURGES 24
+/* The queue keeps its port in slot 3. Data requests share slot 2 between
+   the trace COM number and the receive count or write failure flag. */
+#define NT_CONTROL_TRACE(i) NT_DONE(i)
+#define NT_RW_TRACE(i)      (NT_ULONG(NT_FAILED(i)) >> 24)
+#define NT_RW_DETAIL(i)     (NT_ULONG(NT_FAILED(i)) & 0xFFFFFFUL)
+#define NT_SET_RW_DETAIL(i, detail) \
+    (NT_FAILED(i) = NT_PTR((NT_RW_TRACE(i) << 24) | (detail)))
+
+typedef char NtTraceRingFits[(RDCUSR_NT_RXRING <= 0xFFFFFFUL) ? 1 : -1];
+
+typedef struct NtIoctlTrace {
+    ULONG Code, Com, In, Out, Size;
+    BOOLEAN Unsupported;
+    UCHAR Input[sizeof(SERIAL_TIMEOUTS)];
+} NT_IOCTL_TRACE;
+
+enum {
+    NT_READ_COUNT, NT_READ_IMMEDIATE, NT_READ_FIRST_BYTE,
+    NT_READ_FIRST_TIMEOUT, NT_READ_TOTAL, NT_READ_INTERVAL
+};
+
 typedef struct NtPort {
     PDEVICE_OBJECT      Self;
     PDEVICE_OBJECT      Fdo;            /* PnP endpoint while a binding or handle holds it */
@@ -191,11 +237,19 @@ typedef struct NtPort {
 
     /* names */
     BOOLEAN             Linked;
-    UCHAR               Pad1[3];
+    BOOLEAN             Mapped;
+    BOOLEAN             LinkCollision;
+    UCHAR               Pad1;
     ULONG               PortIndex;
     ULONG               Com;
     WCHAR               DevName[NT_NAME_CHARS];
     WCHAR               LinkName[NT_NAME_CHARS];
+    WCHAR               Identity[RDCUSR_ID_CHARS];
+    NT_IOCTL_TRACE      IoctlTrace[NT_TRACE_CODES];
+    ULONG               IoctlTraceCount;
+    ULONG               ReadTraceCount, WriteTraceCount, WaitTraceCount;
+    ULONG               SettingTraceCount, CommStatusTraceCount, PurgeTraceCount;
+    ULONG               OpenRxBytes, OpenReadBytes;
 
     /* the settings */
     KEVENT              CtlGate;        /* synchronization: one SET or line change at a time */
@@ -261,6 +315,11 @@ typedef struct NtPort {
 static PDRIVER_OBJECT NtDriver;
 static KSPIN_LOCK NtListLock;
 static NT_PORT *NtList;
+static KEVENT NtNumberLock;
+static WCHAR NtPortTable[255 + sizeof(L"\\RdcUsbSerialPorts") / sizeof(WCHAR)];
+
+#define NtAcquireNumber() RdcuClAwWaitSignal(&NtNumberLock)
+#define NtReleaseNumber() ((void)KeSetEvent(&NtNumberLock, IO_NO_INCREMENT, FALSE))
 
 static void NtDpc(PKDPC Dpc, PVOID Ctx, PVOID A1, PVOID A2);
 
@@ -313,12 +372,136 @@ static ULONG NtWcsLen(const WCHAR *s)
     return n;
 }
 
+static void NtTraceTimeouts(ULONG com, const char *what, ULONG len, ULONG ring,
+                            const RDCUSR_NT_TIMEOUTS *t)
+{
+    RdcuClUtLog(RDCUCL_UT_INFO,
+                "rdcusrnt: COM%u: %s length=%lu ring=%lu ReadIntervalTimeout=%lu ReadTotalTimeoutMultiplier=%lu "
+                "ReadTotalTimeoutConstant=%lu WriteTotalTimeoutMultiplier=%lu WriteTotalTimeoutConstant=%lu",
+                (unsigned)com, what, (unsigned long)len, (unsigned long)ring, t->ReadIntervalTimeout,
+                t->ReadTotalTimeoutMultiplier, t->ReadTotalTimeoutConstant,
+                t->WriteTotalTimeoutMultiplier, t->WriteTotalTimeoutConstant);
+}
+
+static void NtTraceIoctl(const NT_IOCTL_TRACE *t, NTSTATUS status, ULONG_PTR info)
+{
+    static const char hex[] = "0123456789abcdef";
+    char data[3 * 16];
+    ULONG n = t->Size < 16 ? t->Size : 16;
+    ULONG i, at = 0;
+    const UCHAR *b = t->Input;
+    unsigned com = (unsigned)t->Com;
+
+    for (i = 0; i < n; i++) {
+        if (i != 0)
+            data[at++] = ' ';
+        data[at++] = hex[b[i] >> 4];
+        data[at++] = hex[b[i] & 15];
+    }
+    data[at] = 0;
+    RdcuClUtLog(RDCUCL_UT_INFO,
+                "rdcusrnt: COM%u: IOCTL 0x%08lX in=%lu out=%lu status=0x%08lX info=%lu data=%s",
+                com, (unsigned long)t->Code, (unsigned long)t->In, (unsigned long)t->Out,
+                (unsigned long)(ULONG)status, (unsigned long)info, data);
+}
+
+static void NtTraceSetting(ULONG com, ULONG code, const UCHAR *b, ULONG size)
+{
+    if (code == IOCTL_SERIAL_SET_TIMEOUTS && size >= sizeof(SERIAL_TIMEOUTS)) {
+        RdcuClUtLog(RDCUCL_UT_INFO,
+                    "rdcusrnt: COM%u: SET_TIMEOUTS ReadIntervalTimeout=%lu ReadTotalTimeoutMultiplier=%lu "
+                    "ReadTotalTimeoutConstant=%lu WriteTotalTimeoutMultiplier=%lu WriteTotalTimeoutConstant=%lu",
+                    com, (unsigned long)RdcuClUtGet32(b), (unsigned long)RdcuClUtGet32(b + 4),
+                    (unsigned long)RdcuClUtGet32(b + 8), (unsigned long)RdcuClUtGet32(b + 12),
+                    (unsigned long)RdcuClUtGet32(b + 16));
+    } else if (code == IOCTL_SERIAL_SET_WAIT_MASK && size >= sizeof(ULONG)) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: SET_WAIT_MASK mask=0x%08lX",
+                    com, (unsigned long)RdcuClUtGet32(b));
+    } else if (code == IOCTL_SERIAL_SET_HANDFLOW && size >= sizeof(SERIAL_HANDFLOW)) {
+        RdcuClUtLog(RDCUCL_UT_INFO,
+                    "rdcusrnt: COM%u: SET_HANDFLOW ControlHandShake=0x%08lX FlowReplace=0x%08lX "
+                    "XonLimit=%ld XoffLimit=%ld",
+                    com, (unsigned long)RdcuClUtGet32(b), (unsigned long)RdcuClUtGet32(b + 4),
+                    (long)(LONG)RdcuClUtGet32(b + 8), (long)(LONG)RdcuClUtGet32(b + 12));
+    } else if (code == IOCTL_SERIAL_SET_CHARS && size >= sizeof(SERIAL_CHARS)) {
+        RdcuClUtLog(RDCUCL_UT_INFO,
+                    "rdcusrnt: COM%u: SET_CHARS EofChar=0x%02X ErrorChar=0x%02X BreakChar=0x%02X "
+                    "EventChar=0x%02X XonChar=0x%02X XoffChar=0x%02X",
+                    com, (unsigned)b[0], (unsigned)b[1], (unsigned)b[2],
+                    (unsigned)b[3], (unsigned)b[4], (unsigned)b[5]);
+    } else if (code == IOCTL_SERIAL_SET_LINE_CONTROL && size >= sizeof(SERIAL_LINE_CONTROL)) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: SET_LINE_CONTROL StopBits=%u Parity=%u WordLength=%u",
+                    com, (unsigned)b[0], (unsigned)b[1], (unsigned)b[2]);
+    } else if (code == IOCTL_SERIAL_SET_BAUD_RATE && size >= sizeof(SERIAL_BAUD_RATE)) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: SET_BAUD_RATE BaudRate=%lu",
+                    com, (unsigned long)RdcuClUtGet32(b));
+    } else if (code == IOCTL_SERIAL_PURGE && size >= sizeof(ULONG)) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: PURGE mask=0x%08lX",
+                    com, (unsigned long)RdcuClUtGet32(b));
+    } else {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: IOCTL 0x%08lX short input length=%lu",
+                    com, (unsigned long)code, (unsigned long)size);
+    }
+}
+
+/* The host logger queues a line at up to DISPATCH_LEVEL. The completing
+   path owns the IRP here and has released the port and cancel locks. */
+static void NtTraceComplete(PIRP Irp, NTSTATUS status, ULONG_PTR info)
+{
+    static const char *const reasons[] = {
+        "count reached", "immediate timeout mode", "first byte received",
+        "first-byte timeout", "total timeout", "interval timeout"
+    };
+    PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(Irp);
+    unsigned com;
+
+    if (sl->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
+        if (NT_CONTROL_TRACE(Irp) != NULL)
+            NtTraceIoctl((const NT_IOCTL_TRACE *)NT_CONTROL_TRACE(Irp), status, info);
+        if (sl->Parameters.DeviceIoControl.IoControlCode == IOCTL_SERIAL_WAIT_ON_MASK &&
+            NT_PULLED(Irp) != NULL) {
+            ULONG events = info == sizeof(ULONG) ? *(ULONG *)Irp->AssociatedIrp.SystemBuffer : 0;
+            RdcuClUtLog(RDCUCL_UT_INFO,
+                        "rdcusrnt: COM%u: WAIT_ON_MASK completed mask=0x%08lX status=0x%08lX events=0x%08lX",
+                        (unsigned)NT_ULONG(NT_PULLED(Irp)), (unsigned long)NT_ULONG(NT_FAILED(Irp)),
+                        (unsigned long)(ULONG)status, (unsigned long)events);
+        }
+        return;
+    }
+
+    if ((sl->MajorFunction != IRP_MJ_READ && sl->MajorFunction != IRP_MJ_WRITE) ||
+        NT_RW_TRACE(Irp) == 0)
+        return;
+    com = (unsigned)NT_RW_TRACE(Irp);
+    if (sl->MajorFunction == IRP_MJ_READ) {
+        const char *reason = status == STATUS_CANCELLED ? "cancel" :
+            status == STATUS_NO_SUCH_DEVICE ? "device gone" :
+            reasons[NT_ULONG(NT_PULLED(Irp))];
+        if (info == 0)
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: read completed status=0x%08lX bytes=0 ring=%lu reason=%s",
+                        com, (unsigned long)(ULONG)status, (unsigned long)NT_RW_DETAIL(Irp), reason);
+        else
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: read completed status=0x%08lX bytes=%lu reason=%s",
+                        com, (unsigned long)(ULONG)status, (unsigned long)info, reason);
+    } else {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: write completed status=0x%08lX bytes=%lu",
+                    com, (unsigned long)(ULONG)status, (unsigned long)info);
+    }
+}
+
 static NTSTATUS NtDone(PIRP Irp, NTSTATUS s, ULONG_PTR info)
 {
+    NtTraceComplete(Irp, s, info);
     Irp->IoStatus.Status = s;
     Irp->IoStatus.Information = info;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return s;
+}
+
+static void NtCompleteServed(PIRP irp)
+{
+    NtTraceComplete(irp, irp->IoStatus.Status, irp->IoStatus.Information);
+    IoCompleteRequest(irp, IO_SERIAL_INCREMENT);
 }
 
 static void NtCompleteList(LIST_ENTRY *Done)
@@ -330,7 +513,7 @@ static void NtCompleteList(LIST_ENTRY *Done)
     while (!IsListEmpty(Done)) {
         e = RemoveHeadList(Done);
         irp = CONTAINING_RECORD(e, IRP, Tail.Overlay.ListEntry);
-        IoCompleteRequest(irp, IO_SERIAL_INCREMENT);
+        NtCompleteServed(irp);
     }
 }
 
@@ -506,7 +689,10 @@ static VOID NtCancel(PDEVICE_OBJECT Dev, PIRP Irp)
     } else {
         /* still on its list: no ender took it (NtTake) */
         RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
-        info = (ULONG_PTR)NT_DONE(Irp);
+        if (IoGetCurrentIrpStackLocation(Irp)->MajorFunction != IRP_MJ_DEVICE_CONTROL)
+            info = (ULONG_PTR)NT_DONE(Irp);
+        if (IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_READ)
+            NT_SET_RW_DETAIL(Irp, p->RxCount);
         if (p->RdHead == Irp) {
             p->RdHead = NULL;
         }
@@ -546,7 +732,10 @@ static void NtEndOne(NT_PORT *p, PIRP Irp, NTSTATUS s, LIST_ENTRY *Done)
     }
     NtWriteOff(p, Irp);
     Irp->IoStatus.Status = s;
-    Irp->IoStatus.Information = (ULONG_PTR)NT_DONE(Irp);
+    Irp->IoStatus.Information = IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_DEVICE_CONTROL ?
+        0 : (ULONG_PTR)NT_DONE(Irp);
+    if (IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_READ)
+        NT_SET_RW_DETAIL(Irp, p->RxCount);
     InsertTailList(Done, &Irp->Tail.Overlay.ListEntry);
 }
 
@@ -606,6 +795,48 @@ static void NtCtsHold(NT_PORT *p)
     }
 }
 
+/* Feed a read from the ring and record its result when done. Port lock held. */
+static int NtServeRead(NT_PORT *p, PIRP irp, const RDCUSR_NT_PLAN *plan,
+                       ULONG want, ULONG now, ULONG start, ULONG *last)
+{
+    ULONG got = NT_ULONG(NT_DONE(irp));
+    ULONG act = 0;
+    ULONG n = AcRxGet(&p->RxQ, &p->Dcb, &p->Flow,
+                      (AC_U8 *)irp->AssociatedIrp.SystemBuffer + got, want - got, &act);
+    int r;
+
+    if (n != 0) {
+        got += n;
+        p->OpenReadBytes += n;
+        *last = now;
+        p->Kicks |= UCK_RX;
+        NT_DONE(irp) = NT_PTR(got);
+    }
+    if (act & AC_RX_KICK_TX)
+        p->Kicks |= UCK_TX;
+
+    r = RdcuSrNtReadDone(plan, want, got, now, start, *last);
+    if (r == RDCUSR_NT_WAIT)
+        return r;
+
+    irp->IoStatus.Status = (r == RDCUSR_NT_DONE) ? STATUS_SUCCESS : STATUS_TIMEOUT;
+    irp->IoStatus.Information = got;
+    NT_SET_RW_DETAIL(irp, p->RxCount);
+    if (NT_RW_TRACE(irp) != 0 && got < want) {
+        unsigned reason;
+        if (plan->Mode == RDCUSR_NT_RD_NOW)
+            reason = NT_READ_IMMEDIATE;
+        else if (plan->Mode == RDCUSR_NT_RD_FIRST)
+            reason = r == RDCUSR_NT_DONE ? NT_READ_FIRST_BYTE : NT_READ_FIRST_TIMEOUT;
+        else if (plan->Total != 0 && ((now - start) & 0xFFFFFFFFUL) >= plan->Total)
+            reason = NT_READ_TOTAL;
+        else
+            reason = NT_READ_INTERVAL;
+        NT_PULLED(irp) = NT_PTR(reason);
+    }
+    return r;
+}
+
 /* Everything that may have become due: the head read fed from the ring
    and ended when done, the head write begun or ended, the wait on a mask
    answered. Returns the ms to the nearest deadline (RDCUSR_NT_MAXULONG
@@ -618,8 +849,6 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
     while (!IsListEmpty(&p->ReadQ)) {
         PIRP irp = CONTAINING_RECORD(p->ReadQ.Flink, IRP, Tail.Overlay.ListEntry);
         ULONG want = IoGetCurrentIrpStackLocation(irp)->Parameters.Read.Length;
-        ULONG got, n, act = 0;
-        int r;
 
         if (p->RdHead != irp) {
             p->RdHead = irp;
@@ -628,20 +857,8 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
             p->RdLast = now;
             NT_DONE(irp) = NT_PTR(0);
         }
-        got = NT_ULONG(NT_DONE(irp));
-        n = AcRxGet(&p->RxQ, &p->Dcb, &p->Flow, (AC_U8 *)irp->AssociatedIrp.SystemBuffer + got, want - got, &act);
-        if (n != 0) {
-            got += n;
-            p->RdLast = now;
-            p->Kicks |= UCK_RX;
-            NT_DONE(irp) = NT_PTR(got);
-        }
-        if (act & AC_RX_KICK_TX) {
-            p->Kicks |= UCK_TX;
-        }
-        r = RdcuSrNtReadDone(&p->RdPlan, want, got, now, p->RdStart, p->RdLast);
-        if (r == RDCUSR_NT_WAIT) {
-            d = RdcuSrNtReadDue(&p->RdPlan, got, now, p->RdStart, p->RdLast);
+        if (NtServeRead(p, irp, &p->RdPlan, want, now, p->RdStart, &p->RdLast) == RDCUSR_NT_WAIT) {
+            d = RdcuSrNtReadDue(&p->RdPlan, NT_ULONG(NT_DONE(irp)), now, p->RdStart, p->RdLast);
             if (d < due) {
                 due = d;
             }
@@ -652,8 +869,6 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
         }
         RemoveEntryList(&irp->Tail.Overlay.ListEntry);
         p->RdHead = NULL;
-        irp->IoStatus.Status = (r == RDCUSR_NT_DONE) ? STATUS_SUCCESS : STATUS_TIMEOUT;
-        irp->IoStatus.Information = got;
         InsertTailList(Done, &irp->Tail.Overlay.ListEntry);
     }
 
@@ -694,12 +909,12 @@ static ULONG NtServe(NT_PORT *p, LIST_ENTRY *Done, ULONG now)
             p->WrTotal = RdcuSrNtWriteTotal(&p->To, len);
             NT_DONE(irp) = NT_PTR(0);
             NT_PULLED(irp) = NT_PTR(0);
-            NT_FAILED(irp) = NT_PTR(0);
+            NT_SET_RW_DETAIL(irp, 0);
         }
         sent = NT_ULONG(NT_DONE(irp));
         if (sent >= len) {
             s = STATUS_SUCCESS;
-        } else if (NT_ULONG(NT_FAILED(irp)) != 0) {
+        } else if (NT_RW_DETAIL(irp) != 0) {
             s = STATUS_IO_DEVICE_ERROR;
         } else if (p->WrTotal != 0 && ((now - p->WrStart) & 0xFFFFFFFFUL) >= p->WrTotal) {
             s = STATUS_TIMEOUT;
@@ -861,6 +1076,7 @@ static void NtRxEvents(NT_PORT *p, AC_U32 before, AC_U32 ev)
 {
     AC_U32 threshold = p->RxSize * 4 / 5;
 
+    p->OpenRxBytes += p->RxCount - before;
     if (before <= threshold && p->RxCount > threshold) {
         ev |= RDCUSR_NT_EV_RX80FULL;
     }
@@ -1119,7 +1335,7 @@ static void NtTxDone(void *ctx, unsigned long run, unsigned long sent, unsigned 
         if (!p->PullOrphan && p->PullIrp != NULL && p->PullIrp == p->WrHead) {
             NT_DONE(p->WrHead) = NT_PTR(NT_ULONG(NT_DONE(p->WrHead)) + credit);
             if (sent < p->PullPrefix + p->PullData) {
-                NT_FAILED(p->WrHead) = NT_PTR(1);
+                NT_SET_RW_DETAIL(p->WrHead, 1);
             }
         }
         p->TxStat += credit;
@@ -1412,6 +1628,15 @@ static NTSTATUS NtCreate(NT_PORT *p, PDEVICE_OBJECT Dev, PIRP Irp)
         return NtDone(Irp, STATUS_ACCESS_DENIED, 0);  /* serial ports are exclusive */
     }
     p->Open = TRUE;
+    p->IoctlTraceCount = 0;
+    p->ReadTraceCount = 0;
+    p->WriteTraceCount = 0;
+    p->WaitTraceCount = 0;
+    p->SettingTraceCount = 0;
+    p->CommStatusTraceCount = 0;
+    p->PurgeTraceCount = 0;
+    p->OpenRxBytes = 0;
+    p->OpenReadBytes = 0;
     gen = p->Gen;
     NtFresh(p);
     KeReleaseSpinLock(&p->Lock, irql);
@@ -1459,6 +1684,8 @@ static NTSTATUS NtCreate(NT_PORT *p, PDEVICE_OBJECT Dev, PIRP Irp)
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrnt: COM%u: the default settings were not taken, %08lx\n",
                     (unsigned)p->Com, (unsigned long)s);
     }
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: open",
+                (unsigned)p->Com);
     return NtDone(Irp, STATUS_SUCCESS, 0);
 }
 
@@ -1480,7 +1707,7 @@ static NTSTATUS NtCleanup(NT_PORT *p, PIRP Irp)
 static NTSTATUS NtClose(NT_PORT *p, PIRP Irp)
 {
     KIRQL irql;
-    ULONG a;
+    ULONG a, com, received, read;
     BOOLEAN entered = FALSE, session, brk;
 
     /* a close during the detach waits for Left (record 0038, section 2) */
@@ -1520,6 +1747,9 @@ static NTSTATUS NtClose(NT_PORT *p, PIRP Irp)
         (void)RdcuSrClose(p->Core, RDCUSR_RUN_NONE);
     }
     KeAcquireSpinLock(&p->Lock, &irql);
+    com = p->Com;
+    received = p->OpenRxBytes;
+    read = p->OpenReadBytes;
     p->Session = FALSE;
     p->Open = FALSE;
     if (p->Admit == NT_ADMIT_NONE) {
@@ -1529,6 +1759,9 @@ static NTSTATUS NtClose(NT_PORT *p, PIRP Irp)
     if (entered) {
         NtExit(p);
     }
+    if (session)
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: close received=%lu read=%lu",
+                    (unsigned)com, (unsigned long)received, (unsigned long)read);
     return NtDone(Irp, STATUS_SUCCESS, 0);
 }
 
@@ -1536,30 +1769,76 @@ static NTSTATUS NtClose(NT_PORT *p, PIRP Irp)
 /* Reads and writes                                                   */
 /* ------------------------------------------------------------------ */
 
+/* XOFF counters can still be in WriteQ or already owned by the DPC. */
+static BOOLEAN NtCounterPending(const NT_PORT *p)
+{
+    PLIST_ENTRY e;
+
+    if (p->XoffIrp != NULL)
+        return TRUE;
+    for (e = p->WriteQ.Flink; e != &p->WriteQ; e = e->Flink) {
+        PIRP irp = CONTAINING_RECORD(e, IRP, Tail.Overlay.ListEntry);
+        if (IoGetCurrentIrpStackLocation(irp)->MajorFunction == IRP_MJ_DEVICE_CONTROL)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static NTSTATUS NtReadWrite(NT_PORT *p, PIRP Irp, BOOLEAN rd)
 {
     PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(Irp);
     ULONG len = rd ? sl->Parameters.Read.Length : sl->Parameters.Write.Length;
     KIRQL irql;
     BOOLEAN queued;
+    ULONG com = 0, ring = 0;
+    ULONG *count = rd ? &p->ReadTraceCount : &p->WriteTraceCount;
+    RDCUSR_NT_TIMEOUTS timeouts;
 
-    if (len == 0) {
-        return NtDone(Irp, STATUS_SUCCESS, 0);
-    }
     NT_DONE(Irp) = NT_PTR(0);
-    NT_PULLED(Irp) = NT_PTR(0);
+    NT_PULLED(Irp) = NT_PTR(NT_READ_COUNT);
     NT_FAILED(Irp) = NT_PTR(0);
     KeAcquireSpinLock(&p->Lock, &irql);
-    if (!p->Session || p->Gone) {
-        KeReleaseSpinLock(&p->Lock, irql);
-        return NtDone(Irp, STATUS_NO_SUCH_DEVICE, 0);
+    if (rd) {
+        ring = p->RxCount;
+        NT_FAILED(Irp) = NT_PTR(ring);
     }
-    if (p->Cleaned) {
+    if (RdcuClUtLevel >= RDCUCL_UT_INFO && p->Open && p->Com != 0 &&
+        *count < NT_TRACE_REQUESTS) {
+        (*count)++;
+        com = p->Com;
+        NT_FAILED(Irp) = NT_PTR((com << 24) | ring);
+        timeouts = p->To;
+    }
+    if (len == 0 || !p->Session || p->Gone || p->Cleaned) {
+        NTSTATUS status = len == 0 ? STATUS_SUCCESS :
+            (!p->Session || p->Gone ? STATUS_NO_SUCH_DEVICE : STATUS_CANCELLED);
         KeReleaseSpinLock(&p->Lock, irql);
-        return NtDone(Irp, STATUS_CANCELLED, 0);
+        return NtDone(Irp, status, 0);
+    }
+    if (rd && IsListEmpty(&p->ReadQ) && !Irp->Cancel) {
+        RDCUSR_NT_PLAN plan;
+        ULONG now = RdcuClClockMs(), last = now;
+
+        RdcuSrNtReadPlan(&p->To, len, &plan);
+        if (RdcuSrNtReadDone(&plan, len, ring, now, now, now) == RDCUSR_NT_DONE &&
+            !NtCounterPending(p)) {
+            BOOLEAN kick;
+
+            (void)NtServeRead(p, Irp, &plan, len, now, now, &last);
+            kick = (BOOLEAN)(p->Kicks != 0);
+            KeReleaseSpinLock(&p->Lock, irql);
+            if (com != 0)
+                NtTraceTimeouts(com, "read inline", len, ring, &timeouts);
+            if (kick)
+                NtPoke(p);
+            NtCompleteServed(Irp);
+            return STATUS_SUCCESS;
+        }
     }
     queued = NtQueue(p, Irp, rd ? &p->ReadQ : &p->WriteQ);
     KeReleaseSpinLock(&p->Lock, irql);
+    if (queued && com != 0)
+        NtTraceTimeouts(com, rd ? "read queued" : "write queued", len, ring, &timeouts);
     if (!queued)
         (void)NtDone(Irp, STATUS_CANCELLED, 0);
     NtPoke(p);
@@ -1593,6 +1872,92 @@ static BOOLEAN NtReads(ULONG code)
     }
 }
 
+/* Claim the first occurrence before the buffered IOCTL can write its
+   answer. The file holds the binding while a traced IRP is outstanding. */
+static void NtRememberIoctl(NT_PORT *p, PIRP Irp, ULONG code, ULONG inLen, ULONG outLen)
+{
+    ULONG at, com = 0, limit = code == IOCTL_SERIAL_SET_TIMEOUTS ? sizeof(SERIAL_TIMEOUTS) : 16;
+    KIRQL irql;
+    const void *buf = Irp->AssociatedIrp.SystemBuffer;
+
+    NT_CONTROL_TRACE(Irp) = NULL;
+    if (RdcuClUtLevel < RDCUCL_UT_INFO)
+        return;
+    KeAcquireSpinLock(&p->Lock, &irql);
+    if (p->Open && p->Com != 0) {
+        switch (code) {
+        case IOCTL_SERIAL_SET_TIMEOUTS:
+        case IOCTL_SERIAL_SET_WAIT_MASK:
+        case IOCTL_SERIAL_SET_HANDFLOW:
+        case IOCTL_SERIAL_SET_CHARS:
+        case IOCTL_SERIAL_SET_LINE_CONTROL:
+        case IOCTL_SERIAL_SET_BAUD_RATE:
+            if (p->SettingTraceCount < NT_TRACE_SETTINGS) {
+                p->SettingTraceCount++;
+                com = p->Com;
+            }
+            break;
+        case IOCTL_SERIAL_PURGE:
+            if (p->PurgeTraceCount < NT_TRACE_PURGES) {
+                p->PurgeTraceCount++;
+                com = p->Com;
+            }
+            break;
+        }
+    }
+    for (at = 0; at < p->IoctlTraceCount; at++) {
+        if (p->IoctlTrace[at].Code == code)
+            break;
+    }
+    if (at == p->IoctlTraceCount && at < NT_TRACE_CODES && p->Open && p->Com != 0) {
+        NT_IOCTL_TRACE *t = &p->IoctlTrace[p->IoctlTraceCount++];
+        t->Code = code;
+        t->Com = p->Com;
+        t->In = inLen;
+        t->Out = outLen;
+        t->Unsupported = FALSE;
+        t->Size = buf != NULL && (code & 3) != METHOD_NEITHER ? inLen : 0;
+        if (t->Size > limit)
+            t->Size = limit;
+        NtCopy(t->Input, buf, t->Size);
+        NT_CONTROL_TRACE(Irp) = t;
+    }
+    KeReleaseSpinLock(&p->Lock, irql);
+    if (com != 0)
+        NtTraceSetting(com, code, (const UCHAR *)buf, buf != NULL ? inLen : 0);
+}
+
+static void NtLogUnsupported(NT_PORT *p, ULONG code)
+{
+    KIRQL irql;
+    ULONG at, com = 0;
+
+    if (RdcuClUtLevel < RDCUCL_UT_INFO)
+        return;
+    KeAcquireSpinLock(&p->Lock, &irql);
+    for (at = 0; at < p->IoctlTraceCount; at++) {
+        NT_IOCTL_TRACE *t = &p->IoctlTrace[at];
+        if (t->Code == code) {
+            if (!t->Unsupported && p->Session && p->Admit == NT_ADMIT_OPEN) {
+                t->Unsupported = TRUE;
+                com = t->Com;
+            }
+            break;
+        }
+    }
+    KeReleaseSpinLock(&p->Lock, irql);
+    if (com != 0)
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: unsupported IOCTL 0x%08lX",
+                    (unsigned)com, (unsigned long)code);
+}
+
+static NTSTATUS NtIoctlSettingDone(NT_PORT *p, PIRP Irp, ULONG code, NTSTATUS status)
+{
+    if (status == STATUS_NOT_SUPPORTED)
+        NtLogUnsupported(p, code);
+    return NtDone(Irp, status, 0);
+}
+
 static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
 {
     PIO_STACK_LOCATION sl = IoGetCurrentIrpStackLocation(Irp);
@@ -1602,7 +1967,11 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     void *buf = Irp->AssociatedIrp.SystemBuffer;
     LIST_ENTRY done;
     KIRQL irql;
-    ULONG v;
+    ULONG v, waitCom, waitMask;
+
+    NT_PULLED(Irp) = NULL;              /* the wait trace's COM number */
+    NT_FAILED(Irp) = NULL;              /* the wait trace's mask */
+    NtRememberIoctl(p, Irp, code, inLen, outLen);
 
 #define NEED_IN(n)  if (inLen < (n)) return NtDone(Irp, STATUS_BUFFER_TOO_SMALL, 0)
 #define NEED_OUT(n) if (outLen < (n)) return NtDone(Irp, STATUS_BUFFER_TOO_SMALL, 0)
@@ -1617,7 +1986,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     switch (code) {
     case IOCTL_SERIAL_SET_BAUD_RATE:
         NEED_IN(sizeof(SERIAL_BAUD_RATE));
-        return NtDone(Irp, NtSet(p, NT_SET_BAUD, buf), 0);
+        return NtIoctlSettingDone(p, Irp, code, NtSet(p, NT_SET_BAUD, buf));
     case IOCTL_SERIAL_GET_BAUD_RATE:
         NEED_OUT(sizeof(SERIAL_BAUD_RATE));
         KeAcquireSpinLock(&p->Lock, &irql);
@@ -1626,7 +1995,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         return NtDone(Irp, STATUS_SUCCESS, sizeof(SERIAL_BAUD_RATE));
     case IOCTL_SERIAL_SET_LINE_CONTROL:
         NEED_IN(sizeof(SERIAL_LINE_CONTROL));
-        return NtDone(Irp, NtSet(p, NT_SET_LINE, buf), 0);
+        return NtIoctlSettingDone(p, Irp, code, NtSet(p, NT_SET_LINE, buf));
     case IOCTL_SERIAL_GET_LINE_CONTROL:
         NEED_OUT(sizeof(SERIAL_LINE_CONTROL));
         KeAcquireSpinLock(&p->Lock, &irql);
@@ -1635,7 +2004,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         return NtDone(Irp, STATUS_SUCCESS, sizeof(SERIAL_LINE_CONTROL));
     case IOCTL_SERIAL_SET_HANDFLOW:
         NEED_IN(sizeof(SERIAL_HANDFLOW));
-        return NtDone(Irp, NtSet(p, NT_SET_FLOW, buf), 0);
+        return NtIoctlSettingDone(p, Irp, code, NtSet(p, NT_SET_FLOW, buf));
     case IOCTL_SERIAL_GET_HANDFLOW:
         NEED_OUT(sizeof(SERIAL_HANDFLOW));
         KeAcquireSpinLock(&p->Lock, &irql);
@@ -1644,7 +2013,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         return NtDone(Irp, STATUS_SUCCESS, sizeof(SERIAL_HANDFLOW));
     case IOCTL_SERIAL_SET_CHARS:
         NEED_IN(sizeof(SERIAL_CHARS));
-        return NtDone(Irp, NtSet(p, NT_SET_CHARS, buf), 0);
+        return NtIoctlSettingDone(p, Irp, code, NtSet(p, NT_SET_CHARS, buf));
     case IOCTL_SERIAL_GET_CHARS:
         NEED_OUT(sizeof(SERIAL_CHARS));
         KeAcquireSpinLock(&p->Lock, &irql);
@@ -1703,6 +2072,7 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_GET_COMMSTATUS: {
         RDCUSR_NT_STATUS *st = (RDCUSR_NT_STATUS *)buf;
         PLIST_ENTRY e;
+        ULONG com = 0;
         NEED_OUT(sizeof(SERIAL_STATUS));
         NtZero(st, sizeof(*st));
         KeAcquireSpinLock(&p->Lock, &irql);
@@ -1719,7 +2089,17 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         }
         st->EofReceived = (UCHAR)((p->Flow.Status & AC_fEof) != 0);
         st->WaitForImmediate = (UCHAR)((p->Flow.Status & AC_fTximmed) != 0);
+        if (RdcuClUtLevel >= RDCUCL_UT_INFO && p->Com != 0 &&
+            p->CommStatusTraceCount < NT_TRACE_REQUESTS) {
+            p->CommStatusTraceCount++;
+            com = p->Com;
+        }
         KeReleaseSpinLock(&p->Lock, irql);
+        if (com != 0)
+            RdcuClUtLog(RDCUCL_UT_INFO,
+                        "rdcusrnt: COM%u: GET_COMMSTATUS AmountInInQueue=%lu AmountInOutQueue=%lu HoldReasons=0x%08lX",
+                        (unsigned)com, (unsigned long)st->AmountInInQueue,
+                        (unsigned long)st->AmountInOutQueue, (unsigned long)st->HoldReasons);
         return NtDone(Irp, STATUS_SUCCESS, sizeof(SERIAL_STATUS));
     }
     case IOCTL_SERIAL_IMMEDIATE_CHAR:
@@ -1777,8 +2157,19 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         NtCompleteList(&done);
         return NtDone(Irp, STATUS_SUCCESS, 0);
     case IOCTL_SERIAL_WAIT_ON_MASK:
-        NEED_OUT(sizeof(ULONG));
         KeAcquireSpinLock(&p->Lock, &irql);
+        waitCom = 0;
+        waitMask = p->WaitMask;
+        if (RdcuClUtLevel >= RDCUCL_UT_INFO && p->WaitTraceCount < NT_TRACE_WAITS) {
+            p->WaitTraceCount++;
+            waitCom = p->Com;
+            NT_PULLED(Irp) = NT_PTR(waitCom);
+            NT_FAILED(Irp) = NT_PTR(waitMask);
+        }
+        if (outLen < sizeof(ULONG)) {
+            KeReleaseSpinLock(&p->Lock, irql);
+            return NtDone(Irp, STATUS_BUFFER_TOO_SMALL, 0);
+        }
         if (p->Cleaned) {
             KeReleaseSpinLock(&p->Lock, irql);
             return NtDone(Irp, STATUS_CANCELLED, 0);
@@ -1794,6 +2185,9 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         }
         p->WaitIrp = Irp;
         KeReleaseSpinLock(&p->Lock, irql);
+        if (waitCom != 0)
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: WAIT_ON_MASK queued mask=0x%08lX",
+                        (unsigned)waitCom, (unsigned long)waitMask);
         NtPoke(p);
         return STATUS_PENDING;
     case IOCTL_SERIAL_GET_PROPERTIES:
@@ -1877,7 +2271,6 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
         NEED_IN(sizeof(*xc));
         if (xc->Counter <= 0)
             return NtDone(Irp, STATUS_INVALID_PARAMETER, 0);
-        NT_DONE(Irp) = NT_PTR(0);
         KeAcquireSpinLock(&p->Lock, &irql);
         if (p->Cleaned) {
             KeReleaseSpinLock(&p->Lock, irql);
@@ -1898,8 +2291,10 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
     case IOCTL_SERIAL_SET_QUEUE_SIZE:
     case IOCTL_SERIAL_RESET_DEVICE:
     case IOCTL_SERIAL_SET_FIFO_CONTROL:
+        NtLogUnsupported(p, code);
         return NtDone(Irp, STATUS_SUCCESS, 0);  /* as WINUSB 1.4 (1100-1106, 1118-1119) */
     default:
+        NtLogUnsupported(p, code);
         return NtDone(Irp, STATUS_INVALID_PARAMETER, 0);
     }
 #undef NEED_IN
@@ -1910,10 +2305,54 @@ static NTSTATUS NtIoctl(NT_PORT *p, PIRP Irp)
 /* The side table (rdcusrwd.h)                                        */
 /* ------------------------------------------------------------------ */
 
-static long NtBegin(void *Driver)
+static BOOLEAN NtMissingKey(NTSTATUS status)
 {
+    return (BOOLEAN)(status == STATUS_OBJECT_NAME_NOT_FOUND ||
+                     status == STATUS_OBJECT_PATH_NOT_FOUND);
+}
+
+static WCHAR NtUpper(WCHAR c)
+{
+    return (WCHAR)(c >= L'a' && c <= L'z' ? c - (L'a' - L'A') : c);
+}
+
+static long NtBegin(void *Driver, const void *RegistryPath)
+{
+    const UNICODE_STRING *path = (const UNICODE_STRING *)RegistryPath;
+    static const WCHAR host[] = L"WDMHOST";
+    static const WCHAR suffix[] = L"\\RdcUsbSerialPorts";
+    const WCHAR *service = NULL;
+    ULONG chars = 0, start = 0, end, i;
+
+    if (path != NULL && path->Buffer != NULL) {
+        chars = path->Length / sizeof(WCHAR);
+        service = path->Buffer;
+        for (end = 0; end < chars; end++) {
+            if (service[end] != L'\\')
+                continue;
+            if (end - start == sizeof(host) / sizeof(WCHAR) - 1) {
+                for (i = 0; i < end - start && NtUpper(service[start + i]) == host[i]; i++) {
+                }
+                if (i == end - start) {
+                    service = host;
+                    chars = i;
+                    start = 0;
+                    break;
+                }
+            }
+            start = end + 1;
+        }
+    }
+    NtPortTable[0] = 0;
+    if (chars > start && chars - start <= 255) {
+        chars -= start;
+        NtCopy(NtPortTable, service + start, chars * sizeof(WCHAR));
+        NtCopy(NtPortTable + chars, suffix, sizeof(suffix));
+    }
+
     NtDriver = (PDRIVER_OBJECT)Driver;
     KeInitializeSpinLock(&NtListLock);
+    KeInitializeEvent(&NtNumberLock, SynchronizationEvent, TRUE);
     NtList = NULL;
     return 0;
 }
@@ -2049,37 +2488,180 @@ static NT_PORT *NtGetDevice(BOOLEAN native)
     return p;
 }
 
-/* The link COMm at the lowest free m from MinPort and the SERIALCOMM value
-   (WINUSB 1.4's Publish, 584-608). PASSIVE_LEVEL. */
+/* Registry value names are case insensitive. */
+static BOOLEAN NtSameName(const WCHAR *left, const WCHAR *right)
+{
+    while (*left && NtUpper(*left) == NtUpper(*right)) {
+        left++;
+        right++;
+    }
+    return (BOOLEAN)(*left == *right);
+}
+
+/* NtNumberLock keeps identity claims intact. NtListLock protects the list
+   while it is searched, including devices being created by other arrivals. */
+static void NtClaimIdentity(NT_PORT *p)
+{
+    static const WCHAR hex[] = L"0123456789ABCDEF";
+    ULONG suffix = 0;
+    NT_PORT *other;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&NtListLock, &irql);
+    for (other = NtList; other != NULL; ) {
+        if (other != p && NtSameName(p->Identity, other->Identity)) {
+            ULONG i, value = ++suffix;
+            for (i = RDCUSR_ID_CHARS - 1; i > RDCUSR_ID_BASE; value >>= 4)
+                p->Identity[--i] = hex[value & 15];
+            p->Identity[RDCUSR_ID_CHARS - 1] = 0;
+            other = NtList;
+        } else {
+            other = other->Next;
+        }
+    }
+    KeReleaseSpinLock(&NtListLock, irql);
+}
+
+typedef struct NtNumberScan {
+    AC_PORT_CHOICE Choice;
+    WCHAR Identity[RDCUSR_ID_CHARS];
+    BOOLEAN KeepScan;
+    BOOLEAN LiveScan;
+    BOOLEAN Mapped;
+    BOOLEAN Collided;
+    const WCHAR *DeviceName;
+} NT_NUMBER_SCAN;
+
+static NTSTATUS NTAPI NtScanNumber(PWSTR name, ULONG type, PVOID data, ULONG bytes,
+                                  PVOID context, PVOID entry)
+{
+    NT_NUMBER_SCAN *scan;
+    const WCHAR *wide;
+    char com[AC_COM_NAME_BYTES];
+    ULONG i, chars;
+
+    if (name == NULL || type != REG_SZ)
+        return STATUS_SUCCESS;
+    scan = (NT_NUMBER_SCAN *)context;
+    wide = (const WCHAR *)data;
+    (void)entry;
+    /* This value will be overwritten when this device is published.
+       The symbolic link still guards a name that is in use. */
+    if (scan->DeviceName != NULL && NtSameName(scan->DeviceName, name))
+        return STATUS_SUCCESS;
+    if (bytes % sizeof(WCHAR) || bytes > sizeof(com) * sizeof(WCHAR))
+        return STATUS_SUCCESS;
+    chars = bytes / sizeof(WCHAR);
+    if (chars < 5 || wide[chars - 1] != 0)
+        return STATUS_SUCCESS;
+    for (i = 0; i + 1 < chars; i++) {
+        if (wide[i] == 0 || wide[i] > 127)
+            return STATUS_SUCCESS;
+        com[i] = (char)wide[i];
+    }
+    com[i] = 0;
+    if (scan->DeviceName == NULL && scan->Identity[0] != 0 && NtSameName(scan->Identity, name))
+        scan->Choice.Kept = AcParsePortName(com, chars);
+    else
+        AcNotePortName(&scan->Choice, com, chars, 0);
+    return STATUS_SUCCESS;
+}
+
+static BOOLEAN NtScanTable(ULONG root, PWSTR path, PRTL_QUERY_REGISTRY_TABLE query,
+                           NT_NUMBER_SCAN *scan)
+{
+    NTSTATUS status = RtlQueryRegistryValues(root, path, query, scan, NULL);
+
+    if (NT_SUCCESS(status) || NtMissingKey(status))
+        return TRUE;
+    RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrnt: COM registry scan %lu failed, status %08lx\n",
+                root, (ULONG)status);
+    return FALSE;
+}
+
+static void NtLogArrival(const WCHAR *id, ULONG kept, ULONG chosen, BOOLEAN collided,
+                         const RDCUSR_ID_TRACE *trace)
+{
+    char identity[RDCUSR_ID_CHARS];
+    char line[4 * RDCUSR_ID_TEXT + RDCUCL_UT_LINE];
+    ULONG i;
+
+    if (RdcuClUtLevel < RDCUCL_UT_INFO)
+        return;
+    for (i = 0; id[i] != 0; i++)
+        identity[i] = (char)id[i];
+    identity[i] = 0;
+    RdcuClUtFormat(line, sizeof(line),
+                   "rdcusrnt: identity \"%s\", kept %u, chosen %u, link collision %s, "
+                   "source %s, LocationInformation \"%s\", instance \"%s\", hashed instance \"%s\", serial \"%s\"",
+                   identity, (unsigned)kept, (unsigned)chosen, collided ? "yes" : "no",
+                   trace->Source, trace->Location[0] ? trace->Location : "none",
+                   trace->Instance[0] ? trace->Instance : "none",
+                   trace->Route[0] ? trace->Route : "none",
+                   trace->Serial[0] ? trace->Serial : "none");
+    (void)RdcuClLogLine(line);
+}
+
+/* The number lock covers the claim and both scans through publication. */
+static void NtScanArrival(NT_PORT *p, NT_NUMBER_SCAN *scan)
+{
+    RTL_QUERY_REGISTRY_TABLE query[2];
+
+    NtCopy(p->Identity, scan->Identity, (NtWcsLen(scan->Identity) + 1) * sizeof(WCHAR));
+    if (p->Identity[0] != 0)
+        NtClaimIdentity(p);
+    NtCopy(scan->Identity, p->Identity, (NtWcsLen(p->Identity) + 1) * sizeof(WCHAR));
+    NtZero(query, sizeof(query));
+    query[0].QueryRoutine = NtScanNumber;
+    query[0].Flags = RTL_QUERY_REGISTRY_NOEXPAND;
+    scan->KeepScan = (BOOLEAN)(NtPortTable[0] != 0 &&
+        NtScanTable(RTL_REGISTRY_SERVICES, NtPortTable, query, scan));
+    scan->DeviceName = p->DevName;
+    scan->LiveScan = NtScanTable(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", query, scan);
+}
+
+/* Publish the COM link and the live map. PASSIVE_LEVEL. */
 static NTSTATUS NtPublish(NT_PORT *p, AC_PORT_CHOICE *choice, ULONG *number)
 {
     UNICODE_STRING link, dev;
-    WCHAR com[8];
+    WCHAR com[AC_COM_NAME_BYTES];
     NTSTATUS st = STATUS_OBJECT_NAME_COLLISION;
-    ULONG m;
+    ULONG m, previousCom;
+    KIRQL irql;
 
+    p->LinkCollision = FALSE;
     RtlInitUnicodeString(&dev, p->DevName);
     while ((m = AcChoosePort(choice)) != 0) {
         NtName(p->LinkName, L"\\DosDevices\\COM", m);
         RtlInitUnicodeString(&link, p->LinkName);
+        KeAcquireSpinLock(&p->Lock, &irql);
+        previousCom = p->Com;
+        p->Com = m;
+        KeReleaseSpinLock(&p->Lock, irql);
         st = IoCreateSymbolicLink(&link, &dev);
-        if (NT_SUCCESS(st)) {
+        if (NT_SUCCESS(st))
             break;
-        }
+        KeAcquireSpinLock(&p->Lock, &irql);
+        p->Com = previousCom;
+        KeReleaseSpinLock(&p->Lock, irql);
         if (st != STATUS_OBJECT_NAME_COLLISION)
-            return st;
+            break;
+        p->LinkCollision = TRUE;
         AcNotePortNumber(choice, m, 0);
-        choice->Kept = 0;
+        if (p->Fdo != NULL)
+            choice->Kept = 0;
     }
     if (!NT_SUCCESS(st)) {
         RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrnt: no free COM name from COM%u\n", (unsigned)choice->Minimum);
         return st;
     }
-    p->Com = m;
     p->Linked = TRUE;
     NtName(com, L"COM", m);
-    (void)RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", p->DevName, REG_SZ, com,
-                                (NtWcsLen(com) + 1) * sizeof(WCHAR));
+    st = RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", p->DevName, REG_SZ, com,
+                               (NtWcsLen(com) + 1) * sizeof(WCHAR));
+    p->Mapped = (BOOLEAN)(NT_SUCCESS(st) != 0);
+    RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: SERIALCOMM write status %08lx\n",
+                (unsigned)m, (unsigned long)st);
     RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u serves serial channel %lu\n",
                 (unsigned)m, (unsigned long)p->PortIndex);
     *number = m;
@@ -2090,17 +2672,28 @@ static void NtUnpublish(NT_PORT *p)
 {
     UNICODE_STRING link;
 
+    NtAcquireNumber();
+    p->Identity[0] = 0;
     if (!p->Linked) {
+        NtReleaseNumber();
         return;
     }
     RtlInitUnicodeString(&link, p->LinkName);
     (void)IoDeleteSymbolicLink(&link);
-    (void)RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", p->DevName);
+    if (p->Mapped) {
+        NTSTATUS status = RtlDeleteRegistryValue(RTL_REGISTRY_DEVICEMAP, L"SERIALCOMM", p->DevName);
+        if (!NT_SUCCESS(status) && !NtMissingKey(status))
+            RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: COM%u: SERIALCOMM delete status %08lx\n",
+                        (unsigned)p->Com, (unsigned long)status);
+        p->Mapped = FALSE;
+    }
     p->Linked = FALSE;
+    NtReleaseNumber();
 }
 
 static NTSTATUS NtActivate(const RDCUSR_PORT_INFO *Info, AC_PORT_CHOICE *Choice,
-                           PDEVICE_OBJECT Fdo, const WCHAR *Name, ULONG *Number)
+                           PDEVICE_OBJECT Fdo, const WCHAR *Name, ULONG *Number,
+                           NT_NUMBER_SCAN *Scan)
 {
     NT_PORT *p;
     KIRQL irql = 0;
@@ -2142,7 +2735,15 @@ static NTSTATUS NtActivate(const RDCUSR_PORT_INFO *Info, AC_PORT_CHOICE *Choice,
     p->Gone = FALSE;
     p->Session = FALSE;
     KeReleaseSpinLock(&p->Lock, irql);
+    if (Scan != NULL)
+        NtScanArrival(p, Scan);
     status = NtPublish(p, Choice, Number);
+    if (Scan != NULL) {
+        Scan->Mapped = p->Mapped;
+        Scan->Collided = p->LinkCollision;
+        if (!NT_SUCCESS(status))
+            p->Identity[0] = 0;
+    }
     KeAcquireSpinLock(&p->Lock, &irql);
     if (NT_SUCCESS(status)) {
         /* Native children still have to persist PortName. */
@@ -2160,13 +2761,36 @@ static NTSTATUS NtActivate(const RDCUSR_PORT_INFO *Info, AC_PORT_CHOICE *Choice,
 
 static void NtArrived(void *Fe, const RDCUSR_PORT_INFO *Info, unsigned long MinPort)
 {
-    ULONG number;
+    PDEVICE_OBJECT parent, lower;
+    RDCUCL_DEV *dev;
+    RDCUSR_ID_TRACE trace;
+    NT_NUMBER_SCAN scan;
+    WCHAR com[AC_COM_NAME_BYTES];
+    ULONG number = 0;
+    NTSTATUS status;
+    int mosChannels;
 
-    AC_PORT_CHOICE choice = { { 0 }, { 0 }, 0, 0 };
+    NtZero(&scan, sizeof(scan));
+    dev = RdcuSrWdIdentityContext(Fe, &parent, &lower, Info, &mosChannels);
+    if (!RdcuSrIdentity(parent, lower, dev, Info, mosChannels, 1, scan.Identity, &trace))
+        RdcuClUtLog(RDCUCL_UT_ERR, "rdcusrnt: no stable identity for interface %lu\n", Info->Interface);
 
-    (void)Fe;
-    choice.Minimum = MinPort;
-    (void)NtActivate(Info, &choice, NULL, NULL, &number);
+    scan.Choice.Minimum = MinPort;
+    NtAcquireNumber();
+    status = NtActivate(Info, &scan.Choice, NULL, NULL, &number, &scan);
+    NtLogArrival(scan.Identity, scan.Choice.Kept, number, scan.Collided, &trace);
+    if (NT_SUCCESS(status) && scan.Mapped && scan.Identity[0] != 0 && scan.KeepScan && scan.LiveScan) {
+        NtName(com, L"COM", number);
+        status = RtlWriteRegistryValue(RTL_REGISTRY_SERVICES, NtPortTable, scan.Identity, REG_SZ, com,
+                                       (NtWcsLen(com) + 1) * sizeof(WCHAR));
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: kept entry %s, status %08lx\n",
+                    NT_SUCCESS(status) ? "written" : "not written", (unsigned long)status);
+    } else if (scan.DeviceName == NULL) {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: kept entry not written (no port device)\n");
+    } else {
+        RdcuClUtLog(RDCUCL_UT_INFO, "rdcusrnt: kept entry not written (no write attempted)\n");
+    }
+    NtReleaseNumber();
 }
 
 static void NtLeaving(void *Fe, RDCUSR_PORT *Port)
@@ -2222,7 +2846,7 @@ static void NtLeft(void *Fe, RDCUSR_PORT *Port)
 NTSTATUS RdcuSrNtChildStart(const RDCUSR_PORT_INFO *Info, AC_PORT_CHOICE *Choice,
                              PDEVICE_OBJECT Fdo, const WCHAR *Name, ULONG *Number)
 {
-    return NtActivate(Info, Choice, Fdo, Name, Number);
+    return NtActivate(Info, Choice, Fdo, Name, Number, NULL);
 }
 
 /* PASSIVE_LEVEL, under the child number lock after a successful start

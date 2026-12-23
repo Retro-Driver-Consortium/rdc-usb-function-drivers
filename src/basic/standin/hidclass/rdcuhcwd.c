@@ -23,6 +23,9 @@
  *   - the settings: RdcUsbHidPollMs from the key the first registering
  *     minidriver's registry path names, the HID core's from each device's
  *     keys (docs/using/hid-class-stand-in.md);
+ *   - the status record (rdcuhcsr.h; record 0023, section 13): that path
+ *     and the interval applied, on a device of its own made at the first
+ *     registration taken;
  *   - the upper side, by the platform helper (record 0021): on NT 3.1 to
  *     4.0 the keyboard and pointer port devices of record 0032 (rdcuhcnp.c);
  *     on Windows 95 under VMM 4.00 or later the keys forced into VKD and
@@ -112,7 +115,19 @@ static KSPIN_LOCK   NtSpin;
 static int          NtOn;           /* the upper side is the NT ports' */
 static int          NtVersionRead;
 static PDEVICE_OBJECT NtDev[2];     /* the keyboard and pointer port devices, by RDCUNT_PORT_* */
-static PDRIVER_DISPATCH NtPrev[3];  /* the entries the ports' create, close and device control replaced */
+static int          NtPortsMade;    /* made, or tried, at the first registration taken */
+
+/* The status record (record 0023, section 13): written at the registrations alone, read by
+   the device's requests once shown */
+static RDCUHC_STKEEP St;
+static PDEVICE_OBJECT StDev;        /* its device, made once, kept for the session */
+
+/* The driver object whose entries the stand-in took (RdcuHcTake), the one of the first
+   registration taken, which holds the NT ports and the status device. Written at that
+   registration alone, Drv before its entries are taken, so that a request that reaches the
+   stand-in by a taken entry finds Prev filled */
+static PDRIVER_OBJECT HcTakenDrv;
+static const void  *HcTakenPrev[RDCUHC_MJ_COUNT];
 static LONG         NtWheels;       /* pointers served that have a wheel, under NtSpin */
 static ULONG        NtLost[2];
 
@@ -190,6 +205,16 @@ static NTSTATUS HcComplete(PIRP Irp, NTSTATUS Status)
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return Status;
+}
+
+/* A request the stand-in answers itself at its own location: a power request lets the next one
+   start first, as every driver that completes one does */
+static NTSTATUS HcRefuse(PIRP Irp, NTSTATUS Status)
+{
+    if (IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_POWER) {
+        PoStartNextPowerIrp(Irp);
+    }
+    return HcComplete(Irp, Status);
 }
 
 /* A key opened by its full path, for reading */
@@ -1143,6 +1168,7 @@ static NTSTATUS HcPortDispatch(PDEVICE_OBJECT Dev, PIRP Irp)
 
     switch (s->MajorFunction) {
     case IRP_MJ_CREATE:
+    case IRP_MJ_CLEANUP:
     case IRP_MJ_CLOSE:
         st = STATUS_SUCCESS;
         break;
@@ -1167,13 +1193,15 @@ static NTSTATUS HcPortDispatch(PDEVICE_OBJECT Dev, PIRP Irp)
         break;
     }
     Irp->IoStatus.Information = info;
-    return HcComplete(Irp, st);
+    return HcRefuse(Irp, st);
 }
 
 static NTSTATUS HcDispatch(PDEVICE_OBJECT Dev, PIRP Irp);
+static int HcTakeDriver(PDRIVER_OBJECT Driver);
 
-/* The two port devices on the first registering minidriver's driver object (question 606), the
-   first free name of eight each, written into DEVICEMAP with the minidriver's registry path */
+/* The two port devices on the driver object of the first registration taken (question 606;
+   record 0023, section 13), the first free name of eight each, written into DEVICEMAP with that
+   minidriver's registry path; the object's entries taken first */
 static void HcNtPorts(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
 {
     static const PCWSTR base[2] = { L"\\Device\\KeyboardPort", L"\\Device\\PointerPort" };
@@ -1210,24 +1238,119 @@ static void HcNtPorts(PDRIVER_OBJECT Driver, PUNICODE_STRING Path)
                         (unsigned long)st);
             continue;
         }
+        /* known as a port, and the object's entries taken, before it is ready to be opened; the
+           entries taken only once a device holds the object for the session */
+        NtDev[p] = d;
+        if (!HcTakeDriver(Driver)) {
+            NtDev[p] = NULL;
+            IoDeleteDevice(d);
+            continue;
+        }
         d->Flags |= DO_BUFFERED_IO;
         d->Flags &= ~DO_DEVICE_INITIALIZING;
-        NtDev[p] = d;
         if (data != NULL) {
             (void)RtlWriteRegistryValue(RTL_REGISTRY_DEVICEMAP, map[p], name, REG_SZ, data, Path->Length + sizeof(WCHAR));
         }
     }
     RdcuClMemFree(data);
-    if (NtDev[0] != NULL || NtDev[1] != NULL) {
-        /* their requests reach the stand-in on this object; the entries they replace keep
-           serving the minidriver's own devices */
-        NtPrev[0] = Driver->MajorFunction[IRP_MJ_CREATE];
-        NtPrev[1] = Driver->MajorFunction[IRP_MJ_CLOSE];
-        NtPrev[2] = Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL];
-        Driver->MajorFunction[IRP_MJ_CREATE] = HcDispatch;
-        Driver->MajorFunction[IRP_MJ_CLOSE] = HcDispatch;
-        Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = HcDispatch;
+}
+
+/* The entries of Driver taken, once (record 0023, section 13): every request of the object
+   reaches HcDispatch, the minidriver's own entries kept for its own devices. After a device of
+   the stand-in's own is made on it, which holds the object for the session, and before that
+   device is ready to be opened, so that no request of it reaches the minidriver. 0 where
+   another object was taken */
+static int HcTakeDriver(PDRIVER_OBJECT Driver)
+{
+    const void *entries[RDCUHC_MJ_COUNT];
+    ULONG m;
+
+    if (HcTakenDrv != NULL) {
+        return HcTakenDrv == Driver;    /* one object: the first registration taken's */
     }
+    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {
+        entries[m] = (const void *)Driver->MajorFunction[m];
+    }
+    RdcuHcTake(entries, HcTakenPrev, (const void *)HcDispatch);
+    HcTakenDrv = Driver;
+    for (m = 0; m < RDCUHC_MJ_COUNT; m++) {
+        Driver->MajorFunction[m] = (PDRIVER_DISPATCH)entries[m];
+    }
+    return 1;
+}
+
+/* The entry the minidriver set on the taken object for Major, NULL where there is none */
+static PDRIVER_DISPATCH HcPrevOf(PDRIVER_OBJECT Driver, UCHAR Major)
+{
+    if (Driver == NULL || Driver != HcTakenDrv || Major >= RDCUHC_MJ_COUNT) {
+        return NULL;
+    }
+    return (PDRIVER_DISPATCH)HcTakenPrev[Major];
+}
+
+/* The status device's requests: an open and a close of any caller, the one control code,
+   buffered; nothing written but the caller's output */
+static NTSTATUS HcStDispatch(PIRP Irp)
+{
+    PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(Irp);
+    ULONG info = 0;
+    NTSTATUS st;
+
+    switch (s->MajorFunction) {
+    case IRP_MJ_CREATE:
+    case IRP_MJ_CLEANUP:
+    case IRP_MJ_CLOSE:
+        st = STATUS_SUCCESS;
+        break;
+    case IRP_MJ_DEVICE_CONTROL:
+        st = (NTSTATUS)RdcuHcStAnswer(&St, s->Parameters.DeviceIoControl.IoControlCode,
+                                      Irp->AssociatedIrp.SystemBuffer,
+                                      s->Parameters.DeviceIoControl.OutputBufferLength, &info);
+        break;
+    default:
+        st = STATUS_INVALID_DEVICE_REQUEST;
+        break;
+    }
+    Irp->IoStatus.Information = info;
+    return HcRefuse(Irp, st);
+}
+
+/* The status device on Driver, the driver object of a registration taken, with its link; its
+   requests reach the stand-in by the object's entries, all taken, the minidriver's own kept for
+   its devices.
+   Kept for the session: the loaders keep the image, and the minidriver's unload is not served
+   (section 10). Tried once, at the first registration taken; 1 where made with its link */
+static int HcStDevice(PDRIVER_OBJECT Driver)
+{
+    UNICODE_STRING name, link;
+    PDEVICE_OBJECT d = NULL;
+    NTSTATUS st;
+
+    RtlInitUnicodeString(&name, RDCUHC_ST_DEVICE);
+    RtlInitUnicodeString(&link, RDCUHC_ST_LINK);
+    st = IoCreateDevice(Driver, 0, &name, FILE_DEVICE_UNKNOWN, 0, FALSE, &d);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: the status device not made (%08lx)\n", (unsigned long)st);
+        return 0;
+    }
+    /* known as the status device, and the object's entries taken, before it is ready to be
+       opened, and kept so: a device ready is never deleted, so that no request of it, by its own
+       name, ever reaches another entry, and the object it holds stays for the session. The
+       entries are taken only once a device holds the object */
+    StDev = d;
+    if (!HcTakeDriver(Driver)) {
+        StDev = NULL;
+        IoDeleteDevice(d);              /* never ready: nothing can have opened it */
+        return 0;
+    }
+    d->Flags |= DO_BUFFERED_IO;
+    d->Flags &= ~DO_DEVICE_INITIALIZING;
+    st = IoCreateSymbolicLink(&link, &name);
+    if (!NT_SUCCESS(st)) {
+        RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: the status device's link not made (%08lx)\n", (unsigned long)st);
+        return 0;
+    }
+    return 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1279,49 +1402,27 @@ static NTSTATUS HcPnp(HC_FDO *F, PIRP Irp)
 static NTSTATUS HcDispatch(PDEVICE_OBJECT Dev, PIRP Irp)
 {
     PIO_STACK_LOCATION s = IoGetCurrentIrpStackLocation(Irp);
-    HC_FDO *f;
+    HC_FDO *f = NULL;
     RDCUHC_MINI *mini;
-    const void *entry;
+    const void *entry = NULL;
+    ULONG kind;
 
     if (Dev == NtDev[0] || Dev == NtDev[1]) {
+        kind = RDCUHC_DV_PORT;
+    } else if (Dev == StDev && StDev != NULL) {
+        kind = RDCUHC_DV_STATUS;
+    } else {
+        f = HcFdoOf(Dev);
+        kind = f != NULL ? RDCUHC_DV_FDO : RDCUHC_DV_OWN;
+    }
+    switch (RdcuHcRoute(kind, s->MajorFunction)) {
+    case RDCUHC_RT_PORT:
         return HcPortDispatch(Dev, Irp);
-    }
-    f = HcFdoOf(Dev);
-    if (f == NULL) {
-        /* a device of the minidriver's own: its own entry, as it set it */
-        mini = RdcuHcMiniOf(&Hc, Dev->DriverObject);
-        switch (s->MajorFunction) {
-        case IRP_MJ_INTERNAL_DEVICE_CONTROL:
-            entry = mini != NULL ? RdcuHcEntry(mini, RDCUHC_EN_IOCTL) : NULL;
-            break;
-        case IRP_MJ_PNP:
-            entry = mini != NULL ? RdcuHcEntry(mini, RDCUHC_EN_PNP) : NULL;
-            break;
-        case IRP_MJ_POWER:
-            entry = mini != NULL ? RdcuHcEntry(mini, RDCUHC_EN_POWER) : NULL;
-            break;
-        case IRP_MJ_CREATE:
-            entry = (const void *)NtPrev[0];
-            break;
-        case IRP_MJ_CLOSE:
-            entry = (const void *)NtPrev[1];
-            break;
-        case IRP_MJ_DEVICE_CONTROL:
-            entry = (const void *)NtPrev[2];
-            break;
-        default:
-            entry = NULL;
-            break;
-        }
-        if (entry == NULL) {
-            return HcComplete(Irp, STATUS_INVALID_DEVICE_REQUEST);
-        }
-        return ((PDRIVER_DISPATCH)entry)(Dev, Irp);
-    }
-    switch (s->MajorFunction) {
-    case IRP_MJ_PNP:
+    case RDCUHC_RT_STATUS:
+        return HcStDispatch(Irp);
+    case RDCUHC_RT_FDO_PNP:
         return HcPnp(f, Irp);
-    case IRP_MJ_POWER:
+    case RDCUHC_RT_FDO_POWER:
         /* passed: the stand-in asks no power change of its own (record 0023, section 2.7) */
         entry = RdcuHcEntry(f->Mini, RDCUHC_EN_POWER);
         if (entry == NULL) {
@@ -1330,18 +1431,25 @@ static NTSTATUS HcDispatch(PDEVICE_OBJECT Dev, PIRP Irp)
         }
         IoCopyCurrentIrpStackLocationToNext(Irp);
         return HcCallMini(f->Self, entry, Irp);
-    case IRP_MJ_CREATE:
-    case IRP_MJ_CLOSE:
-    case IRP_MJ_DEVICE_CONTROL:
-        entry = (const void *)NtPrev[s->MajorFunction == IRP_MJ_CREATE ? 0 : s->MajorFunction == IRP_MJ_CLOSE ? 1 : 2];
-        if (entry != NULL) {
-            return ((PDRIVER_DISPATCH)entry)(Dev, Irp);
+    case RDCUHC_RT_MINI:
+        /* a device of the minidriver's own: its own entry, as it set it */
+        mini = RdcuHcMiniOf(&Hc, Dev->DriverObject);
+        if (mini != NULL) {
+            entry = RdcuHcEntry(mini, s->MajorFunction == IRP_MJ_PNP ? RDCUHC_EN_PNP
+                                      : s->MajorFunction == IRP_MJ_POWER ? RDCUHC_EN_POWER : RDCUHC_EN_IOCTL);
         }
-        return HcComplete(Irp, STATUS_INVALID_DEVICE_REQUEST);
+        break;
+    case RDCUHC_RT_PREV:
+        /* an entry the stand-in took from the object: the minidriver's own, for its device */
+        entry = (const void *)HcPrevOf(Dev->DriverObject, s->MajorFunction);
+        break;
     default:
-        /* no collection is given to clients (question 505): nothing above sends here */
-        return HcComplete(Irp, STATUS_INVALID_DEVICE_REQUEST);
+        break;
     }
+    if (entry == NULL) {
+        return HcRefuse(Irp, STATUS_INVALID_DEVICE_REQUEST);
+    }
+    return ((PDRIVER_DISPATCH)entry)(Dev, Irp);
 }
 
 /* The stand-in's AddDevice: the function device, its extension HID_DEVICE_EXTENSION first and
@@ -1405,19 +1513,24 @@ static NTSTATUS HcAddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo)
 
 /* At the first registration (each a minidriver's DriverEntry, at PASSIVE_LEVEL; the loaders run
    them one at a time): the platform from that minidriver's registry path, RdcUsbHidPollMs from
-   its key, the upper side */
-static void HcSetup(PUNICODE_STRING Path, PDRIVER_OBJECT Driver)
+   its key, the upper side; the status record filled, shown at the first registration taken */
+static void HcSetup(PUNICODE_STRING Path)
 {
     const RDCUHC_UP *up = NULL;
     HANDLE key;
-    ULONG poll = 0;
+    ULONG poll = 0, flags = 0;
 
     KeInitializeSpinLock(&HcSpin);
     KeInitializeSpinLock(&NtSpin);
     KeInitializeSpinLock(&HcFdoSpin);
     RdcuPlatInit(Path != NULL ? Path->Buffer : NULL, Path != NULL ? Path->Length : 0);
     if (HcOpenPath(Path, &key)) {
-        (void)HcQueryNumber(key, L"RdcUsbHidPollMs", &poll);
+        flags |= RDCUHC_STF_KEY;
+        if (HcQueryNumber(key, L"RdcUsbHidPollMs", &poll)) {
+            flags |= RDCUHC_STF_READ;
+        } else {
+            poll = 0;
+        }
         ZwClose(key);
     }
     if (RdcuPlatIsNt()) {
@@ -1434,9 +1547,8 @@ static void HcSetup(PUNICODE_STRING Path, PDRIVER_OBJECT Driver)
                     (unsigned long)RdcuPlatFacts());
     }
     RdcuHcInit(&Hc, &HcSys, NULL, up, NULL, poll);
-    if (NtOn) {
-        HcNtPorts(Driver, Path);
-    }
+    (void)RdcuHcStSet(&St, Path != NULL ? (const USHORT *)Path->Buffer : NULL, Path != NULL ? Path->Length : 0,
+                      flags, poll, Hc.PollMs);
     HcReady = 1;
 }
 
@@ -1446,6 +1558,7 @@ NTSTATUS HidRegisterMinidriver(RDCUHC_HIDREG *Reg)
     const void *entries[RDCUHC_ENTRIES];
     RDCUHC_MINI *mini;
     LONG st;
+    int making;
 
     /* refused as the part refuses them (record 0023, section 9), before anything is read */
     if (Reg == NULL) {
@@ -1458,8 +1571,9 @@ NTSTATUS HidRegisterMinidriver(RDCUHC_HIDREG *Reg)
         return STATUS_INVALID_PARAMETER;
     }
     drv = (PDRIVER_OBJECT)Reg->DriverObject;
-    if (!HcReady) {
-        HcSetup((PUNICODE_STRING)Reg->RegistryPath, drv);
+    making = !HcReady;
+    if (making) {
+        HcSetup((PUNICODE_STRING)Reg->RegistryPath);
     }
     entries[RDCUHC_EN_IOCTL] = (const void *)drv->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL];
     entries[RDCUHC_EN_PNP] = (const void *)drv->MajorFunction[IRP_MJ_PNP];
@@ -1473,6 +1587,16 @@ NTSTATUS HidRegisterMinidriver(RDCUHC_HIDREG *Reg)
     drv->MajorFunction[IRP_MJ_PNP] = HcDispatch;
     drv->MajorFunction[IRP_MJ_POWER] = HcDispatch;
     drv->DriverExtension->AddDevice = HcAddDevice;
+    /* the stand-in's own devices on a registration taken, whose driver object stays: the one
+       that made the stand-in may be refused after it, and its driver object then goes (record
+       0023, section 13) */
+    if (NtOn && !NtPortsMade) {
+        NtPortsMade = 1;
+        HcNtPorts(drv, (PUNICODE_STRING)Reg->RegistryPath);
+    }
+    if (RdcuHcStAfter(&St, making, 1)) {
+        (void)HcStDevice(drv);
+    }
     return STATUS_SUCCESS;
 }
 

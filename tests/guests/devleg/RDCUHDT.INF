@@ -1,0 +1,45 @@
+;
+; RDCUHDT.INF - test only, never staged: binds the HID minidriver
+; rdcuhdu.sys to QEMU's USB mouse, tablet and keyboard on Windows 98 SE,
+; for the device leg's --hid-status (roadmap task 6.6-R). The system's own
+; HID class serves the driver; no HID class file is copied. Written new.
+;
+; Copyright (c) 2026 Retro Driver Consortium. Original author: Yeo Kheng Meng.
+
+[Version]
+Signature="$CHICAGO$"
+Class=HIDClass
+ClassGuid={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider=%Provider%
+
+[Manufacturer]
+%Provider%=Models
+
+[Models]
+%HidDesc%=HidTest,USB\VID_0627&PID_0001
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+rdcuhdu.sys=1
+
+[DestinationDirs]
+HidTest.Copy=10,system32\drivers
+
+[HidTest]
+CopyFiles=HidTest.Copy
+AddReg=HidTest.AddReg
+
+[HidTest.Copy]
+rdcuhdu.sys
+
+[HidTest.AddReg]
+HKR,,DevLoader,,*ntkern
+HKR,,NTMPDriver,,rdcuhdu.sys
+HKR,,RdcUsbHidPollMs,0x00000003,23,00,00,00
+
+[Strings]
+Provider="Retro Driver Consortium"
+Disk="Retro Driver Consortium test drivers"
+HidDesc="USB HID test device (RDC)"

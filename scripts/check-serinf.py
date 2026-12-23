@@ -3,11 +3,13 @@
 #
 # check-serinf.py - the serial installation files against their sources:
 # src/class/serial/rdcuser9.inf (Windows 98 first edition, Second Edition and
-# ME), rdcuser2.inf (Windows 2000 and XP x86 bridges) and rdcuserc.inf
-# (the NT Ports child), design records 0013 and 0038. The 9x models come
-# from boardids.txt, the Uno and Pico, and the module tables. The NT
-# sections hold the manual and MosChip-family bridge models in the
-# MultiPortSerial INF and the child model in the Ports INF.
+# ME), rdcuser2.inf (Windows 2000 and XP x86 bridges, and XP x64 and 7 x64
+# amd64 ones) and rdcuserc.inf (the NT Ports child), design records 0013
+# and 0038. The 9x models come from boardids.txt, the Uno and Pico, and
+# the module tables. The NT sections, undecorated, NTx86 and NTamd64
+# (record 0038, section 13), hold the manual and MosChip-family bridge
+# models in the MultiPortSerial INF and the child model in the Ports INF,
+# and both name the 64-bit catalog rdcuser.cat alone.
 # rdcucdc.inf's [Models] holds the single-function
 # boards whole and a composite board's CDC function by &MI_00 where its
 # descriptors fix that function at interface 0; the arduino-esp32 composite
@@ -369,11 +371,13 @@ def nt_inf(s, path, *, child):
     check(value(version, "ClassGuid=") == "ClassGuid=" + guid, "%s: ClassGuid" % path)
     check(re.fullmatch(r"DriverVer=@DRIVERVER_DATE@,\d+\.\d+\.\d+\.\d+",
                        value(version, "DriverVer=") or ""), "%s: DriverVer" % path)
-    check(s.get("Manufacturer") == ["%Provider%=Models,NTx86"], "%s: Manufacturer" % path)
+    check([line for line in version if line.lower().startswith("catalogfile")]
+          == ["CatalogFile.NTamd64=rdcuser.cat"], "%s: CatalogFile.NTamd64=rdcuser.cat alone" % path)
+    check(s.get("Manufacturer") == ["%Provider%=Models,NTx86,NTamd64"], "%s: Manufacturer" % path)
     want = {PORT_ID} if child else {MANUAL_ID} | NT_BRIDGE_IDS
-    models = ("Models", "Models.NTx86")
+    models = ("Models", "Models.NTx86", "Models.NTamd64")
     check({name for name in s if name.lower().startswith("models")} == set(models),
-          "%s: expected only [Models] and [Models.NTx86]" % path)
+          "%s: expected only [Models], [Models.NTx86] and [Models.NTamd64]" % path)
     for name in models:
         entries = model_ids(s.get(name, []), path, name, "RDCUSER")
         ids = {i for _, i in entries}
@@ -421,6 +425,14 @@ def nt_selftest(root):
         (child, True, "Version", "Class=Ports", "Class=MultiPortSerial", "Class must be Ports"),
         (child, True, "Models.NTx86", r"%Port%=RDCUSER,RDCUSER\PORT",
          r"%Port%=RDCUSER,RDCUSER\MANUAL_SERIAL", "expected child model ids"),
+        (child, True, "Models.NTamd64", r"%Port%=RDCUSER,RDCUSER\PORT",
+         r"%Port%=RDCUSER,RDCUSER\MANUAL_SERIAL", "[Models.NTamd64] expected child model ids"),
+        (parent, False, "Models.NTamd64", r"%Manual%=RDCUSER,RDCUSER\MANUAL_SERIAL",
+         r"%Manual%=RDCUSER,RDCUSER\PORT", "[Models.NTamd64] expected manual and MosChip bridge"),
+        (parent, False, "Manufacturer", "%Provider%=Models,NTx86,NTamd64",
+         "%Provider%=Models,NTx86", ": Manufacturer"),
+        (child, True, "Version", "CatalogFile.NTamd64=rdcuser.cat",
+         "CatalogFile=rdcuser.cat", "CatalogFile.NTamd64=rdcuser.cat alone"),
         (child, True, "RDCUSER.NT.Services", "AddService=rdcuser,0x00000002,RDCUSER.Service",
          "AddService=rdcuser,0,RDCUSER.Service", "[RDCUSER.NT.Services]"),
     )

@@ -18,7 +18,12 @@
  *   - a setting's value from what the registry gave, and the NT version
  *     from the registry's CurrentVersion text;
  *   - a line of the contract's log as the debugger is given it, with its
- *     line end.
+ *     line end;
+ *   - the entries of a minidriver's driver object the stand-in takes, and
+ *     where each device's request goes (record 0023, section 13);
+ *   - the status record (rdcuhcsr.h; record 0023, section 13): filled once
+ *     at the registration that makes the stand-in, shown at the first
+ *     registration taken, never written once shown, and its request.
  *
  * Every call here is pure or works on the caller's structure alone, under
  * the lock the caller names; none waits.
@@ -35,6 +40,7 @@
 #define RDCUHCWM_H
 
 #include "rdcuhcsp.h"
+#include "rdcuhcsr.h"
 
 /* ------------------------------------------------------------------ */
 /* The minidriver interface, by value                                 */
@@ -214,5 +220,82 @@ ULONG   RdcuHcNtVersion(const USHORT *Text, ULONG Bytes);
    written, the terminator not counted; 0 when Text is NULL or Size is below 2, Buf then empty
    where Size is not 0 */
 ULONG   RdcuHcLogText(char *Buf, ULONG Size, const char *Text);
+
+/* ------------------------------------------------------------------ */
+/* The entries of a driver object the stand-in takes                  */
+/* ------------------------------------------------------------------ */
+
+/* IRP_MJ_* (wdm.h), by value */
+#define RDCUHC_MJ_CREATE            0x00
+#define RDCUHC_MJ_CLOSE             0x02
+#define RDCUHC_MJ_DEVICE_CONTROL    0x0E
+#define RDCUHC_MJ_INTERNAL_CONTROL  0x0F
+#define RDCUHC_MJ_CLEANUP           0x12
+#define RDCUHC_MJ_POWER             0x16
+#define RDCUHC_MJ_PNP               0x1B
+#define RDCUHC_MJ_COUNT             0x1C    /* IRP_MJ_MAXIMUM_FUNCTION + 1 */
+
+/* Any context. Where a device of the stand-in's own (a port, the status device) is made on a
+   minidriver's driver object, every entry of that object is taken (record 0023, section 13), so
+   that no request for that device reaches the minidriver: Entries the object's MajorFunction,
+   Self the stand-in's entry. Each entry not Self is kept in Prev and Self put in its place; an
+   entry already Self (the registration's three) keeps a NULL in Prev, so that the stand-in never
+   calls itself. Made once for an object */
+void    RdcuHcTake(const void *Entries[], const void *Prev[], const void *Self);
+
+/* What a device's request is given */
+#define RDCUHC_DV_PORT              1       /* an NT port device */
+#define RDCUHC_DV_STATUS            2       /* the status device */
+#define RDCUHC_DV_FDO               3       /* a function device the stand-in made */
+#define RDCUHC_DV_OWN               4       /* a device the minidriver made itself */
+
+#define RDCUHC_RT_PORT              1       /* the port part's */
+#define RDCUHC_RT_STATUS            2       /* the status device's */
+#define RDCUHC_RT_FDO_PNP           3       /* the stand-in's Plug and Play */
+#define RDCUHC_RT_FDO_POWER         4       /* passed to the minidriver's kept power entry */
+#define RDCUHC_RT_MINI              5       /* the minidriver's kept entry of the registration */
+#define RDCUHC_RT_PREV              6       /* the entry the stand-in took from the object */
+#define RDCUHC_RT_REFUSE            7       /* STATUS_INVALID_DEVICE_REQUEST */
+
+/* Any context. Kind RDCUHC_DV_*, Major the request's */
+ULONG   RdcuHcRoute(ULONG Kind, UCHAR Major);
+
+/* ------------------------------------------------------------------ */
+/* The status record (record 0023, section 13)                        */
+/* ------------------------------------------------------------------ */
+
+#define RDCUHC_E_INVALID_REQUEST    ((LONG)0xC0000010L) /* STATUS_INVALID_DEVICE_REQUEST */
+#define RDCUHC_E_SMALL              ((LONG)0xC0000023L) /* STATUS_BUFFER_TOO_SMALL */
+
+/* What the stand-in keeps for the record. The registrations come one at a time, at
+   PASSIVE_LEVEL (each a minidriver's DriverEntry), and every call but RdcuHcStAnswer is made
+   from one; RdcuHcStAnswer reads Rec with no lock, so Rec is never written once Shown is 1 */
+typedef struct RdcuHcStKeepS {
+    RDCUHC_STATUS   Rec;
+    UCHAR           Set;        /* Rec filled, by the registration that made the stand-in */
+    UCHAR           Shown;      /* the device's making begun: Rec can be read, never written */
+    UCHAR           Pad[2];
+} RDCUHC_STKEEP;
+
+/* At the registration that makes the stand-in, after RdcuHcInit: Path and PathBytes the
+   registry path given (Path may be NULL), Flags RDCUHC_STF_KEY and RDCUHC_STF_READ as the key
+   was opened and the value read (any other bit is not taken), StoredMs the number read,
+   AppliedMs the stand-in's interval (RDCUHC.PollMs). 1 with Rec filled; 0 where it was filled
+   already, nothing changed */
+int     RdcuHcStSet(RDCUHC_STKEEP *K, const USHORT *Path, ULONG PathBytes, ULONG Flags, ULONG StoredMs,
+                    ULONG AppliedMs);
+
+/* After a registration's answer: Making 1 for the registration that made the stand-in, Taken 1
+   where it was taken. 1 where the WDM file is to make the device now (the record filled, this
+   registration the first taken), Shown then 1; else 0. Once only: where the device cannot be
+   made, no record is answered this session. RDCUHC_STF_REGISTERED is set where the registration
+   that made the stand-in is the one taken, before the record is shown */
+int     RdcuHcStAfter(RDCUHC_STKEEP *K, int Making, int Taken);
+
+/* Any context. The device's control request: Code its control code, Out and OutLength its
+   buffered output. RDCUHC_S_OK with *Info the bytes copied, as much of Rec as OutLength holds;
+   RDCUHC_E_INVALID_REQUEST for another code or a record not shown; RDCUHC_E_SMALL for an output
+   below RDCUHC_ST_HEAD bytes; *Info 0 and nothing written on a refusal */
+LONG    RdcuHcStAnswer(const RDCUHC_STKEEP *K, ULONG Code, void *Out, ULONG OutLength, ULONG *Info);
 
 #endif /* RDCUHCWM_H */

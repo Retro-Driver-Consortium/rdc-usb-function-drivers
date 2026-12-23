@@ -2,7 +2,7 @@
  * rdcusrwd.h - the serial WDM front end's side table (design record 0038,
  * section 2; roadmap tasks 9.1 and 9.2): what the front end, rdcusrwd.c,
  * gives the upper side the platform check chose: the NT COM port side on
- * NT (rdcusrnt.c, x86), the VCOMM side under VMM (record 0013, section
+ * NT (rdcusrnt.c, both images), the VCOMM side under VMM (record 0013, section
  * 7.1; record 0038, step 2), or the log side, which names each port in
  * the log and does nothing else.
  *
@@ -17,6 +17,23 @@
 
 #include "rdcusrif.h"
 
+/* What each image holds (record 0038, section 13): the x86 image has the
+   NT side, the VCOMM side (95, 98 and ME) and the NT 3.1 to 4.0 parts
+   that are hosted by rdc-winwdm's WDMHOST.SYS; the amd64 image (XP x64
+   and 7 x64) has the NT side alone, with native Plug and Play children.
+   The files test these names, not the processor. */
+#if defined(_X86_)
+#define RDCUSR_HAS_NT_SIDE  1
+#define RDCUSR_HAS_VCOMM    1
+#define RDCUSR_HAS_WDMHOST  1
+#elif defined(_AMD64_)
+#define RDCUSR_HAS_NT_SIDE  1
+#define RDCUSR_HAS_VCOMM    0   /* no VMM on a 64-bit system */
+#define RDCUSR_HAS_WDMHOST  0   /* WDMHOST.SYS is x86 alone */
+#else
+#error rdcuser.sys is built for x86 and amd64 alone
+#endif
+
 /* The most ports of one function the front end passes up: the core's
    AC_MAX_FUNCS (rdcusrac.h). */
 #define RDCUSR_WD_PORTS     4
@@ -26,7 +43,7 @@ typedef struct RdcuSrWdSide {
     /* DriverEntry, once, the dispatch table set: the side's own setup; a
        status other than 0 (STATUS_SUCCESS) fails DriverEntry with it.
        PASSIVE_LEVEL. NULL: nothing to do. */
-    long (*Begin)(void *Driver);
+    long (*Begin)(void *Driver, const void *RegistryPath);
     /* Asked first by every dispatch routine: nonzero when the request is
        on a device of the side's own and the side has taken it, *Status its
        answer. Any dispatch IRQL. NULL: takes none. */
@@ -50,7 +67,7 @@ typedef struct RdcuSrWdSide {
    test). Context: any, after DriverEntry. */
 const RDCUSR_WD_SIDE *RdcuSrWdSide(void);
 
-/* The NT side (rdcusrnt.c), in the x86 image. */
+/* The NT side (rdcusrnt.c), in both images. */
 extern const RDCUSR_WD_SIDE RdcuSrNtSide;
 
 /* The VCOMM side (rdcusrvw.c, rdcusrvp.c, rdcusrvx.c), in the x86 image:
@@ -62,6 +79,11 @@ extern const RDCUSR_WD_SIDE RdcuSrVxSide;
 struct _DEVICE_OBJECT;
 struct _IRP;
 struct RdcuClDev;
+
+/* The bound function's identity inputs, valid during its Arrived call. */
+struct RdcuClDev *RdcuSrWdIdentityContext(void *Fe, struct _DEVICE_OBJECT **Pdo,
+                                        struct _DEVICE_OBJECT **Lower, const RDCUSR_PORT_INFO *Info,
+                                        int *MosChannels);
 
 void RdcuSrVwInit(void);
 int RdcuSrVwRequest(void *Device, void *Request, long *Status);

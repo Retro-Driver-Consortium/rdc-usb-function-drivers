@@ -804,9 +804,9 @@ parent retires the children before stopping the shared binding. The
 USB parent reads the adapter identity once, before publishing any
 child, so a sibling cannot open during the USB string requests. A
 failed serial-string read is retried once on native NT and VCOMM. If
-both reads fail, the parent logs and uses the serial-less identity from
-VID, PID and the available bus and location properties and parent
-instance id. Without usable location text or a parent instance id,
+both reads fail, the parent logs and uses the serial-less identity of
+record 0038, section 11.10: VID, PID and one source alone, the qualified
+bus route or else the adapter's own devnode instance. Without either,
 both sides use an identity allocated once for the parent device and
 never recycled after PDO removal. The COM assignment is for the
 session. On native NT,
@@ -829,7 +829,9 @@ Use the existing per-child `PortName` policy under the side-wide
 allocation lock, reusing a saved number when available and otherwise
 choosing the lowest free one, accounting for other claims. A serial
 identity follows the adapter to another socket. A serial-less identity
-follows the socket. A sibling cannot take another sibling's reservation
+follows its source in record 0038, section 11.10: the socket, or on
+Windows' own 98 SE and ME hub driver the number Windows gives the
+adapter. A sibling cannot take another sibling's reservation
 or reuse a slot with an outstanding session. Each named child reserves
 its own slot, and an open child vetoes its own orderly removal. Surprise
 removal defers that child's open session to the USB parent's detach.
@@ -960,10 +962,20 @@ with one packet handed over after the seven that followed it. The long
 requests had the same hole and seldom met it. The rule holds on every
 system.
 
-RdcUsbSerialRxSize still sets the per-slot buffer size and pipe limit,
-rounded to whole endpoint packets with a minimum of one packet. A
-one-packet request uses only one packet's worth of the slot. The upper
-sides keep their own receive rings. RdcUsbSerialRxTransfers still sets the
+**The slots follow the request.** One rule, `UcRxOnePacket` in
+`rdcusrpt.c`, decides from the family and `RdcuSrLongBridgeRx` whether a
+port reads one packet a request, the table above. `UcPortCreate` applies it
+when it lays out the port: a port that reads one packet a request gets
+receive slots of one endpoint packet and opens its bulk IN pipe with that
+as its transfer limit, as the MCT and OTi parts already did by their own
+rule; an FTDI port, and a bridge on NT, gets slots of RdcUsbSerialRxSize,
+rounded down to whole endpoint packets with a minimum of one packet. The
+pump then asks for the whole slot, so no slot holds more than its request
+and the memory of a one-packet port is one packet a slot instead of the
+setting. The FTDI's and the Fintek's per-packet records are counted from
+the same slot size, and completions are clamped to it. RdcUsbSerialRxSize
+therefore reaches only FTDI ports and the bridges on NT. The upper sides
+keep their own receive rings. RdcUsbSerialRxTransfers still sets the
 number of receive slots and the existing single-request quirk still
 applies. The core replenishes requests as the upper side accepts the
 completed data. Windows 95, 98 first edition, 98 Second Edition and ME
@@ -972,7 +984,13 @@ Windows 2000 and XP use the core for bridges and give CDC-ACM to
 usbser.sys.
 
 The host cases send full-packet bursts at 8-, 16-, 64- and 512-byte
-packet sizes, as well as short-ending bursts. A bulk IN descriptor
+packet sizes, as well as short-ending bursts. Wherever the length of the
+requests is checked, the slot size, the bulk IN pipe's opened limit and the
+spacing of the slots in the port's allocation are checked to be the same
+length: one packet for CDC-ACM and the bridges under the 95, 98 and ME
+rule, 4096 bytes for FTDI and the NT bridges, and with RdcUsbSerialRxSize
+set to 1000, 960 bytes for an FTDI and an NT PL2303 and one packet for
+CDC-ACM and a 98 PL2303. A bulk IN descriptor
 with a zero maximum packet size must be rejected before any bulk IN
 request is submitted. The device sends no extra
 packet when a burst ends. Check the bytes in order and the restored
@@ -982,6 +1000,9 @@ CDC-ACM and FTDI parts have every queued request checked at the opening
 rate and at 921600 baud under both rules, and CDC-ACM bursts run under the
 NT rule too. A completion inside a submit checks that no second submit is
 made meanwhile. The MCT and OTi parts read one packet at a time by their
-own rule. Altered copies that must fail: CDC requests at the buffer size
-on NT, the bridges at the buffer size on 95, 98 and ME, FTDI limited to
-one packet, the bridges limited to one packet on NT, and two submitters.
+own rule. Altered copies that must fail: the rule giving CDC the long
+request on NT, the bridges the long request on 95, 98 and ME, FTDI one
+packet, and the bridges one packet on NT; the port layout alone giving
+CDC-ACM slots of RdcUsbSerialRxSize, a bridge on 95, 98 or ME slots of
+RdcUsbSerialRxSize, FTDI slots of one packet, and a bridge on NT slots of
+one packet; and two submitters.

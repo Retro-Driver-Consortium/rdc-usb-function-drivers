@@ -9,6 +9,7 @@ The HID class stand-in, `HIDCLASS.SYS` where a system has none (design record 00
 | `rdcuhcwd.c` | The WDM file (record 0023, section 10; record 0032, section 11): `HidRegisterMinidriver`, the image's one export; the function devices; `RDCUHC_SYS` over the kernel's calls; Plug and Play and power; the contract's services and the lower edge's names; the settings; the NT port devices and `RDCUNT_HOST`. Written here |
 | `rdcuhcwm.h` | The WDM file's part with no system header, its interface: the minidriver interface's layouts and codes stated by value, a request's form, a Plug and Play request's meaning, the work entry's and the timer's runs, what the registry gives |
 | `rdcuhcwm.c` | That part. Written here |
+| `rdcuhcsr.h` | The status record (record 0023, section 13): its device and link names, its control code, its layout and flags, plain C for a program to include. Written here |
 | `hidclass.def` | The image's one export |
 | `rdcuhcnp.h` | The NT port part's interface: the record layouts, request codes, flags and status values of the DDK stated by value, the host's calls, the ports' state, the calls into the part |
 | `rdcuhcnp.c` | The ports: the connect, enable and disable requests, the attribute, typematic and indicator requests, the HID core's events as records, queued and offered to the class service callback; buttons 4 and 5 and the wheel as NT 3.1 to 4.0 take them (record 0032, section 4.5). Carried from rdc-usb-windows's `src/nt/ntinput.c` |

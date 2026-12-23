@@ -53,6 +53,7 @@ ntoskrnl.exe!PsCreateSystemThread
 ntoskrnl.exe!PsTerminateSystemThread
 ntoskrnl.exe!RtlDeleteRegistryValue
 ntoskrnl.exe!RtlInitUnicodeString
+ntoskrnl.exe!RtlQueryRegistryValues
 ntoskrnl.exe!RtlWriteRegistryValue
 ntoskrnl.exe!ZwClose
 ntoskrnl.exe!ZwCreateKey
