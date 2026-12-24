@@ -844,6 +844,30 @@ typedef struct HcUpS {
     UCHAR            Wheel;
 } HC_UP;
 
+/* Setup of other packages finds a precision touch pad or a touch screen by a value of its
+   device's key. Called inside the device's start, at PASSIVE_LEVEL; a write that
+   fails changes nothing, and the next start writes it again */
+static void HcMarkTouch(RDCUHC_DEV *Dev, const RDCUHID_INFO *Took, ULONG NTook)
+{
+    HC_FDO *f = (HC_FDO *)RdcuHcSysOf(Dev);
+    UNICODE_STRING name;
+    ULONG which;
+    ULONG mark;
+    HANDLE key;
+
+    /* one that is a keyboard on the same interface too gets 0, as a driver taking it over
+       serves the pad or the screen alone; a 1 from an earlier start does not stay */
+    which = RdcuHcMarkOf(Took, NTook, &mark);
+    if (which == RDCUHC_MARK_NONE ||
+        !NT_SUCCESS(IoOpenDeviceRegistryKey((PDEVICE_OBJECT)f->Hid.PhysicalDeviceObject,
+                                            PLUGPLAY_REGKEY_DEVICE, KEY_SET_VALUE, &key))) {
+        return;
+    }
+    RtlInitUnicodeString(&name, which == RDCUHC_MARK_PAD ? L"RdcUsbHidTouchPad" : L"RdcUsbHidTouchScreen");
+    (void)ZwSetValueKey(key, &name, 0, REG_DWORD, &mark, sizeof(mark));
+    ZwClose(key);
+}
+
 static void *UpArrive(void *Ctx, RDCUHC_DEV *Dev, const RDCUHID_INFO *Took, ULONG NTook)
 {
     HC_UP *u = (HC_UP *)RdcuClMemAlloc(sizeof(HC_UP));
@@ -851,7 +875,7 @@ static void *UpArrive(void *Ctx, RDCUHC_DEV *Dev, const RDCUHID_INFO *Took, ULON
     ULONG i;
 
     (void)Ctx;
-    (void)Dev;
+    HcMarkTouch(Dev, Took, NTook);
     if (u == NULL) {
         RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: no memory for a device's upper side; its events are not given\n");
         return NULL;
@@ -1004,7 +1028,7 @@ static void *Up95Arrive(void *Ctx, RDCUHC_DEV *Dev, const RDCUHID_INFO *Took, UL
     ULONG i;
 
     (void)Ctx;
-    (void)Dev;
+    HcMarkTouch(Dev, Took, NTook);
     if (u == NULL) {
         RdcuClUtLog(RDCUCL_UT_ERR, "hidclass: no memory for a device's upper side; its events are not given\n");
         return NULL;

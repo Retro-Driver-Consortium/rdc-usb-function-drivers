@@ -444,3 +444,15 @@ LONG RdcuHcStAnswer(const RDCUHC_STKEEP *K, ULONG Code, void *Out, ULONG OutLeng
     *Info = n;
     return RDCUHC_S_OK;
 }
+
+ULONG RdcuHcMarkOf(const RDCUHID_INFO *Took, ULONG NTook, ULONG *Value)
+{
+    *Value = NTook == 1;
+    if (NTook != 0 && Took[0].Kind == RDCUHID_TOUCHPAD) {
+        return RDCUHC_MARK_PAD;
+    }
+    if (NTook != 0 && Took[0].Kind == RDCUHID_POINTER && (Took[0].Flags & RDCUHID_F_SCREEN) != 0) {
+        return RDCUHC_MARK_SCREEN;
+    }
+    return RDCUHC_MARK_NONE;
+}

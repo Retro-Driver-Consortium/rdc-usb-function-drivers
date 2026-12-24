@@ -2095,6 +2095,9 @@ void RdcuHidInfo(RDCUCL_INST *h, RDCUHID_INFO *Out)
         if (!h->Layout.X.Relative && h->Layout.Kind != HID_PTR_TOUCHPAD) {
             Out->Flags |= RDCUHID_F_ABSOLUTE;
         }
+        if (h->Layout.Screen) {
+            Out->Flags |= RDCUHID_F_SCREEN;
+        }
     }
 }
 

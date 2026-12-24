@@ -33,7 +33,7 @@ Signature="$Windows NT$"
 Class=MultiPortSerial
 ClassGuid={50906CB8-BA12-11D1-BF5D-0000F805F530}
 Provider=%Provider%
-DriverVer=12/23/2026,0.2.1.0
+DriverVer=12/24/2026,0.2.2.0
 CatalogFile.NTamd64=rdcuser.cat
 
 [Manufacturer]

@@ -592,6 +592,35 @@ static void TestStatus(void)
     EQ(k.Rec.Path[RDCUHC_ST_PATH_CHARS - 1], 0, "ended within the room");
 }
 
+static void Mark(ULONG Kind, ULONG Flags, ULONG NTook, ULONG Which, ULONG Value, const char *What)
+{
+    RDCUHID_INFO took[2];
+    ULONG value = 7;
+
+    took[0].Kind = Kind;
+    took[0].Buttons = 0;
+    took[0].Flags = Flags;
+    took[1].Kind = RDCUHID_KEYBOARD;
+    took[1].Buttons = 0;
+    took[1].Flags = 0;
+    EQ(RdcuHcMarkOf(took, NTook, &value), Which, What);
+    if (Which != RDCUHC_MARK_NONE) {
+        EQ(value, Value, What);
+    }
+}
+
+static void TestMark(void)
+{
+    Mark(RDCUHID_TOUCHPAD, RDCUHID_F_WHEEL, 1, RDCUHC_MARK_PAD, 1, "a touch pad alone");
+    Mark(RDCUHID_TOUCHPAD, RDCUHID_F_WHEEL, 2, RDCUHC_MARK_PAD, 0, "a touch pad with a keyboard");
+    Mark(RDCUHID_POINTER, RDCUHID_F_SCREEN | RDCUHID_F_ABSOLUTE, 1, RDCUHC_MARK_SCREEN, 1, "a touch screen alone");
+    Mark(RDCUHID_POINTER, RDCUHID_F_SCREEN, 2, RDCUHC_MARK_SCREEN, 0, "a touch screen with a keyboard");
+    Mark(RDCUHID_POINTER, RDCUHID_F_WHEEL | RDCUHID_F_ABSOLUTE, 1, RDCUHC_MARK_NONE, 0, "a mouse or tablet");
+    Mark(RDCUHID_POINTER, 0, 2, RDCUHC_MARK_NONE, 0, "a mouse with a keyboard");
+    Mark(RDCUHID_KEYBOARD, 0, 1, RDCUHC_MARK_NONE, 0, "a keyboard");
+    Mark(RDCUHID_TOUCHPAD, 0, 0, RDCUHC_MARK_NONE, 0, "nothing taken");
+}
+
 #include "rdcunopt.h"
 RDCU_TEST_MAIN_VOID(rdcuhcwtBody)
 {
@@ -604,6 +633,7 @@ RDCU_TEST_MAIN_VOID(rdcuhcwtBody)
     TestLog();
     TestTake();
     TestStatus();
+    TestMark();
     printf("%d checks, %d failures\n", Checks, Fails);
     return Fails == 0 ? 0 : 1;
 }

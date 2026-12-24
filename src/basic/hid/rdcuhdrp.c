@@ -287,6 +287,10 @@ typedef struct _MOUSE_CTX {
     HID_MOUSE_LAYOUT *Digi;         /* HID_DIGI_SLOTS: touch screen, pen, tablet or touch pad, by application
                                        and report; allocated with the parse, off the stack (section 10.9.7) */
     ULONG DigiApp[HID_DIGI_SLOTS];
+    UCHAR ScreenX[32];              /* by report ID, a bit each: an absolute X with a range among a touch */
+    UCHAR ScreenY[32];              /* screen's or a pen's inputs; and the same of Y */
+    UCHAR Screen;                   /* one report has both */
+    ULONG ScreenApp;                /* the application the two maps are of */
     UCHAR DigiId[HID_DIGI_SLOTS];   /* report id of each digitizer */
     HID_FIELD DevMode;              /* the Device Mode feature, kept for a digitizer */
 } MOUSE_CTX;
@@ -334,6 +338,27 @@ static void MouseItem(void *Ctx, const HP_ITEM *It)
     }
     if (It->Main != 8 || (It->Flags & 1) || !(It->Flags & 2)) {
         return;                                     /* input, variable, not constant */
+    }
+    if (It->AppUsage == 0x000D0004 || It->AppUsage == 0x000D0002) {
+        /* before any limit of the digitizer slots below: whether there is a screen at all.
+           It is one where Finish would take a pointer: an absolute X and Y with a range in
+           one report of one application, as the digitizer slots below key them */
+        UCHAR at = (UCHAR)(It->G->ReportId >> 3);
+        UCHAR bit = (UCHAR)(1 << (It->G->ReportId & 7));
+        if (c->ScreenApp != It->AppUsage) {
+            c->ScreenApp = It->AppUsage;
+            RdcuClUtSet(c->ScreenX, 0, sizeof(c->ScreenX));
+            RdcuClUtSet(c->ScreenY, 0, sizeof(c->ScreenY));
+        }
+        for (k = 0; k < It->Count; k++) {
+            ULONG u = UsageAt(It, k);
+            if ((u == 0x00010030 || u == 0x00010031) && !(It->Flags & 4) && It->G->LogMax > It->G->LogMin) {
+                (u == 0x00010030 ? c->ScreenX : c->ScreenY)[at] |= bit;
+            }
+        }
+        if (c->ScreenX[at] & c->ScreenY[at] & bit) {
+            c->Screen = 1;
+        }
     }
     if (It->AppUsage == 0x00010002 || It->AppUsage == 0x00010001) {
         l = &c->Mouse;
@@ -570,10 +595,14 @@ int HidParseMouse(const UCHAR *Desc, ULONG Len, HID_MOUSE_LAYOUT *Out)
         c.Mouse.Wheel.Signed = 1;
         c.Mouse.Pan.Signed = 1;
         *Out = c.Mouse;
+        Out->Screen = c.Screen;
         RdcuClMemFree(c.Digi);
         return RDCUCL_OK;
     }
     r = DigiPick(&c, 0, reps, nreps, ids, Out);
+    if (r == RDCUCL_OK) {
+        Out->Screen = c.Screen;
+    }
     RdcuClMemFree(c.Digi);
     return r;
 }

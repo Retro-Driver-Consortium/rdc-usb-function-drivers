@@ -4,3 +4,6 @@
 # name and the file that reads it, one line; blank lines and # comments are
 # skipped by scripts/check-settings.py. A name that is documented in docs/using/
 # or no longer read in src/ makes its row stale and fails the check.
+# written, not read: marks that Setup of other packages reads (record 0023, section 14)
+RdcUsbHidTouchPad src/basic/standin/hidclass/rdcuhcwd.c
+RdcUsbHidTouchScreen src/basic/standin/hidclass/rdcuhcwd.c

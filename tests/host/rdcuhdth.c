@@ -504,7 +504,82 @@ static const UCHAR DescAbs32767[] = {
     0xC0, 0xC0
 };
 
+/* A digitizer of HID application 0D/App, report ID Id: one finger or pen with its tip
+   switch, X and Y */
+#define DIGI(app, id) \
+    0x05, 0x0D, 0x09, app, 0xA1, 0x01, 0x85, id, 0x09, 0x22, 0xA1, 0x02, \
+    0x09, 0x42, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, \
+    0x95, 0x07, 0x81, 0x03, \
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, \
+    0xC0, 0xC0
+
+static const UCHAR DescScreen[] = { DIGI(0x04, 1) };
+static const UCHAR DescPen[] = { DIGI(0x02, 1) };
+static const UCHAR DescTablet[] = { DIGI(0x01, 1) };
+static const UCHAR DescMouseScreen[] = { MOUSE(2), DIGI(0x04, 1) };
+static const UCHAR DescKbdScreen[] = { KBD(2), DIGI(0x04, 1) };
+/* X of a touch screen and Y of a pen under one report ID: a pointer of neither */
+static const UCHAR DescMouseTwoApps[] = {
+    MOUSE(2),
+    0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x08,
+    0x05, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x01, 0x09, 0x30, 0x81, 0x02,
+    0xC0,
+    0x05, 0x0D, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x08,
+    0x05, 0x01, 0x09, 0x31, 0x81, 0x02,
+    0xC0
+};
+/* a pen with In Range and no tip switch */
+static const UCHAR DescMousePenNoTip[] = {
+    MOUSE(2),
+    0x05, 0x0D, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x07, 0x09, 0x20, 0xA1, 0x00,
+    0x09, 0x32, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x03,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02,
+    0xC0, 0xC0
+};
+/* a touch screen application with X in one report and Y in another: no pointer of it */
+static const UCHAR DescMouseSplit[] = {
+    MOUSE(2),
+    0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01,
+    0x05, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x0F, 0x75, 0x10, 0x95, 0x01,
+    0x85, 0x08, 0x09, 0x30, 0x81, 0x02,
+    0x85, 0x09, 0x09, 0x31, 0x81, 0x02,
+    0xC0
+};
+/* three tablet reports fill the digitizer slots before the screen's */
+static const UCHAR DescMouseTabletsScreen[] = { MOUSE(2), DIGI(0x01, 3), DIGI(0x01, 4), DIGI(0x01, 5), DIGI(0x04, 6) };
+
 /* ---- the tests ---- */
+
+static void ScreenOf(const UCHAR *Desc, ULONG Len, int Screen, ULONG N, const char *What)
+{
+    RDCUHID_RP *rp = Open(Desc, Len, RDCUHID_K_ALL);
+
+    CHECK(rp != NULL, What);
+    if (rp != NULL) {
+        EQ(NTook, N, What);
+        EQ((Took[0].Flags & RDCUHID_F_SCREEN) != 0, Screen, What);
+        RdcuHidRpClose(rp);
+    }
+}
+
+static void TestScreen(void)
+{
+    ScreenOf(DescScreen, sizeof(DescScreen), 1, 1, "a touch screen: marked a screen");
+    ScreenOf(DescPen, sizeof(DescPen), 1, 1, "a pen: marked a screen");
+    ScreenOf(DescMt, sizeof(DescMt), 1, 1, "a touch screen of two contacts: marked a screen");
+    ScreenOf(DescMouseScreen, sizeof(DescMouseScreen), 1, 1, "a touch screen beside a mouse collection: marked");
+    ScreenOf(DescKbdScreen, sizeof(DescKbdScreen), 1, 2, "a touch screen and a keyboard: marked, both taken");
+    ScreenOf(DescMouseTabletsScreen, sizeof(DescMouseTabletsScreen), 1, 1, "a screen behind three tablet reports: marked");
+    ScreenOf(DescMousePenNoTip, sizeof(DescMousePenNoTip), 1, 1, "a pen with no tip switch: marked");
+    ScreenOf(DescMouseSplit, sizeof(DescMouseSplit), 0, 1, "X and Y in two reports: no screen");
+    ScreenOf(DescMouseTwoApps, sizeof(DescMouseTwoApps), 0, 1, "X and Y in two applications: no screen");
+    ScreenOf(DescTablet, sizeof(DescTablet), 0, 1, "a digitizer tablet: no screen");
+    ScreenOf(DescAbs32767, sizeof(DescAbs32767), 0, 1, "an absolute mouse: no screen");
+    ScreenOf(DescPtp, sizeof(DescPtp), 0, 1, "a touch pad: no screen");
+    ScreenOf(DescKbd0, sizeof(DescKbd0), 0, 1, "a keyboard: no screen");
+    EQ(Allocs, Frees, "screens: every allocation given back");
+}
+
 
 static void TestKinds(void)
 {
@@ -1020,6 +1095,7 @@ RDCU_TEST_MAIN_VOID(rdcuhdthBody)
     TestNotTaken();
     TestTransfers();
     TestAbsRange();
+    TestScreen();
     TestLeds();
     TestDevMode();
     TestPtpModes();

@@ -298,4 +298,16 @@ int     RdcuHcStAfter(RDCUHC_STKEEP *K, int Making, int Taken);
    below RDCUHC_ST_HEAD bytes; *Info 0 and nothing written on a refusal */
 LONG    RdcuHcStAnswer(const RDCUHC_STKEEP *K, ULONG Code, void *Out, ULONG OutLength, ULONG *Info);
 
+/* ------------------------------------------------------------------ */
+/* The marks Setup of other packages reads                            */
+/* ------------------------------------------------------------------ */
+
+#define RDCUHC_MARK_NONE            0UL
+#define RDCUHC_MARK_PAD             1UL     /* RdcUsbHidTouchPad */
+#define RDCUHC_MARK_SCREEN          2UL     /* RdcUsbHidTouchScreen */
+
+/* Any context. Which mark a device gets by what the HID core took of it, and in *Value the
+   number to write: 1 for a touch pad or a touch screen alone, 0 for one with a keyboard */
+ULONG   RdcuHcMarkOf(const RDCUHID_INFO *Took, ULONG NTook, ULONG *Value);
+
 #endif /* RDCUHCWM_H */

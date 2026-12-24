@@ -44,3 +44,4 @@ ntoskrnl.exe!RtlWriteRegistryValue
 ntoskrnl.exe!ZwClose
 ntoskrnl.exe!ZwOpenKey
 ntoskrnl.exe!ZwQueryValueKey
+ntoskrnl.exe!ZwSetValueKey

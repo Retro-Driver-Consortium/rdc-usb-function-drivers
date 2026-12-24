@@ -4,9 +4,9 @@ The class drivers of the Retro Driver Consortium for Windows: what this release 
 
 ## This release
 
-Release 1 (0.2.1.0), 2026-12-23
+Release 1 (0.2.2.0), 2026-12-24
 
-Every INF carries the shared version `0.2.1.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.2.1.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
+Every INF carries the shared version `0.2.2.0` from `src/include/rdcuver.h` in its `DriverVer` field, with the release's date in month/day/year format, and the drivers' version resources also use `0.2.2.0`. Every driver was rebuilt for this release. The x64 drivers and catalogs in the release archive carry a test signature from the RDC rdc-usb-function-drivers test certificate. Windows Vista and later x64 require the bundled certificate (`rdc-usb-function-drivers.cer` at the package root) and Test Mode. Windows XP x64 and Server 2003 x64 load the drivers as they are. The x86 files are unsigned.
 
 ## What this is
 
@@ -34,6 +34,11 @@ Release 1 includes Windows 98 Second Edition and later, including the 32-bit edi
 The USB Audio 1.0 test driver (`test/uac1/98-me/`) is copied by the installer and not installed.
 
 ## What's new
+
+### Release 0.2.2.0
+
+- The drivers in this release archive work as in 0.2.1.0. Their version and date move to those of rdc-usb-windows 0.2.2.0.
+- **Windows 95 and NT 3.1 to 4.0, USB touch pads and touch screens.** The HID class driver (`hidclass.sys`) that rdc-usb-windows installs now marks a USB touch pad or touch screen in the registry, so that touch software can find it.
 
 ### Release 0.2.1.0
 

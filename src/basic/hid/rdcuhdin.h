@@ -85,6 +85,7 @@ void    RdcuHidStopRepeat(RDCUCL_INST *Inst);       /* deferred or work, lock no
 #define RDCUHID_TOUCHPAD    3UL
 #define RDCUHID_F_WHEEL     0x0001UL
 #define RDCUHID_F_ABSOLUTE  0x0002UL    /* a pointer whose position is absolute */
+#define RDCUHID_F_SCREEN    0x0004UL    /* a touch screen or a pen: HID application 0D/04 or 0D/02 */
 typedef struct RdcuHidInfoS {
     ULONG   Kind;           /* RDCUHID_* */
     ULONG   Buttons;        /* the most buttons it gives, up to 5; 0, the boot protocol's or none */
@@ -246,6 +247,7 @@ typedef struct _HID_MOUSE_LAYOUT {
     HID_FIELD   Barrel2;        /* a pen's secondary barrel switch: the middle button */
     HID_FIELD   Confidence;     /* a contact not confident (a palm) does not touch */
     UCHAR       Touch;          /* a touch screen: the pointer follows only a touch */
+    UCHAR       Screen;         /* the descriptor has a touch screen or a pen, whichever pointer is read */
     UCHAR       NumSlots;       /* multi-touch: the slots of which the pointer follows one contact */
     UCHAR       DevModeValid;   /* the Device Mode feature of a Device Configuration collection */
     UCHAR       NIn;            /* input reports of the descriptor, for a transfer holding several */
